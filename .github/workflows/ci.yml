@@ -63,7 +63,9 @@ jobs:
           - os: windows-2022
             kind: windows
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # apollo fork: PR runs restore caches only from master pushes, and a cold
+    # macOS build runs past 15 minutes until master has saved one.
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
