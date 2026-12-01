@@ -31,9 +31,9 @@ impl SessionConfig {
 
     fn session_dir(&self, name: &str) -> PathBuf {
         let app_dir = if cfg!(debug_assertions) {
-            "herdr-dev"
+            "apollo-dev"
         } else {
-            "herdr"
+            "apollo"
         };
         self.root.join(app_dir).join("sessions").join(name)
     }
@@ -49,6 +49,7 @@ impl SessionConfig {
         Command::new(env!("CARGO_BIN_EXE_apollo"))
             .args(["session", "delete", name, "--json"])
             .env("XDG_CONFIG_HOME", &self.root)
+            .env("XDG_STATE_HOME", self.root.join("state"))
             .env_remove("HERDR_SESSION")
             .env_remove("HERDR_SOCKET_PATH")
             .env_remove("HERDR_CLIENT_SOCKET_PATH")

@@ -137,9 +137,9 @@ fn setup_options(
             .as_nanos()
     ));
     let app = if cfg!(debug_assertions) {
-        "herdr-dev"
+        "apollo-dev"
     } else {
-        "herdr"
+        "apollo"
     };
     fs::create_dir_all(root.join("bin")).unwrap();
     fs::create_dir_all(root.join("config").join(app)).unwrap();
@@ -152,6 +152,8 @@ fn setup_options(
     .unwrap();
     let status = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .args(["status", "client", "--json"])
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("state"))
         .output()
         .unwrap();
     assert!(status.status.success());
@@ -311,9 +313,9 @@ fn machine_add_accepts_help_argument_order() {
     ));
     fs::create_dir(&root).unwrap();
     let app = if cfg!(debug_assertions) {
-        "herdr-dev"
+        "apollo-dev"
     } else {
-        "herdr"
+        "apollo"
     };
     fs::create_dir_all(root.join("config").join(app)).unwrap();
     fs::write(

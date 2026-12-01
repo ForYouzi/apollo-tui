@@ -117,6 +117,8 @@ exit 255
         .env("FAKE_SSH_ADVANCED", &advanced_path)
         .env("FAKE_SSH_FIRST_DONE", &first_done_path)
         .env("HERDR_CONFIG_PATH", temp_dir.join("config.toml"))
+        .env("XDG_CONFIG_HOME", temp_dir.join("config"))
+        .env("XDG_STATE_HOME", temp_dir.join("state"))
         .env_remove("HERDR_ENV")
         .env_remove("HERDR_SESSION")
         .env_remove("HERDR_SOCKET_PATH")

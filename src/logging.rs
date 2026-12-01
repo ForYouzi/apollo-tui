@@ -13,6 +13,10 @@ const DEFAULT_RETAINED_LOG_FILES: usize = 0;
 const DEFAULT_LOG_FILTER: &str = concat!(env!("CARGO_CRATE_NAME"), "=info,herdr=info");
 
 pub(crate) fn init_file_logging(file_name: &str) {
+    // The log dir lives in the app root, which must be private and apollo's own.
+    if crate::config::ensure_private_roots().is_err() {
+        return;
+    }
     let Ok(make_writer) = RotatingFileMakeWriter::new(
         crate::session::data_dir(),
         file_name,

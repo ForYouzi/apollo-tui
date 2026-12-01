@@ -233,7 +233,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # headless_rows = 40
 
 # [worktrees]
-# directory = "~/.herdr/worktrees"
+# directory = "~/.apollo/worktrees"
 
 [ui]
 # Sidebar width (auto-scaled based on workspace names, this sets the default)
@@ -533,6 +533,10 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
+    if let Err(err) = config::ensure_private_roots() {
+        eprintln!("error: {err}");
+        std::process::exit(1);
+    }
     let (args, remote_launch) = match remote::extract_remote_args(&args) {
         Ok(parsed) => parsed,
         Err(err) => {

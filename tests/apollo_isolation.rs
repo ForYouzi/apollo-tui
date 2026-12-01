@@ -20,6 +20,7 @@ fn run_apollo(args: &[&str]) -> Output {
         .args(args)
         .env("HERDR_SOCKET_PATH", base.join("missing.sock"))
         .env("XDG_CONFIG_HOME", &base)
+        .env("XDG_STATE_HOME", base.join("state"))
         .env("XDG_RUNTIME_DIR", &base)
         .env_remove("HERDR_CLIENT_SOCKET_PATH")
         .env_remove("HERDR_ENV")
@@ -133,4 +134,718 @@ fn usage_error_says_apollo() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("Usage: apollo pane"), "{stderr}");
     assert!(!stderr.contains("Usage: pane"), "{stderr}");
+}
+
+// ---------------------------------------------------------------------------
+// App dir isolation (unix): every test runs in its own short /tmp sandbox so
+// session sockets fit, and stops every server it starts.
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+pub mod support;
+#[cfg(unix)]
+#[path = "support/terminal_screen.rs"]
+mod terminal_screen;
+
+#[cfg(unix)]
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::fs::{symlink, FileTypeExt, MetadataExt, PermissionsExt},
+    os::unix::net::{UnixListener, UnixStream},
+    sync::atomic::{AtomicUsize, Ordering},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+#[cfg(unix)]
+const REMOVED_ENV: &[&str] = &[
+    "HERDR_SOCKET_PATH",
+    "HERDR_CLIENT_SOCKET_PATH",
+    "HERDR_CONFIG_PATH",
+    "HERDR_ENV",
+    "HERDR_PANE_ID",
+    "HERDR_TAB_ID",
+    "HERDR_WORKSPACE_ID",
+    "HERDR_SESSION",
+    "HERDR_STARTUP_CWD",
+    "TMUX",
+];
+
+#[cfg(unix)]
+fn app_dir() -> &'static str {
+    if cfg!(debug_assertions) {
+        "apollo-dev"
+    } else {
+        "apollo"
+    }
+}
+
+/// A short, fresh root under /tmp with its own config, state, runtime and home.
+/// Drop stops any process still holding a socket inside it, then deletes it.
+#[cfg(unix)]
+struct Sandbox {
+    root: PathBuf,
+}
+
+#[cfg(unix)]
+impl Sandbox {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = PathBuf::from(format!(
+            "/tmp/ai-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).expect("sandbox must not already exist");
+        for dir in ["c", "s", "r", "h"] {
+            fs::create_dir(root.join(dir)).unwrap();
+        }
+        Self { root }
+    }
+
+    fn config_home(&self) -> PathBuf {
+        self.root.join("c")
+    }
+
+    fn state_home(&self) -> PathBuf {
+        self.root.join("s")
+    }
+
+    fn own_root(&self) -> PathBuf {
+        self.config_home().join(app_dir())
+    }
+
+    fn write_config(&self) {
+        fs::create_dir_all(self.own_root()).unwrap();
+        fs::write(self.own_root().join("config.toml"), "onboarding = false\n").unwrap();
+    }
+
+    fn env(&self) -> Vec<(&'static str, std::ffi::OsString)> {
+        vec![
+            ("XDG_CONFIG_HOME", self.config_home().into()),
+            ("XDG_STATE_HOME", self.state_home().into()),
+            ("XDG_RUNTIME_DIR", self.root.join("r").into()),
+            ("HOME", self.root.join("h").into()),
+            ("SHELL", "/bin/sh".into()),
+            ("HERDR_DISABLE_SOUND", "1".into()),
+            // Spawn daemons directly, never as jobs in the GUI launchd domain.
+            ("SSH_CONNECTION", "apollo-test 0 apollo-test 0".into()),
+        ]
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+        command.args(args).current_dir(&self.root);
+        for key in REMOVED_ENV {
+            command.env_remove(key);
+        }
+        command.envs(self.env());
+        command
+    }
+
+    /// Runs a command that must finish within 30 seconds.
+    fn run(&self, args: &[&str]) -> Output {
+        let child = self
+            .command(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run apollo");
+        wait_output(child, Duration::from_secs(30), args)
+    }
+
+    fn spawn_server(&self, args: &[&str]) -> std::process::Child {
+        self.command(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn apollo server")
+    }
+
+    fn pty(&self, args: &[&str]) -> PtyApollo {
+        self.pty_with_env(args, &[])
+    }
+
+    fn pty_with_env(&self, args: &[&str], extra_env: &[(&str, &str)]) -> PtyApollo {
+        use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+        command.args(args);
+        command.cwd(&self.root);
+        for key in REMOVED_ENV {
+            command.env_remove(key);
+        }
+        for (key, value) in self.env() {
+            command.env(key, value);
+        }
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let sink = output.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                sink.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        });
+        PtyApollo {
+            _master: pair.master,
+            child,
+            output,
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        // Safety net after a failed assertion: anything holding a socket here,
+        // or started with a path inside the sandbox.
+        let mut holders = support::pids_matching(&self.root.display().to_string());
+        for socket in sockets_under(&self.root) {
+            holders.extend(socket_holders(&socket));
+        }
+        for pid in holders {
+            terminate(pid);
+        }
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[cfg(unix)]
+struct PtyApollo {
+    _master: Box<dyn portable_pty::MasterPty + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    output: Arc<Mutex<Vec<u8>>>,
+}
+
+#[cfg(unix)]
+impl PtyApollo {
+    fn screen(&self) -> String {
+        terminal_screen::text(&self.output.lock().unwrap(), 80, 24)
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned()
+    }
+
+    fn wait_exit(&mut self, timeout: Duration) -> Option<portable_pty::ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        None
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PtyApollo {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.wait_exit(Duration::from_secs(2));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn wait_output(mut child: std::process::Child, timeout: Duration, args: &[&str]) -> Output {
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let out = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let err = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let status = wait_child(&mut child, timeout)
+        .unwrap_or_else(|| panic!("apollo {args:?} did not finish within {timeout:?}"));
+    Output {
+        status,
+        stdout: out.join().unwrap(),
+        stderr: err.join().unwrap(),
+    }
+}
+
+/// Waits for `child`; kills it and returns None on timeout.
+#[cfg(unix)]
+fn wait_child(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+#[cfg(unix)]
+fn stderr_text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Every entry under `root` (links not followed), sorted.
+#[cfg(unix)]
+fn entries_under(root: &Path) -> Vec<(PathBuf, fs::Metadata)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path.clone());
+            }
+            out.push((path, meta));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[cfg(unix)]
+fn sockets_under(root: &Path) -> Vec<PathBuf> {
+    entries_under(root)
+        .into_iter()
+        .filter(|(_, meta)| meta.file_type().is_socket())
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// Path, mode and SHA-256 of every entry under `root`.
+#[cfg(unix)]
+fn fingerprint(root: &Path) -> Vec<(PathBuf, u32, String)> {
+    use sha2::{Digest, Sha256};
+    entries_under(root)
+        .into_iter()
+        .map(|(path, meta)| {
+            let digest = if meta.is_file() {
+                format!("{:x}", Sha256::digest(fs::read(&path).unwrap()))
+            } else {
+                String::new()
+            };
+            (path, meta.mode(), digest)
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().mode() & 0o777
+}
+
+/// Pids, other than this test's, that hold the Unix socket at `path`.
+#[cfg(unix)]
+fn socket_holders(path: &Path) -> Vec<u32> {
+    let Ok(output) = Command::new("lsof").arg("-t").arg(path).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
+        .filter(|pid| *pid != std::process::id())
+        .collect()
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks that the pid exists.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+#[cfg(unix)]
+fn terminate(pid: u32) {
+    // SAFETY: signals a server this test started.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    if !support::wait_until(Duration::from_secs(3), Duration::from_millis(25), || {
+        !process_alive(pid)
+    }) {
+        // SAFETY: as above.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    }
+}
+
+#[cfg(unix)]
+fn listening(path: &Path) -> bool {
+    UnixStream::connect(path).is_ok()
+}
+
+#[cfg(unix)]
+fn api_request(socket: &Path, request: serde_json::Value) -> serde_json::Value {
+    let mut stream = UnixStream::connect(socket).expect("connect api socket");
+    writeln!(stream, "{request}").unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    serde_json::from_str(&line).expect("api response json")
+}
+
+#[cfg(unix)]
+fn seed_stock(stock: &Path) {
+    fs::create_dir_all(stock.join("sessions/work")).unwrap();
+    fs::write(stock.join("session.json"), b"{\"stock\":true}").unwrap();
+    fs::write(
+        stock.join("sessions/work/session.json"),
+        b"{\"stock\":\"work\"}",
+    )
+    .unwrap();
+    fs::set_permissions(stock, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stock_root_alias_refused_before_any_write() {
+    let sandbox = Sandbox::new();
+    let config = sandbox.config_home();
+    let stock = config.join("herdr");
+    seed_stock(&stock);
+    let before = fingerprint(&stock);
+    let own = sandbox.own_root();
+
+    for target in [
+        stock.clone(),
+        stock.join("sessions/work"),
+        config.join("missing"),
+    ] {
+        symlink(&target, &own).unwrap();
+        let output = sandbox.run(&["server"]);
+        assert!(!output.status.success(), "{target:?}: {output:?}");
+        assert!(
+            stderr_text(&output).contains("resolves to herdr's own directory"),
+            "{target:?}: {output:?}"
+        );
+        assert_eq!(mode(&stock), 0o755);
+        assert_eq!(fingerprint(&stock), before);
+        assert!(!config.join("missing").exists());
+        assert!(sockets_under(&sandbox.root).is_empty());
+        assert!(
+            !entries_under(&sandbox.root)
+                .iter()
+                .any(|(path, _)| path.extension().is_some_and(|ext| ext == "log")),
+            "no log file is written"
+        );
+        fs::remove_file(&own).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stock_root_alias_descendant_stop_refused() {
+    let sandbox = Sandbox::new();
+    let stock = sandbox.config_home().join("herdr");
+    seed_stock(&stock);
+    let mock_path = stock.join("sessions/work/herdr.sock");
+    let mock = UnixListener::bind(&mock_path).unwrap();
+    mock.set_nonblocking(true).unwrap();
+    let before = fingerprint(&stock);
+    symlink(stock.join("sessions/work"), sandbox.own_root()).unwrap();
+
+    let output = sandbox.run(&["server", "stop"]);
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        stderr_text(&output).contains("resolves to herdr's own directory"),
+        "{output:?}"
+    );
+    assert_eq!(
+        mock.accept().map(|_| ()).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "apollo must never connect to herdr's socket"
+    );
+    assert!(listening(&mock_path), "the mock stays alive");
+    assert_eq!(fingerprint(&stock), before);
+    assert_eq!(mode(&stock), 0o755);
+}
+
+#[cfg(unix)]
+#[test]
+fn private_roots_before_socket_and_log() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let own = sandbox.own_root();
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).unwrap();
+    let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+
+    let mut server = sandbox.spawn_server(&["server"]);
+    assert!(
+        support::wait_until(Duration::from_secs(10), Duration::from_millis(25), || {
+            listening(&socket)
+        }),
+        "server did not listen at {}",
+        socket.display()
+    );
+
+    assert_eq!(mode(&own), 0o700);
+    assert_eq!(mode(&sandbox.state_home().join(app_dir())), 0o700);
+    assert_eq!(socket.parent(), Some(own.as_path()));
+    assert!(own.join("herdr-server.log").is_file());
+
+    let stop = sandbox.run(&["server", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+    assert!(wait_child(&mut server, Duration::from_secs(10)).is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn overlong_session_refused_before_spawn() {
+    let sandbox = Sandbox::new();
+    let sessions = sandbox.own_root().join("sessions");
+    // herdr.sock ends at byte 103 and fits; herdr-client.sock ends at 110.
+    let prefix = format!("ovl{}x", std::process::id());
+    let len = 110 - sessions.as_os_str().len() - "/herdr-client.sock".len() - 1;
+    assert!(len <= 64 && len > prefix.len());
+    let name = format!("{prefix}{}", "x".repeat(len - prefix.len()));
+
+    for args in [
+        vec!["--session", name.as_str()],
+        vec!["--session", name.as_str(), "server"],
+    ] {
+        let output = sandbox.run(&args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            stderr_text(&output).contains("longer than 103 bytes"),
+            "{args:?}: {output:?}"
+        );
+    }
+
+    // The session from the environment is checked before the daemon spawns.
+    let mut client = sandbox.pty_with_env(&[], &[("HERDR_SESSION", &name)]);
+    let status = client
+        .wait_exit(Duration::from_secs(15))
+        .expect("launch exits");
+    assert!(!status.success());
+    assert!(
+        support::wait_until(Duration::from_secs(2), Duration::from_millis(25), || {
+            client.text().contains("longer than 103 bytes")
+        }),
+        "{}",
+        client.text()
+    );
+
+    assert!(support::pids_matching(&name).is_empty());
+    assert!(sockets_under(&sandbox.root).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn stock_fixture_is_invisible() {
+    let sandbox = Sandbox::new();
+    let mut stock_roots = Vec::new();
+    for base in [sandbox.config_home(), sandbox.state_home()] {
+        for name in ["herdr", "herdr-dev"] {
+            let stock = base.join(name);
+            seed_stock(&stock);
+            fs::create_dir_all(stock.join("plugins/x")).unwrap();
+            fs::write(stock.join("plugins/x/herdr-plugin.toml"), b"id = \"x\"\n").unwrap();
+            fs::create_dir_all(stock.join("client")).unwrap();
+            fs::write(stock.join("client/endpoints.json"), b"{\"profiles\":[]}").unwrap();
+            stock_roots.push(stock);
+        }
+    }
+    let before: Vec<_> = stock_roots.iter().map(|root| fingerprint(root)).collect();
+
+    let list = sandbox.run(&["session", "list", "--json"]);
+    assert!(list.status.success(), "{list:?}");
+    let listed: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    let names: Vec<_> = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, vec!["default"]);
+
+    let delete = sandbox.run(&["session", "delete", "work"]);
+    assert!(delete.status.success(), "{delete:?}");
+    let stop = sandbox.run(&["session", "stop", "work"]);
+    assert!(
+        !stop.status.success(),
+        "nothing of apollo's is running: {stop:?}"
+    );
+
+    let after: Vec<_> = stock_roots.iter().map(|root| fingerprint(root)).collect();
+    assert_eq!(after, before);
+}
+
+#[cfg(unix)]
+#[test]
+fn cold_start_socket_paths() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let config_home = sandbox.config_home();
+    for (args, session, stop) in [
+        (vec![], None, vec!["server", "stop"]),
+        (vec!["--session", "default"], None, vec!["server", "stop"]),
+        (
+            vec!["--session", "apollo"],
+            Some("apollo"),
+            vec!["session", "stop", "apollo"],
+        ),
+    ] {
+        let socket = support::apollo_socket_path(&config_home, session);
+        let client_socket = socket.with_file_name("herdr-client.sock");
+        let mut client = sandbox.pty(&args);
+        assert!(
+            support::wait_until(Duration::from_secs(20), Duration::from_millis(25), || {
+                listening(&socket) && listening(&client_socket)
+            }),
+            "{args:?}: no server at {}; output: {}",
+            socket.display(),
+            client.text()
+        );
+        let mut sockets = sockets_under(&sandbox.root);
+        sockets.sort();
+        assert_eq!(sockets, vec![client_socket, socket.clone()], "{args:?}");
+
+        let stopped = sandbox.run(&stop);
+        assert!(stopped.status.success(), "{args:?}: {stopped:?}");
+        assert!(!listening(&socket), "{args:?}");
+        assert!(
+            client.wait_exit(Duration::from_secs(10)).is_some(),
+            "{args:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn one_resolver_real_attach_and_handoff() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let socket = support::apollo_socket_path(&sandbox.config_home(), Some("work"));
+    let mut old_server = sandbox.spawn_server(&["--session", "work", "server"]);
+    assert!(
+        support::wait_until(Duration::from_secs(10), Duration::from_millis(25), || {
+            listening(&socket)
+        }),
+        "server did not listen at {}",
+        socket.display()
+    );
+
+    let list = sandbox.run(&["session", "list", "--json"]);
+    assert!(list.status.success(), "{list:?}");
+    let listed: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    let work = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["name"] == "work")
+        .expect("work is listed")
+        .clone();
+    assert_eq!(work["running"], true, "{work}");
+    let path = PathBuf::from(work["socket_path"].as_str().unwrap());
+    assert_eq!(path, socket);
+
+    let handoff = sandbox.run(&["--session", "work", "server", "live-handoff"]);
+    assert!(handoff.status.success(), "{handoff:?}");
+    assert!(
+        wait_child(&mut old_server, Duration::from_secs(10)).is_some(),
+        "old server exits after handoff"
+    );
+    // The import server is started with the old server's handoff socket.
+    let handoff_socket = path.with_file_name(format!("herdr-handoff-{}.sock", old_server.id()));
+    let new_pids = support::pids_matching(&handoff_socket.display().to_string());
+    assert_eq!(new_pids.len(), 1, "one replacement server: {new_pids:?}");
+    let new_pid = new_pids[0];
+    assert!(process_alive(new_pid));
+    assert!(
+        listening(&path),
+        "the new server listens at {}",
+        path.display()
+    );
+
+    let client = sandbox.pty(&["session", "attach", "work"]);
+    let mut pane_id = None;
+    assert!(
+        support::wait_until(Duration::from_secs(15), Duration::from_millis(50), || {
+            let panes = api_request(
+                &path,
+                serde_json::json!({"id":"panes","method":"pane.list","params":{}}),
+            );
+            pane_id = panes["result"]["panes"][0]["pane_id"]
+                .as_str()
+                .map(str::to_string);
+            pane_id.is_some()
+        }),
+        "attached client has no pane; output: {}",
+        client.text()
+    );
+    let pane_id = pane_id.unwrap();
+    for request in [
+        serde_json::json!({"id":"text","method":"pane.send_text","params":{"pane_id":pane_id,"text":"echo apollo-attach-$((40+2))"}}),
+        serde_json::json!({"id":"enter","method":"pane.send_keys","params":{"pane_id":pane_id,"keys":["Enter"]}}),
+    ] {
+        assert_eq!(api_request(&path, request)["result"]["type"], "ok");
+    }
+    assert!(
+        support::wait_until(Duration::from_secs(15), Duration::from_millis(50), || {
+            client.screen().contains("apollo-attach-42")
+        }),
+        "attach did not draw the pane: {}",
+        client.screen()
+    );
+
+    let session_dir = path.parent().unwrap().to_path_buf();
+    // Session saves are debounced by 5 seconds.
+    let saved = session_dir.join("session.json");
+    assert!(
+        support::wait_until(Duration::from_secs(15), Duration::from_millis(50), || {
+            saved.is_file()
+        }),
+        "the running session was never saved"
+    );
+    let saved_before = fs::read(&saved).unwrap();
+    let delete = sandbox.run(&["session", "delete", "work"]);
+    assert!(!delete.status.success(), "{delete:?}");
+    assert!(stderr_text(&delete).contains("is running"), "{delete:?}");
+    assert_eq!(
+        fs::read(session_dir.join("session.json")).unwrap(),
+        saved_before
+    );
+    assert!(session_dir.is_dir());
+
+    let stop = sandbox.run(&["session", "stop", "work"]);
+    assert!(stop.status.success(), "{stop:?}");
+    assert!(!path.exists(), "stop removes {}", path.display());
+    assert!(
+        support::wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            !process_alive(new_pid)
+        }),
+        "replacement server {new_pid} still running"
+    );
+    drop(client);
 }

@@ -25,9 +25,7 @@ fn default_show_on_startup() -> bool {
 }
 
 pub fn pending_path() -> PathBuf {
-    let mut path = crate::config::config_path();
-    path.set_file_name(PENDING_RELEASE_NOTES_PATH);
-    path
+    crate::config::config_dir().join(PENDING_RELEASE_NOTES_PATH)
 }
 
 pub fn save_pending(version: &str, body: &str) -> std::io::Result<()> {
@@ -173,6 +171,37 @@ pub fn normalize_body(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_path_ignores_config_override() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let original_config_home = std::env::var_os("XDG_CONFIG_HOME");
+        let original_config_path = std::env::var_os(crate::config::CONFIG_PATH_ENV_VAR);
+        let root = std::env::temp_dir().join(format!("apollo-notes-{}", std::process::id()));
+        std::env::set_var("XDG_CONFIG_HOME", &root);
+        std::env::set_var(
+            crate::config::CONFIG_PATH_ENV_VAR,
+            root.join("elsewhere/custom.toml"),
+        );
+
+        let path = pending_path();
+
+        match original_config_home {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        match original_config_path {
+            Some(value) => std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, value),
+            None => std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR),
+        }
+        assert_eq!(
+            path,
+            root.join(crate::config::app_dir_name())
+                .join(PENDING_RELEASE_NOTES_PATH)
+        );
+    }
 
     #[test]
     fn extracts_version_section() {

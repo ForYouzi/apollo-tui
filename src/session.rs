@@ -198,6 +198,24 @@ pub fn client_socket_path_for(name: Option<&str>) -> PathBuf {
     data_dir_for(name).join("herdr-client.sock")
 }
 
+/// Refuses a session whose API or client socket path would not fit a Unix
+/// socket address. shortcut: no relocation scheme; upgrade if long names are needed.
+pub fn ensure_socket_fits(name: Option<&str>) -> Result<(), String> {
+    for path in [api_socket_path_for(name), client_socket_path_for(name)] {
+        if path.as_os_str().len() > 103 {
+            return Err(format!(
+                "session socket path would be longer than 103 bytes: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn refuse_stock_session(name: Option<&str>) -> Result<(), String> {
+    crate::config::refuse_stock_alias(&data_dir_for(name)).map_err(|err| err.to_string())
+}
+
 pub fn list_sessions() -> std::io::Result<Vec<SessionInfo>> {
     let mut sessions = vec![session_info(None)];
     let sessions_dir = crate::config::config_dir().join("sessions");
@@ -230,7 +248,10 @@ pub fn session_info(name: Option<&str>) -> SessionInfo {
     let display_name = name.unwrap_or(DEFAULT_SESSION_NAME).to_string();
     let socket_path = api_socket_path_for(name);
     let session_dir = data_dir_for(name);
-    let connection = crate::ipc::connect_local_stream(&socket_path);
+    // Never probe a socket inside herdr's own directories.
+    let connection = refuse_stock_session(name)
+        .map_err(std::io::Error::other)
+        .and_then(|()| crate::ipc::connect_local_stream(&socket_path));
     let running = connection.is_ok();
     let connection_error = connection
         .err()
@@ -266,6 +287,7 @@ pub(crate) fn stop_active_server() -> Result<(), String> {
 }
 
 fn stop_session_with_timeout(name: Option<&str>, timeout: Duration) -> Result<SessionInfo, String> {
+    refuse_stock_session(name)?;
     let socket_path = api_socket_path_for(name);
     let client_socket_path = client_socket_path_for(name);
     let label = format!("session {}", name.unwrap_or(DEFAULT_SESSION_NAME));
@@ -325,6 +347,7 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
     let Some(dir) = exact_session_dir_for_delete(name)? else {
         return Ok(session_info(Some(name)));
     };
+    refuse_stock_session(Some(name))?;
     let socket_path = dir.join("herdr.sock");
     if is_running_at(&socket_path) {
         return Err(format!(
@@ -496,6 +519,7 @@ pub fn validate_name(name: &str) -> Result<(), String> {
 
 fn apply_explicit_name(name: &str) -> Result<(), String> {
     let session = normalize_name(name)?;
+    ensure_socket_fits(session.as_deref())?;
     if let Some(session) = session {
         std::env::set_var(SESSION_ENV_VAR, session);
     } else {
@@ -864,8 +888,8 @@ mod tests {
     #[test]
     fn configure_from_args_maps_default_session_name_to_default_path() {
         let _guard = env_lock().lock().unwrap();
-        let config_home =
-            std::env::temp_dir().join(format!("herdr-session-default-{}", std::process::id()));
+        // A short root: the macOS temp dir would push the client socket past 103 bytes.
+        let config_home = PathBuf::from(format!("/tmp/aps-default-{}", std::process::id()));
         std::env::set_var("XDG_CONFIG_HOME", &config_home);
         std::env::set_var(SESSION_ENV_VAR, "work");
         clear_explicit_session_for_test();
@@ -1194,6 +1218,34 @@ mod tests {
         handle.join().unwrap();
         let _ = std::fs::remove_dir_all(&config_home);
         std::env::remove_var("XDG_CONFIG_HOME");
+    }
+
+    #[test]
+    fn client_socket_length_is_checked() {
+        let _guard = env_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let config_home = PathBuf::from(format!("/tmp/aps-{}", std::process::id()));
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        let sessions = config_home
+            .join(crate::config::app_dir_name())
+            .join("sessions");
+        // `herdr.sock` ends at byte 100; `herdr-client.sock` (7 bytes longer) ends at 107.
+        let name_len = 100 - sessions.as_os_str().len() - "/herdr.sock".len() - 1;
+        let name = "n".repeat(name_len);
+
+        let fits = api_socket_path_for(Some(&name)).as_os_str().len();
+        let fits_short = ensure_socket_fits(Some("work"));
+        let fits_default = ensure_socket_fits(None);
+        let too_long = ensure_socket_fits(Some(&name));
+        std::env::remove_var("XDG_CONFIG_HOME");
+
+        assert_eq!(fits, 100);
+        assert_eq!(fits_short, Ok(()));
+        assert_eq!(fits_default, Ok(()));
+        let err = too_long.unwrap_err();
+        assert!(
+            err.contains("longer than 103 bytes") && err.contains("herdr-client.sock"),
+            "{err}"
+        );
     }
 
     #[test]

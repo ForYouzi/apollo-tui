@@ -129,6 +129,7 @@ pub(crate) fn prepare_socket_path(
     path: &Path,
     busy_message: impl FnOnce(&Path) -> String,
 ) -> io::Result<()> {
+    crate::config::ensure_private_roots()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

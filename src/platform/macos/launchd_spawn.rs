@@ -18,9 +18,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const LAUNCHCTL: &str = "/bin/launchctl";
-const LABEL_PREFIX: &str = "dev.herdr.server.";
+const LABEL_PREFIX: &str = "dev.apollo.server.";
 /// Tells the job process to fork the server and exit; never inherited by panes.
-const DETACH_ENV: &str = "HERDR_LAUNCHD_DETACH";
+const DETACH_ENV: &str = "APOLLO_LAUNCHD_DETACH";
 /// Finished jobs stay loaded until logout; older ones are removed on the next launch.
 const STALE_JOB_AGE: Duration = Duration::from_secs(60);
 
@@ -300,21 +300,37 @@ mod tests {
     use std::os::unix::ffi::OsStringExt;
 
     #[test]
-    fn only_old_finished_herdr_jobs_are_stale() {
+    fn only_old_finished_apollo_jobs_are_stale() {
         let now = Duration::from_secs(1_000);
         let old = Duration::from_secs(900).as_nanos();
         let recent = Duration::from_secs(990).as_nanos();
         let list = format!(
             "PID\tStatus\tLabel\n\
-             -\t0\tdev.herdr.server.12.{old}\n\
-             42\t0\tdev.herdr.server.13.{old}\n\
-             -\t0\tdev.herdr.server.14.{recent}\n\
+             -\t0\tdev.apollo.server.12.{old}\n\
+             42\t0\tdev.apollo.server.13.{old}\n\
+             -\t0\tdev.apollo.server.14.{recent}\n\
              -\t0\tcom.example.other.{old}\n"
         );
 
         assert_eq!(
             stale_job_labels(&list, now),
-            vec![format!("dev.herdr.server.12.{old}").as_str()]
+            vec![format!("dev.apollo.server.12.{old}").as_str()]
+        );
+    }
+
+    #[test]
+    fn stale_scan_skips_stock_jobs() {
+        let now = Duration::from_secs(1_000);
+        let old = Duration::from_secs(900).as_nanos();
+        let list = format!(
+            "PID\tStatus\tLabel\n\
+             -\t0\tdev.herdr.server.1.{old}\n\
+             -\t0\tdev.apollo.server.1.{old}\n"
+        );
+
+        assert_eq!(
+            stale_job_labels(&list, now),
+            vec![format!("dev.apollo.server.1.{old}").as_str()]
         );
     }
 
@@ -533,7 +549,7 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
-            .arg("printf '%s %s %s' $$ \"$HERDR_LAUNCHD_TEST\" \"${HERDR_LAUNCHD_DETACH-unset}\" > out; exec sleep 30")
+            .arg("printf '%s %s %s' $$ \"$HERDR_LAUNCHD_TEST\" \"${APOLLO_LAUNCHD_DETACH-unset}\" > out; exec sleep 30")
             .env("HERDR_LAUNCHD_TEST", "yes")
             .current_dir(dir.path());
 

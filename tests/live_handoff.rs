@@ -81,6 +81,7 @@ fn spawn_server_with_env(
     support::isolate_herdr_test_process(&mut cmd);
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
+    cmd.env("XDG_STATE_HOME", config_home.join("state"));
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
     cmd.env("HERDR_SOCKET_PATH", api_socket);
     cmd.env(
@@ -105,10 +106,10 @@ fn spawn_named_session_server(
     runtime_dir: &Path,
     session_name: &str,
 ) -> SpawnedHerdr {
-    fs::create_dir_all(config_home.join("herdr-dev")).unwrap();
+    fs::create_dir_all(config_home.join("apollo-dev")).unwrap();
     fs::create_dir_all(runtime_dir).unwrap();
     fs::write(
-        config_home.join("herdr-dev/config.toml"),
+        config_home.join("apollo-dev/config.toml"),
         "onboarding = false\n",
     )
     .unwrap();
@@ -125,6 +126,7 @@ fn spawn_named_session_server(
     support::isolate_herdr_test_process(&mut cmd);
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
+    cmd.env("XDG_STATE_HOME", config_home.join("state"));
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
     cmd.env("HERDR_SESSION", session_name);
     cmd.env_remove("HERDR_SOCKET_PATH");
@@ -140,10 +142,10 @@ fn spawn_named_session_server(
 }
 
 fn spawn_default_session_server(config_home: &Path, runtime_dir: &Path) -> SpawnedHerdr {
-    fs::create_dir_all(config_home.join("herdr-dev")).unwrap();
+    fs::create_dir_all(config_home.join("apollo-dev")).unwrap();
     fs::create_dir_all(runtime_dir).unwrap();
     fs::write(
-        config_home.join("herdr-dev/config.toml"),
+        config_home.join("apollo-dev/config.toml"),
         "onboarding = false\n",
     )
     .unwrap();
@@ -182,10 +184,10 @@ fn spawn_server_with_args_and_socket_env(
     api_socket_env: Option<&Path>,
     client_socket_env: Option<&Path>,
 ) -> SpawnedHerdr {
-    fs::create_dir_all(config_home.join("herdr-dev")).unwrap();
+    fs::create_dir_all(config_home.join("apollo-dev")).unwrap();
     fs::create_dir_all(runtime_dir).unwrap();
     fs::write(
-        config_home.join("herdr-dev/config.toml"),
+        config_home.join("apollo-dev/config.toml"),
         "onboarding = false\n",
     )
     .unwrap();
@@ -206,6 +208,7 @@ fn spawn_server_with_args_and_socket_env(
     }
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
+    cmd.env("XDG_STATE_HOME", config_home.join("state"));
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
     cmd.env_remove("HERDR_SESSION");
     if let Some(api_socket_env) = api_socket_env {
@@ -308,22 +311,6 @@ fn wait_for_api(socket_path: &Path, timeout: Duration) {
         "api did not become ready at {}; last error: {last_error}",
         socket_path.display()
     );
-}
-
-fn write_plugin_manifest(root: &Path, plugin_id: &str) {
-    fs::create_dir_all(root).unwrap();
-    fs::write(
-        root.join("herdr-plugin.toml"),
-        format!(
-            r#"id = "{plugin_id}"
-name = "Live handoff test"
-version = "0.1.0"
-min_herdr_version = "0.6.10"
-platforms = ["linux", "macos", "windows"]
-"#
-        ),
-    )
-    .unwrap();
 }
 
 fn link_plugin(socket_path: &Path, root: &Path) {
@@ -736,7 +723,7 @@ fn live_handoff_unknown_pane_exit_preserves_session_on_shutdown() {
     }
 
     let session: serde_json::Value = serde_json::from_slice(
-        &fs::read(config_home.join("herdr-dev/session.json")).expect("saved session"),
+        &fs::read(config_home.join("apollo-dev/session.json")).expect("saved session"),
     )
     .expect("valid session json");
     assert_eq!(session["workspaces"].as_array().map(Vec::len), Some(1));
@@ -829,7 +816,7 @@ fn live_handoff_preserves_named_session_socket_paths() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let session_dir = config_home.join("herdr-dev/sessions/work");
+    let session_dir = config_home.join("apollo-dev/sessions/work");
     let api_socket = session_dir.join("herdr.sock");
     let client_socket = session_dir.join("herdr-client.sock");
 
@@ -845,7 +832,7 @@ fn live_handoff_preserves_named_session_socket_paths() {
     wait_for_api(&api_socket, Duration::from_secs(10));
     wait_for_socket(&client_socket, Duration::from_secs(5));
     assert!(
-        !config_home.join("herdr-dev/herdr.sock").exists(),
+        !config_home.join("apollo-dev/herdr.sock").exists(),
         "named handoff unexpectedly bound the default session API socket"
     );
 
@@ -862,10 +849,10 @@ fn live_handoff_ignores_leaked_default_socket_env_for_named_session() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let default_session_dir = config_home.join("herdr-dev");
+    let default_session_dir = config_home.join("apollo-dev");
     let default_api_socket = default_session_dir.join("herdr.sock");
     let default_client_socket = default_session_dir.join("herdr-client.sock");
-    let work_session_dir = config_home.join("herdr-dev/sessions/work");
+    let work_session_dir = config_home.join("apollo-dev/sessions/work");
     let work_api_socket = work_session_dir.join("herdr.sock");
     let work_client_socket = work_session_dir.join("herdr-client.sock");
 
@@ -909,7 +896,7 @@ fn live_handoff_preserves_client_socket_env_without_api_socket_env() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = config_home.join("herdr-dev/herdr.sock");
+    let api_socket = config_home.join("apollo-dev/herdr.sock");
     let client_socket = runtime_dir.join("custom-client.sock");
 
     let spawned = spawn_server_with_args_and_socket_env(
@@ -944,12 +931,12 @@ fn live_handoff_preserves_installed_plugins() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = config_home.join("herdr-dev/herdr.sock");
-    let registry_path = config_home.join("herdr-dev/plugins.json");
+    let api_socket = config_home.join("apollo-dev/herdr.sock");
+    let registry_path = config_home.join("apollo-dev/plugins.json");
     let existing_plugin = base.join("plugins/existing");
     let added_plugin = base.join("plugins/added");
-    write_plugin_manifest(&existing_plugin, "test.live-handoff-existing");
-    write_plugin_manifest(&added_plugin, "test.live-handoff-added");
+    support::write_plugin_manifest(&existing_plugin, "test.live-handoff-existing");
+    support::write_plugin_manifest(&added_plugin, "test.live-handoff-added");
 
     let spawned = spawn_default_session_server(&config_home, &runtime_dir);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -1869,10 +1856,10 @@ fn live_handoff_preserves_http_servers_across_multiple_sessions() {
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
     let sessions = [
-        (None, config_home.join("herdr-dev/herdr.sock")),
+        (None, config_home.join("apollo-dev/herdr.sock")),
         (
             Some("work"),
-            config_home.join("herdr-dev/sessions/work/herdr.sock"),
+            config_home.join("apollo-dev/sessions/work/herdr.sock"),
         ),
     ];
     let mut spawned = Vec::new();

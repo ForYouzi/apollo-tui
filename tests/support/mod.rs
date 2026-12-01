@@ -104,6 +104,52 @@ pub fn herdr_server_pids_for_runtime_dir(runtime_dir: &Path) -> std::io::Result<
     Ok(pids)
 }
 
+/// The API socket apollo serves for `session` (None: default) under `config_home`.
+pub fn apollo_socket_path(config_home: &Path, session: Option<&str>) -> PathBuf {
+    let app_dir = if cfg!(debug_assertions) {
+        "apollo-dev"
+    } else {
+        "apollo"
+    };
+    let root = config_home.join(app_dir);
+    match session {
+        Some(session) => root.join("sessions").join(session),
+        None => root,
+    }
+    .join("herdr.sock")
+}
+
+/// Pids of other processes whose command line matches `pattern` (`pgrep -f`).
+/// Works on macOS and Linux.
+pub fn pids_matching(pattern: &str) -> Vec<u32> {
+    let output = std::process::Command::new("pgrep")
+        .args(["-f", pattern])
+        .output()
+        .expect("run pgrep");
+    let own_pid = std::process::id();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
+        .filter(|pid| *pid != own_pid)
+        .collect()
+}
+
+pub fn write_plugin_manifest(root: &Path, plugin_id: &str) {
+    fs::create_dir_all(root).unwrap();
+    fs::write(
+        root.join("herdr-plugin.toml"),
+        format!(
+            r#"id = "{plugin_id}"
+name = "Live handoff test"
+version = "0.1.0"
+min_herdr_version = "0.6.10"
+platforms = ["linux", "macos", "windows"]
+"#
+        ),
+    )
+    .unwrap();
+}
+
 pub fn cleanup_test_base(base: &Path) {
     let runtime_dir = base.join("runtime");
     let runtime_dirs = HashSet::from([runtime_dir.clone()]);

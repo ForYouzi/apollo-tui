@@ -69,9 +69,9 @@ fn server_restores_while_git_metadata_is_blocked() {
         let runtime_dir = base.join("runtime");
         let socket_path = runtime_dir.join("herdr.sock");
         let data_dir = config_home.join(if cfg!(debug_assertions) {
-            "herdr-dev"
+            "apollo-dev"
         } else {
-            "herdr"
+            "apollo"
         });
         let repo = base.join("repo");
         fs::create_dir_all(repo.join(".git/objects")).unwrap();
@@ -130,6 +130,7 @@ fn server_restores_while_git_metadata_is_blocked() {
         let child = Command::new(env!("CARGO_BIN_EXE_apollo"))
             .arg("server")
             .env("XDG_CONFIG_HOME", &config_home)
+            .env("XDG_STATE_HOME", config_home.join("state"))
             .env("XDG_RUNTIME_DIR", &runtime_dir)
             .env("HERDR_SOCKET_PATH", &socket_path)
             .env("SHELL", "/bin/sh")

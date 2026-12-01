@@ -16,12 +16,22 @@ fn closed_pipe_writer() -> Stdio {
 }
 
 fn run_with_closed_stdout(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_apollo"))
+    // Temp app roots: the CLI must never create the developer's real ones.
+    let root = std::env::temp_dir().join(format!(
+        "apollo-broken-pipe-{}-{}",
+        std::process::id(),
+        args.join("-")
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .args(args)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("state"))
         .stdout(closed_pipe_writer())
         .stderr(Stdio::piped())
         .output()
-        .expect("run herdr CLI")
+        .expect("run herdr CLI");
+    let _ = std::fs::remove_dir_all(&root);
+    output
 }
 
 fn assert_quiet_sigpipe(output: Output) {

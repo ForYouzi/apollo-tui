@@ -21,9 +21,9 @@ const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
 
 pub fn app_dir_name() -> &'static str {
     if cfg!(debug_assertions) {
-        "herdr-dev"
+        "apollo-dev"
     } else {
-        "herdr"
+        "apollo"
     }
 }
 
@@ -58,10 +58,22 @@ fn platform_config_dir() -> PathBuf {
     std::env::temp_dir().join(app_dir_name())
 }
 
+/// Unit tests never fall back to the developer's real app dirs under HOME;
+/// without XDG overrides they use the temp-dir fallback below.
+#[cfg(all(test, not(windows)))]
+fn home_dir() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(all(not(test), not(windows)))]
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
 #[cfg(not(windows))]
 fn platform_config_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(format!(".config/{}", app_dir_name()))
+    if let Some(home) = home_dir() {
+        home.join(format!(".config/{}", app_dir_name()))
     } else {
         std::env::temp_dir().join(app_dir_name())
     }
@@ -86,11 +98,113 @@ fn platform_state_dir() -> PathBuf {
 
 #[cfg(not(windows))]
 fn platform_state_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(format!(".local/state/{}", app_dir_name()))
+    if let Some(home) = home_dir() {
+        home.join(format!(".local/state/{}", app_dir_name()))
     } else {
         std::env::temp_dir().join(format!("{}-state", app_dir_name()))
     }
+}
+
+/// Refuses roots that resolve into herdr's directories, then makes the apollo
+/// config and state roots private, user-owned directories. Runs before any
+/// socket or log write.
+pub(crate) fn ensure_private_roots() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let dirs = [config_dir(), state_dir()];
+        for dir in dirs.iter().chain([&crate::session::data_dir()]) {
+            refuse_stock_alias(dir)?;
+        }
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        for dir in &dirs {
+            ensure_private_dir_for(dir, uid)?;
+        }
+    }
+    Ok(())
+}
+
+/// herdr's own roots: the XDG and home config and state dirs, release and dev.
+#[cfg(unix)]
+fn stock_roots() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let bases = [
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+        home.as_ref().map(|home| home.join(".config")),
+        home.as_ref().map(|home| home.join(".local/state")),
+    ];
+    bases
+        .into_iter()
+        .flatten()
+        .flat_map(|base| [base.join("herdr"), base.join("herdr-dev")])
+        .collect()
+}
+
+/// The real path of `dir`: its deepest existing ancestor resolved, plus the
+/// missing tail. `None` when a link on the way does not resolve.
+#[cfg(unix)]
+fn resolve_existing_prefix(dir: &Path) -> Option<PathBuf> {
+    let mut existing = dir;
+    let mut tail = Vec::new();
+    loop {
+        match std::fs::canonicalize(existing) {
+            Ok(real) => return Some(tail.iter().rev().fold(real, |path, name| path.join(name))),
+            Err(_) if std::fs::symlink_metadata(existing).is_ok() => return None,
+            Err(_) => {}
+        }
+        tail.push(existing.file_name()?);
+        existing = existing.parent()?;
+    }
+}
+
+/// Errors when `dir` is, or is inside, one of herdr's roots, or goes through a
+/// dangling link. Never creates, changes or opens anything.
+#[cfg(unix)]
+pub(crate) fn refuse_stock_alias(dir: &Path) -> std::io::Result<()> {
+    let refuse = || {
+        std::io::Error::other(format!(
+            "{} resolves to herdr's own directory; refusing",
+            dir.display()
+        ))
+    };
+    let real = resolve_existing_prefix(dir).ok_or_else(refuse)?;
+    let aliased = stock_roots()
+        .iter()
+        .filter_map(|stock| resolve_existing_prefix(stock))
+        .any(|stock| real.starts_with(stock));
+    if aliased {
+        return Err(refuse());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn refuse_stock_alias(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Creates `dir` 0700 if missing, refuses one that is not a directory owned by
+/// `uid`, and tightens a group- or world-accessible one to 0700.
+#[cfg(unix)]
+pub(crate) fn ensure_private_dir_for(dir: &Path, uid: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    // Follows a user's linked root to the directory it names.
+    let meta = std::fs::metadata(dir)?;
+    if !meta.is_dir() || meta.uid() != uid {
+        return Err(std::io::Error::other(format!(
+            "{} must be a directory you own; refusing",
+            dir.display()
+        )));
+    }
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Normalize UTF-8 byte-order marks in config text.
@@ -753,6 +867,191 @@ fn upsert_section_raw(content: &str, section: &str, key: &str, value: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    mod roots {
+        use super::*;
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+        struct TempRoot(PathBuf);
+
+        impl TempRoot {
+            fn new(name: &str) -> Self {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                let dir = std::env::temp_dir().join(format!(
+                    "apollo-roots-{name}-{}-{nanos}",
+                    std::process::id()
+                ));
+                std::fs::create_dir_all(&dir).unwrap();
+                Self(dir)
+            }
+        }
+
+        impl Drop for TempRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        /// Points the app roots at `root`; restores the caller's env on drop.
+        struct XdgEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+        impl XdgEnv {
+            fn set(root: &Path) -> Self {
+                let keys = ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "HERDR_SESSION"];
+                let saved = keys.map(|key| (key, std::env::var_os(key))).to_vec();
+                std::env::set_var("XDG_CONFIG_HOME", root.join("config"));
+                std::env::set_var("XDG_STATE_HOME", root.join("state"));
+                std::env::remove_var("HERDR_SESSION");
+                Self(saved)
+            }
+        }
+
+        impl Drop for XdgEnv {
+            fn drop(&mut self) {
+                for (key, value) in &self.0 {
+                    match value {
+                        Some(value) => std::env::set_var(key, value),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+
+        fn mode(path: &Path) -> u32 {
+            std::fs::symlink_metadata(path).unwrap().mode() & 0o777
+        }
+
+        /// SHA-256 of every file below `root`, with each entry's mode.
+        fn hashes(root: &Path) -> Vec<(PathBuf, u32, String)> {
+            let mut out = Vec::new();
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    let meta = std::fs::symlink_metadata(&path).unwrap();
+                    let digest = if meta.is_file() {
+                        format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap()))
+                    } else {
+                        if meta.is_dir() {
+                            stack.push(path.clone());
+                        }
+                        String::new()
+                    };
+                    out.push((path, meta.mode(), digest));
+                }
+            }
+            out.sort();
+            out
+        }
+
+        fn seed_stock(stock: &Path) {
+            std::fs::create_dir_all(stock.join("sessions/work")).unwrap();
+            std::fs::write(stock.join("session.json"), b"{\"stock\":true}").unwrap();
+            std::fs::write(stock.join("sessions/work/session.json"), b"{}").unwrap();
+            std::fs::set_permissions(stock, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        #[test]
+        fn apollo_root_aliasing_stock_root_is_refused() {
+            let _guard = crate::config::test_config_env_lock()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let tmp = TempRoot::new("alias");
+            let _env = XdgEnv::set(&tmp.0);
+            let config = tmp.0.join("config");
+            let stock = config.join("herdr");
+            seed_stock(&stock);
+            let before = hashes(&stock);
+            let own = config.join(app_dir_name());
+
+            for target in [
+                stock.clone(),
+                stock.join("sessions/work"),
+                config.join("missing"),
+            ] {
+                symlink(&target, &own).unwrap();
+                let err = ensure_private_roots().unwrap_err();
+                assert!(
+                    err.to_string()
+                        .contains("resolves to herdr's own directory"),
+                    "{}: {err}",
+                    target.display()
+                );
+                assert_eq!(mode(&stock), 0o755);
+                assert_eq!(hashes(&stock), before);
+                assert!(!config.join("missing").exists());
+                assert!(!tmp.0.join("state").exists(), "no root is created first");
+                std::fs::remove_file(&own).unwrap();
+            }
+
+            // A session dir that aliases a stock session dir.
+            std::fs::create_dir_all(own.join("sessions")).unwrap();
+            symlink(stock.join("sessions/work"), own.join("sessions/work")).unwrap();
+            std::env::set_var("HERDR_SESSION", "work");
+            let active = ensure_private_roots().unwrap_err();
+            std::env::remove_var("HERDR_SESSION");
+            assert!(
+                active.to_string().contains("herdr's own directory"),
+                "{active}"
+            );
+            for result in [
+                crate::session::stop_session(Some("work")).map(|_| ()),
+                crate::session::delete_session("work").map(|_| ()),
+            ] {
+                let err = result.unwrap_err();
+                assert!(err.contains("herdr's own directory"), "{err}");
+            }
+            assert!(own.join("sessions/work").is_symlink());
+            assert_eq!(mode(&stock), 0o755);
+            assert_eq!(hashes(&stock), before);
+        }
+
+        #[test]
+        fn private_roots_fresh_and_tightened() {
+            let tmp = TempRoot::new("private");
+            // SAFETY: geteuid has no preconditions.
+            let uid = unsafe { libc::geteuid() };
+
+            let fresh = tmp.0.join("fresh/apollo");
+            ensure_private_dir_for(&fresh, uid).unwrap();
+            assert_eq!(mode(&fresh), 0o700);
+
+            let open = tmp.0.join("open");
+            std::fs::create_dir(&open).unwrap();
+            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(ensure_private_dir_for(&open, uid + 1).is_err());
+            assert_eq!(mode(&open), 0o755);
+            ensure_private_dir_for(&open, uid).unwrap();
+            assert_eq!(mode(&open), 0o700);
+
+            let file = tmp.0.join("file");
+            std::fs::write(&file, b"x").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(ensure_private_dir_for(&file, uid).is_err());
+            assert_eq!(mode(&file), 0o644);
+        }
+
+        #[test]
+        fn ensure_private_roots_creates_both_roots_private() {
+            let _guard = crate::config::test_config_env_lock()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let tmp = TempRoot::new("both");
+            let _env = XdgEnv::set(&tmp.0);
+            std::fs::create_dir_all(config_dir()).unwrap();
+            std::fs::set_permissions(config_dir(), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            ensure_private_roots().unwrap();
+
+            assert_eq!(mode(&config_dir()), 0o700);
+            assert_eq!(mode(&state_dir()), 0o700);
+        }
+    }
 
     #[test]
     fn upsert_top_level_bool_replaces_existing_value() {

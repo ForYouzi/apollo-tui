@@ -1451,7 +1451,7 @@
         {
           "key": "worktrees.directory",
           "type": "string",
-          "default": "\"~/.herdr/worktrees\"",
+          "default": "\"~/.apollo/worktrees\"",
           "description": "Root directory under which Herdr creates <repo>/<branch-slug> checkouts."
         }
       ]

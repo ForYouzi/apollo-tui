@@ -229,7 +229,11 @@ fn lock_directory(file: &fs::File) -> io::Result<()> {
 }
 
 fn create_generation(root: &Path, now: SystemTime) -> io::Result<Generation> {
-    let parent = root.join(format!("herdr-kitty-files-{}", effective_uid()));
+    let parent = root.join(format!(
+        "{}-kitty-files-{}",
+        crate::brand::BIN_NAME,
+        effective_uid()
+    ));
     match DirBuilder::new().mode(0o700).create(&parent) {
         Ok(()) => fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -583,13 +587,68 @@ mod tests {
         assert!(generation_path.exists());
     }
 
+    /// Relative path, mode and bytes of every entry under `root`, sorted.
+    fn tree_snapshot(root: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
+        let mut entries = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                let meta = fs::symlink_metadata(&path).unwrap();
+                let bytes = if meta.is_file() {
+                    fs::read(&path).unwrap()
+                } else {
+                    Vec::new()
+                };
+                if meta.is_dir() {
+                    stack.push(path.clone());
+                }
+                let relative = path.strip_prefix(root).unwrap().to_path_buf();
+                entries.push((relative, meta.mode(), bytes));
+            }
+        }
+        entries.sort();
+        entries
+    }
+
+    #[test]
+    fn stock_graphics_dir_untouched() {
+        let scratch = private_directory(Path::new("/var/tmp")).unwrap();
+        let stock = scratch.join(format!("herdr-kitty-files-{}", effective_uid()));
+        DirBuilder::new().mode(0o700).create(&stock).unwrap();
+        let generation = stock.join(format!("{GENERATION_PREFIX}{:032x}", 7));
+        DirBuilder::new().mode(0o700).create(&generation).unwrap();
+        let image = generation.join("tty-graphics-protocol-0");
+        fs::write(&image, b"stock image").unwrap();
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o600)).unwrap();
+        // A stale generation that herdr's recovery would delete.
+        fs::File::open(&generation)
+            .unwrap()
+            .set_modified(SystemTime::now() - STALE_GRACE * 10)
+            .unwrap();
+        let before = tree_snapshot(&stock);
+
+        // The fixture removes the scratch tree on drop, even after a failed assertion.
+        let mut fixture = TestLedger {
+            ledger: Ledger::for_test(scratch.clone()),
+            scratch: scratch.clone(),
+        };
+        let probe = fixture.probe().expect("probe file");
+
+        let own = scratch.join(format!("apollo-kitty-files-{}", effective_uid()));
+        assert!(probe.starts_with(&own), "{}", probe.display());
+        assert_eq!(tree_snapshot(&stock), before);
+        fixture.cleanup();
+        assert_eq!(tree_snapshot(&stock), before);
+    }
+
     #[test]
     fn existing_parent_must_be_owned_private_directory_not_symlink() {
         use std::os::unix::fs::symlink;
         let fixture = test_ledger();
         let parent = fixture
             .scratch
-            .join(format!("herdr-kitty-files-{}", effective_uid()));
+            .join(format!("apollo-kitty-files-{}", effective_uid()));
         let destination = fixture.scratch.join("destination");
         fs::create_dir(&destination).unwrap();
         symlink(&destination, &parent).unwrap();
