@@ -28,6 +28,10 @@ pub struct SessionInfo {
     pub session_dir: String,
 }
 
+fn attach_usage() -> String {
+    format!("usage: {} session attach <name>", crate::brand::BIN_NAME)
+}
+
 pub fn configure_from_args(args: &[String]) -> Result<Vec<String>, String> {
     let mut cleaned = Vec::with_capacity(args.len());
     if let Some(program) = args.first() {
@@ -44,10 +48,10 @@ pub fn configure_from_args(args: &[String]) -> Result<Vec<String>, String> {
             return Ok(args.to_vec());
         }
         let Some(name) = args.get(3) else {
-            return Err("usage: herdr session attach <name>".to_string());
+            return Err(attach_usage());
         };
         if args.len() != 4 {
-            return Err("usage: herdr session attach <name>".to_string());
+            return Err(attach_usage());
         }
         apply_explicit_name(name)?;
         return Ok(cleaned);
@@ -103,7 +107,11 @@ pub fn active_name() -> Option<String> {
 }
 
 pub fn local_attach_command() -> String {
-    match active_name() {
+    attach_command_for(active_name().as_deref())
+}
+
+pub fn attach_command_for(name: Option<&str>) -> String {
+    match name {
         Some(name) => format!("{} session attach {name}", crate::brand::BIN_NAME),
         None => crate::brand::BIN_NAME.to_string(),
     }
@@ -349,7 +357,8 @@ fn exact_session_dir_for_delete(name: &str) -> Result<Option<PathBuf>, String> {
     // filesystems. Never probe its socket or delete it without an exact entry.
     match std::fs::symlink_metadata(sessions_dir.join(name)) {
         Ok(_) => Err(format!(
-            "session {name} does not match an exact session name; use the spelling shown by `herdr session list`"
+            "session {name} does not match an exact session name; use the spelling shown by `{} session list`",
+            crate::brand::BIN_NAME
         )),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err.to_string()),
@@ -935,6 +944,55 @@ mod tests {
         std::env::remove_var(SESSION_ENV_VAR);
         std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
         clear_explicit_session_for_test();
+    }
+
+    #[test]
+    fn session_attach_usage_errors_say_apollo() {
+        let _guard = env_lock().lock().unwrap();
+        std::env::remove_var(SESSION_ENV_VAR);
+        clear_explicit_session_for_test();
+
+        for args in [
+            &["apollo", "session", "attach"][..],
+            &["apollo", "session", "attach", "work", "extra"][..],
+        ] {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(
+                configure_from_args(&args).unwrap_err(),
+                "usage: apollo session attach <name>",
+                "{args:?}"
+            );
+        }
+        assert!(!explicit_session_requested());
+    }
+
+    #[test]
+    fn delete_case_mismatch_hint_says_apollo() {
+        let _guard = env_lock().lock().unwrap();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let config_home = std::env::temp_dir().join(format!(
+            "apollo-session-case-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&config_home).expect("fresh test config home");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        let sessions = crate::config::config_dir().join("sessions");
+        std::fs::create_dir_all(sessions.join("Work")).unwrap();
+        let case_insensitive = std::fs::symlink_metadata(sessions.join("work")).is_ok();
+
+        let result = delete_session("work");
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(&config_home);
+        if !case_insensitive {
+            // A case-sensitive filesystem has no mismatch to report.
+            return;
+        }
+        let err = result.unwrap_err();
+        assert!(err.contains("`apollo session list`"), "{err}");
     }
 
     #[test]

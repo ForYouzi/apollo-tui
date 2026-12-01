@@ -8,6 +8,9 @@ use tracing_subscriber::EnvFilter;
 
 const DEFAULT_MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 const DEFAULT_RETAINED_LOG_FILES: usize = 0;
+// Tracing targets use the crate name, which follows the binary name; the
+// ghostty-vt crate still logs under explicit `herdr::` targets.
+const DEFAULT_LOG_FILTER: &str = concat!(env!("CARGO_CRATE_NAME"), "=info,herdr=info");
 
 pub(crate) fn init_file_logging(file_name: &str) {
     let Ok(make_writer) = RotatingFileMakeWriter::new(
@@ -19,9 +22,8 @@ pub(crate) fn init_file_logging(file_name: &str) {
         return;
     };
 
-    // Tracing targets use the crate name, which follows the binary name.
-    let filter = EnvFilter::try_from_env("HERDR_LOG")
-        .unwrap_or_else(|_| EnvFilter::new(concat!(env!("CARGO_CRATE_NAME"), "=info")));
+    let filter =
+        EnvFilter::try_from_env("HERDR_LOG").unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER));
 
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -631,5 +633,31 @@ mod tests {
         assert!(!rotated_log_path(&path, 1).exists());
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn default_filter_keeps_apollo_and_ghostty_herdr_targets() {
+        let path = temp_log_path("default-filter");
+        let dir = path.parent().unwrap().to_path_buf();
+        fs::create_dir_all(&dir).unwrap();
+        let writer =
+            RotatingFileMakeWriter::new(dir.clone(), "herdr.log", DEFAULT_MAX_LOG_BYTES, 0)
+                .unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::new(DEFAULT_LOG_FILTER))
+            .with_writer(writer)
+            .with_ansi(false)
+            .with_target(true)
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("apollo crate event");
+            tracing::warn!(target: "herdr::pane_graphics_files", "ghostty-vt event");
+        });
+
+        let log = fs::read_to_string(&path).unwrap_or_default();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(log.contains("apollo crate event"), "{log}");
+        assert!(log.contains("ghostty-vt event"), "{log}");
     }
 }

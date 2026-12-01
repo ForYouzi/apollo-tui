@@ -222,23 +222,47 @@ fn run_handoff_import_server(_socket_path: &Path, _token: &str) -> io::Result<()
 }
 
 fn print_ready_message(api_socket: &Path, client_socket: &Path) {
-    let message = format!(
-        "herdr server running; you can use any herdr CLI command in another terminal.\n\
+    let message = ready_message(api_socket, client_socket);
+    // The launching terminal may already be gone; the server keeps running.
+    let _ = io::Write::write_all(&mut io::stderr(), message.as_bytes());
+}
+
+fn ready_message(api_socket: &Path, client_socket: &Path) -> String {
+    format!(
+        "{bin} server running; you can use any {bin} CLI command in another terminal.\n\
          api socket: {}\n\
          client socket: {}\n\
          logs: {}\n\
-         did you mean to open the Herdr TUI? run `herdr`; you do not need `herdr server`.\n",
+         did you mean to open the {product} TUI? run `{bin}`; you do not need `{bin} server`.\n",
         api_socket.display(),
         client_socket.display(),
         crate::session::data_dir()
             .join("herdr-server.log")
-            .display()
-    );
-    // The launching terminal may already be gone; the server keeps running.
-    let _ = io::Write::write_all(&mut io::stderr(), message.as_bytes());
+            .display(),
+        bin = crate::brand::BIN_NAME,
+        product = crate::brand::PRODUCT,
+    )
 }
 
 /// Initialize logging for the server process.
 fn init_logging() {
     crate::logging::init_file_logging("herdr-server.log");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_message_says_apollo() {
+        let message = ready_message(Path::new("/tmp/api.sock"), Path::new("/tmp/client.sock"));
+        assert!(
+            message.contains("run `apollo`; you do not need `apollo server`"),
+            "{message}"
+        );
+        assert!(message.starts_with("apollo server running;"), "{message}");
+        assert!(!message.contains("Herdr"), "{message}");
+        assert!(!message.contains("herdr "), "{message}");
+        assert!(!message.contains("`herdr"), "{message}");
+    }
 }

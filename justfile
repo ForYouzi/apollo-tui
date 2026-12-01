@@ -116,7 +116,7 @@ bench-api-fairness:
 # ~3-5 minute CPU comparison; downloads stable unless HERDR_PERF_BASELINE_BIN is set
 bench-release-smoke:
     cargo build --release --locked
-    scripts/release_perf_smoke.sh "${CARGO_TARGET_DIR:-target}/release/herdr"
+    scripts/release_perf_smoke.sh "${CARGO_TARGET_DIR:-target}/release/apollo"
 
 # Test public documentation snapshot and release lifecycle tooling
 docs-contract-test:

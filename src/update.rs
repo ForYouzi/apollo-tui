@@ -1084,9 +1084,10 @@ fn running_update_targets() -> Result<Vec<RunningUpdateTarget>, String> {
             name: None,
             label: socket_path.display().to_string(),
             stop_command: format!(
-                "{}={} herdr server stop",
+                "{}={} {}",
                 crate::api::SOCKET_PATH_ENV_VAR,
-                socket_path.display()
+                socket_path.display(),
+                crate::session::stop_command_for(None)
             ),
             attach_command: None,
             client_socket_path: crate::server::socket_paths::client_socket_path_from_overrides(
@@ -1113,11 +1114,11 @@ fn running_update_targets() -> Result<Vec<RunningUpdateTarget>, String> {
             } else {
                 Some(&session.name)
             }),
-            attach_command: Some(if session.default {
-                "herdr".to_string()
+            attach_command: Some(crate::session::attach_command_for(if session.default {
+                None
             } else {
-                format!("herdr session attach {}", session.name)
-            }),
+                Some(&session.name)
+            })),
             label: session.name.clone(),
             client_socket_path: crate::session::client_socket_path_for(if session.default {
                 None
@@ -3467,6 +3468,11 @@ mod tests {
         assert_eq!(targets[0].name, None);
         assert_eq!(targets[1].label, "work");
         assert_eq!(targets[1].name.as_deref(), Some("work"));
+        assert_eq!(targets[0].attach_command.as_deref(), Some("apollo"));
+        assert_eq!(
+            targets[1].attach_command.as_deref(),
+            Some("apollo session attach work")
+        );
     }
 
     #[test]
@@ -3521,6 +3527,11 @@ mod tests {
         assert!(targets[0]
             .stop_command
             .contains(crate::api::SOCKET_PATH_ENV_VAR));
+        assert!(
+            targets[0].stop_command.ends_with(" apollo server stop"),
+            "{}",
+            targets[0].stop_command
+        );
     }
 
     #[test]

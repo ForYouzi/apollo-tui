@@ -280,9 +280,10 @@ pub fn wait_for_server_socket(socket_path: &Path, timeout: Duration) -> io::Resu
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
         format!(
-            "server did not become ready within {}s (socket: {}). The background server may still be starting; try `herdr` again, or check {}",
+            "server did not become ready within {}s (socket: {}). The background server may still be starting; try `{}` again, or check {}",
             timeout.as_secs(),
             socket_path.display(),
+            crate::brand::BIN_NAME,
             crate::session::data_dir().join("herdr-server.log").display()
         ),
     ))
@@ -560,7 +561,9 @@ test "$sid" = "$$"
         // No listener — should time out.
         let result = wait_for_server_socket(&path, Duration::from_millis(50));
         assert!(result.is_err());
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let err = result.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(err.to_string().contains("try `apollo` again"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

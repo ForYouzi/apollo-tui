@@ -11,6 +11,7 @@ pub(crate) fn command() -> clap::Command {
 }
 
 pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
+    let command = || command().bin_name(format!("{} pane", crate::brand::BIN_NAME));
     let Some(name) = args.first() else {
         command().print_help()?;
         println!();

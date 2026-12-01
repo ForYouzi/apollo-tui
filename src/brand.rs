@@ -2,7 +2,16 @@
 
 pub const BIN_NAME: &str = "apollo";
 pub const APOLLO_VERSION: &str = "0.1.0";
-pub const PRODUCT: &str = "Apollo";
+
+/// The product name as a literal, for `concat!` in `&'static str` labels.
+macro_rules! product {
+    () => {
+        "Apollo"
+    };
+}
+pub(crate) use product;
+
+pub const PRODUCT: &str = product!();
 
 pub fn version_line() -> String {
     format!(
@@ -133,6 +142,16 @@ mod tests {
         literals
     }
 
+    /// A visible literal that names upstream Herdr instead of the brand.
+    fn names_herdr(literal: &str) -> bool {
+        literal.contains("Herdr") || literal.contains("herdr ") || literal.contains("`herdr")
+    }
+
+    /// A visible literal that spells the product instead of deriving it.
+    fn hardcodes_product(literal: &str) -> bool {
+        literal.contains(super::PRODUCT)
+    }
+
     #[test]
     fn visible_strings_have_no_herdr() {
         let files = [
@@ -155,11 +174,16 @@ mod tests {
                 include_str!("client/shell/machine_diagnostics.rs"),
             ),
             ("app/mod.rs", include_str!("app/mod.rs")),
+            (
+                "cli/notification_bindings.rs",
+                include_str!("cli/notification_bindings.rs"),
+            ),
+            ("cli/pane/bindings.rs", include_str!("cli/pane/bindings.rs")),
         ];
         let mut offenders = Vec::new();
         for (name, source) in files {
             for literal in string_literals(production_text(source)) {
-                if literal.contains("Herdr") || literal.contains("herdr ") {
+                if names_herdr(&literal) || hardcodes_product(&literal) {
                     offenders.push(format!("{name}: {literal:?}"));
                 }
             }
@@ -169,6 +193,14 @@ mod tests {
             "visible strings still name Herdr:\n{}",
             offenders.join("\n")
         );
+    }
+
+    #[test]
+    fn herdr_predicate_catches_backticked_bare_command() {
+        assert!(names_herdr("Run `herdr` to reattach"));
+        assert!(names_herdr("run herdr server"));
+        assert!(!names_herdr("herdr.sock"));
+        assert!(hardcodes_product("Use Apollo right-click menu"));
     }
 
     #[test]

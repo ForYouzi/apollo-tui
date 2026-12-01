@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
@@ -11,23 +12,33 @@ fn main() {
     emit_apollo_build_commit();
 }
 
-fn emit_apollo_build_commit() {
-    println!("cargo:rerun-if-changed=.git/HEAD");
-    println!("cargo:rerun-if-changed=.git/logs/HEAD");
-    if let Some(reference) = std::fs::read_to_string(".git/HEAD")
-        .ok()
-        .and_then(|head| head.strip_prefix("ref: ").map(|r| r.trim().to_string()))
-    {
-        println!("cargo:rerun-if-changed=.git/{reference}");
+fn git(args: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
     }
-    let commit = Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|sha| sha.trim().to_string())
-        .filter(|sha| !sha.is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
+    let text = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+fn emit_apollo_build_commit() {
+    // A linked worktree has a `.git` file, so ask git where HEAD and refs live.
+    // Relative answers are relative to the build script's cwd, the manifest dir.
+    if let Some(git_dir) = git(&["rev-parse", "--git-dir"]).map(PathBuf::from) {
+        let common_dir = git(&["rev-parse", "--git-common-dir"])
+            .map(PathBuf::from)
+            .unwrap_or_else(|| git_dir.clone());
+        let mut watched = vec![git_dir.join("HEAD"), git_dir.join("logs/HEAD")];
+        if let Some(reference) = std::fs::read_to_string(git_dir.join("HEAD"))
+            .ok()
+            .and_then(|head| head.strip_prefix("ref: ").map(|r| r.trim().to_string()))
+        {
+            watched.push(common_dir.join(reference));
+        }
+        for path in watched.iter().filter(|path| Path::new(path).exists()) {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+    let commit = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=APOLLO_BUILD_COMMIT={commit}");
 }

@@ -69,7 +69,7 @@ impl ClientContextMenuOverlay {
                     item("Zoom", Action::Zoom),
                     item(
                         if *right_click_passthrough {
-                            "Use Apollo right-click menu"
+                            concat!("Use ", crate::brand::product!(), " right-click menu")
                         } else {
                             "Send right-clicks to pane"
                         },
