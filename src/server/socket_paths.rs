@@ -118,6 +118,10 @@ mod tests {
 
     #[test]
     fn prepare_socket_path_removes_stale_socket() {
+        let _env_lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _roots = crate::config::TempAppRoot::new("socket");
         let dir = PathBuf::from(format!(
             "/tmp/hs-{}-{}",
             std::process::id(),
@@ -150,6 +154,10 @@ mod tests {
 
     #[test]
     fn prepare_socket_path_rejects_live_socket() {
+        let _env_lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _roots = crate::config::TempAppRoot::new("socket");
         let dir = PathBuf::from(format!(
             "/tmp/hl-{}-{}",
             std::process::id(),

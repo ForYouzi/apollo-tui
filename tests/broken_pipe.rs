@@ -26,6 +26,7 @@ fn run_with_closed_stdout(args: &[&str]) -> Output {
         .args(args)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_STATE_HOME", root.join("state"))
+        .env("HOME", &root)
         .stdout(closed_pipe_writer())
         .stderr(Stdio::piped())
         .output()

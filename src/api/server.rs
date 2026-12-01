@@ -1196,6 +1196,10 @@ mod tests {
     #[test]
     fn api_accept_thread_spawn_failure_removes_bound_socket() {
         let _guard = env_lock().lock().unwrap();
+        let _env_lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _roots = crate::config::TempAppRoot::new("socket");
         let dir = unique_test_path("api-accept-spawn-failure");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("herdr.sock");

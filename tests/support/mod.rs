@@ -104,6 +104,48 @@ pub fn herdr_server_pids_for_runtime_dir(runtime_dir: &Path) -> std::io::Result<
     Ok(pids)
 }
 
+/// Temp app roots for a spawned apollo: config, state and HOME under `root`.
+pub fn app_roots_env(root: &Path) -> [(&'static str, PathBuf); 3] {
+    [
+        ("XDG_CONFIG_HOME", root.join("config")),
+        ("XDG_STATE_HOME", root.join("state")),
+        ("HOME", root.join("home")),
+    ]
+}
+
+/// A fresh temp root for one apollo run's app dirs; removed on drop.
+pub struct AppRoot(pub PathBuf);
+
+impl AppRoot {
+    pub fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = PathBuf::from(format!(
+            "/tmp/apr-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("home")).unwrap();
+        Self(root)
+    }
+
+    pub fn env(&self) -> [(&'static str, PathBuf); 3] {
+        app_roots_env(&self.0)
+    }
+}
+
+impl Default for AppRoot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for AppRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The API socket apollo serves for `session` (None: default) under `config_home`.
 pub fn apollo_socket_path(config_home: &Path, session: Option<&str>) -> PathBuf {
     let app_dir = if cfg!(debug_assertions) {

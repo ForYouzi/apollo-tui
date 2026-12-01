@@ -76,7 +76,10 @@ fn staging_dir() -> PathBuf {
     let user_id = unsafe { libc::geteuid() };
     #[cfg(windows)]
     let user_id = std::process::id();
-    std::env::temp_dir().join(format!("herdr-clipboard-images-{user_id}"))
+    std::env::temp_dir().join(format!(
+        "{}-clipboard-images-{user_id}",
+        crate::brand::BIN_NAME
+    ))
 }
 
 fn ensure_staging_dir() -> io::Result<PathBuf> {
@@ -136,6 +139,38 @@ fn cleanup_stale(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn stock_staged_image_survives() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let temp = std::env::temp_dir().join(format!("apclip-{}", std::process::id()));
+        fs::create_dir_all(&temp).unwrap();
+        let _env = crate::config::TestEnv::set(&[("TMPDIR", Some(temp.as_os_str()))]);
+        let uid = unsafe { libc::geteuid() };
+        let stock = std::env::temp_dir().join(format!("herdr-clipboard-images-{uid}"));
+        fs::create_dir_all(&stock).unwrap();
+        let stale = stock.join("client-1-clipboard-1-0.png");
+        fs::write(&stale, b"stock image").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(SystemTime::now() - STAGED_CLIPBOARD_IMAGE_MAX_AGE * 2)
+            .unwrap();
+
+        let staged = stage(7, "png", b"apollo image").unwrap();
+
+        assert_eq!(
+            staged.path.parent().unwrap(),
+            std::env::temp_dir().join(format!("apollo-clipboard-images-{uid}"))
+        );
+        assert_eq!(fs::read(&stale).unwrap(), b"stock image");
+        drop(_env);
+        let _ = fs::remove_dir_all(&temp);
+    }
 
     #[test]
     fn sanitize_extension_accepts_known_image_extensions() {

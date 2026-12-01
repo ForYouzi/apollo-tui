@@ -48,6 +48,7 @@ pub(super) fn save_to_path(path: &Path, snapshot: &SessionSnapshot) -> std::io::
 
 fn save_json_to_path<T: serde::Serialize>(path: &Path, snapshot: &T) -> std::io::Result<()> {
     let target = resolve_write_target(path)?;
+    crate::config::refuse_stock_target(&target)?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -181,6 +182,42 @@ mod tests {
                 .as_nanos()
         );
         std::env::temp_dir().join(unique).join("session.json")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_refuses_link_into_stock_root() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = temp_session_path("stock-link")
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let _env = crate::config::TestEnv::app_roots(&root);
+        let stock = root.join("config/herdr");
+        let own = crate::config::config_dir();
+        std::fs::create_dir_all(&stock).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(stock.join("session.json"), b"stock").unwrap();
+        std::os::unix::fs::symlink(stock.join("session.json"), own.join("session.json")).unwrap();
+        std::os::unix::fs::symlink(stock.join("new.json"), own.join("history.json")).unwrap();
+
+        let linked = save_to_path(&own.join("session.json"), &empty_snapshot());
+        let dangling = save_to_path(&own.join("history.json"), &empty_snapshot());
+
+        assert!(linked
+            .unwrap_err()
+            .to_string()
+            .contains("herdr's own directory"));
+        assert!(dangling
+            .unwrap_err()
+            .to_string()
+            .contains("herdr's own directory"));
+        assert_eq!(std::fs::read(stock.join("session.json")).unwrap(), b"stock");
+        assert!(!stock.join("new.json").exists());
+        assert!(!stock.join("new.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn temp_session_paths(name: &str) -> (PathBuf, PathBuf) {

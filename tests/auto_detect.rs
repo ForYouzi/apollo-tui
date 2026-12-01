@@ -110,6 +110,7 @@ fn spawn_server(
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
     cmd.env("XDG_STATE_HOME", config_home.join("state"));
+    cmd.env("HOME", &config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
     cmd.env("HERDR_SOCKET_PATH", api_socket_path);
     cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
@@ -156,6 +157,7 @@ fn spawn_herdr_auto(
     // No subcommand → auto-detect launch.
     cmd.env("XDG_CONFIG_HOME", config_home);
     cmd.env("XDG_STATE_HOME", config_home.join("state"));
+    cmd.env("HOME", &config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
     cmd.env("HERDR_SOCKET_PATH", api_socket_path);
     cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
@@ -204,8 +206,9 @@ fn wait_for_log_contains(path: &Path, needle: &str, timeout: Duration) {
 }
 
 fn run_cli(socket_path: &Path, args: &[&str]) -> std::process::Output {
+    let roots = support::AppRoot::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
-    command.args(args);
+    command.args(args).envs(roots.env());
     command.env("HERDR_SOCKET_PATH", socket_path);
     command.output().unwrap()
 }
@@ -264,6 +267,7 @@ fn session_attach_without_terminal_leaves_no_session() {
             .args(args)
             .env("XDG_CONFIG_HOME", &config_home)
             .env("XDG_STATE_HOME", config_home.join("state"))
+            .env("HOME", &config_home)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
             .env_remove("HERDR_CONFIG_PATH")
             .env_remove("HERDR_ENV")
@@ -609,6 +613,7 @@ fn auto_detect_default_socket_path_from_config_dir() {
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", &config_home);
     cmd.env("XDG_STATE_HOME", config_home.join("state"));
+    cmd.env("HOME", &config_home);
     cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
@@ -718,6 +723,7 @@ fn auto_detect_respects_nested_guard_before_auto_attach() {
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("HOME", &config_home)
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("HERDR_SOCKET_PATH", &api_socket)
         .env_remove("HERDR_CLIENT_SOCKET_PATH")

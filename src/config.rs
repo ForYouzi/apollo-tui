@@ -41,7 +41,7 @@ pub use self::{
 pub(crate) use self::keybinds::parse_key_combo;
 pub(crate) use self::write::{update_file_at, write_edit, ConfigEdit};
 pub(crate) use self::{
-    io::{ensure_private_roots, refuse_stock_alias, upsert_top_level_bool},
+    io::{ensure_private_roots, refuse_stock_alias, refuse_stock_target, upsert_top_level_bool},
     tab_bar::{
         parse_tab_bar_datetime_format, tab_bar_right_diagnostics,
         MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS, MAX_TAB_BAR_COMMAND_TIMEOUT_SECONDS,
@@ -88,6 +88,79 @@ pub(crate) fn app_dir_name() -> &'static str {
 pub(crate) fn test_config_env_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+/// Sets or removes environment variables for a test; restores them on drop.
+/// Hold `test_config_env_lock` while it lives.
+#[cfg(test)]
+pub(crate) struct TestEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+#[cfg(test)]
+impl TestEnv {
+    pub(crate) fn set(vars: &[(&'static str, Option<&std::ffi::OsStr>)]) -> Self {
+        let saved = vars
+            .iter()
+            .map(|(key, _)| (*key, std::env::var_os(key)))
+            .collect();
+        for (key, value) in vars {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        Self(saved)
+    }
+
+    /// Temp app roots: config, state and HOME all under `root`.
+    pub(crate) fn app_roots(root: &std::path::Path) -> Self {
+        let (config, state, home) = (root.join("config"), root.join("state"), root.join("home"));
+        Self::set(&[
+            ("XDG_CONFIG_HOME", Some(config.as_os_str())),
+            ("XDG_STATE_HOME", Some(state.as_os_str())),
+            ("HOME", Some(home.as_os_str())),
+        ])
+    }
+}
+
+/// A fresh temp dir holding a test's app roots (and HOME); env restored and
+/// dir removed on drop. Hold `test_config_env_lock` while it lives.
+#[cfg(test)]
+pub(crate) struct TempAppRoot {
+    _env: TestEnv,
+    pub(crate) root: std::path::PathBuf,
+}
+
+#[cfg(test)]
+impl TempAppRoot {
+    pub(crate) fn new(name: &str) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("apollo-unit-roots-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Self {
+            _env: TestEnv::app_roots(&root),
+            root,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TempAppRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        for (key, value) in self.0.iter().rev() {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
 }
 
 impl Config {

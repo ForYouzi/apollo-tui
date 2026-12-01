@@ -129,6 +129,7 @@ async fn host_shutdown_saves_layout_before_releasing_delay_lock() {
             .args(["--session", "shutdown", "server"])
             .env("XDG_CONFIG_HOME", &base)
             .env("XDG_STATE_HOME", &base)
+            .env("HOME", &base)
             .env("XDG_RUNTIME_DIR", &base)
             .env("HERDR_CONFIG_PATH", &config)
             .env_remove("HERDR_SOCKET_PATH")

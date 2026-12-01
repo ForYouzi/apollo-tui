@@ -93,6 +93,7 @@ fn spawn_server(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config);
     cmd.env("XDG_STATE_HOME", config.join("state"));
+    cmd.env("HOME", config);
     cmd.env("XDG_RUNTIME_DIR", runtime);
     cmd.env("HERDR_SOCKET_PATH", api);
     cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
@@ -123,6 +124,7 @@ fn spawn_client(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
     cmd.env("HERDR_DISABLE_SOUND", "1");
     cmd.env("XDG_CONFIG_HOME", config);
     cmd.env("XDG_STATE_HOME", config.join("state"));
+    cmd.env("HOME", config);
     cmd.env("XDG_RUNTIME_DIR", runtime);
     cmd.env("HERDR_SOCKET_PATH", api);
     cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");

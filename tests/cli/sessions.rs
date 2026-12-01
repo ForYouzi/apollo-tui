@@ -236,6 +236,7 @@ fn dead_server_cli_reports_one_session_aware_json_line() {
         .args(["workspace", "create"])
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("HOME", &config_home)
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("HERDR_SOCKET_PATH", &stale_socket)
         .env("HERDR_SESSION", "unrelated")
@@ -270,6 +271,8 @@ fn integration_commands_run_locally_when_server_is_missing() {
         .args(["workspace", "list"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
+        .env("XDG_CONFIG_HOME", home_dir.join(".config"))
+        .env("XDG_STATE_HOME", home_dir.join(".local/state"))
         .output()
         .unwrap();
     assert_eq!(workspace_list.status.code(), Some(1));
@@ -278,6 +281,8 @@ fn integration_commands_run_locally_when_server_is_missing() {
         .args(["integration", "install", "pi"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
+        .env("XDG_CONFIG_HOME", home_dir.join(".config"))
+        .env("XDG_STATE_HOME", home_dir.join(".local/state"))
         .output()
         .unwrap();
     assert_eq!(integration_install.status.code(), Some(0));
@@ -290,6 +295,8 @@ fn integration_commands_run_locally_when_server_is_missing() {
         .args(["integration", "status"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
+        .env("XDG_CONFIG_HOME", home_dir.join(".config"))
+        .env("XDG_STATE_HOME", home_dir.join(".local/state"))
         .output()
         .unwrap();
     assert_eq!(integration_status.status.code(), Some(0));
@@ -301,6 +308,8 @@ fn integration_commands_run_locally_when_server_is_missing() {
         .args(["integration", "uninstall", "pi"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
+        .env("XDG_CONFIG_HOME", home_dir.join(".config"))
+        .env("XDG_STATE_HOME", home_dir.join(".local/state"))
         .output()
         .unwrap();
     assert_eq!(integration_uninstall.status.code(), Some(0));
@@ -333,6 +342,8 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
         .args(["integration", "status", "--outdated-only"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
+        .env("XDG_CONFIG_HOME", home_dir.join(".config"))
+        .env("XDG_STATE_HOME", home_dir.join(".local/state"))
         .output()
         .unwrap();
 
@@ -359,6 +370,8 @@ fn integration_status_rejects_unknown_flags() {
         .args(["integration", "status", "--wat"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
+        .env("XDG_CONFIG_HOME", home_dir.join(".config"))
+        .env("XDG_STATE_HOME", home_dir.join(".local/state"))
         .output()
         .unwrap();
 

@@ -115,6 +115,9 @@ pub(crate) fn ensure_private_roots() -> std::io::Result<()> {
         for dir in dirs.iter().chain([&crate::session::data_dir()]) {
             refuse_stock_alias(dir)?;
         }
+        // shortcut: the check and the create are not atomic; a link swapped in
+        // between them is not caught. Single-user trust, as upstream; upgrade
+        // with openat/O_NOFOLLOW walks if an adversary can write these parents.
         // SAFETY: geteuid has no preconditions.
         let uid = unsafe { libc::geteuid() };
         for dir in &dirs {
@@ -124,7 +127,8 @@ pub(crate) fn ensure_private_roots() -> std::io::Result<()> {
     Ok(())
 }
 
-/// herdr's own roots: the XDG and home config and state dirs, release and dev.
+/// herdr's own roots, matching its `platform_*_dir`: the XDG, home and
+/// temp-dir config and state dirs, release and dev.
 #[cfg(unix)]
 fn stock_roots() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -134,48 +138,84 @@ fn stock_roots() -> Vec<PathBuf> {
         home.as_ref().map(|home| home.join(".config")),
         home.as_ref().map(|home| home.join(".local/state")),
     ];
+    let temp = std::env::temp_dir();
     bases
         .into_iter()
         .flatten()
         .flat_map(|base| [base.join("herdr"), base.join("herdr-dev")])
+        .chain(["herdr", "herdr-dev", "herdr-state", "herdr-dev-state"].map(|name| temp.join(name)))
         .collect()
 }
 
-/// The real path of `dir`: its deepest existing ancestor resolved, plus the
-/// missing tail. `None` when a link on the way does not resolve.
+/// The real path `path` names: existing parts resolved, dangling links
+/// followed to their targets, and a missing tail appended. The flag is set
+/// when a dangling link was followed. `None` on a link loop.
 #[cfg(unix)]
-fn resolve_existing_prefix(dir: &Path) -> Option<PathBuf> {
-    let mut existing = dir;
-    let mut tail = Vec::new();
-    loop {
-        match std::fs::canonicalize(existing) {
-            Ok(real) => return Some(tail.iter().rev().fold(real, |path, name| path.join(name))),
-            Err(_) if std::fs::symlink_metadata(existing).is_ok() => return None,
-            Err(_) => {}
-        }
-        tail.push(existing.file_name()?);
-        existing = existing.parent()?;
+fn resolve_path(path: &Path, depth: u8) -> Option<(PathBuf, bool)> {
+    if depth > 32 {
+        return None;
     }
+    let path = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return Some((real, false));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if !meta.file_type().is_symlink() {
+            return None;
+        }
+        let link = std::fs::read_link(path).ok()?;
+        let target = match path.parent() {
+            Some(parent) if link.is_relative() => parent.join(link),
+            _ => link,
+        };
+        return resolve_path(&target, depth + 1).map(|(real, _)| (real, true));
+    }
+    let (parent, dangling) = resolve_path(path.parent()?, depth + 1)?;
+    Some((parent.join(path.file_name()?), dangling))
+}
+
+#[cfg(unix)]
+fn is_stock_path(real: &Path) -> bool {
+    stock_roots()
+        .iter()
+        .filter_map(|stock| resolve_path(stock, 0))
+        .any(|(stock, _)| real.starts_with(stock))
+}
+
+#[cfg(unix)]
+fn refuse_herdr(path: &Path) -> std::io::Error {
+    std::io::Error::other(format!(
+        "{} resolves to herdr's own directory; refusing",
+        path.display()
+    ))
 }
 
 /// Errors when `dir` is, or is inside, one of herdr's roots, or goes through a
 /// dangling link. Never creates, changes or opens anything.
 #[cfg(unix)]
 pub(crate) fn refuse_stock_alias(dir: &Path) -> std::io::Result<()> {
-    let refuse = || {
-        std::io::Error::other(format!(
-            "{} resolves to herdr's own directory; refusing",
-            dir.display()
-        ))
-    };
-    let real = resolve_existing_prefix(dir).ok_or_else(refuse)?;
-    let aliased = stock_roots()
-        .iter()
-        .filter_map(|stock| resolve_existing_prefix(stock))
-        .any(|stock| real.starts_with(stock));
-    if aliased {
-        return Err(refuse());
+    match resolve_path(dir, 0) {
+        Some((real, false)) if !is_stock_path(&real) => Ok(()),
+        _ => Err(refuse_herdr(dir)),
     }
+}
+
+/// Errors when the file a write, bind or connect at `path` would reach is in
+/// herdr's roots. Dangling links are followed, as a save through them would be.
+#[cfg(unix)]
+pub(crate) fn refuse_stock_target(path: &Path) -> std::io::Result<()> {
+    match resolve_path(path, 0) {
+        Some((real, _)) if !is_stock_path(&real) => Ok(()),
+        _ => Err(refuse_herdr(path)),
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn refuse_stock_target(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -185,7 +225,7 @@ pub(crate) fn refuse_stock_alias(_dir: &Path) -> std::io::Result<()> {
 }
 
 /// Creates `dir` 0700 if missing, refuses one that is not a directory owned by
-/// `uid`, and tightens a group- or world-accessible one to 0700.
+/// `uid`, and sets any other mode to exactly 0700.
 #[cfg(unix)]
 pub(crate) fn ensure_private_dir_for(dir: &Path, uid: u32) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -201,7 +241,7 @@ pub(crate) fn ensure_private_dir_for(dir: &Path, uid: u32) -> std::io::Result<()
             dir.display()
         )));
     }
-    if meta.mode() & 0o077 != 0 {
+    if meta.mode() & 0o777 != 0o700 {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
@@ -897,29 +937,12 @@ mod tests {
             }
         }
 
-        /// Points the app roots at `root`; restores the caller's env on drop.
-        struct XdgEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-
-        impl XdgEnv {
-            fn set(root: &Path) -> Self {
-                let keys = ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "HERDR_SESSION"];
-                let saved = keys.map(|key| (key, std::env::var_os(key))).to_vec();
-                std::env::set_var("XDG_CONFIG_HOME", root.join("config"));
-                std::env::set_var("XDG_STATE_HOME", root.join("state"));
-                std::env::remove_var("HERDR_SESSION");
-                Self(saved)
-            }
-        }
-
-        impl Drop for XdgEnv {
-            fn drop(&mut self) {
-                for (key, value) in &self.0 {
-                    match value {
-                        Some(value) => std::env::set_var(key, value),
-                        None => std::env::remove_var(key),
-                    }
-                }
-            }
+        /// Temp app roots under `root`, with no session selected.
+        fn app_env(root: &Path) -> [crate::config::TestEnv; 2] {
+            [
+                crate::config::TestEnv::app_roots(root),
+                crate::config::TestEnv::set(&[("HERDR_SESSION", None)]),
+            ]
         }
 
         fn mode(path: &Path) -> u32 {
@@ -962,7 +985,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let tmp = TempRoot::new("alias");
-            let _env = XdgEnv::set(&tmp.0);
+            let _env = app_env(&tmp.0);
             let config = tmp.0.join("config");
             let stock = config.join("herdr");
             seed_stock(&stock);
@@ -992,9 +1015,9 @@ mod tests {
             // A session dir that aliases a stock session dir.
             std::fs::create_dir_all(own.join("sessions")).unwrap();
             symlink(stock.join("sessions/work"), own.join("sessions/work")).unwrap();
-            std::env::set_var("HERDR_SESSION", "work");
+            let session = crate::config::TestEnv::set(&[("HERDR_SESSION", Some("work".as_ref()))]);
             let active = ensure_private_roots().unwrap_err();
-            std::env::remove_var("HERDR_SESSION");
+            drop(session);
             assert!(
                 active.to_string().contains("herdr's own directory"),
                 "{active}"
@@ -1009,6 +1032,103 @@ mod tests {
             assert!(own.join("sessions/work").is_symlink());
             assert_eq!(mode(&stock), 0o755);
             assert_eq!(hashes(&stock), before);
+        }
+
+        #[test]
+        fn dangling_stock_link_counts_as_stock_root() {
+            let _guard = crate::config::test_config_env_lock()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let tmp = TempRoot::new("stock-link");
+            let _env = app_env(&tmp.0);
+            let config = tmp.0.join("config");
+            std::fs::create_dir_all(&config).unwrap();
+            // herdr's root points at apollo's, which does not exist yet.
+            symlink(config.join(app_dir_name()), config.join("herdr")).unwrap();
+
+            let err = ensure_private_roots().unwrap_err();
+
+            assert!(err.to_string().contains("herdr's own directory"), "{err}");
+            assert!(!config.join(app_dir_name()).exists());
+            assert!(!tmp.0.join("state").exists());
+        }
+
+        #[test]
+        fn stock_temp_fallbacks_are_stock_roots() {
+            let _guard = crate::config::test_config_env_lock()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let tmp = TempRoot::new("temp-fallback");
+            let temp = tmp.0.join("tmp");
+            std::fs::create_dir_all(&temp).unwrap();
+            let _env = crate::config::TestEnv::set(&[
+                ("XDG_CONFIG_HOME", None),
+                ("XDG_STATE_HOME", None),
+                ("HOME", None),
+                ("TMPDIR", Some(temp.as_os_str())),
+            ]);
+            let temp = std::env::temp_dir();
+
+            let roots = stock_roots();
+            for name in ["herdr", "herdr-dev", "herdr-state", "herdr-dev-state"] {
+                assert!(roots.contains(&temp.join(name)), "{name}: {roots:?}");
+            }
+
+            let stock = temp.join("herdr-dev-state");
+            std::fs::create_dir_all(&stock).unwrap();
+            std::fs::set_permissions(&stock, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let own = temp.join(app_dir_name());
+            symlink(&stock, &own).unwrap();
+            let err = refuse_stock_alias(&own).unwrap_err();
+            assert!(err.to_string().contains("herdr's own directory"), "{err}");
+            assert_eq!(mode(&stock), 0o755);
+        }
+
+        #[test]
+        fn stock_write_targets_are_refused() {
+            let _guard = crate::config::test_config_env_lock()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let tmp = TempRoot::new("targets");
+            let _env = app_env(&tmp.0);
+            let config = tmp.0.join("config");
+            let stock = config.join("herdr");
+            seed_stock(&stock);
+            let before = hashes(&stock);
+            let own = config.join(app_dir_name());
+            std::fs::create_dir_all(&own).unwrap();
+
+            symlink(stock.join("session.json"), own.join("linked.json")).unwrap();
+            symlink(stock.join("new.json"), own.join("dangling.json")).unwrap();
+            symlink(&stock, own.join("linked-dir")).unwrap();
+            for target in [
+                own.join("linked.json"),
+                own.join("dangling.json"),
+                own.join("linked-dir/fresh.sock"),
+            ] {
+                let err = refuse_stock_target(&target).unwrap_err();
+                assert!(
+                    err.to_string().contains("herdr's own directory"),
+                    "{}: {err}",
+                    target.display()
+                );
+            }
+            refuse_stock_target(&own.join("session.json")).unwrap();
+            assert_eq!(hashes(&stock), before);
+        }
+
+        #[test]
+        fn private_dir_mode_is_exactly_0700() {
+            let tmp = TempRoot::new("exact");
+            // SAFETY: geteuid has no preconditions.
+            let uid = unsafe { libc::geteuid() };
+            for start in [0o500, 0o300, 0o710] {
+                let dir = tmp.0.join(format!("root-{start:o}"));
+                std::fs::create_dir(&dir).unwrap();
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(start)).unwrap();
+                ensure_private_dir_for(&dir, uid).unwrap();
+                assert_eq!(mode(&dir), 0o700, "{start:o}");
+            }
         }
 
         #[test]
@@ -1042,7 +1162,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let tmp = TempRoot::new("both");
-            let _env = XdgEnv::set(&tmp.0);
+            let _env = app_env(&tmp.0);
             std::fs::create_dir_all(config_dir()).unwrap();
             std::fs::set_permissions(config_dir(), std::fs::Permissions::from_mode(0o755)).unwrap();
 

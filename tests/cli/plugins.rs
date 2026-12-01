@@ -566,6 +566,7 @@ fn plugin_update_does_not_resurrect_a_plugin_unlinked_during_build() {
         ])
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("HOME", &config_home)
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("GIT_CONFIG_GLOBAL", &git_config)
         .env_remove("HERDR_SOCKET_PATH")

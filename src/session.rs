@@ -88,7 +88,9 @@ pub fn configure_from_args(args: &[String]) -> Result<Vec<String>, String> {
     } else if std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR).is_some() {
         EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
     } else if let Ok(session) = std::env::var(SESSION_ENV_VAR) {
-        if normalize_name(&session)?.is_none() {
+        let session = normalize_name(&session)?;
+        ensure_socket_fits(session.as_deref())?;
+        if session.is_none() {
             std::env::remove_var(SESSION_ENV_VAR);
         }
         EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
@@ -216,9 +218,36 @@ fn refuse_stock_session(name: Option<&str>) -> Result<(), String> {
     crate::config::refuse_stock_alias(&data_dir_for(name)).map_err(|err| err.to_string())
 }
 
+/// The `sessions` dir, refused before it is read when it resolves into herdr's.
+fn checked_sessions_dir() -> std::io::Result<PathBuf> {
+    let dir = crate::config::config_dir().join("sessions");
+    crate::config::refuse_stock_alias(&dir)?;
+    Ok(dir)
+}
+
+/// The session dir a `session stop|delete <name>` command will touch, so it
+/// can be checked before any app root is created or changed.
+pub fn named_target_dir(args: &[String]) -> Option<PathBuf> {
+    if args.get(1).map(String::as_str) != Some("session")
+        || !matches!(args.get(2).map(String::as_str), Some("stop" | "delete"))
+    {
+        return None;
+    }
+    let mut options_ended = false;
+    let name = args[3..].iter().find(|arg| {
+        if !options_ended && *arg == "--" {
+            options_ended = true;
+            return false;
+        }
+        options_ended || *arg != "--json"
+    })?;
+    let name = parse_target_name(name).ok()?;
+    Some(data_dir_for(name.as_deref()))
+}
+
 pub fn list_sessions() -> std::io::Result<Vec<SessionInfo>> {
+    let sessions_dir = checked_sessions_dir()?;
     let mut sessions = vec![session_info(None)];
-    let sessions_dir = crate::config::config_dir().join("sessions");
     let entries = match std::fs::read_dir(&sessions_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(sessions),
@@ -348,6 +377,9 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
         return Ok(session_info(Some(name)));
     };
     refuse_stock_session(Some(name))?;
+    // shortcut: a delete that lands in the live-handoff gap (old server's socket
+    // removed, new one not yet bound) sees a stopped session; upstream herdr
+    // behaves the same. Upgrade with a session lock if that window matters.
     let socket_path = dir.join("herdr.sock");
     if is_running_at(&socket_path) {
         return Err(format!(
@@ -363,7 +395,7 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
 }
 
 fn exact_session_dir_for_delete(name: &str) -> Result<Option<PathBuf>, String> {
-    let sessions_dir = crate::config::config_dir().join("sessions");
+    let sessions_dir = checked_sessions_dir().map_err(|err| err.to_string())?;
     let entries = match std::fs::read_dir(&sessions_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -941,8 +973,8 @@ mod tests {
     #[test]
     fn env_default_session_name_uses_default_path() {
         let _guard = env_lock().lock().unwrap();
-        let config_home =
-            std::env::temp_dir().join(format!("herdr-env-session-default-{}", std::process::id()));
+        // A short root: the macOS temp dir would push the client socket past 103 bytes.
+        let config_home = PathBuf::from(format!("/tmp/aps-env-default-{}", std::process::id()));
         std::env::set_var("XDG_CONFIG_HOME", &config_home);
         std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
         std::env::set_var(SESSION_ENV_VAR, DEFAULT_SESSION_NAME);
@@ -1246,6 +1278,61 @@ mod tests {
             err.contains("longer than 103 bytes") && err.contains("herdr-client.sock"),
             "{err}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_refuses_socket_link_into_stock_root() {
+        let _guard = env_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let root = PathBuf::from(format!("/tmp/apstop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _env = crate::config::TestEnv::app_roots(&root);
+        let _session = crate::config::TestEnv::set(&[(SESSION_ENV_VAR, None)]);
+        clear_explicit_session_for_test();
+        let stock = root.join("config/herdr");
+        std::fs::create_dir_all(&stock).unwrap();
+        std::fs::create_dir_all(data_dir_for(None)).unwrap();
+        let stock_socket = stock.join("herdr.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&stock_socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        std::os::unix::fs::symlink(&stock_socket, api_socket_path_for(None)).unwrap();
+
+        let err = stop_session_with_timeout(None, Duration::from_millis(200)).unwrap_err();
+
+        assert!(err.contains("herdr's own directory"), "{err}");
+        assert_eq!(
+            listener.accept().map(|_| ()).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_sessions_dir_is_refused() {
+        let _guard = env_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let root = PathBuf::from(format!("/tmp/aplist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _env = crate::config::TestEnv::app_roots(&root);
+        let _session = crate::config::TestEnv::set(&[(SESSION_ENV_VAR, None)]);
+        clear_explicit_session_for_test();
+        let stock_sessions = root.join("config/herdr/sessions");
+        std::fs::create_dir_all(stock_sessions.join("stocksecret")).unwrap();
+        std::fs::create_dir_all(data_dir_for(None)).unwrap();
+        std::os::unix::fs::symlink(&stock_sessions, data_dir_for(None).join("sessions")).unwrap();
+
+        let listed = list_sessions();
+        let deleted = delete_session("stocksecret");
+
+        let err = listed.unwrap_err().to_string();
+        assert!(
+            err.contains("herdr's own directory") && !err.contains("stocksecret"),
+            "{err}"
+        );
+        assert!(deleted.unwrap_err().contains("herdr's own directory"));
+        assert!(stock_sessions.join("stocksecret").is_dir());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -3999,6 +3999,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn bridge_socket_is_user_only() {
+        let _env_lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _roots = crate::config::TempAppRoot::new("socket");
         use std::os::unix::fs::PermissionsExt;
 
         let socket = std::env::temp_dir().join(format!(
@@ -4107,6 +4111,10 @@ mod tests {
 
     #[test]
     fn bridge_drop_while_waiting_for_client_is_bounded() {
+        let _env_lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _roots = crate::config::TempAppRoot::new("socket");
         let socket = local_forward_socket_path("drop-test", "default");
         let remote_herdr = RemoteHerdr::for_platform(RemotePlatform {
             os: "linux",
@@ -4445,6 +4453,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn endpoint_probe_preserves_setup_ssh_options() {
+        let _env_lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _roots = crate::config::TempAppRoot::new("socket");
         let managed_config = write_managed_ssh_config("example").expect("write managed config");
         let marker = managed_config
             .options

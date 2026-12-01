@@ -131,6 +131,7 @@ fn server_restores_while_git_metadata_is_blocked() {
             .arg("server")
             .env("XDG_CONFIG_HOME", &config_home)
             .env("XDG_STATE_HOME", config_home.join("state"))
+            .env("HOME", &config_home)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
             .env("HERDR_SOCKET_PATH", &socket_path)
             .env("SHELL", "/bin/sh")

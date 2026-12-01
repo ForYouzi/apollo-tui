@@ -1118,30 +1118,6 @@ mod tests {
         std::env::temp_dir().join(unique).join("config.toml")
     }
 
-    /// Points the app roots at a test's temp dir; restores the caller's env on drop.
-    struct TempAppRoots(Vec<(&'static str, Option<std::ffi::OsString>)>);
-
-    impl TempAppRoots {
-        fn at(dir: &std::path::Path) -> Self {
-            let keys = ["XDG_CONFIG_HOME", "XDG_STATE_HOME"];
-            let saved = keys.map(|key| (key, std::env::var_os(key))).to_vec();
-            std::env::set_var("XDG_CONFIG_HOME", dir.join("config-home"));
-            std::env::set_var("XDG_STATE_HOME", dir.join("state-home"));
-            Self(saved)
-        }
-    }
-
-    impl Drop for TempAppRoots {
-        fn drop(&mut self) {
-            for (key, value) in &self.0 {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
-
     fn restore_xdg_state_home(original: Option<std::ffi::OsString>) {
         if let Some(value) = original {
             std::env::set_var("XDG_STATE_HOME", value);
@@ -1609,7 +1585,7 @@ mod tests {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("startup-preview-update-available");
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-        let _roots = TempAppRoots::at(path.parent().unwrap());
+        let _roots = crate::config::TestEnv::app_roots(path.parent().unwrap());
 
         // Use a bogus far-future version so preview=true regardless of current binary version.
         crate::release_notes::save_pending("99.99.99", "### Changed\n- One").unwrap();
@@ -1635,7 +1611,7 @@ mod tests {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("update-ready-refreshes-release-notes");
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-        let _roots = TempAppRoots::at(path.parent().unwrap());
+        let _roots = crate::config::TestEnv::app_roots(path.parent().unwrap());
         let mut app = test_app();
         assert!(app.state.latest_release_notes.is_none());
 
@@ -1663,7 +1639,7 @@ mod tests {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("release-notes-dismiss-persistence");
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-        let _roots = TempAppRoots::at(path.parent().unwrap());
+        let _roots = crate::config::TestEnv::app_roots(path.parent().unwrap());
 
         let dismiss = |app: &mut App, version: &str| {
             let response = app.handle_api_request(crate::api::schema::Request {
@@ -1705,7 +1681,7 @@ mod tests {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("startup-stale-update-notes");
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-        let _roots = TempAppRoots::at(path.parent().unwrap());
+        let _roots = crate::config::TestEnv::app_roots(path.parent().unwrap());
 
         crate::release_notes::save_pending("0.4.9", "### Changed\n- One").unwrap();
 
@@ -1723,7 +1699,7 @@ mod tests {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("startup-pending-release-notes-no-auto-open");
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-        let _roots = TempAppRoots::at(path.parent().unwrap());
+        let _roots = crate::config::TestEnv::app_roots(path.parent().unwrap());
 
         crate::release_notes::save_pending(env!("CARGO_PKG_VERSION"), "### Changed\n- One")
             .unwrap();
@@ -1755,7 +1731,7 @@ mod tests {
         let state_home = path.parent().unwrap().join("state");
         let original_xdg_state_home = std::env::var_os("XDG_STATE_HOME");
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-        let _roots = TempAppRoots::at(path.parent().unwrap());
+        let _roots = crate::config::TestEnv::app_roots(path.parent().unwrap());
         std::env::set_var("XDG_STATE_HOME", &state_home);
 
         crate::release_notes::save_pending(env!("CARGO_PKG_VERSION"), "### Changed\n- One")

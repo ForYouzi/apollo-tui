@@ -17,6 +17,7 @@ fn capture(args: &[&str], response: Value) -> Capture {
         .env("HERDR_SOCKET_PATH", &socket)
         .env("XDG_CONFIG_HOME", &base)
         .env("XDG_STATE_HOME", base.join("state"))
+        .env("HOME", &base)
         .env("XDG_RUNTIME_DIR", &base)
         .env_remove("HERDR_CLIENT_SOCKET_PATH")
         .env_remove("HERDR_ENV")

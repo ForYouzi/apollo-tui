@@ -41,6 +41,8 @@ pub(crate) fn connect_local_stream(path: &Path) -> io::Result<LocalStream> {
     {
         use interprocess::local_socket::{prelude::*, GenericFilePath};
 
+        crate::config::refuse_stock_target(path)?;
+
         let name = path.to_fs_name::<GenericFilePath>()?;
         LocalStream::connect(name)
     }
@@ -62,6 +64,8 @@ pub(crate) fn connect_local_stream_cancellable(
 ) -> io::Result<LocalStream> {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
+    #[cfg(unix)]
+    crate::config::refuse_stock_target(path)?;
     loop {
         if stopped.load(Ordering::Acquire) {
             return Err(io::Error::new(
@@ -130,6 +134,7 @@ pub(crate) fn prepare_socket_path(
     busy_message: impl FnOnce(&Path) -> String,
 ) -> io::Result<()> {
     crate::config::ensure_private_roots()?;
+    crate::config::refuse_stock_target(path)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -378,6 +383,52 @@ mod tests {
     use interprocess::local_socket::traits::Listener as _;
     #[cfg(windows)]
     use std::path::PathBuf;
+
+    #[cfg(unix)]
+    #[test]
+    fn stock_socket_targets_are_refused() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = std::path::PathBuf::from(format!("/tmp/apipc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _env = crate::config::TestEnv::app_roots(&root);
+        let stock = root.join("config/herdr");
+        let own = crate::config::config_dir();
+        std::fs::create_dir_all(&stock).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let stock_socket = stock.join("herdr.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&stock_socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let link = own.join("herdr.sock");
+        std::os::unix::fs::symlink(&stock_socket, &link).unwrap();
+
+        let connect = connect_local_stream(&link);
+        let cancellable = connect_local_stream_cancellable(
+            &link,
+            &std::sync::atomic::AtomicBool::new(false),
+            std::time::Instant::now() + std::time::Duration::from_millis(300),
+        );
+        let prepare = prepare_socket_path(&link, |_| "busy".into());
+
+        assert!(connect.is_err());
+        assert!(cancellable
+            .map(|_| ())
+            .unwrap_err()
+            .to_string()
+            .contains("herdr's own directory"));
+        assert!(prepare
+            .unwrap_err()
+            .to_string()
+            .contains("herdr's own directory"));
+        assert_eq!(
+            listener.accept().map(|_| ()).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(stock_socket.exists());
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn stale_socket_connect_errors_keep_unix_would_block_strict() {

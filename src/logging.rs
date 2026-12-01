@@ -504,6 +504,7 @@ impl RotatingFileState {
     }
 
     fn open_current_file(&mut self) -> io::Result<()> {
+        crate::config::refuse_stock_target(&self.path)?;
         let file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -637,6 +638,32 @@ mod tests {
         assert!(!rotated_log_path(&path, 1).exists());
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_link_into_stock_root_is_refused() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = temp_log_path("stock-link").parent().unwrap().to_path_buf();
+        let _env = crate::config::TestEnv::app_roots(&root);
+        let stock = root.join("config/herdr");
+        let own = crate::config::config_dir();
+        fs::create_dir_all(&stock).unwrap();
+        fs::create_dir_all(&own).unwrap();
+        fs::write(stock.join("herdr-server.log"), b"stock log").unwrap();
+        std::os::unix::fs::symlink(stock.join("herdr-server.log"), own.join("herdr-server.log"))
+            .unwrap();
+
+        let result = RotatingFileMakeWriter::new(own.clone(), "herdr-server.log", 8, 0);
+
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read(stock.join("herdr-server.log")).unwrap(),
+            b"stock log"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -154,6 +154,7 @@ fn setup_options(
         .args(["status", "client", "--json"])
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_STATE_HOME", root.join("state"))
+        .env("HOME", &root)
         .output()
         .unwrap();
     assert!(status.status.success());

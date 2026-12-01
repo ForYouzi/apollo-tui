@@ -533,7 +533,11 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
-    if let Err(err) = config::ensure_private_roots() {
+    // A named `session stop|delete` target is checked before any root changes.
+    let preflight = session::named_target_dir(&args)
+        .map_or(Ok(()), |dir| config::refuse_stock_alias(&dir))
+        .and_then(|()| config::ensure_private_roots());
+    if let Err(err) = preflight {
         eprintln!("error: {err}");
         std::process::exit(1);
     }

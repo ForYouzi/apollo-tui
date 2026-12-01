@@ -179,6 +179,7 @@ pub(super) fn spawn_named_server(
         .args(["--session", session, "server"])
         .env("XDG_CONFIG_HOME", config_home)
         .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("HOME", &config_home)
         .env("XDG_RUNTIME_DIR", runtime_dir)
         .env_remove("HERDR_SOCKET_PATH")
         .env_remove("HERDR_CLIENT_SOCKET_PATH")
@@ -232,6 +233,7 @@ pub(super) fn run_named_cli_with_env_and_socket_override(
         .args(args)
         .env("XDG_CONFIG_HOME", config_home)
         .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("HOME", &config_home)
         .env("XDG_RUNTIME_DIR", runtime_dir)
         .env_remove("HERDR_CLIENT_SOCKET_PATH")
         .env_remove("HERDR_ENV");
@@ -308,6 +310,7 @@ pub(super) fn spawn_herdr_with_config(
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
     cmd.env("XDG_STATE_HOME", config_home.join("state"));
+    cmd.env("HOME", &config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
     cmd.env("HERDR_SOCKET_PATH", socket_path);
     cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
@@ -326,8 +329,9 @@ pub(super) fn spawn_herdr_with_config(
 }
 
 pub(super) fn run_cli(socket_path: &Path, args: &[&str]) -> std::process::Output {
+    let roots = crate::support::AppRoot::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
-    command.args(args);
+    command.args(args).envs(roots.env());
     command.env("HERDR_SOCKET_PATH", socket_path);
     command.output().unwrap()
 }
@@ -337,8 +341,9 @@ pub(super) fn run_cli_in_dir(
     args: &[&str],
     current_dir: &Path,
 ) -> std::process::Output {
+    let roots = crate::support::AppRoot::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
-    command.args(args);
+    command.args(args).envs(roots.env());
     command.current_dir(current_dir);
     command.env("HERDR_SOCKET_PATH", socket_path);
     command.output().unwrap()

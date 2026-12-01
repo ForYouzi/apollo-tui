@@ -21,6 +21,7 @@ fn run_apollo(args: &[&str]) -> Output {
         .env("HERDR_SOCKET_PATH", base.join("missing.sock"))
         .env("XDG_CONFIG_HOME", &base)
         .env("XDG_STATE_HOME", base.join("state"))
+        .env("HOME", &base)
         .env("XDG_RUNTIME_DIR", &base)
         .env_remove("HERDR_CLIENT_SOCKET_PATH")
         .env_remove("HERDR_ENV")
@@ -153,6 +154,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     os::unix::fs::{symlink, FileTypeExt, MetadataExt, PermissionsExt},
     os::unix::net::{UnixListener, UnixStream},
+    os::unix::process::CommandExt,
     sync::atomic::{AtomicUsize, Ordering},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -182,10 +184,12 @@ fn app_dir() -> &'static str {
 }
 
 /// A short, fresh root under /tmp with its own config, state, runtime and home.
-/// Drop stops any process still holding a socket inside it, then deletes it.
+/// Drop stops only what this test started: the processes it spawned and the
+/// servers holding its own sockets. Then it deletes the root.
 #[cfg(unix)]
 struct Sandbox {
     root: PathBuf,
+    started: Mutex<Vec<u32>>,
 }
 
 #[cfg(unix)]
@@ -201,7 +205,14 @@ impl Sandbox {
         for dir in ["c", "s", "r", "h"] {
             fs::create_dir(root.join(dir)).unwrap();
         }
-        Self { root }
+        Self {
+            root,
+            started: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn track(&self, pid: Option<u32>) {
+        self.started.lock().unwrap().extend(pid);
     }
 
     fn config_home(&self) -> PathBuf {
@@ -246,23 +257,32 @@ impl Sandbox {
 
     /// Runs a command that must finish within 30 seconds.
     fn run(&self, args: &[&str]) -> Output {
+        self.run_with_env(args, &[])
+    }
+
+    fn run_with_env(&self, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
         let child = self
             .command(args)
+            .envs(extra_env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("run apollo");
+        self.track(Some(child.id()));
         wait_output(child, Duration::from_secs(30), args)
     }
 
     fn spawn_server(&self, args: &[&str]) -> std::process::Child {
-        self.command(args)
+        let child = self
+            .command(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn apollo server")
+            .expect("spawn apollo server");
+        self.track(Some(child.id()));
+        child
     }
 
     fn pty(&self, args: &[&str]) -> PtyApollo {
@@ -292,6 +312,7 @@ impl Sandbox {
             command.env(key, value);
         }
         let child = pair.slave.spawn_command(command).unwrap();
+        self.track(child.process_id());
         drop(pair.slave);
         let output = Arc::new(Mutex::new(Vec::new()));
         let mut reader = pair.master.try_clone_reader().unwrap();
@@ -316,13 +337,16 @@ impl Sandbox {
 #[cfg(unix)]
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        // Safety net after a failed assertion: anything holding a socket here,
-        // or started with a path inside the sandbox.
-        let mut holders = support::pids_matching(&self.root.display().to_string());
+        // Safety net after a failed assertion. Servers the test started
+        // indirectly (a launch daemon, a handoff replacement) are found through
+        // the sandbox's own sockets, never by matching command lines.
+        let mut pids = std::mem::take(&mut *self.started.lock().unwrap());
         for socket in sockets_under(&self.root) {
-            holders.extend(socket_holders(&socket));
+            pids.extend(socket_holders(&socket));
         }
-        for pid in holders {
+        pids.sort_unstable();
+        pids.dedup();
+        for pid in pids {
             terminate(pid);
         }
         let _ = fs::remove_dir_all(&self.root);
@@ -465,6 +489,15 @@ fn fingerprint(root: &Path) -> Vec<(PathBuf, u32, String)> {
 }
 
 #[cfg(unix)]
+fn log_files_under(root: &Path) -> Vec<PathBuf> {
+    entries_under(root)
+        .into_iter()
+        .filter(|(path, _)| path.extension().is_some_and(|ext| ext == "log"))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     fs::symlink_metadata(path).unwrap().mode() & 0o777
 }
@@ -482,14 +515,25 @@ fn socket_holders(path: &Path) -> Vec<u32> {
         .collect()
 }
 
+/// Whether `pid` still runs. Reaps it first when it is this test's exited
+/// child, so a zombie does not count as alive.
 #[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
+    let mut status = 0;
+    // SAFETY: WNOHANG never blocks; another process's pid returns ECHILD.
+    if unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) } == pid as i32 {
+        return false;
+    }
     // SAFETY: signal 0 only checks that the pid exists.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
+/// Stops a process this test started: SIGTERM, then SIGKILL after 3 seconds.
 #[cfg(unix)]
 fn terminate(pid: u32) {
+    if !process_alive(pid) {
+        return;
+    }
     // SAFETY: signals a server this test started.
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
     if !support::wait_until(Duration::from_secs(3), Duration::from_millis(25), || {
@@ -642,7 +686,19 @@ fn overlong_session_refused_before_spawn() {
         );
     }
 
-    // The session from the environment is checked before the daemon spawns.
+    // An env-selected session: the direct server path refuses before it
+    // binds or logs.
+    let output = sandbox.run_with_env(&["server"], &[("HERDR_SESSION", &name)]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        stderr_text(&output).contains("longer than 103 bytes"),
+        "{output:?}"
+    );
+    assert!(sockets_under(&sandbox.root).is_empty());
+    assert!(log_files_under(&sandbox.root).is_empty());
+
+    // The launch path: the daemon spawn returns the error, so no server
+    // ever binds or logs.
     let mut client = sandbox.pty_with_env(&[], &[("HERDR_SESSION", &name)]);
     let status = client
         .wait_exit(Duration::from_secs(15))
@@ -655,9 +711,13 @@ fn overlong_session_refused_before_spawn() {
         "{}",
         client.text()
     );
-
-    assert!(support::pids_matching(&name).is_empty());
     assert!(sockets_under(&sandbox.root).is_empty());
+    assert!(
+        !log_files_under(&sandbox.root)
+            .iter()
+            .any(|path| path.ends_with("herdr-server.log")),
+        "no server ever started"
+    );
 }
 
 #[cfg(unix)]
@@ -776,17 +836,20 @@ fn one_resolver_real_attach_and_handoff() {
         wait_child(&mut old_server, Duration::from_secs(10)).is_some(),
         "old server exits after handoff"
     );
-    // The import server is started with the old server's handoff socket.
-    let handoff_socket = path.with_file_name(format!("herdr-handoff-{}.sock", old_server.id()));
-    let new_pids = support::pids_matching(&handoff_socket.display().to_string());
-    assert_eq!(new_pids.len(), 1, "one replacement server: {new_pids:?}");
-    let new_pid = new_pids[0];
-    assert!(process_alive(new_pid));
+    // The replacement server is the one now holding the session's socket.
+    let old_pid = old_server.id();
+    let mut new_pid = None;
     assert!(
-        listening(&path),
-        "the new server listens at {}",
+        support::wait_until(Duration::from_secs(10), Duration::from_millis(25), || {
+            new_pid = socket_holders(&path)
+                .into_iter()
+                .find(|pid| *pid != old_pid);
+            new_pid.is_some() && listening(&path)
+        }),
+        "no new server listens at {}",
         path.display()
     );
+    let new_pid = new_pid.unwrap();
 
     let client = sandbox.pty(&["session", "attach", "work"]);
     let mut pane_id = None;
@@ -848,4 +911,169 @@ fn one_resolver_real_attach_and_handoff() {
         "replacement server {new_pid} still running"
     );
     drop(client);
+}
+
+#[cfg(unix)]
+#[test]
+fn named_session_target_checked_before_any_change() {
+    let sandbox = Sandbox::new();
+    let stock = sandbox.config_home().join("herdr");
+    seed_stock(&stock);
+    let before = fingerprint(&stock);
+    let own = sandbox.own_root();
+    fs::create_dir_all(own.join("sessions")).unwrap();
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(stock.join("sessions/work"), own.join("sessions/work")).unwrap();
+
+    for args in [
+        &["session", "stop", "work"][..],
+        &["session", "delete", "work"][..],
+        &["session", "stop", "--json", "work"][..],
+        &["session", "attach", "work"][..],
+    ] {
+        let output = sandbox.run(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            stderr_text(&output).contains("resolves to herdr's own directory"),
+            "{args:?}: {output:?}"
+        );
+        assert_eq!(mode(&own), 0o755, "{args:?}: config root unchanged");
+        assert!(
+            !sandbox.state_home().join(app_dir()).exists(),
+            "{args:?}: state root not created"
+        );
+        assert!(own.join("sessions/work").is_symlink());
+        assert_eq!(fingerprint(&stock), before, "{args:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn aliased_state_root_refused_before_config_root_changes() {
+    let sandbox = Sandbox::new();
+    let stock = sandbox.state_home().join("herdr");
+    seed_stock(&stock);
+    let before = fingerprint(&stock);
+    let own = sandbox.own_root();
+    fs::create_dir_all(&own).unwrap();
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&stock, sandbox.state_home().join(app_dir())).unwrap();
+
+    for args in [&["session", "list"][..], &["server"][..]] {
+        let output = sandbox.run(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            stderr_text(&output).contains("resolves to herdr's own directory"),
+            "{args:?}: {output:?}"
+        );
+        assert_eq!(mode(&own), 0o755, "{args:?}: config root unchanged");
+        assert_eq!(mode(&stock), 0o755);
+        assert_eq!(fingerprint(&stock), before, "{args:?}");
+        assert!(sockets_under(&sandbox.root).is_empty());
+    }
+}
+
+/// Every test that runs the apollo binary gives it temp app roots and a temp
+/// HOME, so `just test` never touches the developer's real apollo roots.
+#[test]
+fn every_test_spawn_isolates_app_roots() {
+    let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files = Vec::new();
+    let mut stack = vec![tests_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut offenders = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        for start in [
+            "Command::new(env!(\"CARGO_BIN_EXE_apollo\"))",
+            "CommandBuilder::new(env!(\"CARGO_BIN_EXE_apollo\"))",
+        ]
+        .iter()
+        .flat_map(|needle| source.match_indices(needle).map(|(at, _)| at))
+        {
+            let rest = &source[start..];
+            let end = [
+                ".output()",
+                ".spawn()",
+                ".status()",
+                "spawn_command(",
+                "\n}",
+            ]
+            .iter()
+            .filter_map(|marker| rest.find(marker))
+            .min()
+            .unwrap_or(rest.len());
+            let window = &rest[..end];
+            // `x.env()` is a helper (Sandbox, AppRoot) that sets all three.
+            let isolated = window.contains("app_roots_env(")
+                || window.contains(".env()")
+                || ["\"XDG_CONFIG_HOME\"", "\"XDG_STATE_HOME\"", "\"HOME\""]
+                    .iter()
+                    .all(|key| window.contains(key));
+            if !isolated {
+                let line = source[..start].lines().count() + 1;
+                let name = file.strip_prefix(&tests_dir).unwrap().display().to_string();
+                offenders.push(format!("{name}:{line}"));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "spawns without temp XDG_CONFIG_HOME, XDG_STATE_HOME and HOME:\n{}",
+        offenders.join("\n")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn teardown_signals_only_processes_the_test_started() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+    // Not started by the sandbox: its command line only names the sandbox path.
+    // `; :` keeps the shell (and its argv naming the sandbox) alive; its own
+    // process group lets the test stop the shell and its sleep together.
+    let mut bystander = Command::new("/bin/sh")
+        .args(["-c", "sleep 30; :", "bystander"])
+        .arg(&sandbox.root)
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let server = sandbox.spawn_server(&["server"]);
+    let server_pid = server.id();
+    assert!(
+        support::wait_until(Duration::from_secs(10), Duration::from_millis(25), || {
+            listening(&socket)
+        }),
+        "server did not listen at {}",
+        socket.display()
+    );
+
+    drop(server);
+    drop(sandbox);
+
+    let bystander_alive = matches!(bystander.try_wait(), Ok(None));
+    // SAFETY: signals the process group this test created.
+    unsafe { libc::killpg(bystander.id() as libc::pid_t, libc::SIGKILL) };
+    let _ = bystander.wait();
+    assert!(
+        bystander_alive,
+        "teardown signalled a process it did not start"
+    );
+    assert!(
+        support::wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            !process_alive(server_pid)
+        }),
+        "teardown left the started server {server_pid} running"
+    );
 }

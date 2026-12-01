@@ -142,6 +142,7 @@ fn server_integrity_requires_startup_consent_on_both_endpoints() {
         command
             .env("XDG_CONFIG_HOME", &server.directory)
             .env("XDG_STATE_HOME", &server.directory)
+            .env("HOME", &server.directory)
             .current_dir(&server.directory)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

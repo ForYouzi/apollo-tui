@@ -129,6 +129,9 @@ exec "$TEST_REMOTE_HERDR" "$@"
         local.set_nonblocking(true).unwrap();
         let status = Command::new(env!("CARGO_BIN_EXE_apollo"))
             .args(["status", "client", "--json"])
+            .env("HOME", &root)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_STATE_HOME", root.join("state"))
             .output()
             .unwrap();
         let status: Value = serde_json::from_slice(&status.stdout).unwrap();
