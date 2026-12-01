@@ -203,7 +203,16 @@ pub fn client_socket_path_for(name: Option<&str>) -> PathBuf {
 /// Refuses a session whose API or client socket path would not fit a Unix
 /// socket address. shortcut: no relocation scheme; upgrade if long names are needed.
 pub fn ensure_socket_fits(name: Option<&str>) -> Result<(), String> {
-    for path in [api_socket_path_for(name), client_socket_path_for(name)] {
+    check_socket_paths_fit([api_socket_path_for(name), client_socket_path_for(name)])
+}
+
+/// Unix domain sockets cap their path near 104 bytes; Windows uses named pipes,
+/// which have no such limit, so there the check always passes.
+fn check_socket_paths_fit(paths: [PathBuf; 2]) -> Result<(), String> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    for path in paths {
         if path.as_os_str().len() > 103 {
             return Err(format!(
                 "session socket path would be longer than 103 bytes: {}",
@@ -217,18 +226,10 @@ pub fn ensure_socket_fits(name: Option<&str>) -> Result<(), String> {
 /// Refuses when the API or client socket this process would actually bind,
 /// including any socket-path override, would not fit a Unix socket address.
 pub fn ensure_effective_socket_fits() -> Result<(), String> {
-    for path in [
+    check_socket_paths_fit([
         active_api_socket_path(),
         crate::server::socket_paths::client_socket_path(),
-    ] {
-        if path.as_os_str().len() > 103 {
-            return Err(format!(
-                "session socket path would be longer than 103 bytes: {}",
-                path.display()
-            ));
-        }
-    }
-    Ok(())
+    ])
 }
 
 fn refuse_stock_session(name: Option<&str>) -> Result<(), String> {

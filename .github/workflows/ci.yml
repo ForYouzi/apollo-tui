@@ -199,7 +199,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = Join-Path $PWD "target\debug\herdr.exe"
+          $exe = Join-Path $PWD "target\debug\apollo.exe"
           .\scripts\windows_smoke_conpty_path.ps1 -ExePath $exe -Session "ci-windows-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 
       # Save before rust-cache's post-step removes incremental state.
@@ -219,6 +219,9 @@ jobs:
 
   windows-conpty-package:
     name: Windows ConPTY package
+    # scope-cut: apollo v0.1.0 ships macOS and Linux only; this job tests herdr's
+    # Windows ConPTY installer bundle. Re-enable when apollo adds Windows assets.
+    if: false
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
