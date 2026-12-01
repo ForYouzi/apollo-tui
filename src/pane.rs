@@ -4455,6 +4455,43 @@ mod tests {
     }
 
     #[test]
+    fn pane_session_env_is_the_servers_own_session() {
+        let _lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _roots = crate::config::TempAppRoot::new("pane-session");
+        crate::session::clear_explicit_session_for_test();
+
+        // Server session `work`; the pane's base env (an inherited value or a
+        // Windows registry overlay) says `personal`.
+        let _env = crate::config::TestEnv::set(&[(
+            crate::session::SESSION_ENV_VAR,
+            Some(OsStr::new("work")),
+        )]);
+        let mut cmd = CommandBuilder::new("shell");
+        cmd.env(crate::session::SESSION_ENV_VAR, "personal");
+        apply_pane_launch_env(&mut cmd, &PaneLaunchEnv::default());
+        assert_eq!(
+            cmd.get_env(crate::session::SESSION_ENV_VAR),
+            Some(OsStr::new("work"))
+        );
+        drop(_env);
+
+        // Default session: the pane gets no session name at all.
+        let _env = crate::config::TestEnv::set(&[(crate::session::SESSION_ENV_VAR, None)]);
+        let mut cmd = CommandBuilder::new("shell");
+        cmd.env(crate::session::SESSION_ENV_VAR, "personal");
+        apply_pane_launch_env(
+            &mut cmd,
+            &PaneLaunchEnv::from_extra(vec![(
+                crate::session::SESSION_ENV_VAR.into(),
+                "personal".into(),
+            )]),
+        );
+        assert!(cmd.get_env(crate::session::SESSION_ENV_VAR).is_none());
+    }
+
+    #[test]
     fn finished_env_scrubs_herdr_including_non_utf8() {
         let _lock = crate::config::test_config_env_lock()
             .lock()

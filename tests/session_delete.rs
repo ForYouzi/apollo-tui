@@ -1,3 +1,7 @@
+#[path = "support/apollo_env.rs"]
+mod apollo_env;
+use apollo_env::WithoutApolloEnv;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -47,6 +51,7 @@ impl SessionConfig {
 
     fn delete(&self, name: &str) -> Output {
         Command::new(env!("CARGO_BIN_EXE_apollo"))
+            .without_apollo_env()
             .args(["session", "delete", name, "--json"])
             .env("XDG_CONFIG_HOME", &self.root)
             .env("XDG_STATE_HOME", self.root.join("state"))

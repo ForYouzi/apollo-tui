@@ -293,6 +293,8 @@ impl App {
             .stderr(Stdio::null());
         let (env, cwd) = self.custom_command_env();
         command.envs(env);
+        // After `.envs(env)`: shell bindings see apollo's names only.
+        crate::integration::scrub_herdr_command_env(&mut command);
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
@@ -820,6 +822,34 @@ mod tests {
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_shell_binding_does_not_inherit_herdr_env() {
+        let _lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let roots = crate::config::TempAppRoot::new("shell-env");
+        let _herdr =
+            crate::config::TestEnv::set(&[("HERDR_FOO", Some(std::ffi::OsStr::new("probe")))]);
+        let mut app = test_app();
+        let capture = roots.root.join("env.txt");
+        let done = roots.root.join("done");
+        let mut command = binding(crate::config::CustomCommandAction::Shell);
+        command.command = format!("env > '{}'; : > '{}'", capture.display(), done.display());
+        app.execute_custom_command_binding(&command, None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "shell binding never ran"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let env = std::fs::read_to_string(&capture).unwrap();
+        assert!(env.contains("APOLLO_BIN_PATH="), "{env}");
+        assert!(!env.lines().any(|line| line.starts_with("HERDR_")), "{env}");
     }
 
     #[test]

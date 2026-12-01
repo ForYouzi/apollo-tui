@@ -1,3 +1,4 @@
+use crate::support::WithoutApolloEnv;
 pub(super) use std::fs;
 pub(super) use std::io::{BufRead, BufReader, Write};
 pub(super) use std::os::unix::net::{UnixListener, UnixStream};
@@ -174,7 +175,7 @@ pub(super) fn spawn_named_server(
     )
     .unwrap();
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     command
         .args(["--session", session, "server"])
         .env("XDG_CONFIG_HOME", config_home)
@@ -228,7 +229,7 @@ pub(super) fn run_named_cli_with_env_and_socket_override(
     envs: &[(&str, &Path)],
     socket_override: Option<&Path>,
 ) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     command
         .args(args)
         .env("XDG_CONFIG_HOME", config_home)
@@ -305,7 +306,7 @@ pub(super) fn spawn_herdr_with_config(
         })
         .unwrap();
 
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     isolate_herdr_test_process(&mut cmd);
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
@@ -330,7 +331,7 @@ pub(super) fn spawn_herdr_with_config(
 
 pub(super) fn run_cli(socket_path: &Path, args: &[&str]) -> std::process::Output {
     let roots = crate::support::AppRoot::new();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     command.args(args).envs(roots.env());
     command.env("HERDR_SOCKET_PATH", socket_path);
     command.output().unwrap()
@@ -342,7 +343,7 @@ pub(super) fn run_cli_in_dir(
     current_dir: &Path,
 ) -> std::process::Output {
     let roots = crate::support::AppRoot::new();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     command.args(args).envs(roots.env());
     command.current_dir(current_dir);
     command.env("HERDR_SOCKET_PATH", socket_path);

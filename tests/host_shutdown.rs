@@ -1,5 +1,9 @@
 #![cfg(target_os = "linux")]
 
+#[path = "support/apollo_env.rs"]
+mod apollo_env;
+use apollo_env::WithoutApolloEnv;
+
 use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -126,6 +130,7 @@ async fn host_shutdown_saves_layout_before_releasing_delay_lock() {
     std::fs::write(&config, "onboarding = false\n[experimental]\nallow_nested = true\n[terminal]\ndefault_shell = \"/bin/sh\"\n").unwrap();
     let mut server = ChildGuard(
         Command::new(env!("CARGO_BIN_EXE_apollo"))
+            .without_apollo_env()
             .args(["--session", "shutdown", "server"])
             .env("XDG_CONFIG_HOME", &base)
             .env("XDG_STATE_HOME", &base)

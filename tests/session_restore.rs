@@ -2,6 +2,7 @@
 #![cfg(unix)]
 
 pub mod support;
+use support::WithoutApolloEnv;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -128,6 +129,7 @@ fn server_restores_while_git_metadata_is_blocked() {
             "onboarding = false\n[terminal]\ndefault_shell = \"/bin/sh\"\n[ui.sidebar.spaces]\nrows = [[\"workspace\"]]\n").unwrap();
         support::register_runtime_dir(&runtime_dir);
         let child = Command::new(env!("CARGO_BIN_EXE_apollo"))
+            .without_apollo_env()
             .arg("server")
             .env("XDG_CONFIG_HOME", &config_home)
             .env("XDG_STATE_HOME", config_home.join("state"))

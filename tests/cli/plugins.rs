@@ -1,4 +1,5 @@
 use super::harness::*;
+use crate::support::WithoutApolloEnv;
 
 #[test]
 fn named_sessions_share_live_plugin_registry() {
@@ -554,7 +555,7 @@ fn plugin_update_does_not_resurrect_a_plugin_unlinked_during_build() {
     run_git(&source_repo, &["add", "."]);
     run_git(&source_repo, &["commit", "--quiet", "-m", "update plugin"]);
 
-    let mut update = Command::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut update = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     update
         .args([
             "--session",

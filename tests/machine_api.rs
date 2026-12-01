@@ -1,5 +1,9 @@
 #![cfg(all(unix, not(target_os = "macos")))]
 
+#[path = "support/apollo_env.rs"]
+mod apollo_env;
+use apollo_env::WithoutApolloEnv;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -128,6 +132,7 @@ exec "$TEST_REMOTE_HERDR" "$@"
         let local = UnixListener::bind(root.join("local.sock")).unwrap();
         local.set_nonblocking(true).unwrap();
         let status = Command::new(env!("CARGO_BIN_EXE_apollo"))
+            .without_apollo_env()
             .args(["status", "client", "--json"])
             .env("HOME", &root)
             .env("XDG_CONFIG_HOME", root.join("config"))
@@ -145,7 +150,7 @@ exec "$TEST_REMOTE_HERDR" "$@"
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
         command
             .args(args)
             .env(

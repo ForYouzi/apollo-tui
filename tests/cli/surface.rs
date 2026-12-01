@@ -1,4 +1,5 @@
 use super::harness::*;
+use crate::support::WithoutApolloEnv;
 
 #[test]
 fn pane_run_sends_one_send_input_request_with_enter_key() {
@@ -260,6 +261,7 @@ fn help_commands_exit_successfully() {
     for args in help_cases {
         let roots = crate::support::AppRoot::new();
         let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+            .without_apollo_env()
             .envs(roots.env())
             .args(*args)
             .output()
@@ -280,6 +282,7 @@ fn root_and_command_group_help_point_agents_to_plain_text_docs() {
     for args in [&["--help"][..], &["agent", "--help"][..]] {
         let roots = crate::support::AppRoot::new();
         let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+            .without_apollo_env()
             .envs(roots.env())
             .args(args)
             .env_remove("HERDR_SOCKET_PATH")
@@ -329,6 +332,7 @@ fn subcommand_help_explains_automation_semantics_without_a_server() {
     for (args, expected) in cases {
         let roots = crate::support::AppRoot::new();
         let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+            .without_apollo_env()
             .envs(roots.env())
             .args(*args)
             .env_remove("HERDR_SOCKET_PATH")
@@ -357,6 +361,7 @@ fn subcommand_help_explains_automation_semantics_without_a_server() {
 fn removed_wait_and_agent_send_commands_are_rejected() {
     let roots = crate::support::AppRoot::new();
     let wait = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .envs(roots.env())
         .args(["wait", "output", "w1:p1", "--match", "ready"])
         .output()
@@ -365,6 +370,7 @@ fn removed_wait_and_agent_send_commands_are_rejected() {
     assert!(String::from_utf8_lossy(&wait.stderr).contains("unknown command: wait"));
     let roots = crate::support::AppRoot::new();
     let help = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .envs(roots.env())
         .arg("--help")
         .output()
@@ -373,6 +379,7 @@ fn removed_wait_and_agent_send_commands_are_rejected() {
 
     let roots = crate::support::AppRoot::new();
     let send = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .envs(roots.env())
         .args(["agent", "send", "reviewer", "hello"])
         .output()
@@ -416,6 +423,7 @@ fn agent_cli_rejects_invalid_wait_and_rename_grammar_locally() {
     ] {
         let roots = crate::support::AppRoot::new();
         let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+            .without_apollo_env()
             .envs(roots.env())
             .args(args)
             .env("HERDR_SOCKET_PATH", "/nonexistent/herdr.sock")
@@ -436,6 +444,7 @@ fn agent_cli_rejects_invalid_wait_and_rename_grammar_locally() {
 fn completion_command_prints_zsh_script_without_session_startup() {
     let roots = crate::support::AppRoot::new();
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .envs(roots.env())
         .args(["completion", "zsh"])
         .env_remove("HERDR_SOCKET_PATH")
@@ -470,6 +479,7 @@ fn completion_command_prints_zsh_script_without_session_startup() {
 fn root_help_hides_explicit_client_command() {
     let roots = crate::support::AppRoot::new();
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .envs(roots.env())
         .arg("--help")
         .output()
@@ -487,6 +497,7 @@ fn root_help_hides_explicit_client_command() {
 fn root_help_advertises_api_schema_command_group() {
     let roots = crate::support::AppRoot::new();
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .envs(roots.env())
         .arg("--help")
         .output()
@@ -504,6 +515,7 @@ fn root_help_advertises_api_schema_command_group() {
 fn api_schema_default_output_is_a_short_summary() {
     let roots = crate::support::AppRoot::new();
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .envs(roots.env())
         .args(["api", "schema"])
         .output()
@@ -526,6 +538,7 @@ fn api_schema_default_output_is_a_short_summary() {
 fn api_schema_json_prints_bundled_schema() {
     let roots = crate::support::AppRoot::new();
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .envs(roots.env())
         .args(["api", "schema", "--json"])
         .output()
@@ -589,6 +602,7 @@ fn api_schema_output_writes_bundled_schema_to_file() {
 
     let roots = crate::support::AppRoot::new();
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .envs(roots.env())
         .args(["api", "schema", "--output"])
         .arg(&schema_path)
@@ -617,6 +631,7 @@ fn explicit_client_command_respects_nested_guard() {
     fs::create_dir_all(&base).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .arg("client")
         .env("HERDR_ENV", "1")
         .env("XDG_CONFIG_HOME", &base)
@@ -640,6 +655,7 @@ fn explicit_client_command_respects_nested_guard() {
 fn removed_show_changelog_flag_fails_before_nested_guard() {
     let roots = crate::support::AppRoot::new();
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .envs(roots.env())
         .arg("--show-changelog")
         .env("HERDR_ENV", "1")

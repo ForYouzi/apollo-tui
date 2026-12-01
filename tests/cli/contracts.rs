@@ -1,4 +1,5 @@
 use super::harness::*;
+use crate::support::WithoutApolloEnv;
 use serde_json::{json, Value};
 
 struct Capture {
@@ -13,6 +14,7 @@ fn capture(args: &[&str], response: Value) -> Capture {
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .args(args)
         .env("HERDR_SOCKET_PATH", &socket)
         .env("XDG_CONFIG_HOME", &base)

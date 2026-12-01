@@ -123,15 +123,10 @@ impl App {
         let spawned = crate::thread_spawn::spawn_named("herdr-plugin-command", move || {
             // The worker may outlive App during normal server teardown.
             let _installation_lease = installation_lease;
-            let mut command =
-                crate::plugin_command::command_for_argv_in_dir(&program, &args, &plugin_root);
-            command
-                .envs(env)
+            let child = plugin_command(&program, &args, &plugin_root, env)
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            // After `.envs(env)`: plugins see apollo's names only.
-            crate::integration::scrub_herdr_command_env(&mut command);
-            let child = command.spawn();
+                .stderr(Stdio::piped())
+                .spawn();
             let finished = match child {
                 Ok(child) => finish_plugin_child(log_id, child),
                 Err(err) => crate::events::AppEvent::PluginCommandFinished {
@@ -266,6 +261,21 @@ impl App {
 
 type PluginOutputReader = std::thread::JoinHandle<String>;
 
+/// A plugin command with its env applied, then every `HERDR_*` key scrubbed:
+/// from the parent env and from `env` itself.
+fn plugin_command(
+    program: &str,
+    args: &[String],
+    plugin_root: &std::path::Path,
+    env: Vec<(String, String)>,
+) -> std::process::Command {
+    let mut command = crate::plugin_command::command_for_argv_in_dir(program, args, plugin_root);
+    command.envs(env);
+    // After `.envs(env)`: plugins see apollo's names only.
+    crate::integration::scrub_herdr_command_env(&mut command);
+    command
+}
+
 fn finish_plugin_child(log_id: String, mut child: std::process::Child) -> crate::events::AppEvent {
     let (stdout_reader, stderr_reader) =
         match spawn_plugin_output_readers(child.stdout.take(), child.stderr.take()) {
@@ -371,6 +381,31 @@ pub(super) fn read_capped_plugin_output(mut reader: impl Read, cap: usize) -> St
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_command_scrubs_herdr_from_parent_and_own_env() {
+        let _lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _herdr =
+            crate::config::TestEnv::set(&[("HERDR_FOO", Some(std::ffi::OsStr::new("probe")))]);
+        let env = vec![
+            ("HERDR_INJECTED".to_string(), "probe".to_string()),
+            ("APOLLO_PLUGIN_ID".to_string(), "example".to_string()),
+        ];
+        let output = plugin_command(
+            "sh",
+            &["-c".to_string(), "env".to_string()],
+            std::path::Path::new("/"),
+            env,
+        )
+        .output()
+        .unwrap();
+        let env = String::from_utf8_lossy(&output.stdout);
+        assert!(env.contains("\nAPOLLO_PLUGIN_ID=example\n"), "{env}");
+        assert!(!env.lines().any(|line| line.starts_with("HERDR_")), "{env}");
+    }
 
     #[test]
     fn plugin_output_reader_spawn_failure_stops_the_command() {

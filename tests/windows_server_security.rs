@@ -1,5 +1,9 @@
 #![cfg(windows)]
 
+#[path = "support/apollo_env.rs"]
+mod apollo_env;
+use apollo_env::WithoutApolloEnv;
+
 use std::io;
 use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -134,7 +138,7 @@ fn server_integrity_requires_startup_consent_on_both_endpoints() {
             configuration,
         )
         .unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
         command.args(["--session", "integrity-test", "server"]);
         if allow_unelevated {
             command.arg("--allow-unelevated-clients");

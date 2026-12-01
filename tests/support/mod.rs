@@ -26,12 +26,15 @@ const CLIENT_MESSAGE_CLIENT_SHELL_PANE_INPUT: u32 = 13;
 const CLIENT_MESSAGE_CLIENT_SHELL_FOCUS: u32 = 18;
 const CLIENT_MESSAGE_ENDPOINT_CONTROL: u32 = 20;
 
+pub mod apollo_env;
+pub use apollo_env::WithoutApolloEnv;
+
 pub fn isolate_herdr_test_process(command: &mut CommandBuilder) {
     command.env_remove("HERDR_STARTUP_CWD");
     command.env_remove("HERDR_SESSION");
-    command.env_remove("APOLLO_SESSION");
-    command.env_remove("APOLLO_ENV");
-    command.env_remove("APOLLO_PANE_ID");
+    for key in apollo_env::APOLLO_INHERITED_ENV {
+        command.env_remove(key);
+    }
 }
 
 pub fn register_spawned_herdr_pid(pid: Option<u32>) {

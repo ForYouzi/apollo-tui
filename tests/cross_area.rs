@@ -3,6 +3,7 @@
 #![cfg(unix)]
 
 pub mod support;
+use support::WithoutApolloEnv;
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -117,7 +118,7 @@ fn spawn_server_with_path(
         })
         .unwrap();
 
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     support::isolate_herdr_test_process(&mut cmd);
     cmd.arg("server");
     cmd.env("XDG_STATE_HOME", runtime_dir.join("state"));
@@ -155,7 +156,7 @@ fn spawn_client_process(
         })
         .unwrap();
 
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     support::isolate_herdr_test_process(&mut cmd);
     cmd.arg("client");
     cmd.env("HERDR_DISABLE_SOUND", "1");

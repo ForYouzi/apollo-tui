@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+#[path = "support/apollo_env.rs"]
+mod apollo_env;
+use apollo_env::WithoutApolloEnv;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -151,6 +155,7 @@ fn setup_options(
     )
     .unwrap();
     let status = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .args(["status", "client", "--json"])
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_STATE_HOME", root.join("state"))
@@ -160,7 +165,7 @@ fn setup_options(
     assert!(status.status.success());
 
     let pair = native_pty_system().openpty(PtySize::default()).unwrap();
-    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     if handoff {
         command.args(["--remote", "fake-host", "--handoff"]);
     } else {
@@ -324,7 +329,7 @@ fn machine_add_accepts_help_argument_order() {
         "onboarding = false\n[remote]\nmanage_ssh_config = false\n",
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     command.args(["machine", "add", "--label", "coder", "workstation.coder"]);
     // Reach remote preparation, but never execute SSH or start a server.
     command.env("PATH", root.join("no-executables"));

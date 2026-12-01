@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 pub mod support;
+use support::WithoutApolloEnv;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -140,7 +141,7 @@ fn spawn_herdr_with_options(
         })
         .unwrap();
 
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     support::isolate_herdr_test_process(&mut cmd);
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);

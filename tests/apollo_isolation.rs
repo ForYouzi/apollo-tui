@@ -1,3 +1,12 @@
+// On unix `support` already loads this module; elsewhere include it directly.
+#[cfg(not(unix))]
+#[path = "support/apollo_env.rs"]
+mod apollo_env;
+#[cfg(not(unix))]
+use apollo_env::WithoutApolloEnv;
+#[cfg(unix)]
+use support::WithoutApolloEnv;
+
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
@@ -17,6 +26,7 @@ fn exclusive_temp_dir() -> PathBuf {
 fn run_apollo(args: &[&str]) -> Output {
     let base = exclusive_temp_dir();
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .args(args)
         .env("HERDR_SOCKET_PATH", base.join("missing.sock"))
         .env("XDG_CONFIG_HOME", &base)
@@ -246,7 +256,7 @@ impl Sandbox {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
         command.args(args).current_dir(&self.root);
         for key in REMOVED_ENV {
             command.env_remove(key);
@@ -297,7 +307,7 @@ impl Sandbox {
                 pixel_height: 0,
             })
             .unwrap();
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
         command.args(args);
         command.cwd(&self.root);
         for key in REMOVED_ENV {
@@ -1057,6 +1067,15 @@ fn every_test_spawn_isolates_app_roots() {
             let isolated = isolated
                 && (!window.contains("\"integration\"")
                     || window.contains(".without_agent_dirs()"));
+            // The developer's shell may export APOLLO_SESSION and friends.
+            let isolated = isolated
+                && [
+                    "without_apollo_env(",
+                    "isolate_herdr_test_process(",
+                    "REMOVED_ENV",
+                ]
+                .iter()
+                .any(|helper| window.contains(helper));
             if !isolated {
                 let line = source[..start].lines().count() + 1;
                 let name = file.strip_prefix(&tests_dir).unwrap().display().to_string();
@@ -1066,7 +1085,7 @@ fn every_test_spawn_isolates_app_roots() {
     }
     assert!(
         offenders.is_empty(),
-        "spawns without temp XDG_CONFIG_HOME, XDG_STATE_HOME and HOME (and, for integration commands, cleared agent dirs):\n{}",
+        "spawns without temp XDG_CONFIG_HOME, XDG_STATE_HOME and HOME, cleared inherited APOLLO_* (and, for integration commands, cleared agent dirs):\n{}",
         offenders.join("\n")
     );
 }
@@ -1197,15 +1216,16 @@ fn overlong_stock_socket_override_is_ignored() {
     assert!(stop.status.success(), "{stop:?}");
 }
 
-/// Socket-locating vars a stock herdr or a caller might set. Apollo honours none.
+/// The six socket/session vars a stock herdr or a caller might set (spec B1).
+/// Apollo honours none of them.
 #[cfg(unix)]
 const SOCKET_OVERRIDE_VARS: [&str; 6] = [
     "HERDR_SOCKET_PATH",
     "HERDR_CLIENT_SOCKET_PATH",
+    "HERDR_SESSION",
+    "HERDR_BIN_PATH",
     "APOLLO_SOCKET_PATH",
     "APOLLO_CLIENT_SOCKET_PATH",
-    "XDG_RUNTIME_DIR",
-    "TMPDIR",
 ];
 
 #[cfg(unix)]
@@ -1376,81 +1396,171 @@ fn plugin_action_env_is_apollo() {
     assert!(stop.status.success(), "{stop:?}");
 }
 
+/// Decoys for the six vars: a counting live listener, a stale socket (bound,
+/// then its listener dropped) and an absent path. Dropping stops the counter.
+#[cfg(unix)]
+struct StockDecoys {
+    listener: PathBuf,
+    stale: PathBuf,
+    stale_ino: u64,
+    absent: PathBuf,
+    bin: PathBuf,
+    accepts: Arc<AtomicUsize>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    counter: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl StockDecoys {
+    fn new(dir: &Path) -> Self {
+        fs::create_dir(dir).unwrap();
+        let stale = dir.join("herdr-client.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+        assert!(!listening(&stale), "the stale socket has no listener");
+        let stale_ino = fs::symlink_metadata(&stale).unwrap().ino();
+        let listener_path = dir.join("herdr.sock");
+        let listener = UnixListener::bind(&listener_path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let counter = {
+            let (accepts, stop) = (accepts.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if listener.accept().is_ok() {
+                        accepts.fetch_add(1, Ordering::Relaxed);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })
+        };
+        Self {
+            listener: listener_path,
+            stale,
+            stale_ino,
+            absent: dir.join("absent.sock"),
+            bin: dir.join("herdr"),
+            accepts,
+            stop,
+            counter: Some(counter),
+        }
+    }
+
+    /// The six vars, each pointed at a decoy.
+    fn overrides(&self) -> Vec<(&'static str, String)> {
+        let path = |path: &Path| path.to_str().unwrap().to_owned();
+        SOCKET_OVERRIDE_VARS
+            .iter()
+            .copied()
+            .zip([
+                path(&self.listener),
+                path(&self.stale),
+                "stock".to_owned(),
+                path(&self.bin),
+                path(&self.absent),
+                path(&self.listener),
+            ])
+            .collect()
+    }
+
+    /// Nothing contacted, created or replaced any decoy.
+    fn assert_untouched(&self) {
+        assert_eq!(
+            self.accepts.load(Ordering::Relaxed),
+            0,
+            "the listener was contacted"
+        );
+        let stale = fs::symlink_metadata(&self.stale).expect("stale socket remains");
+        assert!(stale.file_type().is_socket(), "stale is still a socket");
+        assert_eq!(stale.ino(), self.stale_ino, "stale socket was replaced");
+        assert!(
+            !listening(&self.stale),
+            "something listens on the stale socket"
+        );
+        assert!(!self.absent.exists());
+        assert!(!self.bin.exists());
+    }
+}
+
+#[cfg(unix)]
+impl Drop for StockDecoys {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(counter) = self.counter.take() {
+            let _ = counter.join();
+        }
+    }
+}
+
+#[cfg(unix)]
+fn assert_only_canonical_sockets(sandbox: &Sandbox, socket: &Path, decoys: &StockDecoys) {
+    let mut sockets = sockets_under(&sandbox.root);
+    sockets.sort();
+    let mut expected = vec![
+        socket.to_path_buf(),
+        socket.with_file_name("herdr-client.sock"),
+        decoys.listener.clone(),
+        decoys.stale.clone(),
+    ];
+    expected.sort();
+    assert_eq!(sockets, expected, "only the canonical sockets are bound");
+    assert!(
+        !sandbox.own_root().join("sessions").join("stock").exists(),
+        "HERDR_SESSION picked a session"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn stock_socket_vars_never_touched() {
     let sandbox = Sandbox::new();
     sandbox.write_config();
     let socket = support::apollo_socket_path(&sandbox.config_home(), None);
-    let client_socket = socket.with_file_name("herdr-client.sock");
-    // A decoy dir: a counting listener and a stale file under herdr's names.
-    let decoy = sandbox.root.join("d");
-    fs::create_dir(&decoy).unwrap();
-    let absent = decoy.join("absent.sock");
-    let stale = decoy.join("herdr-client.sock");
-    fs::write(&stale, b"stale").unwrap();
-    let listener_path = decoy.join("herdr.sock");
-    let listener = UnixListener::bind(&listener_path).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let accepts = Arc::new(AtomicUsize::new(0));
-    let stop_counting = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let counter = {
-        let (accepts, stop_counting) = (accepts.clone(), stop_counting.clone());
-        std::thread::spawn(move || {
-            while !stop_counting.load(Ordering::Relaxed) {
-                if listener.accept().is_ok() {
-                    accepts.fetch_add(1, Ordering::Relaxed);
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        })
-    };
-    let (absent_s, stale_s, listener_s, decoy_s) = (
-        absent.to_str().unwrap().to_owned(),
-        stale.to_str().unwrap().to_owned(),
-        listener_path.to_str().unwrap().to_owned(),
-        decoy.to_str().unwrap().to_owned(),
-    );
-    let overrides: Vec<(&str, &str)> = SOCKET_OVERRIDE_VARS
-        .iter()
-        .copied()
-        .zip([
-            listener_s.as_str(),
-            stale_s.as_str(),
-            absent_s.as_str(),
-            listener_s.as_str(),
-            decoy_s.as_str(),
-            decoy_s.as_str(),
-        ])
-        .collect();
+    let decoys = StockDecoys::new(&sandbox.root.join("d"));
+    let owned = decoys.overrides();
+    let overrides: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
 
     let _server = sandbox.spawn_server_with_env(&["server"], &overrides);
     wait_listening(&socket);
-    wait_listening(&client_socket);
+    wait_listening(&socket.with_file_name("herdr-client.sock"));
     let status = sandbox.run_with_env(&["status", "server", "--json"], &overrides);
     assert!(status.status.success(), "{status:?}");
     let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(status["running"], true, "{status}");
     assert_eq!(status["socket"], socket.to_str().unwrap(), "{status}");
-
-    let mut sockets = sockets_under(&sandbox.root);
-    sockets.sort();
-    let mut expected = vec![client_socket, socket, listener_path];
-    expected.sort();
-    assert_eq!(sockets, expected, "only the canonical sockets are bound");
-    assert!(!absent.exists());
-    assert_eq!(fs::read(&stale).unwrap(), b"stale");
+    assert_only_canonical_sockets(&sandbox, &socket, &decoys);
 
     let stop = sandbox.run_with_env(&["server", "stop"], &overrides);
     assert!(stop.status.success(), "{stop:?}");
-    stop_counting.store(true, Ordering::Relaxed);
-    counter.join().unwrap();
-    assert_eq!(
-        accepts.load(Ordering::Relaxed),
-        0,
-        "the decoy was contacted"
+    decoys.assert_untouched();
+}
+
+#[cfg(unix)]
+#[test]
+fn stock_socket_vars_never_touched_by_daemon_autostart() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+    let decoys = StockDecoys::new(&sandbox.root.join("d"));
+    let owned = decoys.overrides();
+    let overrides: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+    // No server runs: the launch itself spawns the daemon.
+    let mut client = sandbox.pty_with_env(&[], &overrides);
+    assert!(
+        support::wait_until(Duration::from_secs(20), Duration::from_millis(25), || {
+            listening(&socket) && listening(&socket.with_file_name("herdr-client.sock"))
+        }),
+        "autostart did not bind {}; output: {}",
+        socket.display(),
+        client.text()
     );
-    assert_eq!(fs::read(&stale).unwrap(), b"stale");
+    assert_only_canonical_sockets(&sandbox, &socket, &decoys);
+
+    let stop = sandbox.run_with_env(&["server", "stop"], &overrides);
+    assert!(stop.status.success(), "{stop:?}");
+    assert!(client.wait_exit(Duration::from_secs(10)).is_some());
+    decoys.assert_untouched();
 }
 
 #[cfg(unix)]

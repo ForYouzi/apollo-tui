@@ -823,6 +823,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_skill_names_apollo_env_vars() {
+        let renamed = [
+            "HERDR_ENV",
+            "HERDR_SESSION",
+            "HERDR_PANE_ID",
+            "HERDR_TAB_ID",
+            "HERDR_WORKSPACE_ID",
+            "HERDR_BIN_PATH",
+            "HERDR_SOCKET_PATH",
+            "HERDR_CLIENT_SOCKET_PATH",
+            "HERDR_PLUGIN_",
+            "HERDR_ACTIVE_",
+        ];
+        let stale: Vec<_> = renamed
+            .iter()
+            .filter(|name| SKILL.contains(*name))
+            .collect();
+        assert!(stale.is_empty(), "skill still names {stale:?}");
+        for name in [
+            "APOLLO_ENV",
+            "APOLLO_PANE_ID",
+            "APOLLO_WORKSPACE_ID",
+            "APOLLO_TAB_ID",
+        ] {
+            assert!(SKILL.contains(name), "skill should name {name}");
+        }
+    }
+
+    #[test]
     fn default_config_lists_ui_accent_before_nested_tables() {
         let accent_marker = "# accent = \"cyan\"";
         assert_eq!(DEFAULT_CONFIG.matches(accent_marker).count(), 1);

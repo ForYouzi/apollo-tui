@@ -30,20 +30,39 @@ pub(crate) fn apply_pane_base_env(cmd: &mut CommandBuilder) {
     if let Ok(executable) = crate::platform::launch_executable() {
         cmd.env(crate::brand::BIN_PATH_ENV, executable);
     }
+    // A pane always names this server's own session, whatever its base env
+    // (inherited, or a Windows registry overlay) or launch env says.
+    match crate::session::active_name() {
+        Some(session) => cmd.env(crate::session::SESSION_ENV_VAR, session),
+        None => cmd.env_remove(crate::session::SESSION_ENV_VAR),
+    }
 }
 
-/// Whether `key` names a stock herdr variable (`HERDR_` prefix).
-fn is_herdr_key(key: &std::ffi::OsStr) -> bool {
+/// Whether `key` starts with `HERDR_`, folding ASCII case when `ignore_case`.
+fn herdr_prefix_matches(key: &std::ffi::OsStr, ignore_case: bool) -> bool {
+    const PREFIX: &[u8] = b"HERDR_";
     #[cfg(unix)]
-    {
+    let bytes = {
         use std::os::unix::ffi::OsStrExt;
-        key.as_bytes().starts_with(b"HERDR_")
-    }
+        std::borrow::Cow::Borrowed(key.as_bytes())
+    };
+    // The prefix is ASCII, so a lossy view keeps it intact.
     #[cfg(not(unix))]
-    {
-        // The prefix is ASCII, so a lossy view keeps it intact.
-        key.to_string_lossy().starts_with("HERDR_")
+    let bytes = match key.to_string_lossy() {
+        std::borrow::Cow::Borrowed(text) => std::borrow::Cow::Borrowed(text.as_bytes()),
+        std::borrow::Cow::Owned(text) => std::borrow::Cow::Owned(text.into_bytes()),
+    };
+    match bytes.get(..PREFIX.len()) {
+        Some(head) if ignore_case => head.eq_ignore_ascii_case(PREFIX),
+        Some(head) => head == PREFIX,
+        None => false,
     }
+}
+
+/// Whether `key` names a stock herdr variable. Windows env names are
+/// case-insensitive, so `herdr_env` there is the same variable as `HERDR_ENV`.
+fn is_herdr_key(key: &std::ffi::OsStr) -> bool {
+    herdr_prefix_matches(key, cfg!(windows))
 }
 
 /// Removes every `HERDR_*` key a pane would get: inherited from this process
@@ -55,7 +74,7 @@ pub(crate) fn scrub_herdr_env(cmd: &mut CommandBuilder) {
         .collect();
     keys.extend(
         cmd.iter_full_env_as_str()
-            .filter(|(key, _)| key.starts_with("HERDR_"))
+            .filter(|(key, _)| is_herdr_key(std::ffi::OsStr::new(key)))
             .map(|(key, _)| key.into()),
     );
     for key in keys {
@@ -324,6 +343,42 @@ pub(crate) fn integration_env_lock() -> IntegrationEnvLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn herdr_prefix_matching_follows_platform_case_rules() {
+        use std::ffi::OsStr;
+        for key in ["HERDR_ENV", "HERDR_"] {
+            assert!(herdr_prefix_matches(OsStr::new(key), false), "{key}");
+            assert!(herdr_prefix_matches(OsStr::new(key), true), "{key}");
+        }
+        // Windows env lookup is case-insensitive: these reach children as HERDR_*.
+        for key in ["herdr_env", "Herdr_Pane_Id", "hErDr_x"] {
+            assert!(!herdr_prefix_matches(OsStr::new(key), false), "{key}");
+            assert!(herdr_prefix_matches(OsStr::new(key), true), "{key}");
+        }
+        for key in ["HERDR", "XHERDR_ENV", "APOLLO_ENV", "herd_x", ""] {
+            assert!(!herdr_prefix_matches(OsStr::new(key), false), "{key}");
+            assert!(!herdr_prefix_matches(OsStr::new(key), true), "{key}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert!(herdr_prefix_matches(
+                OsStr::from_bytes(b"HERDR_\xff"),
+                false
+            ));
+            assert!(herdr_prefix_matches(OsStr::from_bytes(b"herdr_\xff"), true));
+            assert!(!herdr_prefix_matches(
+                OsStr::from_bytes(b"\xffHERDR_"),
+                true
+            ));
+        }
+        assert_eq!(
+            is_herdr_key(OsStr::new("herdr_env")),
+            cfg!(windows),
+            "only Windows folds case"
+        );
+    }
 
     #[test]
     fn opencode_state_dir_defaults_to_local_state() {

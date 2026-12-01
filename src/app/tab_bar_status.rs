@@ -477,6 +477,8 @@ async fn run_status_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .envs(environment);
+    // After `.envs(environment)`: status commands see apollo's names only.
+    crate::integration::scrub_herdr_command_env(&mut process);
     if let Some(cwd) = cwd {
         process.current_dir(cwd);
     }
@@ -549,6 +551,46 @@ mod tests {
             "herdr-tab-status-{name}-{}-{stamp}",
             std::process::id()
         ))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_command_does_not_inherit_herdr_env() {
+        let _lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _herdr =
+            crate::config::TestEnv::set(&[("HERDR_FOO", Some(std::ffi::OsStr::new("probe")))]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let event = runtime.block_on(async {
+            let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(1);
+            spawn_status_command(
+                event_tx,
+                1,
+                0,
+                "env | grep '^HERDR_' | wc -l | tr -d ' '".into(),
+                Duration::from_secs(5),
+                vec![("HERDR_BAR".into(), "probe".into())],
+                None,
+            );
+            tokio::time::timeout(Duration::from_secs(6), event_rx.recv())
+                .await
+                .expect("status command timed out")
+                .expect("status command event channel closed")
+        });
+        assert!(
+            matches!(
+                event,
+                AppEvent::TabBarCommandFinished {
+                    result: Ok(Some(ref output)),
+                    ..
+                } if output == "0"
+            ),
+            "{event:?}"
+        );
     }
 
     #[tokio::test]

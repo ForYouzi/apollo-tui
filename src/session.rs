@@ -85,14 +85,21 @@ pub fn configure_from_args(args: &[String]) -> Result<Vec<String>, String> {
 
     if let Some(session) = requested_session {
         apply_explicit_name(&session)?;
-    } else if let Ok(session) = std::env::var(SESSION_ENV_VAR) {
-        let session = normalize_name(&session)?;
-        ensure_socket_fits(session.as_deref())?;
-        if session.is_none() {
-            std::env::remove_var(SESSION_ENV_VAR);
-        }
-        EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
     } else {
+        match std::env::var(SESSION_ENV_VAR) {
+            Ok(session) => {
+                let session = normalize_name(&session)?;
+                ensure_socket_fits(session.as_deref())?;
+                if session.is_none() {
+                    std::env::remove_var(SESSION_ENV_VAR);
+                }
+            }
+            // A name that is not UTF-8 is invalid, never "no session".
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(format!("{SESSION_ENV_VAR} is not valid UTF-8"));
+            }
+            Err(std::env::VarError::NotPresent) => {}
+        }
         EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
     }
 
@@ -578,6 +585,24 @@ mod tests {
         crate::config::test_config_env_lock()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_env_session_is_refused_not_defaulted() {
+        use std::os::unix::ffi::OsStrExt;
+        let _guard = env_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let _roots = crate::config::TempAppRoot::new("bad-session");
+        let _env = crate::config::TestEnv::set(&[(
+            SESSION_ENV_VAR,
+            Some(std::ffi::OsStr::from_bytes(b"wo\xffrk")),
+        )]);
+        clear_explicit_session_for_test();
+
+        let err = configure_from_args(&["apollo".to_string()]).unwrap_err();
+
+        assert!(err.contains(SESSION_ENV_VAR), "{err}");
+        assert!(!explicit_session_requested());
+    }
+
     #[test]
     fn socket_and_session_vars_ignored() {
         let _guard = env_lock().lock().unwrap_or_else(|p| p.into_inner());
@@ -600,9 +625,8 @@ mod tests {
                 "APOLLO_CLIENT_SOCKET_PATH",
                 Some(elsewhere.join("a-client.sock").as_os_str()),
             ),
-            ("XDG_RUNTIME_DIR", Some(elsewhere.as_os_str())),
-            ("TMPDIR", Some(elsewhere.as_os_str())),
             ("HERDR_SESSION", Some(std::ffi::OsStr::new("work"))),
+            ("HERDR_BIN_PATH", Some(elsewhere.join("herdr").as_os_str())),
             ("APOLLO_SESSION", None),
         ]);
         clear_explicit_session_for_test();

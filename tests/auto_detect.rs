@@ -3,6 +3,7 @@
 #![cfg(all(unix, not(target_os = "macos")))]
 
 pub mod support;
+use support::WithoutApolloEnv;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -105,7 +106,7 @@ fn spawn_server(
         })
         .unwrap();
 
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     support::isolate_herdr_test_process(&mut cmd);
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", config_home);
@@ -152,7 +153,7 @@ fn spawn_herdr_auto(
         })
         .unwrap();
 
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     support::isolate_herdr_test_process(&mut cmd);
     // No subcommand → auto-detect launch.
     cmd.env("XDG_CONFIG_HOME", config_home);
@@ -207,7 +208,7 @@ fn wait_for_log_contains(path: &Path, needle: &str, timeout: Duration) {
 
 fn run_cli(socket_path: &Path, args: &[&str]) -> std::process::Output {
     let roots = support::AppRoot::new();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     command.args(args).envs(roots.env());
     command.env("HERDR_SOCKET_PATH", socket_path);
     command.output().unwrap()
@@ -265,7 +266,7 @@ fn session_attach_without_terminal_leaves_no_session() {
     };
     let session_dir = config_home.join(app_dir).join("sessions").join(name);
     let run = |args: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
         command
             .args(args)
             .env("XDG_CONFIG_HOME", &config_home)
@@ -611,7 +612,7 @@ fn auto_detect_default_socket_path_from_config_dir() {
         })
         .unwrap();
 
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     support::isolate_herdr_test_process(&mut cmd);
     cmd.arg("server");
     cmd.env("XDG_CONFIG_HOME", &config_home);
@@ -724,6 +725,7 @@ fn auto_detect_respects_nested_guard_before_auto_attach() {
         .unwrap_or(0);
 
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_STATE_HOME", config_home.join("state"))
         .env("HOME", &config_home)

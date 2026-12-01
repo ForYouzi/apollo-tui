@@ -1,5 +1,6 @@
 use super::harness::*;
 use crate::support::WithoutAgentDirs;
+use crate::support::WithoutApolloEnv;
 
 #[test]
 fn named_sessions_use_separate_servers_and_workspace_state() {
@@ -234,6 +235,7 @@ fn dead_server_cli_reports_one_session_aware_json_line() {
     let stale_socket = runtime_dir.join("stale.sock");
     drop(UnixListener::bind(&stale_socket).unwrap());
     let stale = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .args(["workspace", "create"])
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_STATE_HOME", config_home.join("state"))
@@ -269,6 +271,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
     );
 
     let workspace_list = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .args(["workspace", "list"])
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
@@ -279,6 +282,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
     assert_eq!(workspace_list.status.code(), Some(1));
 
     let integration_install = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .args(["integration", "install", "pi"])
         .without_agent_dirs()
         .env("HERDR_SOCKET_PATH", &missing_socket)
@@ -294,6 +298,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
     );
 
     let integration_status = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .args(["integration", "status"])
         .without_agent_dirs()
         .env("HERDR_SOCKET_PATH", &missing_socket)
@@ -308,6 +313,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
     assert!(status_stdout.contains("claude: not installed"));
 
     let integration_uninstall = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .args(["integration", "uninstall", "pi"])
         .without_agent_dirs()
         .env("HERDR_SOCKET_PATH", &missing_socket)
@@ -343,6 +349,7 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
     let missing_socket = runtime_dir.join("missing.sock");
 
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .args(["integration", "status", "--outdated-only"])
         .without_agent_dirs()
         .env("HERDR_SOCKET_PATH", &missing_socket)
@@ -372,6 +379,7 @@ fn integration_status_rejects_unknown_flags() {
     let missing_socket = runtime_dir.join("missing.sock");
 
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .args(["integration", "status", "--wat"])
         .without_agent_dirs()
         .env("HERDR_SOCKET_PATH", &missing_socket)

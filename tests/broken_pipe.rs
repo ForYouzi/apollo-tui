@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+#[path = "support/apollo_env.rs"]
+mod apollo_env;
+use apollo_env::WithoutApolloEnv;
+
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Output, Stdio};
@@ -23,6 +27,7 @@ fn run_with_closed_stdout(args: &[&str]) -> Output {
         args.join("-")
     ));
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
         .args(args)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_STATE_HOME", root.join("state"))
