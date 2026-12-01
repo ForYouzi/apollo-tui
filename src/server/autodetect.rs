@@ -447,9 +447,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         // A short root, so the default session sockets fit and only the
         // override's derived client socket is too long.
-        let root = std::path::PathBuf::from(format!("/tmp/apspawn-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let _roots = crate::config::TestEnv::app_roots(&root);
+        let _roots = crate::config::TempAppRoot::new("spawn");
         assert!(crate::session::ensure_socket_fits(None).is_ok());
         // The override fits; its derived client socket does not.
         let long = format!("/tmp/{}.sock", "s".repeat(93));
@@ -474,7 +472,6 @@ mod tests {
             }
             Err(err) => assert!(err.to_string().contains("longer than 103 bytes"), "{err}"),
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

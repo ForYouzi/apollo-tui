@@ -395,6 +395,7 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
         return Ok(session_info(Some(name)));
     };
     refuse_stock_session(Some(name))?;
+    crate::config::refuse_stock_inside(&dir).map_err(|err| err.to_string())?;
     // shortcut: a delete that lands in the live-handoff gap (old server's socket
     // removed, new one not yet bound) sees a stopped session; upstream herdr
     // behaves the same. Upgrade with a session lock if that window matters.
@@ -1351,6 +1352,27 @@ mod tests {
         assert!(deleted.unwrap_err().contains("herdr's own directory"));
         assert!(stock_sessions.join("stocksecret").is_dir());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_refuses_when_a_stock_root_resolves_inside_the_session() {
+        let _guard = env_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let roots = crate::config::TempAppRoot::new("delete-inside");
+        let _session = crate::config::TestEnv::set(&[(SESSION_ENV_VAR, None)]);
+        clear_explicit_session_for_test();
+        let archive = data_dir_for(Some("work")).join("archive");
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(archive.join("keep"), b"stock data").unwrap();
+        // herdr's root is a link into the apollo session's child.
+        std::os::unix::fs::symlink(&archive, roots.root.join("config/herdr")).unwrap();
+
+        let result = delete_session("work");
+
+        let kept = std::fs::read(archive.join("keep")).ok();
+        let err = result.unwrap_err();
+        assert!(err.contains("herdr's own directory"), "{err}");
+        assert_eq!(kept.as_deref(), Some(&b"stock data"[..]));
     }
 
     #[test]

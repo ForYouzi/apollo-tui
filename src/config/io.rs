@@ -117,7 +117,8 @@ pub(crate) fn ensure_private_roots() -> std::io::Result<()> {
     #[cfg(unix)]
     {
         let dirs = [config_dir(), state_dir()];
-        for dir in dirs.iter().chain([&crate::session::data_dir()]) {
+        let sessions = config_dir().join("sessions");
+        for dir in dirs.iter().chain([&sessions, &crate::session::data_dir()]) {
             refuse_stock_alias(dir)?;
         }
         // shortcut: the check and the create are not atomic; a link swapped in
@@ -221,6 +222,31 @@ pub(crate) fn refuse_stock_target(path: &Path) -> std::io::Result<()> {
 
 #[cfg(not(unix))]
 pub(crate) fn refuse_stock_target(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Errors when any herdr root resolves to `dir` or inside it, so a recursive
+/// delete of `dir` would reach herdr's files.
+#[cfg(unix)]
+pub(crate) fn refuse_stock_inside(dir: &Path) -> std::io::Result<()> {
+    let Some((real, _)) = resolve_path(dir, 0) else {
+        return Err(refuse_herdr(dir));
+    };
+    let inside = stock_roots()
+        .iter()
+        .filter_map(|stock| resolve_path(stock, 0))
+        .any(|(stock, _)| stock.starts_with(&real));
+    if inside {
+        return Err(std::io::Error::other(format!(
+            "{} holds herdr's own directory; refusing",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn refuse_stock_inside(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 

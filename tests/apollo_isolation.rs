@@ -1135,3 +1135,62 @@ fn machine_and_remote_dispatch_check_roots_first() {
         "{output:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn linked_sessions_dir_refused_before_any_root_changes() {
+    let sandbox = Sandbox::new();
+    let stock = sandbox.config_home().join("herdr");
+    seed_stock(&stock);
+    let before = fingerprint(&stock);
+    let own = sandbox.own_root();
+    fs::create_dir_all(&own).unwrap();
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(stock.join("sessions"), own.join("sessions")).unwrap();
+
+    for args in [&["session", "list"][..], &["server"][..]] {
+        let output = sandbox.run(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            stderr_text(&output).contains("resolves to herdr's own directory"),
+            "{args:?}: {output:?}"
+        );
+        assert_eq!(mode(&own), 0o755, "{args:?}: config root unchanged");
+        assert!(
+            !sandbox.state_home().join(app_dir()).exists(),
+            "{args:?}: state root not created"
+        );
+        assert!(sockets_under(&sandbox.root).is_empty(), "{args:?}");
+        assert_eq!(fingerprint(&stock), before, "{args:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn server_refuses_override_whose_client_socket_is_too_long() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    // A short session, and an API socket override that fits (103 bytes) but
+    // whose derived `-client.sock` (110 bytes) does not.
+    let dir = sandbox.root.join("o");
+    let stem_len = 103 - dir.as_os_str().len() - "/.sock".len();
+    let api = dir.join(format!("{}.sock", "a".repeat(stem_len)));
+    assert_eq!(api.as_os_str().len(), 103);
+    let api = api.to_str().unwrap().to_owned();
+
+    let output = sandbox.run_with_env(
+        &["server"],
+        &[("HERDR_SESSION", "s"), ("HERDR_SOCKET_PATH", &api)],
+    );
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        stderr_text(&output).contains("longer than 103 bytes"),
+        "{output:?}"
+    );
+    assert!(sockets_under(&sandbox.root).is_empty(), "nothing was bound");
+    assert!(
+        log_files_under(&sandbox.root).is_empty(),
+        "nothing was logged"
+    );
+}

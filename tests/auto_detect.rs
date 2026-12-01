@@ -250,7 +250,10 @@ fn session_attach_without_terminal_leaves_no_session() {
     use std::os::unix::process::CommandExt as _;
 
     let _lock = test_lock();
-    let base = unique_test_dir();
+    // A short root: a long one fails the socket-length check before the
+    // terminal check this test is about.
+    let root = support::AppRoot::new();
+    let base = root.0.clone();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
     register_runtime_dir(&runtime_dir);

@@ -41,7 +41,10 @@ pub use self::{
 pub(crate) use self::keybinds::parse_key_combo;
 pub(crate) use self::write::{update_file_at, write_edit, ConfigEdit};
 pub(crate) use self::{
-    io::{ensure_private_roots, refuse_stock_alias, refuse_stock_target, upsert_top_level_bool},
+    io::{
+        ensure_private_roots, refuse_stock_alias, refuse_stock_inside, refuse_stock_target,
+        upsert_top_level_bool,
+    },
     tab_bar::{
         parse_tab_bar_datetime_format, tab_bar_right_diagnostics,
         MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS, MAX_TAB_BAR_COMMAND_TIMEOUT_SECONDS,
@@ -122,8 +125,10 @@ impl TestEnv {
     }
 }
 
-/// A fresh temp dir holding a test's app roots (and HOME); env restored and
-/// dir removed on drop. Hold `test_config_env_lock` while it lives.
+/// A fresh temp dir holding a test's app roots (and HOME), created exclusively
+/// (random name, fails if it exists) under /tmp, short enough for socket
+/// paths. Env restored and its own dir removed on drop. Hold
+/// `test_config_env_lock` while it lives.
 #[cfg(test)]
 pub(crate) struct TempAppRoot {
     _env: TestEnv,
@@ -133,10 +138,15 @@ pub(crate) struct TempAppRoot {
 #[cfg(test)]
 impl TempAppRoot {
     pub(crate) fn new(name: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("apollo-unit-roots-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        use std::hash::{BuildHasher, Hasher};
+        let suffix = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        let root = std::path::PathBuf::from(format!(
+            "/tmp/aut-{name}-{}-{suffix:016x}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).expect("fresh temp app root");
         Self {
             _env: TestEnv::app_roots(&root),
             root,
@@ -272,6 +282,38 @@ pub(crate) fn keybindings_from_profile_toml(profile: &str) -> Result<LiveKeybind
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temp_app_roots_are_exclusive_and_keep_foreign_dirs() {
+        let _guard = test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        // A directory at the name an older helper would have reused.
+        let foreign =
+            std::env::temp_dir().join(format!("apollo-unit-roots-excl-{}", std::process::id()));
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join("keep"), b"keep").unwrap();
+
+        let first = TempAppRoot::new("excl");
+        let second = TempAppRoot::new("excl");
+        let distinct = first.root != second.root;
+        let paths = [first.root.clone(), second.root.clone()];
+        drop(second);
+        drop(first);
+        let kept = std::fs::read(foreign.join("keep")).ok();
+        let _ = std::fs::remove_dir_all(&foreign);
+
+        assert!(distinct, "two roots share {}", paths[0].display());
+        assert_eq!(
+            kept.as_deref(),
+            Some(&b"keep"[..]),
+            "a foreign dir was removed"
+        );
+        assert!(
+            paths.iter().all(|path| !path.exists()),
+            "own roots are removed"
+        );
+    }
 
     #[test]
     fn local_keybindings_profile_preserves_plus_prefixes() {

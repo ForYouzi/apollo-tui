@@ -140,6 +140,7 @@ pub(crate) fn cleanup_failed_import_child(child: &mut Child) {
 
 #[cfg(unix)]
 pub(crate) fn bind_listener(socket_path: &Path) -> io::Result<UnixListener> {
+    crate::config::refuse_stock_target(socket_path)?;
     let _ = std::fs::remove_file(socket_path);
     let listener = UnixListener::bind(socket_path)?;
     listener.set_nonblocking(true)?;
@@ -550,16 +551,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn handoff_bind_refuses_a_stock_path() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let roots = crate::config::TempAppRoot::new("hbind");
+        let stock = roots.root.join("config/herdr");
+        std::fs::create_dir_all(&stock).unwrap();
+        let sentinel = stock.join("herdr-handoff-1.sock");
+        std::fs::write(&sentinel, b"sentinel").unwrap();
+
+        let result = bind_listener(&sentinel);
+
+        let kept = std::fs::read(&sentinel).ok();
+        let err = result.map(|_| ()).unwrap_err();
+        assert!(err.to_string().contains("herdr's own directory"), "{err}");
+        assert_eq!(kept.as_deref(), Some(&b"sentinel"[..]));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn handoff_import_never_connects_to_a_stock_socket() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let _guard = crate::config::test_config_env_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        // A short root: the macOS temp dir is too long for a socket path.
-        let root = std::path::PathBuf::from(format!("/tmp/aphand-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let _env = crate::config::TestEnv::app_roots(&root);
-        let stock = root.join("config/herdr");
+        let roots = crate::config::TempAppRoot::new("hand");
+        let stock = roots.root.join("config/herdr");
         std::fs::create_dir_all(&stock).unwrap();
         let stock_socket = stock.join("herdr-handoff-1.sock");
         let listener = std::os::unix::net::UnixListener::bind(&stock_socket).unwrap();
@@ -589,7 +607,6 @@ mod tests {
         );
         assert!(err.to_string().contains("herdr's own directory"), "{err}");
         drop(acceptor);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn empty_snapshot() -> crate::persist::SessionSnapshot {
