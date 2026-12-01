@@ -142,10 +142,13 @@ impl TempAppRoot {
         let suffix = std::collections::hash_map::RandomState::new()
             .build_hasher()
             .finish();
-        let root = std::path::PathBuf::from(format!(
-            "/tmp/aut-{name}-{}-{suffix:016x}",
-            std::process::id()
-        ));
+        // /tmp keeps Unix socket paths short; Windows has no /tmp and uses pipes.
+        let base = if cfg!(unix) {
+            std::path::PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let root = base.join(format!("aut-{name}-{}-{suffix:016x}", std::process::id()));
         std::fs::create_dir(&root).expect("fresh temp app root");
         Self {
             _env: TestEnv::app_roots(&root),

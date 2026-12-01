@@ -1001,7 +1001,18 @@ fn plugin_install_usage_errors_include_options_without_installing() {
         assert!(stderr.contains("[--ref REF] [--yes|-y]"), "{stderr}");
         assert!(!config_home.join("apollo-dev/plugins").exists());
         assert!(!config_home.join("apollo-dev/plugins.json").exists());
-        assert!(!state_home.exists());
+        // The private state root may exist (startup preflight creates it), but
+        // a usage error installs nothing into it.
+        let state_dir = state_home.join("apollo-dev");
+        let installed = std::fs::read_dir(&state_dir)
+            .map(|entries| entries.filter_map(Result::ok).count())
+            .unwrap_or(0);
+        assert_eq!(
+            installed,
+            0,
+            "usage error wrote into {}",
+            state_dir.display()
+        );
     }
 
     cleanup_test_base(&base);
