@@ -202,8 +202,7 @@ fn validate_running_server_compatibility(saved_federation: bool) -> io::Result<(
 ///
 /// Returns the PID of the spawned server process.
 pub fn spawn_server_daemon() -> io::Result<u32> {
-    crate::session::ensure_socket_fits(crate::session::active_name().as_deref())
-        .map_err(io::Error::other)?;
+    crate::session::ensure_effective_socket_fits().map_err(io::Error::other)?;
     let exe = std::env::current_exe().map_err(|err| {
         io::Error::new(
             err.kind(),
@@ -437,6 +436,45 @@ mod tests {
         let dir = unique_test_dir("nonexistent");
         let path = dir.join("s.sock");
         assert!(!is_server_listening_at(&path).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_spawn_refuses_overlong_effective_socket() {
+        let _guard = env_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let _config = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        // A short root, so the default session sockets fit and only the
+        // override's derived client socket is too long.
+        let root = std::path::PathBuf::from(format!("/tmp/apspawn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _roots = crate::config::TestEnv::app_roots(&root);
+        assert!(crate::session::ensure_socket_fits(None).is_ok());
+        // The override fits; its derived client socket does not.
+        let long = format!("/tmp/{}.sock", "s".repeat(93));
+        assert_eq!(long.len(), 103);
+        let _env = crate::config::TestEnv::set(&[
+            (crate::api::SOCKET_PATH_ENV_VAR, Some(long.as_ref())),
+            ("HERDR_CLIENT_SOCKET_PATH", None),
+            (crate::session::SESSION_ENV_VAR, None),
+            // Never submit a launchd job from a unit test.
+            ("SSH_CONNECTION", Some("unit-test 0 unit-test 0".as_ref())),
+        ]);
+        crate::session::clear_explicit_session_for_test();
+
+        match spawn_server_daemon() {
+            Ok(pid) => {
+                // SAFETY: the test's own direct child; reaped right after.
+                unsafe {
+                    libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                    libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), 0);
+                }
+                panic!("the daemon was spawned (pid {pid})");
+            }
+            Err(err) => assert!(err.to_string().contains("longer than 103 bytes"), "{err}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

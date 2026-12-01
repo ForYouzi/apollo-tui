@@ -214,6 +214,23 @@ pub fn ensure_socket_fits(name: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses when the API or client socket this process would actually bind,
+/// including any socket-path override, would not fit a Unix socket address.
+pub fn ensure_effective_socket_fits() -> Result<(), String> {
+    for path in [
+        active_api_socket_path(),
+        crate::server::socket_paths::client_socket_path(),
+    ] {
+        if path.as_os_str().len() > 103 {
+            return Err(format!(
+                "session socket path would be longer than 103 bytes: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn refuse_stock_session(name: Option<&str>) -> Result<(), String> {
     crate::config::refuse_stock_alias(&data_dir_for(name)).map_err(|err| err.to_string())
 }

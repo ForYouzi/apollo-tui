@@ -231,7 +231,9 @@ pub(crate) fn wait_owned_ack(stream: &mut UnixStream) {
 
 #[cfg(unix)]
 pub(crate) fn receive(socket_path: &Path, token: &str) -> io::Result<ReceivedHandoff> {
-    let mut stream = UnixStream::connect(socket_path)?;
+    // The guarded connector refuses a socket in herdr's roots before connecting.
+    let crate::ipc::LocalStream::UdSocket(stream) = crate::ipc::connect_local_stream(socket_path)?;
+    let mut stream = UnixStream::from(std::os::fd::OwnedFd::from(stream));
     stream.write_all(token.as_bytes())?;
     stream.write_all(b"\n")?;
     stream.flush()?;
@@ -545,6 +547,50 @@ pub(crate) fn log_import_result(panes: usize) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn handoff_import_never_connects_to_a_stock_socket() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        // A short root: the macOS temp dir is too long for a socket path.
+        let root = std::path::PathBuf::from(format!("/tmp/aphand-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _env = crate::config::TestEnv::app_roots(&root);
+        let stock = root.join("config/herdr");
+        std::fs::create_dir_all(&stock).unwrap();
+        let stock_socket = stock.join("herdr-handoff-1.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&stock_socket).unwrap();
+        // Count connections and close each at once, so a stray connect fails fast.
+        let connections = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = connections.clone();
+        let acceptor = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(stream) if stream.peer_addr().is_ok() => {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    }
+                    _ => break,
+                }
+            }
+        });
+
+        let result = receive(&stock_socket, "token");
+
+        // Wake the acceptor with a connection it can tell apart, then stop it.
+        std::fs::remove_file(&stock_socket).unwrap();
+        let err = result.map(|_| ()).unwrap_err();
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            0,
+            "stock listener got a connection"
+        );
+        assert!(err.to_string().contains("herdr's own directory"), "{err}");
+        drop(acceptor);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn empty_snapshot() -> crate::persist::SessionSnapshot {
         crate::persist::SessionSnapshot {

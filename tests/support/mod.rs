@@ -113,20 +113,30 @@ pub fn app_roots_env(root: &Path) -> [(&'static str, PathBuf); 3] {
     ]
 }
 
-/// A fresh temp root for one apollo run's app dirs; removed on drop.
+/// A fresh temp root for one apollo run's app dirs. It is created
+/// exclusively (random name, fails if the path exists), so drop only ever
+/// removes a directory this helper made.
 pub struct AppRoot(pub PathBuf);
 
 impl AppRoot {
     pub fn new() -> Self {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let root = PathBuf::from(format!(
-            "/tmp/apr-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("home")).unwrap();
-        Self(root)
+        use std::hash::{BuildHasher, Hasher};
+        let suffix = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        Self::create(PathBuf::from(format!(
+            "/tmp/apr-{}-{suffix:016x}",
+            std::process::id()
+        )))
+        .expect("fresh temp app root")
+    }
+
+    /// Creates `root` and `root/home`; errors if `root` already exists.
+    pub fn create(root: PathBuf) -> std::io::Result<Self> {
+        fs::create_dir(&root)?;
+        let created = Self(root);
+        fs::create_dir(created.0.join("home"))?;
+        Ok(created)
     }
 
     pub fn env(&self) -> [(&'static str, PathBuf); 3] {
@@ -143,6 +153,42 @@ impl Default for AppRoot {
 impl Drop for AppRoot {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Per-agent config dirs the integration code honours (src/integration/env.rs).
+pub const AGENT_DIR_ENV_VARS: &[&str] = &[
+    "PI_CODING_AGENT_DIR",
+    "PI_CONFIG_DIR",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "KIMI_CODE_HOME",
+    "COPILOT_HOME",
+    "QODER_CONFIG_DIR",
+    "QWEN_HOME",
+    "CURSOR_CONFIG_DIR",
+    "ANTIGRAVITY_CLI_CONFIG_DIR",
+    "GROK_CONFIG_DIR",
+    "GROK_HOME",
+    "HERMES_HOME",
+    "OPENCODE_CONFIG_DIR",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERPROFILE",
+];
+
+/// Clears the agent config-dir overrides, so integration commands only see
+/// the test's temp HOME and XDG dirs.
+pub trait WithoutAgentDirs {
+    fn without_agent_dirs(&mut self) -> &mut Self;
+}
+
+impl WithoutAgentDirs for std::process::Command {
+    fn without_agent_dirs(&mut self) -> &mut Self {
+        for key in AGENT_DIR_ENV_VARS {
+            self.env_remove(key);
+        }
+        self
     }
 }
 
@@ -955,6 +1001,24 @@ fn process_exists(pid: libc::pid_t) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_root_creates_exclusively_and_keeps_foreign_dirs() {
+        let first = AppRoot::new();
+        let second = AppRoot::new();
+        assert_ne!(first.0, second.0);
+        assert!(first.0.join("home").is_dir());
+
+        let foreign = first.0.join("foreign");
+        fs::create_dir(&foreign).unwrap();
+        fs::write(foreign.join("keep"), b"keep").unwrap();
+        assert!(AppRoot::create(foreign.clone()).is_err());
+        assert_eq!(fs::read(foreign.join("keep")).unwrap(), b"keep");
+
+        let path = first.0.clone();
+        drop(first);
+        assert!(!path.exists(), "its own root is removed");
+    }
 
     fn unique_missing_runtime_dir(label: &str) -> PathBuf {
         let unique = std::time::SystemTime::now()

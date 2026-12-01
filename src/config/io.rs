@@ -108,6 +108,11 @@ fn platform_state_dir() -> PathBuf {
 /// Refuses roots that resolve into herdr's directories, then makes the apollo
 /// config and state roots private, user-owned directories. Runs before any
 /// socket or log write.
+// shortcut: trust boundary (spec-b1 item 6a): single user, no adversary. The
+// roots (config, state, sessions dir, active and named session dirs) and every
+// socket connect or bind are guarded. Links a user hand-places inside apollo's
+// own private 0700 roots (per-file links, hard links, case-only aliases) are
+// out of scope, like a hand-copied binary.
 pub(crate) fn ensure_private_roots() -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -241,7 +246,7 @@ pub(crate) fn ensure_private_dir_for(dir: &Path, uid: u32) -> std::io::Result<()
             dir.display()
         )));
     }
-    if meta.mode() & 0o777 != 0o700 {
+    if meta.mode() & 0o7777 != 0o700 {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
@@ -946,7 +951,7 @@ mod tests {
         }
 
         fn mode(path: &Path) -> u32 {
-            std::fs::symlink_metadata(path).unwrap().mode() & 0o777
+            std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
         }
 
         /// SHA-256 of every file below `root`, with each entry's mode.
@@ -1122,7 +1127,7 @@ mod tests {
             let tmp = TempRoot::new("exact");
             // SAFETY: geteuid has no preconditions.
             let uid = unsafe { libc::geteuid() };
-            for start in [0o500, 0o300, 0o710] {
+            for start in [0o500, 0o300, 0o710, 0o1700] {
                 let dir = tmp.0.join(format!("root-{start:o}"));
                 std::fs::create_dir(&dir).unwrap();
                 std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(start)).unwrap();

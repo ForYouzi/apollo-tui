@@ -2,6 +2,8 @@ use super::*;
 
 /// Run the headless server. This is the entry point called from main.rs.
 pub fn run_server() -> io::Result<()> {
+    // Refuse before logging or binding when a socket this server binds is too long.
+    crate::session::ensure_effective_socket_fits().map_err(io::Error::other)?;
     let launcher_warning = crate::platform::leave_launcher_job();
     crate::platform::ignore_server_hangup();
     let args: Vec<String> = std::env::args().collect();

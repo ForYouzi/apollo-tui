@@ -1,4 +1,5 @@
 use super::harness::*;
+use crate::support::WithoutAgentDirs;
 
 #[test]
 fn named_sessions_use_separate_servers_and_workspace_state() {
@@ -279,6 +280,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
 
     let integration_install = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .args(["integration", "install", "pi"])
+        .without_agent_dirs()
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
@@ -293,6 +295,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
 
     let integration_status = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .args(["integration", "status"])
+        .without_agent_dirs()
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
@@ -306,6 +309,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
 
     let integration_uninstall = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .args(["integration", "uninstall", "pi"])
+        .without_agent_dirs()
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
@@ -340,6 +344,7 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .args(["integration", "status", "--outdated-only"])
+        .without_agent_dirs()
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
@@ -368,6 +373,7 @@ fn integration_status_rejects_unknown_flags() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .args(["integration", "status", "--wat"])
+        .without_agent_dirs()
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))

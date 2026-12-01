@@ -184,12 +184,12 @@ fn app_dir() -> &'static str {
 }
 
 /// A short, fresh root under /tmp with its own config, state, runtime and home.
-/// Drop stops only what this test started: the processes it spawned and the
-/// servers holding its own sockets. Then it deletes the root.
+/// Drop stops the servers holding its own sockets, read at teardown time, then
+/// deletes the root. Spawned processes are owned through live handles
+/// (`OwnedServer`, `PtyApollo`) that stop them on drop; no numeric pid is kept.
 #[cfg(unix)]
 struct Sandbox {
     root: PathBuf,
-    started: Mutex<Vec<u32>>,
 }
 
 #[cfg(unix)]
@@ -205,14 +205,7 @@ impl Sandbox {
         for dir in ["c", "s", "r", "h"] {
             fs::create_dir(root.join(dir)).unwrap();
         }
-        Self {
-            root,
-            started: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn track(&self, pid: Option<u32>) {
-        self.started.lock().unwrap().extend(pid);
+        Self { root }
     }
 
     fn config_home(&self) -> PathBuf {
@@ -269,20 +262,18 @@ impl Sandbox {
             .stderr(Stdio::piped())
             .spawn()
             .expect("run apollo");
-        self.track(Some(child.id()));
         wait_output(child, Duration::from_secs(30), args)
     }
 
-    fn spawn_server(&self, args: &[&str]) -> std::process::Child {
-        let child = self
-            .command(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn apollo server");
-        self.track(Some(child.id()));
-        child
+    fn spawn_server(&self, args: &[&str]) -> OwnedServer {
+        OwnedServer(
+            self.command(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn apollo server"),
+        )
     }
 
     fn pty(&self, args: &[&str]) -> PtyApollo {
@@ -312,7 +303,6 @@ impl Sandbox {
             command.env(key, value);
         }
         let child = pair.slave.spawn_command(command).unwrap();
-        self.track(child.process_id());
         drop(pair.slave);
         let output = Arc::new(Mutex::new(Vec::new()));
         let mut reader = pair.master.try_clone_reader().unwrap();
@@ -337,10 +327,10 @@ impl Sandbox {
 #[cfg(unix)]
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        // Safety net after a failed assertion. Servers the test started
-        // indirectly (a launch daemon, a handoff replacement) are found through
-        // the sandbox's own sockets, never by matching command lines.
-        let mut pids = std::mem::take(&mut *self.started.lock().unwrap());
+        // Safety net after a failed assertion: servers the test started
+        // indirectly (a launch daemon, a handoff replacement) hold this
+        // sandbox's own sockets. Never matched by command line.
+        let mut pids = Vec::new();
         for socket in sockets_under(&self.root) {
             pids.extend(socket_holders(&socket));
         }
@@ -350,6 +340,39 @@ impl Drop for Sandbox {
             terminate(pid);
         }
         let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// A server process this test spawned; stopped on drop while still running.
+#[cfg(unix)]
+struct OwnedServer(std::process::Child);
+
+#[cfg(unix)]
+impl std::ops::Deref for OwnedServer {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(unix)]
+impl std::ops::DerefMut for OwnedServer {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+#[cfg(unix)]
+impl Drop for OwnedServer {
+    fn drop(&mut self) {
+        // try_wait reaps: a reaped child is never signalled again.
+        if matches!(self.0.try_wait(), Ok(None)) {
+            // SAFETY: signals this live child, still unreaped.
+            unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM) };
+            if wait_child(&mut self.0, Duration::from_secs(3)).is_none() {
+                let _ = self.0.wait();
+            }
+        }
     }
 }
 
@@ -499,7 +522,7 @@ fn log_files_under(root: &Path) -> Vec<PathBuf> {
 
 #[cfg(unix)]
 fn mode(path: &Path) -> u32 {
-    fs::symlink_metadata(path).unwrap().mode() & 0o777
+    fs::symlink_metadata(path).unwrap().mode() & 0o7777
 }
 
 /// Pids, other than this test's, that hold the Unix socket at `path`.
@@ -515,17 +538,20 @@ fn socket_holders(path: &Path) -> Vec<u32> {
         .collect()
 }
 
-/// Whether `pid` still runs. Reaps it first when it is this test's exited
-/// child, so a zombie does not count as alive.
+/// Whether `pid` still runs. Never reaps: only `Child` handles reap their
+/// own processes. A zombie (exited, not yet reaped) counts as stopped.
 #[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
-    let mut status = 0;
-    // SAFETY: WNOHANG never blocks; another process's pid returns ECHILD.
-    if unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) } == pid as i32 {
+    // SAFETY: signal 0 only checks that the pid exists.
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
         return false;
     }
-    // SAFETY: signal 0 only checks that the pid exists.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    let state = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .unwrap_or_default();
+    !state.is_empty() && !state.starts_with('Z')
 }
 
 /// Stops a process this test started: SIGTERM, then SIGKILL after 3 seconds.
@@ -1020,6 +1046,10 @@ fn every_test_spawn_isolates_app_roots() {
                 || ["\"XDG_CONFIG_HOME\"", "\"XDG_STATE_HOME\"", "\"HOME\""]
                     .iter()
                     .all(|key| window.contains(key));
+            // Integration commands also honour per-agent config dirs.
+            let isolated = isolated
+                && (!window.contains("\"integration\"")
+                    || window.contains(".without_agent_dirs()"));
             if !isolated {
                 let line = source[..start].lines().count() + 1;
                 let name = file.strip_prefix(&tests_dir).unwrap().display().to_string();
@@ -1029,7 +1059,7 @@ fn every_test_spawn_isolates_app_roots() {
     }
     assert!(
         offenders.is_empty(),
-        "spawns without temp XDG_CONFIG_HOME, XDG_STATE_HOME and HOME:\n{}",
+        "spawns without temp XDG_CONFIG_HOME, XDG_STATE_HOME and HOME (and, for integration commands, cleared agent dirs):\n{}",
         offenders.join("\n")
     );
 }
@@ -1049,8 +1079,7 @@ fn teardown_signals_only_processes_the_test_started() {
         .process_group(0)
         .spawn()
         .unwrap();
-    let server = sandbox.spawn_server(&["server"]);
-    let server_pid = server.id();
+    let mut server = sandbox.spawn_server(&["server"]);
     assert!(
         support::wait_until(Duration::from_secs(10), Duration::from_millis(25), || {
             listening(&socket)
@@ -1059,8 +1088,10 @@ fn teardown_signals_only_processes_the_test_started() {
         socket.display()
     );
 
-    drop(server);
+    // The sandbox stops the server holding its socket; the test's own handle
+    // observes the exit (no numeric pid is reused after reaping).
     drop(sandbox);
+    let server_exited = wait_child(&mut server, Duration::from_secs(5)).is_some();
 
     let bystander_alive = matches!(bystander.try_wait(), Ok(None));
     // SAFETY: signals the process group this test created.
@@ -1070,10 +1101,37 @@ fn teardown_signals_only_processes_the_test_started() {
         bystander_alive,
         "teardown signalled a process it did not start"
     );
+    assert!(server_exited, "teardown left the started server running");
+}
+
+#[cfg(unix)]
+#[test]
+fn machine_and_remote_dispatch_check_roots_first() {
+    let sandbox = Sandbox::new();
+    let stock = sandbox.config_home().join("herdr");
+    seed_stock(&stock);
+    let before = fingerprint(&stock);
+    symlink(&stock, sandbox.own_root()).unwrap();
+
+    for args in [
+        &["--machine", "vps", "workspace", "list"][..],
+        &["--remote", "unreachable.invalid"][..],
+    ] {
+        let output = sandbox.run(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            stderr_text(&output).contains("resolves to herdr's own directory"),
+            "{args:?}: {output:?}"
+        );
+        assert_eq!(mode(&stock), 0o755, "{args:?}");
+        assert_eq!(fingerprint(&stock), before, "{args:?}");
+    }
+
+    // With safe roots, machine dispatch still runs (SSH is not disabled).
+    fs::remove_file(sandbox.own_root()).unwrap();
+    let output = sandbox.run(&["--machine", "vps", "workspace", "list"]);
     assert!(
-        support::wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
-            !process_alive(server_pid)
-        }),
-        "teardown left the started server {server_pid} running"
+        stderr_text(&output).contains("unknown machine 'vps'"),
+        "{output:?}"
     );
 }

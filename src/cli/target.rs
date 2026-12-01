@@ -30,6 +30,11 @@ pub(super) fn maybe_run(args: &[String]) -> Option<io::Result<super::CommandOutc
         Ok(None) => return None,
         Err(error) => return Some(usage_error(error)),
     };
+    // A remote command never runs with unchecked local roots.
+    if let Err(error) = crate::config::ensure_private_roots() {
+        eprintln!("error: {error}");
+        return Some(Ok(super::CommandOutcome::Handled(1)));
+    }
     Some((|| {
         if let Err(error) = validate_machine_command(&args) {
             return usage_error(error);
