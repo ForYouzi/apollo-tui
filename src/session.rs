@@ -1271,6 +1271,7 @@ mod tests {
         std::env::remove_var("XDG_CONFIG_HOME");
     }
 
+    #[cfg(unix)]
     #[test]
     fn client_socket_length_is_checked() {
         let _guard = env_lock().lock().unwrap_or_else(|p| p.into_inner());

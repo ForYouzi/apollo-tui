@@ -303,8 +303,8 @@ fn session_attach_without_terminal_leaves_no_session() {
         !session_created,
         "failed attach created a session directory"
     );
-    assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr={stderr}");
     assert!(stderr.contains("terminal"), "stderr={stderr}");
     assert!(stderr.contains("run inside a terminal"), "stderr={stderr}");
     assert!(
