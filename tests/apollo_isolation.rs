@@ -52,7 +52,7 @@ fn git(args: &[&str]) -> Option<String> {
 
 enum ExpectedCommit {
     Exact(String),
-    /// Dev build without a HEAD reflog: the SHA may be stale, so check its shape.
+    /// Dev build with only a packed ref and no HEAD reflog (the build.rs shortcut): check the SHA shape.
     AnyShortSha,
 }
 
@@ -68,7 +68,11 @@ fn expected_commit() -> ExpectedCommit {
     };
     let has_head_reflog = git(&["rev-parse", "--git-path", "logs/HEAD"])
         .is_some_and(|path| Path::new(env!("CARGO_MANIFEST_DIR")).join(path).exists());
-    if has_head_reflog {
+    // build.rs watches the loose branch ref, so a loose ref also gives an exact SHA.
+    let has_loose_branch_ref = git(&["symbolic-ref", "-q", "HEAD"])
+        .and_then(|branch_ref| git(&["rev-parse", "--git-path", &branch_ref]))
+        .is_some_and(|path| Path::new(env!("CARGO_MANIFEST_DIR")).join(path).exists());
+    if has_head_reflog || has_loose_branch_ref {
         ExpectedCommit::Exact(sha)
     } else {
         ExpectedCommit::AnyShortSha
