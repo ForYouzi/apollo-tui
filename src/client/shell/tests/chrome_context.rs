@@ -527,3 +527,28 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
             if params.workspace_id == "ws_1" && !params.close_group
     ));
 }
+
+#[test]
+fn pane_context_menu_says_apollo() {
+    let mut snapshot = snapshot();
+    snapshot.panes[0].right_click_passthrough = true;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("composed frame");
+    let pane = state.hits.panes[0].rect;
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: pane.x + 1,
+        row: pane.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let frame = state.compose(106, 20).expect("pane context menu");
+
+    let rows = frame_rows(&frame);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("Use Apollo right-click menu")),
+        "pane context menu is missing the Apollo row: {rows:#?}"
+    );
+}

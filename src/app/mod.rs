@@ -945,8 +945,7 @@ impl App {
                 != self.startup_per_agent_delay
         {
             diagnostics.push(
-                "session.startup_per_agent_delay_ms changes require restarting Herdr; kept current setting"
-                    .into(),
+                format!("session.startup_per_agent_delay_ms changes require restarting {}; kept current setting", crate::brand::PRODUCT),
             );
         }
 
@@ -955,10 +954,10 @@ impl App {
         if graphics_config_valid
             && config.kitty_graphics_enabled() != self.state.kitty_graphics_enabled
         {
-            diagnostics.push(
-                "terminal.kitty_graphics changes require restarting Herdr; kept current setting"
-                    .into(),
-            );
+            diagnostics.push(format!(
+                "terminal.kitty_graphics changes require restarting {}; kept current setting",
+                crate::brand::PRODUCT
+            ));
         }
 
         if !invalid_section("experimental") {
@@ -1846,7 +1845,7 @@ mod tests {
         assert_eq!(
             report.diagnostics,
             vec![
-                "terminal.kitty_graphics changes require restarting Herdr; kept current setting"
+                "terminal.kitty_graphics changes require restarting Apollo; kept current setting"
                     .to_owned()
             ]
         );
@@ -1867,7 +1866,7 @@ mod tests {
         assert_eq!(report.status, crate::config::ConfigReloadStatus::Partial);
         assert_eq!(app.startup_per_agent_delay, Duration::from_millis(100));
         assert_eq!(report.diagnostics, vec![
-            "session.startup_per_agent_delay_ms changes require restarting Herdr; kept current setting"
+            "session.startup_per_agent_delay_ms changes require restarting Apollo; kept current setting"
         ]);
 
         let report = app.apply_live_config(&config, &[], &["session".into()], false);
@@ -2026,7 +2025,7 @@ mod tests {
         );
         assert_eq!(
             app.state.config_diagnostic.as_deref(),
-            Some("config.toml; herdr config check")
+            Some("config.toml; apollo config check")
         );
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
@@ -2088,7 +2087,7 @@ mod tests {
         assert_eq!(app.state.pane_borders, target_pane_borders);
         assert_eq!(
             app.state.config_diagnostic.as_deref(),
-            Some("config.toml has unknown keys; herdr config check")
+            Some("config.toml has unknown keys; apollo config check")
         );
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
@@ -2217,7 +2216,7 @@ mod tests {
             .config_diagnostic
             .as_deref()
             .is_some_and(|message| {
-                message == "config.toml invalid; keeping current config; herdr config check"
+                message == "config.toml invalid; keeping current config; apollo config check"
             }));
         assert!(app.state.toast.is_none());
 

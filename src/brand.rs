@@ -1,0 +1,188 @@
+//! Apollo brand identity: binary name, product name and version line.
+
+pub const BIN_NAME: &str = "apollo";
+pub const APOLLO_VERSION: &str = "0.1.0";
+pub const PRODUCT: &str = "Apollo";
+
+pub fn version_line() -> String {
+    format!(
+        "{BIN_NAME} {APOLLO_VERSION} (herdr {} {})",
+        crate::build_info::BASE_VERSION,
+        env!("APOLLO_BUILD_COMMIT")
+    )
+}
+
+// Used by T7 (updater scope cut).
+#[allow(dead_code)]
+pub const SELF_UPDATE: bool = false;
+
+// Used by T3 (env names).
+#[allow(dead_code)]
+pub const ENV: &str = "APOLLO_ENV";
+#[allow(dead_code)]
+pub const SESSION_ENV: &str = "APOLLO_SESSION";
+#[allow(dead_code)]
+pub const BIN_PATH_ENV: &str = "APOLLO_BIN_PATH";
+#[allow(dead_code)]
+pub const PANE_ID_ENV: &str = "APOLLO_PANE_ID";
+#[allow(dead_code)]
+pub const TAB_ID_ENV: &str = "APOLLO_TAB_ID";
+#[allow(dead_code)]
+pub const WORKSPACE_ID_ENV: &str = "APOLLO_WORKSPACE_ID";
+// Used by T4 (layered config).
+#[allow(dead_code)]
+pub const CONFIG_PATH_ENV: &str = "APOLLO_CONFIG_PATH";
+
+#[cfg(test)]
+mod tests {
+    /// Production text of a source file: everything before its test module.
+    fn production_text(source: &str) -> &str {
+        let mut offset = 0;
+        let mut lines = source.split_inclusive('\n').peekable();
+        while let Some(line) = lines.next() {
+            if line.trim_end() == "#[cfg(test)]" {
+                if let Some(next) = lines.peek() {
+                    let next = next.trim_end();
+                    if next.starts_with("mod ") && next.ends_with('{') {
+                        return &source[..offset];
+                    }
+                }
+            }
+            offset += line.len();
+        }
+        source
+    }
+
+    /// String literal contents in Rust source, skipping comments and chars.
+    fn string_literals(source: &str) -> Vec<String> {
+        let chars: Vec<char> = source.chars().collect();
+        let mut literals = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            let next = chars.get(i + 1).copied();
+            if c == '/' && next == Some('/') {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            } else if c == '/' && next == Some('*') {
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i += 2;
+            } else if c == '\'' {
+                // Char literal ('x', '\n', '"') or a lifetime ('a).
+                if next == Some('\\') {
+                    i += 3;
+                    while i < chars.len() && chars[i] != '\'' {
+                        i += 1;
+                    }
+                    i += 1;
+                } else if chars.get(i + 2) == Some(&'\'') {
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            } else if c == 'r'
+                && matches!(next, Some('"') | Some('#'))
+                && (i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_'))
+            {
+                let mut j = i + 1;
+                let mut hashes = 0;
+                while chars.get(j) == Some(&'#') {
+                    hashes += 1;
+                    j += 1;
+                }
+                if chars.get(j) != Some(&'"') {
+                    i += 1;
+                    continue;
+                }
+                j += 1;
+                let start = j;
+                loop {
+                    if j >= chars.len() {
+                        break;
+                    }
+                    if chars[j] == '"' && (1..=hashes).all(|k| chars.get(j + k) == Some(&'#')) {
+                        break;
+                    }
+                    j += 1;
+                }
+                literals.push(chars[start..j.min(chars.len())].iter().collect());
+                i = j + 1 + hashes;
+            } else if c == '"' {
+                let mut j = i + 1;
+                let mut literal = String::new();
+                while j < chars.len() && chars[j] != '"' {
+                    if chars[j] == '\\' {
+                        literal.push(chars[j]);
+                        j += 1;
+                    }
+                    if j < chars.len() {
+                        literal.push(chars[j]);
+                    }
+                    j += 1;
+                }
+                literals.push(literal);
+                i = j + 1;
+            } else {
+                i += 1;
+            }
+        }
+        literals
+    }
+
+    #[test]
+    fn visible_strings_have_no_herdr() {
+        let files = [
+            (
+                "client/shell/context_menu.rs",
+                include_str!("client/shell/context_menu.rs"),
+            ),
+            (
+                "client/shell/worktree_overlays.rs",
+                include_str!("client/shell/worktree_overlays.rs"),
+            ),
+            (
+                "client/shell/worktrees.rs",
+                include_str!("client/shell/worktrees.rs"),
+            ),
+            ("client/errors.rs", include_str!("client/errors.rs")),
+            ("client/handshake.rs", include_str!("client/handshake.rs")),
+            (
+                "client/shell/machine_diagnostics.rs",
+                include_str!("client/shell/machine_diagnostics.rs"),
+            ),
+            ("app/mod.rs", include_str!("app/mod.rs")),
+        ];
+        let mut offenders = Vec::new();
+        for (name, source) in files {
+            for literal in string_literals(production_text(source)) {
+                if literal.contains("Herdr") || literal.contains("herdr ") {
+                    offenders.push(format!("{name}: {literal:?}"));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "visible strings still name Herdr:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    #[test]
+    fn literal_scanner_skips_comments_and_chars() {
+        let source = "// \"Herdr\"\nlet q = '\"'; let a: &'a str = \"x\"; /* \"y\" */ r#\"z\"#";
+        assert_eq!(string_literals(source), vec!["x", "z"]);
+    }
+
+    #[test]
+    fn production_text_stops_at_test_module_only() {
+        let source = "a\n#[cfg(test)]\nmod helpers;\nb\n#[cfg(test)]\nmod tests {\nc\n}\n";
+        assert_eq!(
+            production_text(source),
+            "a\n#[cfg(test)]\nmod helpers;\nb\n"
+        );
+    }
+}

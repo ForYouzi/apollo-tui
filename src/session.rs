@@ -104,8 +104,8 @@ pub fn active_name() -> Option<String> {
 
 pub fn local_attach_command() -> String {
     match active_name() {
-        Some(name) => format!("herdr session attach {name}"),
-        None => "herdr".to_string(),
+        Some(name) => format!("{} session attach {name}", crate::brand::BIN_NAME),
+        None => crate::brand::BIN_NAME.to_string(),
     }
 }
 
@@ -115,15 +115,18 @@ pub fn local_stop_command() -> String {
 
 pub fn stop_command_for(name: Option<&str>) -> String {
     match name {
-        Some(name) => format!("herdr session stop {name}"),
-        None => "herdr server stop".to_string(),
+        Some(name) => format!("{} session stop {name}", crate::brand::BIN_NAME),
+        None => format!("{} server stop", crate::brand::BIN_NAME),
     }
 }
 
 pub fn restart_after_update_guidance(stop_command: &str, attach_command: Option<&str>) -> String {
     let restart = match attach_command {
         Some(command) => format!("Run `{stop_command}`, then run `{command}` again."),
-        None => format!("Run `{stop_command}`, then restart Herdr with the same socket override."),
+        None => format!(
+            "Run `{stop_command}`, then restart {} with the same socket override.",
+            crate::brand::PRODUCT
+        ),
     };
     format!(
         "Stop the old server to use the new version.\nStopping exits pane processes.\n{restart}"
@@ -135,9 +138,10 @@ pub fn active_restart_after_update_guidance() -> String {
         if let Ok(socket_path) = std::env::var(crate::api::SOCKET_PATH_ENV_VAR) {
             return restart_after_update_guidance(
                 &format!(
-                    "{}={} herdr server stop",
+                    "{}={} {} server stop",
                     crate::api::SOCKET_PATH_ENV_VAR,
-                    socket_path
+                    socket_path,
+                    crate::brand::BIN_NAME
                 ),
                 None,
             );
@@ -934,11 +938,29 @@ mod tests {
     }
 
     #[test]
+    fn stop_and_attach_hints_say_apollo() {
+        let _guard = env_lock().lock().unwrap();
+        std::env::remove_var(SESSION_ENV_VAR);
+        clear_explicit_session_for_test();
+
+        assert_eq!(stop_command_for(Some("w")), "apollo session stop w");
+        assert_eq!(stop_command_for(None), "apollo server stop");
+        let guidance = active_restart_after_update_guidance();
+        assert!(!guidance.contains("herdr "), "{guidance}");
+
+        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/apollo-hint.sock");
+        let guidance = active_restart_after_update_guidance();
+        assert!(!guidance.contains("herdr "), "{guidance}");
+        assert!(!guidance.contains("Herdr"), "{guidance}");
+        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+    }
+
+    #[test]
     fn local_attach_command_uses_default_launch_for_default_session() {
         let _guard = env_lock().lock().unwrap();
         std::env::remove_var(SESSION_ENV_VAR);
 
-        assert_eq!(local_attach_command(), "herdr");
+        assert_eq!(local_attach_command(), "apollo");
     }
 
     #[test]
@@ -946,7 +968,7 @@ mod tests {
         let _guard = env_lock().lock().unwrap();
         std::env::set_var(SESSION_ENV_VAR, "work");
 
-        assert_eq!(local_attach_command(), "herdr session attach work");
+        assert_eq!(local_attach_command(), "apollo session attach work");
 
         std::env::remove_var(SESSION_ENV_VAR);
     }
@@ -956,7 +978,7 @@ mod tests {
         let _guard = env_lock().lock().unwrap();
         std::env::remove_var(SESSION_ENV_VAR);
 
-        assert_eq!(local_stop_command(), "herdr server stop");
+        assert_eq!(local_stop_command(), "apollo server stop");
 
         std::env::remove_var(SESSION_ENV_VAR);
     }
@@ -966,7 +988,7 @@ mod tests {
         let _guard = env_lock().lock().unwrap();
         std::env::set_var(SESSION_ENV_VAR, "work");
 
-        assert_eq!(local_stop_command(), "herdr session stop work");
+        assert_eq!(local_stop_command(), "apollo session stop work");
 
         std::env::remove_var(SESSION_ENV_VAR);
     }
@@ -991,7 +1013,7 @@ mod tests {
 
         assert_eq!(
             active_restart_after_update_guidance(),
-            "Stop the old server to use the new version.\nStopping exits pane processes.\nRun `HERDR_SOCKET_PATH=/tmp/custom-herdr.sock herdr server stop`, then restart Herdr with the same socket override."
+            "Stop the old server to use the new version.\nStopping exits pane processes.\nRun `HERDR_SOCKET_PATH=/tmp/custom-herdr.sock apollo server stop`, then restart Apollo with the same socket override."
         );
 
         std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
