@@ -63,8 +63,10 @@ fn server_restores_while_git_metadata_is_blocked() {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let base = PathBuf::from(format!("/tmp/herdr-restore-{}-{nonce}", std::process::id()));
-        fs::create_dir_all(&base).unwrap();
+        let base = support::claim_test_dir(PathBuf::from(format!(
+            "/tmp/herdr-restore-{}-{nonce}",
+            std::process::id()
+        )));
         let base = fs::canonicalize(base).unwrap();
         let config_home = base.join("config");
         let runtime_dir = base.join("runtime");

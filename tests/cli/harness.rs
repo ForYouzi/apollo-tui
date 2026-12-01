@@ -18,7 +18,10 @@ pub(super) fn unique_test_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    PathBuf::from(format!("/tmp/hcli-{}-{nanos}", std::process::id()))
+    crate::support::claim_test_dir(PathBuf::from(format!(
+        "/tmp/hcli-{}-{nanos}",
+        std::process::id()
+    )))
 }
 
 pub(super) fn managed_github_plugin_dir(config_home: &Path) -> PathBuf {
@@ -541,7 +544,6 @@ pub(super) fn wait_for_pid_file(pid_file: &Path, timeout: Duration) -> Result<u3
 #[test]
 fn wait_for_pid_file_retries_until_pid_is_written() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let pid_file = base.join("delayed.pid");
     fs::write(&pid_file, "").unwrap();
 
@@ -563,7 +565,6 @@ fn wait_for_pid_file_retries_until_pid_is_written() {
 #[test]
 fn wait_for_pid_file_errors_when_file_never_contains_pid() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let pid_file = base.join("empty.pid");
     fs::write(&pid_file, "").unwrap();
 
@@ -579,7 +580,6 @@ fn wait_for_pid_file_errors_when_file_never_contains_pid() {
 #[test]
 fn wait_for_pid_file_rejects_unparseable_partial_write_until_stable_contents() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let pid_file = base.join("partial-race.pid");
     fs::write(&pid_file, "").unwrap();
 

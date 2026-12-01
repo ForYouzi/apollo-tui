@@ -145,6 +145,8 @@ fn setup_options(
     } else {
         "apollo"
     };
+    // Exclusive: the test removes the root, so it must be this run's own.
+    fs::create_dir(&root).expect("fresh setup root");
     fs::create_dir_all(root.join("bin")).unwrap();
     fs::create_dir_all(root.join("config").join(app)).unwrap();
     fs::write(root.join("bin/ssh"), SSH).unwrap();

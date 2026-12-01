@@ -68,7 +68,7 @@ fn check_authentication_output(framed_shell: bool) {
         child: None,
         reader: None,
     };
-    fs::create_dir_all(&temp_dir).expect("create test directory");
+    fs::create_dir(&temp_dir).expect("fresh test directory");
 
     let started_path = temp_dir.join("ssh-started");
     let approval_path = temp_dir.join("ssh-approved");

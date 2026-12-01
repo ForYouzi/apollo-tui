@@ -31,10 +31,10 @@ fn unique_test_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    PathBuf::from(format!(
+    support::claim_test_dir(PathBuf::from(format!(
         "/tmp/herdr-client-test-{}-{nanos}",
         std::process::id()
-    ))
+    )))
 }
 
 struct SpawnedHerdr {

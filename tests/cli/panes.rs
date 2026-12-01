@@ -643,7 +643,6 @@ fn pane_read_rejects_invalid_value_with_usage_error() {
     // contact: exit 2 with the plain parser message, not the old
     // `Error: Custom { ... }` io::Error wrapper from main.
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let socket_path = fake_server_socket(&base);
 
     let read = run_cli(

@@ -98,6 +98,8 @@ impl Harness {
         };
         let state = root.join("state").join(app).join("client");
         let session = root.join("config").join(app).join("sessions/fleet");
+        // Exclusive: `Drop` removes the root, so it must be this test's own.
+        fs::create_dir(&root).expect("fresh harness root");
         fs::create_dir_all(&state).unwrap();
         fs::create_dir_all(&session).unwrap();
         fs::create_dir_all(root.join("bin")).unwrap();

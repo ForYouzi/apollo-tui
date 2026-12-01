@@ -26,6 +26,8 @@ fn run_with_closed_stdout(args: &[&str]) -> Output {
         std::process::id(),
         args.join("-")
     ));
+    // Exclusive: teardown removes it, so it must be this run's own.
+    std::fs::create_dir(&root).expect("fresh temp app root");
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .without_apollo_env()
         .args(args)

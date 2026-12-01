@@ -148,6 +148,20 @@ impl AppRoot {
     pub fn env(&self) -> [(&'static str, PathBuf); 3] {
         app_roots_env(&self.0)
     }
+
+    /// Hands the root to a caller that removes it itself (`cleanup_test_base`).
+    pub fn into_path(self) -> PathBuf {
+        let root = std::mem::ManuallyDrop::new(self);
+        root.0.clone()
+    }
+}
+
+/// Claims `path` as a fresh test base: `AppRoot::create` refuses a path that
+/// already exists, so teardown only ever deletes a directory the test made.
+pub fn claim_test_dir(path: PathBuf) -> PathBuf {
+    AppRoot::create(path.clone())
+        .unwrap_or_else(|err| panic!("test base {} must be fresh: {err}", path.display()))
+        .into_path()
 }
 
 impl Default for AppRoot {
@@ -228,10 +242,10 @@ pub fn pids_matching(pattern: &str) -> Vec<u32> {
         .collect()
 }
 
-pub fn write_plugin_manifest(root: &Path, plugin_id: &str) {
-    fs::create_dir_all(root).unwrap();
+pub fn write_plugin_manifest(plugin_dir: &Path, plugin_id: &str) {
+    fs::create_dir_all(plugin_dir).unwrap();
     fs::write(
-        root.join("herdr-plugin.toml"),
+        plugin_dir.join("herdr-plugin.toml"),
         format!(
             r#"id = "{plugin_id}"
 name = "Live handoff test"
@@ -1013,11 +1027,27 @@ mod tests {
         assert!(!path.exists(), "its own root is removed");
     }
 
+    #[test]
+    fn claim_test_dir_refuses_an_existing_dir_and_keeps_it() {
+        let owner = AppRoot::new();
+        let existing = owner.0.join("existing");
+        fs::create_dir(&existing).unwrap();
+        fs::write(existing.join("keep"), b"keep").unwrap();
+        let claimed = std::panic::catch_unwind(|| claim_test_dir(existing.clone()));
+        assert!(claimed.is_err(), "an existing dir must not be claimed");
+        assert_eq!(fs::read(existing.join("keep")).unwrap(), b"keep");
+
+        let fresh = claim_test_dir(owner.0.join("fresh"));
+        assert!(fresh.is_dir());
+        assert!(fresh.join("home").is_dir());
+    }
+
     fn unique_missing_runtime_dir(label: &str) -> PathBuf {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
+        // unclaimed-ok: must not exist; the one test that creates it uses create_dir.
         std::env::temp_dir().join(format!(
             "herdr-watchdog-scoping-{label}-{}-{unique}",
             std::process::id()
@@ -1050,7 +1080,7 @@ mod tests {
     #[test]
     fn watchdog_scoping_preserves_registered_live_owner() {
         let runtime_dir = unique_missing_runtime_dir("live-owner");
-        fs::create_dir_all(&runtime_dir).unwrap();
+        fs::create_dir(&runtime_dir).unwrap();
         fs::write(
             runtime_dir.join(RUNTIME_OWNER_MARKER),
             std::process::id().to_string(),

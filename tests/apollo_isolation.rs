@@ -1090,6 +1090,74 @@ fn every_test_spawn_isolates_app_roots() {
     );
 }
 
+/// A test base that teardown deletes recursively must be one the test
+/// created exclusively (`support::claim_test_dir` / `AppRoot::create` /
+/// `create_dir`), never a path it merely named and then `create_dir_all`'d:
+/// that would adopt, then delete, a directory that already existed.
+#[test]
+fn test_base_dirs_are_claimed_exclusively() {
+    let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut offenders = Vec::new();
+    let mut stack = vec![tests_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let name = path.strip_prefix(&tests_dir).unwrap().display().to_string();
+            let source = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = source.lines().collect();
+            for (index, line) in lines.iter().enumerate() {
+                let at = format!("{name}:{}", index + 1);
+                // A named base created non-exclusively.
+                let bare_base = ["base", "root", "temp_dir", "self.root"]
+                    .iter()
+                    .any(|base| {
+                        line.contains(&format!("create_dir_all(&{base})"))
+                            || line.contains(&format!("create_dir_all({base})"))
+                    });
+                if bare_base {
+                    offenders.push(format!("{at}: create_dir_all on a test base"));
+                }
+                // A formatted temp path must be claimed where it is built.
+                let temp_literal = line.contains("format!(\"/tmp/")
+                    || line.contains("format!(\"/var/tmp/")
+                    || line.trim_start().starts_with("\"/tmp/")
+                    || line.trim_start().starts_with("\"/var/tmp/")
+                    || line.contains("temp_dir().join(format!(");
+                if temp_literal {
+                    let window =
+                        lines[index.saturating_sub(3)..(index + 20).min(lines.len())].join("\n");
+                    let claimed = [
+                        "claim_test_dir",
+                        "AppRoot::create(",
+                        "Self::create(",
+                        "create_dir(&",
+                        "unclaimed-ok:",
+                    ]
+                    .iter()
+                    .any(|claim| window.contains(claim));
+                    if !claimed {
+                        offenders.push(format!("{at}: temp base not created exclusively"));
+                    }
+                }
+            }
+        }
+    }
+    offenders.sort();
+    offenders.dedup();
+    assert!(
+        offenders.is_empty(),
+        "test bases that teardown may delete without owning:\n{}",
+        offenders.join("\n")
+    );
+}
+
 /// Cleanup helpers delete the directory they are given, so a test may only
 /// hand them a directory it created, never a literal path.
 #[test]
@@ -1530,9 +1598,35 @@ impl StockDecoys {
             .collect()
     }
 
-    /// Nothing contacted, created or replaced any decoy.
-    fn assert_untouched(&mut self) {
-        assert_eq!(self.contacts(), 0, "the listener was contacted");
+    /// `contacts`, taken only after every server pid has exited: a server that
+    /// connects during teardown is still counted. Fails after 15 seconds.
+    fn contacts_after_exit(&mut self, pids: &[u32]) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let running: Vec<u32> = pids
+                .iter()
+                .copied()
+                .filter(|pid| process_alive(*pid))
+                .collect();
+            if running.is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "server pids {running:?} still running; the decoy check needs them gone"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        self.contacts()
+    }
+
+    /// Nothing contacted, created or replaced any decoy, once `pids` exit.
+    fn assert_untouched(&mut self, pids: &[u32]) {
+        assert_eq!(
+            self.contacts_after_exit(pids),
+            0,
+            "the listener was contacted"
+        );
         let stale = fs::symlink_metadata(&self.stale).expect("stale socket remains");
         assert!(stale.file_type().is_socket(), "stale is still a socket");
         assert_eq!(stale.ino(), self.stale_ino, "stale socket was replaced");
@@ -1553,6 +1647,28 @@ impl Drop for StockDecoys {
             let _ = counter.join();
         }
     }
+}
+
+/// A connection made while a server is still tearing down must be counted:
+/// the no-contact check waits for the server pids to exit before draining.
+#[cfg(unix)]
+#[test]
+fn decoy_check_counts_connections_made_during_server_teardown() {
+    let sandbox = Sandbox::new();
+    let mut decoys = StockDecoys::new(&sandbox.root.join("d"));
+    // Stands in for a server that connects late in its teardown, then exits.
+    let mut server = Command::new("sleep").arg("0.5").spawn().unwrap();
+    let late = {
+        let path = decoys.listener.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            UnixStream::connect(&path).expect("late connection")
+        })
+    };
+    let count = decoys.contacts_after_exit(&[server.id()]);
+    let _connection = late.join().unwrap();
+    let _ = server.wait();
+    assert_eq!(count, 1, "a teardown-time connection was missed");
 }
 
 /// A connection still queued when the counter stops must be counted: the
@@ -1595,7 +1711,7 @@ fn stock_socket_vars_never_touched() {
     let owned = decoys.overrides();
     let overrides: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
 
-    let _server = sandbox.spawn_server_with_env(&["server"], &overrides);
+    let server = sandbox.spawn_server_with_env(&["server"], &overrides);
     wait_listening(&socket);
     wait_listening(&socket.with_file_name("herdr-client.sock"));
     let status = sandbox.run_with_env(&["status", "server", "--json"], &overrides);
@@ -1604,10 +1720,12 @@ fn stock_socket_vars_never_touched() {
     assert_eq!(status["running"], true, "{status}");
     assert_eq!(status["socket"], socket.to_str().unwrap(), "{status}");
     assert_only_canonical_sockets(&sandbox, &socket, &decoys);
+    let mut pids = socket_holders(&socket);
+    pids.push(server.id());
 
     let stop = sandbox.run_with_env(&["server", "stop"], &overrides);
     assert!(stop.status.success(), "{stop:?}");
-    decoys.assert_untouched();
+    decoys.assert_untouched(&pids);
 }
 
 #[cfg(unix)]
@@ -1631,11 +1749,14 @@ fn stock_socket_vars_never_touched_by_daemon_autostart() {
         client.text()
     );
     assert_only_canonical_sockets(&sandbox, &socket, &decoys);
+    // The autostarted daemon is not our child: find it by its socket.
+    let pids = socket_holders(&socket);
+    assert!(!pids.is_empty(), "no daemon holds {}", socket.display());
 
     let stop = sandbox.run_with_env(&["server", "stop"], &overrides);
     assert!(stop.status.success(), "{stop:?}");
     assert!(client.wait_exit(Duration::from_secs(10)).is_some());
-    decoys.assert_untouched();
+    decoys.assert_untouched(&pids);
 }
 
 #[cfg(unix)]

@@ -655,7 +655,6 @@ fn config_check_rejects_json_output() {
 #[test]
 fn worktree_cli_rejects_local_argument_errors_before_socket_use() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let socket_path = fake_server_socket(&base);
     let cases: &[&[&str]] = &[
         &["worktree", "list", "--workspace", "1", "--cwd", "/tmp"],

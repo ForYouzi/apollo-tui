@@ -57,7 +57,6 @@ fn run_shell_hook_with_env(
     envs: &[(&str, &str)],
 ) -> Option<serde_json::Value> {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let socket_path = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket_path).unwrap();
     let hook_exited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

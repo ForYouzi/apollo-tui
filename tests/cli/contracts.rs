@@ -9,7 +9,6 @@ struct Capture {
 
 fn capture(args: &[&str], response: Value) -> Capture {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let socket = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();

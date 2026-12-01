@@ -120,7 +120,7 @@ async fn host_shutdown_saves_layout_before_releasing_delay_lock() {
             .unwrap()
             .as_nanos()
     ));
-    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir(&base).expect("fresh test base");
     let address = format!("unix:path={}", base.join("bus").display());
     let mut bus = private_bus(&address);
     let peer = Arc::new(Mutex::new(None));

@@ -49,7 +49,10 @@ fn test_lock() -> MutexGuard<'static, ()> {
 fn unique_test_dir() -> PathBuf {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    PathBuf::from(format!("/tmp/hlh-{}-{n}", std::process::id()))
+    support::claim_test_dir(PathBuf::from(format!(
+        "/tmp/hlh-{}-{n}",
+        std::process::id()
+    )))
 }
 
 fn spawn_server(config_home: &Path, runtime_dir: &Path, api_socket: &Path) -> SpawnedHerdr {
@@ -409,7 +412,6 @@ fn wait_for_pid_marker(path: &Path, timeout: Duration) -> u32 {
 #[test]
 fn pid_marker_waits_for_complete_line() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let marker = base.join("child.pid");
     // Keep each incomplete marker unchanged throughout the wait. In particular,
     // READY 12 must time out rather than return a truncated but parseable PID.
@@ -1175,8 +1177,6 @@ fn live_handoff_preserves_keyboard_protocol_for_client_input() {
     let script = base.join("read-raw.py");
     let ready_marker = base.join("keyboard-ready");
     let received_marker = base.join("keyboard-received");
-
-    fs::create_dir_all(&base).unwrap();
     fs::write(
         &script,
         format!(
@@ -1271,8 +1271,6 @@ fn live_handoff_preserves_modify_other_keys_for_client_input() {
     let script = base.join("read-raw.py");
     let ready_marker = base.join("modify-ready");
     let received_marker = base.join("modify-received");
-
-    fs::create_dir_all(&base).unwrap();
     fs::write(
         &script,
         format!(
@@ -1456,7 +1454,6 @@ fn live_handoff_keeps_unmanaged_agent_name_bound_to_saved_session() {
     let new_session = base.join("new-session.jsonl");
     let started_marker = base.join("agent-started");
     let fake_pi = base.join("pi");
-    fs::create_dir_all(&base).unwrap();
     fs::write(
         &fake_pi,
         format!(

@@ -4,7 +4,6 @@ use crate::support::WithoutApolloEnv;
 #[test]
 fn pane_run_sends_one_send_input_request_with_enter_key() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let socket_path = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket_path).unwrap();
 
@@ -71,7 +70,6 @@ fn pane_run_sends_one_send_input_request_with_enter_key() {
 #[test]
 fn workspace_report_metadata_sends_token_patch() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let socket_path = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket_path).unwrap();
 
@@ -123,7 +121,6 @@ fn workspace_report_metadata_sends_token_patch() {
 #[test]
 fn pane_report_metadata_sends_presentation_request() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let socket_path = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket_path).unwrap();
 
@@ -193,7 +190,6 @@ fn pane_report_metadata_sends_presentation_request() {
 #[test]
 fn pane_report_metadata_rejects_blank_source_before_socket_request() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let socket_path = fake_server_socket(&base);
 
     let run = run_cli(
@@ -222,7 +218,6 @@ fn pane_report_metadata_rejects_blank_source_before_socket_request() {
 #[test]
 fn pane_report_metadata_rejects_blank_applies_to_source_before_socket_request() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let socket_path = fake_server_socket(&base);
 
     let run = run_cli(
@@ -561,7 +556,6 @@ fn api_schema_json_prints_bundled_schema() {
 #[test]
 fn api_snapshot_prints_live_session_snapshot() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let socket_path = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket_path).unwrap();
 
@@ -596,7 +590,6 @@ fn api_snapshot_prints_live_session_snapshot() {
 #[test]
 fn api_schema_output_writes_bundled_schema_to_file() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
     let schema_path = base.join("herdr-api.schema.json");
 
     let roots = crate::support::AppRoot::new();
@@ -627,7 +620,6 @@ fn api_schema_output_writes_bundled_schema_to_file() {
 #[test]
 fn explicit_client_command_respects_nested_guard() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .without_apollo_env()
