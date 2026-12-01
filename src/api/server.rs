@@ -1200,30 +1200,35 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let _roots = crate::config::TempAppRoot::new("socket");
-        let dir = unique_test_path("api-accept-spawn-failure");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("herdr.sock");
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, &path);
+        let _session = crate::config::TestEnv::set(&[(crate::session::SESSION_ENV_VAR, None)]);
+        crate::session::clear_explicit_session_for_test();
+        let path = socket_path();
         let (api_tx, _api_rx) = mpsc::unbounded_channel();
 
         crate::thread_spawn::test_hook::fail_next_spawns(1);
         let result = start_server_inner(api_tx, EventHub::default(), None, None);
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
 
         assert!(result.is_err());
         assert!(!path.exists(), "bound socket must be removed");
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn socket_path_prefers_explicit_env_override() {
+    fn socket_path_ignores_stock_env_override() {
         let _guard = env_lock().lock().unwrap();
+        let _env_lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _roots = crate::config::TempAppRoot::new("socket");
         let unique = format!("/tmp/herdr-test-{}.sock", std::process::id());
-        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+        let _env = crate::config::TestEnv::set(&[
+            (crate::session::SESSION_ENV_VAR, None),
+            ("HERDR_SOCKET_PATH", Some(unique.as_ref())),
+        ]);
         crate::session::clear_explicit_session_for_test();
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, &unique);
-        assert_eq!(socket_path(), PathBuf::from(&unique));
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        assert_eq!(
+            socket_path(),
+            crate::config::config_dir().join("herdr.sock")
+        );
     }
 
     #[test]
@@ -1231,7 +1236,6 @@ mod tests {
         let _guard = env_lock().lock().unwrap();
         let config_home = unique_test_path("socket-default-config-home");
         let runtime_dir = unique_test_path("socket-default-runtime");
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
         std::env::set_var("XDG_CONFIG_HOME", &config_home);
@@ -1250,7 +1254,6 @@ mod tests {
     fn socket_path_uses_named_session_dir() {
         let _guard = env_lock().lock().unwrap();
         let config_home = unique_test_path("socket-named-config-home");
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
         std::env::set_var(crate::session::SESSION_ENV_VAR, "work");
         std::env::set_var("XDG_CONFIG_HOME", &config_home);

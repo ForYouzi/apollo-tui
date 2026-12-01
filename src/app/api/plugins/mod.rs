@@ -1835,12 +1835,12 @@ platforms = ["linux"]
 [[actions]]
 id = "probe"
 title = "Probe executable"
-command = ["sh", "-c", '"$HERDR_BIN_PATH" --list >/dev/null; printf "%s\n" "$?" > action-status']
+command = ["sh", "-c", '"$APOLLO_BIN_PATH" --list >/dev/null; printf "%s\n" "$?" > action-status']
 
 [[panes]]
 id = "probe"
 title = "Probe executable"
-command = ["sh", "-c", '"$HERDR_BIN_PATH" --list >/dev/null; printf "%s\n" "$?" > pane-status']
+command = ["sh", "-c", '"$APOLLO_BIN_PATH" --list >/dev/null; printf "%s\n" "$?" > pane-status']
 "#,
             );
             link_manifest(&mut app, &plugin_root);
@@ -1946,7 +1946,7 @@ platforms = ["linux", "macos"]
 [[panes]]
 id = "board"
 title = "Plugin Board"
-command = ["sh", "-c", "printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \"$PWD\" \"$HERDR_PLUGIN_ID\" \"$HERDR_PLUGIN_ENTRYPOINT_ID\" \"$HERDR_WORKSPACE_ID\" \"$HERDR_PANE_ID\" \"$HERDR_BIN_PATH\" \"$HERDR_PLUGIN_CONTEXT_JSON\" \"${{HERDR_CELL_WIDTH_PX-unset}}\" \"${{HERDR_CELL_HEIGHT_PX-unset}}\" > {}"]
+command = ["sh", "-c", "printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \"$PWD\" \"$APOLLO_PLUGIN_ID\" \"$APOLLO_PLUGIN_ENTRYPOINT_ID\" \"$APOLLO_WORKSPACE_ID\" \"$APOLLO_PANE_ID\" \"$APOLLO_BIN_PATH\" \"$APOLLO_PLUGIN_CONTEXT_JSON\" \"${{HERDR_CELL_WIDTH_PX-unset}}\" \"${{HERDR_CELL_HEIGHT_PX-unset}}\" > {}"]
 "#,
                 capture.display()
             ),
@@ -1967,17 +1967,17 @@ command = ["sh", "-c", "printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \"$PWD\" \
                 cwd: None,
                 focus: true,
                 env: std::collections::HashMap::from([
-                    ("HERDR_PLUGIN_ID".to_string(), "spoofed-plugin".to_string()),
+                    ("APOLLO_PLUGIN_ID".to_string(), "spoofed-plugin".to_string()),
                     (
-                        "HERDR_PLUGIN_ENTRYPOINT_ID".to_string(),
+                        "APOLLO_PLUGIN_ENTRYPOINT_ID".to_string(),
                         "spoofed-entrypoint".to_string(),
                     ),
                     (
-                        "HERDR_PLUGIN_CONTEXT_JSON".to_string(),
+                        "APOLLO_PLUGIN_CONTEXT_JSON".to_string(),
                         "{\"spoofed\":true}".to_string(),
                     ),
                     (
-                        "HERDR_BIN_PATH".to_string(),
+                        "APOLLO_BIN_PATH".to_string(),
                         "/tmp/spoofed-herdr".to_string(),
                     ),
                 ]),
@@ -2053,7 +2053,7 @@ platforms = ["linux", "macos"]
 [[panes]]
 id = "board"
 title = "Plugin Board"
-command = ["sh", "-c", "printf '%s\n%s\n%s\n' \"$HERDR_PLUGIN_ROOT\" \"$HERDR_PLUGIN_CONFIG_DIR\" \"$HERDR_PLUGIN_STATE_DIR\" > {}"]
+command = ["sh", "-c", "printf '%s\n%s\n%s\n' \"$APOLLO_PLUGIN_ROOT\" \"$APOLLO_PLUGIN_CONFIG_DIR\" \"$APOLLO_PLUGIN_STATE_DIR\" > {}"]
 "#,
                 capture.display()
             ),
@@ -2075,15 +2075,15 @@ command = ["sh", "-c", "printf '%s\n%s\n%s\n' \"$HERDR_PLUGIN_ROOT\" \"$HERDR_PL
                 focus: true,
                 env: std::collections::HashMap::from([
                     (
-                        "HERDR_PLUGIN_ROOT".to_string(),
+                        "APOLLO_PLUGIN_ROOT".to_string(),
                         "/tmp/spoofed-root".to_string(),
                     ),
                     (
-                        "HERDR_PLUGIN_CONFIG_DIR".to_string(),
+                        "APOLLO_PLUGIN_CONFIG_DIR".to_string(),
                         "/tmp/spoofed-config".to_string(),
                     ),
                     (
-                        "HERDR_PLUGIN_STATE_DIR".to_string(),
+                        "APOLLO_PLUGIN_STATE_DIR".to_string(),
                         "/tmp/spoofed-state".to_string(),
                     ),
                 ]),
@@ -2403,7 +2403,7 @@ title = "Plugin Popup"
 placement = "popup"
 width = "80%"
 height = "40%"
-command = ["sh", "-c", "printf %s ${{HERDR_PANE_ID-unset}} > '{}'; sleep 1"]
+command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'; sleep 1"]
 "#,
             env_capture.display()
         );
@@ -2837,7 +2837,7 @@ platforms = ["linux", "macos"]
 [[actions]]
 id = "run"
 title = "Run"
-command = ["sh", "-c", "printf '%s' \"$HERDR_PLUGIN_ACTION_ID\""]
+command = ["sh", "-c", "printf '%s' \"$APOLLO_PLUGIN_ACTION_ID\""]
 "#,
         );
         link_manifest(&mut app, &root);
@@ -2904,7 +2904,7 @@ platforms = ["linux", "macos"]
 [[actions]]
 id = "run"
 title = "Run"
-command = ["sh", "-c", "printf '%s\n%s\n%s' \"$HERDR_PLUGIN_ROOT\" \"$HERDR_PLUGIN_CONFIG_DIR\" \"$HERDR_PLUGIN_STATE_DIR\""]
+command = ["sh", "-c", "printf '%s\n%s\n%s' \"$APOLLO_PLUGIN_ROOT\" \"$APOLLO_PLUGIN_CONFIG_DIR\" \"$APOLLO_PLUGIN_STATE_DIR\""]
 "#,
         );
         link_manifest(&mut app, &root);
@@ -3013,7 +3013,7 @@ min_herdr_version = "0.6.10"
 platforms = ["linux", "macos"]
 
 [[startup]]
-command = ["sh", "-c", "printf '%s:%s' \"$HERDR_PLUGIN_ID\" \"$HERDR_PLUGIN_EVENT\" > {}"]
+command = ["sh", "-c", "printf '%s:%s' \"$APOLLO_PLUGIN_ID\" \"$APOLLO_PLUGIN_EVENT\" > {}"]
 "#,
                 capture.display()
             ),
@@ -3061,7 +3061,7 @@ platforms = ["linux", "macos"]
 
 [[events]]
 on = "worktree.created"
-command = ["sh", "-c", "printf '%s' \"$HERDR_PLUGIN_CONTEXT_JSON\" > {}"]
+command = ["sh", "-c", "printf '%s' \"$APOLLO_PLUGIN_CONTEXT_JSON\" > {}"]
 "#,
                 capture.display()
             ),
@@ -3280,7 +3280,7 @@ platforms = ["linux", "macos"]
 [[actions]]
 id = "open"
 title = "Open link"
-command = ["sh", "-c", "printf '%s|%s' \"$HERDR_PLUGIN_LINK_HANDLER_ID\" \"$HERDR_PLUGIN_CLICKED_URL\""]
+command = ["sh", "-c", "printf '%s|%s' \"$APOLLO_PLUGIN_LINK_HANDLER_ID\" \"$APOLLO_PLUGIN_CLICKED_URL\""]
 
 [[link_handlers]]
 id = "github-issue"
@@ -3329,6 +3329,78 @@ action = "open"
             Some("github-issue|https://github.com/herdrdev/herdr/issues/398")
         );
 
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_link_handler_action_gets_apollo_env() {
+        let _lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _roots = crate::config::TempAppRoot::new("link-env");
+        let _herdr = crate::config::TestEnv::set(&[("HERDR_FOO", Some(std::ffi::OsStr::new("1")))]);
+        let mut app = test_app();
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("link-env")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let root = unique_temp_path("plugin-link-env");
+        write_manifest_content(
+            &root,
+            r#"
+id = "example.link-env"
+name = "Link Env"
+version = "0.1.0"
+min_herdr_version = "0.6.10"
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "open"
+title = "Open link"
+command = ["sh", "-c", "printf '%s|%s|%s|' \"$APOLLO_PLUGIN_LINK_HANDLER_ID\" \"$APOLLO_PLUGIN_CLICKED_URL\" \"$APOLLO_ENV\"; env | grep -c '^HERDR_'"]
+
+[[link_handlers]]
+id = "issue"
+title = "Open issue"
+pattern = "^https://example\\.com/issues/[0-9]+$"
+action = "open"
+"#,
+        );
+        link_manifest(&mut app, &root);
+
+        assert!(app
+            .invoke_plugin_link_handler_for_url("https://example.com/issues/7", pane_id)
+            .expect("link handler should invoke"));
+        let log_id = app
+            .state
+            .plugin_command_logs
+            .last()
+            .expect("plugin command log should be recorded")
+            .log_id
+            .clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let finished = loop {
+            app.drain_all_internal_events();
+            if let Some(entry) = app.state.plugin_command_logs.iter().find(|entry| {
+                entry.log_id == log_id && entry.status != PluginCommandStatus::Running
+            }) {
+                break entry.clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "action never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+
+        // `grep -c` exits 1 when it counts zero lines.
+        assert_eq!(
+            finished.stdout.as_deref(),
+            Some("issue|https://example.com/issues/7|1|0\n"),
+            "{finished:?}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

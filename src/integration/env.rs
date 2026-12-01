@@ -5,9 +5,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use portable_pty::CommandBuilder;
 
-pub(crate) const HERDR_PANE_ID_ENV_VAR: &str = "HERDR_PANE_ID";
-pub(crate) const HERDR_TAB_ID_ENV_VAR: &str = "HERDR_TAB_ID";
-pub(crate) const HERDR_WORKSPACE_ID_ENV_VAR: &str = "HERDR_WORKSPACE_ID";
+pub(crate) const PANE_ID_ENV_VAR: &str = crate::brand::PANE_ID_ENV;
+pub(crate) const TAB_ID_ENV_VAR: &str = crate::brand::TAB_ID_ENV;
+pub(crate) const WORKSPACE_ID_ENV_VAR: &str = crate::brand::WORKSPACE_ID_ENV;
 
 pub(crate) const PI_CODING_AGENT_DIR_ENV_VAR: &str = "PI_CODING_AGENT_DIR";
 pub(crate) const OMP_CONFIG_DIR_ENV_VAR: &str = "PI_CONFIG_DIR";
@@ -27,9 +27,55 @@ pub(crate) const HERMES_HOME_ENV_VAR: &str = "HERMES_HOME";
 pub(crate) const OPENCODE_CONFIG_DIR_ENV_VAR: &str = "OPENCODE_CONFIG_DIR";
 
 pub(crate) fn apply_pane_base_env(cmd: &mut CommandBuilder) {
-    cmd.env(crate::api::SOCKET_PATH_ENV_VAR, crate::api::socket_path());
     if let Ok(executable) = crate::platform::launch_executable() {
-        cmd.env("HERDR_BIN_PATH", executable);
+        cmd.env(crate::brand::BIN_PATH_ENV, executable);
+    }
+}
+
+/// Whether `key` names a stock herdr variable (`HERDR_` prefix).
+fn is_herdr_key(key: &std::ffi::OsStr) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        key.as_bytes().starts_with(b"HERDR_")
+    }
+    #[cfg(not(unix))]
+    {
+        // The prefix is ASCII, so a lossy view keeps it intact.
+        key.to_string_lossy().starts_with("HERDR_")
+    }
+}
+
+/// Removes every `HERDR_*` key a pane would get: inherited from this process
+/// (including non-UTF-8 keys) or set on `cmd` (launch env keys are `String`).
+pub(crate) fn scrub_herdr_env(cmd: &mut CommandBuilder) {
+    let mut keys: Vec<std::ffi::OsString> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| is_herdr_key(key))
+        .collect();
+    keys.extend(
+        cmd.iter_full_env_as_str()
+            .filter(|(key, _)| key.starts_with("HERDR_"))
+            .map(|(key, _)| key.into()),
+    );
+    for key in keys {
+        cmd.env_remove(key);
+    }
+}
+
+/// `scrub_herdr_env` for a `std::process::Command`.
+pub(crate) fn scrub_herdr_command_env(cmd: &mut std::process::Command) {
+    let mut keys: Vec<std::ffi::OsString> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| is_herdr_key(key))
+        .collect();
+    keys.extend(
+        cmd.get_envs()
+            .filter(|(key, value)| value.is_some() && is_herdr_key(key))
+            .map(|(key, _)| key.to_os_string()),
+    );
+    for key in keys {
+        cmd.env_remove(key);
     }
 }
 

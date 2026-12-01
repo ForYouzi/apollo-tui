@@ -87,10 +87,12 @@ fn allowed(stdin_tty: bool, stdout_tty: bool, env: impl Fn(&str) -> Option<OsStr
             "STY",
             "HERDR_PANE_ID",
             "HERDR_PANE_RUNTIME_ID",
+            crate::brand::PANE_ID_ENV,
+            "APOLLO_PANE_RUNTIME_ID",
         ]
         .iter()
         .all(|key| env(key).is_none())
-    // Named-session selection (HERDR_SESSION) and HERDR_REMOTE_KEYBINDINGS
+    // Named-session selection (APOLLO_SESSION) and HERDR_REMOTE_KEYBINDINGS
     // deliberately do not affect client locality.
 }
 
@@ -116,6 +118,8 @@ mod tests {
             "STY",
             "HERDR_PANE_ID",
             "HERDR_PANE_RUNTIME_ID",
+            "APOLLO_PANE_ID",
+            "APOLLO_PANE_RUNTIME_ID",
         ] {
             assert!(!allowed(true, true, |name| if name == key {
                 Some(OsString::new())

@@ -39,43 +39,45 @@ impl App {
         let mut env = super::env::plugin_path_env(plugin);
         env.extend([
             (
-                crate::api::SOCKET_PATH_ENV_VAR.to_string(),
-                crate::api::socket_path().display().to_string(),
+                crate::brand::ENV.to_string(),
+                crate::APOLLO_ENV_VALUE.to_string(),
             ),
-            ("HERDR_ENV".to_string(), "1".to_string()),
-            ("HERDR_PLUGIN_ID".to_string(), plugin.plugin_id.clone()),
-            ("HERDR_PLUGIN_CONTEXT_JSON".to_string(), context_json),
+            ("APOLLO_PLUGIN_ID".to_string(), plugin.plugin_id.clone()),
+            ("APOLLO_PLUGIN_CONTEXT_JSON".to_string(), context_json),
         ]);
         if let Ok(current_exe) = crate::platform::launch_executable() {
             env.push((
-                "HERDR_BIN_PATH".to_string(),
+                crate::brand::BIN_PATH_ENV.to_string(),
                 current_exe.display().to_string(),
             ));
         }
         if let Some(action_id) = action_id.as_ref() {
-            env.push(("HERDR_PLUGIN_ACTION_ID".to_string(), action_id.clone()));
+            env.push(("APOLLO_PLUGIN_ACTION_ID".to_string(), action_id.clone()));
         }
         if let Some(event) = event.as_ref() {
-            env.push(("HERDR_PLUGIN_EVENT".to_string(), event.clone()));
+            env.push(("APOLLO_PLUGIN_EVENT".to_string(), event.clone()));
         }
         if let Some(event_json) = event_json {
-            env.push(("HERDR_PLUGIN_EVENT_JSON".to_string(), event_json));
+            env.push(("APOLLO_PLUGIN_EVENT_JSON".to_string(), event_json));
         }
         if let Some(workspace_id) = context.workspace_id.as_ref() {
-            env.push(("HERDR_WORKSPACE_ID".to_string(), workspace_id.clone()));
+            env.push((
+                crate::brand::WORKSPACE_ID_ENV.to_string(),
+                workspace_id.clone(),
+            ));
         }
         if let Some(tab_id) = context.tab_id.as_ref() {
-            env.push(("HERDR_TAB_ID".to_string(), tab_id.clone()));
+            env.push((crate::brand::TAB_ID_ENV.to_string(), tab_id.clone()));
         }
         if let Some(pane_id) = context.focused_pane_id.as_ref() {
-            env.push(("HERDR_PANE_ID".to_string(), pane_id.clone()));
+            env.push((crate::brand::PANE_ID_ENV.to_string(), pane_id.clone()));
         }
         if let Some(clicked_url) = context.clicked_url.as_ref() {
-            env.push(("HERDR_PLUGIN_CLICKED_URL".to_string(), clicked_url.clone()));
+            env.push(("APOLLO_PLUGIN_CLICKED_URL".to_string(), clicked_url.clone()));
         }
         if let Some(link_handler_id) = context.link_handler_id.as_ref() {
             env.push((
-                "HERDR_PLUGIN_LINK_HANDLER_ID".to_string(),
+                "APOLLO_PLUGIN_LINK_HANDLER_ID".to_string(),
                 link_handler_id.clone(),
             ));
         }
@@ -121,12 +123,15 @@ impl App {
         let spawned = crate::thread_spawn::spawn_named("herdr-plugin-command", move || {
             // The worker may outlive App during normal server teardown.
             let _installation_lease = installation_lease;
-            let child =
-                crate::plugin_command::command_for_argv_in_dir(&program, &args, &plugin_root)
-                    .envs(env)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn();
+            let mut command =
+                crate::plugin_command::command_for_argv_in_dir(&program, &args, &plugin_root);
+            command
+                .envs(env)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            // After `.envs(env)`: plugins see apollo's names only.
+            crate::integration::scrub_herdr_command_env(&mut command);
+            let child = command.spawn();
             let finished = match child {
                 Ok(child) => finish_plugin_child(log_id, child),
                 Err(err) => crate::events::AppEvent::PluginCommandFinished {

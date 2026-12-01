@@ -1256,22 +1256,21 @@ fn read_tail_capped_output(mut reader: impl Read, cap: usize) -> CappedOutput {
 
 fn scrub_herdr_runtime_env(command: &mut Command) {
     for key in [
-        crate::api::SOCKET_PATH_ENV_VAR,
-        crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR,
         crate::session::SESSION_ENV_VAR,
-        "HERDR_BIN_PATH",
-        "HERDR_ENV",
-        "HERDR_WORKSPACE_ID",
-        "HERDR_TAB_ID",
-        "HERDR_PANE_ID",
+        crate::brand::BIN_PATH_ENV,
+        crate::brand::ENV,
+        crate::brand::WORKSPACE_ID_ENV,
+        crate::brand::TAB_ID_ENV,
+        crate::brand::PANE_ID_ENV,
     ] {
         command.env_remove(key);
     }
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("HERDR_PLUGIN_") {
+        if key.to_string_lossy().starts_with("APOLLO_PLUGIN_") {
             command.env_remove(key);
         }
     }
+    crate::integration::scrub_herdr_command_env(command);
 }
 
 fn build_platform_supported(

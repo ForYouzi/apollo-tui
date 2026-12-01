@@ -3618,15 +3618,14 @@ fn configure_remote_client_environment(
 ) -> io::Result<()> {
     let preference_identity =
         serde_json::to_string(&(target, session)).map_err(io::Error::other)?;
+    // B5: the child client has no socket-path override any more, so it
+    // connects to the canonical client socket, not `local_socket` (the SSH
+    // bridge). B5 hands the bridge path over a private hidden argument.
+    let _ = local_socket;
     command
-        .env(
-            crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR,
-            local_socket,
-        )
         .env(REMOTE_PREFERENCES_ENV_VAR, preference_identity)
         .env(REATTACH_COMMAND_ENV_VAR, reattach_command)
-        .env(REMOTE_KEYBINDINGS_ENV_VAR, keybindings.as_str())
-        .env_remove(crate::api::SOCKET_PATH_ENV_VAR);
+        .env(REMOTE_KEYBINDINGS_ENV_VAR, keybindings.as_str());
     Ok(())
 }
 

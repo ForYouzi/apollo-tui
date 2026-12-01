@@ -67,7 +67,7 @@ fn server_restores_while_git_metadata_is_blocked() {
         let base = fs::canonicalize(base).unwrap();
         let config_home = base.join("config");
         let runtime_dir = base.join("runtime");
-        let socket_path = runtime_dir.join("herdr.sock");
+        let socket_path = support::apollo_socket_path(&config_home, None);
         let data_dir = config_home.join(if cfg!(debug_assertions) {
             "apollo-dev"
         } else {
@@ -133,9 +133,7 @@ fn server_restores_while_git_metadata_is_blocked() {
             .env("XDG_STATE_HOME", config_home.join("state"))
             .env("HOME", &config_home)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
-            .env("HERDR_SOCKET_PATH", &socket_path)
             .env("SHELL", "/bin/sh")
-            .env_remove("HERDR_CLIENT_SOCKET_PATH")
             .env_remove("HERDR_STARTUP_CWD")
             .env_remove("HERDR_SESSION")
             .env_remove("HERDR_ENV")

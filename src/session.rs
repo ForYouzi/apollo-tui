@@ -7,7 +7,7 @@ use interprocess::local_socket::traits::Stream as _;
 
 use crate::ipc::LocalStream;
 
-pub const SESSION_ENV_VAR: &str = "HERDR_SESSION";
+pub const SESSION_ENV_VAR: &str = crate::brand::SESSION_ENV;
 pub const DEFAULT_SESSION_NAME: &str = "default";
 
 const MAX_SESSION_NAME_LEN: usize = 64;
@@ -85,8 +85,6 @@ pub fn configure_from_args(args: &[String]) -> Result<Vec<String>, String> {
 
     if let Some(session) = requested_session {
         apply_explicit_name(&session)?;
-    } else if std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR).is_some() {
-        EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
     } else if let Ok(session) = std::env::var(SESSION_ENV_VAR) {
         let session = normalize_name(&session)?;
         ensure_socket_fits(session.as_deref())?;
@@ -144,20 +142,6 @@ pub fn restart_after_update_guidance(stop_command: &str, attach_command: Option<
 }
 
 pub fn active_restart_after_update_guidance() -> String {
-    if !explicit_session_requested() {
-        if let Ok(socket_path) = std::env::var(crate::api::SOCKET_PATH_ENV_VAR) {
-            return restart_after_update_guidance(
-                &format!(
-                    "{}={} {} server stop",
-                    crate::api::SOCKET_PATH_ENV_VAR,
-                    socket_path,
-                    crate::brand::BIN_NAME
-                ),
-                None,
-            );
-        }
-    }
-
     restart_after_update_guidance(&local_stop_command(), Some(&local_attach_command()))
 }
 
@@ -186,13 +170,8 @@ pub fn api_socket_path_for(name: Option<&str>) -> PathBuf {
     data_dir_for(name).join("herdr.sock")
 }
 
+/// The API socket of the active session. No env var overrides it.
 pub fn active_api_socket_path() -> PathBuf {
-    if explicit_session_requested() {
-        return api_socket_path_for(active_name().as_deref());
-    }
-    if let Ok(path) = std::env::var(crate::api::SOCKET_PATH_ENV_VAR) {
-        return PathBuf::from(path);
-    }
     api_socket_path_for(active_name().as_deref())
 }
 
@@ -223,8 +202,8 @@ fn check_socket_paths_fit(paths: [PathBuf; 2]) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuses when the API or client socket this process would actually bind,
-/// including any socket-path override, would not fit a Unix socket address.
+/// Refuses when the API or client socket this process would actually bind
+/// would not fit a Unix socket address.
 pub fn ensure_effective_socket_fits() -> Result<(), String> {
     check_socket_paths_fit([
         active_api_socket_path(),
@@ -599,6 +578,47 @@ mod tests {
         crate::config::test_config_env_lock()
     }
 
+    #[test]
+    fn socket_and_session_vars_ignored() {
+        let _guard = env_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let roots = crate::config::TempAppRoot::new("socket-vars");
+        let elsewhere = roots.root.join("elsewhere");
+        let _env = crate::config::TestEnv::set(&[
+            (
+                "HERDR_SOCKET_PATH",
+                Some(elsewhere.join("api.sock").as_os_str()),
+            ),
+            (
+                "HERDR_CLIENT_SOCKET_PATH",
+                Some(elsewhere.join("client.sock").as_os_str()),
+            ),
+            (
+                "APOLLO_SOCKET_PATH",
+                Some(elsewhere.join("a-api.sock").as_os_str()),
+            ),
+            (
+                "APOLLO_CLIENT_SOCKET_PATH",
+                Some(elsewhere.join("a-client.sock").as_os_str()),
+            ),
+            ("XDG_RUNTIME_DIR", Some(elsewhere.as_os_str())),
+            ("TMPDIR", Some(elsewhere.as_os_str())),
+            ("HERDR_SESSION", Some(std::ffi::OsStr::new("work"))),
+            ("APOLLO_SESSION", None),
+        ]);
+        clear_explicit_session_for_test();
+
+        let cleaned = configure_from_args(&["apollo".to_string()]).unwrap();
+
+        assert_eq!(cleaned, vec!["apollo"]);
+        let own = crate::config::config_dir();
+        assert_eq!(active_api_socket_path(), own.join("herdr.sock"));
+        assert_eq!(
+            crate::server::socket_paths::client_socket_path(),
+            own.join("herdr-client.sock")
+        );
+        assert!(!own.starts_with(&elsewhere));
+    }
+
     #[cfg(windows)]
     #[test]
     fn session_discovery_distinguishes_denied_running_and_stopped_servers() {
@@ -899,7 +919,7 @@ mod tests {
     fn configure_from_args_rewrites_session_attach_to_default_launch() {
         let _guard = env_lock().lock().unwrap();
         std::env::set_var(SESSION_ENV_VAR, "bad/name");
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/inherited.sock");
+        std::env::set_var("HERDR_SOCKET_PATH", "/tmp/inherited.sock");
         clear_explicit_session_for_test();
         let args = vec![
             "herdr".to_string(),
@@ -914,7 +934,7 @@ mod tests {
         assert!(explicit_session_requested());
         assert_eq!(cleaned, vec!["herdr"]);
         std::env::remove_var(SESSION_ENV_VAR);
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
         clear_explicit_session_for_test();
     }
 
@@ -944,7 +964,7 @@ mod tests {
         std::env::set_var("XDG_CONFIG_HOME", &config_home);
         std::env::set_var(SESSION_ENV_VAR, "work");
         clear_explicit_session_for_test();
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/inherited.sock");
+        std::env::set_var("HERDR_SOCKET_PATH", "/tmp/inherited.sock");
         let args = vec![
             "herdr".to_string(),
             "--session".to_string(),
@@ -967,7 +987,7 @@ mod tests {
         std::env::remove_var("XDG_CONFIG_HOME");
         std::env::remove_var(SESSION_ENV_VAR);
         clear_explicit_session_for_test();
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
     }
 
     #[test]
@@ -995,7 +1015,7 @@ mod tests {
         // A short root: the macOS temp dir would push the client socket past 103 bytes.
         let config_home = PathBuf::from(format!("/tmp/aps-env-default-{}", std::process::id()));
         std::env::set_var("XDG_CONFIG_HOME", &config_home);
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
         std::env::set_var(SESSION_ENV_VAR, DEFAULT_SESSION_NAME);
         EXPLICIT_SESSION_REQUESTED.store(true, Ordering::Relaxed);
         let args = vec![
@@ -1017,7 +1037,7 @@ mod tests {
         );
         std::env::remove_var("XDG_CONFIG_HOME");
         std::env::remove_var(SESSION_ENV_VAR);
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
         clear_explicit_session_for_test();
     }
 
@@ -1081,11 +1101,11 @@ mod tests {
         let guidance = active_restart_after_update_guidance();
         assert!(!guidance.contains("herdr "), "{guidance}");
 
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/apollo-hint.sock");
+        std::env::set_var("HERDR_SOCKET_PATH", "/tmp/apollo-hint.sock");
         let guidance = active_restart_after_update_guidance();
         assert!(!guidance.contains("herdr "), "{guidance}");
         assert!(!guidance.contains("Herdr"), "{guidance}");
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
     }
 
     #[test]
@@ -1138,18 +1158,18 @@ mod tests {
     }
 
     #[test]
-    fn active_restart_after_update_guidance_respects_socket_override() {
+    fn active_restart_after_update_guidance_ignores_stock_socket_var() {
         let _guard = env_lock().lock().unwrap();
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/custom-herdr.sock");
+        std::env::set_var("HERDR_SOCKET_PATH", "/tmp/custom-herdr.sock");
         std::env::remove_var(SESSION_ENV_VAR);
         clear_explicit_session_for_test();
 
         assert_eq!(
             active_restart_after_update_guidance(),
-            "Stop the old server to use the new version.\nStopping exits pane processes.\nRun `HERDR_SOCKET_PATH=/tmp/custom-herdr.sock apollo server stop`, then restart Apollo with the same socket override."
+            "Stop the old server to use the new version.\nStopping exits pane processes.\nRun `apollo server stop`, then run `apollo` again."
         );
 
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
     }
 
     #[test]
@@ -1160,7 +1180,7 @@ mod tests {
         std::env::set_var("XDG_CONFIG_HOME", &config_home);
         std::env::set_var(SESSION_ENV_VAR, "work");
         EXPLICIT_SESSION_REQUESTED.store(true, Ordering::Relaxed);
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/inherited.sock");
+        std::env::set_var("HERDR_SOCKET_PATH", "/tmp/inherited.sock");
 
         let path = active_api_socket_path();
 
@@ -1175,48 +1195,41 @@ mod tests {
         std::env::remove_var("XDG_CONFIG_HOME");
         std::env::remove_var(SESSION_ENV_VAR);
         clear_explicit_session_for_test();
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
     }
 
     #[test]
-    fn env_socket_override_wins_without_explicit_session() {
+    fn env_session_wins_over_stock_socket_var() {
         let _guard = env_lock().lock().unwrap();
         std::env::set_var(SESSION_ENV_VAR, "work");
         clear_explicit_session_for_test();
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/explicit.sock");
+        std::env::set_var("HERDR_SOCKET_PATH", "/tmp/explicit.sock");
 
-        assert_eq!(
-            active_api_socket_path(),
-            PathBuf::from("/tmp/explicit.sock")
-        );
+        assert_eq!(active_api_socket_path(), api_socket_path_for(Some("work")));
 
         std::env::remove_var(SESSION_ENV_VAR);
         clear_explicit_session_for_test();
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
     }
 
     #[test]
-    fn env_socket_override_skips_invalid_env_session_validation_without_explicit_session() {
+    fn stock_socket_var_does_not_skip_env_session_validation() {
         let _guard = env_lock().lock().unwrap();
         std::env::set_var(SESSION_ENV_VAR, "bad/name");
         clear_explicit_session_for_test();
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/herdr.sock");
+        std::env::set_var("HERDR_SOCKET_PATH", "/tmp/herdr.sock");
         let args = vec![
             "herdr".to_string(),
             "workspace".to_string(),
             "list".to_string(),
         ];
 
-        let cleaned = configure_from_args(&args).unwrap();
-
-        assert_eq!(cleaned, vec!["herdr", "workspace", "list"]);
+        assert!(configure_from_args(&args).is_err());
         assert!(!explicit_session_requested());
-        assert_eq!(active_api_socket_path(), PathBuf::from("/tmp/herdr.sock"));
-        assert_eq!(std::env::var(SESSION_ENV_VAR).as_deref(), Ok("bad/name"));
 
         std::env::remove_var(SESSION_ENV_VAR);
         clear_explicit_session_for_test();
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
     }
 
     #[cfg(unix)]

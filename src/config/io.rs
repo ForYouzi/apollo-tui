@@ -980,7 +980,7 @@ mod tests {
         fn app_env(root: &Path) -> [crate::config::TestEnv; 2] {
             [
                 crate::config::TestEnv::app_roots(root),
-                crate::config::TestEnv::set(&[("HERDR_SESSION", None)]),
+                crate::config::TestEnv::set(&[(crate::session::SESSION_ENV_VAR, None)]),
             ]
         }
 
@@ -1054,7 +1054,10 @@ mod tests {
             // A session dir that aliases a stock session dir.
             std::fs::create_dir_all(own.join("sessions")).unwrap();
             symlink(stock.join("sessions/work"), own.join("sessions/work")).unwrap();
-            let session = crate::config::TestEnv::set(&[("HERDR_SESSION", Some("work".as_ref()))]);
+            let session = crate::config::TestEnv::set(&[(
+                crate::session::SESSION_ENV_VAR,
+                Some("work".as_ref()),
+            )]);
             let active = ensure_private_roots().unwrap_err();
             drop(session);
             assert!(

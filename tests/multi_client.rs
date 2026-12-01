@@ -75,7 +75,7 @@ fn wait_for_socket(path: &Path, timeout: Duration) {
     panic!("socket did not appear at {}", path.display());
 }
 
-fn spawn_server(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
+fn spawn_server(config: &Path, runtime: &Path, _api: &Path) -> SpawnedHerdr {
     fs::create_dir_all(config.join("herdr")).unwrap();
     fs::create_dir_all(runtime).unwrap();
     register_runtime_dir(runtime);
@@ -95,8 +95,6 @@ fn spawn_server(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
     cmd.env("XDG_STATE_HOME", config.join("state"));
     cmd.env("HOME", config);
     cmd.env("XDG_RUNTIME_DIR", runtime);
-    cmd.env("HERDR_SOCKET_PATH", api);
-    cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
     let child = pair.slave.spawn_command(cmd).unwrap();
@@ -108,7 +106,7 @@ fn spawn_server(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
     }
 }
 
-fn spawn_client(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
+fn spawn_client(config: &Path, runtime: &Path, _api: &Path) -> SpawnedHerdr {
     register_runtime_dir(runtime);
     let pair = native_pty_system()
         .openpty(PtySize {
@@ -126,8 +124,6 @@ fn spawn_client(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
     cmd.env("XDG_STATE_HOME", config.join("state"));
     cmd.env("HOME", config);
     cmd.env("XDG_RUNTIME_DIR", runtime);
-    cmd.env("HERDR_SOCKET_PATH", api);
-    cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
     let child = pair.slave.spawn_command(cmd).unwrap();
@@ -276,8 +272,8 @@ fn same_tab_geometry_follows_meaningful_client_activity() {
     let base = unique_test_dir();
     let config = base.join("config");
     let runtime = base.join("runtime");
-    let api = runtime.join("herdr.sock");
-    let clients = runtime.join("herdr-client.sock");
+    let api = support::apollo_socket_path(&config, None);
+    let clients = api.with_file_name("herdr-client.sock");
     let server = spawn_server(&config, &runtime, &api);
     wait_for_socket(&api, Duration::from_secs(10));
     wait_for_socket(&clients, Duration::from_secs(10));
@@ -309,8 +305,8 @@ fn api_pane_output_is_fanned_out_as_pane_surface_updates() {
     let base = unique_test_dir();
     let config = base.join("config");
     let runtime = base.join("runtime");
-    let api = runtime.join("herdr.sock");
-    let clients = runtime.join("herdr-client.sock");
+    let api = support::apollo_socket_path(&config, None);
+    let clients = api.with_file_name("herdr-client.sock");
     let server = spawn_server(&config, &runtime, &api);
     wait_for_socket(&api, Duration::from_secs(10));
     wait_for_socket(&clients, Duration::from_secs(10));
@@ -343,8 +339,8 @@ fn crashed_client_shell_does_not_affect_survivor() {
     let base = unique_test_dir();
     let config = base.join("config");
     let runtime = base.join("runtime");
-    let api = runtime.join("herdr.sock");
-    let clients = runtime.join("herdr-client.sock");
+    let api = support::apollo_socket_path(&config, None);
+    let clients = api.with_file_name("herdr-client.sock");
     let server = spawn_server(&config, &runtime, &api);
     wait_for_socket(&api, Duration::from_secs(10));
     wait_for_socket(&clients, Duration::from_secs(10));
@@ -376,8 +372,8 @@ fn rapid_client_shell_connect_disconnect_remains_healthy() {
     let base = unique_test_dir();
     let config = base.join("config");
     let runtime = base.join("runtime");
-    let api = runtime.join("herdr.sock");
-    let clients = runtime.join("herdr-client.sock");
+    let api = support::apollo_socket_path(&config, None);
+    let clients = api.with_file_name("herdr-client.sock");
     let server = spawn_server(&config, &runtime, &api);
     wait_for_socket(&api, Duration::from_secs(10));
     wait_for_socket(&clients, Duration::from_secs(10));

@@ -110,7 +110,7 @@ fn spawn_client_process_with_args(
 fn spawn_client_process_with_args_and_env(
     config_home: &PathBuf,
     runtime_dir: &PathBuf,
-    api_socket_path: &PathBuf,
+    _api_socket_path: &PathBuf,
     args: &[&str],
     extra_env: &[(&str, &str)],
 ) -> SpawnedHerdr {
@@ -132,8 +132,6 @@ fn spawn_client_process_with_args_and_env(
     cmd.env("HOME", runtime_dir);
     cmd.env("XDG_CONFIG_HOME", config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
-    cmd.env("HERDR_SOCKET_PATH", api_socket_path);
-    cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
     for (key, value) in extra_env {
@@ -168,7 +166,7 @@ fn spawn_server(
 fn spawn_server_with_config(
     config_home: &PathBuf,
     runtime_dir: &PathBuf,
-    api_socket_path: &PathBuf,
+    _api_socket_path: &PathBuf,
     _client_socket_path: &PathBuf,
     config: &str,
 ) -> SpawnedHerdr {
@@ -193,8 +191,6 @@ fn spawn_server_with_config(
     cmd.env("XDG_STATE_HOME", config_home.join("state"));
     cmd.env("HOME", config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
-    cmd.env("HERDR_SOCKET_PATH", api_socket_path);
-    cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
 
@@ -267,8 +263,8 @@ fn client_connects_and_receives_pane_surface() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -291,8 +287,8 @@ fn direct_attach_initial_mouse_capture_follows_config() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
     let config_path = config_home.join(app_dir_name()).join("config.toml");
 
     let spawned_server = spawn_server_with_config(
@@ -413,8 +409,8 @@ fn client_sees_headless_startup_config_diagnostic() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     let app_dir = if cfg!(debug_assertions) {
         "apollo-dev"
@@ -446,8 +442,6 @@ fn client_sees_headless_startup_config_diagnostic() {
     cmd.env("XDG_STATE_HOME", config_home.join("state"));
     cmd.env("HOME", &config_home);
     cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
-    cmd.env("HERDR_SOCKET_PATH", &api_socket);
-    cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
 
@@ -492,7 +486,7 @@ fn server_unreachable_shows_clear_error() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
 
     fs::create_dir_all(config_home.join("herdr")).unwrap();
     fs::create_dir_all(&runtime_dir).unwrap();
@@ -510,8 +504,6 @@ fn server_unreachable_shows_clear_error() {
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("XDG_STATE_HOME", runtime_dir.join("state"))
         .env("HOME", &runtime_dir)
-        .env("HERDR_SOCKET_PATH", &api_socket)
-        .env_remove("HERDR_CLIENT_SOCKET_PATH")
         .env_remove("HERDR_ENV")
         .output()
         .expect("client command should run");
@@ -533,6 +525,15 @@ fn server_unreachable_shows_clear_error() {
         stderr.contains("Socket path:"),
         "stderr should include attempted socket path: {stderr}"
     );
+    assert!(
+        stderr.contains(
+            &api_socket
+                .with_file_name("herdr-client.sock")
+                .display()
+                .to_string()
+        ),
+        "stderr should name the canonical client socket: {stderr}"
+    );
 
     cleanup_test_base(&base);
 }
@@ -545,8 +546,8 @@ fn server_crash_after_attach_causes_lost_connection_error() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     let mut spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -729,8 +730,8 @@ fn sigwinch_refreshes_host_palette_without_resizing() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
     let server = spawn_server_with_config(
         &config_home,
         &runtime_dir,
@@ -918,7 +919,7 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
         let base = unique_test_dir();
         let config_home = base.join("config");
         let runtime_dir = base.join("runtime");
-        let api_socket = runtime_dir.join("herdr.sock");
+        let api_socket = support::apollo_socket_path(&config_home, None);
         fs::create_dir_all(config_home.join(app_dir_name())).unwrap();
         fs::write(
             config_home.join(app_dir_name()).join("config.toml"),
@@ -1005,12 +1006,12 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
     let remote_config = base.join("remote-config");
     let remote_runtime = base.join("remote-runtime");
-    let remote_api = remote_runtime.join("herdr.sock");
-    let remote_client = remote_runtime.join("herdr-client.sock");
+    let remote_api = support::apollo_socket_path(&remote_config, None);
+    let remote_client = remote_api.with_file_name("herdr-client.sock");
     let mut remote_server =
         spawn_server(&remote_config, &remote_runtime, &remote_api, &remote_client);
     wait_for_socket(&remote_api, Duration::from_secs(10));
@@ -1054,8 +1055,8 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     let ssh_commands = base.join("ssh-commands");
     let bridge_pid = base.join("bridge-pid");
     fs::write(bin.join("ssh"), format!(
-        "#!/bin/sh\nexport HOME={} XDG_CONFIG_HOME={} XDG_RUNTIME_DIR={} HERDR_SOCKET_PATH={}\nunset HERDR_CLIENT_SOCKET_PATH HERDR_SESSION\ncontrol=; previous=; configuration=\nfor arg do\n  if [ \"$previous\" = -S ]; then control=$arg; fi\n  if [ \"$arg\" = -G ]; then configuration=yes; fi\n  previous=$arg; last=$arg\ndone\nif [ -n \"$configuration\" ]; then printf 'controlpath %s\\n' \"$control\"; exit 0; fi\nprintf '%s\\n' \"$last\" >> {}\ncase \"$last\" in *remote-client-bridge*) printf '%s\\n' \"$$\" > {};; esac\nexec /bin/sh -c \"$last\"\n",
-        quote(&base.join("home")), quote(&remote_config), quote(&remote_runtime), quote(&remote_api), quote(&ssh_commands), quote(&bridge_pid),
+        "#!/bin/sh\nexport HOME={} XDG_CONFIG_HOME={} XDG_RUNTIME_DIR={}\nunset HERDR_SESSION APOLLO_SESSION\ncontrol=; previous=; configuration=\nfor arg do\n  if [ \"$previous\" = -S ]; then control=$arg; fi\n  if [ \"$arg\" = -G ]; then configuration=yes; fi\n  previous=$arg; last=$arg\ndone\nif [ -n \"$configuration\" ]; then printf 'controlpath %s\\n' \"$control\"; exit 0; fi\nprintf '%s\\n' \"$last\" >> {}\ncase \"$last\" in *remote-client-bridge*) printf '%s\\n' \"$$\" > {};; esac\nexec /bin/sh -c \"$last\"\n",
+        quote(&base.join("home")), quote(&remote_config), quote(&remote_runtime), quote(&ssh_commands), quote(&bridge_pid),
     )).unwrap();
     fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o700)).unwrap();
     let path = format!(
@@ -1298,8 +1299,8 @@ fn client_shell_detaches_restores_and_freshly_reattaches_to_current_state() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     let mut server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -1473,8 +1474,8 @@ fn configured_window_title_tracks_all_tokens_and_focused_osc_only() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
     let (server, client, output) = attach_thin_client_with_config(
         &config_home,
         &runtime_dir,
@@ -1619,8 +1620,8 @@ fn assert_client_restores_terminal(trigger: impl FnOnce(&mut SpawnedHerdr, &mut 
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     let (mut spawned_server, mut thin_client, pty_output) =
         attach_thin_client(&config_home, &runtime_dir, &api_socket, &client_socket);
@@ -1712,8 +1713,8 @@ fn client_exits_cleanly_when_terminal_and_transport_hang_up() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     let mut spawned_server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -1771,8 +1772,8 @@ fn client_exits_cleanly_when_terminal_hangs_up() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     let spawned_server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -1818,8 +1819,8 @@ fn client_receives_pane_surface_after_pane_output() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -1884,8 +1885,8 @@ fn unavailable_restored_pane_keeps_saved_cwd_in_server() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
     let data_dir = config_home.join(app_dir_name());
     let missing_cwd = base.join("missing-cwd-for-test");
     let missing_cwd = missing_cwd.to_str().expect("test cwd should be UTF-8");
@@ -2002,8 +2003,8 @@ fn graceful_shutdown_sends_server_shutdown_to_client() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     let mut spawned = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -2059,8 +2060,8 @@ fn client_receives_notify_on_agent_state_change() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     // Enable toast and sound in config so the server produces notifications.
     fs::create_dir_all(config_home.join(app_dir_name())).unwrap();
@@ -2090,8 +2091,6 @@ fn client_receives_notify_on_agent_state_change() {
     cmd.env("XDG_STATE_HOME", config_home.join("state"));
     cmd.env("HOME", &config_home);
     cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
-    cmd.env("HERDR_SOCKET_PATH", &api_socket);
-    cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
 

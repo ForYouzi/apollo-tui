@@ -33,18 +33,12 @@ pub fn version_line() -> String {
 #[allow(dead_code)]
 pub const SELF_UPDATE: bool = false;
 
-// Used by T3 (env names).
-#[allow(dead_code)]
+/// Set to `1` in every pane, plugin command and custom command apollo starts.
 pub const ENV: &str = "APOLLO_ENV";
-#[allow(dead_code)]
 pub const SESSION_ENV: &str = "APOLLO_SESSION";
-#[allow(dead_code)]
 pub const BIN_PATH_ENV: &str = "APOLLO_BIN_PATH";
-#[allow(dead_code)]
 pub const PANE_ID_ENV: &str = "APOLLO_PANE_ID";
-#[allow(dead_code)]
 pub const TAB_ID_ENV: &str = "APOLLO_TAB_ID";
-#[allow(dead_code)]
 pub const WORKSPACE_ID_ENV: &str = "APOLLO_WORKSPACE_ID";
 // Used by T4 (layered config).
 #[allow(dead_code)]

@@ -196,9 +196,8 @@ fn validate_running_server_compatibility(saved_federation: bool) -> io::Result<(
 /// The server process is fully detached:
 /// - Runs in its own session (setsid) so it survives the client exiting
 /// - Stdin/stdout/stderr are redirected to /dev/null
-/// - Inherits relevant environment variables (`XDG_CONFIG_HOME`, `HERDR_SESSION`,
-///   socket overrides, etc.), except inherited socket overrides are cleared when
-///   this CLI invocation explicitly selected a session.
+/// - Inherits relevant environment variables (`XDG_CONFIG_HOME`, `APOLLO_SESSION`,
+///   etc.); its sockets follow only the app roots and session.
 ///
 /// Returns the PID of the spawned server process.
 pub fn spawn_server_daemon() -> io::Result<u32> {
@@ -240,12 +239,6 @@ fn build_server_daemon_command(exe: PathBuf) -> Command {
         Err(_) => {
             command.env_remove(STARTUP_CWD_ENV_VAR);
         }
-    }
-
-    if crate::session::explicit_session_requested() {
-        command
-            .env_remove(crate::api::SOCKET_PATH_ENV_VAR)
-            .env_remove("HERDR_CLIENT_SOCKET_PATH");
     }
 
     command
@@ -445,16 +438,13 @@ mod tests {
         let _config = crate::config::test_config_env_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        // A short root, so the default session sockets fit and only the
-        // override's derived client socket is too long.
         let _roots = crate::config::TempAppRoot::new("spawn");
-        assert!(crate::session::ensure_socket_fits(None).is_ok());
-        // The override fits; its derived client socket does not.
-        let long = format!("/tmp/{}.sock", "s".repeat(93));
-        assert_eq!(long.len(), 103);
+        // A config root (never created) whose client socket is too long.
+        let long = format!("/tmp/{}", "s".repeat(80));
         let _env = crate::config::TestEnv::set(&[
-            (crate::api::SOCKET_PATH_ENV_VAR, Some(long.as_ref())),
-            ("HERDR_CLIENT_SOCKET_PATH", None),
+            ("XDG_CONFIG_HOME", Some(long.as_ref())),
+            // A stock override that fits must not rescue it.
+            ("HERDR_SOCKET_PATH", Some("/tmp/s.sock".as_ref())),
             (crate::session::SESSION_ENV_VAR, None),
             // Never submit a launchd job from a unit test.
             ("SSH_CONNECTION", Some("unit-test 0 unit-test 0".as_ref())),
@@ -472,35 +462,6 @@ mod tests {
             }
             Err(err) => assert!(err.to_string().contains("longer than 103 bytes"), "{err}"),
         }
-    }
-
-    #[test]
-    fn server_daemon_command_clears_socket_overrides_for_explicit_session() {
-        let _guard = env_lock().lock().unwrap();
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/inherited.sock");
-        std::env::set_var("HERDR_CLIENT_SOCKET_PATH", "/tmp/inherited-client.sock");
-        std::env::remove_var(crate::session::SESSION_ENV_VAR);
-        crate::session::clear_explicit_session_for_test();
-        let args = vec![
-            "herdr".to_string(),
-            "--session".to_string(),
-            "work".to_string(),
-        ];
-        crate::session::configure_from_args(&args).unwrap();
-
-        let command = build_server_daemon_command(PathBuf::from("/tmp/herdr-test"));
-        let envs: Vec<_> = command.get_envs().collect();
-
-        assert!(envs.iter().any(|(key, value)| {
-            *key == OsStr::new(crate::api::SOCKET_PATH_ENV_VAR) && value.is_none()
-        }));
-        assert!(envs.iter().any(|(key, value)| {
-            *key == OsStr::new("HERDR_CLIENT_SOCKET_PATH") && value.is_none()
-        }));
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
-        std::env::remove_var("HERDR_CLIENT_SOCKET_PATH");
-        std::env::remove_var(crate::session::SESSION_ENV_VAR);
-        crate::session::clear_explicit_session_for_test();
     }
 
     #[test]
@@ -658,10 +619,12 @@ test "$sid" = "$$"
     #[test]
     fn validate_running_server_compatibility_fails_when_status_api_missing() {
         let _guard = env_lock().lock().unwrap();
-        let dir = unique_test_dir("missing-api");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("api.sock");
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, &path);
+        let _config = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _roots = crate::config::TempAppRoot::new("missing-api");
+        let _session = crate::config::TestEnv::set(&[(crate::session::SESSION_ENV_VAR, None)]);
+        crate::session::clear_explicit_session_for_test();
 
         let err = validate_running_server_compatibility(false).unwrap_err();
 
@@ -669,8 +632,6 @@ test "$sid" = "$$"
             err.to_string().contains("status API is unavailable"),
             "unexpected error: {err}"
         );
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -679,7 +640,6 @@ test "$sid" = "$$"
         let dir = unique_test_dir("named-protocol");
         std::env::set_var("XDG_CONFIG_HOME", &dir);
         std::env::set_var(crate::session::SESSION_ENV_VAR, "work");
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
         let path = crate::session::api_socket_path_for(Some("work"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -717,7 +677,6 @@ test "$sid" = "$$"
         );
         std::env::remove_var("XDG_CONFIG_HOME");
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
         let _ = std::fs::remove_dir_all(dir);
     }

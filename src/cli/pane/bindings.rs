@@ -609,7 +609,7 @@ pub(super) const LEAVES: &[Leaf] = &[
             if matches.get_flag("current") {
                 params.pane_id = crate::cli::target::caller_pane_id()
                     .map(|value| crate::cli::normalize_pane_id(&value))
-                    .ok_or_else(|| ParseError::Usage("--current requires HERDR_PANE_ID".into()))?;
+                    .ok_or_else(|| ParseError::Usage("--current requires APOLLO_PANE_ID".into()))?;
             }
             Ok(Method::PaneInputSet(params))
         },

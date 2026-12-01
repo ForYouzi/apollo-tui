@@ -199,7 +199,7 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     for (key, value) in &launch_env.extra {
         cmd.env(key, value);
     }
-    cmd.env(crate::HERDR_ENV_VAR, crate::HERDR_ENV_VALUE);
+    cmd.env(crate::APOLLO_ENV_VAR, crate::APOLLO_ENV_VALUE);
     crate::integration::apply_pane_base_env(cmd);
     crate::platform::apply_pane_runtime_marker(cmd);
     match &launch_env.identity {
@@ -209,14 +209,16 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
             tab_id,
             pane_id,
         } => {
-            cmd.env(crate::integration::HERDR_WORKSPACE_ID_ENV_VAR, workspace_id);
-            cmd.env(crate::integration::HERDR_TAB_ID_ENV_VAR, tab_id);
-            cmd.env(crate::integration::HERDR_PANE_ID_ENV_VAR, pane_id);
+            cmd.env(crate::integration::WORKSPACE_ID_ENV_VAR, workspace_id);
+            cmd.env(crate::integration::TAB_ID_ENV_VAR, tab_id);
+            cmd.env(crate::integration::PANE_ID_ENV_VAR, pane_id);
         }
         PaneLaunchIdentity::OmitPane => {
-            cmd.env_remove(crate::integration::HERDR_PANE_ID_ENV_VAR);
+            cmd.env_remove(crate::integration::PANE_ID_ENV_VAR);
         }
     }
+    // Panes see apollo's names only, never a stock herdr's.
+    crate::integration::scrub_herdr_env(cmd);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -4450,6 +4452,48 @@ mod tests {
             explicit.get_env(FISH_HANDLE_REFLOW_ENV_VAR),
             Some(OsStr::new("1"))
         );
+    }
+
+    #[test]
+    fn finished_env_scrubs_herdr_including_non_utf8() {
+        let _lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _env = crate::config::TestEnv::set(&[
+            (
+                "HERDR_SOCKET_PATH",
+                Some(OsStr::new("/tmp/stock-herdr.sock")),
+            ),
+            ("HERDR_SESSION", Some(OsStr::new("work"))),
+        ]);
+        #[cfg(unix)]
+        let odd_key = {
+            use std::os::unix::ffi::OsStrExt;
+            OsStr::from_bytes(b"HERDR_\xff").to_os_string()
+        };
+        #[cfg(not(unix))]
+        let odd_key = std::ffi::OsString::from("HERDR_ODD");
+        std::env::set_var(&odd_key, "1");
+        let mut cmd = CommandBuilder::new("shell");
+        let launch_env = PaneLaunchEnv::from_extra(vec![("HERDR_X".into(), "1".into())])
+            .with_identity("w1".into(), "w1:t1".into(), "w1:p1".into());
+
+        apply_pane_launch_env(&mut cmd, &launch_env);
+        std::env::remove_var(&odd_key);
+
+        for key in [
+            OsStr::new("HERDR_SOCKET_PATH"),
+            OsStr::new("HERDR_SESSION"),
+            OsStr::new("HERDR_X"),
+            odd_key.as_os_str(),
+        ] {
+            assert!(cmd.get_env(key).is_none(), "{key:?} must not reach panes");
+        }
+        assert_eq!(cmd.get_env("APOLLO_ENV"), Some(OsStr::new("1")));
+        assert_eq!(cmd.get_env("APOLLO_WORKSPACE_ID"), Some(OsStr::new("w1")));
+        assert_eq!(cmd.get_env("APOLLO_TAB_ID"), Some(OsStr::new("w1:t1")));
+        assert_eq!(cmd.get_env("APOLLO_PANE_ID"), Some(OsStr::new("w1:p1")));
+        assert!(cmd.get_env("APOLLO_BIN_PATH").is_some());
     }
 
     #[test]

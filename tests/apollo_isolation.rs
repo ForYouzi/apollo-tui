@@ -171,6 +171,13 @@ const REMOVED_ENV: &[&str] = &[
     "HERDR_WORKSPACE_ID",
     "HERDR_SESSION",
     "HERDR_STARTUP_CWD",
+    "APOLLO_ENV",
+    "APOLLO_SESSION",
+    "APOLLO_PANE_ID",
+    "APOLLO_TAB_ID",
+    "APOLLO_WORKSPACE_ID",
+    "APOLLO_BIN_PATH",
+    "APOLLO_CONFIG_PATH",
     "TMUX",
 ];
 
@@ -714,7 +721,7 @@ fn overlong_session_refused_before_spawn() {
 
     // An env-selected session: the direct server path refuses before it
     // binds or logs.
-    let output = sandbox.run_with_env(&["server"], &[("HERDR_SESSION", &name)]);
+    let output = sandbox.run_with_env(&["server"], &[("APOLLO_SESSION", &name)]);
     assert!(!output.status.success(), "{output:?}");
     assert!(
         stderr_text(&output).contains("longer than 103 bytes"),
@@ -725,7 +732,7 @@ fn overlong_session_refused_before_spawn() {
 
     // The launch path: the daemon spawn returns the error, so no server
     // ever binds or logs.
-    let mut client = sandbox.pty_with_env(&[], &[("HERDR_SESSION", &name)]);
+    let mut client = sandbox.pty_with_env(&[], &[("APOLLO_SESSION", &name)]);
     let status = client
         .wait_exit(Duration::from_secs(15))
         .expect("launch exits");
@@ -1167,30 +1174,316 @@ fn linked_sessions_dir_refused_before_any_root_changes() {
 
 #[cfg(unix)]
 #[test]
-fn server_refuses_override_whose_client_socket_is_too_long() {
+fn overlong_stock_socket_override_is_ignored() {
     let sandbox = Sandbox::new();
     sandbox.write_config();
-    // A short session, and an API socket override that fits (103 bytes) but
-    // whose derived `-client.sock` (110 bytes) does not.
+    // An API socket override that fits (103 bytes) but whose derived
+    // `-client.sock` (110 bytes) would not. Apollo never reads it.
     let dir = sandbox.root.join("o");
     let stem_len = 103 - dir.as_os_str().len() - "/.sock".len();
     let api = dir.join(format!("{}.sock", "a".repeat(stem_len)));
     assert_eq!(api.as_os_str().len(), 103);
     let api = api.to_str().unwrap().to_owned();
+    let socket = support::apollo_socket_path(&sandbox.config_home(), Some("s"));
 
-    let output = sandbox.run_with_env(
+    let _server = sandbox.spawn_server_with_env(
         &["server"],
-        &[("HERDR_SESSION", "s"), ("HERDR_SOCKET_PATH", &api)],
+        &[("APOLLO_SESSION", "s"), ("HERDR_SOCKET_PATH", &api)],
+    );
+    wait_listening(&socket);
+    assert!(!dir.exists(), "the override dir was never touched");
+
+    let stop = sandbox.run(&["session", "stop", "s"]);
+    assert!(stop.status.success(), "{stop:?}");
+}
+
+/// Socket-locating vars a stock herdr or a caller might set. Apollo honours none.
+#[cfg(unix)]
+const SOCKET_OVERRIDE_VARS: [&str; 6] = [
+    "HERDR_SOCKET_PATH",
+    "HERDR_CLIENT_SOCKET_PATH",
+    "APOLLO_SOCKET_PATH",
+    "APOLLO_CLIENT_SOCKET_PATH",
+    "XDG_RUNTIME_DIR",
+    "TMPDIR",
+];
+
+#[cfg(unix)]
+impl Sandbox {
+    fn spawn_server_with_env(&self, args: &[&str], extra_env: &[(&str, &str)]) -> OwnedServer {
+        OwnedServer(
+            self.command(args)
+                .envs(extra_env.iter().copied())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn apollo server"),
+        )
+    }
+
+    /// PATH with the test's apollo binary first, so panes can run `apollo`.
+    fn path_with_apollo(&self) -> String {
+        let bin = Path::new(env!("CARGO_BIN_EXE_apollo")).parent().unwrap();
+        format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        )
+    }
+}
+
+#[cfg(unix)]
+fn wait_listening(socket: &Path) {
+    assert!(
+        support::wait_until(Duration::from_secs(10), Duration::from_millis(25), || {
+            listening(socket)
+        }),
+        "no server at {}",
+        socket.display()
+    );
+}
+
+/// Creates a focused workspace; returns its root pane id.
+#[cfg(unix)]
+fn create_workspace(socket: &Path, cwd: &Path) -> String {
+    let created = api_request(
+        socket,
+        serde_json::json!({"id":"ws","method":"workspace.create","params":{"cwd":cwd,"focus":true}}),
+    );
+    created["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("workspace.create: {created}"))
+        .to_string()
+}
+
+#[cfg(unix)]
+fn wait_nonempty(path: &Path) -> String {
+    let mut text = String::new();
+    assert!(
+        support::wait_until(Duration::from_secs(15), Duration::from_millis(25), || {
+            text = fs::read_to_string(path).unwrap_or_default();
+            !text.is_empty()
+        }),
+        "{} was never written",
+        path.display()
+    );
+    text
+}
+
+#[cfg(unix)]
+fn env_value<'a>(env: &'a str, key: &str) -> Option<&'a str> {
+    env.lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+}
+
+#[cfg(unix)]
+#[test]
+fn live_pane_env_and_current() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+    let path = sandbox.path_with_apollo();
+    let _server = sandbox.spawn_server_with_env(
+        &["server"],
+        &[
+            ("PATH", &path),
+            ("HERDR_FOO", "1"),
+            ("HERDR_SESSION", "stock"),
+        ],
+    );
+    wait_listening(&socket);
+    let pane_id = create_workspace(&socket, &sandbox.root);
+    let out = sandbox.root.join("o");
+    fs::create_dir(&out).unwrap();
+    let script = format!(
+        "env > {0}/env.tmp; mv {0}/env.tmp {0}/env.txt; apollo pane split --current --direction right > {0}/split.tmp; mv {0}/split.tmp {0}/split.json",
+        out.display()
+    );
+    let run = sandbox.run(&["pane", "run", &pane_id, &script]);
+    assert!(run.status.success(), "{run:?}");
+
+    let env = wait_nonempty(&out.join("env.txt"));
+    assert_eq!(env_value(&env, "APOLLO_ENV"), Some("1"), "{env}");
+    assert_eq!(
+        env_value(&env, "APOLLO_PANE_ID"),
+        Some(pane_id.as_str()),
+        "{env}"
+    );
+    assert!(env_value(&env, "APOLLO_TAB_ID").is_some(), "{env}");
+    assert!(env_value(&env, "APOLLO_WORKSPACE_ID").is_some(), "{env}");
+    assert!(env_value(&env, "APOLLO_BIN_PATH").is_some(), "{env}");
+    assert!(!env.contains("HERDR_"), "{env}");
+
+    let split: serde_json::Value =
+        serde_json::from_str(&wait_nonempty(&out.join("split.json"))).expect("split json");
+    assert!(split.get("result").is_some(), "{split}");
+    assert!(split.get("error").is_none(), "{split}");
+
+    let stop = sandbox.run(&["server", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_action_env_is_apollo() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+    let out = sandbox.root.join("o");
+    fs::create_dir(&out).unwrap();
+    let plugin_root = sandbox.root.join("p");
+    support::write_plugin_manifest(&plugin_root, "example.env");
+    let manifest = plugin_root.join("herdr-plugin.toml");
+    let mut text = fs::read_to_string(&manifest).unwrap();
+    text.push_str(&format!(
+        "\n[[actions]]\nid = \"dump\"\ntitle = \"Dump env\"\ncommand = [\"sh\", \"-c\", \"env > {0}/plugin-env.tmp; mv {0}/plugin-env.tmp {0}/plugin-env.txt\"]\n",
+        out.display()
+    ));
+    fs::write(&manifest, text).unwrap();
+
+    let _server = sandbox.spawn_server_with_env(&["server"], &[("HERDR_FOO", "1")]);
+    wait_listening(&socket);
+    create_workspace(&socket, &sandbox.root);
+    let linked = sandbox.run(&["plugin", "link", plugin_root.to_str().unwrap()]);
+    assert!(linked.status.success(), "{linked:?}");
+    let invoked = sandbox.run(&[
+        "plugin",
+        "action",
+        "invoke",
+        "dump",
+        "--plugin",
+        "example.env",
+    ]);
+    assert!(invoked.status.success(), "{invoked:?}");
+
+    let env = wait_nonempty(&out.join("plugin-env.txt"));
+    assert_eq!(
+        env_value(&env, "APOLLO_PLUGIN_ID"),
+        Some("example.env"),
+        "{env}"
+    );
+    assert_eq!(
+        env_value(&env, "APOLLO_PLUGIN_ACTION_ID"),
+        Some("dump"),
+        "{env}"
+    );
+    assert!(env_value(&env, "APOLLO_PANE_ID").is_some(), "{env}");
+    assert_eq!(env_value(&env, "APOLLO_ENV"), Some("1"), "{env}");
+    assert!(!env.contains("HERDR_"), "{env}");
+
+    let stop = sandbox.run(&["server", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn stock_socket_vars_never_touched() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+    let client_socket = socket.with_file_name("herdr-client.sock");
+    // A decoy dir: a counting listener and a stale file under herdr's names.
+    let decoy = sandbox.root.join("d");
+    fs::create_dir(&decoy).unwrap();
+    let absent = decoy.join("absent.sock");
+    let stale = decoy.join("herdr-client.sock");
+    fs::write(&stale, b"stale").unwrap();
+    let listener_path = decoy.join("herdr.sock");
+    let listener = UnixListener::bind(&listener_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let stop_counting = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let counter = {
+        let (accepts, stop_counting) = (accepts.clone(), stop_counting.clone());
+        std::thread::spawn(move || {
+            while !stop_counting.load(Ordering::Relaxed) {
+                if listener.accept().is_ok() {
+                    accepts.fetch_add(1, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    };
+    let (absent_s, stale_s, listener_s, decoy_s) = (
+        absent.to_str().unwrap().to_owned(),
+        stale.to_str().unwrap().to_owned(),
+        listener_path.to_str().unwrap().to_owned(),
+        decoy.to_str().unwrap().to_owned(),
+    );
+    let overrides: Vec<(&str, &str)> = SOCKET_OVERRIDE_VARS
+        .iter()
+        .copied()
+        .zip([
+            listener_s.as_str(),
+            stale_s.as_str(),
+            absent_s.as_str(),
+            listener_s.as_str(),
+            decoy_s.as_str(),
+            decoy_s.as_str(),
+        ])
+        .collect();
+
+    let _server = sandbox.spawn_server_with_env(&["server"], &overrides);
+    wait_listening(&socket);
+    wait_listening(&client_socket);
+    let status = sandbox.run_with_env(&["status", "server", "--json"], &overrides);
+    assert!(status.status.success(), "{status:?}");
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["running"], true, "{status}");
+    assert_eq!(status["socket"], socket.to_str().unwrap(), "{status}");
+
+    let mut sockets = sockets_under(&sandbox.root);
+    sockets.sort();
+    let mut expected = vec![client_socket, socket, listener_path];
+    expected.sort();
+    assert_eq!(sockets, expected, "only the canonical sockets are bound");
+    assert!(!absent.exists());
+    assert_eq!(fs::read(&stale).unwrap(), b"stale");
+
+    let stop = sandbox.run_with_env(&["server", "stop"], &overrides);
+    assert!(stop.status.success(), "{stop:?}");
+    stop_counting.store(true, Ordering::Relaxed);
+    counter.join().unwrap();
+    assert_eq!(
+        accepts.load(Ordering::Relaxed),
+        0,
+        "the decoy was contacted"
+    );
+    assert_eq!(fs::read(&stale).unwrap(), b"stale");
+}
+
+#[cfg(unix)]
+#[test]
+fn apollo_session_env_is_reported() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let socket = support::apollo_socket_path(&sandbox.config_home(), Some("work"));
+    let _server = sandbox.spawn_server_with_env(
+        &["server"],
+        &[("APOLLO_SESSION", "work"), ("HERDR_SESSION", "stock")],
+    );
+    wait_listening(&socket);
+
+    let list = sandbox.run(&["session", "list", "--json"]);
+    assert!(list.status.success(), "{list:?}");
+    let listed: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    let sessions = listed["sessions"].as_array().unwrap();
+    let work = sessions
+        .iter()
+        .find(|session| session["name"] == "work")
+        .unwrap_or_else(|| panic!("work is listed: {listed}"));
+    assert_eq!(work["running"], true, "{work}");
+    assert!(
+        !sessions.iter().any(|session| session["name"] == "stock"),
+        "{listed}"
     );
 
-    assert!(!output.status.success(), "{output:?}");
-    assert!(
-        stderr_text(&output).contains("longer than 103 bytes"),
-        "{output:?}"
-    );
-    assert!(sockets_under(&sandbox.root).is_empty(), "nothing was bound");
-    assert!(
-        log_files_under(&sandbox.root).is_empty(),
-        "nothing was logged"
-    );
+    let delete = sandbox.run(&["session", "delete", "work"]);
+    assert!(!delete.status.success(), "{delete:?}");
+    assert!(stderr_text(&delete).contains("is running"), "{delete:?}");
+
+    let stop = sandbox.run(&["session", "stop", "work"]);
+    assert!(stop.status.success(), "{stop:?}");
+    assert!(!listening(&socket));
 }

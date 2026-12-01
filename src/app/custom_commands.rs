@@ -242,13 +242,10 @@ impl App {
     }
 
     pub(crate) fn custom_command_env(&self) -> (Vec<(String, String)>, Option<std::path::PathBuf>) {
-        let mut env = vec![(
-            crate::api::SOCKET_PATH_ENV_VAR.to_string(),
-            crate::api::socket_path().display().to_string(),
-        )];
+        let mut env = Vec::new();
         if let Ok(current_exe) = std::env::current_exe() {
             env.push((
-                "HERDR_BIN_PATH".to_string(),
+                crate::brand::BIN_PATH_ENV.to_string(),
                 current_exe.display().to_string(),
             ));
         }
@@ -256,23 +253,23 @@ impl App {
         let mut cwd = None;
         if let Some(ws_idx) = self.state.active {
             env.push((
-                "HERDR_ACTIVE_WORKSPACE_ID".to_string(),
+                "APOLLO_ACTIVE_WORKSPACE_ID".to_string(),
                 self.public_workspace_id(ws_idx),
             ));
             if let Some(workspace) = self.state.workspaces.get(ws_idx) {
                 let tab_idx = workspace.active_tab_index();
                 if let Some(tab_id) = self.public_tab_id(ws_idx, tab_idx) {
-                    env.push(("HERDR_ACTIVE_TAB_ID".to_string(), tab_id));
+                    env.push(("APOLLO_ACTIVE_TAB_ID".to_string(), tab_id));
                 }
                 if let Some(pane_id) = workspace.focused_pane_id() {
                     if let Some(public_pane_id) = self.public_pane_id(ws_idx, pane_id) {
-                        env.push(("HERDR_ACTIVE_PANE_ID".to_string(), public_pane_id));
+                        env.push(("APOLLO_ACTIVE_PANE_ID".to_string(), public_pane_id));
                     }
                     if let Some(pane_cwd) = workspace.active_tab().and_then(|tab| {
                         tab.cwd_for_pane(pane_id, &self.state.terminals, &self.terminal_runtimes)
                     }) {
                         env.push((
-                            "HERDR_ACTIVE_PANE_CWD".to_string(),
+                            "APOLLO_ACTIVE_PANE_CWD".to_string(),
                             pane_cwd.display().to_string(),
                         ));
                         if pane_cwd.is_dir() {
@@ -766,6 +763,63 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "invoked");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn custom_pane_and_popup_commands_get_apollo_env() {
+        let _lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let roots = crate::config::TempAppRoot::new("custom-env");
+        let _herdr = crate::config::TestEnv::set(&[("HERDR_FOO", Some(std::ffi::OsStr::new("1")))]);
+        let mut app = test_app();
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("custom-env")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        let workspace_id = app.public_workspace_id(0);
+
+        for (action, name) in [
+            (crate::config::CustomCommandAction::Pane, "pane"),
+            (crate::config::CustomCommandAction::Popup, "popup"),
+        ] {
+            let focused = app.state.workspaces[0].focused_pane_id().unwrap();
+            let public_pane_id = app.public_pane_id(0, focused).unwrap();
+            let capture = roots.root.join(format!("{name}-env.txt"));
+            let done = roots.root.join(format!("{name}-done"));
+            let mut command = binding(action);
+            command.command = format!(
+                "env > '{}'; : > '{}'; sleep 5",
+                capture.display(),
+                done.display()
+            );
+            app.execute_custom_command_binding(&command, None).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !done.exists() {
+                assert!(std::time::Instant::now() < deadline, "{name} never ran");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let env = std::fs::read_to_string(&capture).unwrap();
+            assert!(env.contains("\nAPOLLO_BIN_PATH="), "{name}: {env}");
+            assert!(
+                env.contains(&format!("\nAPOLLO_ACTIVE_WORKSPACE_ID={workspace_id}\n")),
+                "{name}: {env}"
+            );
+            assert!(env.contains("\nAPOLLO_ACTIVE_TAB_ID="), "{name}: {env}");
+            assert!(
+                env.contains(&format!("\nAPOLLO_ACTIVE_PANE_ID={public_pane_id}\n")),
+                "{name}: {env}"
+            );
+            assert!(
+                !env.lines().any(|line| line.starts_with("HERDR_")),
+                "{name}: {env}"
+            );
+        }
+
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
     }
 
     #[test]

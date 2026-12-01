@@ -851,11 +851,11 @@ fn windows_installed_herdr_exe_path() -> Result<PathBuf, String> {
 // ---------------------------------------------------------------------------
 
 fn running_inside_herdr_env(herdr_env: Option<&str>) -> bool {
-    herdr_env == Some(crate::HERDR_ENV_VALUE)
+    herdr_env == Some(crate::APOLLO_ENV_VALUE)
 }
 
 fn running_inside_herdr() -> bool {
-    running_inside_herdr_env(env::var(crate::HERDR_ENV_VAR).ok().as_deref())
+    running_inside_herdr_env(env::var(crate::APOLLO_ENV_VAR).ok().as_deref())
 }
 
 #[cfg(not(windows))]
@@ -1082,27 +1082,6 @@ fn running_update_targets() -> Result<Vec<RunningUpdateTarget>, String> {
         }]);
     }
 
-    if let Some(socket_path) = std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR) {
-        let socket_path = PathBuf::from(socket_path);
-        return Ok(vec![RunningUpdateTarget {
-            name: None,
-            label: socket_path.display().to_string(),
-            stop_command: format!(
-                "{}={} {}",
-                crate::api::SOCKET_PATH_ENV_VAR,
-                socket_path.display(),
-                crate::session::stop_command_for(None)
-            ),
-            attach_command: None,
-            client_socket_path: crate::server::socket_paths::client_socket_path_from_overrides(
-                Some(&socket_path.to_string_lossy()),
-                None,
-            ),
-            socket_path,
-            must_be_running: false,
-        }]);
-    }
-
     let sessions = crate::session::list_sessions()
         .map_err(|err| format!("failed to list {} sessions: {err}", crate::brand::BIN_NAME))?;
     Ok(sessions
@@ -1137,9 +1116,7 @@ fn running_update_targets() -> Result<Vec<RunningUpdateTarget>, String> {
 
 #[cfg(not(windows))]
 fn target_client_protocol_server_is_running() -> Result<bool, String> {
-    if crate::session::explicit_session_requested()
-        || std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR).is_some()
-    {
+    if crate::session::explicit_session_requested() {
         return Ok(client_protocol_server_is_running());
     }
 
@@ -3387,7 +3364,7 @@ mod tests {
 
     #[test]
     fn running_inside_herdr_env_requires_marker() {
-        assert!(running_inside_herdr_env(Some(crate::HERDR_ENV_VALUE)));
+        assert!(running_inside_herdr_env(Some(crate::APOLLO_ENV_VALUE)));
         assert!(!running_inside_herdr_env(None));
         assert!(!running_inside_herdr_env(Some("0")));
     }
@@ -3546,7 +3523,7 @@ mod tests {
     fn plain_update_targets_all_running_sessions() {
         let _guard = env_lock().lock().unwrap();
         let config_home = set_test_config_home("all-sessions");
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
 
@@ -3581,7 +3558,7 @@ mod tests {
     fn explicit_session_update_targets_only_that_session() {
         let _guard = env_lock().lock().unwrap();
         let config_home = set_test_config_home("explicit-session");
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/ignored-herdr.sock");
+        std::env::set_var("HERDR_SOCKET_PATH", "/tmp/ignored-herdr.sock");
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
         let args = vec![
@@ -3595,7 +3572,7 @@ mod tests {
         let targets = running_update_targets().unwrap();
 
         let expected_socket = crate::session::api_socket_path_for(Some("work"));
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
         std::env::remove_var("XDG_CONFIG_HOME");
         crate::session::clear_explicit_session_for_test();
@@ -3608,39 +3585,36 @@ mod tests {
     }
 
     #[test]
-    fn socket_override_update_targets_socket_not_env_session() {
+    fn stock_socket_var_never_becomes_an_update_target() {
         let _guard = env_lock().lock().unwrap();
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/custom-herdr.sock");
+        let config_home = set_test_config_home("stock-socket");
+        std::env::set_var("HERDR_SOCKET_PATH", "/tmp/custom-herdr.sock");
         std::env::set_var(crate::session::SESSION_ENV_VAR, "work");
         crate::session::clear_explicit_session_for_test();
 
         let targets = running_update_targets().unwrap();
 
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
+        std::env::remove_var("XDG_CONFIG_HOME");
         crate::session::clear_explicit_session_for_test();
+        let _ = fs::remove_dir_all(config_home);
 
-        assert_eq!(targets.len(), 1);
-        assert_eq!(targets[0].name, None);
-        assert_eq!(
-            targets[0].socket_path,
-            PathBuf::from("/tmp/custom-herdr.sock")
-        );
-        assert!(targets[0]
-            .stop_command
-            .contains(crate::api::SOCKET_PATH_ENV_VAR));
-        assert!(
-            targets[0].stop_command.ends_with(" apollo server stop"),
-            "{}",
-            targets[0].stop_command
-        );
+        for target in &targets {
+            assert_ne!(target.socket_path, PathBuf::from("/tmp/custom-herdr.sock"));
+            assert!(
+                !target.stop_command.contains("HERDR_"),
+                "{}",
+                target.stop_command
+            );
+        }
     }
 
     #[test]
     fn plain_update_errors_when_named_session_has_client_socket_without_status_api() {
         let _guard = env_lock().lock().unwrap();
         let config_home = set_test_config_home("client-only-session");
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::remove_var("HERDR_SOCKET_PATH");
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
 
