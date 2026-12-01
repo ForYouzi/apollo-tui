@@ -1,6 +1,6 @@
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 /// A fresh directory this test owns: random name, and never reused.
@@ -32,33 +32,66 @@ fn run_apollo(args: &[&str]) -> Output {
     output
 }
 
-/// The source tree's short HEAD, or None when it has no git metadata.
-fn git_short_head() -> Option<String> {
+/// Runs git in the source tree, ignoring any repo the caller's env points at.
+fn git(args: &[&str]) -> Option<String> {
     let output = Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
+        .args(args)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    let sha = String::from_utf8(output.stdout).ok()?.trim().to_string();
-    (!sha.is_empty()).then_some(sha)
+    let text = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+enum ExpectedCommit {
+    Exact(String),
+    /// Dev build without a HEAD reflog: the SHA may be stale, so check its shape.
+    AnyShortSha,
+}
+
+fn expected_commit() -> ExpectedCommit {
+    if let Some(value) = option_env!("APOLLO_BUILD_COMMIT_OVERRIDE")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return ExpectedCommit::Exact(value.to_string());
+    }
+    let Some(sha) = git(&["rev-parse", "--short", "HEAD"]) else {
+        return ExpectedCommit::Exact("unknown".to_string());
+    };
+    let has_head_reflog = git(&["rev-parse", "--git-path", "logs/HEAD"])
+        .is_some_and(|path| Path::new(env!("CARGO_MANIFEST_DIR")).join(path).exists());
+    if has_head_reflog {
+        ExpectedCommit::Exact(sha)
+    } else {
+        ExpectedCommit::AnyShortSha
+    }
 }
 
 #[test]
 fn version_matches_independent_git() {
     let output = run_apollo(&["--version"]);
     assert!(output.status.success(), "{output:?}");
-    // Without git metadata the build falls back to `unknown`.
-    let commit = git_short_head().unwrap_or_else(|| "unknown".to_string());
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        format!(
-            "apollo 0.1.0 (herdr {} {commit})\n",
-            env!("CARGO_PKG_VERSION")
-        )
-    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let prefix = format!("apollo 0.1.0 (herdr {} ", env!("CARGO_PKG_VERSION"));
+    let commit = stdout
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix(")\n"))
+        .unwrap_or_else(|| panic!("unexpected version line: {stdout:?}"));
+    match expected_commit() {
+        ExpectedCommit::Exact(expected) => assert_eq!(commit, expected, "{stdout:?}"),
+        ExpectedCommit::AnyShortSha => assert!(
+            commit.len() >= 4 && commit.chars().all(|c| c.is_ascii_hexdigit()),
+            "{stdout:?}"
+        ),
+    }
 }
 
 #[test]

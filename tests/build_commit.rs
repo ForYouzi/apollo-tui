@@ -1,0 +1,21 @@
+#[path = "../src/build_commit.rs"]
+mod build_commit;
+
+#[test]
+fn override_wins_over_git() {
+    assert_eq!(
+        build_commit::resolve(Some("0123456789abcdef0123456789abcdef01234567"), || {
+            panic!("git must not run when the override is set")
+        }),
+        "0123456789abcdef0123456789abcdef01234567"
+    );
+}
+
+#[test]
+fn blank_override_falls_back_to_git_then_unknown() {
+    assert_eq!(
+        build_commit::resolve(Some("  "), || Some("abc1234".to_string())),
+        "abc1234"
+    );
+    assert_eq!(build_commit::resolve(None, || None), "unknown");
+}

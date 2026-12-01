@@ -260,24 +260,18 @@ mod tests {
             Path::new("/tmp/Herdr stuff/api.sock"),
             Path::new("/tmp/herdr `herdr/client.sock"),
         );
-        assert!(
-            message.contains("run `apollo`; you do not need `apollo server`"),
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(
+            lines.first().copied(),
+            Some("apollo server running; you can use any apollo CLI command in another terminal."),
             "{message}"
         );
-        assert!(message.starts_with("apollo server running;"), "{message}");
-        let guidance: Vec<&str> = message
-            .lines()
-            .filter(|line| {
-                !["api socket:", "client socket:", "logs:"]
-                    .iter()
-                    .any(|path_label| line.starts_with(path_label))
-            })
-            .collect();
-        assert_eq!(guidance.len(), 2, "{message}");
-        for line in guidance {
-            assert!(!line.contains("Herdr"), "{line}");
-            assert!(!line.contains("herdr "), "{line}");
-            assert!(!line.contains("`herdr"), "{line}");
-        }
+        assert_eq!(
+            lines.last().copied(),
+            Some(
+                "did you mean to open the Apollo TUI? run `apollo`; you do not need `apollo server`."
+            ),
+            "{message}"
+        );
     }
 }
