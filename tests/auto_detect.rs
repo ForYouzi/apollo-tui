@@ -88,6 +88,11 @@ fn spawn_server(
     api_socket_path: &Path,
     _client_socket_path: &Path,
 ) -> SpawnedHerdr {
+    assert_eq!(
+        api_socket_path,
+        support::apollo_socket_path(config_home, None),
+        "test servers bind only the canonical socket"
+    );
     fs::create_dir_all(config_home.join("herdr")).unwrap();
     fs::create_dir_all(runtime_dir).unwrap();
     register_runtime_dir(runtime_dir);
@@ -113,8 +118,6 @@ fn spawn_server(
     cmd.env("XDG_STATE_HOME", config_home.join("state"));
     cmd.env("HOME", config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
-    cmd.env("HERDR_SOCKET_PATH", api_socket_path);
-    cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
 
@@ -135,6 +138,11 @@ fn spawn_herdr_auto(
     api_socket_path: &Path,
     _client_socket_path: &Path,
 ) -> SpawnedHerdr {
+    assert_eq!(
+        api_socket_path,
+        support::apollo_socket_path(config_home, None),
+        "test servers bind only the canonical socket"
+    );
     fs::create_dir_all(config_home.join("herdr")).unwrap();
     fs::create_dir_all(runtime_dir).unwrap();
     register_runtime_dir(runtime_dir);
@@ -160,8 +168,6 @@ fn spawn_herdr_auto(
     cmd.env("XDG_STATE_HOME", config_home.join("state"));
     cmd.env("HOME", config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
-    cmd.env("HERDR_SOCKET_PATH", api_socket_path);
-    cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
 
@@ -206,12 +212,18 @@ fn wait_for_log_contains(path: &Path, needle: &str, timeout: Duration) {
     );
 }
 
-fn run_cli(socket_path: &Path, args: &[&str]) -> std::process::Output {
-    let roots = support::AppRoot::new();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
-    command.args(args).envs(roots.env());
-    command.env("HERDR_SOCKET_PATH", socket_path);
-    command.output().unwrap()
+/// Runs a CLI command against the default-session server of `config_home`,
+/// found through the app roots alone.
+fn run_cli(config_home: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_apollo"))
+        .without_apollo_env()
+        .args(args)
+        .env("XDG_CONFIG_HOME", config_home)
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("HOME", config_home)
+        .env_remove("HERDR_SESSION")
+        .output()
+        .unwrap()
 }
 
 fn process_exists(pid: u32) -> bool {
@@ -325,8 +337,8 @@ fn auto_detect_no_server_spawns_server_and_attaches() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     // Ensure no server is running initially.
     assert!(
@@ -374,8 +386,8 @@ fn auto_detect_server_running_attaches_directly() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     // Start a server explicitly.
     let server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
@@ -417,17 +429,16 @@ fn auto_detect_server_running_attaches_directly() {
     cleanup_spawned_herdr(server, base);
 }
 
-/// Socket path resolution is consistent between server and client.
-/// Both derive the client socket from the `HERDR_SOCKET_PATH` override,
-/// so overriding the API socket keeps both endpoints aligned.
+/// Socket path resolution is consistent between server and client: both
+/// sockets sit side by side in the app config directory.
 #[test]
 fn auto_detect_socket_path_consistency() {
     let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     // Run `herdr` with custom socket paths.
     let herdr = spawn_herdr_auto(&config_home, &runtime_dir, &api_socket, &client_socket);
@@ -468,8 +479,8 @@ fn cli_subcommands_work_through_server() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     // Start a server.
     let server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
@@ -477,7 +488,7 @@ fn cli_subcommands_work_through_server() {
     wait_for_socket(&client_socket, Duration::from_secs(10));
 
     // Test `herdr workspace list` through the server's API socket.
-    let output = run_cli(&api_socket, &["workspace", "list"]);
+    let output = run_cli(&config_home, &["workspace", "list"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
@@ -491,7 +502,7 @@ fn cli_subcommands_work_through_server() {
     );
 
     // Test `herdr pane list` through the server's API socket.
-    let output = run_cli(&api_socket, &["pane", "list"]);
+    let output = run_cli(&config_home, &["pane", "list"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
@@ -514,8 +525,8 @@ fn auto_detect_server_persists_and_reattaches() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     // Run `herdr` — auto-detect spawns server + attaches client.
     let mut client1 = spawn_herdr_auto(&config_home, &runtime_dir, &api_socket, &client_socket);
@@ -583,8 +594,7 @@ fn auto_detect_default_socket_path_from_config_dir() {
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
 
-    // Don't set HERDR_SOCKET_PATH or HERDR_CLIENT_SOCKET_PATH.
-    // The default paths should come from the app config directory, not XDG_RUNTIME_DIR.
+    // No socket override exists; the default paths should come from the app config directory, not XDG_RUNTIME_DIR.
     let app_dir_name = if cfg!(debug_assertions) {
         "apollo-dev"
     } else {
@@ -660,8 +670,8 @@ fn auto_detect_writes_client_and_server_logs_to_separate_files() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     let spawned = spawn_herdr_auto(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -703,8 +713,8 @@ fn auto_detect_respects_nested_guard_before_auto_attach() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let client_socket = api_socket.with_file_name("herdr-client.sock");
 
     let server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -730,9 +740,7 @@ fn auto_detect_respects_nested_guard_before_auto_attach() {
         .env("XDG_STATE_HOME", config_home.join("state"))
         .env("HOME", &config_home)
         .env("XDG_RUNTIME_DIR", &runtime_dir)
-        .env("HERDR_SOCKET_PATH", &api_socket)
-        .env_remove("HERDR_CLIENT_SOCKET_PATH")
-        .env("HERDR_ENV", "1")
+        .env("APOLLO_ENV", "1")
         .output()
         .unwrap();
 

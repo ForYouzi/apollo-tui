@@ -163,6 +163,8 @@ exec "$TEST_REMOTE_HERDR" "$@"
             .env("XDG_RUNTIME_DIR", &self.root)
             .env("TEST_ROOT", &self.root)
             .env("TEST_REMOTE_HERDR", self.root.join("remote herdr"))
+            // Stock vars as inert decoys: apollo must never read them, and
+            // `assert_local_untouched` checks none of them was contacted.
             .env("HERDR_SOCKET_PATH", self.root.join("local.sock"))
             .env(
                 "HERDR_CLIENT_SOCKET_PATH",
@@ -757,6 +759,7 @@ fn machine_api_server_stop_is_sent_only_to_the_selected_machine() {
     let server = harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
     let output = harness
         .command(&["--machine", "mac", "server", "stop"])
+        // An inert stock var; local apollo has no server here either way.
         .env("HERDR_SOCKET_PATH", harness.root.join("missing-local.sock"))
         .output()
         .unwrap();

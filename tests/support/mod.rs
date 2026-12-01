@@ -877,27 +877,14 @@ fn read_cmdline(pid: u32) -> std::io::Result<Vec<String>> {
         .collect())
 }
 
+/// The runtime dir a test server was started with. Every test server gets
+/// `XDG_RUNTIME_DIR`; sockets no longer name it (they live in the config root).
 fn process_runtime_dir(pid: u32) -> std::io::Result<Option<PathBuf>> {
     let environ = fs::read(format!("/proc/{pid}/environ"))?;
-
-    let mut socket_path: Option<PathBuf> = None;
-
-    for entry in environ.split(|byte| *byte == 0) {
-        if entry.is_empty() {
-            continue;
-        }
-
-        let kv = String::from_utf8_lossy(entry);
-        if let Some(value) = kv.strip_prefix("XDG_RUNTIME_DIR=") {
-            return Ok(Some(PathBuf::from(value)));
-        }
-
-        if let Some(value) = kv.strip_prefix("HERDR_SOCKET_PATH=") {
-            socket_path = Some(PathBuf::from(value));
-        }
-    }
-
-    Ok(socket_path.and_then(|path| path.parent().map(Path::to_path_buf)))
+    Ok(environ
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"XDG_RUNTIME_DIR="))
+        .map(|value| PathBuf::from(String::from_utf8_lossy(value).into_owned())))
 }
 
 fn runtime_dir_owner_alive(runtime_dir: &Path) -> bool {

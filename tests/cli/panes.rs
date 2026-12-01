@@ -5,7 +5,7 @@ fn pane_close_only_removes_the_target_tab_when_other_tabs_exist() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -65,7 +65,7 @@ fn pane_close_removes_the_workspace_when_it_closes_the_last_pane() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -102,7 +102,7 @@ fn pane_run_read_and_wait_commands_work() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -172,7 +172,7 @@ fn wait_output_matches_recent_unwrapped_text() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -247,7 +247,7 @@ fn closing_pane_terminates_processes_inside_it() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -308,7 +308,7 @@ fn closing_workspace_terminates_processes_inside_it() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -361,7 +361,7 @@ fn workspace_ids_and_public_pane_ids_are_stable() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -510,11 +510,11 @@ fn workspace_ids_and_public_pane_ids_are_stable() {
 }
 
 #[test]
-fn pane_shell_gets_herdr_socket_and_pane_env() {
+fn pane_shell_gets_apollo_pane_env_and_no_socket_var() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -539,7 +539,7 @@ fn pane_shell_gets_herdr_socket_and_pane_env() {
             "run",
             "1-1",
             &format!(
-                "printf '%s\\n%s\\n' \"$HERDR_SOCKET_PATH\" \"$HERDR_PANE_ID\" > {}",
+                "printf '%s\\n%s\\n' \"${{HERDR_SOCKET_PATH-unset}}\" \"$APOLLO_PANE_ID\" > {}",
                 env_capture.display()
             ),
         ],
@@ -551,18 +551,18 @@ fn pane_shell_gets_herdr_socket_and_pane_env() {
     while Instant::now() < deadline {
         if env_capture.exists() {
             text = fs::read_to_string(&env_capture).unwrap();
-            if text.contains(&socket_path.display().to_string()) && text.contains(&pane_id) {
+            if text.contains(&pane_id) {
                 break;
             }
         }
         thread::sleep(Duration::from_millis(25));
     }
     assert!(env_capture.exists(), "env capture file was not created");
-    assert!(
-        text.contains(&socket_path.display().to_string()),
+    assert_eq!(
+        text,
+        format!("unset\n{pane_id}\n"),
         "env file was: {text:?}"
     );
-    assert!(text.contains(&pane_id), "env file was: {text:?}");
 
     cleanup_spawned_herdr(herdr, base);
 }
@@ -572,7 +572,7 @@ fn pane_agent_reports_accept_options_before_pane() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -642,11 +642,17 @@ fn pane_read_rejects_invalid_value_with_usage_error() {
     // Invalid option values fail as CLI usage errors before any server
     // contact: exit 2 with the plain parser message, not the old
     // `Error: Custom { ... }` io::Error wrapper from main.
-    let socket_path = Path::new("/tmp/herdr-cli-invalid-values-no-server.sock");
+    let base = unique_test_dir();
+    fs::create_dir_all(&base).unwrap();
+    let socket_path = fake_server_socket(&base);
 
-    let read = run_cli(socket_path, &["pane", "read", "w1:p1", "--source", "bogus"]);
+    let read = run_cli(
+        &socket_path,
+        &["pane", "read", "w1:p1", "--source", "bogus"],
+    );
     assert_eq!(read.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&read.stderr);
     assert!(stderr.contains("invalid value 'bogus' for '--source <SOURCE>'"));
     assert!(!stderr.contains("Error: Custom"));
+    cleanup_test_base(&base);
 }

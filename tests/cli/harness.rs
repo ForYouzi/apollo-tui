@@ -8,7 +8,7 @@ pub(super) use std::thread;
 pub(super) use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) use crate::support::{
-    cleanup_test_base, isolate_herdr_test_process, register_runtime_dir,
+    apollo_socket_path, cleanup_test_base, isolate_herdr_test_process, register_runtime_dir,
     register_spawned_herdr_pid, unregister_spawned_herdr_pid, CURRENT_PROTOCOL,
 };
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -201,16 +201,17 @@ pub(super) fn run_named_cli(
     runtime_dir: &Path,
     args: &[&str],
 ) -> std::process::Output {
-    run_named_cli_with_socket_override(config_home, runtime_dir, args, None)
+    run_named_cli_with_stock_socket_var(config_home, runtime_dir, args, None)
 }
 
-pub(super) fn run_named_cli_with_socket_override(
+/// `stock_socket` is set as `HERDR_SOCKET_PATH`: an input apollo must ignore.
+pub(super) fn run_named_cli_with_stock_socket_var(
     config_home: &Path,
     runtime_dir: &Path,
     args: &[&str],
-    socket_override: Option<&Path>,
+    stock_socket: Option<&Path>,
 ) -> std::process::Output {
-    run_named_cli_with_env_and_socket_override(config_home, runtime_dir, args, &[], socket_override)
+    run_named_cli_with_env_and_stock_socket_var(config_home, runtime_dir, args, &[], stock_socket)
 }
 
 pub(super) fn run_named_cli_with_env(
@@ -219,15 +220,15 @@ pub(super) fn run_named_cli_with_env(
     args: &[&str],
     envs: &[(&str, &Path)],
 ) -> std::process::Output {
-    run_named_cli_with_env_and_socket_override(config_home, runtime_dir, args, envs, None)
+    run_named_cli_with_env_and_stock_socket_var(config_home, runtime_dir, args, envs, None)
 }
 
-pub(super) fn run_named_cli_with_env_and_socket_override(
+fn run_named_cli_with_env_and_stock_socket_var(
     config_home: &Path,
     runtime_dir: &Path,
     args: &[&str],
     envs: &[(&str, &Path)],
-    socket_override: Option<&Path>,
+    stock_socket: Option<&Path>,
 ) -> std::process::Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     command
@@ -241,8 +242,8 @@ pub(super) fn run_named_cli_with_env_and_socket_override(
     for (key, value) in envs {
         command.env(key, value);
     }
-    if let Some(socket_override) = socket_override {
-        command.env("HERDR_SOCKET_PATH", socket_override);
+    if let Some(stock_socket) = stock_socket {
+        command.env("HERDR_SOCKET_PATH", stock_socket);
     } else {
         command.env_remove("HERDR_SOCKET_PATH");
     }
@@ -306,6 +307,11 @@ pub(super) fn spawn_herdr_with_config(
         })
         .unwrap();
 
+    assert_eq!(
+        socket_path,
+        apollo_socket_path(config_home, None),
+        "test servers bind only the canonical socket"
+    );
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
     isolate_herdr_test_process(&mut cmd);
     cmd.arg("server");
@@ -313,8 +319,6 @@ pub(super) fn spawn_herdr_with_config(
     cmd.env("XDG_STATE_HOME", config_home.join("state"));
     cmd.env("HOME", config_home);
     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
-    cmd.env("HERDR_SOCKET_PATH", socket_path);
-    cmd.env_remove("HERDR_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env_remove("HERDR_ENV");
     if let Some(path) = path_override {
@@ -329,12 +333,57 @@ pub(super) fn spawn_herdr_with_config(
     }
 }
 
-pub(super) fn run_cli(socket_path: &Path, args: &[&str]) -> std::process::Output {
-    let roots = crate::support::AppRoot::new();
+/// The canonical default socket under `base/config`, its dir created, for a
+/// fake server the CLI must find with no socket override.
+pub(super) fn fake_server_socket(base: &Path) -> PathBuf {
+    let socket = apollo_socket_path(&base.join("config"), None);
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    socket
+}
+
+/// The config home and session whose canonical API socket is `socket_path`.
+fn socket_roots(socket_path: &Path) -> (PathBuf, Option<String>) {
+    let canonical =
+        |name: Option<&std::ffi::OsStr>, expected: &str| name == Some(expected.as_ref());
+    let dir = socket_path.parent().unwrap();
+    assert!(
+        canonical(socket_path.file_name(), "herdr.sock"),
+        "not a canonical apollo socket: {}",
+        socket_path.display()
+    );
+    if canonical(dir.file_name(), app_dir_name()) {
+        return (dir.parent().unwrap().to_path_buf(), None);
+    }
+    let sessions = dir.parent().unwrap();
+    let root = sessions.parent().unwrap();
+    assert!(
+        canonical(sessions.file_name(), "sessions") && canonical(root.file_name(), app_dir_name()),
+        "not a canonical apollo socket: {}",
+        socket_path.display()
+    );
+    let session = dir.file_name().unwrap().to_str().unwrap().to_owned();
+    (root.parent().unwrap().to_path_buf(), Some(session))
+}
+
+/// A CLI command that reaches the server at `socket_path` only through its
+/// app roots (and session), never a socket override.
+fn cli_command(socket_path: &Path, args: &[&str]) -> Command {
+    let (config_home, session) = socket_roots(socket_path);
     let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
-    command.args(args).envs(roots.env());
-    command.env("HERDR_SOCKET_PATH", socket_path);
-    command.output().unwrap()
+    command
+        .args(args)
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("HOME", &config_home)
+        .env_remove("HERDR_SESSION");
+    if let Some(session) = session {
+        command.env("APOLLO_SESSION", session);
+    }
+    command
+}
+
+pub(super) fn run_cli(socket_path: &Path, args: &[&str]) -> std::process::Output {
+    cli_command(socket_path, args).output().unwrap()
 }
 
 pub(super) fn run_cli_in_dir(
@@ -342,12 +391,10 @@ pub(super) fn run_cli_in_dir(
     args: &[&str],
     current_dir: &Path,
 ) -> std::process::Output {
-    let roots = crate::support::AppRoot::new();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo")).without_apollo_env();
-    command.args(args).envs(roots.env());
-    command.current_dir(current_dir);
-    command.env("HERDR_SOCKET_PATH", socket_path);
-    command.output().unwrap()
+    cli_command(socket_path, args)
+        .current_dir(current_dir)
+        .output()
+        .unwrap()
 }
 
 pub(super) fn pane_topology_snapshot(list_response: &serde_json::Value) -> Vec<serde_json::Value> {

@@ -58,7 +58,7 @@ fn run_shell_hook_with_env(
 ) -> Option<serde_json::Value> {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    let socket_path = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket_path).unwrap();
     let hook_exited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let server_hook_exited = hook_exited.clone();
@@ -89,10 +89,15 @@ fn run_shell_hook_with_env(
     });
 
     let hook_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(asset_path);
+    // These drive the bundled hook assets directly with the env contract
+    // they still read (stock HERDR_* names; migrating the assets is separate).
+    // Temp app roots keep any `apollo` the hook may call off the real ones.
     let mut command = Command::new("bash");
     command
         .arg(hook_path)
         .args(args)
+        .env("XDG_CONFIG_HOME", base.join("config"))
+        .env("XDG_STATE_HOME", base.join("state"))
         .env("HERDR_ENV", "1")
         .env("HERDR_SOCKET_PATH", &socket_path)
         .env("HERDR_PANE_ID", "p_test")

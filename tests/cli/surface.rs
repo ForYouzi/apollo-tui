@@ -5,7 +5,7 @@ use crate::support::WithoutApolloEnv;
 fn pane_run_sends_one_send_input_request_with_enter_key() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    let socket_path = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {
@@ -72,7 +72,7 @@ fn pane_run_sends_one_send_input_request_with_enter_key() {
 fn workspace_report_metadata_sends_token_patch() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    let socket_path = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {
@@ -124,7 +124,7 @@ fn workspace_report_metadata_sends_token_patch() {
 fn pane_report_metadata_sends_presentation_request() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    let socket_path = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {
@@ -194,7 +194,7 @@ fn pane_report_metadata_sends_presentation_request() {
 fn pane_report_metadata_rejects_blank_source_before_socket_request() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("missing.sock");
+    let socket_path = fake_server_socket(&base);
 
     let run = run_cli(
         &socket_path,
@@ -223,7 +223,7 @@ fn pane_report_metadata_rejects_blank_source_before_socket_request() {
 fn pane_report_metadata_rejects_blank_applies_to_source_before_socket_request() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("missing.sock");
+    let socket_path = fake_server_socket(&base);
 
     let run = run_cli(
         &socket_path,
@@ -426,7 +426,6 @@ fn agent_cli_rejects_invalid_wait_and_rename_grammar_locally() {
             .without_apollo_env()
             .envs(roots.env())
             .args(args)
-            .env("HERDR_SOCKET_PATH", "/nonexistent/herdr.sock")
             .output()
             .unwrap();
         assert_eq!(
@@ -563,7 +562,7 @@ fn api_schema_json_prints_bundled_schema() {
 fn api_snapshot_prints_live_session_snapshot() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    let socket_path = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn({
@@ -633,7 +632,7 @@ fn explicit_client_command_respects_nested_guard() {
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .without_apollo_env()
         .arg("client")
-        .env("HERDR_ENV", "1")
+        .env("APOLLO_ENV", "1")
         .env("XDG_CONFIG_HOME", &base)
         .env("XDG_STATE_HOME", base.join("state"))
         .env("HOME", &base)
@@ -658,7 +657,7 @@ fn removed_show_changelog_flag_fails_before_nested_guard() {
         .without_apollo_env()
         .envs(roots.env())
         .arg("--show-changelog")
-        .env("HERDR_ENV", "1")
+        .env("APOLLO_ENV", "1")
         .output()
         .unwrap();
 

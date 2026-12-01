@@ -10,14 +10,13 @@ struct Capture {
 fn capture(args: &[&str], response: Value) -> Capture {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
-    let socket = base.join("contract.sock");
+    let socket = fake_server_socket(&base);
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .without_apollo_env()
         .args(args)
-        .env("HERDR_SOCKET_PATH", &socket)
-        .env("XDG_CONFIG_HOME", &base)
+        .env("XDG_CONFIG_HOME", base.join("config"))
         .env("XDG_STATE_HOME", base.join("state"))
         .env("HOME", &base)
         .env("XDG_RUNTIME_DIR", &base)

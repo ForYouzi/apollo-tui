@@ -74,7 +74,7 @@ fn named_sessions_use_separate_servers_and_workspace_state() {
     assert_eq!(alpha_labels, vec!["alpha-ws"]);
     assert_eq!(beta_labels, vec!["beta-ws"]);
 
-    let beta_via_explicit_session = run_named_cli_with_socket_override(
+    let beta_via_explicit_session = run_named_cli_with_stock_socket_var(
         &config_home,
         &runtime_dir,
         &["--session", "beta", "workspace", "list"],
@@ -232,6 +232,8 @@ fn dead_server_cli_reports_one_session_aware_json_line() {
     );
     assert_server_not_running(missing, &named_socket, "apollo session attach foo");
 
+    // Stock socket/session vars are inert: the error names the canonical
+    // default socket, not the stale one, and no `unrelated` session.
     let stale_socket = runtime_dir.join("stale.sock");
     drop(UnixListener::bind(&stale_socket).unwrap());
     let stale = Command::new(env!("CARGO_BIN_EXE_apollo"))
@@ -247,7 +249,7 @@ fn dead_server_cli_reports_one_session_aware_json_line() {
         .env_remove("HERDR_ENV")
         .output()
         .unwrap();
-    assert_server_not_running(stale, &stale_socket, "apollo");
+    assert_server_not_running(stale, &apollo_socket_path(&config_home, None), "apollo");
 
     cleanup_test_base(&base);
 }
@@ -262,7 +264,6 @@ fn integration_commands_run_locally_when_server_is_missing() {
     let runtime_dir = base.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
     register_runtime_dir(&runtime_dir);
-    let missing_socket = runtime_dir.join("missing.sock");
 
     let expected_extension = extensions_dir.join("herdr-agent-state.ts");
     assert!(
@@ -273,7 +274,6 @@ fn integration_commands_run_locally_when_server_is_missing() {
     let workspace_list = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .without_apollo_env()
         .args(["workspace", "list"])
-        .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
         .env("XDG_STATE_HOME", home_dir.join(".local/state"))
@@ -285,7 +285,6 @@ fn integration_commands_run_locally_when_server_is_missing() {
         .without_apollo_env()
         .args(["integration", "install", "pi"])
         .without_agent_dirs()
-        .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
         .env("XDG_STATE_HOME", home_dir.join(".local/state"))
@@ -301,7 +300,6 @@ fn integration_commands_run_locally_when_server_is_missing() {
         .without_apollo_env()
         .args(["integration", "status"])
         .without_agent_dirs()
-        .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
         .env("XDG_STATE_HOME", home_dir.join(".local/state"))
@@ -316,7 +314,6 @@ fn integration_commands_run_locally_when_server_is_missing() {
         .without_apollo_env()
         .args(["integration", "uninstall", "pi"])
         .without_agent_dirs()
-        .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
         .env("XDG_STATE_HOME", home_dir.join(".local/state"))
@@ -346,13 +343,11 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
     let runtime_dir = base.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
     register_runtime_dir(&runtime_dir);
-    let missing_socket = runtime_dir.join("missing.sock");
 
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .without_apollo_env()
         .args(["integration", "status", "--outdated-only"])
         .without_agent_dirs()
-        .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
         .env("XDG_STATE_HOME", home_dir.join(".local/state"))
@@ -376,13 +371,11 @@ fn integration_status_rejects_unknown_flags() {
     let runtime_dir = base.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
     register_runtime_dir(&runtime_dir);
-    let missing_socket = runtime_dir.join("missing.sock");
 
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .without_apollo_env()
         .args(["integration", "status", "--wat"])
         .without_agent_dirs()
-        .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
         .env("XDG_STATE_HOME", home_dir.join(".local/state"))
@@ -399,7 +392,7 @@ fn status_commands_report_client_and_server_versions() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -525,7 +518,7 @@ fn status_reports_not_running_when_server_socket_is_missing() {
     let runtime_dir = base.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
     register_runtime_dir(&runtime_dir);
-    let socket_path = runtime_dir.join("missing.sock");
+    let socket_path = fake_server_socket(&base);
 
     let status = run_cli(&socket_path, &["status"]);
     assert!(status.status.success());
@@ -561,8 +554,8 @@ fn server_stop_command_shuts_down_running_server() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
+    let client_socket = socket_path.with_file_name("herdr-client.sock");
 
     let mut herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -601,8 +594,8 @@ fn server_stop_then_restart_restores_pane_history() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
+    let client_socket = socket_path.with_file_name("herdr-client.sock");
     let marker = "PERSISTED_HISTORY_AFTER_STOP";
 
     let mut herdr = spawn_herdr_with_pane_history(&config_home, &runtime_dir, &socket_path);
@@ -693,7 +686,7 @@ fn unloaded_session_survives_autosave_and_shutdown_when_recovery_is_blocked() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
     let data_dir = config_home.join(app_dir_name());
     fs::create_dir_all(&data_dir).unwrap();
     let session_path = data_dir.join("session.json");
@@ -730,7 +723,7 @@ fn session_appearing_after_startup_is_preserved_before_autosave() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
     let data_dir = config_home.join(app_dir_name());
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -765,8 +758,8 @@ fn server_start_restores_legacy_session_through_api_identity() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let socket_path = apollo_socket_path(&config_home, None);
+    let client_socket = socket_path.with_file_name("herdr-client.sock");
     let data_dir = config_home.join(app_dir_name());
     let pion_cwd = base.join("legacy-pion");
     let herdr_cwd = base.join("legacy-herdr");
