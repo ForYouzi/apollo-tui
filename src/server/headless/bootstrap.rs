@@ -255,14 +255,29 @@ mod tests {
 
     #[test]
     fn ready_message_says_apollo() {
-        let message = ready_message(Path::new("/tmp/api.sock"), Path::new("/tmp/client.sock"));
+        // A user's socket or log path may name Herdr; only the guidance is branded.
+        let message = ready_message(
+            Path::new("/tmp/Herdr stuff/api.sock"),
+            Path::new("/tmp/herdr `herdr/client.sock"),
+        );
         assert!(
             message.contains("run `apollo`; you do not need `apollo server`"),
             "{message}"
         );
         assert!(message.starts_with("apollo server running;"), "{message}");
-        assert!(!message.contains("Herdr"), "{message}");
-        assert!(!message.contains("herdr "), "{message}");
-        assert!(!message.contains("`herdr"), "{message}");
+        let guidance: Vec<&str> = message
+            .lines()
+            .filter(|line| {
+                !["api socket:", "client socket:", "logs:"]
+                    .iter()
+                    .any(|path_label| line.starts_with(path_label))
+            })
+            .collect();
+        assert_eq!(guidance.len(), 2, "{message}");
+        for line in guidance {
+            assert!(!line.contains("Herdr"), "{line}");
+            assert!(!line.contains("herdr "), "{line}");
+            assert!(!line.contains("`herdr"), "{line}");
+        }
     }
 }

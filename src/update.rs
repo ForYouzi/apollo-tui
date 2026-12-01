@@ -25,7 +25,7 @@ use serde::{Deserialize, Deserializer};
 const STABLE_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/latest.json";
 const PREVIEW_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/preview.json";
 const HOMEBREW_FORMULA_API_URL: &str = "https://formulae.brew.sh/api/formula/herdr.json";
-const HERDR_UPDATE_COMMAND: &str = "herdr update";
+const SELF_UPDATE_COMMAND: &str = concat!(crate::brand::bin_name!(), " update");
 const HOMEBREW_UPDATE_COMMAND: &str = "brew update && brew upgrade herdr";
 const MISE_UPDATE_COMMAND: &str = "mise upgrade herdr";
 const NIX_UPDATE_COMMAND: &str = "update through Nix";
@@ -1008,27 +1008,30 @@ fn plan_running_server_updates(
         )
         .map_err(|err| {
             format!(
-                "failed to read status for herdr target {} at {}: {err}. stop it with `{}` and run `herdr update` again",
+                "failed to read status for {bin} target {} at {}: {err}. stop it with `{}` and run `{bin} update` again",
                 target.label,
                 target.socket_path.display(),
-                target.stop_command
+                target.stop_command,
+                bin = crate::brand::BIN_NAME
             )
         })? {
             Some(server) => server,
             None if target.must_be_running => {
                 return Err(format!(
-                        "herdr target {} looked running, but its status API did not respond at {}. stop it with `{}` and run `herdr update` again",
+                    "{bin} target {} looked running, but its status API did not respond at {}. stop it with `{}` and run `{bin} update` again",
                     target.label,
                     target.socket_path.display(),
-                    target.stop_command
+                    target.stop_command,
+                    bin = crate::brand::BIN_NAME
                 ));
             }
             None if client_protocol_server_is_running_at(&target.client_socket_path) => {
                 return Err(format!(
-                    "herdr target {} has a client socket, but its status API did not respond at {}. stop it with `{}` and run `herdr update` again",
+                    "{bin} target {} has a client socket, but its status API did not respond at {}. stop it with `{}` and run `{bin} update` again",
                     target.label,
                     target.socket_path.display(),
-                    target.stop_command
+                    target.stop_command,
+                    bin = crate::brand::BIN_NAME
                 ));
             }
             None => continue,
@@ -1043,8 +1046,9 @@ fn plan_running_server_updates(
 
     if plans.is_empty() && target_client_protocol_server_is_running()? {
         return Err(format!(
-            "a herdr server is listening, but its status API is unavailable; try `{}`, or stop the old server process manually, then run `herdr update` again",
-            crate::session::local_stop_command()
+            "a {bin} server is listening, but its status API is unavailable; try `{}`, or stop the old server process manually, then run `{bin} update` again",
+            crate::session::local_stop_command(),
+            bin = crate::brand::BIN_NAME
         ));
     }
 
@@ -1100,7 +1104,7 @@ fn running_update_targets() -> Result<Vec<RunningUpdateTarget>, String> {
     }
 
     let sessions = crate::session::list_sessions()
-        .map_err(|err| format!("failed to list herdr sessions: {err}"))?;
+        .map_err(|err| format!("failed to list {} sessions: {err}", crate::brand::BIN_NAME))?;
     Ok(sessions
         .into_iter()
         .map(|session| RunningUpdateTarget {
@@ -1140,7 +1144,7 @@ fn target_client_protocol_server_is_running() -> Result<bool, String> {
     }
 
     let sessions = crate::session::list_sessions()
-        .map_err(|err| format!("failed to list herdr sessions: {err}"))?;
+        .map_err(|err| format!("failed to list {} sessions: {err}", crate::brand::BIN_NAME))?;
     Ok(sessions.into_iter().any(|session| {
         let client_socket = crate::session::client_socket_path_for(if session.default {
             None
@@ -1162,7 +1166,10 @@ pub(crate) fn parse_self_update_args(args: &[String]) -> Result<SelfUpdateOption
         match arg.as_str() {
             "--handoff" => options.live_handoff = true,
             "--help" | "-h" => {
-                return Err("usage: herdr update [--handoff]".to_string());
+                return Err(format!(
+                    "usage: {} update [--handoff]",
+                    crate::brand::BIN_NAME
+                ));
             }
             _ => return Err(format!("unknown update option: {arg}")),
         }
@@ -1176,10 +1183,11 @@ fn prompt_to_stop_old_servers_before_update(
     release: &ReleaseInfo,
 ) -> Result<bool, String> {
     if !io::stdin().is_terminal() {
-        return Err(
-            "one or more Herdr sessions must stop for this update. Stop running Herdr sessions when ready, then run `herdr update` again from an interactive terminal."
-                .to_string(),
-        );
+        return Err(format!(
+            "one or more {product} sessions must stop for this update. Stop running {product} sessions when ready, then run `{bin} update` again from an interactive terminal.",
+            product = crate::brand::PRODUCT,
+            bin = crate::brand::BIN_NAME
+        ));
     }
 
     eprintln!(
@@ -1308,7 +1316,8 @@ fn prompt_to_complete_plain_update(
     let (singular, plural) = target_group_nouns(&plans);
     let noun = if plans.len() == 1 { singular } else { plural };
     eprintln!(
-        "To complete the update, Herdr must stop {} running {}.",
+        "To complete the update, {} must stop {} running {}.",
+        crate::brand::PRODUCT,
         plans.len(),
         noun
     );
@@ -1368,7 +1377,7 @@ fn print_running_session_update_summary(
     release: &ReleaseInfo,
     options: SelfUpdateOptions,
 ) {
-    eprintln!("running herdr targets:");
+    eprintln!("running {} targets:", crate::brand::BIN_NAME);
     for plan in plans {
         if options.live_handoff {
             let capability = if server_supports_live_handoff(&plan.server) {
@@ -1453,7 +1462,8 @@ fn prompt_to_stop_old_server_after_failed_handoff(
     eprintln!("  server: v{}", version_label(status.version.as_deref()));
     eprintln!("  installed: {}", release.label());
     eprintln!(
-        "you can keep using the old server, or stop it now so the next `herdr` start uses {}.",
+        "you can keep using the old server, or stop it now so the next `{}` start uses {}.",
+        crate::brand::BIN_NAME,
         release.label()
     );
     eprintln!("stopping the old server will exit its pane processes.");
@@ -1520,13 +1530,15 @@ fn recover_failed_live_handoff_for_update(
         FailedHandoffServerState::NoServerResponding => {
             if let Some(command) = plan.attach_command() {
                 eprintln!(
-                    "no herdr server is responding for session {}. the binary was updated; run `{command}` to start {}.",
+                    "no {} server is responding for session {}. the binary was updated; run `{command}` to start {}.",
+                    crate::brand::BIN_NAME,
                     plan.label(),
                     release.label()
                 );
             } else {
                 eprintln!(
-                    "no herdr server is responding at {}. the binary was updated; restart with the same socket override to use {}.",
+                    "no {} server is responding at {}. the binary was updated; restart with the same socket override to use {}.",
+                    crate::brand::BIN_NAME,
                     plan.socket_path().display(),
                     release.label()
                 );
@@ -1535,7 +1547,8 @@ fn recover_failed_live_handoff_for_update(
         }
         FailedHandoffServerState::Unknown(status_error) => {
             eprintln!(
-                "herdr could not determine server state for {} {} after the failed handoff: {status_error}",
+                "{} could not determine server state for {} {} after the failed handoff: {status_error}",
+                crate::brand::BIN_NAME,
                 plan.target_noun(),
                 plan.label()
             );
@@ -1725,7 +1738,12 @@ fn wait_for_server_shutdown_at(socket_path: &Path, timeout: Duration) -> Result<
 
 #[cfg(not(windows))]
 fn stop_running_server_for_update(plan: &RunningServerUpdatePlan) -> Result<(), String> {
-    eprintln!("stopping herdr {} {}...", plan.target_noun(), plan.label());
+    eprintln!(
+        "stopping {} {} {}...",
+        crate::brand::BIN_NAME,
+        plan.target_noun(),
+        plan.label()
+    );
     stop_server_via_api_at(plan.socket_path(), SERVER_STOP_RESPONSE_TIMEOUT)?;
     wait_for_server_shutdown_at(plan.socket_path(), SERVER_HANDOFF_CONFIRM_TIMEOUT)?;
     Ok(())
@@ -1824,9 +1842,18 @@ fn print_running_session_update_outcomes(
     outcomes: &[RunningSessionUpdateOutcome],
     release: &ReleaseInfo,
 ) {
+    for line in running_session_update_outcome_lines(outcomes, release) {
+        eprintln!("{line}");
+    }
+}
+
+#[cfg(not(windows))]
+fn running_session_update_outcome_lines(
+    outcomes: &[RunningSessionUpdateOutcome],
+    release: &ReleaseInfo,
+) -> Vec<String> {
     if outcomes.is_empty() {
-        eprintln!("run herdr again.");
-        return;
+        return vec![format!("run {} again.", crate::brand::BIN_NAME)];
     }
 
     let kept: Vec<KeptServer<'_>> = outcomes
@@ -1839,90 +1866,87 @@ fn print_running_session_update_outcomes(
             attach_command: outcome.attach_command.as_deref(),
         })
         .collect();
-    for line in kept_server_notice_lines(&kept, release.label()) {
-        eprintln!("{line}");
-    }
+    let mut lines = kept_server_notice_lines(&kept, release.label());
 
     for outcome in outcomes {
         match outcome.outcome {
             RunningServerUpdateOutcome::CompatibleServerKept => {}
             RunningServerUpdateOutcome::LiveHandoffComplete => {
                 if let Some(command) = &outcome.attach_command {
-                    eprintln!(
+                    lines.push(format!(
                         "session {} was replaced; reconnect clients with `{command}`.",
                         outcome.session_label
-                    );
+                    ));
                 } else {
-                    eprintln!(
+                    lines.push(format!(
                         "server {} was replaced; reconnect using the same socket override.",
                         outcome.session_label
-                    );
+                    ));
                 }
             }
             RunningServerUpdateOutcome::RestartDeferred => {
-                eprintln!(
+                lines.push(format!(
                     "{} {} kept running.",
                     outcome.target_noun, outcome.session_label
-                );
-                eprintln!("Stopping exits active pane processes.");
+                ));
+                lines.push("Stopping exits active pane processes.".to_string());
                 match &outcome.attach_command {
-                    Some(command) => eprintln!(
+                    Some(command) => lines.push(format!(
                         "Run `{}`, then run `{command}` when ready to use {}.",
                         outcome.stop_command,
                         release.label()
-                    ),
-                    None => eprintln!(
-                        "Run `{}`, then restart Herdr with the same socket override when ready to use {}.",
+                    )),
+                    None => lines.push(format!(
+                        "Run `{}`, then restart {} with the same socket override when ready to use {}.",
                         outcome.stop_command,
+                        crate::brand::PRODUCT,
                         release.label()
-                    ),
+                    )),
                 }
             }
             RunningServerUpdateOutcome::Stopped
             | RunningServerUpdateOutcome::FailedHandoffOldServerStopped
             | RunningServerUpdateOutcome::FailedHandoffNoServer => {
                 if let Some(command) = &outcome.attach_command {
-                    eprintln!(
+                    lines.push(format!(
                         "session {} is stopped; run `{command}` again.",
                         outcome.session_label
-                    );
+                    ));
                 } else {
-                    eprintln!(
+                    lines.push(format!(
                         "server {} is stopped; restart it with the same socket override.",
                         outcome.session_label
-                    );
+                    ));
                 }
             }
             RunningServerUpdateOutcome::FailedHandoffOldServerKept => {
-                eprintln!(
+                lines.push(format!(
                     "{} {} is still running server v{}.",
                     outcome.target_noun,
                     outcome.session_label,
                     version_label(outcome.server_version.as_deref())
-                );
-                eprintln!(
-                    "{}",
-                    crate::session::restart_after_update_guidance(
-                        &outcome.stop_command,
-                        outcome.attach_command.as_deref()
-                    )
-                );
+                ));
+                lines.push(crate::session::restart_after_update_guidance(
+                    &outcome.stop_command,
+                    outcome.attach_command.as_deref(),
+                ));
             }
             RunningServerUpdateOutcome::FailedHandoffUnknown => {
                 if let Some(command) = &outcome.attach_command {
-                    eprintln!(
+                    lines.push(format!(
                         "session {} state is unclear; run `{command}`, or stop the old server with `{}` if reconnect fails.",
                         outcome.session_label, outcome.stop_command
-                    );
+                    ));
                 } else {
-                    eprintln!(
+                    lines.push(format!(
                         "server {} state is unclear; reconnect with the same socket override, or stop it with `{}` if reconnect fails.",
                         outcome.session_label, outcome.stop_command
-                    );
+                    ));
                 }
             }
         }
     }
+    lines
 }
 
 // ---------------------------------------------------------------------------
@@ -1937,26 +1961,20 @@ pub(crate) fn update_install_command() -> &'static str {
     } else if is_nix_managed_install() {
         NIX_UPDATE_COMMAND
     } else {
-        HERDR_UPDATE_COMMAND
+        SELF_UPDATE_COMMAND
     }
 }
 
 pub(crate) fn update_install_instruction(install_command: &str) -> String {
     match install_command {
-        HERDR_UPDATE_COMMAND => {
-            "detach, run `herdr update`, then run Herdr again to reconnect".to_string()
-        }
-        HOMEBREW_UPDATE_COMMAND => {
-            "detach, run `brew update && brew upgrade herdr`, then run Herdr again to reconnect"
-                .to_string()
-        }
-        MISE_UPDATE_COMMAND => {
-            "detach, run `mise upgrade herdr`, then run Herdr again to reconnect".to_string()
-        }
-        NIX_UPDATE_COMMAND => {
-            "detach, update through Nix, then run Herdr again to reconnect".to_string()
-        }
-        command => format!("detach, run `{command}`, then run Herdr again to reconnect"),
+        NIX_UPDATE_COMMAND => format!(
+            "detach, update through Nix, then run {} again to reconnect",
+            crate::brand::PRODUCT
+        ),
+        command => format!(
+            "detach, run `{command}`, then run {} again to reconnect",
+            crate::brand::PRODUCT
+        ),
     }
 }
 
@@ -2218,7 +2236,10 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
     }
 
     if running_inside_herdr() {
-        return Err("run `herdr update` outside herdr after detaching from the session".into());
+        return Err(format!(
+            "run `{bin} update` outside {bin} after detaching from the session",
+            bin = crate::brand::BIN_NAME
+        ));
     }
 
     eprintln!("checking {} channel for updates...", channel.as_str());
@@ -2264,7 +2285,8 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
         eprintln!("installed {}", release.label());
         print_outdated_integration_notice_with_updated_binary(&updated_exe);
         eprintln!(
-            "Open a new terminal, or reconnect SSH, then start Herdr again to use the updated client. Running servers remain active; restart them later only if you need server-side changes from {}.",
+            "Open a new terminal, or reconnect SSH, then start {} again to use the updated client. Running servers remain active; restart them later only if you need server-side changes from {}.",
+            crate::brand::PRODUCT,
             release.label()
         );
         print_saved_machine_update_notice();
@@ -2283,8 +2305,12 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
         if !options.live_handoff
             && !prompt_to_complete_plain_update(&server_update_decisions, &release)?
         {
-            eprintln!("Herdr was not updated.");
-            eprintln!("Stop running Herdr sessions when ready, then run `herdr update` again.");
+            eprintln!("{} was not updated.", crate::brand::PRODUCT);
+            eprintln!(
+                "Stop running {} sessions when ready, then run `{} update` again.",
+                crate::brand::PRODUCT,
+                crate::brand::BIN_NAME
+            );
             return Ok(current);
         }
         install_downloaded_update(downloaded_update)?;
@@ -2359,7 +2385,7 @@ impl KeptServer<'_> {
     fn reconnect(&self) -> String {
         match self.attach_command {
             Some(attach) => format!("`{attach}`"),
-            None => "herdr with the same socket override".to_string(),
+            None => format!("{} with the same socket override", crate::brand::BIN_NAME),
         }
     }
 }
@@ -2895,8 +2921,12 @@ mod tests {
         };
         let lines = kept_server_notice_lines(&[socket_override], "0.10.0");
         assert_eq!(
+            lines[1],
+            "your running server is still v0.9.1. run apollo with the same socket override to reconnect; everything keeps working."
+        );
+        assert_eq!(
             lines[3],
-            "when your agents are idle, run `herdr server stop`, then herdr with the same socket override."
+            "when your agents are idle, run `herdr server stop`, then apollo with the same socket override."
         );
     }
 
@@ -3244,19 +3274,91 @@ mod tests {
         assert_eq!(body, "### Fixed\n- Brew notes");
     }
 
+    fn outcome(
+        outcome: RunningServerUpdateOutcome,
+        attach_command: Option<&str>,
+    ) -> RunningSessionUpdateOutcome {
+        RunningSessionUpdateOutcome {
+            session_label: "/tmp/custom.sock".into(),
+            target_noun: "server",
+            stop_command: "HERDR_SOCKET_PATH=/tmp/custom.sock apollo server stop".into(),
+            attach_command: attach_command.map(str::to_string),
+            server_version: Some("0.9.1".into()),
+            outcome,
+        }
+    }
+
+    #[test]
+    fn socket_override_recovery_notices_say_apollo() {
+        let release = fake_release("0.10.0", None);
+        assert_eq!(
+            running_session_update_outcome_lines(&[], &release),
+            ["run apollo again."]
+        );
+        let deferred = running_session_update_outcome_lines(
+            &[outcome(RunningServerUpdateOutcome::RestartDeferred, None)],
+            &release,
+        );
+        assert_eq!(
+            deferred.last().map(String::as_str),
+            Some("Run `HERDR_SOCKET_PATH=/tmp/custom.sock apollo server stop`, then restart Apollo with the same socket override when ready to use 0.10.0.")
+        );
+        let kept = running_session_update_outcome_lines(
+            &[outcome(
+                RunningServerUpdateOutcome::FailedHandoffOldServerKept,
+                None,
+            )],
+            &release,
+        );
+        assert!(
+            kept.last()
+                .unwrap()
+                .contains("then restart Apollo with the same socket override"),
+            "{kept:?}"
+        );
+    }
+
+    #[test]
+    fn update_notices_name_apollo_for_stop_start_and_reconnect() {
+        let source = include_str!("update.rs");
+        let production = &source[..source.find("#[cfg(test)]\nmod channel_tests").unwrap()];
+        for phrase in [
+            "run herdr",
+            "restart Herdr",
+            "start Herdr",
+            "Herdr again",
+            "next `herdr`",
+            "herdr with the same",
+            "running Herdr sessions",
+            "run `herdr update` again",
+            "`herdr update` outside",
+            "usage: herdr update",
+            "herdr target",
+            "herdr server is",
+            "stopping herdr",
+            "herdr sessions",
+            "herdr could not",
+        ] {
+            assert!(
+                !production.contains(phrase),
+                "update notice still says {phrase:?}"
+            );
+        }
+    }
+
     #[test]
     fn update_install_instruction_distinguishes_install_from_restart() {
         assert_eq!(
-            update_install_instruction(HERDR_UPDATE_COMMAND),
-            "detach, run `herdr update`, then run Herdr again to reconnect"
+            update_install_instruction(SELF_UPDATE_COMMAND),
+            "detach, run `apollo update`, then run Apollo again to reconnect"
         );
         assert_eq!(
             update_install_instruction(HOMEBREW_UPDATE_COMMAND),
-            "detach, run `brew update && brew upgrade herdr`, then run Herdr again to reconnect"
+            "detach, run `brew update && brew upgrade herdr`, then run Apollo again to reconnect"
         );
         assert_eq!(
             update_install_instruction(MISE_UPDATE_COMMAND),
-            "detach, run `mise upgrade herdr`, then run Herdr again to reconnect"
+            "detach, run `mise upgrade herdr`, then run Apollo again to reconnect"
         );
     }
 

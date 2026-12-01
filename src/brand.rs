@@ -1,6 +1,14 @@
 //! Apollo brand identity: binary name, product name and version line.
 
-pub const BIN_NAME: &str = "apollo";
+/// The binary name as a literal, for `concat!` in `&'static str` commands.
+macro_rules! bin_name {
+    () => {
+        "apollo"
+    };
+}
+pub(crate) use bin_name;
+
+pub const BIN_NAME: &str = bin_name!();
 pub const APOLLO_VERSION: &str = "0.1.0";
 
 /// The product name as a literal, for `concat!` in `&'static str` labels.
