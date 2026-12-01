@@ -7,7 +7,15 @@ fn override_wins_over_git() {
         build_commit::resolve(Some("0123456789abcdef0123456789abcdef01234567"), || {
             panic!("git must not run when the override is set")
         }),
-        "0123456789abcdef0123456789abcdef01234567"
+        "0123456789ab"
+    );
+}
+
+#[test]
+fn short_override_is_kept_as_given() {
+    assert_eq!(
+        build_commit::resolve(Some("abc1234"), || panic!("no git")),
+        "abc1234"
     );
 }
 

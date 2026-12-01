@@ -3,7 +3,11 @@
 //! Shared by `build.rs` and `tests/build_commit.rs` through `#[path]`;
 //! it is not a module of the apollo crate.
 
-/// The build commit: a non-blank override, else `git_short_head()`, else `unknown`.
+/// Length of the commit shown in `apollo --version` when the override is a full SHA.
+const SHORT_LEN: usize = 12;
+
+/// The build commit: a non-blank override (cut to `SHORT_LEN`), else
+/// `git_short_head()`, else `unknown`.
 pub fn resolve(
     override_value: Option<&str>,
     git_short_head: impl FnOnce() -> Option<String>,
@@ -12,7 +16,7 @@ pub fn resolve(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        Some(value) => value.to_string(),
+        Some(value) => value.chars().take(SHORT_LEN).collect(),
         None => git_short_head().unwrap_or_else(|| "unknown".to_string()),
     }
 }

@@ -61,7 +61,7 @@ fn expected_commit() -> ExpectedCommit {
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        return ExpectedCommit::Exact(value.to_string());
+        return ExpectedCommit::Exact(value.chars().take(12).collect());
     }
     let Some(sha) = git(&["rev-parse", "--short", "HEAD"]) else {
         return ExpectedCommit::Exact("unknown".to_string());

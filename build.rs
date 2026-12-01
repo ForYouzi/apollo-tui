@@ -16,7 +16,15 @@ fn main() {
 }
 
 fn git(args: &[&str]) -> Option<String> {
-    let output = Command::new("git").args(args).output().ok()?;
+    // Ignore an inherited repository selection so the stamp always names this checkout.
+    let output = Command::new("git")
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -28,7 +36,11 @@ fn git(args: &[&str]) -> Option<String> {
 fn emit_apollo_build_commit() {
     println!("cargo:rerun-if-env-changed=APOLLO_BUILD_COMMIT_OVERRIDE");
     // `--git-path` resolves the right files in a linked worktree too.
-    for file in ["HEAD", "logs/HEAD"] {
+    let mut watched = vec!["HEAD".to_string(), "logs/HEAD".to_string()];
+    if let Some(branch_ref) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        watched.push(branch_ref);
+    }
+    for file in &watched {
         if let Some(path) = git(&["rev-parse", "--git-path", file]) {
             if Path::new(&path).exists() {
                 println!("cargo:rerun-if-changed={path}");
