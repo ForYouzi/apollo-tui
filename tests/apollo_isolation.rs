@@ -347,9 +347,32 @@ impl Drop for Sandbox {
         // Safety net after a failed assertion: servers the test started
         // indirectly (a launch daemon, a handoff replacement) hold this
         // sandbox's own sockets. Never matched by command line.
+        // First ask the sandbox's own server to stop (needs no lsof), then
+        // kill any socket holder lsof still finds. Never panic in drop.
+        if let Ok(mut child) = self
+            .command(&["server", "stop"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         let mut pids = Vec::new();
         for socket in sockets_under(&self.root) {
-            pids.extend(socket_holders(&socket));
+            if let Ok(output) = Command::new("lsof").arg("-t").arg(&socket).output() {
+                pids.extend(
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .filter_map(|line| line.trim().parse::<u32>().ok())
+                        .filter(|pid| *pid != std::process::id()),
+                );
+            }
         }
         pids.sort_unstable();
         pids.dedup();
@@ -545,9 +568,13 @@ fn mode(path: &Path) -> u32 {
 /// Pids, other than this test's, that hold the Unix socket at `path`.
 #[cfg(unix)]
 fn socket_holders(path: &Path) -> Vec<u32> {
-    let Ok(output) = Command::new("lsof").arg("-t").arg(path).output() else {
-        return Vec::new();
-    };
+    // lsof is required: an empty result without it would hide a live daemon
+    // (leaked by teardown, or uncounted by the decoy check).
+    let output = Command::new("lsof")
+        .arg("-t")
+        .arg(path)
+        .output()
+        .expect("lsof is required by apollo_isolation tests");
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())
@@ -563,12 +590,15 @@ fn process_alive(pid: u32) -> bool {
     if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
         return false;
     }
+    // kill(pid, 0) succeeded, so the pid exists. Only a confirmed zombie
+    // counts as stopped; an unknown state (ps failed or printed nothing while
+    // the pid still exists) counts as alive.
     let state = Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
         .unwrap_or_default();
-    !state.is_empty() && !state.starts_with('Z')
+    !state.starts_with('Z')
 }
 
 /// Stops a process this test started: SIGTERM, then SIGKILL after 3 seconds.
@@ -1751,9 +1781,8 @@ fn stock_socket_vars_never_touched_by_daemon_autostart() {
     assert_only_canonical_sockets(&sandbox, &socket, &decoys);
     // The autostarted daemon is not our child: find it by its socket.
     let pids = socket_holders(&socket);
-    assert!(!pids.is_empty(), "no daemon holds {}", socket.display());
-
     let stop = sandbox.run_with_env(&["server", "stop"], &overrides);
+    assert!(!pids.is_empty(), "no daemon holds {}", socket.display());
     assert!(stop.status.success(), "{stop:?}");
     assert!(client.wait_exit(Duration::from_secs(10)).is_some());
     decoys.assert_untouched(&pids);

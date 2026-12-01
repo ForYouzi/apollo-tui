@@ -27,6 +27,7 @@ fn agent_explain_missing_file_reports_json_error() {
         .as_str()
         .unwrap()
         .contains(missing.to_str().unwrap()));
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 fn write_delayed_shell_and_fake_pi(

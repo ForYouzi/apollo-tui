@@ -63,12 +63,13 @@ fn check_authentication_output(framed_shell: bool) {
         "herdr-remote-auth-test-{}-{nonce}",
         std::process::id()
     ));
+    // Claim the dir before arming cleanup, so a pre-existing dir is never removed.
+    fs::create_dir(&temp_dir).expect("fresh test directory");
     let mut cleanup = TestCleanup {
         temp_dir: temp_dir.clone(),
         child: None,
         reader: None,
     };
-    fs::create_dir(&temp_dir).expect("fresh test directory");
 
     let started_path = temp_dir.join("ssh-started");
     let approval_path = temp_dir.join("ssh-approved");
