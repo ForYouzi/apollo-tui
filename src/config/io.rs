@@ -193,10 +193,11 @@ fn resolve_path(path: &Path, depth: u8) -> Option<(PathBuf, bool)> {
 
 #[cfg(unix)]
 fn is_stock_path(real: &Path) -> bool {
+    // A stock root that cannot be resolved (no permission, link loop) might be
+    // anywhere, so it counts as a match.
     stock_roots()
         .iter()
-        .filter_map(|stock| resolve_path(stock, 0))
-        .any(|(stock, _)| real.starts_with(stock))
+        .any(|stock| resolve_path(stock, 0).is_none_or(|(stock, _)| real.starts_with(stock)))
 }
 
 #[cfg(unix)]
@@ -239,10 +240,10 @@ pub(crate) fn refuse_stock_inside(dir: &Path) -> std::io::Result<()> {
     let Some((real, _)) = resolve_path(dir, 0) else {
         return Err(refuse_herdr(dir));
     };
+    // An unresolvable stock root might lie inside `dir`, so it blocks the delete.
     let inside = stock_roots()
         .iter()
-        .filter_map(|stock| resolve_path(stock, 0))
-        .any(|(stock, _)| stock.starts_with(&real));
+        .any(|stock| resolve_path(stock, 0).is_none_or(|(stock, _)| stock.starts_with(&real)));
     if inside {
         return Err(std::io::Error::other(format!(
             "{} holds herdr's own directory; refusing",

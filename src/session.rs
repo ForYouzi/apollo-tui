@@ -1376,6 +1376,34 @@ mod tests {
         assert_eq!(kept.as_deref(), Some(&b"stock data"[..]));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn delete_refuses_when_a_stock_root_cannot_be_inspected() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root ignores directory permissions
+        }
+        let _guard = env_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let roots = crate::config::TempAppRoot::new("delete-hidden");
+        let _session = crate::config::TestEnv::set(&[(SESSION_ENV_VAR, None)]);
+        clear_explicit_session_for_test();
+        std::fs::create_dir_all(data_dir_for(Some("work"))).unwrap();
+        // A stock root behind a directory apollo cannot search.
+        let hidden = roots.root.join("home/.config");
+        std::fs::create_dir_all(hidden.join("herdr")).unwrap();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let result = delete_session("work");
+
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            result.is_err(),
+            "deleted a session while a stock root could not be inspected"
+        );
+        assert!(data_dir_for(Some("work")).exists());
+    }
+
     #[test]
     fn invalid_names_are_rejected() {
         let _guard = env_lock().lock().unwrap();
