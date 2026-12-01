@@ -1090,6 +1090,42 @@ fn every_test_spawn_isolates_app_roots() {
     );
 }
 
+/// Cleanup helpers delete the directory they are given, so a test may only
+/// hand them a directory it created, never a literal path.
+#[test]
+fn cleanup_helpers_get_only_test_owned_dirs() {
+    let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut offenders = Vec::new();
+    let mut stack = vec![tests_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            for (index, line) in source.lines().enumerate() {
+                let calls_cleanup =
+                    line.contains("cleanup_spawned_herdr(") || line.contains("cleanup_test_base(");
+                if calls_cleanup && !line.contains("fn ") && line.contains("from(\"/") {
+                    let name = path.strip_prefix(&tests_dir).unwrap().display();
+                    offenders.push(format!("{name}:{}", index + 1));
+                }
+            }
+        }
+    }
+    offenders.sort();
+    assert!(
+        offenders.is_empty(),
+        "cleanup given a path the test does not own:\n{}",
+        offenders.join("\n")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn teardown_signals_only_processes_the_test_started() {
@@ -1407,7 +1443,9 @@ struct StockDecoys {
     bin: PathBuf,
     accepts: Arc<AtomicUsize>,
     stop: Arc<std::sync::atomic::AtomicBool>,
-    counter: Option<std::thread::JoinHandle<()>>,
+    /// The counting thread; it hands the listener back when stopped.
+    counter: Option<std::thread::JoinHandle<UnixListener>>,
+    stopped: Option<UnixListener>,
 }
 
 #[cfg(unix)]
@@ -1432,6 +1470,7 @@ impl StockDecoys {
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
+                listener
             })
         };
         Self {
@@ -1443,7 +1482,35 @@ impl StockDecoys {
             accepts,
             stop,
             counter: Some(counter),
+            stopped: None,
         }
+    }
+
+    /// Stops the counting thread and takes the listener back.
+    fn stop_counter(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(counter) = self.counter.take() {
+            self.stopped = Some(counter.join().expect("decoy counter thread"));
+        }
+    }
+
+    /// Every connection the live decoy received, once the children are done:
+    /// those the counter saw, plus any still queued, drained synchronously
+    /// from the nonblocking listener until `WouldBlock`.
+    fn contacts(&mut self) -> usize {
+        self.stop_counter();
+        let listener = self.stopped.as_ref().expect("counter stopped");
+        loop {
+            match listener.accept() {
+                Ok(_) => {
+                    self.accepts.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("draining the decoy listener: {error}"),
+            }
+        }
+        self.accepts.load(Ordering::Relaxed)
     }
 
     /// The six vars, each pointed at a decoy.
@@ -1464,12 +1531,8 @@ impl StockDecoys {
     }
 
     /// Nothing contacted, created or replaced any decoy.
-    fn assert_untouched(&self) {
-        assert_eq!(
-            self.accepts.load(Ordering::Relaxed),
-            0,
-            "the listener was contacted"
-        );
+    fn assert_untouched(&mut self) {
+        assert_eq!(self.contacts(), 0, "the listener was contacted");
         let stale = fs::symlink_metadata(&self.stale).expect("stale socket remains");
         assert!(stale.file_type().is_socket(), "stale is still a socket");
         assert_eq!(stale.ino(), self.stale_ino, "stale socket was replaced");
@@ -1490,6 +1553,18 @@ impl Drop for StockDecoys {
             let _ = counter.join();
         }
     }
+}
+
+/// A connection still queued when the counter stops must be counted: the
+/// no-contact checks would otherwise pass falsely.
+#[cfg(unix)]
+#[test]
+fn decoy_counts_connections_queued_after_the_counter_stops() {
+    let sandbox = Sandbox::new();
+    let mut decoys = StockDecoys::new(&sandbox.root.join("d"));
+    decoys.stop_counter();
+    let _queued = UnixStream::connect(&decoys.listener).expect("queue a connection");
+    assert_eq!(decoys.contacts(), 1, "a queued connection was missed");
 }
 
 #[cfg(unix)]
@@ -1516,7 +1591,7 @@ fn stock_socket_vars_never_touched() {
     let sandbox = Sandbox::new();
     sandbox.write_config();
     let socket = support::apollo_socket_path(&sandbox.config_home(), None);
-    let decoys = StockDecoys::new(&sandbox.root.join("d"));
+    let mut decoys = StockDecoys::new(&sandbox.root.join("d"));
     let owned = decoys.overrides();
     let overrides: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
 
@@ -1541,7 +1616,7 @@ fn stock_socket_vars_never_touched_by_daemon_autostart() {
     let sandbox = Sandbox::new();
     sandbox.write_config();
     let socket = support::apollo_socket_path(&sandbox.config_home(), None);
-    let decoys = StockDecoys::new(&sandbox.root.join("d"));
+    let mut decoys = StockDecoys::new(&sandbox.root.join("d"));
     let owned = decoys.overrides();
     let overrides: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
 

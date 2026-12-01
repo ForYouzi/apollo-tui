@@ -66,16 +66,17 @@ fn is_herdr_key(key: &std::ffi::OsStr) -> bool {
 }
 
 /// Removes every `HERDR_*` key a pane would get: inherited from this process
-/// (including non-UTF-8 keys) or set on `cmd` (launch env keys are `String`).
+/// or present in `cmd`'s full env (launch env, Windows registry overlay),
+/// including keys and values that are not Unicode.
 pub(crate) fn scrub_herdr_env(cmd: &mut CommandBuilder) {
     let mut keys: Vec<std::ffi::OsString> = std::env::vars_os()
         .map(|(key, _)| key)
         .filter(|key| is_herdr_key(key))
         .collect();
     keys.extend(
-        cmd.iter_full_env_as_str()
-            .filter(|(key, _)| is_herdr_key(std::ffi::OsStr::new(key)))
-            .map(|(key, _)| key.into()),
+        cmd.iter_full_env_os()
+            .filter(|(key, _)| is_herdr_key(key))
+            .map(|(key, _)| key.to_os_string()),
     );
     for key in keys {
         cmd.env_remove(key);
@@ -343,6 +344,40 @@ pub(crate) fn integration_env_lock() -> IntegrationEnvLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A value that is not valid Unicode on this OS.
+    #[cfg(any(unix, windows))]
+    fn non_unicode_value() -> std::ffi::OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(b"pro\xffbe").to_os_string()
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0x70, 0xd800, 0x65])
+        }
+    }
+
+    /// Builder entries the parent env does not have (a Windows registry
+    /// overlay, or a launch env value) are scrubbed even when their value is
+    /// not Unicode, which `iter_full_env_as_str` skips.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn scrub_removes_builder_only_keys_with_non_unicode_values() {
+        let value = non_unicode_value();
+        assert!(value.to_str().is_none());
+        let mut cmd = CommandBuilder::new("shell");
+        cmd.env("HERDR_REGISTRY_ONLY", &value);
+        cmd.env("APOLLO_KEEP", &value);
+        assert!(std::env::var_os("HERDR_REGISTRY_ONLY").is_none());
+
+        scrub_herdr_env(&mut cmd);
+
+        assert!(cmd.get_env("HERDR_REGISTRY_ONLY").is_none());
+        assert_eq!(cmd.get_env("APOLLO_KEEP"), Some(value.as_os_str()));
+    }
 
     #[test]
     fn herdr_prefix_matching_follows_platform_case_rules() {

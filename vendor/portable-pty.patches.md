@@ -174,3 +174,38 @@ cp -r vendor/portable-pty "$TMP/portable-pty"
 printf '\n[workspace]\n' >> "$TMP/portable-pty/Cargo.toml"
 cargo test --manifest-path "$TMP/portable-pty/Cargo.toml" windows_search_path_skips_directories
 ```
+
+## 0005 expose an OsStr view of the full environment
+
+status: active
+
+patch: `vendor/patches/portable-pty/0005-expose-os-str-full-env.patch`
+
+apollo task: T3/T4 QA cycle 2 (stock `HERDR_*` env scrub)
+
+upstream discussion: none
+
+upstream pr: none
+
+vendored base: `portable-pty 0.9.0`
+
+local files:
+
+- `vendor/portable-pty/src/cmdbuilder.rs`
+
+reason: Apollo removes every stock `HERDR_*` key from the environment it gives
+panes. On Windows the builder's base environment includes registry entries the
+parent process does not have, and `iter_full_env_as_str` skips any entry whose
+key or value is not Unicode, so such a key could reach the child. The patch adds
+`iter_full_env_os`, an `OsStr` view of the same map. The change is marked with an
+`// apollo:` comment.
+
+remove when: upstream `portable-pty` exposes an `OsStr` iterator over the full
+environment, or Apollo replaces this launch path.
+
+verification:
+
+```sh
+python3 -m unittest scripts.test_vendor_portable_pty
+cargo nextest run --locked -E 'test(scrub_removes_builder_only_keys)'
+```

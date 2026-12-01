@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apollo maintainers <maintainers@apollo.invalid>
+Date: Tue, 1 Dec 2026 00:00:00 +0000
+Subject: [PATCH] expose an OsStr view of the full environment
+
+`iter_full_env_as_str` skips entries whose key or value is not Unicode.
+Apollo scrubs every stock `HERDR_*` key from pane environments, including
+keys that come only from the Windows registry overlay, so it needs to see
+every entry. Add `iter_full_env_os`, an `OsStr` view of the same map.
+---
+diff --git a/vendor/portable-pty/src/cmdbuilder.rs b/vendor/portable-pty/src/cmdbuilder.rs
+index 81ebd723..9e85074f 100644
+--- a/vendor/portable-pty/src/cmdbuilder.rs
++++ b/vendor/portable-pty/src/cmdbuilder.rs
+@@ -441,6 +441,19 @@ impl CommandBuilder {
+         )
+     }
+ 
++    // apollo: OsStr view of the full environment (base env, registry overlay
++    // and caller entries). `iter_full_env_as_str` skips non-Unicode entries,
++    // so it cannot be used to find every key that will reach the child.
++    pub fn iter_full_env_os(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
++        self.envs.values().map(
++            |EnvEntry {
++                 preferred_key,
++                 value,
++                 ..
++             }| (preferred_key.as_os_str(), value.as_os_str()),
++        )
++    }
++
+     /// Return the configured command and arguments as a single string,
+     /// quoted per the unix shell conventions.
+     pub fn as_unix_command_line(&self) -> anyhow::Result<String> {

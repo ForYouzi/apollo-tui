@@ -822,6 +822,48 @@ fn main() -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// Lines inside the skill's fenced bash blocks.
+    fn skill_bash_lines() -> Vec<&'static str> {
+        let mut lines = Vec::new();
+        let mut in_bash = false;
+        for line in SKILL.lines() {
+            match line.trim() {
+                "```bash" => in_bash = true,
+                "```" => in_bash = false,
+                _ if in_bash => lines.push(line),
+                _ => {}
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn bundled_skill_commands_use_apollo() {
+        let bash = skill_bash_lines();
+        assert!(bash.len() > 20, "skill has its command examples");
+        let stock: Vec<_> = bash
+            .iter()
+            .filter(|line| line.trim_start().starts_with("herdr"))
+            .collect();
+        assert!(
+            stock.is_empty(),
+            "skill examples run stock herdr: {stock:?}"
+        );
+        assert!(
+            bash.iter()
+                .any(|line| line.trim() == r#"test "${APOLLO_ENV:-}" = 1"#),
+            "the guard checks APOLLO_ENV"
+        );
+        assert!(
+            bash.iter()
+                .filter(|line| !line.contains("APOLLO_ENV") && !line.starts_with("printf"))
+                .all(|line| line.trim_start().starts_with(r#""$APOLLO_BIN_PATH" "#)),
+            "every command runs the pane's own apollo"
+        );
+        assert!(SKILL.contains("inside Apollo"), "the guard names Apollo");
+        assert!(!SKILL.contains("inside Herdr"), "the guard names Apollo");
+    }
+
     #[test]
     fn bundled_skill_names_apollo_env_vars() {
         let renamed = [

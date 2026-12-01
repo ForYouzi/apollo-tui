@@ -152,6 +152,8 @@ pub fn active_restart_after_update_guidance() -> String {
     restart_after_update_guidance(&local_stop_command(), Some(&local_attach_command()))
 }
 
+// Only the unix self-update planner reads it outside tests.
+#[cfg(any(not(windows), test))]
 pub fn explicit_session_requested() -> bool {
     EXPLICIT_SESSION_REQUESTED.load(Ordering::Relaxed)
 }

@@ -441,6 +441,19 @@ impl CommandBuilder {
         )
     }
 
+    // apollo: OsStr view of the full environment (base env, registry overlay
+    // and caller entries). `iter_full_env_as_str` skips non-Unicode entries,
+    // so it cannot be used to find every key that will reach the child.
+    pub fn iter_full_env_os(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        self.envs.values().map(
+            |EnvEntry {
+                 preferred_key,
+                 value,
+                 ..
+             }| (preferred_key.as_os_str(), value.as_os_str()),
+        )
+    }
+
     /// Return the configured command and arguments as a single string,
     /// quoted per the unix shell conventions.
     pub fn as_unix_command_line(&self) -> anyhow::Result<String> {

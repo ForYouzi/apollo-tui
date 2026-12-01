@@ -425,7 +425,8 @@ fn auto_detect_server_running_attaches_directly() {
         "API should still respond to ping: {response}"
     );
 
-    cleanup_spawned_herdr(client, PathBuf::from("/nonexistent"));
+    // The client owns no directory; only the server test base is removed.
+    drop(client);
     cleanup_spawned_herdr(server, base);
 }
 
@@ -581,7 +582,7 @@ fn auto_detect_server_persists_and_reattaches() {
         "API should still respond after reattach: {response}"
     );
 
-    cleanup_spawned_herdr(client2, PathBuf::from("/nonexistent"));
+    drop(client2);
     cleanup_test_base(&base);
 }
 

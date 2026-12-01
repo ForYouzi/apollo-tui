@@ -129,7 +129,9 @@ exec "$TEST_REMOTE_HERDR" "$@"
         })).unwrap()).unwrap();
         let remote = UnixListener::bind(session.join("herdr.sock")).unwrap();
         remote.set_nonblocking(true).unwrap();
-        let local = UnixListener::bind(root.join("local.sock")).unwrap();
+        // A listener at apollo's own canonical default socket: any local
+        // fallback would contact it, and `assert_local_untouched` checks not.
+        let local = UnixListener::bind(root.join("config").join(app).join("herdr.sock")).unwrap();
         local.set_nonblocking(true).unwrap();
         let status = Command::new(env!("CARGO_BIN_EXE_apollo"))
             .without_apollo_env()
@@ -163,15 +165,16 @@ exec "$TEST_REMOTE_HERDR" "$@"
             .env("XDG_RUNTIME_DIR", &self.root)
             .env("TEST_ROOT", &self.root)
             .env("TEST_REMOTE_HERDR", self.root.join("remote herdr"))
-            // Stock vars as inert decoys: apollo must never read them, and
-            // `assert_local_untouched` checks none of them was contacted.
-            .env("HERDR_SOCKET_PATH", self.root.join("local.sock"))
+            // Stock vars as inert decoys: apollo must never read them.
+            .env("HERDR_SOCKET_PATH", self.root.join("stock.sock"))
             .env(
                 "HERDR_CLIENT_SOCKET_PATH",
                 self.root.join("never-client.sock"),
             )
             .env("HERDR_SESSION", "wrong-inherited-session")
             .env("HERDR_PANE_ID", "wrong-local-pane")
+            // A real local caller pane: remote commands must not forward it.
+            .env("APOLLO_PANE_ID", "wrong-local-pane")
             .env_remove("HERDR_CONFIG_PATH")
             .env_remove("HERDR_REMOTE_BINARY");
         command
@@ -251,6 +254,7 @@ exec "$TEST_REMOTE_HERDR" "$@"
             std::io::ErrorKind::WouldBlock
         );
         assert!(!self.root.join("never-client.sock").exists());
+        assert!(!self.root.join("stock.sock").exists());
         assert!(!fs::read_dir(&self.root).unwrap().any(|entry| entry
             .unwrap()
             .file_name()
@@ -608,6 +612,39 @@ fn machine_api_bad_or_unwritable_metadata_does_not_block_commands() {
         assert_eq!(harness.ssh_calls() - before, 3);
     }
     harness.assert_local_untouched();
+}
+
+/// Positive control for `assert_local_untouched`: a command without
+/// `--machine` reaches the watched listener, so that watcher is apollo's real
+/// local socket and not a decoy apollo never reads.
+#[test]
+fn machine_api_local_watcher_is_the_canonical_socket() {
+    let harness = Harness::new();
+    let mut child = harness
+        .command(&["pane", "list"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let contacted = loop {
+        match harness.local.accept() {
+            Ok(_) => break true,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        contacted,
+        "a local command never reached the watched socket"
+    );
 }
 
 #[test]

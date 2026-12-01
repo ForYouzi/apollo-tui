@@ -242,7 +242,11 @@ impl App {
     }
 
     pub(crate) fn custom_command_env(&self) -> (Vec<(String, String)>, Option<std::path::PathBuf>) {
-        let mut env = Vec::new();
+        // Shared by shell, pane and popup bindings and tab-bar status commands.
+        let mut env = vec![(
+            crate::brand::ENV.to_string(),
+            crate::APOLLO_ENV_VALUE.to_string(),
+        )];
         if let Ok(current_exe) = std::env::current_exe() {
             env.push((
                 crate::brand::BIN_PATH_ENV.to_string(),
@@ -849,7 +853,21 @@ mod tests {
         }
         let env = std::fs::read_to_string(&capture).unwrap();
         assert!(env.contains("APOLLO_BIN_PATH="), "{env}");
+        assert!(env.lines().any(|line| line == "APOLLO_ENV=1"), "{env}");
         assert!(!env.lines().any(|line| line.starts_with("HERDR_")), "{env}");
+    }
+
+    /// Shell bindings and tab-bar status commands share this env (the docs
+    /// promise status commands the same context as custom commands).
+    #[test]
+    fn custom_command_env_marks_apollo_env() {
+        let app = test_app();
+        let (env, _) = app.custom_command_env();
+        assert!(
+            env.iter()
+                .any(|(key, value)| key == crate::brand::ENV && value == crate::APOLLO_ENV_VALUE),
+            "{env:?}"
+        );
     }
 
     #[test]
