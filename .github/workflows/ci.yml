@@ -57,7 +57,7 @@ jobs:
           - os: ubuntu-latest
             kind: unix
             nextest_filter: all()
-          - os: macos-latest
+          - os: macos-15
             kind: unix
             nextest_filter: not binary(live_handoff)
           - os: windows-2022
