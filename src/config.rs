@@ -288,10 +288,20 @@ mod tests {
         let _guard = test_config_env_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        // A directory at the name an older helper would have reused.
-        let foreign =
-            std::env::temp_dir().join(format!("apollo-unit-roots-excl-{}", std::process::id()));
-        std::fs::create_dir_all(&foreign).unwrap();
+        // A directory at the name an older helper would have reused. It is
+        // created exclusively (a fresh random name) so the test never removes
+        // a directory it did not make.
+        let suffix = {
+            use std::hash::{BuildHasher, Hasher};
+            std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish()
+        };
+        let foreign = std::env::temp_dir().join(format!(
+            "apollo-unit-roots-excl-{}-{suffix:016x}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&foreign).expect("fresh foreign dir");
         std::fs::write(foreign.join("keep"), b"keep").unwrap();
 
         let first = TempAppRoot::new("excl");

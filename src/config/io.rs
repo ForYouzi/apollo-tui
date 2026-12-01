@@ -169,16 +169,23 @@ fn resolve_path(path: &Path, depth: u8) -> Option<(PathBuf, bool)> {
     if let Ok(real) = std::fs::canonicalize(path) {
         return Some((real, false));
     }
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if !meta.file_type().is_symlink() {
-            return None;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_symlink() {
+                return None;
+            }
+            let link = std::fs::read_link(path).ok()?;
+            let target = match path.parent() {
+                Some(parent) if link.is_relative() => parent.join(link),
+                _ => link,
+            };
+            return resolve_path(&target, depth + 1).map(|(real, _)| (real, true));
         }
-        let link = std::fs::read_link(path).ok()?;
-        let target = match path.parent() {
-            Some(parent) if link.is_relative() => parent.join(link),
-            _ => link,
-        };
-        return resolve_path(&target, depth + 1).map(|(real, _)| (real, true));
+        // Only a path that truly does not exist may be rebuilt from its parent.
+        // Any other error (for example no search permission) hides what is
+        // there, so it cannot be judged safe.
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return None,
+        Err(_) => {}
     }
     let (parent, dangling) = resolve_path(path.parent()?, depth + 1)?;
     Some((parent.join(path.file_name()?), dangling))
@@ -1146,6 +1153,24 @@ mod tests {
             }
             refuse_stock_target(&own.join("session.json")).unwrap();
             assert_eq!(hashes(&stock), before);
+        }
+
+        #[test]
+        fn unreadable_parent_is_not_treated_as_missing() {
+            // SAFETY: geteuid has no preconditions.
+            if unsafe { libc::geteuid() } == 0 {
+                return; // root ignores directory permissions
+            }
+            let tmp = TempRoot::new("noperm");
+            let locked = tmp.0.join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let resolved = resolve_path(&locked.join("sessions"), 0);
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(
+                resolved.is_none(),
+                "a child of a dir without search permission was resolved as missing: {resolved:?}"
+            );
         }
 
         #[test]
