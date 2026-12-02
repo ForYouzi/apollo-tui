@@ -19,9 +19,10 @@ use unicode_width::UnicodeWidthStr;
 
 pub(crate) use cache::{Lookup, PathCache};
 use scan::{scan_row, LinkSpan, SpanKind};
+pub(crate) use worker::{loop_sender, spawn as spawn_worker};
 
 use crate::config::LinkDetectConfig;
-use crate::protocol::{CellData, FrameData};
+use crate::protocol::{CellData, FrameData, PaneSurfacePatchRow};
 
 /// Distinct row texts remembered with their spans; cleared when full.
 const MEMO_CAP: usize = 2048;
@@ -54,9 +55,36 @@ pub(crate) struct HostLinker {
     text: String,
     char_cells: Vec<usize>,
     links: Vec<RowLink>,
+    scratch: Vec<CellData>,
 }
 
 impl HostLinker {
+    /// The linker for `mode`, or `None` when detection is off. Paths need the
+    /// `apollo-link-stat` worker, which reports on `events`; without it (or if
+    /// the thread cannot start) only URLs link.
+    pub(crate) fn for_mode(
+        mode: LinkDetectConfig,
+        events: Option<&tokio::sync::mpsc::Sender<crate::client::ClientLoopEvent>>,
+    ) -> Option<Self> {
+        if mode == LinkDetectConfig::Off {
+            return None;
+        }
+        let cache = events
+            .filter(|_| mode == LinkDetectConfig::UrlsAndPaths)
+            .and_then(|events| match spawn_worker(loop_sender(events.clone())) {
+                Ok(paths) => Some(PathCache::new(paths)),
+                Err(error) => {
+                    tracing::warn!(%error, "apollo-link-stat did not start; linking URLs only");
+                    None
+                }
+            });
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from);
+        Some(Self::new(mode, home, cache))
+    }
+
     pub(crate) fn new(
         mode: LinkDetectConfig,
         home: Option<PathBuf>,
@@ -70,7 +98,79 @@ impl HostLinker {
             text: String::new(),
             char_cells: Vec::new(),
             links: Vec::new(),
+            scratch: Vec::new(),
         }
+    }
+
+    pub(crate) fn mode(&self) -> LinkDetectConfig {
+        self.mode
+    }
+
+    /// Whether a retained patch must be presented as a composed frame
+    /// instead: the encoder's patch path cannot carry links, so any pane row
+    /// that links after the patch, or carried a link before it, goes through
+    /// the diffed full-frame writer, which re-links the whole row.
+    pub(crate) fn patch_needs_compose(
+        &mut self,
+        last: &FrameData,
+        rows: &[PaneSurfacePatchRow],
+        panes: &[LinkPane],
+        now: Instant,
+    ) -> bool {
+        if self.mode == LinkDetectConfig::Off {
+            return false;
+        }
+        let bounds = Rect::new(0, 0, last.width, last.height);
+        let width = usize::from(last.width);
+        let mut path_budget = MAX_PATH_LOOKUPS_PER_FRAME;
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let mut links = std::mem::take(&mut self.links);
+        let mut needs = false;
+        'rows: for row in rows {
+            let row_end = row
+                .x
+                .saturating_add(row.cells.len().min(usize::from(u16::MAX)) as u16);
+            for pane in panes {
+                let area = pane.inner.intersection(bounds);
+                if row.y < area.top()
+                    || row.y >= area.bottom()
+                    || row_end <= area.left()
+                    || row.x >= area.right()
+                {
+                    continue;
+                }
+                let start = usize::from(row.y) * width + usize::from(area.x);
+                let Some(previous) = last.cells.get(start..start + usize::from(area.width)) else {
+                    needs = true;
+                    break 'rows;
+                };
+                if previous.iter().any(|cell| cell.hyperlink.is_some()) {
+                    needs = true;
+                    break 'rows;
+                }
+                scratch.clear();
+                scratch.extend_from_slice(previous);
+                for (offset, cell) in row.cells.iter().enumerate() {
+                    let x = usize::from(row.x) + offset;
+                    if let Some(target) = x
+                        .checked_sub(usize::from(area.x))
+                        .and_then(|index| scratch.get_mut(index))
+                    {
+                        target.clone_from(cell);
+                    }
+                }
+                links.clear();
+                self.row_links(&scratch, pane, now, &mut path_budget, &mut links);
+                if !links.is_empty() {
+                    needs = true;
+                    break 'rows;
+                }
+            }
+        }
+        links.clear();
+        self.links = links;
+        self.scratch = scratch;
+        needs
     }
 
     /// Stores worker answers; true when a frame may link differently now.
@@ -115,7 +215,11 @@ impl HostLinker {
                 for link in links.drain(..) {
                     let cells = &mut frame.cells[row_start + link.start..row_start + link.end];
                     let x = area.x + link.start as u16;
-                    let span = Rect::new(x, y, (link.end - link.start) as u16, 1);
+                    // One cell of margin: a span ending at an overlay edge may
+                    // be the visible half of a longer link.
+                    let left = x.saturating_sub(1);
+                    let right = x + (link.end - link.start) as u16 + 1;
+                    let span = Rect::new(left, y, right - left, 1);
                     if cells.iter().any(|cell| cell.hyperlink.is_some())
                         || covered.iter().any(|rect| rect.intersects(span))
                     {
@@ -399,6 +503,104 @@ mod tests {
         linker.apply(&mut f, &panes, &[Rect::new(15, 0, 10, 1)], Instant::now());
         assert_eq!(link_at(&f, 0, 0), None);
         assert_eq!(link_at(&f, 0, 1), Some("https://b.example/y"));
+    }
+
+    #[test]
+    fn a_span_cut_by_an_overlay_edge_is_not_linked() {
+        // The overlay at col 12 hides the rest of the URL; "https://a.ex" is
+        // a truncated target, so it must not link.
+        let mut f = frame(&["https://a.ex│menu", "https://b.ex │menu"]);
+        let (mut linker, _rx) = linker(LinkDetectConfig::Urls);
+        let panes = [pane(&f, true)];
+        let covered = [Rect::new(12, 0, 5, 1), Rect::new(13, 1, 5, 1)];
+        linker.apply(&mut f, &panes, &covered, Instant::now());
+        assert_eq!(link_at(&f, 0, 0), None);
+        assert_eq!(link_at(&f, 0, 1), Some("https://b.ex"));
+    }
+
+    /// G5 profile: linker time per frame at 200x50 with 1 and 15 populated
+    /// panes, cold (first frame) and warm (row memo hit, paths answered).
+    /// Run with `--nocapture` to see the numbers.
+    #[test]
+    fn profile_linker_frame_time_at_fixed_geometry() {
+        const COLS: u16 = 200;
+        const ROWS: u16 = 50;
+        const FRAMES: u32 = 50;
+        let lines = [
+            "\tmodified:   src/client/state.rs",
+            "see https://github.com/ForYouzi/apollo-tui/issues/1 for details",
+            "-rw-r--r--   1 demo  staff  1234 Dec  1 12:34 Cargo.toml",
+            "  --> src/client/host_links/mod.rs:12:5",
+            "Compiling herdr v0.9.5 (/repo dir) in 1.2s at 12:34",
+            "notes.txt README.md docs/guide.md ~/a.md ./run ../up",
+            "plain words with no links at all, just text to scan",
+            "",
+        ];
+        for pane_count in [1u16, 15] {
+            // 1 pane: the whole frame. 15 panes: a 5x3 grid.
+            let (grid_cols, grid_rows) = if pane_count == 1 { (1, 1) } else { (5, 3) };
+            let pane_width = COLS / grid_cols;
+            let pane_height = ROWS / grid_rows;
+            let mut rows = vec![String::new(); usize::from(ROWS)];
+            let mut panes = Vec::new();
+            for gy in 0..grid_rows {
+                for gx in 0..grid_cols {
+                    let inner =
+                        Rect::new(gx * pane_width, gy * pane_height, pane_width, pane_height);
+                    panes.push(LinkPane {
+                        inner,
+                        cwd: Some(PathBuf::from(format!("/repo{}", panes.len()))),
+                        local: true,
+                    });
+                    for y in 0..pane_height {
+                        let text = lines[usize::from(y) % lines.len()];
+                        let cell: String = text.chars().take(usize::from(pane_width)).collect();
+                        rows[usize::from(inner.y + y)]
+                            .push_str(&format!("{cell:<width$}", width = usize::from(pane_width)));
+                    }
+                }
+            }
+            let rows: Vec<String> = rows
+                .into_iter()
+                .map(|row| format!("{row:<width$}", width = usize::from(COLS)))
+                .collect();
+            let base = FrameData::from_ratatui_buffer(
+                &Buffer::with_lines(rows.iter().map(String::as_str)),
+                None,
+            );
+            let (mut linker, rx) = linker(LinkDetectConfig::UrlsAndPaths);
+            let now = Instant::now();
+
+            let mut cold = base.clone();
+            let started = Instant::now();
+            linker.apply(&mut cold, &panes, &[], now);
+            let cold_time = started.elapsed();
+            let answers: Vec<(PathBuf, bool)> = rx.try_iter().map(|path| (path, true)).collect();
+            assert!(!answers.is_empty());
+            linker.absorb(answers, now);
+
+            let mut frames: Vec<FrameData> = (0..FRAMES).map(|_| base.clone()).collect();
+            let started = Instant::now();
+            for frame in &mut frames {
+                linker.apply(frame, &panes, &[], now);
+            }
+            let warm_time = started.elapsed() / FRAMES;
+            let linked = frames[0]
+                .cells
+                .iter()
+                .filter(|cell| cell.hyperlink.is_some())
+                .count();
+            assert!(linked > 0);
+            println!(
+                "linker {COLS}x{ROWS} panes={pane_count}: cold {cold_time:?}, warm {warm_time:?}/frame, {} links, {linked} linked cells",
+                frames[0].hyperlinks.len()
+            );
+            // Generous so unoptimized CI builds stay green; release is far lower.
+            assert!(
+                warm_time < std::time::Duration::from_millis(25),
+                "warm linker frame took {warm_time:?}"
+            );
+        }
     }
 
     #[test]

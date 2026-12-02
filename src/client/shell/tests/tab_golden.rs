@@ -108,11 +108,19 @@ fn upstream_tab_row_capture() -> String {
 /// and off: the frame through the final sync-output end as hex (64 bytes per
 /// line), then the bytes after it on an `after_sync` line.
 fn host_bytes_capture() -> String {
+    host_bytes_capture_with(&crate::config::ApolloUiConfig::default())
+}
+
+/// `host_bytes_capture` with `[apollo.ui]` applied to a client that owns the
+/// composed shell, so the frame writer sees the real pane rects.
+fn host_bytes_capture_with(ui: &crate::config::ApolloUiConfig) -> String {
     let mut out = String::new();
     for mouse in [true, false] {
         let mut state = tab_state(12, mouse, TabBarPositionConfig::Top);
         let frame = state.compose(COLS, ROWS).expect("host frame");
         let mut client = crate::client::state::ClientState::test_new();
+        client.shell = Some(state);
+        crate::client::config_reload::apply_apollo_ui(&mut client, ui);
         client.shell_mouse_capture_preference = mouse;
         client.mouse_capture_active = mouse;
         client.repaint_pending = true;
@@ -197,6 +205,27 @@ fn windows_host_bytes_drop_only_the_after_sync_anchor() {
 #[test]
 fn unset_keys_match_v095_tab_rows() {
     check("v095_tab_rows.txt", upstream_tab_row_capture())
+}
+
+/// With nothing to link, setting `link_detect` sends the same host bytes:
+/// detection only ever adds OSC 8 around detected text.
+#[test]
+fn link_detect_without_links_matches_v095_host_bytes() {
+    for link_detect in [
+        crate::config::LinkDetectConfig::Off,
+        crate::config::LinkDetectConfig::Urls,
+        crate::config::LinkDetectConfig::UrlsAndPaths,
+    ] {
+        let ui = crate::config::ApolloUiConfig {
+            link_detect,
+            ..Default::default()
+        };
+        check_with(
+            "v095_host_bytes.txt",
+            host_bytes_capture_with(&ui),
+            |golden| host_bytes_for_platform(golden, cfg!(windows)),
+        );
+    }
 }
 
 #[test]

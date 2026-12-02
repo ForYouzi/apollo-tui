@@ -31,4 +31,9 @@ impl ClientShellState {
             })
             .collect()
     }
+
+    /// Chrome rects from the last composition that host links must not touch.
+    pub(crate) fn link_covered(&self) -> &[Rect] {
+        &self.hits.link_covered
+    }
 }

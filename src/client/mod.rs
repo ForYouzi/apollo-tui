@@ -27,8 +27,6 @@ mod frame_output;
 #[cfg(test)]
 mod frame_output_tests;
 mod handshake;
-// shortcut: host links are wired into the frame writer in T10; drop this allow there.
-#[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod host_links;
 mod image_files;
 mod input;
@@ -497,7 +495,8 @@ async fn run_client_loop(
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
         host_hyperlinks: config.apollo_ui.host_hyperlinks,
-        host_link_cache: None,
+        host_linker: None,
+        host_link_events: None,
     };
     let mut federated = endpoint_catalog.has_enabled_ssh();
     if let Some(shell) = state.shell.as_mut() {
@@ -537,6 +536,8 @@ async fn run_client_loop(
 
     // Channel for events from the resize and server reader threads.
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<ClientLoopEvent>(256);
+    state.host_link_events = Some(event_tx.clone());
+    config_reload::apply_apollo_ui(&mut state, &config.apollo_ui);
     let (supervisor_tx, mut supervisor_rx) =
         tokio::sync::mpsc::channel::<endpoint::EndpointSupervisorEvent>(64);
     // Keep Windows console draining independent of server-frame backpressure.

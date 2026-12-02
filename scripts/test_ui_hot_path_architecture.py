@@ -15,6 +15,21 @@ APP_SERVER_SOURCES = (
     *sorted((PROJECT_ROOT / "src" / "app").rglob("*.rs")),
     *sorted((PROJECT_ROOT / "src" / "server").rglob("*.rs")),
 )
+# apollo host links: the client frame writer and everything it calls per
+# frame. Filesystem checks belong to host_links/worker.rs alone.
+CLIENT_FRAME_SOURCES = (
+    PROJECT_ROOT / "src" / "client" / "state.rs",
+    PROJECT_ROOT / "src" / "client" / "host_links" / "mod.rs",
+    PROJECT_ROOT / "src" / "client" / "host_links" / "scan.rs",
+    PROJECT_ROOT / "src" / "client" / "host_links" / "cache.rs",
+    PROJECT_ROOT / "src" / "client" / "shell" / "link_panes.rs",
+)
+FILESYSTEM_CALLS = (
+    (re.compile(r"\bstd::fs\b"), "filesystem access on the client frame path"),
+    (re.compile(r"\.exists\s*\("), "path existence check on the client frame path"),
+    (re.compile(r"\bmetadata\s*\("), "path metadata on the client frame path"),
+    (re.compile(r"\bcanonicalize\s*\("), "path canonicalization on the client frame path"),
+)
 TEST_MODULE = re.compile(r"(?m)^#\[cfg\(test\)\]\s*\nmod\s+\w+\s*\{")
 INPUT_STATE_CALL = re.compile(r"(?:\.|::)input_state\b")
 KEYBOARD_STATE_ANSI_CALL = re.compile(
@@ -203,6 +218,41 @@ fn render() { TerminalRuntime::input_state; }
         for source, pattern in cases:
             with self.subTest(source=source):
                 self.assertRegex(production_code(source), pattern)
+
+    def test_client_frame_path_avoids_filesystem(self) -> None:
+        self.assertTrue(all(path.exists() for path in CLIENT_FRAME_SOURCES))
+        self.assertNotIn(
+            PROJECT_ROOT / "src" / "client" / "host_links" / "worker.rs",
+            CLIENT_FRAME_SOURCES,
+        )
+        violations = find_violations(CLIENT_FRAME_SOURCES, FILESYSTEM_CALLS)
+
+        self.assertEqual(
+            violations,
+            [],
+            "Client frame code must leave filesystem checks to the link worker:\n"
+            + "\n".join(violations),
+        )
+
+    def test_scanner_catches_fs_call_in_frame_path(self) -> None:
+        cases = (
+            "fn apply() { std::fs::read(path); }",
+            "use std::fs;",
+            "fn apply() { path.exists(); }",
+            "fn apply() { std::fs::symlink_metadata(path); }",
+            "fn apply() { path.metadata(); }",
+            "fn apply() { path.canonicalize(); }",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                code = production_code(source)
+                self.assertTrue(
+                    any(pattern.search(code) for pattern, _ in FILESYSTEM_CALLS),
+                    source,
+                )
+        test_only = "#[cfg(test)]\nmod tests {\n    fn t() { std::fs::write(p, b); }\n}\n"
+        code = production_code(test_only)
+        self.assertFalse(any(pattern.search(code) for pattern, _ in FILESYSTEM_CALLS))
 
     def test_scanner_catches_imported_process_query(self) -> None:
         source = "fn render() { foreground_job(pid); }"

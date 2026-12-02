@@ -805,7 +805,11 @@ fn absorbed_host_link_paths_report_changes_once() {
         "without a cache there is nothing to repaint"
     );
     let (tx, _rx) = std::sync::mpsc::sync_channel(4);
-    state.host_link_cache = Some(host_links::PathCache::new(tx));
+    state.host_linker = Some(host_links::HostLinker::new(
+        crate::config::LinkDetectConfig::UrlsAndPaths,
+        None,
+        Some(host_links::PathCache::new(tx)),
+    ));
     assert!(state.absorb_host_link_paths(vec![("/a".into(), true)]));
     assert!(
         !state.absorb_host_link_paths(vec![("/a".into(), true)]),
@@ -816,14 +820,35 @@ fn absorbed_host_link_paths_report_changes_once() {
         !state.repaint_pending,
         "the loop presents a diffed frame, not a full repaint"
     );
-    assert_eq!(
-        state
-            .host_link_cache
-            .as_mut()
-            .unwrap()
-            .lookup(std::path::Path::new("/a"), std::time::Instant::now()),
-        host_links::Lookup::Exists(false)
+    assert!(
+        !state.absorb_host_link_paths(vec![("/a".into(), false)]),
+        "the new answer was stored"
     );
+}
+
+#[test]
+fn apply_apollo_ui_switches_link_detect_live() {
+    let mut state = ClientState::test_new();
+    let mut ui = crate::config::ApolloUiConfig {
+        link_detect: crate::config::LinkDetectConfig::Urls,
+        ..Default::default()
+    };
+    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
+    assert_eq!(
+        state.host_linker.as_ref().map(|linker| linker.mode()),
+        Some(crate::config::LinkDetectConfig::Urls)
+    );
+    assert!(state.repaint_pending);
+    state.repaint_pending = false;
+    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
+    assert!(!state.repaint_pending, "an unchanged mode keeps the linker");
+    ui.link_detect = crate::config::LinkDetectConfig::Off;
+    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
+    assert!(
+        state.host_linker.is_none(),
+        "off drops the linker and its worker"
+    );
+    assert!(state.repaint_pending);
 }
 
 #[test]

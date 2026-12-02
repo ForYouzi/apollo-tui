@@ -100,6 +100,15 @@ pub(super) fn apply_apollo_ui(state: &mut ClientState, ui: &crate::config::Apoll
         state.host_hyperlinks = ui.host_hyperlinks;
         state.request_repaint();
     }
+    let link_detect = state
+        .host_linker
+        .as_ref()
+        .map_or(crate::config::LinkDetectConfig::Off, |linker| linker.mode());
+    if link_detect != ui.link_detect {
+        state.host_linker =
+            host_links::HostLinker::for_mode(ui.link_detect, state.host_link_events.as_ref());
+        state.request_repaint();
+    }
 }
 
 /// Reloads the local client keys in place and returns the live `[apollo.ui]`

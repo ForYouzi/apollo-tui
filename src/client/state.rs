@@ -82,8 +82,10 @@ pub(super) struct ClientState {
     pub(super) shell: Option<shell::ClientShellState>,
     /// `[apollo.ui] host_hyperlinks`: whether pane OSC 8 reaches the host under mouse capture.
     pub(super) host_hyperlinks: crate::config::HostHyperlinksConfig,
-    /// Path existence answers for `link_detect = "urls_and_paths"`; `None` while off.
-    pub(super) host_link_cache: Option<host_links::PathCache>,
+    /// `[apollo.ui] link_detect`; `None` while off, so stock frames are untouched.
+    pub(super) host_linker: Option<host_links::HostLinker>,
+    /// Where the `apollo-link-stat` worker reports; set by the client loop.
+    pub(super) host_link_events: Option<tokio::sync::mpsc::Sender<ClientLoopEvent>>,
 }
 
 impl Drop for ClientState {
@@ -148,7 +150,8 @@ impl ClientState {
                 shell::ClientShellConfig::from_config(&crate::config::Config::default()),
             )),
             host_hyperlinks: Default::default(),
-            host_link_cache: None,
+            host_linker: None,
+            host_link_events: None,
         }
     }
 
@@ -157,9 +160,36 @@ impl ClientState {
         &mut self,
         results: Vec<(std::path::PathBuf, bool)>,
     ) -> bool {
-        self.host_link_cache
+        self.host_linker
             .as_mut()
-            .is_some_and(|cache| cache.absorb(results, std::time::Instant::now()))
+            .is_some_and(|linker| linker.absorb(results, std::time::Instant::now()))
+    }
+
+    /// The host link policy shared by pane OSC 8 and detected links.
+    fn host_links_allowed(&self) -> bool {
+        !self.shell_mouse_capture_preference
+            || self.host_hyperlinks == crate::config::HostHyperlinksConfig::Always
+    }
+
+    /// True when a retained patch would change detected links, which the
+    /// encoder's patch path cannot carry; the caller composes instead.
+    fn patch_changes_host_links(&mut self, patch: &shell::ClientComposedSurfacePatch) -> bool {
+        if !self.host_links_allowed() {
+            return false;
+        }
+        let (Some(linker), Some(shell), Some(last)) = (
+            self.host_linker.as_mut(),
+            self.shell.as_ref(),
+            self.blit_encoder.last_frame(),
+        ) else {
+            return false;
+        };
+        linker.patch_needs_compose(
+            last,
+            &patch.rows,
+            &shell.link_panes(),
+            std::time::Instant::now(),
+        )
     }
 
     pub(super) fn request_repaint(&mut self) {
@@ -342,11 +372,23 @@ impl ClientState {
         &mut self,
         patch: shell::ClientComposedSurfacePatch,
     ) -> io::Result<bool> {
+        self.present_surface_patch_to(&mut io::stdout(), patch)
+    }
+
+    pub(super) fn present_surface_patch_to(
+        &mut self,
+        writer: &mut impl io::Write,
+        patch: shell::ClientComposedSurfacePatch,
+    ) -> io::Result<bool> {
         if self.presentation_frozen
             || self.repaint_pending
             || (self.kitty_graphics_enabled && !self.pending_native_cleanup.is_empty())
         {
             crate::render_prof::event("client_surface_patch.fallback.repaint");
+            return Ok(false);
+        }
+        if self.patch_changes_host_links(&patch) {
+            crate::render_prof::event("client_surface_patch.fallback.host_links");
             return Ok(false);
         }
         let rows = if self.draw_host_cursor {
@@ -372,9 +414,8 @@ impl ClientState {
         crate::render_prof::duration_since("client_surface_patch.encode", encode_started);
         let write_started = crate::render_prof::timer();
         if !encoded.bytes.is_empty() {
-            let mut stdout = io::stdout();
-            stdout.write_all(&encoded.bytes)?;
-            stdout.flush()?;
+            writer.write_all(&encoded.bytes)?;
+            writer.flush()?;
         }
         crate::render_prof::duration_since("client_surface_patch.write", write_started);
         let committed = self.blit_encoder.commit_patch(&rows, patch.cursor, encoded);
@@ -583,10 +624,19 @@ impl ClientState {
         } = frame_data.into();
         // With capture enabled, host OSC 8 can intercept Ctrl-click before plugins.
         // Keep semantic links internally and restore native links when capture is off.
-        if self.shell_mouse_capture_preference
-            && self.host_hyperlinks != crate::config::HostHyperlinksConfig::Always
-        {
+        if !self.host_links_allowed() {
             frame_data.hyperlinks.clear();
+        } else if let (Some(linker), Some(shell)) = (self.host_linker.as_mut(), self.shell.as_ref())
+        {
+            // apollo link_detect: the composed frame is final here, and both
+            // the full and the patch paths (which falls back to this writer
+            // whenever links change) reach the host through it.
+            linker.apply(
+                &mut frame_data,
+                &shell.link_panes(),
+                shell.link_covered(),
+                std::time::Instant::now(),
+            );
         }
         let frame_data = if self.draw_host_cursor {
             render_ansi::frame_with_drawn_cursor(frame_data)
