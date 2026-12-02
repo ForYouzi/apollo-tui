@@ -129,33 +129,46 @@ pub(super) fn read_optional_config(path: &Path) -> std::io::Result<Option<String
 
 impl Config {
     pub fn load() -> LoadedConfig {
-        let path = config_path();
-        let content = match read_optional_config(&path) {
-            Ok(Some(content)) => content,
-            Ok(None) => {
-                return LoadedConfig {
-                    config: Self::default(),
+        load_with_content().0
+    }
+}
+
+/// The startup load plus the exact text it parsed (`None` when no file was
+/// read), so callers never read the file a second time.
+fn load_with_content() -> (LoadedConfig, Option<String>) {
+    let path = config_path();
+    let content = match read_optional_config(&path) {
+        Ok(Some(content)) => content,
+        Ok(None) => {
+            return (
+                LoadedConfig {
+                    config: Config::default(),
                     diagnostics: Vec::new(),
                     invalid_sections: Vec::new(),
-                };
-            }
-            Err(err) => {
-                warn!(err = %err, "config read error, using defaults");
-                return LoadedConfig {
-                    config: Self::default(),
+                },
+                None,
+            );
+        }
+        Err(err) => {
+            warn!(err = %err, "config read error, using defaults");
+            return (
+                LoadedConfig {
+                    config: Config::default(),
                     diagnostics: vec![format!("config read error: {err}; using defaults")],
                     invalid_sections: Vec::new(),
-                };
-            }
-        };
-
-        let loaded = load_from_str(&content);
-        if crate::brand::IS_APOLLO {
-            apollo_startup(loaded, &content)
-        } else {
-            loaded
+                },
+                None,
+            );
         }
-    }
+    };
+
+    let loaded = load_from_str(&content);
+    let loaded = if crate::brand::IS_APOLLO {
+        apollo_startup(loaded, &content)
+    } else {
+        loaded
+    };
+    (loaded, Some(content))
 }
 
 /// Stock herdr's one-pass startup parse (upstream `Config::load`, unchanged).
@@ -252,28 +265,41 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
 }
 
 pub fn load_live_config() -> Result<LoadedConfig, Vec<String>> {
+    load_live_config_with_content().0
+}
+
+/// The live-reload load plus the exact text it parsed (`None` when no file
+/// was read), so callers never read the file a second time.
+fn load_live_config_with_content() -> (Result<LoadedConfig, Vec<String>>, Option<String>) {
     let path = config_path();
     let content = match read_optional_config(&path) {
         Ok(Some(content)) => content,
         Ok(None) => {
-            return Ok(LoadedConfig {
-                config: Config::default(),
-                diagnostics: Vec::new(),
-                invalid_sections: Vec::new(),
-            });
+            return (
+                Ok(LoadedConfig {
+                    config: Config::default(),
+                    diagnostics: Vec::new(),
+                    invalid_sections: Vec::new(),
+                }),
+                None,
+            );
         }
         Err(err) => {
-            return Err(vec![format!(
-                "config read error: {err}; keeping current config"
-            )]);
+            return (
+                Err(vec![format!(
+                    "config read error: {err}; keeping current config"
+                )]),
+                None,
+            );
         }
     };
     let loaded = load_live_config_from_str(&content);
-    if crate::brand::IS_APOLLO {
+    let loaded = if crate::brand::IS_APOLLO {
         apollo_live(loaded, &content)
     } else {
         loaded
-    }
+    };
+    (loaded, Some(content))
 }
 
 fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>> {
@@ -784,7 +810,7 @@ struct ApolloRoot {
 /// plus a note when it is a TOML syntax error, which stock hits too.
 fn apollo_startup(mut loaded: LoadedConfig, content: &str) -> LoadedConfig {
     if matches!(loaded.diagnostics.as_slice(), [only] if only.starts_with("config parse error:")) {
-        if content.parse::<toml::Table>().is_err() {
+        if is_toml_syntax_error(content) {
             loaded
                 .diagnostics
                 .push(APOLLO_SYNTAX_ERROR_DIAGNOSTIC.to_string());
@@ -806,7 +832,7 @@ fn apollo_live(
             Ok(loaded)
         }
         Err(mut diagnostics) => {
-            if content.parse::<toml::Table>().is_err() {
+            if is_toml_syntax_error(content) {
                 diagnostics.push(APOLLO_SYNTAX_ERROR_DIAGNOSTIC.to_string());
             }
             Err(diagnostics)
@@ -820,6 +846,14 @@ fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str
     loaded.diagnostics.retain(|diagnostic| {
         diagnostic != STOCK_APOLLO_SECTION_DIAGNOSTIC && diagnostic != STOCK_APOLLO_KEY_DIAGNOSTIC
     });
+    if let Err(err) = check_apollo_shapes(content) {
+        warn!(err = %err, "apollo config error; {fallback}");
+        loaded
+            .diagnostics
+            .push(format!("invalid apollo config: {err}; {fallback}"));
+        loaded.invalid_sections.push("apollo".to_string());
+        return;
+    }
     match deserialize_with_ignored::<ApolloRoot, _>(toml::Deserializer::new(content)) {
         Ok((root, ignored_keys)) => {
             loaded.diagnostics.extend(unknown_config_key_diagnostics(
@@ -860,9 +894,86 @@ pub fn stock_sees_only_apollo(content: &str) -> Option<String> {
         .flatten()
 }
 
-/// [`stock_sees_only_apollo`] for the file at `config_path()`.
-pub fn stock_sees_only_apollo_at_config_path() -> Option<String> {
-    stock_sees_only_apollo(&read_optional_config(&config_path()).ok()??)
+/// [`Config::load`] plus, in the apollo bin, the [`stock_sees_only_apollo`]
+/// summary of the same text it parsed.
+pub fn load_with_apollo_banner() -> (LoadedConfig, Option<String>) {
+    let (loaded, content) = load_with_content();
+    (loaded, apollo_banner(content.as_deref()))
+}
+
+/// [`load_live_config`] plus, in the apollo bin, the
+/// [`stock_sees_only_apollo`] summary of the same text it parsed.
+pub fn load_live_config_with_apollo_banner() -> (Result<LoadedConfig, Vec<String>>, Option<String>)
+{
+    let (loaded, content) = load_live_config_with_content();
+    (loaded, apollo_banner(content.as_deref()))
+}
+
+fn apollo_banner(content: Option<&str>) -> Option<String> {
+    content
+        .filter(|_| crate::brand::IS_APOLLO)
+        .and_then(stock_sees_only_apollo)
+}
+
+/// True only for a real TOML syntax error. `toml_edit` parses the document
+/// without serde, so valid TOML that serde rejects (a type error, or toml's
+/// reserved `$__toml_private_datetime` key) is not a syntax error.
+fn is_toml_syntax_error(content: &str) -> bool {
+    content.parse::<toml_edit::DocumentMut>().is_err()
+}
+
+/// Reject a wrong-shaped `[apollo]` value before serde sees it: serde would
+/// otherwise fill a struct from a sequence by position.
+fn check_apollo_shapes(content: &str) -> Result<(), String> {
+    let Ok(document) = content.parse::<toml_edit::DocumentMut>() else {
+        return Ok(());
+    };
+    let Some(apollo) = document.get("apollo") else {
+        return Ok(());
+    };
+    let apollo = expect_table(apollo, "apollo")?;
+    let Some(ui) = apollo.get("ui") else {
+        return Ok(());
+    };
+    let ui = expect_table(ui, "apollo.ui")?;
+    if let Some(icons) = ui.get("tab_icons") {
+        expect_table(icons, "apollo.ui.tab_icons")?;
+    }
+    if let Some(styles) = ui.get("tab_style") {
+        let styles = expect_table(styles, "apollo.ui.tab_style")?;
+        for name in ["active", "inactive", "activity", "bell"] {
+            if let Some(style) = styles.get(name) {
+                expect_table(style, &format!("apollo.ui.tab_style.{name}"))?;
+            }
+        }
+    }
+    for side in ["tab_bar_left", "tab_bar_right"] {
+        if let Some(pills) = ui.get(side) {
+            expect_array_of_tables(pills, &format!("apollo.ui.{side}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn expect_table<'a>(
+    item: &'a toml_edit::Item,
+    path: &str,
+) -> Result<&'a dyn toml_edit::TableLike, String> {
+    item.as_table_like()
+        .ok_or_else(|| format!("{path} must be a table"))
+}
+
+fn expect_array_of_tables(item: &toml_edit::Item, path: &str) -> Result<(), String> {
+    match item {
+        toml_edit::Item::ArrayOfTables(_) => Ok(()),
+        toml_edit::Item::Value(toml_edit::Value::Array(array)) => array
+            .iter()
+            .position(|value| !value.is_inline_table())
+            .map_or(Ok(()), |index| {
+                Err(format!("{path}[{index}] must be a table"))
+            }),
+        _ => Err(format!("{path} must be an array of tables")),
+    }
 }
 
 #[cfg(test)]
@@ -1518,6 +1629,157 @@ mouse_capture = false
             loaded.config.apollo.ui,
             super::super::apollo::ApolloUiConfig::default()
         );
+    }
+
+    const APOLLO_UI_ARRAY: &str =
+        "[ui]\nconfirm_close = false\n[apollo]\nui = [\"always\", \"urls\"]\n";
+
+    /// A sequence must not deserialize into a table by position.
+    #[test]
+    fn apollo_ui_array_is_a_broken_section_at_startup() {
+        let loaded = startup_load(APOLLO_UI_ARRAY);
+
+        assert!(!loaded.config.ui.confirm_close);
+        assert_eq!(loaded.invalid_sections, vec!["apollo"]);
+        assert_eq!(
+            loaded.diagnostics,
+            vec!["invalid apollo config: apollo.ui must be a table; using default apollo settings"]
+        );
+        assert_eq!(
+            loaded.config.apollo.ui,
+            super::super::apollo::ApolloUiConfig::default()
+        );
+    }
+
+    #[test]
+    fn apollo_ui_array_is_a_broken_section_on_live_reload() {
+        let loaded = live_apollo(APOLLO_UI_ARRAY).unwrap();
+
+        assert!(!loaded.config.ui.confirm_close);
+        assert_eq!(loaded.invalid_sections, vec!["apollo"]);
+        assert_eq!(
+            loaded.diagnostics,
+            vec![
+                "invalid apollo config: apollo.ui must be a table; keeping current apollo settings"
+            ]
+        );
+    }
+
+    #[test]
+    fn apollo_tables_reject_every_wrong_shape_with_its_key_path() {
+        for (content, path) in [
+            ("apollo = [\"x\"]\n", "apollo must be a table"),
+            (
+                "[apollo.ui]\ntab_icons = [\"a\"]\n",
+                "apollo.ui.tab_icons must be a table",
+            ),
+            (
+                "[apollo.ui]\ntab_style = [\"a\"]\n",
+                "apollo.ui.tab_style must be a table",
+            ),
+            (
+                "[apollo.ui.tab_style]\nactive = [\"#fff\", \"#000\", true]\n",
+                "apollo.ui.tab_style.active must be a table",
+            ),
+            (
+                "[apollo.ui.tab_style]\nbell = [\"#fff\"]\n",
+                "apollo.ui.tab_style.bell must be a table",
+            ),
+            (
+                "[apollo.ui]\ntab_bar_left = { type = \"session\" }\n",
+                "apollo.ui.tab_bar_left must be an array of tables",
+            ),
+            (
+                "[apollo.ui]\ntab_bar_right = [[\"text\", \"x\"]]\n",
+                "apollo.ui.tab_bar_right[0] must be a table",
+            ),
+        ] {
+            let loaded = startup_load(content);
+            assert_eq!(
+                loaded.diagnostics,
+                vec![format!(
+                    "invalid apollo config: {path}; using default apollo settings"
+                )],
+                "{content}"
+            );
+            assert_eq!(loaded.invalid_sections, vec!["apollo"], "{content}");
+        }
+    }
+
+    /// toml's serde layer rejects this reserved key name inside a stock type
+    /// error file, but the TOML itself is valid: stock's type error stands
+    /// and there is no syntax note.
+    const STOCK_TYPE_ERROR_WITH_MAGIC_KEY: &str =
+        "[ui]\nconfirm_close = 1\n[x]\n\"$__toml_private_datetime\" = 1\n";
+
+    #[test]
+    fn stock_type_error_beside_a_magic_datetime_key_has_no_syntax_note() {
+        let stock = load_from_str(STOCK_TYPE_ERROR_WITH_MAGIC_KEY);
+        let loaded = startup_load(STOCK_TYPE_ERROR_WITH_MAGIC_KEY);
+
+        assert!(stock.diagnostics[0].starts_with("config parse error:"));
+        assert_eq!(loaded.diagnostics, stock.diagnostics);
+    }
+
+    #[test]
+    fn magic_datetime_key_alone_matches_stock() {
+        let content = "\"$__toml_private_datetime\" = 1\n";
+        assert_eq!(
+            startup_load(content).diagnostics,
+            load_from_str(content).diagnostics
+        );
+    }
+
+    #[test]
+    fn live_reload_failure_on_valid_toml_has_no_syntax_note() {
+        let content = "[ui]\nconfirm_close = false\n\"$__toml_private_datetime\" = 1\n";
+        let stock = load_live_config_from_str(content);
+        let loaded = live_apollo(content);
+
+        match (stock, loaded) {
+            (Err(stock), Err(loaded)) => assert_eq!(loaded, stock),
+            (Ok(stock), Ok(loaded)) => assert_eq!(loaded.diagnostics, stock.diagnostics),
+            (stock, loaded) => panic!("stock {stock:?} vs apollo {loaded:?}"),
+        }
+    }
+
+    #[test]
+    fn syntax_note_comes_only_from_a_toml_syntax_error() {
+        assert!(is_toml_syntax_error("[ui]\nconfirm_close = \n"));
+        assert!(is_toml_syntax_error("a = 1\na = 2\n"));
+        assert!(!is_toml_syntax_error(STOCK_TYPE_ERROR_WITH_MAGIC_KEY));
+        assert!(!is_toml_syntax_error("[ui]\nconfirm_close = 1\n"));
+    }
+
+    /// The banner's expected summary comes from the same buffer the load
+    /// parsed, never from a second read of the file.
+    #[test]
+    fn load_with_apollo_banner_reads_the_file_once() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "herdr-config-apollo-banner-once-{}-{}.toml",
+            env!("CARGO_BIN_NAME"),
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "[ui]\nconfirm_close = false\n[apollo.ui]\nlink_detect = \"urls\"\n",
+        )
+        .unwrap();
+        std::env::set_var(CONFIG_PATH_ENV_VAR, &path);
+        let (startup, startup_banner) = load_with_apollo_banner();
+        let (live, live_banner) = load_live_config_with_apollo_banner();
+        // The summary names the file, so build it while the temp path is set.
+        let expected = crate::brand::IS_APOLLO
+            .then(|| config_diagnostic_summary(&[STOCK_APOLLO_SECTION_DIAGNOSTIC.to_string()]))
+            .flatten();
+        std::env::remove_var(CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_file(path);
+
+        assert_eq!(startup_banner, expected);
+        assert_eq!(live_banner, expected);
+        assert!(!startup.config.ui.confirm_close);
+        assert!(!live.unwrap().config.ui.confirm_close);
     }
 
     #[test]

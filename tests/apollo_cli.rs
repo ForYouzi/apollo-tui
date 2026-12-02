@@ -185,6 +185,9 @@ const STOCK_PARITY_CONFIGS: &[&str] = &[
     "[ui]\nconfirm_close = 1\n[apollo.ui]\n",
     "[ui]\nconfirm_close = false\n[apollo.ui]\ntab_label = \"\"\"\n[ui]\nconfirm_close = 1\n\"\"\"\n",
     "[ui]\nnote = \"\"\"\n[apollo.ui]\n\"\"\"\nconfirm_close = \n",
+    "[ui]\nconfirm_close = false\n[apollo]\nui = [\"always\", \"urls\"]\n",
+    "\"$__toml_private_datetime\" = 1\n",
+    "[ui]\nconfirm_close = 1\n[x]\n\"$__toml_private_datetime\" = 1\n",
 ];
 
 /// What stock herdr 0.9.5 prints for a parseable file whose only issue is
@@ -233,4 +236,35 @@ fn herdr_bin_config_check_matches_installed_stock_herdr() {
         let _ = std::fs::remove_dir_all(ours_root);
         let _ = std::fs::remove_dir_all(stock_root);
     }
+}
+
+#[test]
+fn config_check_rejects_an_array_as_the_apollo_ui_table() {
+    let root = temp_root("check-ui-array");
+    let (code, stdout) = config_check(
+        &root,
+        "[ui]\nconfirm_close = false\n[apollo]\nui = [\"always\", \"urls\"]\n",
+    );
+    assert_eq!(
+        (code, stdout.as_str()),
+        (
+            Some(1),
+            "config: issues found\ninvalid apollo config: apollo.ui must be a table; using default apollo settings\n"
+        )
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Valid TOML that stock fails on a type error gets no syntax note.
+#[test]
+fn config_check_adds_no_syntax_note_to_a_stock_type_error() {
+    let root = temp_root("check-magic-key");
+    let (code, stdout) = config_check(
+        &root,
+        "[ui]\nconfirm_close = 1\n[x]\n\"$__toml_private_datetime\" = 1\n",
+    );
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(stdout.ends_with("; using defaults\n"), "{stdout}");
+    assert!(!stdout.contains("syntax error"), "{stdout}");
+    let _ = std::fs::remove_dir_all(root);
 }

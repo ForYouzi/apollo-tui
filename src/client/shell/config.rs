@@ -124,8 +124,21 @@ impl ClientShellState {
     }
 
     pub(crate) fn reload_client_config(&mut self) {
-        self.config.refresh_apollo_annotated_endpoint_diagnostic();
-        match crate::config::load_live_config() {
+        self.apply_reloaded_client_config(crate::config::load_live_config_with_apollo_banner());
+    }
+
+    /// Apply one live load. `apollo_banner` was computed from the same text
+    /// the load parsed, so the annotation can never follow a later file.
+    pub(crate) fn apply_reloaded_client_config(
+        &mut self,
+        (loaded, apollo_banner): (
+            Result<crate::config::LoadedConfig, Vec<String>>,
+            Option<String>,
+        ),
+    ) {
+        self.config
+            .set_apollo_annotated_endpoint_diagnostic(apollo_banner);
+        match loaded {
             Ok(loaded) => {
                 let agent_panel_sort = self.config.agent_panel_sort;
                 let diagnostics = self.config.apply_live_config(
@@ -216,18 +229,21 @@ impl ClientShellConfig {
     }
 
     /// apollo: allow annotating the local endpoint's `[apollo]`-only banner.
-    /// `local_process` is false in a remote client or bridge process.
-    pub(crate) fn with_apollo_banner_check(mut self, local_process: bool) -> Self {
+    /// `local_process` is false in a remote client or bridge process;
+    /// `apollo_banner` comes from the same load as this config.
+    pub(crate) fn with_apollo_banner_check(
+        mut self,
+        local_process: bool,
+        apollo_banner: Option<String>,
+    ) -> Self {
         self.apollo_banner_local_process = local_process;
-        self.refresh_apollo_annotated_endpoint_diagnostic();
+        self.set_apollo_annotated_endpoint_diagnostic(apollo_banner);
         self
     }
 
-    pub(super) fn refresh_apollo_annotated_endpoint_diagnostic(&mut self) {
-        self.apollo_annotated_endpoint_diagnostic = (crate::brand::IS_APOLLO
-            && self.apollo_banner_local_process)
-            .then(crate::config::stock_sees_only_apollo_at_config_path)
-            .flatten();
+    pub(super) fn set_apollo_annotated_endpoint_diagnostic(&mut self, banner: Option<String>) {
+        self.apollo_annotated_endpoint_diagnostic =
+            banner.filter(|_| crate::brand::IS_APOLLO && self.apollo_banner_local_process);
     }
 
     pub(crate) fn with_startup_config_diagnostic(mut self, diagnostic: Option<String>) -> Self {

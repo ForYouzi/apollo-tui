@@ -57,12 +57,18 @@ fn stock_summary() -> String {
 
 /// A shell built the way the client builds it at startup.
 fn shell(local_process: bool) -> ClientShellState {
-    let loaded = Config::load();
+    shell_from(crate::config::load_with_apollo_banner(), local_process)
+}
+
+fn shell_from(
+    (loaded, apollo_banner): (crate::config::LoadedConfig, Option<String>),
+    local_process: bool,
+) -> ClientShellState {
     let config = ClientShellConfig::from_config(&loaded.config)
         .with_startup_config_diagnostic(crate::config::config_diagnostic_summary(
             &loaded.diagnostics,
         ))
-        .with_apollo_banner_check(local_process);
+        .with_apollo_banner_check(local_process, apollo_banner);
     let mut state = ClientShellState::new(config);
     state.set_pane_surface(surface());
     state
@@ -188,6 +194,41 @@ fn reload_that_adds_a_typo_drops_the_annotation() {
 
     config.write(APOLLO_ONLY);
     state.reload_client_config();
+
+    assert_annotated_in_apollo(&state, &summary);
+}
+
+/// The annotation follows the content the reload parsed (A), not a later
+/// read of the file (B).
+#[test]
+fn reload_annotation_follows_the_parsed_content_not_a_later_file() {
+    let config = TempConfig::new("toctou-reload", APOLLO_AND_TYPO);
+    let mut state = shell(true);
+    let summary = stock_summary();
+    set_endpoint_diagnostic(&mut state, &summary);
+    assert_unchanged(&state, &summary);
+
+    config.write(APOLLO_ONLY);
+    let loaded = crate::config::load_live_config_with_apollo_banner();
+    config.write(APOLLO_AND_TYPO);
+    state.apply_reloaded_client_config(loaded);
+    assert_annotated_in_apollo(&state, &summary);
+
+    let loaded = crate::config::load_live_config_with_apollo_banner();
+    config.write(APOLLO_ONLY);
+    state.apply_reloaded_client_config(loaded);
+    assert_unchanged(&state, &summary);
+}
+
+#[test]
+fn startup_annotation_follows_the_parsed_content_not_a_later_file() {
+    let config = TempConfig::new("toctou-startup", APOLLO_ONLY);
+    let loaded = crate::config::load_with_apollo_banner();
+    config.write(APOLLO_AND_TYPO);
+    let mut state = shell_from(loaded, true);
+    let summary = stock_summary();
+
+    set_endpoint_diagnostic(&mut state, &summary);
 
     assert_annotated_in_apollo(&state, &summary);
 }
