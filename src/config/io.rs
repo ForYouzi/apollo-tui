@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use tracing::warn;
-
 use super::{model::LoadedConfig, Config, CONFIG_PATH_ENV_VAR};
 
 const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
@@ -28,10 +26,30 @@ pub fn app_dir_name() -> &'static str {
 }
 
 pub fn config_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
-        return PathBuf::from(dir).join(app_dir_name());
+    config_dir_named(app_dir_name())
+}
+
+/// herdr's own config dir, found the way stock herdr finds it (release name).
+pub(super) fn herdr_config_dir() -> PathBuf {
+    // Unit tests never read the developer's real herdr config.
+    #[cfg(all(test, not(windows)))]
+    if std::env::var_os("XDG_CONFIG_HOME").is_some_and(|dir| !is_test_temp(Path::new(&dir))) {
+        return std::env::temp_dir().join("herdr");
     }
-    platform_config_dir()
+    config_dir_named("herdr")
+}
+
+/// A path under the temp dirs a unit test may own.
+#[cfg(all(test, not(windows)))]
+pub(super) fn is_test_temp(path: &Path) -> bool {
+    path.starts_with("/tmp") || path.starts_with(std::env::temp_dir())
+}
+
+fn config_dir_named(name: &str) -> PathBuf {
+    if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
+        return PathBuf::from(dir).join(name);
+    }
+    platform_config_dir(name)
 }
 
 pub fn state_dir() -> PathBuf {
@@ -42,27 +60,28 @@ pub fn state_dir() -> PathBuf {
 }
 
 #[cfg(windows)]
-fn platform_config_dir() -> PathBuf {
+fn platform_config_dir(name: &str) -> PathBuf {
     if let Ok(dir) = std::env::var("APPDATA") {
-        return PathBuf::from(dir).join(app_dir_name());
+        return PathBuf::from(dir).join(name);
     }
     if let Ok(profile) = std::env::var("USERPROFILE") {
         return PathBuf::from(profile)
             .join("AppData")
             .join("Roaming")
-            .join(app_dir_name());
+            .join(name);
     }
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(format!(".config/{}", app_dir_name()));
+        return PathBuf::from(home).join(format!(".config/{name}"));
     }
-    std::env::temp_dir().join(app_dir_name())
+    std::env::temp_dir().join(name)
 }
 
-/// Unit tests never fall back to the developer's real app dirs under HOME;
-/// without XDG overrides they use the temp-dir fallback below.
+/// Unit tests never fall back to the developer's real dirs under HOME: only a
+/// temp HOME a test made counts; otherwise they use the temp-dir fallback.
 #[cfg(all(test, not(windows)))]
 fn home_dir() -> Option<PathBuf> {
-    None
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    is_test_temp(&home).then_some(home)
 }
 
 #[cfg(all(not(test), not(windows)))]
@@ -71,11 +90,11 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn platform_config_dir() -> PathBuf {
+fn platform_config_dir(name: &str) -> PathBuf {
     if let Some(home) = home_dir() {
-        home.join(format!(".config/{}", app_dir_name()))
+        home.join(format!(".config/{name}"))
     } else {
-        std::env::temp_dir().join(app_dir_name())
+        std::env::temp_dir().join(name)
     }
 }
 
@@ -157,7 +176,7 @@ fn stock_roots() -> Vec<PathBuf> {
 /// followed to their targets, and a missing tail appended. The flag is set
 /// when a dangling link was followed. `None` on a link loop.
 #[cfg(unix)]
-fn resolve_path(path: &Path, depth: u8) -> Option<(PathBuf, bool)> {
+pub(super) fn resolve_path(path: &Path, depth: u8) -> Option<(PathBuf, bool)> {
     if depth > 32 {
         return None;
     }
@@ -321,57 +340,28 @@ pub(super) fn read_optional_config(path: &Path) -> std::io::Result<Option<String
 }
 
 impl Config {
+    /// Startup config: herdr's base layer under apollo's overlay.
     pub fn load() -> LoadedConfig {
-        let path = config_path();
-        let content = match read_optional_config(&path) {
-            Ok(Some(content)) => content,
-            Ok(None) => {
-                return LoadedConfig {
-                    config: Self::default(),
-                    diagnostics: Vec::new(),
-                    invalid_sections: Vec::new(),
-                };
-            }
-            Err(err) => {
-                warn!(err = %err, "config read error, using defaults");
-                return LoadedConfig {
-                    config: Self::default(),
-                    diagnostics: vec![format!("config read error: {err}; using defaults")],
-                    invalid_sections: Vec::new(),
-                };
-            }
-        };
-
-        match deserialize_with_ignored::<Config, _>(toml::Deserializer::new(&content)) {
-            Ok((config, ignored_keys)) => {
-                let (unknown_sections, mut diagnostics) =
-                    unknown_top_level_sections_from_str(&content);
-                diagnostics.extend(unknown_config_key_diagnostics(
-                    ignored_keys
-                        .into_iter()
-                        .filter(|path| {
-                            !matches!(path.as_slice(), [ConfigKeyPathSegment::Key(key)] if unknown_sections.contains(key))
-                        })
-                        .collect(),
-                    None,
-                ));
-                diagnostics.extend(config.collect_diagnostics());
-                LoadedConfig {
-                    config,
-                    diagnostics,
-                    invalid_sections: Vec::new(),
-                }
-            }
-            Err(err) => {
-                warn!(err = %err, "config parse error, using defaults");
-                LoadedConfig {
-                    config: Self::default(),
-                    diagnostics: vec![format!("config parse error: {err}; using defaults")],
-                    invalid_sections: Vec::new(),
-                }
-            }
-        }
+        super::layers::load_merged()
     }
+}
+
+/// Validates one layer's text on its own: `Err` if it does not parse or
+/// deserialize; else its unknown-key diagnostics.
+pub(super) fn layer_diagnostics(content: &str) -> Result<Vec<String>, String> {
+    let (_, ignored_keys) = deserialize_with_ignored::<Config, _>(toml::Deserializer::new(content))
+        .map_err(|err| err.to_string())?;
+    let (unknown_sections, mut diagnostics) = unknown_top_level_sections_from_str(content);
+    diagnostics.extend(unknown_config_key_diagnostics(
+        ignored_keys
+            .into_iter()
+            .filter(|path| {
+                !matches!(path.as_slice(), [ConfigKeyPathSegment::Key(key)] if unknown_sections.contains(key))
+            })
+            .collect(),
+        None,
+    ));
+    Ok(diagnostics)
 }
 
 pub(super) fn resolve_config_relative_path(path: &Path) -> PathBuf {
@@ -425,6 +415,15 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
         }
     } else if diagnostics
         .iter()
+        .any(|diagnostic| diagnostic.contains("skipping this file"))
+    {
+        if read_error {
+            " unreadable; skipping it"
+        } else {
+            " invalid; skipping it"
+        }
+    } else if diagnostics
+        .iter()
         .all(|diagnostic| diagnostic.starts_with("unknown config key "))
     {
         " has unknown keys"
@@ -438,26 +437,13 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
     ))
 }
 
+/// Live reload: every present layer must load on its own, or the current
+/// config is kept.
 pub fn load_live_config() -> Result<LoadedConfig, Vec<String>> {
-    let path = config_path();
-    let content = match read_optional_config(&path) {
-        Ok(Some(content)) => content,
-        Ok(None) => {
-            return Ok(LoadedConfig {
-                config: Config::default(),
-                diagnostics: Vec::new(),
-                invalid_sections: Vec::new(),
-            });
-        }
-        Err(err) => {
-            return Err(vec![format!(
-                "config read error: {err}; keeping current config"
-            )]);
-        }
-    };
-    load_live_config_from_str(&content)
+    super::layers::load_live_merged()
 }
 
+#[cfg(test)]
 fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>> {
     let value = content
         .parse::<toml::Value>()
@@ -468,7 +454,12 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
                 .to_string(),
         ]
     })?;
+    load_live_config_from_table(table)
+}
 
+pub(super) fn load_live_config_from_table(
+    table: &toml::map::Map<String, toml::Value>,
+) -> Result<LoadedConfig, Vec<String>> {
     let mut config = Config::default();
     let mut diagnostics = unknown_top_level_section_diagnostics(table);
     diagnostics.extend(unknown_top_level_config_key_diagnostics(table));
@@ -1326,6 +1317,26 @@ mod tests {
         assert_eq!(
             config_diagnostic_summary(&reload).as_deref(),
             Some("config.toml unreadable; keeping current config; apollo config check")
+        );
+    }
+
+    #[test]
+    fn config_diagnostic_summary_reports_skipped_layer() {
+        let skipped = vec![
+            "config parse error: /x/herdr/config.toml: TOML parse error; skipping this file"
+                .to_string(),
+        ];
+        assert_eq!(
+            config_diagnostic_summary(&skipped).as_deref(),
+            Some("config.toml invalid; skipping it; apollo config check")
+        );
+        let unreadable = vec![
+            "config read error: /x/herdr/config.toml: permission denied; skipping this file"
+                .to_string(),
+        ];
+        assert_eq!(
+            config_diagnostic_summary(&unreadable).as_deref(),
+            Some("config.toml unreadable; skipping it; apollo config check")
         );
     }
 

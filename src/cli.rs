@@ -214,10 +214,12 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
         );
         return Ok(1);
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if let Err(err) =
+        crate::config::update_file_at(&path, "update channel", |_| Ok(updated.clone()))
+    {
+        eprintln!("{err}");
+        return Ok(1);
     }
-    std::fs::write(&path, updated)?;
     println!(
         "Herdr update channel set to {channel} in {}.",
         path.display()
@@ -317,14 +319,23 @@ fn config_check(args: &[String]) -> std::io::Result<i32> {
         }
     }
 
-    let diagnostics = crate::config::Config::load().diagnostics;
+    let (loaded, layers) = crate::config::load_with_layers();
+    let diagnostics = loaded.diagnostics;
     if diagnostics.is_empty() {
         println!("config: ok");
     } else {
         println!("config: issues found");
-        for diagnostic in &diagnostics {
-            println!("{diagnostic}");
-        }
+    }
+    for layer in &layers {
+        let state = match &layer.state {
+            crate::config::LayerState::Missing => "missing",
+            crate::config::LayerState::Ok => "ok",
+            crate::config::LayerState::Broken(_) => "broken",
+        };
+        println!("{} {}: {state}", layer.name, layer.path.display());
+    }
+    for diagnostic in &diagnostics {
+        println!("{diagnostic}");
     }
 
     Ok(i32::from(!diagnostics.is_empty()))
@@ -388,9 +399,19 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
         return Ok(1);
     }
 
+    // Only apollo's overlay is ever written; never herdr's base.
+    if let Err(err) = crate::config::guard_overlay_write(&path) {
+        eprintln!("{err}");
+        return Ok(1);
+    }
     let backup_path = key_config_backup_path(&path);
     std::fs::copy(&path, &backup_path)?;
-    std::fs::write(&path, updated)?;
+    if let Err(err) = crate::config::update_file_at(&path, "keybinding reset", |current| {
+        Ok(crate::config::remove_keybinding_config_sections(current).0)
+    }) {
+        eprintln!("{err}");
+        return Ok(1);
+    }
 
     println!("Created backup: {}", backup_path.display());
     println!(

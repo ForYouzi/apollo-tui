@@ -46,16 +46,17 @@ impl ConfigEdit<'_> {
     }
 }
 
+/// Updates apollo's overlay config at `path`. The symlink chain is resolved
+/// first and the guard runs on its end, so no write reaches herdr's base or
+/// roots. The new text is staged beside the real file, then renamed over it,
+/// so a link at `path` stays a link.
 pub(crate) fn update_file_at(
     path: &std::path::Path,
     description: &str,
     update: impl FnOnce(&str) -> Result<String, String>,
 ) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("failed to create config directory: {error}"))?;
-    }
-    let content = match super::io::read_optional_config(path) {
+    let target = super::layers::overlay_write_target(path)?;
+    let content = match super::io::read_optional_config(&target) {
         Ok(Some(content)) => content,
         Ok(None) => String::new(),
         Err(error) => {
@@ -65,7 +66,55 @@ pub(crate) fn update_file_at(
         }
     };
     let updated = update(&content)?;
-    std::fs::write(path, updated).map_err(|error| format!("failed to save {description}: {error}"))
+    replace_contents(&target, updated.as_bytes())
+        .map_err(|error| format!("failed to save {description}: {error}"))
+}
+
+static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Writes a temp file in `target`'s dir, then replaces `target` with it.
+fn replace_contents(target: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config.toml".into());
+    let existing = std::fs::metadata(target).ok();
+    for _ in 0..128 {
+        let sequence = NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = parent.join(format!(".{name}.{}-{sequence}.tmp", std::process::id()));
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let written = (|| {
+            if let Some(existing) = &existing {
+                file.set_permissions(existing.permissions())?;
+            }
+            file.write_all(contents)?;
+            file.sync_all()?;
+            drop(file);
+            crate::platform::replace_file(&temporary, target)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        return written;
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not allocate a unique config temporary file",
+    ))
 }
 
 pub(crate) fn write_edit(edit: ConfigEdit<'_>) -> Result<(), String> {

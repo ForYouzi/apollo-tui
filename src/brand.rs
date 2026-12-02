@@ -40,8 +40,6 @@ pub const BIN_PATH_ENV: &str = "APOLLO_BIN_PATH";
 pub const PANE_ID_ENV: &str = "APOLLO_PANE_ID";
 pub const TAB_ID_ENV: &str = "APOLLO_TAB_ID";
 pub const WORKSPACE_ID_ENV: &str = "APOLLO_WORKSPACE_ID";
-// Used by T4 (layered config).
-#[allow(dead_code)]
 pub const CONFIG_PATH_ENV: &str = "APOLLO_CONFIG_PATH";
 
 #[cfg(test)]

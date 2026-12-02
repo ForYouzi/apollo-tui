@@ -1983,7 +1983,7 @@ mod tests {
         std::fs::write(&path, conditional.replace("gt = 80", "gt = 'invalid'")).unwrap();
         assert_eq!(
             app.reload_config().status,
-            crate::config::ConfigReloadStatus::Partial
+            crate::config::ConfigReloadStatus::Failed
         );
         assert_eq!(app.state.sidebar_agents, previous);
 
@@ -1994,7 +1994,7 @@ mod tests {
         )
         .unwrap();
         let report = app.reload_config();
-        assert_eq!(report.status, crate::config::ConfigReloadStatus::Partial);
+        assert_eq!(report.status, crate::config::ConfigReloadStatus::Failed);
         assert_eq!(app.state.sidebar_agents, previous_agents);
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
@@ -2133,41 +2133,55 @@ mod tests {
     }
 
     #[test]
-    fn reload_config_preserves_invalid_ui_section_but_applies_valid_keys() {
+    fn reload_keeps_current_config_when_a_layer_is_invalid() {
         let _guard = config_env_lock().lock().unwrap();
-        let path = temp_config_path("reload-config-invalid-ui-section");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let path = temp_config_path("reload-keeps-current-invalid-layer");
+        let dir = path.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let base = dir.join("base.toml");
+        std::fs::write(&base, "[ui]\nconfirm_close = false\n").unwrap();
         std::fs::write(
             &path,
             "[keys]\nnew_workspace = \"prefix+m\"\n[ui.toast]\ndelivery = \"desktop\"\n",
         )
         .unwrap();
-        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
+        let _env = crate::config::TestEnv::set(&[
+            (crate::config::CONFIG_PATH_ENV_VAR, Some(path.as_os_str())),
+            (
+                crate::config::BASE_CONFIG_PATH_ENV_VAR,
+                Some(base.as_os_str()),
+            ),
+        ]);
 
         let mut app = test_app();
         app.state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        let original_prefix = app.state.prefix_keys.clone();
+        let original_new_workspace = app.state.keybinds.new_workspace.clone();
+        let original_confirm_close = app.state.confirm_close;
         let report = app.reload_config();
 
-        assert_eq!(report.status, crate::config::ConfigReloadStatus::Partial);
-        assert!(report
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.contains("invalid ui config")));
-        assert!(app
-            .state
-            .keybinds
-            .new_workspace
-            .matches_prefix(&KeyEvent::new(KeyCode::Char('m'), KeyModifiers::empty())));
+        assert_eq!(report.status, crate::config::ConfigReloadStatus::Failed);
+        assert!(
+            report.diagnostics.iter().any(|diagnostic| {
+                diagnostic.contains(&path.display().to_string())
+                    && diagnostic.contains("keeping current config")
+            }),
+            "{:?}",
+            report.diagnostics
+        );
+        assert_eq!(app.state.prefix_keys, original_prefix);
+        assert_eq!(app.state.keybinds.new_workspace, original_new_workspace);
+        assert_eq!(app.state.confirm_close, original_confirm_close);
         assert_eq!(
             app.state.toast_config.delivery,
             crate::config::ToastDelivery::Herdr
         );
-        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        drop(_env);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn reload_config_preserves_invalid_terminal_section_but_applies_valid_ui() {
+    fn reload_config_keeps_current_config_on_invalid_terminal_section() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-invalid-terminal-section");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2182,20 +2196,19 @@ mod tests {
         let original_default_shell = app.state.default_shell.clone();
         let original_shell_mode = app.state.shell_mode;
         let original_new_cwd = app.state.new_terminal_cwd.clone();
+        let original_toast_delivery = app.state.toast_config.delivery;
         let report = app.reload_config();
 
-        assert_eq!(report.status, crate::config::ConfigReloadStatus::Partial);
-        assert!(report
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.contains("invalid terminal config")));
+        // A layer that fails on its own keeps the whole current config.
+        assert_eq!(report.status, crate::config::ConfigReloadStatus::Failed);
+        assert!(report.diagnostics.iter().any(|diagnostic| {
+            diagnostic.contains(&path.display().to_string())
+                && diagnostic.contains("keeping current config")
+        }));
         assert_eq!(app.state.default_shell, original_default_shell);
         assert_eq!(app.state.shell_mode, original_shell_mode);
         assert_eq!(app.state.new_terminal_cwd, original_new_cwd);
-        assert_eq!(
-            app.state.toast_config.delivery,
-            crate::config::ToastDelivery::Terminal
-        );
+        assert_eq!(app.state.toast_config.delivery, original_toast_delivery);
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

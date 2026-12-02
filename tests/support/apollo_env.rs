@@ -11,6 +11,9 @@ pub const APOLLO_INHERITED_ENV: &[&str] = &[
     "APOLLO_BIN_PATH",
     "APOLLO_CONFIG_PATH",
     "APOLLO_PANE_RUNTIME_ID",
+    // herdr's config path is apollo's read-only base layer; a test sets its
+    // own or reads none, never the developer's real one.
+    "HERDR_CONFIG_PATH",
 ];
 
 /// By value, so it chains right after `Command::new(..)` in any form.

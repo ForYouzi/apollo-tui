@@ -2,6 +2,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 mod io;
 mod keybinds;
+mod layers;
 mod model;
 mod sidebar;
 mod sound;
@@ -39,6 +40,9 @@ pub use self::{
 };
 
 pub(crate) use self::keybinds::parse_key_combo;
+pub(crate) use self::layers::{
+    base_config_path, guard_overlay_write, load_with_layers, LayerState,
+};
 pub(crate) use self::write::{update_file_at, write_edit, ConfigEdit};
 pub(crate) use self::{
     io::{
@@ -56,7 +60,10 @@ pub(crate) use self::{
 
 pub(crate) use self::{keybinds::CommandKeybindType, model::KeysConfig};
 
-pub const CONFIG_PATH_ENV_VAR: &str = "HERDR_CONFIG_PATH";
+/// Overrides the overlay: apollo's own config file, the only one it writes.
+pub const CONFIG_PATH_ENV_VAR: &str = crate::brand::CONFIG_PATH_ENV;
+/// Overrides the read-only base: herdr's config file, as stock herdr reads it.
+pub const BASE_CONFIG_PATH_ENV_VAR: &str = "HERDR_CONFIG_PATH";
 
 pub(crate) fn is_keybinding_config_diagnostic(diagnostic: &str) -> bool {
     if diagnostic.starts_with("config parse error:") || diagnostic.starts_with("config read error:")

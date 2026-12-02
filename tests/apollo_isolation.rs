@@ -1822,3 +1822,255 @@ fn apollo_session_env_is_reported() {
     assert!(stop.status.success(), "{stop:?}");
     assert!(!listening(&socket));
 }
+
+// ---------------------------------------------------------------------------
+// Layered config (T5): herdr's config.toml is a read-only base under apollo's
+// own overlay. Every herdr path here is a fake inside the test's own sandbox.
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+fn sha256(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(fs::read(path).unwrap()))
+}
+
+#[cfg(unix)]
+fn write_file(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+#[cfg(unix)]
+fn stdout_text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn config_check_names_layers() {
+    // SAFETY: geteuid has no preconditions.
+    let root_user = unsafe { libc::geteuid() } == 0;
+    for broken_base in [true, false] {
+        for case in ["missing", "malformed", "unreadable", "wrong type"] {
+            if case == "unreadable" && root_user {
+                continue;
+            }
+            let sandbox = Sandbox::new();
+            let base = sandbox.root.join("b/config.toml");
+            let overlay = sandbox.root.join("o/config.toml");
+            let (broken, good) = if broken_base {
+                (&base, &overlay)
+            } else {
+                (&overlay, &base)
+            };
+            write_file(good, "[ui]\nconfirm_close = false\n");
+            match case {
+                "missing" => {}
+                "malformed" => write_file(broken, "[ui\nconfirm_close = true\n"),
+                "unreadable" => {
+                    write_file(broken, "[ui]\nconfirm_close = true\n");
+                    fs::set_permissions(broken, fs::Permissions::from_mode(0o000)).unwrap();
+                }
+                _ => write_file(broken, "[ui]\nmouse_capture = \"x\"\n"),
+            }
+            let (base_s, overlay_s) = (base.to_str().unwrap(), overlay.to_str().unwrap());
+            let check = sandbox.run_with_env(
+                &["config", "check"],
+                &[
+                    ("HERDR_CONFIG_PATH", base_s),
+                    ("APOLLO_CONFIG_PATH", overlay_s),
+                ],
+            );
+            let stdout = stdout_text(&check);
+            let label = format!("{} {case}: {stdout}", broken.display());
+            assert!(
+                stdout.contains(&format!("{}: ok", good.display())),
+                "{label}"
+            );
+            if case == "missing" {
+                assert_eq!(check.status.code(), Some(0), "{label}");
+                assert!(
+                    stdout.contains(&format!("{}: missing", broken.display())),
+                    "{label}"
+                );
+            } else {
+                assert_eq!(check.status.code(), Some(1), "{label}");
+                assert!(
+                    stdout.contains(&format!("{}: broken", broken.display())),
+                    "{label}"
+                );
+                assert!(
+                    stdout.lines().any(|line| line.starts_with("config ")
+                        && line.contains(&broken.display().to_string())),
+                    "{label}"
+                );
+            }
+            if case == "unreadable" {
+                fs::set_permissions(broken, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
+    }
+}
+
+/// The sandbox's apollo with XDG_CONFIG_HOME unset, so both layers come from
+/// the default discovery under its temp HOME.
+#[cfg(unix)]
+fn home_command(sandbox: &Sandbox, args: &[&str]) -> Command {
+    let mut command = sandbox.command(args);
+    command
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("HERDR_CONFIG_PATH")
+        .env_remove("APOLLO_CONFIG_PATH");
+    command
+}
+
+#[cfg(unix)]
+fn run_home(sandbox: &Sandbox, args: &[&str]) -> Output {
+    let child = home_command(sandbox, args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run apollo");
+    wait_output(child, Duration::from_secs(30), args)
+}
+
+#[cfg(unix)]
+#[test]
+fn default_discovery_reads_home_config_herdr() {
+    let sandbox = Sandbox::new();
+    let home = sandbox.root.join("h");
+    let base = home.join(".config/herdr/config.toml");
+    let overlay = home.join(format!(".config/{}/config.toml", app_dir()));
+    write_file(&base, "[terminal]\ndefault_shell = \"/bin/sh\"\n");
+    write_file(&overlay, "onboarding = false\n");
+    let base_sha = sha256(&base);
+
+    let check = run_home(&sandbox, &["config", "check"]);
+    let stdout = stdout_text(&check);
+    assert_eq!(check.status.code(), Some(0), "{check:?}");
+    assert!(
+        stdout.contains(&format!("base {}: ok", base.display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("overlay {}: ok", overlay.display())),
+        "{stdout}"
+    );
+
+    let socket = support::apollo_socket_path(&home.join(".config"), None);
+    // SHELL is not sh, so an sh pane proves the base's default_shell applied.
+    let _server = OwnedServer(
+        home_command(&sandbox, &["server"])
+            .env("SHELL", "/bin/bash")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn apollo server"),
+    );
+    wait_listening(&socket);
+    let pane_id = create_workspace(&socket, &sandbox.root);
+    let out = sandbox.root.join("sh.txt");
+    let script = format!("ps -o comm= -p $$ > {0}.tmp; mv {0}.tmp {0}", out.display());
+    let run = run_home(&sandbox, &["pane", "run", &pane_id, &script]);
+    assert!(run.status.success(), "{run:?}");
+    let comm = wait_nonempty(&out);
+    let comm = comm.trim().trim_start_matches('-');
+    assert_eq!(
+        Path::new(comm).file_name().and_then(|name| name.to_str()),
+        Some("sh"),
+        "{comm}"
+    );
+
+    let stop = run_home(&sandbox, &["server", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+    assert_eq!(sha256(&base), base_sha);
+}
+
+#[cfg(unix)]
+#[test]
+fn writes_touch_only_overlay() {
+    use std::os::unix::fs::MetadataExt;
+    let sandbox = Sandbox::new();
+    let herdr_root = sandbox.config_home().join("herdr");
+    let base = herdr_root.join("config.toml");
+    let overlay = sandbox.own_root().join("config.toml");
+    write_file(&base, "[keys]\nprefix = \"ctrl+a\"\n");
+    write_file(&overlay, "[keys]\nprefix = \"ctrl+b\"\n");
+    let base_before = (sha256(&base), fs::metadata(&base).unwrap().ino());
+    let herdr_before = fingerprint(&herdr_root);
+
+    // An overlay that is a link to the base is refused; nothing changes.
+    let link = sandbox.root.join("link.toml");
+    symlink(&base, &link).unwrap();
+    for command in [&["config", "reset-keys"][..], &["channel", "set", "stable"]] {
+        let refused =
+            sandbox.run_with_env(command, &[("APOLLO_CONFIG_PATH", link.to_str().unwrap())]);
+        assert_eq!(refused.status.code(), Some(1), "{command:?}: {refused:?}");
+        // The stock-root guard or the base identity check refuses it.
+        let stderr = stderr_text(&refused);
+        assert!(
+            stderr.contains("herdr's own directory") || stderr.contains("base config"),
+            "{refused:?}"
+        );
+        assert_eq!(fingerprint(&herdr_root), herdr_before, "{command:?}");
+    }
+
+    let reset = sandbox.run(&["config", "reset-keys"]);
+    assert!(reset.status.success(), "{reset:?}");
+    let text = fs::read_to_string(&overlay).unwrap();
+    assert!(
+        !text.contains("[keys]") && !text.contains("prefix"),
+        "{text}"
+    );
+    assert_eq!(fingerprint(&herdr_root), herdr_before);
+
+    // No onboarding = false anywhere: the client shows onboarding, which
+    // names the effective prefix, now the base's.
+    let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+    let mut client = sandbox.pty(&[]);
+    assert!(
+        support::wait_until(Duration::from_secs(20), Duration::from_millis(50), || {
+            client.screen().contains("enters prefix mode")
+        }),
+        "no onboarding: {}",
+        client.screen()
+    );
+    let screen = client.screen();
+    assert!(screen.contains("ctrl+a enters prefix mode"), "{screen}");
+    let mut input = client._master.take_writer().unwrap();
+    input.write_all(b"\r").unwrap();
+    input.flush().unwrap();
+    assert!(
+        support::wait_until(Duration::from_secs(10), Duration::from_millis(50), || {
+            fs::read_to_string(&overlay).is_ok_and(|text| text.contains("onboarding = false"))
+        }),
+        "onboarding was not saved to the overlay: {}",
+        client.screen()
+    );
+
+    // Settings opened on Integrations; move to Toast, pick "inside", save.
+    for key in [&b"h"[..], b"j", b"\r"] {
+        std::thread::sleep(Duration::from_millis(300));
+        input.write_all(key).unwrap();
+        input.flush().unwrap();
+    }
+    assert!(
+        support::wait_until(Duration::from_secs(10), Duration::from_millis(50), || {
+            fs::read_to_string(&overlay).is_ok_and(|text| text.contains("delivery = \"herdr\""))
+        }),
+        "toast setting was not saved to the overlay: {}",
+        client.screen()
+    );
+
+    assert_eq!(
+        (sha256(&base), fs::metadata(&base).unwrap().ino()),
+        base_before
+    );
+    assert_eq!(fingerprint(&herdr_root), herdr_before);
+    let stop = sandbox.run(&["server", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+    assert!(!listening(&socket));
+    assert!(client.wait_exit(Duration::from_secs(10)).is_some());
+}

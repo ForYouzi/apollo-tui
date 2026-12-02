@@ -726,8 +726,16 @@ fn main() -> io::Result<()> {
         println!("  --help, -h          Show this help");
         println!();
         println!("Config: {}", config::config_path().display());
+        println!(
+            "Base:   {} (herdr's, read-only)",
+            config::base_config_path().display()
+        );
         println!("Logs:   {}", logging::help_log_paths_summary());
-        println!("Env:    HERDR_CONFIG_PATH overrides config file path");
+        println!(
+            "Env:    {} overrides config file path; {} overrides base path",
+            config::CONFIG_PATH_ENV_VAR,
+            config::BASE_CONFIG_PATH_ENV_VAR
+        );
         println!("Home:   https://herdr.dev");
         println!();
         println!("{}", cli::AGENT_HELP_FOOTER);
