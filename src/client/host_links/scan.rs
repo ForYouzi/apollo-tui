@@ -141,67 +141,125 @@ fn url_char(c: char) -> bool {
 }
 
 fn find_urls(chars: &[char]) -> Vec<LinkSpan> {
+    // A URL is a whole whitespace-separated token, or the inside of one
+    // wrapping pair (`"…"`, `<…>`, `(…)`). The token is judged as a unit:
+    // it either is one supported URL, linked exactly as printed, or stays
+    // plain. A scheme is never searched for inside a token, so an outer
+    // URL (`ftp://a/https://b`) never exposes an inner link.
     let mut spans = Vec::new();
     let mut index = 0;
     while index < chars.len() {
-        let Some(scheme) = URL_SCHEMES
-            .iter()
-            .find(|scheme| scheme_boundary(chars, index) && starts_with(chars, index, scheme))
-        else {
+        if chars[index].is_whitespace() {
             index += 1;
             continue;
-        };
-        let body = index + scheme.len();
-        // The whole printed token: up to whitespace, box drawing, a control
-        // char or the quote that opened it. It is validated as one unit; a
-        // token that is not one clean URL stays plain, so the link never
-        // opens a place other than the one printed.
-        let quote = index
-            .checked_sub(1)
-            .map(|before| chars[before])
-            .filter(|c| matches!(c, '\'' | '"' | '`'));
-        let mut raw_end = body;
-        while raw_end < chars.len() && !token_stop(chars[raw_end]) && Some(chars[raw_end]) != quote
-        {
-            raw_end += 1;
         }
-        // A quoted URL ends at its quote: keep every char inside it.
-        let quoted = quote.is_some() && chars.get(raw_end) == quote.as_ref();
-        let end = if quoted {
-            raw_end
-        } else {
-            trim_url_end(chars, index, raw_end)
-        };
-        let url = &chars[index..end];
-        // Trimming `.` right after a `/` would cut a `.`/`..` path segment
-        // (`/a/..` is `/`, not `/a/`): such a token stays plain.
-        let cut_dot_segment = url.last() == Some(&'/') && chars.get(end) == Some(&'.');
-        if end > body
-            && !cut_dot_segment
-            && url.iter().copied().all(url_char)
-            && valid_url(url, scheme)
-        {
-            spans.push(LinkSpan {
-                start: index,
-                end,
-                raw_start: index,
-                raw_end,
-                kind: SpanKind::Url(text(chars, index, end)),
-            });
+        let start = index;
+        while index < chars.len() && !chars[index].is_whitespace() {
+            index += 1;
         }
-        index = raw_end.max(body);
+        if let Some(span) = url_in_token(chars, start, index) {
+            spans.push(span);
+        }
     }
     spans
 }
 
-/// A scheme starts a URL only at a clear boundary: not inside a word or
-/// another scheme (`git+https://`, `xhttps://`, `a.http://`).
-fn scheme_boundary(chars: &[char], at: usize) -> bool {
-    at == 0 || !(chars[at - 1].is_alphanumeric() || matches!(chars[at - 1], '+' | '-' | '.' | '_'))
+/// The URL that token `chars[start..end]` is, if any.
+fn url_in_token(chars: &[char], start: usize, end: usize) -> Option<LinkSpan> {
+    let (mut from, mut to) = (start, end);
+    // A box border hugging the token (`│https://x│`) is chrome, not text.
+    while from < to && box_drawing(chars[from]) {
+        from += 1;
+    }
+    while to > from && box_drawing(chars[to - 1]) {
+        to -= 1;
+    }
+    if from == to {
+        return None;
+    }
+    // Prose before the URL: one opening quote or bracket.
+    let opener = chars[from];
+    let closer = match opener {
+        '"' | '\'' | '`' => Some(opener),
+        '<' => Some('>'),
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '\u{201c}' => Some('\u{201d}'),
+        '\u{2018}' => Some('\u{2019}'),
+        _ => None,
+    };
+    let mut delimited = false;
+    if let Some(closer) = closer {
+        from += 1;
+        // A quote closes at its first match (`'https://a/x','b'` is the
+        // URL `https://a/x` followed by prose); a bracket at its last, so
+        // the URL may hold balanced brackets. Then only sentence
+        // punctuation, or prose after a quote, may follow.
+        let close = if opener == closer {
+            (from..to).find(|&at| chars[at] == closer)?
+        } else {
+            (from..to).rev().find(|&at| chars[at] == closer)?
+        };
+        let after_ok = chars[close + 1..to]
+            .iter()
+            .all(|&c| is_trailing_punctuation(c));
+        if !after_ok && opener != closer {
+            return None;
+        }
+        // `(see https://x/a_(b))`: brackets inside the URL stay balanced.
+        to = close;
+        delimited = opener != '(' || balanced(&chars[from..to], '(', ')');
+        if !delimited {
+            // Not the URL's own bracket: treat the `(` as prose and keep the
+            // closer for the trim below.
+            to = close + 1;
+        }
+    }
+    let scheme = URL_SCHEMES
+        .iter()
+        .find(|scheme| starts_with(chars, from, scheme))?;
+    let raw_end = to;
+    if !delimited {
+        to = trim_url_end(chars, from, to);
+    }
+    let url = &chars[from..to];
+    // Trimming `.` right after a `/` would cut a `.`/`..` path segment.
+    let cut_dot_segment = !delimited && url.last() == Some(&'/') && chars.get(to) == Some(&'.');
+    let body = &url[scheme.chars().count()..];
+    let inner_scheme = (0..body.len()).any(|at| starts_with(body, at, "://"));
+    (to > from + scheme.len()
+        && !cut_dot_segment
+        && !inner_scheme
+        && url.iter().copied().all(url_char)
+        && valid_url(url, scheme))
+    .then(|| LinkSpan {
+        start: from,
+        end: to,
+        raw_start: from,
+        raw_end,
+        kind: SpanKind::Url(text(chars, from, to)),
+    })
 }
 
-fn token_stop(c: char) -> bool {
-    c.is_whitespace() || c.is_control() || box_drawing(c)
+/// True when every `open` in `text` has its `close` and none closes early.
+fn balanced(text: &[char], open: char, close: char) -> bool {
+    let mut depth = 0usize;
+    for &c in text {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            let Some(next) = depth.checked_sub(1) else {
+                return false;
+            };
+            depth = next;
+        }
+    }
+    depth == 0
+}
+
+/// Punctuation that may follow a URL in prose (ASCII or not).
+fn is_trailing_punctuation(c: char) -> bool {
+    matches!(c, '.' | ',' | ';' | ':' | '!' | '?') || is_sentence_punctuation(c)
 }
 
 /// Sentence punctuation that may follow a URL in prose: ASCII `.,;:!?`,
@@ -224,6 +282,9 @@ fn valid_url(url: &[char], scheme: &str) -> bool {
         None => (rest.as_str(), ""),
     };
     let path = path.split(['?', '#']).next().unwrap_or("");
+    // `%2e` is a `.` to a browser's path resolver.
+    let path = path.replace("%2e", ".").replace("%2E", ".");
+    let path = path.as_str();
     let last = path.rsplit('/').next().unwrap_or("");
     if path.starts_with('/') && matches!(last, "." | "..") {
         return false;
@@ -260,13 +321,25 @@ fn valid_url(url: &[char], scheme: &str) -> bool {
             None => (host_port, None),
         }
     };
-    let port_ok = port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port > 0));
+    let port_ok = port.is_none_or(|port| {
+        !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|port| port > 0)
+    });
     port_ok && (host == "[v6]" || valid_host(host))
 }
 
 /// A DNS name or IPv4 address: dot-separated labels of ASCII letters,
 /// digits and inner hyphens.
 fn valid_host(host: &str) -> bool {
+    // All-numeric dotted labels are an IPv4 address and must parse as one
+    // (`999.1.1.1` is not a host a browser opens).
+    let numeric = host
+        .split('.')
+        .all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()));
+    if numeric {
+        return host.parse::<std::net::Ipv4Addr>().is_ok();
+    }
     !host.is_empty()
         && host.len() <= 253
         && host.split('.').all(|label| {
@@ -666,11 +739,13 @@ mod tests {
 
     #[test]
     fn url_stops_at_quotes_and_box_drawing() {
+        // Each pane is scanned in its own rect, so a box-drawing char inside
+        // a token is text: `f│x` is not a URL that ends at `f`.
         assert_eq!(
-            urls("\"https://a.b/c\" https://d.e/f│x"),
+            urls("\"https://a.b/c\" https://d.e/f│x https://g.h/i"),
             vec![
                 (1, 14, "https://a.b/c".into()),
-                (16, 29, "https://d.e/f".into())
+                (32, 45, "https://g.h/i".into())
             ]
         );
         assert!(urls("https://").is_empty());
@@ -979,6 +1054,31 @@ mod tests {
             ),
             ("file:///tmp/x", Some("file:///tmp/x")),
             ("https://a.b/%E4?q=1#f", Some("https://a.b/%E4?q=1#f")),
+            // Tech Lead re-review 4.
+            ("ftp://files.example/pub/https://docs.example/manual", None),
+            ("\"https://docs\u{2502}archive.example/help\"", None),
+            (
+                "<https://example.org/hello!>",
+                Some("https://example.org/hello!"),
+            ),
+            ("https://example.org/a/%2e.", None),
+            ("https://example.org/a/%2E%2e/b", None),
+            ("https://example.org:+443/x", None),
+            ("https://999.1.1.1/x", None),
+            ("https://1.2.3.4/x", Some("https://1.2.3.4/x")),
+            ("(see https://x.org/a_(b))", Some("https://x.org/a_(b)")),
+            ("(https://x.org/y).", Some("https://x.org/y")),
+            ("'https://example.org/x'.", Some("https://example.org/x")),
+            (
+                "\u{201c}https://example.org/x\u{201d}",
+                Some("https://example.org/x"),
+            ),
+            ("https://a.example/x?r=https://b.example", None),
+            (
+                "\u{2502}https://example.org/x\u{2502}",
+                Some("https://example.org/x"),
+            ),
+            ("https://example.org/\u{2502}x", None),
         ];
         for (row, expected) in cases {
             let found: Vec<String> = urls(row).into_iter().map(|(_, _, url)| url).collect();
