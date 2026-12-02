@@ -49,11 +49,15 @@ class PrivacyGateTest(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def gate(self, **files: str) -> subprocess.CompletedProcess:
+    # A fixed fake home: the gate must catch whatever HOME it runs with, and
+    # a runner's own home (on Windows it also holds the user name) would
+    # make the reported rule depend on the machine.
+    FAKE_HOME = "/opt/apollo-gate-test-home"
+
+    def gate(self, home: str | None = None, **files: str) -> subprocess.CompletedProcess:
         for name, text in files.items():
             (self.dir / name.replace("_", ".")).write_text(text, encoding="utf-8")
-        home = os.environ.get("HOME") or os.path.expanduser("~")
-        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": home}
+        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": home or self.FAKE_HOME}
         return subprocess.run(
             [BASH, str(SHOTS), "--privacy-check", str(self.dir)],
             capture_output=True,
@@ -89,9 +93,7 @@ class PrivacyGateTest(unittest.TestCase):
         self.assertNotIn(user, result.stdout + result.stderr)
 
     def test_real_home_is_blocked(self) -> None:
-        # Windows runners have USERPROFILE, not HOME.
-        home = os.environ.get("HOME") or os.path.expanduser("~")
-        self.assert_blocked("real HOME", f"cwd {home}/x\n")
+        self.assert_blocked("real HOME", f"cwd {self.FAKE_HOME}/x\n")
 
     def test_user_dirs_are_blocked(self) -> None:
         self.assert_blocked("/Users/", "file:///Users/alice/x\n")
