@@ -9,19 +9,26 @@ use std::{
 
 use tokio::io::AsyncReadExt;
 
-use super::{state::TabBarStatusSegment, App};
+use super::{
+    state::{AppState, TabBarSide, TabBarStatusKind, TabBarStatusSegment},
+    App,
+};
 use crate::config::{TabBarEntryConfig, TabBarRightEntryConfig};
 
 const DATETIME_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_COMMAND_LINE_BYTES: usize = 4096;
 const MAX_STATUS_TEXT_CHARS: usize = 80;
+/// Upper bound on `pad` so a typo cannot bloat every snapshot.
+const MAX_ENTRY_PAD: u16 = 16;
 
 pub(super) struct TabBarDatetimeRuntime {
+    side: TabBarSide,
     segment_index: usize,
     format: time::format_description::OwnedFormatItem,
 }
 
 pub(super) struct TabBarCommandRuntime {
+    side: TabBarSide,
     segment_index: usize,
     command: String,
     interval: Duration,
@@ -41,86 +48,131 @@ impl Drop for TabBarCommandRuntime {
     }
 }
 
+fn side_segments(state: &mut AppState, side: TabBarSide) -> &mut Vec<TabBarStatusSegment> {
+    match side {
+        TabBarSide::Left => &mut state.tab_bar_left,
+        TabBarSide::Right => &mut state.tab_bar_right,
+    }
+}
+
+/// Wire form of one status segment, or `None` while it has nothing to show.
+/// `pad` spaces go on each side of the text.
+pub(crate) fn project_tab_bar_segment(
+    segment: &TabBarStatusSegment,
+    zoomed: bool,
+) -> Option<crate::protocol::ClientShellTabStatusSegment> {
+    let (text, accent) = match &segment.kind {
+        TabBarStatusKind::Zoom if zoomed => ("ZOOM", true),
+        TabBarStatusKind::Text(Some(text)) if !text.is_empty() => (text.as_str(), false),
+        TabBarStatusKind::Zoom | TabBarStatusKind::Text(_) => return None,
+    };
+    let pad = " ".repeat(usize::from(segment.style.pad.min(MAX_ENTRY_PAD)));
+    Some(crate::protocol::ClientShellTabStatusSegment {
+        text: format!("{pad}{text}{pad}"),
+        accent,
+        fg: segment.style.fg.clone(),
+        bg: segment.style.bg.clone(),
+        bold: segment.style.bold,
+        prefix_only: segment.prefix_only,
+    })
+}
+
 impl App {
     pub(super) fn configure_tab_bar_status(
         &mut self,
-        entries: &[TabBarEntryConfig],
+        left: &[TabBarEntryConfig],
+        right: &[TabBarEntryConfig],
         separator: &str,
     ) {
         self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
         self.tab_bar_datetimes.clear();
         self.tab_bar_commands.clear();
+        self.state.tab_bar_left.clear();
         self.state.tab_bar_right.clear();
         self.state.tab_bar_right_separator = sanitize_separator(separator);
 
         let now = std::time::Instant::now();
-        for entry in entries
-            .iter()
-            .take(crate::config::MAX_TAB_BAR_RIGHT_ENTRIES)
-        {
-            match &entry.kind {
-                TabBarRightEntryConfig::Zoom => {
-                    self.state.tab_bar_right.push(TabBarStatusSegment::Zoom);
-                }
-                TabBarRightEntryConfig::Hostname => {
-                    self.state
-                        .tab_bar_right
-                        .push(TabBarStatusSegment::Text(sanitize_status_text(
-                            crate::platform::hostname().as_deref().unwrap_or_default(),
-                        )));
-                }
-                TabBarRightEntryConfig::Datetime { format } => {
-                    let Ok(format) = crate::config::parse_tab_bar_datetime_format(format) else {
-                        continue;
-                    };
-                    let value = format_local_datetime(&format);
-                    let segment_index = self.state.tab_bar_right.len();
-                    self.state
-                        .tab_bar_right
-                        .push(TabBarStatusSegment::Text(value));
-                    self.tab_bar_datetimes.push(TabBarDatetimeRuntime {
-                        segment_index,
-                        format,
-                    });
-                }
-                TabBarRightEntryConfig::Text { text } => {
-                    self.state
-                        .tab_bar_right
-                        .push(TabBarStatusSegment::Text(sanitize_literal_text(text)));
-                }
-                TabBarRightEntryConfig::Command {
-                    command,
-                    interval_seconds,
-                    timeout_seconds,
-                } => {
-                    if !crate::platform::status_commands_supported()
-                        || command.trim().is_empty()
-                        || *interval_seconds == 0
-                        || *interval_seconds > crate::config::MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS
-                        || *timeout_seconds == 0
-                        || *timeout_seconds > crate::config::MAX_TAB_BAR_COMMAND_TIMEOUT_SECONDS
-                    {
-                        continue;
-                    }
-                    let segment_index = self.state.tab_bar_right.len();
-                    self.state
-                        .tab_bar_right
-                        .push(TabBarStatusSegment::Text(None));
-                    self.tab_bar_commands.push(TabBarCommandRuntime {
-                        segment_index,
-                        command: command.clone(),
-                        interval: Duration::from_secs(*interval_seconds),
-                        timeout: Duration::from_secs(*timeout_seconds),
-                        next_run_at: now,
-                        task: None,
-                    });
-                }
-                TabBarRightEntryConfig::Session | TabBarRightEntryConfig::Prefix { .. } => continue,
+        for (side, entries) in [(TabBarSide::Left, left), (TabBarSide::Right, right)] {
+            for entry in entries
+                .iter()
+                .take(crate::config::MAX_TAB_BAR_RIGHT_ENTRIES)
+            {
+                self.push_tab_bar_entry(side, entry, now);
             }
         }
 
         self.next_tab_bar_datetime_refresh =
             (!self.tab_bar_datetimes.is_empty()).then_some(now + DATETIME_REFRESH_INTERVAL);
+    }
+
+    fn push_tab_bar_entry(
+        &mut self,
+        side: TabBarSide,
+        entry: &TabBarEntryConfig,
+        now: std::time::Instant,
+    ) {
+        let segment_index = side_segments(&mut self.state, side).len();
+        let mut prefix_only = false;
+        let kind = match &entry.kind {
+            TabBarRightEntryConfig::Zoom => TabBarStatusKind::Zoom,
+            TabBarRightEntryConfig::Hostname => TabBarStatusKind::Text(sanitize_status_text(
+                crate::platform::hostname().as_deref().unwrap_or_default(),
+            )),
+            TabBarRightEntryConfig::Datetime { format } => {
+                let Ok(format) = crate::config::parse_tab_bar_datetime_format(format) else {
+                    return;
+                };
+                let value = format_local_datetime(&format);
+                self.tab_bar_datetimes.push(TabBarDatetimeRuntime {
+                    side,
+                    segment_index,
+                    format,
+                });
+                TabBarStatusKind::Text(value)
+            }
+            TabBarRightEntryConfig::Text { text } => {
+                TabBarStatusKind::Text(sanitize_literal_text(text))
+            }
+            TabBarRightEntryConfig::Command {
+                command,
+                interval_seconds,
+                timeout_seconds,
+            } => {
+                if !crate::platform::status_commands_supported()
+                    || command.trim().is_empty()
+                    || *interval_seconds == 0
+                    || *interval_seconds > crate::config::MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS
+                    || *timeout_seconds == 0
+                    || *timeout_seconds > crate::config::MAX_TAB_BAR_COMMAND_TIMEOUT_SECONDS
+                {
+                    return;
+                }
+                self.tab_bar_commands.push(TabBarCommandRuntime {
+                    side,
+                    segment_index,
+                    command: command.clone(),
+                    interval: Duration::from_secs(*interval_seconds),
+                    timeout: Duration::from_secs(*timeout_seconds),
+                    next_run_at: now,
+                    task: None,
+                });
+                TabBarStatusKind::Text(None)
+            }
+            TabBarRightEntryConfig::Session => TabBarStatusKind::Text(sanitize_status_text(
+                crate::session::active_name()
+                    .as_deref()
+                    .unwrap_or(crate::session::DEFAULT_SESSION_NAME),
+            )),
+            TabBarRightEntryConfig::Prefix { text } => {
+                prefix_only = true;
+                TabBarStatusKind::Text(sanitize_literal_text(text))
+            }
+        };
+        side_segments(&mut self.state, side).push(TabBarStatusSegment {
+            kind,
+            style: entry.style.clone(),
+            prefix_only,
+        });
     }
 
     pub(crate) fn handle_tab_bar_status_tasks(&mut self, now: std::time::Instant) -> bool {
@@ -132,8 +184,10 @@ impl App {
         {
             for runtime in &self.tab_bar_datetimes {
                 let value = format_local_datetime(&runtime.format);
-                if let Some(TabBarStatusSegment::Text(current)) =
-                    self.state.tab_bar_right.get_mut(runtime.segment_index)
+                if let Some(TabBarStatusSegment {
+                    kind: TabBarStatusKind::Text(current),
+                    ..
+                }) = side_segments(&mut self.state, runtime.side).get_mut(runtime.segment_index)
                 {
                     changed |= *current != value;
                     *current = value;
@@ -160,6 +214,7 @@ impl App {
             runtime.task = Some(spawn_status_command(
                 self.event_tx.clone(),
                 generation,
+                runtime.side,
                 runtime.segment_index,
                 runtime.command.clone(),
                 runtime.timeout,
@@ -183,6 +238,7 @@ impl App {
     pub(super) fn handle_tab_bar_command_finished(
         &mut self,
         generation: u64,
+        side: TabBarSide,
         segment_index: usize,
         result: Result<Option<String>, String>,
     ) -> bool {
@@ -192,7 +248,7 @@ impl App {
         let Some(runtime) = self
             .tab_bar_commands
             .iter_mut()
-            .find(|runtime| runtime.segment_index == segment_index)
+            .find(|runtime| runtime.side == side && runtime.segment_index == segment_index)
         else {
             return false;
         };
@@ -205,8 +261,10 @@ impl App {
                 None
             }
         };
-        let Some(TabBarStatusSegment::Text(current)) =
-            self.state.tab_bar_right.get_mut(segment_index)
+        let Some(TabBarStatusSegment {
+            kind: TabBarStatusKind::Text(current),
+            ..
+        }) = side_segments(&mut self.state, side).get_mut(segment_index)
         else {
             return false;
         };
@@ -423,6 +481,7 @@ impl StatusCommandControl {
 fn spawn_status_command(
     event_tx: tokio::sync::mpsc::Sender<crate::events::AppEvent>,
     generation: u64,
+    side: TabBarSide,
     segment_index: usize,
     command: String,
     timeout: Duration,
@@ -449,6 +508,7 @@ fn spawn_status_command(
         let _ = event_tx
             .send(crate::events::AppEvent::TabBarCommandFinished {
                 generation,
+                side,
                 segment_index,
                 result,
             })
@@ -521,7 +581,7 @@ async fn run_status_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Config, events::AppEvent};
+    use crate::{app::state::TabBarStatusKind, config::Config, events::AppEvent};
 
     fn test_app() -> App {
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -571,6 +631,7 @@ mod tests {
             spawn_status_command(
                 event_tx,
                 1,
+                TabBarSide::Right,
                 0,
                 "env | grep '^HERDR_' | wc -l | tr -d ' '".into(),
                 Duration::from_secs(5),
@@ -600,6 +661,7 @@ mod tests {
         spawn_status_command(
             event_tx,
             7,
+            TabBarSide::Right,
             3,
             MULTILINE_COMMAND.into(),
             Duration::from_secs(2),
@@ -615,6 +677,7 @@ mod tests {
             event,
             AppEvent::TabBarCommandFinished {
                 generation: 7,
+                side: TabBarSide::Right,
                 segment_index: 3,
                 result: Ok(Some(ref output)),
             } if output == "final"
@@ -630,6 +693,7 @@ mod tests {
         spawn_status_command(
             event_tx,
             7,
+            TabBarSide::Right,
             3,
             command,
             Duration::from_secs(1),
@@ -661,6 +725,7 @@ mod tests {
         spawn_status_command(
             event_tx,
             7,
+            TabBarSide::Right,
             3,
             OVER_CAP_COMMAND.into(),
             Duration::from_secs(2),
@@ -685,6 +750,7 @@ mod tests {
     fn stale_command_result_does_not_replace_reloaded_status() {
         let mut app = test_app();
         app.configure_tab_bar_status(
+            &[],
             &[TabBarRightEntryConfig::Command {
                 command: MULTILINE_COMMAND.into(),
                 interval_seconds: 5,
@@ -695,6 +761,7 @@ mod tests {
         );
         let stale_generation = app.tab_bar_status_generation;
         app.configure_tab_bar_status(
+            &[],
             &[TabBarRightEntryConfig::Text {
                 text: "fresh".into(),
             }
@@ -702,11 +769,16 @@ mod tests {
             " ",
         );
 
-        app.handle_tab_bar_command_finished(stale_generation, 0, Ok(Some("stale".into())));
+        app.handle_tab_bar_command_finished(
+            stale_generation,
+            TabBarSide::Right,
+            0,
+            Ok(Some("stale".into())),
+        );
 
         assert_eq!(
-            app.state.tab_bar_right,
-            vec![TabBarStatusSegment::Text(Some("fresh".into()))]
+            app.state.tab_bar_right[0].kind,
+            TabBarStatusKind::Text(Some("fresh".into()))
         );
     }
 
@@ -722,6 +794,7 @@ mod tests {
         );
         let mut app = test_app();
         app.configure_tab_bar_status(
+            &[],
             &[TabBarRightEntryConfig::Command {
                 command,
                 interval_seconds: 5,
@@ -743,6 +816,7 @@ mod tests {
         );
 
         app.configure_tab_bar_status(
+            &[],
             &[TabBarRightEntryConfig::Text {
                 text: "reloaded".into(),
             }
@@ -770,6 +844,7 @@ mod tests {
     async fn in_flight_command_has_no_second_deadline() {
         let mut app = test_app();
         app.configure_tab_bar_status(
+            &[],
             &[TabBarRightEntryConfig::Command {
                 command: MULTILINE_COMMAND.into(),
                 interval_seconds: 5,
@@ -791,23 +866,252 @@ mod tests {
     fn datetime_refresh_updates_its_segment_once_per_deadline() {
         let mut app = test_app();
         app.configure_tab_bar_status(
+            &[],
             &[TabBarRightEntryConfig::Datetime {
                 format: "%Y-%m-%d %H:%M:%S".into(),
             }
             .into()],
             " ",
         );
-        app.state.tab_bar_right[0] = TabBarStatusSegment::Text(None);
+        app.state.tab_bar_right[0].kind = TabBarStatusKind::Text(None);
         let deadline = app
             .next_tab_bar_datetime_refresh
             .expect("datetime refresh deadline");
 
         assert!(app.handle_tab_bar_status_tasks(deadline));
         assert!(matches!(
-            &app.state.tab_bar_right[0],
-            TabBarStatusSegment::Text(Some(value)) if !value.is_empty()
+            &app.state.tab_bar_right[0].kind,
+            TabBarStatusKind::Text(Some(value)) if !value.is_empty()
         ));
         assert!(!app.handle_tab_bar_status_tasks(deadline));
+    }
+
+    fn styled(kind: TabBarRightEntryConfig, style: crate::config::EntryStyle) -> TabBarEntryConfig {
+        TabBarEntryConfig { kind, style }
+    }
+
+    fn text(value: &str) -> TabBarRightEntryConfig {
+        TabBarRightEntryConfig::Text { text: value.into() }
+    }
+
+    #[test]
+    fn left_and_right_entries_carry_style_and_pad() {
+        let mut app = test_app();
+        let left_style = crate::config::EntryStyle {
+            fg: Some("#1d2021".into()),
+            bg: Some("#fabd2f".into()),
+            bold: true,
+            pad: 1,
+        };
+        let right_style = crate::config::EntryStyle {
+            pad: 2,
+            ..crate::config::EntryStyle::default()
+        };
+        app.configure_tab_bar_status(
+            &[styled(text("main"), left_style.clone())],
+            &[styled(text("x"), right_style.clone())],
+            " ",
+        );
+
+        assert_eq!(
+            app.state.tab_bar_left,
+            vec![TabBarStatusSegment {
+                kind: TabBarStatusKind::Text(Some("main".into())),
+                style: left_style,
+                prefix_only: false,
+            }]
+        );
+        assert_eq!(app.state.tab_bar_right[0].style, right_style);
+
+        let left = project_tab_bar_segment(&app.state.tab_bar_left[0], false).unwrap();
+        assert_eq!(
+            left,
+            crate::protocol::ClientShellTabStatusSegment {
+                text: " main ".into(),
+                accent: false,
+                fg: Some("#1d2021".into()),
+                bg: Some("#fabd2f".into()),
+                bold: true,
+                prefix_only: false,
+            }
+        );
+        let right = project_tab_bar_segment(&app.state.tab_bar_right[0], false).unwrap();
+        assert_eq!(right.text, "  x  ");
+        assert_eq!((right.fg, right.bg, right.bold), (None, None, false));
+    }
+
+    #[test]
+    fn unstyled_segments_project_exactly_as_before() {
+        let mut app = test_app();
+        app.configure_tab_bar_status(
+            &[],
+            &[TabBarRightEntryConfig::Zoom.into(), text("host").into()],
+            " ",
+        );
+        let zoom = &app.state.tab_bar_right[0];
+        assert_eq!(project_tab_bar_segment(zoom, false), None);
+        let zoom = project_tab_bar_segment(zoom, true).unwrap();
+        assert_eq!((zoom.text.as_str(), zoom.accent), ("ZOOM", true));
+        let host = project_tab_bar_segment(&app.state.tab_bar_right[1], true).unwrap();
+        assert_eq!((host.text.as_str(), host.accent), ("host", false));
+        assert!(app.state.tab_bar_left.is_empty());
+    }
+
+    #[test]
+    fn prefix_entry_is_prefix_only() {
+        let mut app = test_app();
+        app.configure_tab_bar_status(
+            &[],
+            &[
+                TabBarRightEntryConfig::Prefix {
+                    text: "PREFIX".into(),
+                }
+                .into(),
+                TabBarRightEntryConfig::Prefix {
+                    text: "\x1b".into(),
+                }
+                .into(),
+            ],
+            " ",
+        );
+
+        assert_eq!(
+            app.state.tab_bar_right[0],
+            TabBarStatusSegment {
+                kind: TabBarStatusKind::Text(Some("PREFIX".into())),
+                style: crate::config::EntryStyle::default(),
+                prefix_only: true,
+            }
+        );
+        let projected = project_tab_bar_segment(&app.state.tab_bar_right[0], false).unwrap();
+        assert!(projected.prefix_only);
+        assert_eq!(projected.text, "PREFIX");
+        assert_eq!(
+            project_tab_bar_segment(&app.state.tab_bar_right[1], false),
+            None,
+            "control-only prefix text is hidden"
+        );
+    }
+
+    #[test]
+    fn session_uses_named_session() {
+        let _lock = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let session = || -> Vec<TabBarEntryConfig> { vec![TabBarRightEntryConfig::Session.into()] };
+
+        let _named = crate::config::TestEnv::set(&[(
+            crate::session::SESSION_ENV_VAR,
+            Some(std::ffi::OsStr::new("work")),
+        )]);
+        let mut app = test_app();
+        app.configure_tab_bar_status(&session(), &[], " ");
+        assert_eq!(
+            app.state.tab_bar_left[0].kind,
+            TabBarStatusKind::Text(Some("work".into()))
+        );
+        drop(_named);
+
+        let _unnamed = crate::config::TestEnv::set(&[(crate::session::SESSION_ENV_VAR, None)]);
+        app.configure_tab_bar_status(&session(), &[], " ");
+        assert_eq!(
+            app.state.tab_bar_left[0].kind,
+            TabBarStatusKind::Text(Some("default".into()))
+        );
+    }
+
+    #[test]
+    fn datetime_on_left_updates_by_side_index() {
+        let mut app = test_app();
+        app.configure_tab_bar_status(
+            &[TabBarRightEntryConfig::Datetime {
+                format: "%Y-%m-%d %H:%M:%S".into(),
+            }
+            .into()],
+            &[text("right").into()],
+            " ",
+        );
+        app.state.tab_bar_left[0].kind = TabBarStatusKind::Text(None);
+        let deadline = app
+            .next_tab_bar_datetime_refresh
+            .expect("datetime refresh deadline");
+
+        assert!(app.handle_tab_bar_status_tasks(deadline));
+        assert!(matches!(
+            &app.state.tab_bar_left[0].kind,
+            TabBarStatusKind::Text(Some(value)) if !value.is_empty()
+        ));
+        assert_eq!(
+            app.state.tab_bar_right[0].kind,
+            TabBarStatusKind::Text(Some("right".into()))
+        );
+    }
+
+    #[test]
+    fn command_results_land_on_their_own_side() {
+        if !crate::platform::status_commands_supported() {
+            return;
+        }
+        let command = || -> Vec<TabBarEntryConfig> {
+            vec![TabBarRightEntryConfig::Command {
+                command: MULTILINE_COMMAND.into(),
+                interval_seconds: 5,
+                timeout_seconds: 2,
+            }
+            .into()]
+        };
+        let mut app = test_app();
+        app.configure_tab_bar_status(&command(), &command(), " ");
+        let generation = app.tab_bar_status_generation;
+
+        assert!(app.handle_tab_bar_command_finished(
+            generation,
+            TabBarSide::Right,
+            0,
+            Ok(Some("right".into()))
+        ));
+        assert_eq!(app.state.tab_bar_left[0].kind, TabBarStatusKind::Text(None));
+        assert!(app.handle_tab_bar_command_finished(
+            generation,
+            TabBarSide::Left,
+            0,
+            Ok(Some("left".into()))
+        ));
+        assert_eq!(
+            app.state.tab_bar_left[0].kind,
+            TabBarStatusKind::Text(Some("left".into()))
+        );
+        assert_eq!(
+            app.state.tab_bar_right[0].kind,
+            TabBarStatusKind::Text(Some("right".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn spawned_command_reports_its_side() {
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(1);
+        spawn_status_command(
+            event_tx,
+            7,
+            TabBarSide::Left,
+            0,
+            MULTILINE_COMMAND.into(),
+            Duration::from_secs(2),
+            Vec::new(),
+            None,
+        );
+        let event = tokio::time::timeout(Duration::from_secs(3), event_rx.recv())
+            .await
+            .expect("status command timed out")
+            .expect("status command event channel closed");
+        assert!(matches!(
+            event,
+            AppEvent::TabBarCommandFinished {
+                side: TabBarSide::Left,
+                segment_index: 0,
+                ..
+            }
+        ));
     }
 
     #[test]

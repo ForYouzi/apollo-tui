@@ -182,7 +182,17 @@ impl ClientShellConfig {
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
             startup_onboarding: false,
+            tab_look: super::tab_look::TabLook::from_ui(&config.ui),
+            host_hyperlinks_always: config.ui.host_hyperlinks
+                == crate::config::HostHyperlinks::Always,
         }
+    }
+
+    /// Whether pane links go to the host terminal even while mouse capture is on.
+    // shortcut: no production reader until the link-policy track lands.
+    #[allow(dead_code)] // read by the B2 host-hyperlink track
+    pub(crate) fn host_hyperlinks_always(&self) -> bool {
+        self.host_hyperlinks_always
     }
 
     pub(crate) fn with_startup_config_diagnostic(mut self, diagnostic: Option<String>) -> Self {
@@ -389,6 +399,9 @@ impl ClientShellConfig {
                 self.mouse_scroll_lines = ui.mouse_scroll_lines();
                 self.right_click_passthrough_modifiers = ui.right_click_passthrough_modifiers();
                 self.redraw_on_focus_gained = ui.redraw_on_focus_gained;
+                self.tab_look = super::tab_look::TabLook::from_ui(ui);
+                self.host_hyperlinks_always =
+                    ui.host_hyperlinks == crate::config::HostHyperlinks::Always;
             }
         }
 
@@ -541,6 +554,46 @@ mod tests {
             shell.keybinds.prefix,
             vec![(KeyCode::Char('a'), KeyModifiers::CONTROL)]
         );
+    }
+
+    #[test]
+    fn startup_and_reload_set_link_policy_and_tab_look() {
+        let defaults = ClientShellConfig::from_config(&Config::default());
+        assert!(!defaults.host_hyperlinks_always());
+        assert_eq!(
+            defaults.tab_look,
+            super::super::tab_look::TabLook::default()
+        );
+
+        let mut apollo = Config::default();
+        apollo.ui.host_hyperlinks = crate::config::HostHyperlinks::Always;
+        apollo.ui.tab_label = Some("{index}:{name}".into());
+        apollo.ui.tab_separator = String::new();
+        apollo.ui.tab_style.active.bg = Some("blue".into());
+
+        let startup = ClientShellConfig::from_config(&apollo);
+        assert!(startup.host_hyperlinks_always());
+        assert_eq!(
+            startup.tab_look,
+            super::super::tab_look::TabLook::from_ui(&apollo.ui)
+        );
+
+        let mut shell = ClientShellConfig::from_config(&Config::default());
+        shell.apply_live_config(&apollo, &[], &[]);
+        assert!(shell.host_hyperlinks_always());
+        assert_eq!(shell.tab_look.label.as_deref(), Some("{index}:{name}"));
+        assert_eq!(shell.tab_look.active.bg, Some(ratatui::style::Color::Blue));
+
+        shell.apply_live_config(&Config::default(), &[], &["ui".to_owned()]);
+        assert!(
+            shell.host_hyperlinks_always(),
+            "an invalid [ui] keeps the current link policy"
+        );
+        assert_eq!(shell.tab_look.separator, "");
+
+        shell.apply_live_config(&Config::default(), &[], &[]);
+        assert!(!shell.host_hyperlinks_always());
+        assert_eq!(shell.tab_look, super::super::tab_look::TabLook::default());
     }
 
     #[test]

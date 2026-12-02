@@ -890,9 +890,25 @@ pub(crate) struct PaneFocusTarget {
 /// All application state — pure data, no channels or async runtime.
 /// Testable without PTYs or a tokio runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TabBarStatusSegment {
+pub enum TabBarStatusKind {
     Zoom,
     Text(Option<String>),
+}
+
+/// One resolved tab bar status entry with its configured style.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabBarStatusSegment {
+    pub kind: TabBarStatusKind,
+    pub style: crate::config::EntryStyle,
+    /// Shown only while the client's prefix mode is active.
+    pub prefix_only: bool,
+}
+
+/// Which edge of the tab row a status entry belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabBarSide {
+    Left,
+    Right,
 }
 
 pub struct AppState {
@@ -944,6 +960,7 @@ pub struct AppState {
     pub pane_scrollbars: bool,
     pub pane_gaps: bool,
     pub show_agent_labels_on_pane_borders: bool,
+    pub tab_bar_left: Vec<TabBarStatusSegment>,
     pub tab_bar_right: Vec<TabBarStatusSegment>,
     pub tab_bar_right_separator: String,
     /// Expose the focused pane's cursor anchor to the outer terminal even when
@@ -1186,6 +1203,7 @@ impl AppState {
             pane_scrollbars: true,
             pane_gaps: false,
             show_agent_labels_on_pane_borders: false,
+            tab_bar_left: Vec::new(),
             tab_bar_right: Vec::new(),
             tab_bar_right_separator: " ".into(),
             reveal_hidden_cursor_for_cjk_ime: false,

@@ -199,6 +199,7 @@ pub enum AppEvent {
     /// A configured tab bar status command finished.
     TabBarCommandFinished {
         generation: u64,
+        side: crate::app::state::TabBarSide,
         segment_index: usize,
         result: Result<Option<String>, String>,
     },

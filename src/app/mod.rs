@@ -51,6 +51,7 @@ use crate::config::Config;
 use crate::events::AppEvent;
 
 pub use state::{AppState, Mode, ToastKind, ViewState};
+pub(crate) use tab_bar_status::project_tab_bar_segment;
 
 pub(crate) fn load_plugin_manifest(
     path: &str,
@@ -553,6 +554,7 @@ impl App {
             pane_scrollbars: config.ui.pane_scrollbars,
             pane_gaps: config.ui.pane_gaps,
             show_agent_labels_on_pane_borders: config.ui.show_agent_labels_on_pane_borders,
+            tab_bar_left: Vec::new(),
             tab_bar_right: Vec::new(),
             tab_bar_right_separator: String::new(),
             reveal_hidden_cursor_for_cjk_ime: config.experimental.reveal_hidden_cursor_for_cjk_ime,
@@ -700,7 +702,11 @@ impl App {
             client_shell_keybindings_profile,
             endpoint_commands,
         };
-        app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
+        app.configure_tab_bar_status(
+            &config.ui.tab_bar_left,
+            &config.ui.tab_bar_right,
+            &config.ui.tab_bar_right_separator,
+        );
         app.configure_window_title(&config.ui.window_title);
         app.refresh_restored_workspace_git_metadata();
         Ok(app)
@@ -932,6 +938,7 @@ impl App {
                 self.state.show_agent_labels_on_pane_borders =
                     config.ui.show_agent_labels_on_pane_borders;
                 self.configure_tab_bar_status(
+                    &config.ui.tab_bar_left,
                     &config.ui.tab_bar_right,
                     &config.ui.tab_bar_right_separator,
                 );
@@ -1162,6 +1169,7 @@ mod tests {
 
         let mut app = test_app();
         app.configure_tab_bar_status(
+            &[],
             &[crate::config::TabBarRightEntryConfig::Command {
                 command: "status".into(),
                 interval_seconds: 5,
@@ -1173,6 +1181,7 @@ mod tests {
         let generation = app.tab_bar_status_generation;
         let event = |generation, output: Option<&str>| AppEvent::TabBarCommandFinished {
             generation,
+            side: crate::app::state::TabBarSide::Right,
             segment_index: 0,
             result: Ok(output.map(str::to_string)),
         };

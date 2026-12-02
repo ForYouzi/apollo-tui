@@ -201,35 +201,14 @@ pub(super) fn snapshot_with_completions(
                 .get(tab_index)
         })
         .is_some_and(|tab| tab.zoomed);
-    let tab_bar_right = app
-        .state
-        .tab_bar_right
-        .iter()
-        .filter_map(|segment| match segment {
-            crate::app::state::TabBarStatusSegment::Zoom if zoomed => {
-                Some(protocol::ClientShellTabStatusSegment {
-                    text: "ZOOM".to_owned(),
-                    accent: true,
-                    fg: None,
-                    bg: None,
-                    bold: false,
-                    prefix_only: false,
-                })
-            }
-            crate::app::state::TabBarStatusSegment::Text(Some(text)) if !text.is_empty() => {
-                Some(protocol::ClientShellTabStatusSegment {
-                    text: text.clone(),
-                    accent: false,
-                    fg: None,
-                    bg: None,
-                    bold: false,
-                    prefix_only: false,
-                })
-            }
-            crate::app::state::TabBarStatusSegment::Zoom
-            | crate::app::state::TabBarStatusSegment::Text(_) => None,
-        })
-        .collect();
+    let project_side = |segments: &[crate::app::state::TabBarStatusSegment]| {
+        segments
+            .iter()
+            .filter_map(|segment| crate::app::project_tab_bar_segment(segment, zoomed))
+            .collect::<Vec<_>>()
+    };
+    let tab_bar_left = project_side(&app.state.tab_bar_left);
+    let tab_bar_right = project_side(&app.state.tab_bar_right);
 
     let product_announcement = app.state.product_announcement.as_ref().map(|announcement| {
         protocol::ClientShellProductAnnouncement {
@@ -265,7 +244,7 @@ pub(super) fn snapshot_with_completions(
         focused_workspace_id,
         focused_tab_id,
         focused_pane_id,
-        tab_bar_left: Vec::new(),
+        tab_bar_left,
         tab_bar_right,
         tab_bar_right_separator: app.state.tab_bar_right_separator.clone(),
         agent_view_label,
@@ -763,6 +742,68 @@ mod tests {
             )),
             Some(("0.8.3", "### Changed\n- Client shell", true))
         );
+    }
+
+    #[test]
+    fn status_sides_on_wire() {
+        let config: crate::config::Config = toml::from_str(
+            r##"
+[ui]
+tab_bar_left = [{ type = "text", text = "main", bg = "#fabd2f", bold = true, pad = 1 }]
+tab_bar_right = [
+  { type = "prefix", fg = "#1d2021" },
+  { type = "zoom" },
+  { type = "text", text = "host" },
+]
+tab_bar_right_separator = " | "
+"##,
+        )
+        .unwrap();
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = crate::app::App::new(
+            &config,
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+
+        let snapshot = snapshot(&app, "boot", 1, None, None);
+
+        assert_eq!(
+            snapshot.tab_bar_left,
+            vec![protocol::ClientShellTabStatusSegment {
+                text: " main ".into(),
+                accent: false,
+                fg: None,
+                bg: Some("#fabd2f".into()),
+                bold: true,
+                prefix_only: false,
+            }]
+        );
+        assert_eq!(
+            snapshot.tab_bar_right,
+            vec![
+                protocol::ClientShellTabStatusSegment {
+                    text: "PREFIX".into(),
+                    accent: false,
+                    fg: Some("#1d2021".into()),
+                    bg: None,
+                    bold: false,
+                    prefix_only: true,
+                },
+                protocol::ClientShellTabStatusSegment {
+                    text: "host".into(),
+                    accent: false,
+                    fg: None,
+                    bg: None,
+                    bold: false,
+                    prefix_only: false,
+                },
+            ],
+            "zoom stays hidden while no tab is zoomed"
+        );
+        assert_eq!(snapshot.tab_bar_right_separator, " | ");
     }
 
     #[test]

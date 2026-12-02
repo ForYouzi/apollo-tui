@@ -51,6 +51,10 @@ pub(crate) struct ClientShellConfig {
     pub(super) preferences: preferences::ClientChromePreferences,
     pub(super) startup_config_diagnostic: Option<String>,
     pub(super) startup_onboarding: bool,
+    /// Apollo tab bar look from `[ui]`, set at startup and on reload.
+    pub(super) tab_look: super::tab_look::TabLook,
+    /// `ui.host_hyperlinks = "always"`: send OSC 8 links even with mouse capture on.
+    pub(super) host_hyperlinks_always: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
