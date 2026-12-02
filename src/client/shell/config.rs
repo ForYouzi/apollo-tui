@@ -182,6 +182,7 @@ impl ClientShellConfig {
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
             startup_onboarding: false,
+            tab_look: super::tab_look::TabLook::from_ui(&config.apollo.ui),
         }
     }
 
@@ -397,6 +398,9 @@ impl ClientShellConfig {
             self.theme_name = self.theme_runtime.manual_name.clone();
             self.palette = crate::app::client_palette_from_config(config);
         }
+        if !invalid_section("apollo") {
+            self.tab_look = super::tab_look::TabLook::from_ui(&config.apollo.ui);
+        }
         if !invalid_section("experimental") {
             self.switch_ascii_input_source_in_prefix =
                 config.experimental.switch_ascii_input_source_in_prefix;
@@ -541,6 +545,38 @@ mod tests {
             shell.keybinds.prefix,
             vec![(KeyCode::Char('a'), KeyModifiers::CONTROL)]
         );
+    }
+
+    #[test]
+    fn startup_and_reload_set_tab_look() {
+        let defaults = ClientShellConfig::from_config(&Config::default());
+        assert_eq!(
+            defaults.tab_look,
+            super::super::tab_look::TabLook::default()
+        );
+
+        let mut apollo = Config::default();
+        apollo.apollo.ui.tab_label = Some("{number}:{name}".into());
+        apollo.apollo.ui.tab_separator = String::new();
+        apollo.apollo.ui.tab_style.active.bg = Some("blue".into());
+        let startup = ClientShellConfig::from_config(&apollo);
+        assert_eq!(
+            startup.tab_look,
+            super::super::tab_look::TabLook::from_ui(&apollo.apollo.ui)
+        );
+
+        let mut shell = ClientShellConfig::from_config(&Config::default());
+        shell.apply_live_config(&apollo, &[], &[]);
+        assert_eq!(shell.tab_look.label.as_deref(), Some("{number}:{name}"));
+        assert_eq!(shell.tab_look.active.bg, Some(ratatui::style::Color::Blue));
+
+        shell.apply_live_config(&Config::default(), &[], &["apollo".to_owned()]);
+        assert_eq!(
+            shell.tab_look.separator, "",
+            "an invalid [apollo] keeps the current look"
+        );
+        shell.apply_live_config(&Config::default(), &[], &[]);
+        assert_eq!(shell.tab_look, super::super::tab_look::TabLook::default());
     }
 
     #[test]

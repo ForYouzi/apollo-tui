@@ -29,7 +29,11 @@ fn styled_rows(frame: &FrameData) -> Vec<Vec<String>> {
 
 /// A shell with `tabs` tabs. Past one tab, tab 7 is focused, tab 5 is zoomed
 /// and every third tab has a custom label.
-fn tab_state(tabs: usize, mouse: bool, position: TabBarPositionConfig) -> ClientShellState {
+pub(super) fn tab_state(
+    tabs: usize,
+    mouse: bool,
+    position: TabBarPositionConfig,
+) -> ClientShellState {
     let mut projected = snapshot();
     let base = projected.tabs[0].clone();
     for number in 2..=tabs {
