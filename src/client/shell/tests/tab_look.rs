@@ -1296,3 +1296,378 @@ fn prefix_pill_full_target_bottom_row() {
         "PREFIX does not move the tabs"
     );
 }
+
+// ---- Design: `{status}` mark and narrow-width titles ----
+
+/// The label dot-configs will move to: a status cell after the icon.
+const STATUS_LABEL: &str = " {icon}{status} {name}{zoom} ";
+
+fn rgb(hex: u32) -> Color {
+    Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+#[test]
+fn status_token_marks_blocked_and_working_independent_of_focus() {
+    let look = TabLook {
+        label: Some("{status}|{number}".into()),
+        ..TabLook::default()
+    };
+    let projected = snapshot();
+    for (status, mark) in [
+        (AgentStatus::Blocked, "!"),
+        (AgentStatus::Working, "*"),
+        (AgentStatus::Idle, " "),
+        (AgentStatus::Done, " "),
+        (AgentStatus::Unknown, " "),
+    ] {
+        for focused in [false, true] {
+            let tab = ClientShellTab {
+                agent_status: status,
+                focused,
+                ..tab(1, "1")
+            };
+            assert_eq!(
+                look.label(&tab, &projected),
+                format!("{mark}|1"),
+                "{status:?}"
+            );
+            assert_eq!(
+                look.width(&tab, &projected),
+                3,
+                "one reserved cell: {status:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn status_token_is_opt_in() {
+    let projected = snapshot();
+    let blocked = ClientShellTab {
+        agent_status: AgentStatus::Blocked,
+        ..tab(1, "1")
+    };
+    assert_eq!(TabLook::default().label(&blocked, &projected), "1");
+    let fixture = TabLook::from_ui(&dot_configs_config().apollo.ui);
+    assert!(!fixture.label(&blocked, &projected).contains('!'));
+}
+
+fn status_space() -> ClientShellSnapshot {
+    let mut projected = numbered_snapshot(3, 1);
+    projected.panes = vec![
+        pane("p1", "tab_1", Some("/tmp/demo/apollo-tui"), true),
+        pane("p2", "tab_2", Some("/tmp/demo/apollo-tui"), false),
+        pane("p3", "tab_3", Some("/tmp/demo/apollo-tui"), false),
+    ];
+    projected.tabs[1].agent_status = AgentStatus::Blocked;
+    projected.tabs[2].agent_status = AgentStatus::Working;
+    projected
+}
+
+fn status_config() -> Config {
+    let mut config = dot_configs_config();
+    config.apollo.ui.tab_label = Some(STATUS_LABEL.into());
+    config
+}
+
+/// Cap, space, icon, then the status cell.
+fn mark_cell(state: &ClientShellState, frame: &FrameData, tab_id: &str) -> ratatui::buffer::Cell {
+    let rect = hit(state, tab_id);
+    cell(frame, rect.x + 3, rect.y)
+}
+
+#[test]
+fn status_mark_stays_when_a_blocked_tab_is_selected() {
+    let mut state = row_state(&status_config(), status_space());
+    let frame = state.compose(120, 20).expect("frame").frame;
+    let before = tab_rects(&state);
+    let body = cell(&frame, hit(&state, "tab_2").x + 1, 19);
+    assert_eq!(body.bg, rgb(0xfb4934), "unselected blocked: the bell fill");
+    let mark = mark_cell(&state, &frame, "tab_2");
+    assert_eq!(mark.symbol(), "!");
+    assert_eq!(
+        (mark.fg, mark.bg),
+        (rgb(0x141617), rgb(0xfb4934)),
+        "a red mark on the red bell fill would vanish: it takes the tab fg"
+    );
+    let working = mark_cell(&state, &frame, "tab_3");
+    assert_eq!(working.symbol(), "*");
+    assert_eq!(
+        (working.fg, working.bg),
+        (rgb(0xfb4934), rgb(0x141617)),
+        "activity.fg"
+    );
+    assert_eq!(
+        mark_cell(&state, &frame, "tab_1").symbol(),
+        " ",
+        "idle: a blank cell"
+    );
+
+    let mut selected = status_space();
+    for tab in &mut selected.tabs {
+        tab.focused = tab.tab_id == "tab_2";
+    }
+    selected.focused_tab_id = Some("tab_2".into());
+    selected.workspaces[0].active_tab_id = "tab_2".into();
+    selected.revision = 2;
+    state.set_snapshot(Box::new(selected));
+    state.set_pane_surface(PaneSurfaceFrame {
+        projection_revision: 2,
+        ..surface()
+    });
+    let frame = state.compose(120, 20).expect("frame").frame;
+    assert_eq!(
+        tab_rects(&state),
+        before,
+        "status changes never shift titles"
+    );
+    let body = cell(&frame, hit(&state, "tab_2").x + 1, 19);
+    assert_eq!(body.bg, rgb(0x83a598), "selected: the teal fill");
+    let mark = mark_cell(&state, &frame, "tab_2");
+    assert_eq!(mark.symbol(), "!", "the blocked mark stays when selected");
+    assert_eq!(
+        (mark.fg, mark.bg, mark.modifier),
+        (rgb(0xfb4934), rgb(0x83a598), Modifier::BOLD),
+        "bell.bg as fg on the tab's own bg"
+    );
+}
+
+#[test]
+fn status_change_keeps_tab_widths() {
+    let look = TabLook::from_ui(&status_config().apollo.ui);
+    let mut projected = status_space();
+    let widths = |projected: &ClientShellSnapshot| {
+        projected
+            .tabs
+            .iter()
+            .map(|tab| look.width(tab, projected))
+            .collect::<Vec<_>>()
+    };
+    let before = widths(&projected);
+    for tab in &mut projected.tabs {
+        tab.agent_status = AgentStatus::Idle;
+    }
+    assert_eq!(widths(&projected), before);
+}
+
+/// The status target: the dot-configs config with [`STATUS_LABEL`] at
+/// 120x20; tab 1 (claude) is selected and blocked, tab 2 is renamed and
+/// idle, tab 3 is working.
+pub(super) fn status_target(prefix: bool) -> (ClientShellState, FrameData) {
+    let (mut state, _) = full_target(prefix);
+    state.config.tab_look = TabLook::from_ui(&status_config().apollo.ui);
+    let mut projected = state.snapshot.as_deref().expect("snapshot").clone();
+    // The client derives a tab's status from its agents.
+    projected.tabs[0].agent_status = AgentStatus::Blocked;
+    projected.agents[0].agent_status = AgentStatus::Blocked;
+    projected.tabs[2].agent_status = AgentStatus::Working;
+    projected.revision = 2;
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(PaneSurfaceFrame {
+        projection_revision: 2,
+        ..surface()
+    });
+    let frame = state.compose(120, 20).expect("status target frame").frame;
+    (state, frame)
+}
+
+pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
+    let (chrome, yellow, blue, dim, muted, red) = (
+        rgb(0x141617),
+        rgb(0xfabd2f),
+        rgb(0x83a598),
+        rgb(0x928374),
+        rgb(0xd5c4a1),
+        rgb(0xfb4934),
+    );
+    let mut row: Vec<Want> = Vec::new();
+    let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
+        row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
+    };
+    let tab = |put: &mut dyn FnMut(&str, Color, Color, bool),
+               icon: &str,
+               mark: (&str, Color),
+               name: &str,
+               (fg, bg, bold): (Color, Color, bool)| {
+        put("\u{e0ba}", bg, chrome, false);
+        put(&format!(" {icon}"), fg, bg, bold);
+        put(mark.0, mark.1, bg, bold);
+        put(&format!(" {name} "), fg, bg, bold);
+        put("\u{e0bc}", bg, chrome, false);
+    };
+    put("\u{e0ba}", yellow, chrome, false);
+    put(" apollo ", chrome, yellow, true);
+    put("\u{e0bc}", yellow, chrome, false);
+    put(" ", Color::Reset, chrome, false);
+    tab(
+        &mut put,
+        "\u{f0e7}",
+        ("!", red),
+        "apollo-tui #1",
+        (chrome, blue, true),
+    );
+    put(" ", Color::Reset, chrome, false);
+    tab(
+        &mut put,
+        "\u{f120}",
+        (" ", dim),
+        "fix login #2",
+        (dim, chrome, false),
+    );
+    put(" ", Color::Reset, chrome, false);
+    tab(
+        &mut put,
+        "\u{f120}",
+        ("*", red),
+        "apollo-tui #3",
+        (red, chrome, true),
+    );
+    let used = row.len();
+    let right = if prefix { 18 } else { 9 };
+    let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
+        row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
+    };
+    put(&" ".repeat(120 - used - right), Color::Reset, chrome, false);
+    if prefix {
+        put("\u{e0ba}", chrome, chrome, false);
+        put("PREFIX", muted, chrome, false);
+        put("\u{e0bc}", chrome, chrome, false);
+        put(" ", dim, chrome, false);
+    }
+    put("\u{e0ba}", chrome, chrome, false);
+    put(" 09:05 ", muted, chrome, false);
+    put("\u{e0bc}", chrome, chrome, false);
+    row
+}
+
+#[test]
+fn status_target_bottom_row() {
+    for prefix in [false, true] {
+        let (_, frame) = status_target(prefix);
+        assert_row(&got_row(&frame, 19), &want_status_row(prefix));
+    }
+}
+
+fn fit_text(
+    look: &TabLook,
+    tab: &ClientShellTab,
+    projected: &ClientShellSnapshot,
+    max: u16,
+) -> Option<String> {
+    look.fit_label(tab, projected, max)
+        .map(|fitted| fitted.text())
+}
+
+#[test]
+fn narrow_fit_truncates_the_name_and_keeps_the_number_and_zoom() {
+    let look = TabLook {
+        label: Some(STATUS_LABEL.into()),
+        icons: [("default".to_string(), "X".to_string())].into(),
+        ..TabLook::default()
+    };
+    let mut projected = snapshot();
+    projected.panes[0].cwd = Some("/tmp/demo/apollo-tui".into());
+    let zoomed = ClientShellTab {
+        zoomed: true,
+        focused: true,
+        ..tab(1, "1")
+    };
+    let full = " X  apollo-tui #1 ZOOM ";
+    assert_eq!(look.label(&zoomed, &projected), full);
+    assert_eq!(
+        fit_text(&look, &zoomed, &projected, 40).as_deref(),
+        Some(full)
+    );
+    assert_eq!(
+        fit_text(&look, &zoomed, &projected, 23).as_deref(),
+        Some(full)
+    );
+    assert_eq!(
+        fit_text(&look, &zoomed, &projected, 16).as_deref(),
+        Some(" X  ap… #1 ZOOM ")
+    );
+    assert_eq!(
+        fit_text(&look, &zoomed, &projected, 14).as_deref(),
+        Some(" X  … #1 ZOOM ")
+    );
+    assert_eq!(
+        fit_text(&look, &zoomed, &projected, 13),
+        None,
+        "no room for the number"
+    );
+    let wide = ClientShellTab {
+        custom_label: true,
+        ..tab(2, "字字字")
+    };
+    assert_eq!(
+        fit_text(&look, &wide, &projected, 12).as_deref(),
+        Some(" X  字… #2 "),
+        "wide glyphs cut on a cell boundary"
+    );
+}
+
+/// `count` unnamed tabs in one workspace, each with a pane in `cwd`.
+fn narrow_space(count: usize, focused: usize, cwd: &str) -> ClientShellSnapshot {
+    let mut projected = numbered_snapshot(count, focused);
+    projected.panes = (1..=count)
+        .map(|number| {
+            pane(
+                &format!("p{number}"),
+                &format!("tab_{number}"),
+                Some(cwd),
+                number == focused,
+            )
+        })
+        .collect();
+    projected.focused_pane_id = Some(format!("p{focused}"));
+    projected
+}
+
+#[test]
+fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
+    for (name, config) in [
+        ("fixture", dot_configs_config()),
+        ("status", status_config()),
+    ] {
+        for focused in 1..=8 {
+            let projected = narrow_space(8, focused, "/tmp/demo/apollo");
+            let look = TabLook::from_ui(&config.apollo.ui);
+            let focused_width = look.width(&projected.tabs[focused - 1], &projected);
+            let mut state = row_state(&config, projected);
+            let frame = state.compose(80, 24).expect("narrow frame").frame;
+            let bar = state.layout(80, 24).tab_bar;
+            assert_eq!(bar.width, 80, "{name}");
+            assert!(state.hits.tabs.len() >= 2, "{name} {focused}");
+            for (rect, tab_id) in &state.hits.tabs {
+                let number = tab_id.trim_start_matches("tab_");
+                let drawn = text(&frame, *rect);
+                assert!(
+                    drawn.contains(&format!(" #{number} ")),
+                    "{name} focus {focused}: {tab_id} keeps its number: {drawn:?}"
+                );
+                assert!(
+                    drawn.starts_with('\u{e0ba}') && drawn.ends_with('\u{e0bc}'),
+                    "{name}: {drawn:?}"
+                );
+            }
+            assert_eq!(
+                hit(&state, &format!("tab_{focused}")).width,
+                focused_width,
+                "{name}: focused tab {focused} is fully visible"
+            );
+        }
+    }
+    let projected = narrow_space(8, 5, "/tmp/demo/apollo");
+    let mut state = row_state(&dot_configs_config(), projected);
+    let frame = state.compose(80, 24).expect("narrow frame").frame;
+    let shown = state
+        .hits
+        .tabs
+        .iter()
+        .map(|(rect, _)| text(&frame, *rect))
+        .collect::<Vec<_>>();
+    assert!(
+        shown.iter().any(|drawn| drawn.contains('…')),
+        "a clipped tab shrinks its name: {shown:?}"
+    );
+}

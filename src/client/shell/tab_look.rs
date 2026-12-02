@@ -2,7 +2,8 @@
 //! per-state colours, caps and separator. Unset keys keep the stock tab bar.
 //!
 //! Template tokens: `{number}` (the tab's stable number), `{icon}`, `{name}`
-//! (the apollo-app tab title, see [`tab_title`]) and `{zoom}`. A zoomed tab
+//! (the apollo-app tab title, see [`tab_title`]), `{zoom}` and the opt-in
+//! `{status}` (one cell: `!` blocked, `*` working, else blank). A zoomed tab
 //! whose template has no `{zoom}` gets the zoom text at the end.
 //!
 //! Only stock herdr 0.9.5 wire fields are read, so apollo works against a
@@ -51,6 +52,61 @@ impl TabLookStyle {
             fg: style.fg.as_deref().map(crate::config::parse_color),
             bg: style.bg.as_deref().map(crate::config::parse_color),
             bold: style.bold,
+        }
+    }
+}
+
+/// What a piece of a tab label is, so the row can shrink the name and
+/// colour the status mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PieceKind {
+    Text,
+    /// The title before ` #n`; the only part a narrow tab shrinks.
+    Name,
+    /// The one-cell `{status}` mark.
+    Status,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LabelPiece {
+    pub(crate) text: String,
+    pub(crate) kind: PieceKind,
+}
+
+/// A tab label as pieces, at full width or shrunk to fit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FittedLabel {
+    pub(crate) pieces: Vec<LabelPiece>,
+}
+
+impl FittedLabel {
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect()
+    }
+
+    pub(crate) fn width(&self) -> u16 {
+        self.pieces.iter().fold(0u16, |width, piece| {
+            width.saturating_add(super::render::display_width(&piece.text))
+        })
+    }
+
+    /// Appends `text`, joining it to a trailing text piece.
+    fn push(&mut self, text: &str, kind: PieceKind) {
+        if text.is_empty() && kind != PieceKind::Name {
+            return;
+        }
+        match self.pieces.last_mut() {
+            Some(last) if kind == PieceKind::Text && last.kind == PieceKind::Text => {
+                last.text.push_str(text);
+            }
+            _ => self.pieces.push(LabelPiece {
+                text: text.to_owned(),
+                kind,
+            }),
         }
     }
 }
@@ -104,14 +160,27 @@ impl TabLook {
         }
     }
 
+    #[cfg(test)]
     /// The tab's text. With no template this is the stock label.
     pub(super) fn label(&self, tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> String {
+        self.pieces(tab, snapshot).text()
+    }
+
+    /// The full label as pieces.
+    pub(crate) fn pieces(
+        &self,
+        tab: &ClientShellTab,
+        snapshot: &ClientShellSnapshot,
+    ) -> FittedLabel {
+        let mut label = FittedLabel::default();
         let Some(template) = self.label.as_deref() else {
-            return if tab.zoomed {
+            let stock = if tab.zoomed {
                 format!("{} Z", tab.label)
             } else {
                 tab.label.clone()
             };
+            label.push(&stock, PieceKind::Text);
+            return label;
         };
         let zoom = if tab.zoomed {
             self.zoom_text.as_str()
@@ -119,20 +188,69 @@ impl TabLook {
             ""
         };
         let number = tab.number.to_string();
-        let name = tab_title(tab, snapshot, self.home.as_deref());
-        let mut label = expand_template(
-            template,
-            &[
-                ("{number}", &number),
-                ("{icon}", self.icon(tab, snapshot)),
-                ("{name}", &name),
-                ("{zoom}", zoom),
-            ],
-        );
+        let (title, suffix) = tab_title_parts(tab, snapshot, self.home.as_deref());
+        let tokens: [(&str, &[(&str, PieceKind)]); 5] = [
+            ("{number}", &[(&number, PieceKind::Text)]),
+            ("{icon}", &[(self.icon(tab, snapshot), PieceKind::Text)]),
+            (
+                "{name}",
+                &[(&title, PieceKind::Name), (&suffix, PieceKind::Text)],
+            ),
+            ("{zoom}", &[(zoom, PieceKind::Text)]),
+            ("{status}", &[(status_mark(tab), PieceKind::Status)]),
+        ];
+        expand_template(template, &tokens, &mut label);
         if !template.contains("{zoom}") {
-            label.push_str(zoom);
+            label.push(zoom, PieceKind::Text);
         }
         label
+    }
+
+    /// The label shrunk to `max` cells: the name part loses cells and gains
+    /// `…`; ` #n`, `{zoom}` and the rest always stay. `None` when even an
+    /// empty name does not fit, or with no template (the stock label clips).
+    pub(crate) fn fit_label(
+        &self,
+        tab: &ClientShellTab,
+        snapshot: &ClientShellSnapshot,
+        max: u16,
+    ) -> Option<FittedLabel> {
+        self.label.as_ref()?;
+        let mut label = self.pieces(tab, snapshot);
+        let width = label.width();
+        if width <= max {
+            return Some(label);
+        }
+        let name = label
+            .pieces
+            .iter_mut()
+            .find(|piece| piece.kind == PieceKind::Name)?;
+        let other = width - super::render::display_width(&name.text);
+        let room = max.checked_sub(other)?.checked_sub(1)?;
+        name.text = format!("{}…", truncate_to_width(&name.text, room));
+        Some(label)
+    }
+
+    /// The `{status}` mark's style: blocked takes `tab_style.bell.bg`, working
+    /// `tab_style.activity.fg` (stock red and yellow when unset), on the tab's
+    /// own bg. A mark colour equal to that bg would vanish, so it keeps the
+    /// tab's fg there.
+    pub(super) fn mark_style(
+        &self,
+        tab: &ClientShellTab,
+        style: Style,
+        palette: &Palette,
+    ) -> Style {
+        let colour = match tab.agent_status {
+            AgentStatus::Blocked => self.bell.bg.unwrap_or(palette.red),
+            AgentStatus::Working => self.activity.fg.unwrap_or(palette.yellow),
+            AgentStatus::Idle | AgentStatus::Done | AgentStatus::Unknown => return style,
+        };
+        if style.bg == Some(colour) {
+            style
+        } else {
+            style.fg(colour)
+        }
     }
 
     /// `tab_icons[agent]` for the tab's agent (see [`tab_agent`]), then
@@ -148,7 +266,7 @@ impl TabLook {
     /// Cells the tab takes, caps included. A template label takes exactly its
     /// display width (at least one cell); the stock label keeps its padding.
     pub(super) fn width(&self, tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> u16 {
-        let label = super::render::display_width(&self.label(tab, snapshot));
+        let label = self.pieces(tab, snapshot).width();
         let body = if self.label.is_some() {
             label.max(1)
         } else {
@@ -260,6 +378,17 @@ fn local_home() -> Option<String> {
     Some(home.to_string_lossy().into_owned()).filter(|home| !home.is_empty())
 }
 
+/// The `{status}` cell: `!` blocked, `*` working, else a blank, whatever the
+/// focus, so a status change never moves the title.
+fn status_mark(tab: &ClientShellTab) -> &'static str {
+    match tab.agent_status {
+        AgentStatus::Blocked => "!",
+        AgentStatus::Working => "*",
+        AgentStatus::Idle | AgentStatus::Done | AgentStatus::Unknown => " ",
+    }
+}
+
+#[cfg(test)]
 /// The apollo-app tab title (dot-configs `apollo-tabs` `tabPills`): a renamed
 /// tab keeps its name, any other tab shows its workspace's name; then ` #<n>`.
 pub(crate) fn tab_title(
@@ -267,6 +396,16 @@ pub(crate) fn tab_title(
     snapshot: &ClientShellSnapshot,
     home: Option<&str>,
 ) -> String {
+    let (title, suffix) = tab_title_parts(tab, snapshot, home);
+    title + &suffix
+}
+
+/// [`tab_title`] as the name and its ` #<n>` suffix.
+fn tab_title_parts(
+    tab: &ClientShellTab,
+    snapshot: &ClientShellSnapshot,
+    home: Option<&str>,
+) -> (String, String) {
     let title = if tab.custom_label {
         tab.label.clone()
     } else {
@@ -279,7 +418,7 @@ pub(crate) fn tab_title(
                 |workspace| workspace_name(workspace, snapshot, home),
             )
     };
-    format!("{title} #{}", tab.number)
+    (title, format!(" #{}", tab.number))
 }
 
 /// The apollo-app workspace name (`spaceLabel`): its own name if renamed;
@@ -335,21 +474,33 @@ pub(crate) fn folder_name(cwd: &str, home: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Replaces each token in one left-to-right pass, so a value that contains a
-/// token is not expanded again.
-fn expand_template(template: &str, tokens: &[(&str, &str)]) -> String {
-    let mut out = String::with_capacity(template.len());
+/// The longest prefix of `text` that fits in `max` cells.
+pub(crate) fn truncate_to_width(text: &str, max: u16) -> String {
+    let mut width = 0u16;
+    text.chars()
+        .take_while(|c| {
+            let cell = unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0) as u16;
+            width = width.saturating_add(cell);
+            width <= max
+        })
+        .collect()
+}
+
+/// Expands each token in one left-to-right pass into `out`, so a value that
+/// contains a token is not expanded again.
+fn expand_template(template: &str, tokens: &[(&str, &[(&str, PieceKind)])], out: &mut FittedLabel) {
     let mut rest = template;
     'scan: while let Some(next) = rest.chars().next() {
-        for (token, value) in tokens {
+        for (token, pieces) in tokens {
             if let Some(after) = rest.strip_prefix(token) {
-                out.push_str(value);
+                for (text, kind) in pieces.iter() {
+                    out.push(text, *kind);
+                }
                 rest = after;
                 continue 'scan;
             }
         }
-        out.push(next);
+        out.push(&rest[..next.len_utf8()], PieceKind::Text);
         rest = &rest[next.len_utf8()..];
     }
-    out
 }

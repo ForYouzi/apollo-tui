@@ -1,7 +1,7 @@
 use super::*;
 
 use super::super::pills::{pills_width, render_pills, PillContext};
-use super::super::tab_look::{tab_attention, TabLook};
+use super::super::tab_look::{tab_attention, PieceKind, TabLook};
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
 const MIN_TAB_STRIP_WIDTH: u16 =
@@ -49,6 +49,10 @@ pub(crate) fn render_tab_bar(
         .saturating_add(new_tab_width);
     let overflow =
         desired_total > content.width && (!mouse_chrome || content.width >= MIN_TAB_STRIP_WIDTH);
+    // A templated look keeps one cell at each end of an overflowing strip for
+    // the `…` markers, so they never cover a cap. The stock look draws them
+    // over its own padding.
+    let marker = u16::from(overflow && look.label.is_some());
     let available = if overflow && mouse_chrome {
         content
             .width
@@ -56,7 +60,8 @@ pub(crate) fn render_tab_bar(
             .saturating_sub(TAB_SCROLL_BUTTON_WIDTH.saturating_mul(2))
     } else {
         content.width.saturating_sub(new_tab_width)
-    };
+    }
+    .saturating_sub(marker.saturating_mul(2));
     let max_scroll = max_tab_scroll(&desired_widths, available, gap);
     if !overflow {
         *tab_scroll = 0;
@@ -100,6 +105,9 @@ pub(crate) fn render_tab_bar(
         content.right().saturating_sub(new_tab_width)
     };
 
+    x = x.saturating_add(marker);
+    // Where tabs may end; the scroll button and `…` keep their stock place.
+    let strip_right = tab_right.saturating_sub(marker);
     let mut first_visible = None;
     let mut last_visible = None;
     for (index, tab) in tabs.iter().enumerate().skip(*tab_scroll) {
@@ -107,9 +115,21 @@ pub(crate) fn render_tab_bar(
         // Separators sit only between tabs: painted, never hits.
         let separator = if first_visible.is_some() { gap } else { 0 };
         let start = x.saturating_add(separator);
-        let width = desired.min(tab_right.saturating_sub(start));
+        let width = desired.min(strip_right.saturating_sub(start));
         if width == 0 {
             break;
+        }
+        if width < desired && look.label.is_some() {
+            // A templated tab shrinks its name but keeps ` #n` and its caps;
+            // one that cannot is left out rather than cut.
+            let (left_cap, right_cap) = look.cap_widths();
+            let fits = width
+                .checked_sub(left_cap + right_cap)
+                .and_then(|body| look.fit_label(tab, snapshot, body))
+                .is_some();
+            if !fits {
+                break;
+            }
         }
         if separator > 0 {
             put_text(
@@ -230,7 +250,8 @@ pub(crate) fn render_tab_bar(
 }
 
 /// Draws one tab into `rect`, clipping from the right: left cap, body, right
-/// cap. Caps take the tab's bg as fg over the panel background.
+/// cap. Caps take the tab's bg as fg over the panel background. A templated
+/// label too wide for the body shrinks its name (see `TabLook::fit_label`).
 fn render_tab(
     buffer: &mut Buffer,
     rect: Rect,
@@ -251,20 +272,34 @@ fn render_tab(
     if let Some([left, _]) = look.caps.as_ref() {
         x = put_segment(buffer, x, rect.y, right, left, cap_style);
     }
-    let body = body_desired.min(right.saturating_sub(x));
-    let name = look.label(tab, snapshot);
-    let padding = body.saturating_sub(display_width(&name));
+    // The right cap keeps its cells; without caps this is the stock clip.
+    let body = body_desired.min(right.saturating_sub(x).saturating_sub(right_cap));
+    let label = look
+        .fit_label(tab, snapshot, body)
+        .unwrap_or_else(|| look.pieces(tab, snapshot));
+    let padding = body.saturating_sub(label.width());
     let left = padding / 2;
-    let text = format!(
-        "{empty:left$}{name}{empty:right_padding$}",
-        empty = "",
-        left = left as usize,
-        right_padding = padding.saturating_sub(left) as usize,
+    let body_right = x.saturating_add(body);
+    let pad = |cells: u16| " ".repeat(usize::from(cells));
+    let mut cursor = put_segment(buffer, x, rect.y, body_right, &pad(left), style);
+    for piece in &label.pieces {
+        let piece_style = if piece.kind == PieceKind::Status {
+            look.mark_style(tab, style, palette)
+        } else {
+            style
+        };
+        cursor = put_segment(buffer, cursor, rect.y, body_right, &piece.text, piece_style);
+    }
+    put_segment(
+        buffer,
+        cursor,
+        rect.y,
+        body_right,
+        &pad(padding - left),
+        style,
     );
-    put_text(buffer, x, rect.y, body, &text, style);
-    x = x.saturating_add(body);
     if let Some([_, right_glyph]) = look.caps.as_ref() {
-        put_segment(buffer, x, rect.y, right, right_glyph, cap_style);
+        put_segment(buffer, body_right, rect.y, right, right_glyph, cap_style);
     }
 }
 
