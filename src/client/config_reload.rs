@@ -153,7 +153,7 @@ pub(super) fn reload_local_client_config(
         draw_host_cursor,
         remote_image_paste_key,
         mouse_capture,
-    );
+    )
 }
 
 pub(super) fn apply_local_client_config(

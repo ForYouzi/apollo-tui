@@ -909,10 +909,14 @@ fn reload_local_client_config_returns_host_hyperlinks_policy() {
         &mut false,
     );
 
-    assert_eq!(
-        apollo_ui.map(|ui| ui.host_hyperlinks),
-        Some(crate::config::HostHyperlinksConfig::Always)
-    );
+    // Only the apollo bin parses `[apollo]`; the herdr bin keeps stock
+    // parsing, so it sees the default.
+    let expected = if crate::brand::IS_APOLLO {
+        crate::config::HostHyperlinksConfig::Always
+    } else {
+        crate::config::HostHyperlinksConfig::default()
+    };
+    assert_eq!(apollo_ui.map(|ui| ui.host_hyperlinks), Some(expected));
     let _ = std::fs::remove_file(path);
 }
 
