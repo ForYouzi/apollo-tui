@@ -27,15 +27,23 @@ pub(crate) const MAX_PART_CELLS: u16 = 64;
 /// Most cells a label template takes.
 const MAX_TEMPLATE_CELLS: u16 = 256;
 
-/// Cells `text` takes when drawn: the sum over its graphemes, skipping
-/// control and zero-width ones, as ratatui's `Buffer::set_stringn` draws.
+/// Cells `text` takes when apollo draws it ([`super::render::put_cells`]):
+/// the sum over its graphemes, with a control grapheme as one space.
 pub(crate) fn cell_width(text: &str) -> u16 {
     use unicode_segmentation::UnicodeSegmentation;
-    text.graphemes(true)
-        .filter(|grapheme| !grapheme.contains(char::is_control))
-        .fold(0u16, |width, grapheme| {
-            width.saturating_add(grapheme_width(grapheme))
-        })
+    text.graphemes(true).fold(0u16, |width, grapheme| {
+        width.saturating_add(grapheme_cells(grapheme))
+    })
+}
+
+/// Cells one grapheme takes in apollo's drawer: a control grapheme (a TAB)
+/// draws as one space.
+fn grapheme_cells(grapheme: &str) -> u16 {
+    if grapheme.contains(char::is_control) {
+        1
+    } else {
+        grapheme_width(grapheme)
+    }
 }
 
 fn grapheme_width(grapheme: &str) -> u16 {
@@ -327,12 +335,20 @@ impl TabLook {
         if width <= max {
             return Some(label);
         }
+        // The other pieces' width, summed on their own: `width` saturates at
+        // u16::MAX for a huge name, which would reserve nothing for ` #n`.
+        let other = label
+            .pieces
+            .iter()
+            .filter(|piece| piece.kind != PieceKind::Name)
+            .fold(0u16, |sum, piece| {
+                sum.saturating_add(cell_width(&piece.text))
+            });
+        let room = max.checked_sub(other)?.checked_sub(1)?;
         let name = label
             .pieces
             .iter_mut()
             .find(|piece| piece.kind == PieceKind::Name)?;
-        let other = width.saturating_sub(cell_width(&name.text));
-        let room = max.checked_sub(other)?.checked_sub(1)?;
         name.text = format!("{}…", truncate_to_width(&name.text, room));
         Some(label)
     }
@@ -629,11 +645,7 @@ pub(crate) fn truncate_to_width(text: &str, max: u16) -> String {
     let mut width = 0u16;
     let mut out = String::new();
     for grapheme in text.graphemes(true) {
-        let cells = if grapheme.contains(char::is_control) {
-            0
-        } else {
-            grapheme_width(grapheme)
-        };
+        let cells = grapheme_cells(grapheme);
         if width.saturating_add(cells) > max {
             break;
         }

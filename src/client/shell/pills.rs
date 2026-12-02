@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use time::format_description::OwnedFormatItem;
 
-use super::render::put_segment;
+use super::render::{put_cells, put_segment};
 use super::tab_look::{
     cell_width as display_width, clamp_cells, parse_ui_colour, truncate_to_width, TabLook,
     TabLookStyle, MAX_PART_CELLS,
@@ -319,7 +319,14 @@ pub(crate) struct PillLayout {
 /// Whether a drawn PREFIX pill can be read: its text has a non-blank
 /// character drawn in a fg that differs from its bg. Caps alone do not count.
 fn prefix_visible(text: &str, style: Style) -> bool {
-    text.chars().any(|c| !c.is_whitespace()) && style.fg != style.bg
+    use unicode_segmentation::UnicodeSegmentation;
+    // Some grapheme that is not blank must take a cell: a zero-width space
+    // (U+200B) is not whitespace to `char`, but draws nothing.
+    text.graphemes(true).any(|grapheme| {
+        !grapheme.chars().all(char::is_whitespace)
+            && !grapheme.contains(char::is_control)
+            && super::tab_look::cell_width(grapheme) > 0
+    }) && style.fg != style.bg
 }
 
 /// Draws the pills from `x`, clipped to `width` cells. A hidden PREFIX keeps
@@ -380,7 +387,7 @@ pub(crate) fn render_pills(
         if let Some([left, _]) = caps {
             cursor = put_segment(buffer, cursor, y, right, left, cap_style);
         }
-        cursor = put_segment(buffer, cursor, y, right, &text, style);
+        cursor = put_cells(buffer, cursor, y, right, &text, style);
         if let Some([_, right_cap]) = caps {
             cursor = put_segment(buffer, cursor, y, right, right_cap, cap_style);
         }

@@ -2144,3 +2144,88 @@ fn qa2_9_root_and_posix_backslash_folders() {
         Some("~")
     );
 }
+
+/// Final verify: layout and drawing agree on every grapheme, so ` #n` is
+/// never lost (an Arabic ligature pair, a TAB, a huge title).
+#[test]
+fn final_names_draw_the_cells_layout_measured() {
+    let look = TabLook {
+        label: Some("{name}".into()),
+        ..TabLook::default()
+    };
+    let projected = snapshot();
+    for (title, width) in [
+        ("\u{644}\u{627}", 12),
+        ("a\tb", 12),
+        (&"x".repeat(65_535)[..], 12),
+    ] {
+        let renamed = ClientShellTab {
+            custom_label: true,
+            ..tab(1, title)
+        };
+        let fitted = look
+            .fit_label(&renamed, &projected, width)
+            .unwrap_or_else(|| look.pieces(&renamed, &projected));
+        assert!(fitted.width() <= width, "{title:.8?}: {}", fitted.width());
+        let mut buffer = ratatui::buffer::Buffer::empty(Rect::new(0, 0, width, 1));
+        let mut x = 0;
+        for piece in &fitted.pieces {
+            x = super::super::render::put_cells(
+                &mut buffer,
+                x,
+                0,
+                width,
+                &piece.text,
+                Style::default(),
+            );
+        }
+        let drawn: String = (0..width)
+            .map(|x| buffer[(x, 0)].symbol().to_owned())
+            .collect();
+        assert!(drawn.trim_end().ends_with(" #1"), "{title:.8?}: {drawn:?}");
+    }
+}
+
+/// Final verify: in a strip too narrow to reserve marker cells, a shaped
+/// look draws no `…` over a cap.
+#[test]
+fn final_no_marker_without_its_reserved_cell() {
+    for width in 8..17u16 {
+        let mut config = dot_configs_config();
+        config.apollo.ui.tab_bar_new_tab_button = false;
+        config.apollo.ui.tab_bar_left = Vec::new();
+        config.apollo.ui.tab_bar_right = Some(Vec::new());
+        config.apollo.ui.tab_label = Some(" {name} ".into());
+        config.ui.mobile_width_threshold = 0;
+        let mut projected = narrow_space(3, 1, "/tmp/demo/x");
+        projected.tabs[0].custom_label = true;
+        projected.tabs[0].label = "a-long-first-tab-name".into();
+        let mut state = row_state(&config, projected);
+        state.config.mouse_capture = true;
+        let frame = state.compose(width, 6).expect("frame").frame;
+        for (rect, id) in &state.hits.tabs {
+            assert_eq!(
+                cell(&frame, rect.right() - 1, rect.y).symbol(),
+                "\u{e0bc}",
+                "width={width} {id}: a marker covers the right cap"
+            );
+        }
+    }
+}
+
+/// Final verify: a PREFIX that draws no cell (U+200B) keeps the stock hint.
+#[test]
+fn final_zero_width_prefix_keeps_the_mode_bar() {
+    let mut config = prefix_config(true, TabBarPositionConfig::Bottom);
+    let right = config
+        .apollo
+        .ui
+        .tab_bar_right
+        .as_mut()
+        .expect("right pills");
+    right[0].text = Some("\u{200b}".into());
+    let mut state = prefix_state(&config);
+    let (frame, _) = compose_row(&mut state);
+    assert_eq!(state.hits.tab_bar_prefix, Rect::default());
+    assert!(all_rows(&frame).contains("send prefix"));
+}

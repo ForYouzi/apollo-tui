@@ -368,6 +368,41 @@ pub(super) fn put_segment(
     x.saturating_add(width)
 }
 
+/// apollo's drawer: one grapheme at a time, by the widths layout measured
+/// ([`super::tab_look::cell_width`]), so a laid-out cell is never lost. A
+/// control grapheme (a TAB) draws as one space, as layout counts it.
+pub(super) fn put_cells(
+    buffer: &mut Buffer,
+    x: u16,
+    y: u16,
+    right: u16,
+    text: &str,
+    style: Style,
+) -> u16 {
+    use unicode_segmentation::UnicodeSegmentation;
+    let right = right.min(buffer.area.right());
+    let mut cursor = x;
+    if y >= buffer.area.bottom() {
+        return cursor;
+    }
+    for grapheme in text.graphemes(true) {
+        let (symbol, cells) = if grapheme.contains(char::is_control) {
+            (" ", 1)
+        } else {
+            (grapheme, super::tab_look::cell_width(grapheme))
+        };
+        if cells == 0 {
+            continue;
+        }
+        if cursor.saturating_add(cells) > right {
+            break;
+        }
+        buffer.set_stringn(cursor, y, symbol, usize::from(cells), style);
+        cursor = cursor.saturating_add(cells);
+    }
+    cursor
+}
+
 pub(super) fn put_text(buffer: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
     if width == 0 || y >= buffer.area.bottom() || x >= buffer.area.right() {
         return;

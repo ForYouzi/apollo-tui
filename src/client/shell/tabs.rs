@@ -211,7 +211,9 @@ pub(crate) fn render_tab_bar(
         );
     }
 
-    if first_visible.is_some_and(|index| index > 0) {
+    // A shaped look draws a marker only in the cell it reserved for it.
+    let markers = !shaped || marker == 1;
+    if markers && first_visible.is_some_and(|index| index > 0) {
         let ellipsis_x = if hits.tab_scroll_left.width > 0 {
             hits.tab_scroll_left.right()
         } else {
@@ -226,7 +228,7 @@ pub(crate) fn render_tab_bar(
             Style::default().fg(palette.overlay0),
         );
     }
-    if last_visible.is_some_and(|index| index + 1 < tabs.len()) {
+    if markers && last_visible.is_some_and(|index| index + 1 < tabs.len()) {
         let ellipsis_x = if hits.tab_scroll_right.width > 0 {
             hits.tab_scroll_right.x.saturating_sub(1)
         } else {
@@ -314,16 +316,16 @@ fn render_tab(
     let left = padding / 2;
     let body_right = x.saturating_add(body);
     let pad = |cells: u16| " ".repeat(usize::from(cells));
-    let mut cursor = put_segment(buffer, x, rect.y, body_right, &pad(left), style);
+    let mut cursor = put_cells(buffer, x, rect.y, body_right, &pad(left), style);
     for piece in &label.pieces {
         let piece_style = if piece.kind == PieceKind::Status {
             look.mark_style(tab, style, palette)
         } else {
             style
         };
-        cursor = put_segment(buffer, cursor, rect.y, body_right, &piece.text, piece_style);
+        cursor = put_cells(buffer, cursor, rect.y, body_right, &piece.text, piece_style);
     }
-    put_segment(
+    put_cells(
         buffer,
         cursor,
         rect.y,
@@ -332,7 +334,7 @@ fn render_tab(
         style,
     );
     if let Some([_, right_glyph]) = look.caps.as_ref() {
-        put_segment(buffer, body_right, rect.y, right, right_glyph, cap_style);
+        put_cells(buffer, body_right, rect.y, right, right_glyph, cap_style);
     }
 }
 
