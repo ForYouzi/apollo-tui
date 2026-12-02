@@ -70,11 +70,21 @@ pub fn apollo_marker() -> Vec<u8> {
 
 const SCAN_CHUNK: usize = 64 * 1024;
 
+/// Largest file apollo scans for its marker; a herdr build is far smaller.
+/// A bigger file is refused as a seed or override instead of read to EOF.
+pub const MAX_SCANNED_BINARY_BYTES: u64 = 512 * 1024 * 1024;
+
 /// True when the file holds the apollo marker anywhere. Streams the file in
 /// chunks, so a large binary is never loaded whole.
 pub fn contains_apollo_marker(path: &Path) -> io::Result<bool> {
     let marker = apollo_marker();
     let mut file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_SCANNED_BINARY_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("larger than {MAX_SCANNED_BINARY_BYTES} bytes"),
+        ));
+    }
     let mut buffer = vec![0_u8; SCAN_CHUNK + marker.len()];
     let mut kept = 0;
     loop {
@@ -243,12 +253,30 @@ fn probe_version_line(program: &Path) -> Option<String> {
             let _ = (&mut stdout).take(4096).read_to_end(&mut output);
             let _ = sender.send(output);
         });
+    let started = std::time::Instant::now();
     let output = reader
         .ok()
         .and_then(|_| receiver.recv_timeout(VERSION_PROBE_TIMEOUT).ok());
+    // Its exit status, if it exits by itself within the probe timeout (its
+    // stdout can close a moment before it exits).
+    let mut exited_ok = false;
+    while output.is_some() && started.elapsed() < VERSION_PROBE_TIMEOUT {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exited_ok = status.success();
+                break;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            Err(_) => break,
+        }
+    }
     stop_probe(&mut child);
     let output = String::from_utf8(output?).ok()?;
-    output.lines().next().map(str::to_string)
+    // A real herdr prints exactly one line and exits 0; anything else is no
+    // version answer at all.
+    let mut lines = output.lines();
+    let line = lines.next()?.to_string();
+    (exited_ok && lines.next().is_none()).then_some(line)
 }
 
 fn stop_probe(child: &mut Child) {
@@ -503,6 +531,23 @@ mod tests {
             None
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Only a sole `herdr <version>` line with exit 0 is a herdr answer.
+    #[cfg(unix)]
+    #[test]
+    fn version_answer_must_be_one_line_and_exit_zero() {
+        let root = temp_root("strict");
+        for (name, body, herdr) in [
+            ("ok", "echo 'herdr 0.9.5'", true),
+            ("extra", "echo 'herdr 0.9.5'; echo more", false),
+            ("fails", "echo 'herdr 0.9.5'; exit 3", false),
+        ] {
+            let program = bin_dir(&root, name).join("herdr");
+            script(&program, body);
+            assert_eq!(super::reports_herdr_version(&program), herdr, "{name}");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 

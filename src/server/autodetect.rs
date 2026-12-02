@@ -239,6 +239,8 @@ pub fn spawn_server_daemon() -> io::Result<SpawnedServer> {
 
     Ok(SpawnedServer {
         pid,
+        #[cfg(windows)]
+        process: crate::platform::OwnedProcess::open(pid),
         #[cfg(target_os = "macos")]
         spawn_id,
     })
@@ -261,6 +263,9 @@ fn unique_nanos() -> u128 {
 pub struct SpawnedServer {
     /// 0 when launchd started it.
     pid: u32,
+    /// Opened at spawn, so the stop below can never hit a reused pid.
+    #[cfg(windows)]
+    process: Option<crate::platform::OwnedProcess>,
     #[cfg(target_os = "macos")]
     spawn_id: Option<String>,
 }
@@ -268,6 +273,7 @@ pub struct SpawnedServer {
 impl SpawnedServer {
     /// Stops a server that never became ready: SIGTERM, then SIGKILL after 2s.
     fn stop(&self) {
+        #[cfg(not(windows))]
         use crate::platform::{process_exists, signal_processes, Signal};
         let mut pids = Vec::new();
         if self.pid != 0 {
@@ -285,18 +291,26 @@ impl SpawnedServer {
             return;
         }
         tracing::warn!(?pids, "stopping a herdr server that never became ready");
-        if cfg!(windows) {
-            // Windows has no graceful signal for a detached server.
+        #[cfg(windows)]
+        {
+            // Windows has no graceful signal for a detached server. Only the
+            // handle opened at spawn is used: a bare pid may have been reused.
+            if let Some(process) = &self.process {
+                process.force_stop();
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            signal_processes(&pids, Signal::Terminate);
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while pids.iter().any(|pid| process_exists(*pid))
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(SOCKET_POLL_INTERVAL);
+            }
+            pids.retain(|pid| process_exists(*pid));
             crate::platform::force_stop_processes(&pids);
-            return;
         }
-        signal_processes(&pids, Signal::Terminate);
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while pids.iter().any(|pid| process_exists(*pid)) && std::time::Instant::now() < deadline {
-            std::thread::sleep(SOCKET_POLL_INTERVAL);
-        }
-        pids.retain(|pid| process_exists(*pid));
-        crate::platform::force_stop_processes(&pids);
     }
 }
 

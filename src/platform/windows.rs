@@ -2807,29 +2807,30 @@ pub fn signal_processes(pids: &[u32], signal: Signal) {
     }
 }
 
-/// Ends processes this client started, such as a server that never became
-/// ready, and waits up to 2 s for each to exit. Failures are logged.
-pub(crate) fn force_stop_processes(pids: &[u32]) {
-    use windows_sys::Win32::System::Threading::WaitForSingleObject;
-    for &pid in pids {
-        let Some(process) = ProcessHandle::open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)
-        else {
+/// A handle to a process this client just started, opened right after the
+/// spawn so a later stop can never reach another process that reused the pid.
+pub(crate) struct OwnedProcess(ProcessHandle);
+
+// SAFETY: a process handle may be used and closed from any thread.
+unsafe impl Send for OwnedProcess {}
+unsafe impl Sync for OwnedProcess {}
+
+impl OwnedProcess {
+    pub(crate) fn open(pid: u32) -> Option<Self> {
+        ProcessHandle::open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE).map(Self)
+    }
+
+    /// Ends the process and waits up to 2 s for it to exit; logs a failure.
+    pub(crate) fn force_stop(&self) {
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        if unsafe { TerminateProcess((self.0).0, 1) } == 0 {
             tracing::warn!(
-                pid,
-                error = %std::io::Error::last_os_error(),
-                "could not open a process to stop it"
-            );
-            continue;
-        };
-        if unsafe { TerminateProcess(process.0, 1) } == 0 {
-            tracing::warn!(
-                pid,
                 error = %std::io::Error::last_os_error(),
                 "could not stop a process"
             );
-            continue;
+            return;
         }
-        unsafe { WaitForSingleObject(process.0, 2000) };
+        unsafe { WaitForSingleObject((self.0).0, 2000) };
     }
 }
 

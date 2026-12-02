@@ -597,24 +597,26 @@ fn apollo_refuses_an_apollo_copy_as_remote_binary_before_ssh() {
     std::fs::copy(env!("CARGO_BIN_EXE_apollo"), &copy).unwrap();
     std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-    let output = run_bounded(
-        env!("CARGO_BIN_EXE_apollo"),
-        &root,
-        &["--remote", "fake-host"],
-        |command| {
+    for args in [
+        &["--remote", "fake-host"][..],
+        &["machine", "add", "fake-host", "--remote-session", "default"][..],
+    ] {
+        let output = run_bounded(env!("CARGO_BIN_EXE_apollo"), &root, args, |command| {
             command.env("PATH", &bin).env("HERDR_REMOTE_BINARY", &copy);
-        },
-    );
-    let ssh_calls = std::fs::read_to_string(&ssh_log).unwrap_or_default();
+        });
+        let ssh_calls = std::fs::read_to_string(&ssh_log).unwrap_or_default();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("HERDR_REMOTE_BINARY points at apollo; set it to a herdr binary"),
+            "{args:?}: {output:?}"
+        );
+        assert!(
+            ssh_calls.is_empty(),
+            "{args:?}: ssh was called: {ssh_calls}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&root);
-
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("HERDR_REMOTE_BINARY points at apollo; set it to a herdr binary"),
-        "{output:?}"
-    );
-    assert!(ssh_calls.is_empty(), "ssh was called: {ssh_calls}");
 }
 
 #[test]

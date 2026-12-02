@@ -159,6 +159,10 @@ impl SavedSshSetup {
     pub(crate) fn connect(target: &str) -> io::Result<Self> {
         super::validate_remote_target(target)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        if crate::brand::IS_APOLLO {
+            // Refuse an apollo override before any SSH command.
+            remote_binary_override_path()?;
+        }
         let manage = crate::config::Config::load()
             .config
             .remote
@@ -1634,6 +1638,16 @@ fn prepare_windows_remote_herdr(
     require_surface_interest: bool,
 ) -> io::Result<PreparedRemoteHerdr> {
     let override_package = remote_binary_override_path()?;
+    if crate::brand::IS_APOLLO && override_package.is_some() {
+        // A package is a zip apollo cannot look inside, so it could hide an
+        // apollo herdr.exe: Windows hosts get herdr's own release.
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "apollo installs herdr's own release on Windows hosts; unset {REMOTE_BINARY_ENV_VAR}"
+            ),
+        ));
+    }
     let custom_package = override_package.is_some();
     if !custom_package {
         for candidate in candidates {
@@ -2182,6 +2196,9 @@ fn resolve_install_source(
     override_binary: Option<PathBuf>,
 ) -> io::Result<InstallSource> {
     if let Some(path) = override_binary {
+        if crate::brand::IS_APOLLO {
+            return snapshot_override(&path, &std::env::current_exe()?);
+        }
         return Ok(InstallSource::persistent(path));
     }
 
@@ -2195,6 +2212,20 @@ fn resolve_install_source(
     }
 
     download_release_asset(platform)
+}
+
+/// apollo uploads a private copy of the override, checked again after the
+/// copy, so a file or link swapped after the first check is never uploaded.
+fn snapshot_override(path: &Path, self_exe: &Path) -> io::Result<InstallSource> {
+    let dir = private_download_dir("override")?;
+    let snapshot = dir.join("herdr.tmp");
+    let checked =
+        fs::copy(path, &snapshot).and_then(|_| reject_apollo_override(true, &snapshot, self_exe));
+    if let Err(err) = checked {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(err);
+    }
+    Ok(InstallSource::temporary(snapshot, dir))
 }
 
 fn local_binary_can_seed_remote(platform: &RemotePlatform) -> bool {
@@ -6906,10 +6937,46 @@ function Get-Process {
             os: "linux",
             arch: "aarch64",
         };
+        if crate::brand::IS_APOLLO {
+            // apollo uploads a checked snapshot instead; see below.
+            return;
+        }
         let source = resolve_install_source(&platform, Some(PathBuf::from("/tmp/herdr-aarch64")))
             .expect("override source");
         assert_eq!(source.path, PathBuf::from("/tmp/herdr-aarch64"));
         assert!(source.temporary_dir.is_none());
+    }
+
+    /// apollo uploads a private copy of the override that it checked after
+    /// copying, and never a snapshot that turned out to be apollo.
+    #[test]
+    fn apollo_override_uploads_a_checked_snapshot() {
+        let root = std::env::temp_dir().join(format!(
+            "apollo-override-snapshot-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let self_exe = root.join("apollo");
+        fs::write(&self_exe, b"apollo bytes").unwrap();
+        let herdr = root.join("herdr");
+        fs::write(&herdr, b"\x7fELF stock herdr bytes").unwrap();
+
+        let source = snapshot_override(&herdr, &self_exe).expect("snapshot");
+        assert_ne!(source.path, herdr);
+        assert_eq!(fs::read(&source.path).unwrap(), fs::read(&herdr).unwrap());
+        let dir = source.temporary_dir.clone().expect("temporary snapshot");
+        source.cleanup();
+        assert!(!dir.exists());
+
+        let mut apollo_copy = b"stock-looking ".to_vec();
+        apollo_copy.extend(crate::brand::apollo_marker());
+        fs::write(&herdr, apollo_copy).unwrap();
+        assert!(snapshot_override(&herdr, &self_exe).is_err());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(windows)]
