@@ -1139,22 +1139,6 @@ pub fn session_processes(child_pid: u32) -> Vec<u32> {
         .collect()
 }
 
-/// This user's processes whose arguments or environment hold `entry`
-/// exactly (for example `KEY=value`), read through `KERN_PROCARGS2`.
-pub(crate) fn processes_with_environment_entry(entry: &str) -> Vec<u32> {
-    all_pids()
-        .into_iter()
-        .filter(|pid| {
-            kern_procargs2(*pid).is_some_and(|buffer| {
-                buffer.get(4..).is_some_and(|rest| {
-                    rest.split(|byte| *byte == 0)
-                        .any(|item| item == entry.as_bytes())
-                })
-            })
-        })
-        .collect()
-}
-
 fn all_pids() -> Vec<u32> {
     let initial_count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let mut capacity = if initial_count > 0 {
@@ -1225,35 +1209,6 @@ pub fn process_exists(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn processes_with_environment_entry_finds_a_child_by_its_env() {
-        // macOS hides the environment of Apple platform binaries such as
-        // /bin/sleep; a copy is an ordinary binary, like a real herdr.
-        let dir = std::env::temp_dir().join(format!("herdr-env-mark-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let sleeper = dir.join("sleeper");
-        std::fs::copy("/bin/sleep", &sleeper).unwrap();
-        let entry = format!("HERDR_TEST_ENV_MARK={}", std::process::id());
-        let (key, value) = entry.split_once('=').unwrap();
-        let mut child = Command::new(&sleeper)
-            .arg("30")
-            .env(key, value)
-            .spawn()
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut found = Vec::new();
-        while found.is_empty() && std::time::Instant::now() < deadline {
-            found = processes_with_environment_entry(&entry);
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(found, vec![child.id()]);
-        assert!(processes_with_environment_entry("HERDR_TEST_ENV_MARK=none").is_empty());
-    }
 
     #[test]
     fn nofile_target_raises_low_soft_limit_to_cap_when_hard_is_unlimited() {
