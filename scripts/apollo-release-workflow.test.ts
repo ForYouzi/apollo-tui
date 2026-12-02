@@ -330,7 +330,9 @@ esac
         writeFileSync(join(dir, "apollo"), bytes);
         return run(smoke, dir, { GITHUB_SHA: sha, TARGET: "aarch64-apple-darwin" }).status === 0;
       });
-    expect(attempt("\0apollo \0" + "0.1.0\0 (herdr \0 0123456789ab)\0")).toBe(true);
+    expect(attempt("\0apollo \0" + "0.1.0\0 (herdr \0" + "0.9.5\0 0123456789ab)\0")).toBe(true);
+    // Right commit, wrong versions: rejected.
+    expect(attempt("\0apollo \0" + "9.9.9\0 (herdr \0" + "8.8.8\0 0123456789ab)\0")).toBe(false);
     expect(attempt("\0apollo \0" + "0.1.0\0 (herdr \0 deadbeefdead)\0")).toBe(false);
     expect(attempt("\0herdr 0.9.5\0 0123456789ab)\0")).toBe(false);
   });

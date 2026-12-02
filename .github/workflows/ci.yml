@@ -218,6 +218,68 @@ jobs:
           path: .zig-cache
           key: zig-build-v1-${{ runner.os }}-${{ runner.arch }}-0.16.0-${{ github.run_id }}-${{ github.run_attempt }}
 
+  # apollo on Windows and macOS: build both bins with the apollo feature,
+  # check their --version lines, lint them, and run the whole suite with the
+  # feature (apollo unit tests in both bins, plus tests/apollo_cli.rs). The
+  # `check` job above covers the stock build on every OS.
+  apollo:
+    name: apollo (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            kind: windows
+          - os: macos-15-intel
+            kind: unix
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          components: rustfmt,clippy
+
+      - name: Install Rust tools
+        uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
+        with:
+          tool: cargo-nextest
+
+      - name: Install Zig
+        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
+        with:
+          version: 0.16.0
+
+      - name: Restore cargo cache
+        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        with:
+          cache-bin: false
+          key: apollo-${{ matrix.os }}
+          save-if: ${{ env.SAVE_CACHES }}
+
+      - name: apollo clippy
+        shell: bash
+        run: cargo clippy --all-targets --locked --features apollo -- -D warnings
+
+      - name: apollo build
+        shell: bash
+        run: |
+          cargo build --locked --features apollo --bins
+          ext=""
+          if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+          "target/debug/apollo$ext" --version | grep -q '^apollo 0\.1\.0 (herdr '
+          "target/debug/herdr$ext" --version | grep -qx "herdr $(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+
+      - name: apollo feature suite
+        shell: bash
+        run: cargo nextest run --locked --features apollo --status-level fail --final-status-level slow --failure-output final --success-output never
+
   # apollo: the apollo client against a stock herdr 0.9.5 server, built here
   # from the v0.9.5 tag, plus the apollo feature suite and lint.
   apollo-compat:

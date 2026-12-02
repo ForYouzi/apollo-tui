@@ -226,7 +226,16 @@ jobs:
           if [ -n "$want" ]; then
             test "$(lipo -archs apollo)" = "$want"
           else
-            file apollo
+            case "$TARGET" in
+              x86_64-unknown-linux-gnu) machine="x86-64" ;;
+              aarch64-unknown-linux-gnu) machine="ARM aarch64" ;;
+              *) echo "error: no arch check for $TARGET" >&2; exit 1 ;;
+            esac
+            file apollo | grep -qF "ELF 64-bit LSB pie executable, $machine" ||
+              file apollo | grep -qF "ELF 64-bit LSB executable, $machine" || {
+                echo "error: apollo is not a $machine ELF: $(file apollo)" >&2
+                exit 1
+              }
           fi
 
       # build.rs cuts APOLLO_BUILD_COMMIT_OVERRIDE to 12 characters.
@@ -240,8 +249,10 @@ jobs:
             # Cross-built: it cannot run here. rustc stores the version
             # line's pieces apart (`apollo `, the version, ` (herdr `,
             # ` <sha12>)`), so check those pieces in the binary instead.
+            # The two versions are their own strings too: require each.
             if ! grep -aqF "apollo " apollo || ! grep -aqF " (herdr " apollo ||
-              ! grep -aqF " ${GITHUB_SHA:0:12})" apollo; then
+              ! grep -aqF " ${GITHUB_SHA:0:12})" apollo ||
+              ! grep -aqF "$brand" apollo || ! grep -aqF "$herdr" apollo; then
               echo "error: cross-built apollo lacks '$expected'" >&2
               exit 1
             fi

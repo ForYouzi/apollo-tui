@@ -298,7 +298,7 @@ if runs local; then
         # herdr is only reported (an unoptimized build starts slower).
         if [ "$((A * 2))" -gt "$((S * 3 + 200))" ]; then
             case "$APOLLO" in
-                */target/debug/*) echo "note latency: debug apollo vs release herdr; not gated" ;;
+                */debug/apollo | */debug/apollo.exe) echo "note latency: debug apollo vs release herdr; not gated" ;;
                 *) not_ok latency "apollo ${A}ms > 1.5x stock ${S}ms + 100ms" ;;
             esac
         fi

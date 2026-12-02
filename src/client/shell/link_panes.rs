@@ -13,78 +13,73 @@ impl ClientShellState {
     /// for plain panes, so that last check reads the manual label and, for
     /// agent panes, the agent's titles and names.
     pub(crate) fn link_panes(&self) -> Vec<LinkPane> {
-        let endpoint_local = self.active_endpoint_id.is_local()
-            && self.config.keybinding_source == ClientShellKeybindingSource::Local;
-        let (panes, agents) = self
+        let panes = self
             .snapshot
             .as_deref()
-            .map(|snapshot| (snapshot.panes.as_slice(), snapshot.agents.as_slice()))
+            .map(|snapshot| snapshot.panes.as_slice())
             .unwrap_or_default();
         self.hits
             .panes
             .iter()
             .map(|hit| {
                 let pane = panes.iter().find(|pane| pane.pane_id == hit.pane_id);
-                let agent = agents.iter().find(|agent| agent.pane_id == hit.pane_id);
-                let names = pane
-                    .and_then(|pane| pane.label.as_deref())
-                    .into_iter()
-                    .chain(agent.into_iter().flat_map(|agent| {
-                        [
-                            agent.title.as_deref(),
-                            agent.terminal_title.as_deref(),
-                            agent.terminal_title_stripped.as_deref(),
-                            agent.name.as_deref(),
-                            agent.display_agent.as_deref(),
-                            agent.agent.as_deref(),
-                        ]
-                        .into_iter()
-                        .flatten()
-                    }));
                 LinkPane {
                     inner: hit.inner_rect,
-                    cwd: pane
-                        .and_then(|pane| pane.cwd.as_deref().or(pane.foreground_cwd.as_deref()))
-                        .map(std::path::PathBuf::from),
-                    local: endpoint_local && !names.into_iter().any(looks_like_remote_shell),
+                    cwd: pane.and_then(pane_cwd),
+                    local: self.pane_is_local(&hit.pane_id),
                 }
             })
             .collect()
     }
 
-    /// The focused pane's folder when it is on this machine (the same local
-    /// rule as path links), for the host's OSC 7.
-    pub(crate) fn focused_local_cwd(&self) -> Option<std::path::PathBuf> {
-        let snapshot = self.snapshot.as_deref()?;
-        let focused = snapshot.focused_pane_id.as_deref()?;
-        let local = self.active_endpoint_id.is_local()
-            && self.config.keybinding_source == ClientShellKeybindingSource::Local;
-        if !local {
-            return None;
+    /// Whether pane `pane_id` runs on this machine: the active endpoint is
+    /// Local, this is not a remote-client/bridge process (the keybinding
+    /// source is `Local` exactly when stock remote detection is false), and
+    /// the pane does not look like a remote shell by its manual label or, for
+    /// agent panes, the agent's titles and names. Path links and the host
+    /// cwd (OSC 7) share this one rule.
+    fn pane_is_local(&self, pane_id: &str) -> bool {
+        if !(self.active_endpoint_id.is_local()
+            && self.config.keybinding_source == ClientShellKeybindingSource::Local)
+        {
+            return false;
         }
-        let pane = snapshot.panes.iter().find(|pane| pane.pane_id == focused)?;
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return true;
+        };
+        let pane = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id);
         let agent = snapshot
             .agents
             .iter()
-            .find(|agent| agent.pane_id == focused);
-        let remote_looking = pane
-            .label
-            .as_deref()
+            .find(|agent| agent.pane_id == pane_id);
+        let mut names = pane
+            .and_then(|pane| pane.label.as_deref())
             .into_iter()
             .chain(agent.into_iter().flat_map(|agent| {
-                [agent.title.as_deref(), agent.terminal_title.as_deref()]
-                    .into_iter()
-                    .flatten()
-            }))
-            .any(looks_like_remote_shell);
-        if remote_looking {
+                [
+                    agent.title.as_deref(),
+                    agent.terminal_title.as_deref(),
+                    agent.terminal_title_stripped.as_deref(),
+                    agent.name.as_deref(),
+                    agent.display_agent.as_deref(),
+                    agent.agent.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+            }));
+        !names.any(looks_like_remote_shell)
+    }
+
+    /// The focused pane's folder when it is on this machine (the same rule
+    /// as path links), for the host's OSC 7.
+    pub(crate) fn focused_local_cwd(&self) -> Option<std::path::PathBuf> {
+        let snapshot = self.snapshot.as_deref()?;
+        let focused = snapshot.focused_pane_id.as_deref()?;
+        if !self.pane_is_local(focused) {
             return None;
         }
-        pane.cwd
-            .as_deref()
-            .or(pane.foreground_cwd.as_deref())
-            .map(std::path::PathBuf::from)
-            .filter(|path| path.is_absolute())
+        let pane = snapshot.panes.iter().find(|pane| pane.pane_id == focused)?;
+        pane_cwd(pane).filter(|path| path.is_absolute())
     }
 
     /// Chrome rects from the last composition that host links must not touch.
@@ -96,6 +91,13 @@ impl ClientShellState {
     pub(crate) fn link_popup(&self) -> Option<(usize, Rect)> {
         self.hits.link_popup
     }
+}
+
+fn pane_cwd(pane: &crate::protocol::ClientShellPane) -> Option<std::path::PathBuf> {
+    pane.cwd
+        .as_deref()
+        .or(pane.foreground_cwd.as_deref())
+        .map(std::path::PathBuf::from)
 }
 
 /// Remote shell clients: a pane running one prints the far machine's paths.
