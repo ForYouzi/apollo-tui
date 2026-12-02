@@ -156,19 +156,27 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - os: macos-15
+          # GitHub's macOS arm64 runners are often not acquired at all
+          # ("capacity constraints"), so the arm64 build cross-compiles on
+          # Intel; its smoke check runs it under nothing but `file`/`lipo`.
+          - os: macos-15-intel
             name: macos-aarch64
+            target: aarch64-apple-darwin
           - os: macos-15-intel
             name: macos-x86_64
+            target: x86_64-apple-darwin
           - os: ubuntu-latest
             name: linux-x86_64
+            target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             name: linux-aarch64
+            target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     env:
       APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
       VERSION: ${{ needs.checks.outputs.version }}
       PLATFORM: ${{ matrix.name }}
+      TARGET: ${{ matrix.target }}
     steps:
       # Copied from release.yml: the pusher and any rerun actor must be admins.
       - name: Require repository admins for publishing and reruns
@@ -194,16 +202,42 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          targets: ${{ matrix.target }}
 
       - name: Install Zig
         uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
         with:
           version: 0.16.0
 
-      # Each runner builds for its own arch, so the binary is target/release/apollo.
       - name: Build
         id: build
-        run: cargo build --release --locked --features apollo --bin apollo
+        run: |
+          cargo build --release --locked --features apollo --bin apollo --target "$TARGET"
+          cp "target/$TARGET/release/apollo" apollo
+
+      # The binary must be for this platform's arch.
+      - name: Check binary arch
+        id: arch
+        run: |
+          case "$TARGET" in
+            aarch64-apple-darwin) want=arm64 ;;
+            x86_64-apple-darwin) want=x86_64 ;;
+            *) want= ;;
+          esac
+          if [ -n "$want" ]; then
+            test "$(lipo -archs apollo)" = "$want"
+          else
+            case "$TARGET" in
+              x86_64-unknown-linux-gnu) machine="x86-64" ;;
+              aarch64-unknown-linux-gnu) machine="ARM aarch64" ;;
+              *) echo "error: no arch check for $TARGET" >&2; exit 1 ;;
+            esac
+            file apollo | grep -qF "ELF 64-bit LSB pie executable, $machine" ||
+              file apollo | grep -qF "ELF 64-bit LSB executable, $machine" || {
+                echo "error: apollo is not a $machine ELF: $(file apollo)" >&2
+                exit 1
+              }
+          fi
 
       # build.rs cuts APOLLO_BUILD_COMMIT_OVERRIDE to 12 characters.
       - name: Smoke check apollo --version
@@ -212,7 +246,22 @@ jobs:
           brand="$(sed -n 's/^pub const APOLLO_VERSION: &str = "\(.*\)";$/\1/p' src/brand.rs)"
           herdr="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           expected="apollo $brand (herdr $herdr ${GITHUB_SHA:0:12})"
-          actual="$(target/release/apollo --version)"
+          if [ "$TARGET" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
+            # Cross-built: it cannot run here. The binary embeds its exact
+            # version line, NUL-framed (src/brand.rs APOLLO_IDENTITY);
+            # require exactly one record equal to that line. tr swaps NUL
+            # and newline, so a newline inside the field cannot end it
+            # early; the trailing \001 spoils a field that end-of-file
+            # closes instead of NUL. Every record keeps its prefix, so a
+            # second one, even empty, breaks the match.
+            records="$({ cat apollo; printf '\001'; } | LC_ALL=C tr '\000\n' '\n\001' | LC_ALL=C grep -a '^APOLLO_IDENTITY=' || true)"
+            if [ "$records" != "APOLLO_IDENTITY=$expected" ]; then
+              echo "error: cross-built apollo lacks '$expected'" >&2
+              exit 1
+            fi
+            exit 0
+          fi
+          actual="$(./apollo --version)"
           if [ "$actual" != "$expected" ]; then
             echo "error: apollo --version printed '$actual', expected '$expected'" >&2
             exit 1
@@ -220,7 +269,7 @@ jobs:
 
       - name: Package
         id: package
-        run: zip -j "apollo-$VERSION-$PLATFORM.zip" target/release/apollo
+        run: zip -j "apollo-$VERSION-$PLATFORM.zip" apollo
 
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

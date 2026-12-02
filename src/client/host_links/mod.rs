@@ -649,6 +649,11 @@ fn file_uri(path: &Path) -> Option<String> {
     file_uri_from(path.to_str()?, cfg!(windows))
 }
 
+/// `file://` URI for a folder reported to the host (OSC 7).
+pub(crate) fn file_uri_for_host(path: &Path) -> Option<String> {
+    file_uri(path)
+}
+
 /// `file://` URI for absolute `path`. Every byte outside the unreserved path
 /// set is percent-encoded, so `#`, `%`, `?` and spaces stay in the name. With
 /// `windows`, backslashes are separators: `C:\x` gives `file:///C:/x` and the
@@ -677,7 +682,13 @@ fn file_uri_from(path: &str, windows: bool) -> Option<String> {
     } else {
         (String::new(), path.to_owned())
     };
-    if !rest.starts_with('/') {
+    // A file URI's authority must be an ASCII host: a UNC server name like
+    // `büro` cannot be written as one without IDNA, so it gets no URI.
+    if !rest.starts_with('/')
+        || !authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+    {
         return None;
     }
     let mut uri = String::with_capacity(rest.len() + authority.len() + 8);
@@ -1047,6 +1058,8 @@ mod tests {
             file_uri_from(r"\\server\share\x.txt", true).as_deref(),
             Some("file://server/share/x.txt")
         );
+        // A non-ASCII server name cannot be a file URI authority.
+        assert_eq!(file_uri_from("\\\\b\u{fc}ro\\share\\dir", true), None);
         assert_eq!(
             file_uri_from(r"C:\my dir\x.txt", true).as_deref(),
             Some("file:///C:/my%20dir/x.txt")

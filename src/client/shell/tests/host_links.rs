@@ -409,3 +409,466 @@ fn overlays_clear_pane_links_on_the_cells_they_cover() {
     }
     assert!(hidden > 0 && kept > 0, "hidden={hidden} kept={kept}");
 }
+
+/// `[apollo.ui] host_cwd = "osc7"`: the focused local pane's process folder
+/// reaches the host as OSC 7 once the server says no remote shell runs in
+/// the pane; once per change and again after a reload. Off, inside an SSH
+/// login, while ssh runs in the pane (also after a reload), and for a pane
+/// that path links treat as remote, nothing is written. On Unix the folder a
+/// program claims by its own OSC 7 (`cwd`) is never sent.
+#[test]
+#[cfg(not(windows))]
+fn host_cwd_osc7_reports_the_focused_local_folder_once() {
+    use crate::client::host_cwd;
+    let osc7 = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .matches("\u{1b}]7;file://")
+            .count()
+    };
+    let on_ui = || ApolloUiConfig {
+        host_cwd: crate::config::HostCwdConfig::Osc7,
+        ..Default::default()
+    };
+    let (dir, uri, other, far) = if cfg!(windows) {
+        (
+            r"C:\srv\demo dir",
+            "file:///C:/srv/demo%20dir",
+            r"C:\srv\other",
+            r"C:\far",
+        )
+    } else {
+        (
+            "/srv/demo dir",
+            "file:///srv/demo%20dir",
+            "/srv/other",
+            "/far",
+        )
+    };
+    // Windows has no process folder: the shell's reported one stands in.
+    let set = |snap: &mut crate::protocol::ClientShellSnapshot, folder: &str| {
+        if cfg!(windows) {
+            snap.panes[0].foreground_cwd = None;
+            snap.panes[0].cwd = Some(folder.into());
+        } else {
+            snap.panes[0].foreground_cwd = Some(folder.into());
+            snap.panes[0].cwd = Some(far.into());
+        }
+    };
+    let show = |client: &mut ClientState, snap: &crate::protocol::ClientShellSnapshot| {
+        client
+            .shell
+            .as_mut()
+            .unwrap()
+            .set_snapshot(Box::new(snap.clone()));
+    };
+    // A stub server: the pane runs `ssh` while `running_ssh` holds.
+    let running_ssh = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (answers_tx, answers) = std::sync::mpsc::channel();
+    let with_server = |client: &mut ClientState| {
+        let ssh = running_ssh.clone();
+        let tx = answers_tx.clone();
+        client.host_cwd_asker = Some(
+            host_cwd::spawn(
+                move |_pane| {
+                    Some(if ssh.load(std::sync::atomic::Ordering::SeqCst) {
+                        vec!["zsh".into(), "ssh".into()]
+                    } else {
+                        vec!["zsh".into()]
+                    })
+                },
+                move |answer| tx.send(answer).is_ok(),
+            )
+            .unwrap(),
+        );
+    };
+    // Presents, hands the server's answer back as the loop does, and
+    // presents again when it asks to; returns the host bytes of both.
+    let round = |client: &mut ClientState| {
+        let mut bytes = present(client);
+        while let Ok(answer) = answers.recv_timeout(std::time::Duration::from_millis(200)) {
+            if client.absorb_host_cwd(answer) {
+                bytes.extend(present(client));
+            }
+        }
+        bytes
+    };
+
+    let mut off = client("hello", LinkDetectConfig::Off, false);
+    with_server(&mut off);
+    assert_eq!(osc7(&round(&mut off)), 0, "off by default");
+
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    with_server(&mut on);
+    let mut snap = snapshot();
+    set(&mut snap, dir);
+    show(&mut on, &snap);
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+    assert_eq!(
+        osc7(&present(&mut on)),
+        0,
+        "nothing before the server answers"
+    );
+    let first = String::from_utf8_lossy(&round(&mut on)).into_owned();
+    assert!(
+        first.contains(&format!("\u{1b}]7;{uri}\u{1b}\\")),
+        "{first:?}"
+    );
+    assert_eq!(
+        osc7(&round(&mut on)),
+        0,
+        "an unchanged folder is not re-sent"
+    );
+
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+    assert_eq!(osc7(&round(&mut on)), 1, "a reload re-reports");
+
+    set(&mut snap, other);
+    show(&mut on, &snap);
+    assert_eq!(osc7(&round(&mut on)), 1, "a new folder is sent");
+
+    // A plain, unlabeled pane running ssh: the OS gives ssh's own local
+    // folder, but the server lists ssh in the pane, so nothing goes out,
+    // not after a reload and not for a new folder.
+    running_ssh.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+    assert_eq!(
+        osc7(&round(&mut on)),
+        0,
+        "an ssh pane reports nothing after a reload"
+    );
+    set(&mut snap, dir);
+    show(&mut on, &snap);
+    assert_eq!(osc7(&round(&mut on)), 0, "nor a new folder");
+    running_ssh.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    if !cfg!(windows) {
+        // The folder a program claims by its own OSC 7 is never sent.
+        snap.panes[0].foreground_cwd = None;
+        show(&mut on, &snap);
+        crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+        assert_eq!(
+            osc7(&round(&mut on)),
+            0,
+            "a program's own OSC 7 folder is never sent"
+        );
+        set(&mut snap, dir);
+    }
+
+    // Inside an SSH login the host terminal is another machine.
+    let mut ssh_login = client("hello", LinkDetectConfig::Off, false);
+    with_server(&mut ssh_login);
+    ssh_login.host_is_remote = true;
+    show(&mut ssh_login, &snap);
+    crate::client::config_reload::apply_apollo_ui_for(&mut ssh_login, &on_ui(), true);
+    assert_eq!(
+        osc7(&round(&mut ssh_login)),
+        0,
+        "an SSH login sends nothing"
+    );
+
+    // An agent named ssh: path links treat the pane as remote, so it
+    // reports no folder either (one shared locality rule).
+    snap.agents = vec![crate::protocol::ClientShellAgent {
+        pane_id: snap.panes[0].pane_id.clone(),
+        workspace_id: snap.panes[0].workspace_id.clone(),
+        tab_id: snap.panes[0].tab_id.clone(),
+        name: Some("ssh".into()),
+        display_agent: None,
+        agent: None,
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: crate::api::schema::AgentStatus::Idle,
+        state_change_seq: 0,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: true,
+    }];
+    show(&mut on, &snap);
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+    assert_eq!(
+        osc7(&round(&mut on)),
+        0,
+        "an ssh-looking pane reports nothing"
+    );
+}
+
+/// An answer to a question asked before a reload cannot clear the question
+/// asked after it, even for the same pane and folder: a stale "local" never
+/// lets a folder out while the new question is pending or refused.
+#[test]
+#[cfg(not(windows))]
+fn host_cwd_a_stale_answer_never_clears_a_newer_question() {
+    use crate::client::host_cwd::{spawn, HostCwdAnswer};
+    let osc7 = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .matches("\u{1b}]7;file://")
+            .count()
+    };
+    let on_ui = ApolloUiConfig {
+        host_cwd: crate::config::HostCwdConfig::Osc7,
+        ..Default::default()
+    };
+    let dir = if cfg!(windows) { r"C:\work" } else { "/work" };
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    // A server that answers nothing by itself: the test hands in answers.
+    let (held_tx, held) = std::sync::mpsc::channel();
+    on.host_cwd_asker = Some(
+        spawn(
+            |_| None,
+            move |answer: HostCwdAnswer| held_tx.send(answer).is_ok(),
+        )
+        .unwrap(),
+    );
+    let mut snap = snapshot();
+    snap.panes[0].foreground_cwd = Some(dir.into());
+    snap.panes[0].cwd = Some(dir.into());
+    on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+
+    assert_eq!(osc7(&present(&mut on)), 0);
+    let before = held.recv().unwrap().ask;
+    // ssh starts; a reload asks again for the same pane and folder.
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+    assert_eq!(osc7(&present(&mut on)), 0);
+    let after = held.recv().unwrap().ask;
+    assert_eq!((&before.pane_id, &before.cwd), (&after.pane_id, &after.cwd));
+    assert_ne!(before.seq, after.seq);
+
+    // The old "local" arrives first: it clears nothing.
+    on.absorb_host_cwd(HostCwdAnswer {
+        ask: before,
+        local: true,
+    });
+    assert_eq!(osc7(&present(&mut on)), 0, "a stale answer clears nothing");
+    // The new refusal arrives: still nothing.
+    assert!(!on.absorb_host_cwd(HostCwdAnswer {
+        ask: after,
+        local: false
+    }));
+    assert_eq!(osc7(&present(&mut on)), 0, "the refusal holds");
+}
+
+/// An answer is for one visit: report B, visit A and hold A's "local",
+/// return to B (already reported), deliver A's answer there, then ssh starts
+/// in A and A is focused again: A must be asked again, and the new refusal
+/// keeps its folder in.
+#[test]
+#[cfg(not(windows))]
+fn host_cwd_an_answer_does_not_outlive_a_focus_change() {
+    use crate::client::host_cwd::{spawn, HostCwdAnswer};
+    let osc7 = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .matches("\u{1b}]7;file://")
+            .count()
+    };
+    let on_ui = ApolloUiConfig {
+        host_cwd: crate::config::HostCwdConfig::Osc7,
+        ..Default::default()
+    };
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    let (held_tx, held) = std::sync::mpsc::channel();
+    on.host_cwd_asker = Some(
+        spawn(
+            |_| None,
+            move |answer: HostCwdAnswer| held_tx.send(answer).is_ok(),
+        )
+        .unwrap(),
+    );
+    let mut snap = snapshot();
+    snap.panes[0].foreground_cwd = Some("/b".into());
+    let mut pane_a = snap.panes[0].clone();
+    pane_a.pane_id = "pane_a".into();
+    pane_a.foreground_cwd = Some("/a".into());
+    snap.panes.push(pane_a);
+    let focus =
+        |client: &mut ClientState, snap: &mut crate::protocol::ClientShellSnapshot, pane: &str| {
+            snap.focused_pane_id = Some(pane.into());
+            client
+                .shell
+                .as_mut()
+                .unwrap()
+                .set_snapshot(Box::new(snap.clone()));
+        };
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+
+    // B is asked, cleared and reported.
+    focus(&mut on, &mut snap, "pane_1");
+    assert_eq!(osc7(&present(&mut on)), 0);
+    let b = held.recv().unwrap().ask;
+    assert!(on.absorb_host_cwd(HostCwdAnswer {
+        ask: b,
+        local: true
+    }));
+    assert_eq!(osc7(&present(&mut on)), 1, "B reported");
+
+    // A is asked; its "local" is held. Back to B, then A's answer arrives.
+    focus(&mut on, &mut snap, "pane_a");
+    assert_eq!(osc7(&present(&mut on)), 0);
+    let a = held.recv().unwrap().ask;
+    focus(&mut on, &mut snap, "pane_1");
+    assert_eq!(osc7(&present(&mut on)), 0, "B is already reported");
+    on.absorb_host_cwd(HostCwdAnswer {
+        ask: a,
+        local: true,
+    });
+    assert_eq!(
+        osc7(&present(&mut on)),
+        0,
+        "an answer for a pane no longer focused clears nothing"
+    );
+
+    // ssh starts in A; A is focused again and must be asked afresh.
+    focus(&mut on, &mut snap, "pane_a");
+    assert_eq!(osc7(&present(&mut on)), 0, "no report from an old answer");
+    let again = held
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("A asked again")
+        .ask;
+    assert!(!on.absorb_host_cwd(HostCwdAnswer {
+        ask: again,
+        local: false
+    }));
+    assert_eq!(osc7(&present(&mut on)), 0, "the new refusal holds");
+}
+
+/// Windows: the stock server cannot list a plain `ssh.exe` in a pane, so
+/// `host_cwd` never sends there.
+#[test]
+#[cfg(windows)]
+fn host_cwd_sends_nothing_on_windows() {
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    // A live loop channel, so only the Windows rule keeps the worker off.
+    let (events, _keep) = tokio::sync::mpsc::channel(4);
+    on.host_link_events = Some(events);
+    let mut snap = snapshot();
+    // The absolute fallback folder, so only the Windows rule stops it.
+    snap.panes[0].foreground_cwd = None;
+    snap.panes[0].cwd = Some(r"C:\work".into());
+    on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
+    crate::client::config_reload::apply_apollo_ui_for(
+        &mut on,
+        &ApolloUiConfig {
+            host_cwd: crate::config::HostCwdConfig::Osc7,
+            ..Default::default()
+        },
+        true,
+    );
+    let bytes = present(&mut on);
+    assert!(!String::from_utf8_lossy(&bytes).contains("\u{1b}]7;"));
+    assert!(on.host_cwd_asker.is_none(), "the server is not even asked");
+}
+
+/// A clearance is spent by its report: if the same pane and folder need a
+/// report again (a write retried after the folder is forgotten), apollo
+/// asks the server again instead of reusing it.
+#[test]
+#[cfg(not(windows))]
+fn host_cwd_a_clearance_is_spent_by_its_report() {
+    use crate::client::host_cwd::{spawn, HostCwdAnswer};
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    let (held_tx, held) = std::sync::mpsc::channel();
+    on.host_cwd_asker = Some(
+        spawn(
+            |_| None,
+            move |answer: HostCwdAnswer| held_tx.send(answer).is_ok(),
+        )
+        .unwrap(),
+    );
+    let mut snap = snapshot();
+    snap.panes[0].foreground_cwd = Some("/work".into());
+    on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
+    crate::client::config_reload::apply_apollo_ui_for(
+        &mut on,
+        &ApolloUiConfig {
+            host_cwd: crate::config::HostCwdConfig::Osc7,
+            ..Default::default()
+        },
+        true,
+    );
+    present(&mut on);
+    let ask = held.recv().unwrap().ask;
+    assert!(on.absorb_host_cwd(HostCwdAnswer { ask, local: true }));
+    present(&mut on);
+    assert!(on.host_cwd_cleared.is_none(), "spent by the report");
+    on.reported_host_cwd = None;
+    let bytes = present(&mut on);
+    assert!(!String::from_utf8_lossy(&bytes).contains("\u{1b}]7;"));
+    held.recv_timeout(std::time::Duration::from_secs(2))
+        .expect("asked again");
+}
+
+/// Focus A, B, C fast while the worker is busy: C's question finds it busy.
+/// The stale answers for A and B free it, and C must then be asked and
+/// reported exactly once, with no other frame from the user.
+#[test]
+#[cfg(not(windows))]
+fn host_cwd_the_last_focused_folder_is_asked_after_the_worker_was_busy() {
+    use crate::client::host_cwd::{spawn, HostCwdAnswer};
+    let on_ui = ApolloUiConfig {
+        host_cwd: crate::config::HostCwdConfig::Osc7,
+        ..Default::default()
+    };
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    // The worker tells when it took a question, then waits at a gate.
+    let (taken_tx, taken) = std::sync::mpsc::channel::<String>();
+    let (gate, gate_rx) = std::sync::mpsc::channel::<()>();
+    let (answers_tx, answers) = std::sync::mpsc::channel();
+    on.host_cwd_asker = Some(
+        spawn(
+            move |pane| {
+                taken_tx.send(pane.to_owned()).ok()?;
+                gate_rx.recv().ok()?;
+                Some(vec!["zsh".into()])
+            },
+            move |answer: HostCwdAnswer| answers_tx.send(answer).is_ok(),
+        )
+        .unwrap(),
+    );
+    let mut snap = snapshot();
+    snap.panes[0].foreground_cwd = Some("/a".into());
+    for (id, dir) in [("pane_b", "/b"), ("pane_c", "/c")] {
+        let mut pane = snap.panes[0].clone();
+        pane.pane_id = id.into();
+        pane.foreground_cwd = Some(dir.into());
+        snap.panes.push(pane);
+    }
+    let wait = std::time::Duration::from_secs(2);
+    let mut out = Vec::new();
+    let mut focus = |on: &mut ClientState, pane: &str, out: &mut Vec<u8>| {
+        snap.focused_pane_id = Some(pane.into());
+        on.shell
+            .as_mut()
+            .unwrap()
+            .set_snapshot(Box::new(snap.clone()));
+        out.extend(present(on));
+    };
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+    focus(&mut on, "pane_1", &mut out);
+    assert_eq!(
+        taken.recv_timeout(wait).unwrap(),
+        "pane_1",
+        "A is in the worker"
+    );
+    focus(&mut on, "pane_b", &mut out); // B fills the one-slot queue
+    focus(&mut on, "pane_c", &mut out); // C finds it busy
+                                        // Moving on dropped B's question; C was not sent.
+    assert!(on.host_cwd_pending.is_none());
+
+    // Run the loop: open the gate per question; present only when asked.
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        gate.send(()).unwrap();
+        let answer = answers.recv_timeout(wait).expect("an answer");
+        if on.absorb_host_cwd(answer) {
+            out.extend(present(&mut on));
+        }
+        if let Ok(pane) = taken.recv_timeout(std::time::Duration::from_millis(500)) {
+            asked.push(pane);
+        }
+    }
+    assert_eq!(asked, ["pane_b", "pane_c"]);
+    let text = String::from_utf8_lossy(&out);
+    assert_eq!(text.matches("\u{1b}]7;file://").count(), 1, "{text:?}");
+    assert!(text.contains("\u{1b}]7;file:///c\u{1b}\\"), "{text:?}");
+}

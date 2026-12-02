@@ -23,6 +23,7 @@ mod input;
 mod input_source;
 mod link_hover;
 mod link_panes;
+pub(super) use link_panes::looks_like_remote_shell as names_remote_shell;
 mod mobile;
 mod mouse;
 mod notification_policy;

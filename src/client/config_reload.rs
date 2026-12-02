@@ -118,6 +118,16 @@ pub(super) fn apply_apollo_ui_for(
         stock = crate::config::ApolloUiConfig::default();
         &stock
     };
+    // Every live reload reports the current folder again (the host may have
+    // been reset meanwhile); turning it on or off repaints.
+    state.reported_host_cwd = None;
+    state.host_cwd_pending = None;
+    state.host_cwd_cleared = None;
+    state.host_cwd_refused = None;
+    if state.host_cwd != ui.host_cwd {
+        state.host_cwd = ui.host_cwd;
+        state.request_repaint();
+    }
     if state.host_hyperlinks != ui.host_hyperlinks {
         state.host_hyperlinks = ui.host_hyperlinks;
         state.request_repaint();

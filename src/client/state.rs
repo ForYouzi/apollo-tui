@@ -84,6 +84,19 @@ pub(super) struct ClientState {
     pub(super) host_hyperlinks: crate::config::HostHyperlinksConfig,
     /// `[apollo.ui] link_detect`; `None` while off, so stock frames are untouched.
     pub(super) host_linker: Option<host_links::HostLinker>,
+    /// `[apollo.ui] host_cwd`, and the folder last reported to the host.
+    pub(super) host_cwd: crate::config::HostCwdConfig,
+    pub(super) reported_host_cwd: Option<std::path::PathBuf>,
+    /// This apollo runs inside an SSH login, so the host terminal is on
+    /// another machine and must not be sent a folder.
+    pub(super) host_is_remote: bool,
+    /// The `apollo-host-cwd` thread (started on first use), the question in
+    /// flight, the last one cleared to send, and the last one refused.
+    pub(super) host_cwd_asker: Option<std::sync::mpsc::SyncSender<super::host_cwd::HostCwdAsk>>,
+    pub(super) host_cwd_pending: Option<super::host_cwd::HostCwdAsk>,
+    pub(super) host_cwd_cleared: Option<super::host_cwd::HostCwdAsk>,
+    pub(super) host_cwd_refused: Option<(super::host_cwd::HostCwdAsk, std::time::Instant)>,
+    pub(super) host_cwd_seq: u64,
     /// Where the `apollo-link-stat` worker reports; set by the client loop.
     pub(super) host_link_events: Option<tokio::sync::mpsc::Sender<ClientLoopEvent>>,
 }
@@ -151,7 +164,93 @@ impl ClientState {
             )),
             host_hyperlinks: Default::default(),
             host_linker: None,
+            host_cwd: Default::default(),
+            reported_host_cwd: None,
+            host_is_remote: false,
+            host_cwd_asker: None,
+            host_cwd_pending: None,
+            host_cwd_cleared: None,
+            host_cwd_refused: None,
+            host_cwd_seq: 0,
             host_link_events: None,
+        }
+    }
+
+    /// Absorbs an `apollo-host-cwd` answer; true when the caller should
+    /// present once. Only the answer to the question in flight can clear a
+    /// folder: an older one (asked before a reload, or on an earlier visit)
+    /// clears nothing. It still asks for a present, because the thread is
+    /// free again and the focused folder may have found it busy.
+    pub(super) fn absorb_host_cwd(&mut self, answer: super::host_cwd::HostCwdAnswer) -> bool {
+        if self.host_cwd_pending.as_ref() != Some(&answer.ask) {
+            return true;
+        }
+        self.host_cwd_pending = None;
+        if answer.local {
+            self.host_cwd_cleared = Some(answer.ask);
+            true
+        } else {
+            self.host_cwd_refused = Some((answer.ask, std::time::Instant::now()));
+            false
+        }
+    }
+
+    /// Drops the question in flight and any clearance: their answers no
+    /// longer count.
+    fn forget_host_cwd_answers(&mut self) {
+        self.host_cwd_pending = None;
+        self.host_cwd_cleared = None;
+    }
+
+    /// Asks `apollo-host-cwd` whether `cwd` of `pane_id` may go out, at most
+    /// once while a question for it is in flight and once per
+    /// `HOST_CWD_RETRY` after a refusal.
+    fn ask_host_cwd(&mut self, pane_id: String, cwd: std::path::PathBuf) {
+        const HOST_CWD_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+        if self
+            .host_cwd_pending
+            .as_ref()
+            .is_some_and(|pending| pending.same_target(&pane_id, &cwd))
+        {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.host_cwd_refused.as_ref().is_some_and(|(refused, at)| {
+            refused.same_target(&pane_id, &cwd) && now.duration_since(*at) < HOST_CWD_RETRY
+        }) {
+            return;
+        }
+        if self.host_cwd_asker.is_none() {
+            let Some(events) = self.host_link_events.clone() else {
+                return;
+            };
+            // No folder goes out unless the server apollo shows can be asked.
+            let Some(api_socket) = super::host_cwd::paired_api_socket() else {
+                return;
+            };
+            self.host_cwd_asker = super::host_cwd::spawn(
+                move |pane| super::host_cwd::foreground_names(&api_socket, pane),
+                move |answer| {
+                    events
+                        .blocking_send(super::ClientLoopEvent::HostCwd(answer))
+                        .is_ok()
+                },
+            )
+            .ok();
+        }
+        let Some(asker) = self.host_cwd_asker.as_ref() else {
+            return;
+        };
+        self.host_cwd_seq += 1;
+        let ask = super::host_cwd::HostCwdAsk {
+            seq: self.host_cwd_seq,
+            pane_id,
+            cwd,
+        };
+        match super::host_cwd::offer(asker, ask.clone()) {
+            super::host_cwd::Offer::Sent => self.host_cwd_pending = Some(ask),
+            super::host_cwd::Offer::Busy => {}
+            super::host_cwd::Offer::Gone => self.host_cwd_asker = None,
         }
     }
 
@@ -667,7 +766,57 @@ impl ClientState {
         }
         self.blit_encoder.commit(frame_data, encoded);
         self.repaint_pending = false;
+        self.report_host_cwd(writer);
         true
+    }
+
+    /// With `host_cwd = "osc7"`, writes the focused local pane's folder to
+    /// the host as OSC 7 when it differs from the last one reported.
+    fn report_host_cwd(&mut self, writer: &mut impl io::Write) {
+        // Windows: the stock server lists only the shell for a pane running
+        // a plain `ssh.exe`, so locality cannot be told; nothing is sent.
+        if self.host_cwd != crate::config::HostCwdConfig::Osc7
+            || self.host_is_remote
+            || cfg!(windows)
+        {
+            return;
+        }
+        let Some((pane_id, cwd)) = self
+            .shell
+            .as_ref()
+            .and_then(|shell| shell.focused_local_cwd())
+        else {
+            self.forget_host_cwd_answers();
+            return;
+        };
+        // An answer is for one visit to one folder: moving on to any other
+        // target drops it before anything else, so it cannot clear a later
+        // visit (when ssh may run there).
+        let current = |ask: &super::host_cwd::HostCwdAsk| ask.same_target(&pane_id, &cwd);
+        if !self.host_cwd_pending.as_ref().is_none_or(current)
+            || !self.host_cwd_cleared.as_ref().is_none_or(current)
+        {
+            self.forget_host_cwd_answers();
+        }
+        if self.reported_host_cwd.as_ref() == Some(&cwd) {
+            return;
+        }
+        // The server must first say no remote shell runs in the pane; a
+        // clearance is spent by the report it allows.
+        if !self.host_cwd_cleared.as_ref().is_some_and(current) {
+            self.ask_host_cwd(pane_id, cwd);
+            return;
+        }
+        self.host_cwd_cleared = None;
+        let Some(uri) = host_links::file_uri_for_host(&cwd) else {
+            return;
+        };
+        if write!(writer, "\x1b]7;{uri}\x1b\\")
+            .and_then(|()| writer.flush())
+            .is_ok()
+        {
+            self.reported_host_cwd = Some(cwd);
+        }
     }
 }
 

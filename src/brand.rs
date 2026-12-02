@@ -139,10 +139,32 @@ fn read_full(file: &mut std::fs::File, buffer: &mut [u8]) -> io::Result<usize> {
     Ok(filled)
 }
 
+/// The exact `--version` line as one literal in the apollo binary, framed
+/// as `\0APOLLO_IDENTITY=<line>\0`, so a release check can read the identity
+/// of a build it cannot run (a cross-built arm64 binary) and compare it whole.
+/// build.rs forms the herdr part from the same channel and build id as
+/// `build_info::version()`, preview builds included.
+#[used]
+static APOLLO_IDENTITY: &str = if IS_APOLLO {
+    concat!(
+        "\0APOLLO_IDENTITY=apollo ",
+        "0.1.0",
+        " (herdr ",
+        env!("APOLLO_IDENTITY_HERDR"),
+        " ",
+        env!("APOLLO_BUILD_COMMIT"),
+        ")\0"
+    )
+} else {
+    // The herdr bin carries no apollo identity.
+    ""
+};
+
 /// `apollo <version> (herdr <base version> <build commit>)`.
 pub fn version_line() -> String {
-    // A live reference keeps the marker through linker dead-stripping.
+    // Live references keep the marker and identity through dead-stripping.
     std::hint::black_box(&APOLLO_MARKER_IN_BINARY);
+    std::hint::black_box(&APOLLO_IDENTITY);
     format!(
         "apollo {APOLLO_VERSION} (herdr {} {})",
         crate::build_info::version(),
@@ -402,6 +424,25 @@ fn file_id(_path: &Path) -> Option<(u64, u64)> {
 
 #[cfg(test)]
 mod tests {
+    /// The embedded identity is exactly the stable `--version` line, so a
+    /// cross-built binary's identity can be checked without running it; and
+    /// its version literal must follow APOLLO_VERSION.
+    #[test]
+    fn embedded_identity_is_the_version_line() {
+        if !super::IS_APOLLO {
+            assert_eq!(super::APOLLO_IDENTITY, "");
+            return;
+        }
+        let identity = super::APOLLO_IDENTITY;
+        let line = identity
+            .strip_prefix("\0APOLLO_IDENTITY=")
+            .and_then(|rest| rest.strip_suffix('\0'))
+            .expect("framed identity");
+        // Every channel: the identity is the line `--version` prints.
+        assert_eq!(line, super::version_line());
+        assert!(line.starts_with(&format!("apollo {} (herdr ", super::APOLLO_VERSION)));
+    }
+
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 

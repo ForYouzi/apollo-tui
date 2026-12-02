@@ -27,6 +27,7 @@ mod frame_output;
 #[cfg(test)]
 mod frame_output_tests;
 mod handshake;
+mod host_cwd;
 mod host_links;
 mod image_files;
 mod input;
@@ -496,6 +497,14 @@ async fn run_client_loop(
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
         host_hyperlinks: Default::default(),
+        host_cwd: Default::default(),
+        reported_host_cwd: None,
+        host_is_remote: host_is_ssh_login(),
+        host_cwd_asker: None,
+        host_cwd_pending: None,
+        host_cwd_cleared: None,
+        host_cwd_refused: None,
+        host_cwd_seq: 0,
         host_linker: None,
         host_link_events: None,
     };
@@ -2262,6 +2271,16 @@ async fn run_client_loop(
                     io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
                 );
             }
+            ClientLoopEvent::HostCwd(answer) => {
+                if state.absorb_host_cwd(answer) {
+                    let composed = state.shell.as_mut().and_then(|shell| {
+                        shell.compose(state.reported_size.0, state.reported_size.1)
+                    });
+                    if let Some(frame) = composed {
+                        state.present_frame(frame);
+                    }
+                }
+            }
             ClientLoopEvent::HostLinkPaths(results) => {
                 if state.absorb_host_link_paths(results) {
                     let composed = state.shell.as_mut().and_then(|shell| {
@@ -2408,3 +2427,12 @@ async fn run_client_loop(
 
 #[cfg(test)]
 mod tests;
+
+/// True inside an SSH login (sshd sets these), where the host terminal is on
+/// another machine. tmux and screen keep the variables, so a nested session
+/// counts too.
+fn host_is_ssh_login() -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}

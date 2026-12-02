@@ -63,6 +63,7 @@ Then add an `[apollo.ui]` table to `~/.config/herdr/config.toml`:
 tab_label = " {icon} {name}{zoom} "
 link_detect = "urls_and_paths"   # off | urls | urls_and_paths
 host_hyperlinks = "always"       # links even with mouse capture on
+host_cwd = "osc7"                # tell the terminal the focused pane's folder (macOS, Linux)
 
 [apollo.ui.tab_icons]
 claude = ""
@@ -83,6 +84,7 @@ The screenshots use this full config: [tests/fixtures/dot_configs_herdr.toml](te
 - **Stock `herdr config check`** lists `[apollo]` as unknown and exits 1. herdr still applies the rest of the file.
 - **A stock herdr TUI** shows a config banner for `[apollo]`. apollo shows the same banner and notes that the section is apollo's.
 - **Path links** open only on Cmd/Ctrl+click, and only for files that exist on this machine. Remote endpoints (`apollo --remote`) link URLs only. One gap: stock herdr does not report a pane's foreground command, so an untitled `ssh` session inside a local plain pane can still link a printed path to a same-named local file.
+- **`host_cwd = "osc7"`** (macOS and Linux) sends the folder of the focused pane's program as the OS reports it, never a folder a program claims for itself. It first asks herdr which programs run in the pane, and sends nothing while `ssh`, `mosh` or `et` runs there, or when herdr cannot tell. Nothing is sent inside an SSH login, for remote endpoints, or when apollo attaches with `HERDR_CLIENT_SOCKET_PATH` alone (use `HERDR_SOCKET_PATH` or `--session`). On Windows it sends nothing: herdr cannot list a plain `ssh.exe` in a pane.
 - **The fork's `herdr` binary differs from stock in one place:** an invalid colour such as `#一二` falls back to cyan instead of crashing.
 - **apollo never starts or updates a server.** When no server is running, it runs `herdr server` from your `PATH`. Update herdr as you installed it; get new apollo builds from Releases.
 
