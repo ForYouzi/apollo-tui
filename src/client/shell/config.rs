@@ -48,10 +48,27 @@ impl ClientShellState {
         self.local_config_diagnostic = diagnostic;
         self.config_diagnostic = merged_config_diagnostic(
             self.local_config_diagnostic.as_deref(),
-            self.snapshot
-                .as_deref()
-                .and_then(|snapshot| snapshot.config_diagnostic.as_deref()),
+            self.visible_endpoint_config_diagnostic(
+                self.snapshot
+                    .as_deref()
+                    .and_then(|snapshot| snapshot.config_diagnostic.as_deref()),
+            ),
         );
+    }
+
+    /// The endpoint banner to show. apollo drops it only on the local endpoint,
+    /// and only when it is exactly the summary a stock server prints for a
+    /// config whose sole issue is `[apollo]`. That expected summary is `None`
+    /// in a remote client or bridge process, so those always show it.
+    pub(super) fn visible_endpoint_config_diagnostic<'a>(
+        &self,
+        endpoint: Option<&'a str>,
+    ) -> Option<&'a str> {
+        let hide = crate::brand::IS_APOLLO
+            && self.active_endpoint_id == ClientEndpointId::Local
+            && endpoint.is_some()
+            && endpoint == self.config.apollo_hidden_endpoint_diagnostic.as_deref();
+        endpoint.filter(|_| !hide)
     }
 
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
@@ -97,6 +114,7 @@ impl ClientShellState {
     }
 
     pub(crate) fn reload_client_config(&mut self) {
+        self.config.refresh_apollo_hidden_endpoint_diagnostic();
         match crate::config::load_live_config() {
             Ok(loaded) => {
                 let agent_panel_sort = self.config.agent_panel_sort;
@@ -182,7 +200,24 @@ impl ClientShellConfig {
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
             startup_onboarding: false,
+            apollo_banner_local_process: false,
+            apollo_hidden_endpoint_diagnostic: None,
         }
+    }
+
+    /// apollo: allow hiding the local endpoint's `[apollo]`-only banner.
+    /// `local_process` is false in a remote client or bridge process.
+    pub(crate) fn with_apollo_banner_check(mut self, local_process: bool) -> Self {
+        self.apollo_banner_local_process = local_process;
+        self.refresh_apollo_hidden_endpoint_diagnostic();
+        self
+    }
+
+    pub(super) fn refresh_apollo_hidden_endpoint_diagnostic(&mut self) {
+        self.apollo_hidden_endpoint_diagnostic = (crate::brand::IS_APOLLO
+            && self.apollo_banner_local_process)
+            .then(crate::config::stock_sees_only_apollo_at_config_path)
+            .flatten();
     }
 
     pub(crate) fn with_startup_config_diagnostic(mut self, diagnostic: Option<String>) -> Self {
