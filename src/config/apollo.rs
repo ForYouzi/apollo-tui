@@ -278,6 +278,15 @@ mod tests {
     }
 
     #[test]
+    fn kelvin_sign_colour_is_a_warning() {
+        let ui = ui("[ui.tab_style.active]\nfg = \"blac\u{212a}\"\n");
+        assert_eq!(
+            ui.diagnostics(),
+            vec!["apollo.ui.tab_style.active.fg \"blac\u{212a}\" is not a colour; using stock"]
+        );
+    }
+
+    #[test]
     fn invalid_colours_name_their_key_path() {
         let ui = ui(r##"
 [ui]

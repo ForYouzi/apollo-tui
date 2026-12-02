@@ -323,7 +323,10 @@ pub struct Config {
     pub advanced: AdvancedConfig,
     pub experimental: ExperimentalConfig,
     pub remote: RemoteConfig,
-    /// apollo's client UX keys; stock herdr ignores `[apollo]`.
+    /// apollo's client UX keys. Never deserialized with the stock sections, so
+    /// stock parsing is unchanged: only the apollo bin reads `[apollo]`, on
+    /// its own, after the stock parse.
+    #[serde(skip)]
     pub apollo: ApolloConfig,
 }
 

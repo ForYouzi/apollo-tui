@@ -132,25 +132,47 @@ fn config_check_reports_a_non_ascii_colour_without_panicking() {
 const MALFORMED_APOLLO: &str =
     "[ui]\nconfirm_close = false\n\n[apollo.ui]\ntab_label = \" {icon} {name}\n";
 
+/// A TOML syntax error anywhere, `[apollo]` included, fails the whole file the
+/// way it does in stock herdr; apollo adds that stock cannot read it either.
 #[test]
-fn config_check_reports_malformed_apollo_and_that_stock_cannot_read_it() {
+fn config_check_reports_malformed_apollo_like_stock_plus_one_line() {
     let root = temp_root("check-malformed");
     let (code, stdout) = config_check(&root, MALFORMED_APOLLO);
     assert_eq!(code, Some(1), "{stdout}");
-    // toml's error spans several lines (it quotes the bad line), as in stock.
     assert!(
         stdout.starts_with(
-            "config: issues found\ninvalid apollo config: TOML parse error at line 5, column 28\n"
+            "config: issues found\nconfig parse error: TOML parse error at line 5, column 28\n"
         ),
         "{stdout}"
     );
     assert!(
         stdout.ends_with(
-            "; using default apollo settings\nstock herdr cannot parse this file either; a stock herdr server reading it uses defaults for every setting\n"
+            "; using defaults\nthe TOML syntax error also stops stock herdr from reading this file\n"
         ),
         "{stdout}"
     );
-    assert!(!stdout.contains("; using defaults\n"), "{stdout}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A bad `[apollo]` value in valid TOML keeps a stock-style positioned error.
+#[test]
+fn config_check_positions_an_invalid_apollo_value() {
+    let root = temp_root("check-positioned");
+    let (code, stdout) = config_check(
+        &root,
+        "[ui]\nconfirm_close = false\n[apollo.ui]\nlink_detect = \"everything\"\n",
+    );
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(
+        stdout.starts_with(
+            "config: issues found\ninvalid apollo config: TOML parse error at line 4, column 15\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("; using default apollo settings\n"),
+        "{stdout}"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -160,6 +182,9 @@ const STOCK_PARITY_CONFIGS: &[&str] = &[
     "[apollo.ui]\nlink_detect = \"everything\"\n[apollo.ui.tab_style.active]\nfg = \"#一二\"\n",
     MALFORMED_APOLLO,
     include_str!("fixtures/apollo_full.toml"),
+    "[ui]\nconfirm_close = 1\n[apollo.ui]\n",
+    "[ui]\nconfirm_close = false\n[apollo.ui]\ntab_label = \"\"\"\n[ui]\nconfirm_close = 1\n\"\"\"\n",
+    "[ui]\nnote = \"\"\"\n[apollo.ui]\n\"\"\"\nconfirm_close = \n",
 ];
 
 /// What stock herdr 0.9.5 prints for a parseable file whose only issue is

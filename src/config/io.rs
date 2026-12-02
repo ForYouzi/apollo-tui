@@ -4,9 +4,7 @@ use tracing::warn;
 
 use super::{model::LoadedConfig, Config, CONFIG_PATH_ENV_VAR};
 
-/// Top-level keys stock herdr knows. apollo checks the shared config against
-/// this list to see the file the way a stock server does.
-const STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
+const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "advanced",
     "experimental",
     "keys",
@@ -20,33 +18,6 @@ const STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "update",
     "worktrees",
 ];
-
-/// `STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS` plus `apollo`.
-const APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
-    "advanced",
-    "apollo",
-    "experimental",
-    "keys",
-    "onboarding",
-    "remote",
-    "server",
-    "session",
-    "terminal",
-    "theme",
-    "ui",
-    "update",
-    "worktrees",
-];
-
-/// The top-level keys this binary knows. Only the apollo bin reads `[apollo]`;
-/// the herdr bin built next to it reads the shared config exactly like stock.
-fn known_top_level_config_keys() -> &'static [&'static str] {
-    if crate::brand::IS_APOLLO {
-        APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS
-    } else {
-        STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS
-    }
-}
 
 pub fn app_dir_name() -> &'static str {
     if cfg!(debug_assertions) {
@@ -178,24 +149,20 @@ impl Config {
             }
         };
 
-        load_from_str_with_known(&content, known_top_level_config_keys())
+        let loaded = load_from_str(&content);
+        if crate::brand::IS_APOLLO {
+            apollo_startup(loaded, &content)
+        } else {
+            loaded
+        }
     }
 }
 
-/// The startup parse: one pass over `content`, with `known` as the top-level
-/// keys. Without `apollo` in `known` it parses the file like stock herdr,
-/// which has no `apollo` field and never reads `[apollo]`.
-fn load_from_str_with_known(content: &str, known: &[&str]) -> LoadedConfig {
-    let apollo_known = known.contains(&"apollo");
-    let parsed = if apollo_known {
-        deserialize_with_ignored::<Config, _>(toml::Deserializer::new(content))
-    } else {
-        deserialize_without_apollo(content)
-    };
-    match parsed {
+/// Stock herdr's one-pass startup parse (upstream `Config::load`, unchanged).
+fn load_from_str(content: &str) -> LoadedConfig {
+    match deserialize_with_ignored::<Config, _>(toml::Deserializer::new(content)) {
         Ok((config, ignored_keys)) => {
-            let (unknown_sections, mut diagnostics) =
-                unknown_top_level_sections_from_str(content, known);
+            let (unknown_sections, mut diagnostics) = unknown_top_level_sections_from_str(content);
             diagnostics.extend(unknown_config_key_diagnostics(
                 ignored_keys
                     .into_iter()
@@ -206,153 +173,21 @@ fn load_from_str_with_known(content: &str, known: &[&str]) -> LoadedConfig {
                 None,
             ));
             diagnostics.extend(config.collect_diagnostics());
-            if apollo_known {
-                diagnostics.extend(config.apollo.ui.diagnostics());
-            }
             LoadedConfig {
                 config,
                 diagnostics,
                 invalid_sections: Vec::new(),
             }
         }
-        Err(err) => apollo_known
-            .then(|| load_without_broken_apollo(content))
-            .flatten()
-            .unwrap_or_else(|| {
-                warn!(err = %err, "config parse error, using defaults");
-                LoadedConfig {
-                    config: Config::default(),
-                    diagnostics: vec![format!("config parse error: {err}; using defaults")],
-                    invalid_sections: Vec::new(),
-                }
-            }),
-    }
-}
-
-/// Deserialize like stock herdr: a top-level `apollo` is skipped and reported
-/// as an ignored key, as serde does for a field stock lacks.
-fn deserialize_without_apollo(
-    content: &str,
-) -> Result<(Config, Vec<Vec<ConfigKeyPathSegment>>), toml::de::Error> {
-    let Ok(mut table) = content.parse::<toml::Table>() else {
-        return deserialize_with_ignored::<Config, _>(toml::Deserializer::new(content));
-    };
-    if table.remove("apollo").is_none() {
-        return deserialize_with_ignored::<Config, _>(toml::Deserializer::new(content));
-    }
-    let (config, mut ignored) = deserialize_with_ignored::<Config, _>(toml::Value::Table(table))?;
-    ignored.push(vec![ConfigKeyPathSegment::Key("apollo".to_string())]);
-    Ok((config, ignored))
-}
-
-const STOCK_APOLLO_SECTION_DIAGNOSTIC: &str = "unknown config section [apollo]; ignoring section";
-
-/// The banner summary a stock herdr server shows for `content` when its only
-/// complaint is the `[apollo]` section and apollo's own parse is clean;
-/// `None` otherwise.
-pub fn stock_sees_only_apollo(content: &str) -> Option<String> {
-    let stock = load_from_str_with_known(content, STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS).diagnostics;
-    let own = load_from_str_with_known(content, APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS).diagnostics;
-    if stock != [STOCK_APOLLO_SECTION_DIAGNOSTIC] || !own.is_empty() {
-        return None;
-    }
-    config_diagnostic_summary(&stock)
-}
-
-/// [`stock_sees_only_apollo`] for the file at `config_path()`.
-pub fn stock_sees_only_apollo_at_config_path() -> Option<String> {
-    stock_sees_only_apollo(&read_optional_config(&config_path()).ok()??)
-}
-
-const STOCK_CANNOT_PARSE_DIAGNOSTIC: &str = "stock herdr cannot parse this file either; a stock herdr server reading it uses defaults for every setting";
-
-/// apollo's startup fallback when the one-pass parse fails: if `[apollo]` is
-/// the only broken part, keep every stock setting and default just `[apollo]`,
-/// the same rule the live reload applies per section. A type error is found
-/// by parsing the stock tables alone; malformed TOML inside `[apollo...]`
-/// tables by blanking those tables and reparsing. `None` when the stock part
-/// is broken too, so stock's whole-file error stands.
-fn load_without_broken_apollo(content: &str) -> Option<LoadedConfig> {
-    let (table, apollo_err, stock_cannot_parse) = match content.parse::<toml::Table>() {
-        Ok(mut table) => {
-            let apollo = table.remove("apollo")?;
-            let err = deserialize_with_ignored::<super::ApolloConfig, _>(apollo).err()?;
-            (table, err.to_string(), false)
-        }
         Err(err) => {
-            let mut table = blank_apollo_tables(content).parse::<toml::Table>().ok()?;
-            if table.remove("apollo").is_some() {
-                return None;
+            warn!(err = %err, "config parse error, using defaults");
+            LoadedConfig {
+                config: Config::default(),
+                diagnostics: vec![format!("config parse error: {err}; using defaults")],
+                invalid_sections: Vec::new(),
             }
-            (table, err.to_string(), true)
         }
-    };
-    let (unknown_sections, mut diagnostics) =
-        unknown_top_level_sections(&table, APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS);
-    let (config, ignored_keys) =
-        deserialize_with_ignored::<Config, _>(toml::Value::Table(table)).ok()?;
-    warn!(err = %apollo_err, "apollo config error, using default apollo settings");
-
-    diagnostics.extend(unknown_config_key_diagnostics(
-        ignored_keys
-            .into_iter()
-            .filter(|path| {
-                !matches!(path.as_slice(), [ConfigKeyPathSegment::Key(key)] if unknown_sections.contains(key))
-            })
-            .collect(),
-        None,
-    ));
-    diagnostics.push(format!(
-        "invalid apollo config: {apollo_err}; using default apollo settings"
-    ));
-    if stock_cannot_parse {
-        diagnostics.push(STOCK_CANNOT_PARSE_DIAGNOSTIC.to_string());
     }
-    diagnostics.extend(config.collect_diagnostics());
-    Some(LoadedConfig {
-        config,
-        diagnostics,
-        invalid_sections: vec!["apollo".to_string()],
-    })
-}
-
-/// `content` with every `[apollo...]` / `[[apollo...]]` table blanked, from
-/// its header up to the next header that is not apollo's. Blank lines keep
-/// the remaining line numbers.
-fn blank_apollo_tables(content: &str) -> String {
-    let mut in_apollo = false;
-    content
-        .lines()
-        .map(|line| {
-            if let Some(name) = table_header_name(line) {
-                in_apollo = name == "apollo"
-                    || name
-                        .strip_prefix("apollo")
-                        .is_some_and(|rest| rest.trim_start().starts_with('.'));
-            }
-            if in_apollo {
-                ""
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// The dotted name of a `[table]` or `[[array]]` header line, trimmed.
-fn table_header_name(line: &str) -> Option<&str> {
-    let line = line.trim();
-    let line = line
-        .split_once('#')
-        .map_or(line, |(head, _)| head)
-        .trim_end();
-    let inner = line.strip_prefix('[')?.strip_suffix(']')?;
-    let inner = inner
-        .strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(']'))
-        .unwrap_or(inner);
-    Some(inner.trim())
 }
 
 pub(super) fn resolve_config_relative_path(path: &Path) -> PathBuf {
@@ -433,19 +268,15 @@ pub fn load_live_config() -> Result<LoadedConfig, Vec<String>> {
             )]);
         }
     };
-    load_live_config_from_str(&content)
+    let loaded = load_live_config_from_str(&content);
+    if crate::brand::IS_APOLLO {
+        apollo_live(loaded, &content)
+    } else {
+        loaded
+    }
 }
 
 fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>> {
-    load_live_config_from_str_with_known(content, known_top_level_config_keys())
-}
-
-/// The live-reload parse, one section at a time, with `known` as the
-/// top-level keys. Without `apollo` in `known`, `[apollo]` is never read.
-fn load_live_config_from_str_with_known(
-    content: &str,
-    known: &[&str],
-) -> Result<LoadedConfig, Vec<String>> {
     let value = content
         .parse::<toml::Value>()
         .map_err(|err| vec![format!("config parse error: {err}; keeping current config")])?;
@@ -457,8 +288,8 @@ fn load_live_config_from_str_with_known(
     })?;
 
     let mut config = Config::default();
-    let mut diagnostics = unknown_top_level_section_diagnostics(table, known);
-    diagnostics.extend(unknown_top_level_config_key_diagnostics(table, known));
+    let mut diagnostics = unknown_top_level_section_diagnostics(table);
+    diagnostics.extend(unknown_top_level_config_key_diagnostics(table));
     let mut invalid_sections = Vec::new();
 
     if let Some(value) = table.get("onboarding") {
@@ -558,22 +389,8 @@ fn load_live_config_from_str_with_known(
         &mut invalid_sections,
         |section| config.remote = section,
     );
-    let apollo_known = known.contains(&"apollo");
-    if apollo_known {
-        load_live_section(
-            table,
-            "apollo",
-            "apollo config",
-            &mut diagnostics,
-            &mut invalid_sections,
-            |section| config.apollo = section,
-        );
-    }
 
     diagnostics.extend(config.theme.diagnostics());
-    if apollo_known {
-        diagnostics.extend(config.apollo.ui.diagnostics());
-    }
 
     Ok(LoadedConfig {
         config,
@@ -582,28 +399,18 @@ fn load_live_config_from_str_with_known(
     })
 }
 
-fn unknown_top_level_sections_from_str(
-    content: &str,
-    known: &[&str],
-) -> (Vec<String>, Vec<String>) {
+fn unknown_top_level_sections_from_str(content: &str) -> (Vec<String>, Vec<String>) {
     let Ok(value) = content.parse::<toml::Value>() else {
         return (Vec::new(), Vec::new());
     };
     let Some(table) = value.as_table() else {
         return (Vec::new(), Vec::new());
     };
-    unknown_top_level_sections(table, known)
-}
 
-/// The unknown top-level sections of `table` and their diagnostics.
-fn unknown_top_level_sections(
-    table: &toml::map::Map<String, toml::Value>,
-    known: &[&str],
-) -> (Vec<String>, Vec<String>) {
     let mut keys = Vec::new();
     let mut diagnostics = Vec::new();
     for (key, value) in table {
-        if let Some(diagnostic) = unknown_top_level_section_diagnostic(key, value, known) {
+        if let Some(diagnostic) = unknown_top_level_section_diagnostic(key, value) {
             keys.push(key.clone());
             diagnostics.push(diagnostic);
         }
@@ -613,20 +420,15 @@ fn unknown_top_level_sections(
 
 fn unknown_top_level_section_diagnostics(
     table: &toml::map::Map<String, toml::Value>,
-    known: &[&str],
 ) -> Vec<String> {
     table
         .iter()
-        .filter_map(|(key, value)| unknown_top_level_section_diagnostic(key, value, known))
+        .filter_map(|(key, value)| unknown_top_level_section_diagnostic(key, value))
         .collect()
 }
 
-fn unknown_top_level_section_diagnostic(
-    key: &str,
-    value: &toml::Value,
-    known: &[&str],
-) -> Option<String> {
-    if known.contains(&key) {
+fn unknown_top_level_section_diagnostic(key: &str, value: &toml::Value) -> Option<String> {
+    if KNOWN_TOP_LEVEL_CONFIG_KEYS.contains(&key) {
         return None;
     }
 
@@ -652,13 +454,12 @@ fn unknown_top_level_section_diagnostic(
 
 fn unknown_top_level_config_key_diagnostics(
     table: &toml::map::Map<String, toml::Value>,
-    known: &[&str],
 ) -> Vec<String> {
     let paths = table
         .iter()
         .filter(|(key, value)| {
-            !known.contains(&key.as_str())
-                && unknown_top_level_section_diagnostic(key, value, known).is_none()
+            !KNOWN_TOP_LEVEL_CONFIG_KEYS.contains(&key.as_str())
+                && unknown_top_level_section_diagnostic(key, value).is_none()
         })
         .map(|(key, _)| vec![ConfigKeyPathSegment::Key(key.clone())])
         .collect();
@@ -958,6 +759,110 @@ fn upsert_section_raw(content: &str, section: &str, key: &str, value: &str) -> S
     }
 
     result.join("\n") + "\n"
+}
+
+// ---------------------------------------------------------------------------
+// apollo: the apollo bin's own read of `[apollo]`, layered on stock's result.
+// The herdr bin never runs this; its parse paths above are stock's.
+// ---------------------------------------------------------------------------
+
+const STOCK_APOLLO_SECTION_DIAGNOSTIC: &str = "unknown config section [apollo]; ignoring section";
+const STOCK_APOLLO_KEY_DIAGNOSTIC: &str = "unknown config key apollo; ignoring key";
+const APOLLO_SYNTAX_ERROR_DIAGNOSTIC: &str =
+    "the TOML syntax error also stops stock herdr from reading this file";
+
+/// Just `[apollo]`, deserialized from the whole file so its errors keep
+/// stock's `TOML parse error at line N, column M` position.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct ApolloRoot {
+    apollo: super::ApolloConfig,
+}
+
+/// apollo's startup read: stock's result, then `[apollo]` on its own. A
+/// stock parse failure stands as is (whole file to defaults, like stock),
+/// plus a note when it is a TOML syntax error, which stock hits too.
+fn apollo_startup(mut loaded: LoadedConfig, content: &str) -> LoadedConfig {
+    if matches!(loaded.diagnostics.as_slice(), [only] if only.starts_with("config parse error:")) {
+        if content.parse::<toml::Table>().is_err() {
+            loaded
+                .diagnostics
+                .push(APOLLO_SYNTAX_ERROR_DIAGNOSTIC.to_string());
+        }
+        return loaded;
+    }
+    apply_apollo_section(&mut loaded, content, "using default apollo settings");
+    loaded
+}
+
+/// apollo's live-reload read: stock's result, then `[apollo]` on its own.
+fn apollo_live(
+    loaded: Result<LoadedConfig, Vec<String>>,
+    content: &str,
+) -> Result<LoadedConfig, Vec<String>> {
+    match loaded {
+        Ok(mut loaded) => {
+            apply_apollo_section(&mut loaded, content, "keeping current apollo settings");
+            Ok(loaded)
+        }
+        Err(mut diagnostics) => {
+            if content.parse::<toml::Table>().is_err() {
+                diagnostics.push(APOLLO_SYNTAX_ERROR_DIAGNOSTIC.to_string());
+            }
+            Err(diagnostics)
+        }
+    }
+}
+
+/// Swap stock's "unknown `[apollo]`" line for apollo's own read of it. A bad
+/// `[apollo]` value falls back alone; every stock setting is kept.
+fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str) {
+    loaded.diagnostics.retain(|diagnostic| {
+        diagnostic != STOCK_APOLLO_SECTION_DIAGNOSTIC && diagnostic != STOCK_APOLLO_KEY_DIAGNOSTIC
+    });
+    match deserialize_with_ignored::<ApolloRoot, _>(toml::Deserializer::new(content)) {
+        Ok((root, ignored_keys)) => {
+            loaded.diagnostics.extend(unknown_config_key_diagnostics(
+                ignored_keys
+                    .into_iter()
+                    .filter(|path| {
+                        matches!(path.first(), Some(ConfigKeyPathSegment::Key(key)) if key == "apollo")
+                    })
+                    .collect(),
+                None,
+            ));
+            loaded.diagnostics.extend(root.apollo.ui.diagnostics());
+            loaded.config.apollo = root.apollo;
+        }
+        Err(err) => {
+            warn!(err = %err, "apollo config error; {fallback}");
+            loaded
+                .diagnostics
+                .push(format!("invalid apollo config: {err}; {fallback}"));
+            loaded.invalid_sections.push("apollo".to_string());
+        }
+    }
+}
+
+/// The banner summary a stock herdr server shows for `content` when its only
+/// complaint is the `[apollo]` section and apollo's own read is clean;
+/// `None` otherwise.
+pub fn stock_sees_only_apollo(content: &str) -> Option<String> {
+    let stock = load_from_str(content);
+    if stock.diagnostics != [STOCK_APOLLO_SECTION_DIAGNOSTIC] {
+        return None;
+    }
+    let summary = config_diagnostic_summary(&stock.diagnostics);
+    apollo_startup(stock, content)
+        .diagnostics
+        .is_empty()
+        .then_some(summary)
+        .flatten()
+}
+
+/// [`stock_sees_only_apollo`] for the file at `config_path()`.
+pub fn stock_sees_only_apollo_at_config_path() -> Option<String> {
+    stock_sees_only_apollo(&read_optional_config(&config_path()).ok()??)
 }
 
 #[cfg(test)]
@@ -1463,7 +1368,19 @@ mouse_capture = false
 
     #[test]
     fn live_reload_knows_apollo_only_in_the_apollo_bin() {
-        assert_known_only_in_apollo(&load_live_config_from_str(APOLLO_LINK_DETECT).unwrap());
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "herdr-config-apollo-bin-live-{}-{}.toml",
+            env!("CARGO_BIN_NAME"),
+            std::process::id()
+        ));
+        std::fs::write(&path, APOLLO_LINK_DETECT).unwrap();
+        std::env::set_var(CONFIG_PATH_ENV_VAR, &path);
+        let loaded = load_live_config();
+        std::env::remove_var(CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_file(path);
+
+        assert_known_only_in_apollo(&loaded.unwrap());
     }
 
     fn assert_known_only_in_apollo(loaded: &super::super::model::LoadedConfig) {
@@ -1489,10 +1406,8 @@ mouse_capture = false
             "[apollo.ui]\nlink_detect = \"everything\"\n",
             "[apollo.ui]\nlink_detectt = \"urls\"\n",
         ] {
-            let startup = load_from_str_with_known(content, STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS);
-            let live =
-                load_live_config_from_str_with_known(content, STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS)
-                    .unwrap();
+            let startup = load_from_str(content);
+            let live = load_live_config_from_str(content).unwrap();
             for loaded in [startup, live] {
                 assert_eq!(
                     loaded.diagnostics,
@@ -1506,43 +1421,68 @@ mouse_capture = false
 
     const MALFORMED_APOLLO: &str = "[ui]\nconfirm_close = false\n\n[apollo.ui]\nlink_detect = \"urls\"\ntab_label = \" {icon} {name}\n";
 
+    /// A TOML syntax error anywhere fails the whole file exactly like stock;
+    /// the apollo bin adds one line saying stock is stopped too.
     #[test]
-    fn malformed_apollo_toml_at_startup_keeps_stock_settings() {
+    fn malformed_apollo_toml_at_startup_matches_stock_plus_one_line() {
+        let stock = load_from_str(MALFORMED_APOLLO);
         let loaded = startup_load(MALFORMED_APOLLO);
 
-        assert!(!loaded.config.ui.confirm_close);
+        assert!(loaded.config.ui.confirm_close);
+        assert_eq!(loaded.invalid_sections, stock.invalid_sections);
+        assert_eq!(stock.diagnostics.len(), 1, "{:?}", stock.diagnostics);
+        assert!(stock.diagnostics[0].starts_with("config parse error: TOML parse error at line 6"));
         assert_eq!(
-            loaded.config.apollo.ui,
-            super::super::apollo::ApolloUiConfig::default()
-        );
-        assert_eq!(loaded.invalid_sections, vec!["apollo"]);
-        assert_eq!(loaded.diagnostics.len(), 2, "{:?}", loaded.diagnostics);
-        assert!(
-            loaded.diagnostics[0].starts_with("invalid apollo config: TOML parse error at line 6")
-                && loaded.diagnostics[0].ends_with("; using default apollo settings"),
-            "{:?}",
-            loaded.diagnostics
-        );
-        assert_eq!(
-            loaded.diagnostics[1],
-            "stock herdr cannot parse this file either; a stock herdr server reading it uses defaults for every setting"
+            loaded.diagnostics,
+            vec![
+                stock.diagnostics[0].clone(),
+                "the TOML syntax error also stops stock herdr from reading this file".to_string(),
+            ]
         );
     }
 
     #[test]
-    fn malformed_apollo_toml_after_stock_tables_keeps_them_all() {
-        let loaded = startup_load("[ui]\nconfirm_close = false\n[apollo.ui]\ntab_label = \"open\n[apollo.ui.tab_style.active]\nbold = true\n[[apollo.ui.tab_bar_left]]\ntype = \"session\"\n[keys]\nprefix = \"ctrl+a\"\n",
-        );
+    fn malformed_apollo_toml_on_live_reload_keeps_current_config_like_stock() {
+        let stock = load_live_config_from_str(MALFORMED_APOLLO).unwrap_err();
+        let loaded = live_apollo(MALFORMED_APOLLO).unwrap_err();
 
+        assert!(stock[0].ends_with("; keeping current config"), "{stock:?}");
+        assert_eq!(
+            loaded,
+            vec![
+                stock[0].clone(),
+                "the TOML syntax error also stops stock herdr from reading this file".to_string(),
+            ]
+        );
+    }
+
+    /// The review case: an apollo multi-line string holding stock-looking
+    /// text. No text stripping happens; the file is parsed as TOML, so the
+    /// string stays apollo's and stock's `[ui]` is untouched.
+    #[test]
+    fn apollo_multiline_string_with_stock_looking_text_stays_a_string() {
+        let content = "[ui]\nconfirm_close = false\n[apollo.ui]\ntab_label = \"\"\"\n[ui]\nconfirm_close = 1\n\"\"\"\n";
+        let loaded = startup_load(content);
+
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
         assert!(!loaded.config.ui.confirm_close);
         assert_eq!(
-            loaded.config.prefix_keys(),
-            vec![(
-                crossterm::event::KeyCode::Char('a'),
-                crossterm::event::KeyModifiers::CONTROL
-            )]
+            loaded.config.apollo.ui.tab_label.as_deref(),
+            Some("[ui]\nconfirm_close = 1\n")
         );
-        assert_eq!(loaded.invalid_sections, vec!["apollo"]);
+    }
+
+    /// A stock multi-line string that holds an `[apollo...]` header, then a
+    /// syntax error: stock's whole-file error stands, nothing is salvaged.
+    #[test]
+    fn stock_multiline_string_with_an_apollo_header_then_a_syntax_error_is_stock() {
+        let content = "[ui]\nnote = \"\"\"\n[apollo.ui]\n\"\"\"\nconfirm_close = \n";
+        let stock = load_from_str(content);
+        let loaded = startup_load(content);
+
+        assert!(loaded.config.ui.confirm_close);
+        assert_eq!(loaded.diagnostics[0], stock.diagnostics[0]);
+        assert_eq!(loaded.diagnostics.len(), 2, "{:?}", loaded.diagnostics);
     }
 
     #[test]
@@ -1551,7 +1491,6 @@ mouse_capture = false
         );
 
         assert!(loaded.config.ui.confirm_close);
-        assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
         assert!(
             loaded.diagnostics[0].starts_with("config parse error:")
                 && loaded.diagnostics[0].ends_with("; using defaults"),
@@ -1560,13 +1499,41 @@ mouse_capture = false
         );
     }
 
+    /// A stock type error is not a syntax error: the whole file still falls
+    /// back like stock, with no extra line.
     #[test]
-    fn stock_known_parse_of_malformed_apollo_uses_defaults_like_stock() {
-        let loaded = load_from_str_with_known(MALFORMED_APOLLO, STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS);
+    fn stock_type_error_at_startup_matches_stock_exactly() {
+        let content = "[ui]\nconfirm_close = 1\n[apollo.ui]\nlink_detect = \"urls\"\n";
+        let stock = load_from_str(content);
+        let loaded = startup_load(content);
 
-        assert!(loaded.config.ui.confirm_close);
-        assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
-        assert!(loaded.diagnostics[0].starts_with("config parse error:"));
+        assert_eq!(loaded.diagnostics, stock.diagnostics);
+        assert!(
+            stock.diagnostics[0]
+                .starts_with("config parse error: TOML parse error at line 2, column 17"),
+            "{:?}",
+            stock.diagnostics
+        );
+        assert_eq!(
+            loaded.config.apollo.ui,
+            super::super::apollo::ApolloUiConfig::default()
+        );
+    }
+
+    #[test]
+    fn invalid_apollo_value_keeps_a_positioned_error() {
+        let loaded = startup_load(
+            "[ui]\nconfirm_close = false\n[apollo.ui]\nlink_detect = \"everything\"\n",
+        );
+
+        assert!(!loaded.config.ui.confirm_close);
+        assert_eq!(loaded.invalid_sections, vec!["apollo"]);
+        assert!(
+            loaded.diagnostics[0]
+                .starts_with("invalid apollo config: TOML parse error at line 4, column 15"),
+            "{:?}",
+            loaded.diagnostics
+        );
     }
 
     #[test]
@@ -1668,14 +1635,14 @@ bolt = true
         );
     }
 
-    /// apollo's startup parse of `content`.
+    /// apollo's startup read of `content`: stock's parse, then `[apollo]`.
     fn startup_load(content: &str) -> super::super::model::LoadedConfig {
-        load_from_str_with_known(content, APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS)
+        apollo_startup(load_from_str(content), content)
     }
 
-    /// apollo's live-reload parse of `content`.
+    /// apollo's live-reload read of `content`: stock's parse, then `[apollo]`.
     fn live_apollo(content: &str) -> Result<super::super::model::LoadedConfig, Vec<String>> {
-        load_live_config_from_str_with_known(content, APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS)
+        apollo_live(load_live_config_from_str(content), content)
     }
 
     const BROKEN_APOLLO_WITH_STOCK: &str = r##"
@@ -1901,20 +1868,9 @@ bold = true
     }
 
     #[test]
-    fn stock_known_keys_are_apollo_known_keys_without_apollo() {
-        let mut stock = STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS.to_vec();
-        stock.push("apollo");
-        stock.sort_unstable();
-        let mut known = APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS.to_vec();
-        known.sort_unstable();
-        assert_eq!(stock, known);
-    }
-
-    #[test]
     fn stock_known_parse_ignores_a_broken_apollo_like_stock_does() {
-        let loaded = load_from_str_with_known(
+        let loaded = load_from_str(
             "[ui]\nconfirm_close = false\n[apollo.ui]\nlink_detect = \"everything\"\nbogus = 1\n",
-            STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS,
         );
         assert_eq!(
             loaded.diagnostics,
@@ -1929,10 +1885,8 @@ bold = true
 
     #[test]
     fn stock_known_parse_keeps_stock_errors() {
-        let loaded = load_from_str_with_known(
-            "[ui]\nconfirm_close = \"no\"\n[apollo.ui]\nlink_detect = \"urls\"\n",
-            STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS,
-        );
+        let loaded =
+            load_from_str("[ui]\nconfirm_close = \"no\"\n[apollo.ui]\nlink_detect = \"urls\"\n");
         // Stock's one-pass parse fails the whole file and reports only that.
         assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
         assert!(
