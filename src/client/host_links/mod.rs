@@ -95,6 +95,8 @@ struct Budget {
     sends: usize,
     seen: HashSet<PathBuf>,
     pane_new: usize,
+    /// An admitted path could not be queued (queue full or no sends left).
+    deferred: bool,
 }
 
 impl Budget {
@@ -103,6 +105,7 @@ impl Budget {
             sends: MAX_PATH_LOOKUPS_PER_FRAME,
             seen: HashSet::new(),
             pane_new: 0,
+            deferred: false,
         }
     }
 
@@ -175,8 +178,11 @@ fn row_context<'a>(
     cell: impl Fn(u16, u16) -> Option<&'a CellData>,
 ) -> RowContext {
     let right = area.right().saturating_sub(1);
+    // A wide char ending the row above leaves its spacer in the last cell.
+    let wide_end =
+        |y: u16| right > area.x && cell(right - 1, y).is_some_and(|cell| cell.symbol.width() > 1);
     RowContext {
-        from_above: y > area.top() && !blank(cell(right, y - 1)),
+        from_above: y > area.top() && (!blank(cell(right, y - 1)) || wide_end(y - 1)),
         into_below: y + 1 >= area.bottom() || !blank(cell(area.x, y + 1)),
     }
 }
@@ -193,6 +199,9 @@ pub(crate) struct HostLinker {
     candidates: Vec<PathCandidate>,
     /// Rows of the last presented frame that have path candidates.
     rows: Vec<RowRecord>,
+    /// The last frame left admitted paths unqueued; the next answers must
+    /// bring a frame so they get queued (an idle screen sends no frame).
+    deferred: bool,
 }
 
 impl HostLinker {
@@ -238,6 +247,7 @@ impl HostLinker {
             previous_links: Vec::new(),
             candidates: Vec::new(),
             rows: Vec::new(),
+            deferred: false,
         }
     }
 
@@ -353,6 +363,7 @@ impl HostLinker {
         new_links.clear();
         self.previous_links = old_links;
         self.links = new_links;
+        self.deferred |= budget.deferred;
         if !changed {
             // The patch path presents these rows: keep their records current.
             for (key, record) in staged {
@@ -370,7 +381,12 @@ impl HostLinker {
             return false;
         };
         let answered: HashSet<PathBuf> = results.iter().map(|(path, _)| path.clone()).collect();
-        if !cache.absorb(results, now) {
+        let answers_changed = cache.absorb(results, now);
+        if self.deferred {
+            // The queue has room again: a frame queues the paths left out.
+            return true;
+        }
+        if !answers_changed {
             return false;
         }
         let mut changed = false;
@@ -473,6 +489,7 @@ impl HostLinker {
             }
         }
         self.links = links;
+        self.deferred = budget.deferred;
     }
 
     /// Links detected on one pane row of `cells` (the row's inner slice) go
@@ -553,7 +570,11 @@ impl HostLinker {
                     let path = resolve(path, home.as_deref(), pane.cwd.as_deref());
                     let admitted = path.as_deref().is_some_and(|path| budget.admit(path));
                     let lookup = match path.as_deref() {
-                        Some(path) if admitted => cache.lookup_within(path, now, &mut budget.sends),
+                        Some(path) if admitted => {
+                            let lookup = cache.lookup_within(path, now, &mut budget.sends);
+                            budget.deferred |= !cache.tracks(path);
+                            lookup
+                        }
                         _ => Lookup::Pending,
                     };
                     let uri = match path.as_deref() {
@@ -1073,11 +1094,10 @@ mod tests {
                 }
                 answered += batch.len();
                 queried.extend(batch.iter().cloned());
+                // While admitted paths wait for queue room, answers ask for
+                // a frame; once all are queued, a miss changes nothing.
                 let answers = batch.into_iter().map(|path| (path, false)).collect();
-                assert!(
-                    !linker.absorb(answers, now),
-                    "a miss changes no visible link"
-                );
+                linker.absorb(answers, now);
             }
             if answered == 0 {
                 converged = true;
@@ -1172,6 +1192,53 @@ mod tests {
         linker.apply(&mut f, &panes, &[], Instant::now());
         assert_eq!(link_at(&f, 0, 0), None);
         assert_eq!(link_at(&f, 24, 0), Some("https://pane.example/"));
+    }
+
+    #[test]
+    fn a_wide_char_ending_the_row_above_may_wrap_into_this_row() {
+        // 8 columns: `./abcd界` fills row 0, its spacer is the last cell.
+        let (mut linker, rx) = linker(LinkDetectConfig::UrlsAndPaths);
+        let f = settle(
+            &mut linker,
+            &rx,
+            &["./abcd界", "file.rs "],
+            &["/repo dir/file.rs"],
+        );
+        assert_eq!(f.width, 12);
+        let mut f = frame_exact(&["./abcd界", "file.rs "]);
+        assert_eq!(f.width, 8);
+        let panes = [pane(&f, true)];
+        linker.apply(&mut f, &panes, &[], Instant::now());
+        assert_eq!(link_at(&f, 0, 1), None, "file.rs may be the tail of row 0");
+    }
+
+    #[test]
+    fn answers_bring_a_frame_while_paths_wait_for_queue_room() {
+        // 300 distinct names in one pane: the 256-slot queue cannot take
+        // them all, so the answers must bring a frame for the rest.
+        let lines: Vec<String> = (0..300).map(|i| format!("f{i:03}.txt")).collect();
+        let rows: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut base = frame(&rows);
+        let (mut linker, rx) = linker(LinkDetectConfig::UrlsAndPaths);
+        let panes = [pane(&base, true)];
+        let now = Instant::now();
+        linker.apply(&mut base, &panes, &[], now);
+        let first: Vec<PathBuf> = rx.try_iter().collect();
+        assert_eq!(first.len(), 256);
+        let answers = first.into_iter().map(|path| (path, false)).collect();
+        assert!(
+            linker.absorb(answers, now),
+            "paths still wait for the queue: present a frame"
+        );
+        let mut f = frame(&rows);
+        linker.apply(&mut f, &panes, &[], now);
+        let rest: Vec<PathBuf> = rx.try_iter().collect();
+        assert_eq!(rest.len(), 44);
+        let answers = rest.into_iter().map(|path| (path, false)).collect();
+        assert!(
+            !linker.absorb(answers, now),
+            "everything answered, nothing changed"
+        );
     }
 
     #[test]

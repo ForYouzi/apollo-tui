@@ -82,6 +82,11 @@ impl PathCache {
         known.map_or(Lookup::Pending, Lookup::Exists)
     }
 
+    /// Whether `path` has an answer or a queued check.
+    pub(crate) fn tracks(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+
     /// The answer in memory, fresh or stale, without queuing anything.
     pub(crate) fn peek(&self, path: &Path) -> Lookup {
         self.entries

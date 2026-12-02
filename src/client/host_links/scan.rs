@@ -33,14 +33,20 @@ pub(crate) struct LinkSpan {
 }
 
 const URL_SCHEMES: [&str; 3] = ["https://", "http://", "file://"];
-const GIT_STATUS_PREFIXES: [&str; 7] = [
+const GIT_STATUS_PREFIXES: [&str; 13] = [
     "modified:",
     "new file:",
     "deleted:",
     "renamed:",
+    "copied:",
     "typechange:",
+    "unmerged:",
     "both modified:",
     "both added:",
+    "both deleted:",
+    "added by us:",
+    "added by them:",
+    "deleted by us:",
 ];
 /// Most chars in one candidate; longer text is never a file name.
 const MAX_CANDIDATE_CHARS: usize = 255;
@@ -70,7 +76,14 @@ pub(crate) fn scan_row_for(row: &str, mode: LinkDetectConfig, windows: bool) -> 
 /// every OS, and on Windows any component named like a device (`NUL`,
 /// `con.txt`, `LPT1.log`).
 pub(crate) fn never_stat(path: &str, windows: bool) -> bool {
-    if path.contains("\\\\") || path.contains("//") {
+    // Any two adjacent separators, mixed too: Windows reads `/\server` and
+    // `\/server` as UNC as well.
+    let separator = |c: char| c == '/' || c == '\\';
+    let chars: Vec<char> = path.chars().collect();
+    if chars
+        .windows(2)
+        .any(|pair| separator(pair[0]) && separator(pair[1]))
+    {
         return true;
     }
     windows
@@ -140,12 +153,22 @@ fn find_urls(chars: &[char]) -> Vec<LinkSpan> {
             continue;
         };
         let body = index + scheme.len();
+        // A quoted URL ends at its closing quote: `'https://a/x','b'`.
+        let quote = index
+            .checked_sub(1)
+            .map(|before| chars[before])
+            .filter(|c| matches!(c, '\'' | '"' | '`'));
         let mut raw_end = body;
-        while raw_end < chars.len() && url_char(chars[raw_end]) {
+        while raw_end < chars.len() && url_char(chars[raw_end]) && Some(chars[raw_end]) != quote {
             raw_end += 1;
         }
+        // A URL that runs on into non-ASCII letters (`café`, `/日本`) is
+        // left plain: linking its ASCII head would open another place.
+        let runs_on = chars
+            .get(raw_end)
+            .is_some_and(|c| !c.is_ascii() && c.is_alphanumeric());
         let end = trim_url_end(chars, index, raw_end);
-        if end > body {
+        if end > body && !runs_on {
             spans.push(LinkSpan {
                 start: index,
                 end,
@@ -266,7 +289,7 @@ fn git_status_name(chars: &[char]) -> Option<(usize, usize)> {
         .find(|prefix| starts_with(chars, lead, prefix))?;
     let mut start = skip_spaces(chars, lead + prefix.chars().count());
     let end = trim_end(chars, start, chars.len());
-    if *prefix == "renamed:" {
+    if matches!(*prefix, "renamed:" | "copied:") {
         if let Some(arrow) = (start..end).find(|&index| starts_with(chars, index, " -> ")) {
             start = skip_spaces(chars, arrow + 4);
         }
@@ -318,18 +341,21 @@ fn ls_long_name(chars: &[char]) -> Option<(usize, usize)> {
     }
     let date = field(5)?;
     let iso = date.len() == 10 && date[4] == '-' && date[7] == '-';
-    let month = date.len() == 3 && date.iter().all(char::is_ascii_alphabetic);
+    let month = |field: &[char]| field.len() == 3 && field.iter().all(char::is_ascii_alphabetic);
     let name_field = if iso {
         7
-    } else if month && all_digits(field(6)?) {
+    } else if (month(date) && all_digits(field(6)?)) || (all_digits(date) && month(field(6)?)) {
+        // `Dec  2` or, in day-first locales, `2 Dec`.
         8
     } else {
         return None;
     };
     let start = fields.get(name_field)?.0;
     let mut end = trim_end(chars, start, chars.len());
-    if let Some(arrow) = (start..end).find(|&index| starts_with(chars, index, " -> ")) {
-        end = trim_end(chars, start, arrow);
+    if field(0)?[0] == 'l' {
+        if let Some(arrow) = (start..end).find(|&index| starts_with(chars, index, " -> ")) {
+            end = trim_end(chars, start, arrow);
+        }
     }
     Some((start, end))
 }
@@ -739,6 +765,55 @@ mod tests {
         for (row, name) in sample {
             assert_eq!(names(row), vec![name], "{row}");
         }
+    }
+
+    #[test]
+    fn final_verify_scanner_cases() {
+        // Mixed-separator UNC spellings are never checked, on any OS.
+        for windows in [false, true] {
+            for text in [r"/\server\share\x.txt", r"\/server\share\x.txt"] {
+                assert!(never_stat(text, windows), "{text:?}");
+                assert!(names_on(text, windows).is_empty(), "{text:?}");
+            }
+        }
+        // URLs that run on into non-ASCII letters stay plain.
+        assert!(urls("https://café.example/docs").is_empty());
+        assert!(urls("see https://example.org/日本 now").is_empty());
+        assert_eq!(
+            urls("参见 https://example.org/x。"),
+            vec![(3, 24, "https://example.org/x".into())]
+        );
+        // A quoted URL ends at its own closing quote.
+        assert_eq!(
+            urls("'https://a.example/x','module'"),
+            vec![(1, 20, "https://a.example/x".into())]
+        );
+        // Every git status prefix takes the whole name.
+        for prefix in [
+            "both deleted:",
+            "copied:",
+            "deleted by us:",
+            "added by them:",
+        ] {
+            assert_eq!(
+                names(&format!("\t{prefix}    a  b.txt")),
+                vec!["a  b.txt"],
+                "{prefix}"
+            );
+        }
+        assert_eq!(
+            names("\tcopied:   old.txt -> new  copy.txt"),
+            vec!["new  copy.txt"]
+        );
+        // Day-first `ls -l` dates, and ` -> ` kept in a regular file's name.
+        assert_eq!(
+            names("-rw-r--r--   1 demo  staff  0  2 Dec 12:34 a  b.txt"),
+            vec!["a  b.txt"]
+        );
+        assert_eq!(
+            names("-rw-r--r--   1 demo  staff  0 Dec  2 12:34 a -> b"),
+            vec!["a -> b"]
+        );
     }
 
     #[test]
