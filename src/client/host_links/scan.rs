@@ -183,10 +183,15 @@ fn find_urls(chars: &[char]) -> Vec<LinkSpan> {
     spans
 }
 
-/// Non-ASCII sentence punctuation that may end a URL: CJK and fullwidth
-/// stops, commas and brackets, and the general punctuation block.
+/// Non-ASCII sentence punctuation that may end a URL: the general
+/// punctuation block, CJK symbols and punctuation, and the fullwidth forms
+/// that are punctuation, never fullwidth letters or digits (`Ａ`, `１`).
 fn is_sentence_punctuation(c: char) -> bool {
-    matches!(c, '\u{2000}'..='\u{206f}' | '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ff65}')
+    match c {
+        '\u{2000}'..='\u{206f}' | '\u{3000}'..='\u{303f}' => true,
+        '\u{ff01}'..='\u{ff65}' => !c.is_alphanumeric(),
+        _ => false,
+    }
 }
 
 /// http(s) URLs need a host: `https:///notes` is not a link. `file://`
@@ -204,6 +209,11 @@ fn has_authority(url: &[char], scheme: &str) -> bool {
     let host = match authority.iter().rposition(|&c| c == '@') {
         Some(at) => &authority[at + 1..],
         None => authority,
+    };
+    // Drop a `:port` (an IPv6 literal keeps its colons inside `[...]`).
+    let host = match host.iter().rposition(|&c| c == ':') {
+        Some(colon) if !host[colon..].contains(&']') => &host[..colon],
+        _ => host,
     };
     host.iter().any(|c| c.is_ascii_alphanumeric())
 }
@@ -808,6 +818,16 @@ mod tests {
         // http(s) needs a host.
         assert!(urls("https:///notes").is_empty());
         assert!(urls("see http://@/x").is_empty());
+        assert!(urls("https://:443/notes").is_empty());
+        assert!(urls("https://example.org/\u{ff21}/menu").is_empty());
+        assert_eq!(
+            urls("https://[::1]:8080/x"),
+            vec![(0, 20, "https://[::1]:8080/x".into())]
+        );
+        assert_eq!(
+            urls("https://example.org:8443/x。"),
+            vec![(0, 26, "https://example.org:8443/x".into())]
+        );
         assert_eq!(urls("file:///tmp/x"), vec![(0, 13, "file:///tmp/x".into())]);
         assert!(urls("see https://example.org/日本 now").is_empty());
         assert_eq!(

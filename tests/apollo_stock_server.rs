@@ -111,6 +111,13 @@ impl Root {
     fn client_only(name: &str, stock: PathBuf) -> Self {
         let mut root = Self::new(name, stock);
         root.client_only = true;
+        // The shipped pairing is release apollo + release herdr, which share
+        // the `herdr` app dir; this debug test apollo uses `herdr-dev`. Point
+        // one at the other so the API socket stock creates is the one apollo
+        // checks on reattach, as it is between release builds.
+        fs::create_dir_all(root.path.join("config/herdr")).expect("create app dir");
+        std::os::unix::fs::symlink("herdr", root.path.join("config/herdr-dev"))
+            .expect("link debug app dir");
         root
     }
 
@@ -594,6 +601,26 @@ fn apollo_autostarts_stock_herdr() {
     drop(apollo);
 }
 
+/// Waits for apollo's first frame, then types `echo WORD` (up to 3 times,
+/// as the pane shell may not read input until its prompt is up) until the
+/// output line shows.
+fn round_trips(apollo: &mut ApolloPty, word: &str) -> (bool, String) {
+    let (attached, screen) = apollo.wait_for(Duration::from_secs(20), |s| s.contains("spaces"));
+    if !attached {
+        return (false, screen);
+    }
+    for _ in 0..3 {
+        apollo.type_line(&format!("echo {word}"));
+        if apollo
+            .wait_for(Duration::from_secs(5), |s| shows_output_line(s, word))
+            .0
+        {
+            return (true, apollo.screen());
+        }
+    }
+    (false, apollo.screen())
+}
+
 /// A lone HERDR_CLIENT_SOCKET_PATH that is not `<api>-client.sock`: apollo
 /// autostarts stock herdr, which listens on that exact socket, and attaches.
 #[test]
@@ -616,12 +643,25 @@ fn apollo_cold_start_with_only_a_client_socket_override() {
         "stock herdr never listened on the override:\n{}",
         root.redact(&apollo.screen())
     );
-    apollo.type_line("echo apollo-client-only");
-    let (seen, screen) = apollo.wait_for(Duration::from_secs(15), |screen| {
-        shows_output_line(screen, "apollo-client-only")
-    });
+    let (seen, screen) = round_trips(&mut apollo, "apollo-client-only");
     assert!(seen, "no round trip:\n{}", root.redact(&screen));
     drop(apollo);
+
+    // Reattach to the same server: the same override, a second client.
+    let mut again = ApolloPty::spawn(&root);
+    let (seen, screen) = round_trips(&mut again, "apollo-reattached");
+    assert!(
+        seen,
+        "no round trip after reattach:\n{}",
+        root.redact(&screen)
+    );
+    let servers = root.listening_server_pids().unwrap_or_default();
+    assert_eq!(
+        servers.len(),
+        1,
+        "reattach must not start a second server: {servers:?}"
+    );
+    drop(again);
 }
 
 #[test]

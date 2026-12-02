@@ -479,6 +479,10 @@ impl RemoteExecutable {
     }
 }
 
+/// A check run on an upload staged at its temporary path, before it may
+/// replace the remote herdr.
+type StagedCheck<'a> = &'a dyn Fn(&RemoteHerdr) -> io::Result<()>;
+
 #[derive(Debug, Clone)]
 pub(super) struct RemoteHerdr {
     install_suffix: String,
@@ -1124,6 +1128,19 @@ impl RemoteSsh {
     }
 
     fn install_herdr(&self, remote_herdr: &RemoteHerdr, source_path: &Path) -> io::Result<()> {
+        self.install_herdr_checked(remote_herdr, source_path, None)
+    }
+
+    /// Uploads to a temporary file, then commits it over the destination.
+    /// apollo passes `staged_check`: it runs against the staged file (as a
+    /// `RemoteHerdr` at the temporary path) and must pass before the commit,
+    /// so a rejected upload never replaces a working remote herdr.
+    fn install_herdr_checked(
+        &self,
+        remote_herdr: &RemoteHerdr,
+        source_path: &Path,
+        staged_check: Option<StagedCheck<'_>>,
+    ) -> io::Result<()> {
         let output = self.sh_output(&remote_install_prepare_script(remote_herdr))?;
         if !output.status.success() {
             return Err(command_failed("remote install preparation failed", &output));
@@ -1154,6 +1171,23 @@ impl RemoteSsh {
         copy_result?;
 
         if status.success() {
+            if let Some(check) = staged_check {
+                let mut staged = remote_herdr.clone();
+                staged.executable = RemoteExecutable::PosixShellPath(shell_quote(&tmp_path));
+                staged.resolved_executable = None;
+                let prepared =
+                    self.sh_output(&format!("chmod 755 {}", shell_quote(&tmp_path)))
+                        .map_err(|err| io::Error::new(err.kind(), err.to_string()))
+                        .and_then(|output| {
+                            output.status.success().then_some(()).ok_or_else(|| {
+                                command_failed("remote install chmod failed", &output)
+                            })
+                        });
+                if let Err(err) = prepared.and_then(|()| check(&staged)) {
+                    let _ = self.sh_output(&format!("rm -f {}", shell_quote(&tmp_path)));
+                    return Err(err);
+                }
+            }
             let script = if crate::brand::IS_APOLLO {
                 // The staged bytes must answer as the herdr this client would
                 // install before they replace a working remote herdr.
@@ -1382,7 +1416,7 @@ fn remote_install_verified_commit_script(
     expected: &str,
 ) -> String {
     format!(
-        "set -eu\nchmod 755 {tmp}\nif [ \"$({tmp} --version 2>/dev/null)\" != {expected} ]; then\n  rm -f {tmp}\n  echo 'the uploaded file is not '{expected}'; the remote herdr was left as it was' >&2\n  exit 1\nfi\nmv {tmp} {dest}\n",
+        "set -eu\nchmod 755 {tmp}\nif ! answer=$({tmp} --version 2>/dev/null) || [ \"$answer\" != {expected} ]; then\n  rm -f {tmp}\n  echo 'the uploaded file is not '{expected}'; the remote herdr was left as it was' >&2\n  exit 1\nfi\nmv {tmp} {dest}\n",
         tmp = shell_quote(tmp_path),
         dest = shell_quote(dest_path),
         expected = shell_quote(expected),
@@ -1617,7 +1651,21 @@ fn prepare_discovered_remote_herdr(
         )?;
     }
     let source = resolve_install_source(&remote_herdr.platform, override_binary)?;
-    let install_result = ssh.install_herdr(&remote_herdr, &source.path);
+    let install_result = if crate::brand::IS_APOLLO {
+        let check = |staged: &RemoteHerdr| -> io::Result<()> {
+            if remote_binary_supports_endpoint_requirement(ssh, staged, require_surface_interest)? {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!(
+                    "the uploaded herdr does not support saved SSH endpoint federation; {} was left as it was",
+                    remote_herdr.executable.display()
+                )))
+            }
+        };
+        ssh.install_herdr_checked(&remote_herdr, &source.path, Some(&check))
+    } else {
+        ssh.install_herdr(&remote_herdr, &source.path)
+    };
     source.cleanup();
     install_result?;
 
@@ -4989,6 +5037,7 @@ mod tests {
             (status.success(), tmp.exists())
         };
         for bad in [
+            &b"#!/bin/sh\necho 'herdr 0.9.5'\nexit 1\n"[..],
             &b"plain text, not a program"[..],
             &b"#!/bin/sh\necho 'apollo 0.1.0 (herdr 0.9.5 abc)'\n"[..],
             &b"#!/bin/sh\necho 'herdr 0.9.6'\n"[..],
