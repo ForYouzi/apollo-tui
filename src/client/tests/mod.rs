@@ -798,11 +798,11 @@ fn reload_local_client_config_refreshes_local_client_presentation_state() {
 }
 
 #[test]
-fn absorbed_host_link_paths_report_changes_once() {
+fn absorbed_host_link_paths_never_present_without_a_visible_row() {
     let mut state = ClientState::test_new();
     assert!(
         !state.absorb_host_link_paths(vec![("/a".into(), true)]),
-        "without a cache there is nothing to repaint"
+        "without a linker there is nothing to repaint"
     );
     let (tx, _rx) = std::sync::mpsc::sync_channel(4);
     state.host_linker = Some(host_links::HostLinker::new(
@@ -810,20 +810,11 @@ fn absorbed_host_link_paths_report_changes_once() {
         None,
         Some(host_links::PathCache::new(tx)),
     ));
-    assert!(state.absorb_host_link_paths(vec![("/a".into(), true)]));
     assert!(
         !state.absorb_host_link_paths(vec![("/a".into(), true)]),
-        "a TTL refresh with the same answer does not repaint"
+        "no presented row uses /a"
     );
-    assert!(state.absorb_host_link_paths(vec![("/a".into(), false)]));
-    assert!(
-        !state.repaint_pending,
-        "the loop presents a diffed frame, not a full repaint"
-    );
-    assert!(
-        !state.absorb_host_link_paths(vec![("/a".into(), false)]),
-        "the new answer was stored"
-    );
+    assert!(!state.repaint_pending);
 }
 
 #[test]

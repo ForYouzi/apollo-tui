@@ -82,6 +82,14 @@ impl PathCache {
         known.map_or(Lookup::Pending, Lookup::Exists)
     }
 
+    /// The answer in memory, fresh or stale, without queuing anything.
+    pub(crate) fn peek(&self, path: &Path) -> Lookup {
+        self.entries
+            .get(path)
+            .and_then(|entry| entry.known)
+            .map_or(Lookup::Pending, Lookup::Exists)
+    }
+
     /// Full or gone: stay as is and retry on a later frame.
     fn try_queue(&mut self, path: &Path, sends: &mut usize) -> bool {
         if *sends == 0 {

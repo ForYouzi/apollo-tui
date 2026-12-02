@@ -1209,6 +1209,13 @@ fn link_panes_treat_ssh_looking_panes_as_remote() {
         (None, Some("demo@host: mosh"), false),
         (Some("et box"), None, false),
         (Some("sshpass -p x ssh h"), None, false),
+        (None, Some("ssh.exe host"), false),
+        (None, Some("SSH host"), false),
+        (Some("mosh.exe"), None, false),
+        (None, Some("C:\\Windows\\System32\\OpenSSH\\ssh.exe"), false),
+        (Some("connect via ssh."), None, false),
+        (Some("sshd_config.txt"), None, true),
+        (Some("ssh-agent"), None, true),
     ] {
         let mut projected = snapshot();
         projected.panes[0].label = label.map(str::to_owned);

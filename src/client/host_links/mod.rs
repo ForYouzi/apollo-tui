@@ -11,7 +11,7 @@ mod cache;
 mod scan;
 mod worker;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -20,7 +20,7 @@ use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
 pub(crate) use cache::{Lookup, PathCache};
-use scan::{scan_row, LinkSpan, SpanKind};
+use scan::{never_stat, scan_row, LinkSpan, SpanKind};
 pub(crate) use worker::{loop_sender, spawn as spawn_worker};
 
 use crate::config::LinkDetectConfig;
@@ -31,6 +31,13 @@ const MEMO_CAP: usize = 2048;
 /// Most path checks queued per frame; cache hits are free, and paths past
 /// the budget stay plain until a later frame.
 const MAX_PATH_LOOKUPS_PER_FRAME: usize = 2048;
+/// Most distinct path candidates one pane may look up per frame; the rest
+/// stay plain and are never queried. Rows are taken bottom up, so the newest
+/// output keeps its links.
+const PANE_PATH_CAP: usize = 512;
+/// Most distinct path candidates per frame: half the cache, so one frame's
+/// working set always stays cached and an unchanged frame queries nothing.
+const FRAME_PATH_CAP: usize = cache::CAPACITY / 2;
 
 /// One pane as the linker sees it: where its text is in the composed frame,
 /// which directory relative paths resolve from, and whether paths may link.
@@ -44,7 +51,7 @@ pub(crate) struct LinkPane {
 }
 
 /// A link on one row, in cell offsets from the row start.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RowLink {
     start: usize,
     end: usize,
@@ -60,12 +67,101 @@ struct RowContext {
     into_below: bool,
 }
 
-/// A path span with its existence answer, in cell offsets.
+/// A path span with its existence answer, in cell offsets. A candidate
+/// that was not looked up (over the caps, or unresolvable) stays `Pending`,
+/// so it never links and still blocks shorter overlapping candidates.
+#[derive(Clone)]
 struct PathCandidate {
     start: usize,
     end: usize,
+    path: Option<PathBuf>,
+    admitted: bool,
     lookup: Lookup,
     uri: Option<String>,
+}
+
+/// A visible row with path candidates, kept so a worker answer can tell
+/// whether it changes what that row links.
+struct RowRecord {
+    /// `(pane inner x, row y)`.
+    key: (u16, u16),
+    urls: Vec<RowLink>,
+    candidates: Vec<PathCandidate>,
+    links: Vec<RowLink>,
+}
+
+/// Per-frame lookup bounds.
+struct Budget {
+    sends: usize,
+    seen: HashSet<PathBuf>,
+    pane_new: usize,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self {
+            sends: MAX_PATH_LOOKUPS_PER_FRAME,
+            seen: HashSet::new(),
+            pane_new: 0,
+        }
+    }
+
+    fn start_pane(&mut self) {
+        self.pane_new = 0;
+    }
+
+    /// Whether `path` may be looked up: already counted this frame, or
+    /// within both the pane and the frame caps.
+    fn admit(&mut self, path: &Path) -> bool {
+        if self.seen.contains(path) {
+            return true;
+        }
+        if self.pane_new >= PANE_PATH_CAP || self.seen.len() >= FRAME_PATH_CAP {
+            return false;
+        }
+        self.seen.insert(path.to_path_buf());
+        self.pane_new += 1;
+        true
+    }
+}
+
+/// Picks the path links of a row into `out`, which holds its URL links:
+/// longest existing candidate first, never overlapping a link, and never
+/// while a longer overlapping candidate is unanswered (`b.txt` in `a b.txt`
+/// may be the tail of the real name).
+fn select_links(out: &mut Vec<RowLink>, candidates: &mut [PathCandidate]) {
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.end - candidate.start));
+    let urls = out.len();
+    for index in 0..candidates.len() {
+        let candidate = &candidates[index];
+        let overlaps = |start: usize, end: usize| candidate.start < end && start < candidate.end;
+        let Some(uri) = candidate.uri.as_ref() else {
+            continue;
+        };
+        if out.iter().any(|link| overlaps(link.start, link.end))
+            || candidates[..index].iter().any(|longer| {
+                longer.lookup == Lookup::Pending && overlaps(longer.start, longer.end)
+            })
+        {
+            continue;
+        }
+        out.push(RowLink {
+            start: candidate.start,
+            end: candidate.end,
+            uri: uri.clone(),
+        });
+    }
+    out[urls..].sort_by_key(|link| link.start);
+}
+
+/// Cell offsets `start..end` covering chars `from..to` of a row.
+fn cell_bounds(cells: &[CellData], char_cells: &[usize], from: usize, to: usize) -> (usize, usize) {
+    let start = char_cells[from];
+    let last = char_cells[to - 1];
+    (
+        start,
+        (last + cells[last].symbol.width().max(1)).min(cells.len()),
+    )
 }
 
 fn blank(cell: Option<&CellData>) -> bool {
@@ -95,6 +191,8 @@ pub(crate) struct HostLinker {
     links: Vec<RowLink>,
     previous_links: Vec<RowLink>,
     candidates: Vec<PathCandidate>,
+    /// Rows of the last presented frame that have path candidates.
+    rows: Vec<RowRecord>,
 }
 
 impl HostLinker {
@@ -139,6 +237,7 @@ impl HostLinker {
             links: Vec::new(),
             previous_links: Vec::new(),
             candidates: Vec::new(),
+            rows: Vec::new(),
         }
     }
 
@@ -196,11 +295,13 @@ impl HostLinker {
         affected.sort_unstable();
         affected.dedup();
         let bounds = Rect::new(0, 0, last.width, last.height);
-        let mut sends = MAX_PATH_LOOKUPS_PER_FRAME;
+        let mut budget = Budget::new();
         let mut old_links = std::mem::take(&mut self.previous_links);
         let mut new_links = std::mem::take(&mut self.links);
+        let mut staged: Vec<((u16, u16), Option<RowRecord>)> = Vec::new();
         let mut changed = false;
         'panes: for pane in panes {
+            budget.start_pane();
             let area = pane.inner.intersection(bounds);
             for &y in affected
                 .iter()
@@ -222,36 +323,82 @@ impl HostLinker {
                     pane,
                     old_context,
                     now,
-                    &mut sends,
+                    &mut budget,
                     &mut old_links,
                 );
                 let new_context = row_context(area, y, new_cell);
-                self.row_links(
+                let urls = self.row_links(
                     new_cells,
                     pane,
                     new_context,
                     now,
-                    &mut sends,
+                    &mut budget,
                     &mut new_links,
                 );
                 if old_links != new_links {
                     changed = true;
                     break 'panes;
                 }
+                let key = (area.x, y);
+                let record = (!self.candidates.is_empty()).then(|| RowRecord {
+                    key,
+                    urls: new_links[..urls].to_vec(),
+                    candidates: self.candidates.clone(),
+                    links: new_links.clone(),
+                });
+                staged.push((key, record));
             }
         }
         old_links.clear();
         new_links.clear();
         self.previous_links = old_links;
         self.links = new_links;
+        if !changed {
+            // The patch path presents these rows: keep their records current.
+            for (key, record) in staged {
+                self.rows.retain(|row| row.key != key);
+                self.rows.extend(record);
+            }
+        }
         changed
     }
 
-    /// Stores worker answers; true when a frame may link differently now.
+    /// Stores worker answers. True only when an answer changes what a row of
+    /// the last presented frame links, so idle panes never repaint.
     pub(crate) fn absorb(&mut self, results: Vec<(PathBuf, bool)>, now: Instant) -> bool {
-        self.cache
-            .as_mut()
-            .is_some_and(|cache| cache.absorb(results, now))
+        let Some(cache) = self.cache.as_mut() else {
+            return false;
+        };
+        let answered: HashSet<PathBuf> = results.iter().map(|(path, _)| path.clone()).collect();
+        if !cache.absorb(results, now) {
+            return false;
+        }
+        let mut changed = false;
+        for row in &mut self.rows {
+            if !row.candidates.iter().any(|candidate| {
+                candidate
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| answered.contains(path))
+            }) {
+                continue;
+            }
+            for candidate in &mut row.candidates {
+                if let (true, Some(path)) = (candidate.admitted, candidate.path.as_ref()) {
+                    candidate.lookup = cache.peek(path);
+                    candidate.uri = (candidate.lookup == Lookup::Exists(true))
+                        .then(|| file_uri(path))
+                        .flatten();
+                }
+            }
+            let mut links = row.urls.clone();
+            select_links(&mut links, &mut row.candidates);
+            if links != row.links {
+                row.links = links;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Wraps detected links on every pane row of `frame`. Cells that already
@@ -269,14 +416,16 @@ impl HostLinker {
         }
         let bounds = Rect::new(0, 0, frame.width, frame.height);
         let width = usize::from(frame.width);
-        let mut sends = MAX_PATH_LOOKUPS_PER_FRAME;
+        let mut budget = Budget::new();
         let mut links = std::mem::take(&mut self.links);
+        self.rows.clear();
         for pane in panes {
+            budget.start_pane();
             let area = pane.inner.intersection(bounds);
             if area.is_empty() {
                 continue;
             }
-            for y in area.top()..area.bottom() {
+            for y in (area.top()..area.bottom()).rev() {
                 let row_start = usize::from(y) * width + usize::from(area.x);
                 let Some(cells) = frame
                     .cells
@@ -288,7 +437,15 @@ impl HostLinker {
                     frame.cells.get(usize::from(y) * width + usize::from(x))
                 });
                 links.clear();
-                self.row_links(cells, pane, context, now, &mut sends, &mut links);
+                let urls = self.row_links(cells, pane, context, now, &mut budget, &mut links);
+                if !self.candidates.is_empty() {
+                    self.rows.push(RowRecord {
+                        key: (area.x, y),
+                        urls: links[..urls].to_vec(),
+                        candidates: self.candidates.clone(),
+                        links: links.clone(),
+                    });
+                }
                 for link in links.drain(..) {
                     let cells = &mut frame.cells[row_start + link.start..row_start + link.end];
                     let x = area.x + link.start as u16;
@@ -318,19 +475,20 @@ impl HostLinker {
         self.links = links;
     }
 
-    /// Links detected on one pane row of `cells` (the row's inner slice).
-    /// URLs link as found. Paths link only once the cache confirms them,
-    /// longest first, and never while a longer overlapping candidate is
-    /// unanswered: `b.txt` in `a b.txt` may be the tail of the real name.
+    /// Links detected on one pane row of `cells` (the row's inner slice) go
+    /// to `out`, URLs first; returns how many are URLs. Path candidates are
+    /// left in `self.candidates`. A span whose text as printed (before
+    /// punctuation is trimmed) touches a pane edge where the text may wrap is
+    /// skipped: the real target may be longer.
     fn row_links(
         &mut self,
         cells: &[CellData],
         pane: &LinkPane,
         context: RowContext,
         now: Instant,
-        sends: &mut usize,
+        budget: &mut Budget,
         out: &mut Vec<RowLink>,
-    ) {
+    ) -> usize {
         let Self {
             mode,
             home,
@@ -341,6 +499,7 @@ impl HostLinker {
             candidates,
             ..
         } = self;
+        candidates.clear();
         text.clear();
         char_cells.clear();
         // A wide char's spacer cells add no chars. Pane frames mark them with
@@ -361,7 +520,7 @@ impl HostLinker {
         if text.bytes().all(|byte| byte == b' ')
             || (*mode == LinkDetectConfig::Urls && !text.contains("://"))
         {
-            return;
+            return 0;
         }
         if !memo.contains_key(text.as_str()) {
             if memo.len() >= MEMO_CAP {
@@ -370,15 +529,15 @@ impl HostLinker {
             memo.insert(text.clone(), scan_row(text, *mode));
         }
         let Some(spans) = memo.get(text.as_str()) else {
-            return;
+            return 0;
         };
-        candidates.clear();
         for span in spans {
-            let start = char_cells[span.start];
-            let last = char_cells[span.end - 1];
-            let end = (last + cells[last].symbol.width().max(1)).min(cells.len());
+            let (start, end) = cell_bounds(cells, char_cells, span.start, span.end);
+            let (raw_start, raw_end) = cell_bounds(cells, char_cells, span.raw_start, span.raw_end);
             // No soft-wrap flag: a span at an edge may be half of a longer one.
-            if (start == 0 && context.from_above) || (end == cells.len() && context.into_below) {
+            if (raw_start == 0 && context.from_above)
+                || (raw_end == cells.len() && context.into_below)
+            {
                 continue;
             }
             match &span.kind {
@@ -388,51 +547,33 @@ impl HostLinker {
                     uri: url.clone(),
                 }),
                 SpanKind::Path(path) => {
-                    if !pane.local {
-                        continue;
-                    }
-                    let (Some(cache), Some(absolute)) = (
-                        cache.as_mut(),
-                        resolve(path, home.as_deref(), pane.cwd.as_deref()),
-                    ) else {
+                    let Some(cache) = cache.as_mut().filter(|_| pane.local) else {
                         continue;
                     };
-                    let lookup = cache.lookup_within(&absolute, now, sends);
-                    let uri = (lookup == Lookup::Exists(true))
-                        .then(|| file_uri(&absolute))
-                        .flatten();
+                    let path = resolve(path, home.as_deref(), pane.cwd.as_deref());
+                    let admitted = path.as_deref().is_some_and(|path| budget.admit(path));
+                    let lookup = match path.as_deref() {
+                        Some(path) if admitted => cache.lookup_within(path, now, &mut budget.sends),
+                        _ => Lookup::Pending,
+                    };
+                    let uri = match path.as_deref() {
+                        Some(path) if lookup == Lookup::Exists(true) => file_uri(path),
+                        _ => None,
+                    };
                     candidates.push(PathCandidate {
                         start,
                         end,
+                        path,
+                        admitted,
                         lookup,
                         uri,
                     });
                 }
             }
         }
-        candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.end - candidate.start));
         let urls = out.len();
-        for index in 0..candidates.len() {
-            let candidate = &candidates[index];
-            let overlaps =
-                |start: usize, end: usize| candidate.start < end && start < candidate.end;
-            let Some(uri) = candidate.uri.as_ref() else {
-                continue;
-            };
-            if out.iter().any(|link| overlaps(link.start, link.end))
-                || candidates[..index].iter().any(|longer| {
-                    longer.lookup == Lookup::Pending && overlaps(longer.start, longer.end)
-                })
-            {
-                continue;
-            }
-            out.push(RowLink {
-                start: candidate.start,
-                end: candidate.end,
-                uri: uri.clone(),
-            });
-        }
-        out[urls..].sort_by_key(|link| link.start);
+        select_links(out, candidates);
+        urls
     }
 }
 
@@ -465,7 +606,8 @@ pub(crate) fn clear_covered_links(
 }
 
 /// `~/x` from home, `/x` as is, anything else from the pane's cwd; lexically
-/// cleaned of `.` parts. Never touches the filesystem.
+/// cleaned of `.` parts. Never touches the filesystem. UNC and device paths
+/// (from the text, the cwd or home) are refused: they are never checked.
 fn resolve(path: &str, home: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
     let joined = if let Some(rest) = path.strip_prefix("~/") {
         home?.join(rest)
@@ -474,6 +616,9 @@ fn resolve(path: &str, home: Option<&Path>, cwd: Option<&Path>) -> Option<PathBu
     } else {
         cwd?.join(path)
     };
+    if never_stat(joined.to_str()?, cfg!(windows)) {
+        return None;
+    }
     let cleaned: PathBuf = joined.components().collect();
     cleaned.has_root().then_some(cleaned)
 }
@@ -896,6 +1041,129 @@ mod tests {
     }
 
     #[test]
+    fn idle_frames_send_no_queries_and_no_presents() {
+        const DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let word = |index: usize| -> String {
+            [index / 1296, index / 36 % 36, index % 36]
+                .iter()
+                .map(|&digit| char::from(DIGITS[digit]))
+                .collect()
+        };
+        let lines: Vec<String> = (0..100)
+            .map(|row| {
+                let cells: Vec<String> = (0..49).map(|col| word(row * 49 + col)).collect();
+                format!("{:<250}", cells.join("  "))
+            })
+            .collect();
+        let base = frame_exact(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!((base.width, base.height), (250, 100));
+        let (mut linker, rx) = linker(LinkDetectConfig::UrlsAndPaths);
+        let panes = [pane(&base, true)];
+        let now = Instant::now();
+        let mut queried = std::collections::HashSet::new();
+        let mut converged = false;
+        for _ in 0..64 {
+            let mut f = base.clone();
+            linker.apply(&mut f, &panes, &[], now);
+            let mut answered = 0;
+            loop {
+                let batch: Vec<PathBuf> = rx.try_iter().collect();
+                if batch.is_empty() {
+                    break;
+                }
+                answered += batch.len();
+                queried.extend(batch.iter().cloned());
+                let answers = batch.into_iter().map(|path| (path, false)).collect();
+                assert!(
+                    !linker.absorb(answers, now),
+                    "a miss changes no visible link"
+                );
+            }
+            if answered == 0 {
+                converged = true;
+                break;
+            }
+        }
+        assert!(converged, "warm-up never settled");
+        assert!(!queried.is_empty());
+        assert!(
+            queried.len() <= PANE_PATH_CAP,
+            "{} paths queried",
+            queried.len()
+        );
+        for _ in 0..20 {
+            let mut f = base.clone();
+            linker.apply(&mut f, &panes, &[], now);
+            assert!(rx.try_recv().is_err(), "an unchanged frame queried a path");
+        }
+    }
+
+    #[test]
+    fn prose_words_never_link_but_ls_cells_do() {
+        let (mut linker, rx) = linker(LinkDetectConfig::UrlsAndPaths);
+        let f = settle(
+            &mut linker,
+            &rx,
+            &["Building target for release", "src  target  docs"],
+            &["/repo dir/target"],
+        );
+        assert_eq!(link_at(&f, 9, 0), None);
+        assert_eq!(link_at(&f, 5, 1), Some("file:///repo%20dir/target"));
+    }
+
+    #[test]
+    fn a_url_cut_after_its_punctuation_by_the_edge_stays_plain() {
+        let mut f = frame_exact(&["https://example.org/a?", "page=2"]);
+        assert_eq!(f.width, 22);
+        let (mut linker, _rx) = linker(LinkDetectConfig::Urls);
+        let panes = [pane(&f, true)];
+        linker.apply(&mut f, &panes, &[], Instant::now());
+        assert_eq!(link_at(&f, 0, 0), None);
+    }
+
+    #[test]
+    fn double_slash_cwds_and_paths_are_never_queried() {
+        let mut f = frame(&["notes.txt", "//srv/x.txt", r"\\srv\share\x.txt"]);
+        let (mut linker, rx) = linker(LinkDetectConfig::UrlsAndPaths);
+        let mut panes = [pane(&f, true)];
+        panes[0].cwd = Some(PathBuf::from("//server/share"));
+        linker.apply(&mut f, &panes, &[], Instant::now());
+        let queried: Vec<PathBuf> = rx.try_iter().collect();
+        assert!(queried.is_empty(), "{queried:?}");
+    }
+
+    #[test]
+    fn absorb_asks_for_a_present_only_when_a_visible_row_changes() {
+        let (mut linker, rx) = linker(LinkDetectConfig::UrlsAndPaths);
+        let now = Instant::now();
+        let mut f = frame(&["notes.txt"]);
+        let panes = [pane(&f, true)];
+        linker.apply(&mut f, &panes, &[], now);
+        let notes = PathBuf::from("/repo dir/notes.txt");
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![notes.clone()]);
+        assert!(
+            !linker.absorb(vec![(PathBuf::from("/elsewhere"), true)], now),
+            "a path no visible row uses"
+        );
+        assert!(
+            linker.absorb(vec![(notes.clone(), true)], now),
+            "notes.txt now links"
+        );
+        assert!(
+            !linker.absorb(vec![(notes.clone(), true)], now),
+            "same answer"
+        );
+        assert!(
+            linker.absorb(vec![(notes.clone(), false)], now),
+            "the link goes away"
+        );
+        assert!(
+            !linker.absorb(vec![(notes, false)], now),
+            "a miss stays a miss"
+        );
+    }
+
+    #[test]
     fn only_pane_rows_are_scanned() {
         let mut f = frame(&["https://chrome.example/ https://pane.example/"]);
         let (mut linker, _rx) = linker(LinkDetectConfig::Urls);
@@ -908,13 +1176,15 @@ mod tests {
 
     #[test]
     fn wide_spacers_are_skipped_and_linked_with_their_char() {
-        let mut f = frame(&["日 https://a.example/日x"]);
+        let mut f = frame(&["日本 https://a.example/x 日"]);
         let (mut linker, _rx) = linker(LinkDetectConfig::Urls);
         let panes = [pane(&f, true)];
         linker.apply(&mut f, &panes, &[], Instant::now());
-        // `https://a.example/` is cols 3..=20, `日` takes 21 and 22, `x` is 23.
-        for x in 3..24 {
-            assert_eq!(link_at(&f, x, 0), Some("https://a.example/日x"), "x={x}");
+        // `日本` takes cols 0..=3, so the URL is cols 5..=23; URLs are ASCII.
+        assert_eq!(link_at(&f, 4, 0), None);
+        for x in 5..24 {
+            assert_eq!(link_at(&f, x, 0), Some("https://a.example/x"), "x={x}");
         }
+        assert_eq!(link_at(&f, 24, 0), None);
     }
 }

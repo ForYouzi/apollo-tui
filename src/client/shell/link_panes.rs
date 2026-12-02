@@ -67,9 +67,12 @@ impl ClientShellState {
 const REMOTE_SHELLS: [&str; 4] = ["ssh", "mosh", "et", "sshpass"];
 
 /// True when `text` names a remote shell as a whole word (`ssh host`,
-/// `demo@host: mosh`), not as part of one (`ssh-agent`).
+/// `SSH host`, `ssh.exe`, `demo@host: mosh`), not as part of one
+/// (`ssh-agent`, `sshd_config.txt`).
 fn looks_like_remote_shell(text: &str) -> bool {
-    text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
+    // `.` splits too, so `ssh.exe` and `ssh.` give `ssh` while `ssh-agent`
+    // and `sshd_config.txt` stay whole words. Case does not matter.
+    text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_')))
         .any(|word| {
             REMOTE_SHELLS
                 .iter()
