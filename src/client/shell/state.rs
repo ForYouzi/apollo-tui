@@ -55,6 +55,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) tab_look: super::tab_look::TabLook,
     /// apollo pills from `[apollo.ui]` `tab_bar_left` and `tab_bar_right`.
     pub(super) pills: super::pills::PillBar,
+    /// Whether `[apollo.ui]` applies: only in the apollo bin.
+    pub(super) apollo_ui: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -908,7 +910,8 @@ pub(crate) struct ClientShellState {
     /// Local time the clock pills show; read once a second, only while a
     /// datetime pill exists.
     pub(super) pill_clock: Option<time::PrimitiveDateTime>,
-    /// The session pill's name, read once at startup.
+    /// This process's session name, read once at startup; the pill shows
+    /// [`Self::active_session`].
     pub(super) session_name: String,
     pub(super) pill_clock_deadline: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
@@ -1429,7 +1432,9 @@ impl ClientShellState {
                 self.mode = ClientShellMode::Terminal;
             }
         }
+        self.config.tab_look.local = self.panes_are_local();
         let look = &self.config.tab_look;
+        let session = self.active_session();
         let tab_layout_changed = self.snapshot.as_deref().is_none_or(|current| {
             current.tabs.len() != snapshot.tabs.len()
                 || current
@@ -1446,8 +1451,8 @@ impl ClientShellState {
                             // a manual scroll.
                             || look.width(left, current) != look.width(right, &snapshot)
                     })
-                || render::tab_bar_status_widths(current, &self.config, &self.session_name)
-                    != render::tab_bar_status_widths(&snapshot, &self.config, &self.session_name)
+                || render::tab_bar_status_widths(current, &self.config, session)
+                    != render::tab_bar_status_widths(&snapshot, &self.config, session)
         });
         if self
             .snapshot
@@ -1914,6 +1919,27 @@ impl ClientShellState {
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)
+    }
+
+    /// Whether the active endpoint's panes run on this machine: Local, and
+    /// not a remote-client process (the same rule host links use).
+    pub(super) fn panes_are_local(&self) -> bool {
+        self.active_endpoint_id.is_local()
+            && self.config.keybinding_source == ClientShellKeybindingSource::Local
+    }
+
+    /// The session the session pill shows: this process's session on Local,
+    /// else the saved machine's session, else `default`.
+    pub(super) fn active_session(&self) -> &str {
+        if self.active_endpoint_id.is_local() {
+            return &self.session_name;
+        }
+        self.endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .and_then(|endpoint| endpoint.session.as_deref())
+            .filter(|session| !session.is_empty())
+            .unwrap_or(crate::session::DEFAULT_SESSION_NAME)
     }
 
     /// Reads the local time once a second while a datetime pill exists.

@@ -34,6 +34,23 @@ pub(super) fn tab_state(
     mouse: bool,
     position: TabBarPositionConfig,
 ) -> ClientShellState {
+    tab_state_for(
+        tabs,
+        mouse,
+        position,
+        &Config::default(),
+        crate::brand::IS_APOLLO,
+    )
+}
+
+/// [`tab_state`] on `source`, as the herdr (`apollo = false`) or apollo bin.
+fn tab_state_for(
+    tabs: usize,
+    mouse: bool,
+    position: TabBarPositionConfig,
+    source: &Config,
+    apollo: bool,
+) -> ClientShellState {
     let mut projected = snapshot();
     let base = projected.tabs[0].clone();
     for number in 2..=tabs {
@@ -58,7 +75,7 @@ pub(super) fn tab_state(
         projected.focused_tab_id = Some("tab_7".into());
         projected.workspaces[0].active_tab_id = "tab_7".into();
     }
-    let mut config = ClientShellConfig::from_config(&Config::default());
+    let mut config = ClientShellConfig::from_config_for(source, apollo);
     config.mouse_capture = mouse;
     config.tab_bar_position = position;
     let mut state = ClientShellState::new(config);
@@ -70,11 +87,15 @@ pub(super) fn tab_state(
 /// Tab rows at 106x24 for one and twelve tabs, mouse capture on and off, bar
 /// on top and bottom. One styled cell per line, then the tab hit rects.
 fn upstream_tab_row_capture() -> String {
+    tab_row_capture(&Config::default(), crate::brand::IS_APOLLO)
+}
+
+fn tab_row_capture(base: &Config, apollo: bool) -> String {
     let mut out = String::new();
     for position in [TabBarPositionConfig::Top, TabBarPositionConfig::Bottom] {
         for tabs in [1usize, 12] {
             for mouse in [true, false] {
-                let mut state = tab_state(tabs, mouse, position);
+                let mut state = tab_state_for(tabs, mouse, position, base, apollo);
                 let frame = state.compose(COLS, ROWS).expect("tab row frame");
                 let bar = state.layout(COLS, ROWS).tab_bar;
                 out.push_str(&format!(
@@ -112,9 +133,13 @@ fn upstream_tab_row_capture() -> String {
 /// and off: the frame through the final sync-output end as hex (64 bytes per
 /// line), then the bytes after it on an `after_sync` line.
 fn host_bytes_capture() -> String {
+    host_bytes_capture_for(&Config::default(), crate::brand::IS_APOLLO)
+}
+
+fn host_bytes_capture_for(base: &Config, apollo: bool) -> String {
     let mut out = String::new();
     for mouse in [true, false] {
-        let mut state = tab_state(12, mouse, TabBarPositionConfig::Top);
+        let mut state = tab_state_for(12, mouse, TabBarPositionConfig::Top, base, apollo);
         let frame = state.compose(COLS, ROWS).expect("host frame");
         let mut client = crate::client::state::ClientState::test_new();
         client.shell_mouse_capture_preference = mouse;
@@ -208,4 +233,30 @@ fn unset_keys_match_v095_host_bytes() {
     check_with("v095_host_bytes.txt", host_bytes_capture(), |golden| {
         host_bytes_for_platform(golden, cfg!(windows))
     })
+}
+
+/// Only the `[apollo]` part of the dot-configs config, on stock defaults.
+fn dot_configs_apollo_only() -> Config {
+    Config {
+        apollo: super::tab_look::dot_configs_config().apollo,
+        ..Config::default()
+    }
+}
+
+#[test]
+fn herdr_bin_with_the_dot_configs_apollo_ui_matches_v095() {
+    check(
+        "v095_tab_rows.txt",
+        tab_row_capture(&dot_configs_apollo_only(), false),
+    );
+    check_with(
+        "v095_host_bytes.txt",
+        host_bytes_capture_for(&dot_configs_apollo_only(), false),
+        |golden| host_bytes_for_platform(golden, cfg!(windows)),
+    );
+    assert_ne!(
+        tab_row_capture(&dot_configs_apollo_only(), true),
+        std::fs::read_to_string(fixture_path("v095_tab_rows.txt")).unwrap(),
+        "the apollo bin draws the apollo look, so the check above is not vacuous"
+    );
 }

@@ -9,16 +9,19 @@ use ratatui::style::{Modifier, Style};
 use time::format_description::OwnedFormatItem;
 
 use super::render::{display_width, put_segment};
-use super::tab_look::{TabLook, TabLookStyle};
+use super::tab_look::{parse_ui_colour, truncate_to_width, TabLook, TabLookStyle};
 use crate::app::state::Palette;
 use crate::config::{ApolloPillConfig, ApolloPillKind, ApolloUiConfig};
 
 const DEFAULT_DATETIME_FORMAT: &str = "%H:%M";
 /// Largest pill `pad`; the config check warns past it.
 const MAX_PAD: i64 = 16;
-/// A time whose English names and numbers are the widest, so a clock pill
-/// keeps one width as the time ticks and never reflows the tab strip.
+/// A time whose English names and numbers are among the widest; the clock
+/// width also probes a year of dates (see [`widest_clock`]).
 const WIDEST_TIME: (i32, time::Month, u8) = (2000, time::Month::September, 27);
+/// Most cells a session name takes, like the dot-configs tmux bar
+/// (`#{=19:session_name}`); a longer name ends in `…`.
+pub(crate) const SESSION_MAX_CELLS: u16 = 19;
 
 /// One pill, parsed once at startup and on reload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +32,8 @@ pub(crate) struct Pill {
     style: TabLookStyle,
     styled: bool,
     pad: usize,
+    /// The widest text a datetime pill's format renders; 0 for other pills.
+    clock_width: u16,
 }
 
 impl Pill {
@@ -38,17 +43,24 @@ impl Pill {
             .as_deref()
             .and_then(|format| crate::config::parse_tab_bar_datetime_format(format).ok())
             .unwrap_or_else(default_format);
+        let style = TabLookStyle {
+            fg: config.fg.as_deref().and_then(parse_ui_colour),
+            bg: config.bg.as_deref().and_then(parse_ui_colour),
+            bold: config.bold,
+        };
+        let clock_width = if config.kind == ApolloPillKind::Datetime {
+            widest_clock(&format)
+        } else {
+            0
+        };
         Self {
             kind: config.kind,
             text: config.text.clone(),
             format,
-            style: TabLookStyle {
-                fg: config.fg.as_deref().map(crate::config::parse_color),
-                bg: config.bg.as_deref().map(crate::config::parse_color),
-                bold: config.bold,
-            },
-            styled: config.fg.is_some() || config.bg.is_some() || config.bold.is_some(),
+            styled: style.fg.is_some() || style.bg.is_some() || style.bold.is_some(),
+            style,
             pad: config.pad.clamp(0, MAX_PAD) as usize,
+            clock_width,
         }
     }
 
@@ -106,7 +118,7 @@ impl PillBar {
     pub(crate) fn clock_text(&self, now: Option<time::PrimitiveDateTime>) -> String {
         self.pills()
             .filter(|pill| pill.kind == ApolloPillKind::Datetime)
-            .filter_map(|pill| now.and_then(|now| datetime_text(&pill.format, now)))
+            .filter_map(|pill| now.and_then(|now| datetime_text(pill, now)))
             .collect()
     }
 }
@@ -144,14 +156,14 @@ pub(crate) fn session_label(active: Option<String>) -> String {
 /// The pill's text with its pad, or `None` when it is hidden now.
 pub(crate) fn pill_text(pill: &Pill, ctx: &PillContext) -> Option<String> {
     let text = match pill.kind {
-        ApolloPillKind::Session => Some(ctx.session.to_owned()),
+        ApolloPillKind::Session => Some(shorten(ctx.session, SESSION_MAX_CELLS)),
         ApolloPillKind::Prefix => ctx
             .prefix
             .then(|| pill.text.clone().unwrap_or_else(|| "PREFIX".to_owned())),
         ApolloPillKind::Zoom => ctx
             .zoomed
             .then(|| pill.text.clone().unwrap_or_else(|| "ZOOM".to_owned())),
-        ApolloPillKind::Datetime => ctx.now.and_then(|now| datetime_text(&pill.format, now)),
+        ApolloPillKind::Datetime => ctx.now.and_then(|now| datetime_text(pill, now)),
         ApolloPillKind::Text => pill.text.clone(),
     }
     .map(|text| text.chars().filter(|c| !c.is_control()).collect::<String>())
@@ -160,18 +172,54 @@ pub(crate) fn pill_text(pill: &Pill, ctx: &PillContext) -> Option<String> {
     Some(format!("{pad}{text}{pad}"))
 }
 
-/// `now` in `format`, padded at the end to the format's widest text.
-fn datetime_text(format: &OwnedFormatItem, now: time::PrimitiveDateTime) -> Option<String> {
-    let mut text = now.format(format).ok()?;
-    let (year, month, day) = WIDEST_TIME;
-    let widest = time::Date::from_calendar_date(year, month, day)
-        .and_then(|date| date.with_hms(23, 59, 59))
-        .ok()
-        .and_then(|widest| widest.format(format).ok())
-        .map_or(0, |widest| display_width(&widest));
-    let short = widest.saturating_sub(display_width(&text));
+/// `text` in at most `cells` cells: as is when it fits, else its first
+/// `cells - 1` cells and `…`.
+pub(crate) fn shorten(text: &str, cells: u16) -> String {
+    if display_width(text) <= cells {
+        return text.to_owned();
+    }
+    format!("{}…", truncate_to_width(text, cells.saturating_sub(1)))
+}
+
+/// `now` in the pill's format, padded at the end to the format's widest text,
+/// so the clock never changes width as it ticks.
+fn datetime_text(pill: &Pill, now: time::PrimitiveDateTime) -> Option<String> {
+    let mut text = now.format(&pill.format).ok()?;
+    let short = pill.clock_width.saturating_sub(display_width(&text));
     text.extend(std::iter::repeat_n(' ', usize::from(short)));
     Some(text)
+}
+
+/// The widest text `format` renders over a year of probes: every month, days
+/// 1/10/28/31, hours 0/12/23, minutes and seconds 0/59, plus [`WIDEST_TIME`].
+/// Names (months, weekdays) and unpadded numbers change width; these cover
+/// both.
+fn widest_clock(format: &OwnedFormatItem) -> u16 {
+    let width =
+        |time: time::PrimitiveDateTime| time.format(format).map_or(0, |text| display_width(&text));
+    let (year, month, day) = WIDEST_TIME;
+    let mut widest = time::Date::from_calendar_date(year, month, day)
+        .and_then(|date| date.with_hms(23, 59, 59))
+        .map_or(0, width);
+    let mut month = time::Month::January;
+    for _ in 0..12 {
+        for day in [1, 10, 28, 31] {
+            let Ok(date) = time::Date::from_calendar_date(2026, month, day) else {
+                continue;
+            };
+            for (hour, minute, second) in [0, 12, 23]
+                .into_iter()
+                .flat_map(|hour| [0, 59].map(|minute| (hour, minute)))
+                .flat_map(|(hour, minute)| [0, 59].map(|second| (hour, minute, second)))
+            {
+                if let Ok(time) = date.with_hms(hour, minute, second) {
+                    widest = widest.max(width(time));
+                }
+            }
+        }
+        month = month.next();
+    }
+    widest
 }
 
 fn pill_width(pill: &Pill, text: &str, caps: Option<&[String; 2]>) -> u16 {
@@ -206,6 +254,13 @@ pub(crate) struct PillLayout {
     pub(crate) width: u16,
     /// The prefix pill's drawn cells, caps included; empty when not drawn.
     pub(crate) prefix_rect: Rect,
+}
+
+/// Whether a drawn PREFIX pill can be seen: its text has a non-blank
+/// character, and its text or its caps stand out from their own bg.
+fn prefix_visible(text: &str, style: Style, cap_style: Option<Style>) -> bool {
+    text.chars().any(|c| !c.is_whitespace())
+        && (style.fg != style.bg || cap_style.is_some_and(|cap| cap.fg != cap.bg))
 }
 
 /// Draws the visible pills from `x`, clipped to `width` cells.
@@ -250,7 +305,11 @@ pub(crate) fn render_pills(
         if let Some([_, right_cap]) = caps {
             cursor = put_segment(buffer, cursor, y, right, right_cap, cap_style);
         }
-        if pill.kind == ApolloPillKind::Prefix && cursor > start {
+        let cap_style = caps.map(|_| cap_style);
+        if pill.kind == ApolloPillKind::Prefix
+            && cursor > start
+            && prefix_visible(&text, style, cap_style)
+        {
             layout.prefix_rect = Rect::new(start, y, cursor - start, 1);
         }
     }
@@ -518,6 +577,39 @@ mod tests {
             Rect::new(0, 0, 5, 1),
             "clipped to the room"
         );
+    }
+
+    #[test]
+    fn pills_clock_reserves_the_widest_rendering_of_its_format() {
+        let pill = parsed(ApolloPillConfig {
+            format: Some("%-m/%d".into()),
+            ..pill(ApolloPillKind::Datetime)
+        });
+        let on = |month, day| PillContext {
+            now: Some(
+                time::Date::from_calendar_date(2026, month, day)
+                    .unwrap()
+                    .with_hms(9, 5, 0)
+                    .unwrap(),
+            ),
+            ..ctx(false)
+        };
+        let december = on(time::Month::December, 2);
+        assert_eq!(pill_text(&pill, &december).as_deref(), Some("12/02"));
+        let widest = pills_width(
+            std::slice::from_ref(&pill),
+            &PillContext::widest("apollo"),
+            None,
+            " ",
+        );
+        assert_eq!(widest, 5, "the reservation fits December");
+        assert_eq!(
+            pill_text(&pill, &on(time::Month::September, 9)).as_deref(),
+            Some("9/09 "),
+            "a shorter date keeps the reserved width"
+        );
+        let (buffer, _) = draw(std::slice::from_ref(&pill), &december, widest);
+        assert_eq!(row(&buffer), "12/02", "drawn in full");
     }
 
     #[test]

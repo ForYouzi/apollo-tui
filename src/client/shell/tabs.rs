@@ -1,6 +1,6 @@
 use super::*;
 
-use super::super::pills::{pills_width, render_pills, PillContext};
+use super::super::pills::{pills_width, render_pills, shorten, PillContext, SESSION_MAX_CELLS};
 use super::super::tab_look::{tab_attention, PieceKind, TabLook};
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
@@ -340,6 +340,8 @@ pub(crate) fn tab_bar_status_widths(
 struct TabBarAreas {
     left: Option<Rect>,
     right: Option<Rect>,
+    /// The session the left pills draw, shortened to fit.
+    left_session: String,
     /// What is left for the tabs: after the left pills plus one cell, before
     /// one cell and the right side.
     content: Rect,
@@ -371,6 +373,11 @@ fn tab_bar_status_areas(
             .saturating_sub(right.map_or(0, |right| right.width.saturating_add(1))),
         ..area
     };
+    let room = content
+        .width
+        .saturating_sub(1)
+        .saturating_sub(MIN_TAB_STRIP_WIDTH);
+    let (left_session, left_width) = fit_left_pills(config, pills.session, left_width, room);
     let left = fits(content.width, left_width).then(|| Rect::new(content.x, area.y, left_width, 1));
     if let Some(left) = left {
         let reserved = left.width.saturating_add(1);
@@ -380,8 +387,34 @@ fn tab_bar_status_areas(
     TabBarAreas {
         left,
         right,
+        left_session,
         content,
     }
+}
+
+/// The session the left pills draw and their width. When they are wider than
+/// `room`, the session name shrinks (to one character and `…` at least)
+/// instead of the side being dropped, like tmux's session prefix.
+fn fit_left_pills(
+    config: &ClientShellConfig,
+    session: &str,
+    full: u16,
+    room: u16,
+) -> (String, u16) {
+    if full <= room {
+        return (session.to_owned(), full);
+    }
+    let look = &config.tab_look;
+    let shown = display_width(&shorten(session, SESSION_MAX_CELLS));
+    let target = shown.saturating_sub(full - room).max(2);
+    let fitted = shorten(session, target);
+    let width = pills_width(
+        &config.pills.left,
+        &PillContext::widest(&fitted),
+        look.caps.as_ref(),
+        &look.separator,
+    );
+    (fitted, width)
 }
 
 /// Draws the left pills and the right side; returns the drawn PREFIX cells.
@@ -397,13 +430,19 @@ fn render_tab_bar_sides(
     let caps = look.caps.as_ref();
     let mut prefix = Rect::default();
     if let Some(left) = status.left {
+        let left_pills = PillContext {
+            session: &status.left_session,
+            prefix: pills.prefix,
+            now: pills.now,
+            zoomed: pills.zoomed,
+        };
         let drawn = render_pills(
             buffer,
             left.x,
             left.y,
             left.width,
             &config.pills.left,
-            pills,
+            &left_pills,
             caps,
             &look.separator,
             palette,

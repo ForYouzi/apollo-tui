@@ -22,6 +22,61 @@ use crate::protocol::{
 
 const ICON_FALLBACK_KEY: &str = "default";
 
+/// Parses an `[apollo.ui]` colour: `#rgb`, `#rrggbb`, `rgb(r, g, b)`, a
+/// colour name or a reset alias. Anything else, non-ASCII included, is `None`
+/// so the stock colour stays; this never slices inside a character.
+pub(crate) fn parse_ui_colour(value: &str) -> Option<Color> {
+    let value = value.trim();
+    if !value.is_ascii() {
+        return None;
+    }
+    let value = value.to_ascii_lowercase();
+    if let Some(hex) = value.strip_prefix('#') {
+        let digits = hex
+            .chars()
+            .map(|c| c.to_digit(16).map(|digit| digit as u8))
+            .collect::<Option<Vec<_>>>()?;
+        return match digits.as_slice() {
+            [r, g, b] => Some(Color::Rgb(r * 17, g * 17, b * 17)),
+            [r1, r2, g1, g2, b1, b2] => Some(Color::Rgb(r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2)),
+            _ => None,
+        };
+    }
+    if let Some(inner) = value
+        .strip_prefix("rgb(")
+        .and_then(|inner| inner.strip_suffix(')'))
+    {
+        let parts = inner
+            .split(',')
+            .map(|part| part.trim().parse::<u8>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        return match parts.as_slice() {
+            [r, g, b] => Some(Color::Rgb(*r, *g, *b)),
+            _ => None,
+        };
+    }
+    Some(match value.as_str() {
+        "reset" | "default" | "none" | "transparent" => Color::Reset,
+        "black" => Color::Black,
+        "red" => Color::Red,
+        "green" => Color::Green,
+        "yellow" => Color::Yellow,
+        "blue" => Color::Blue,
+        "magenta" | "purple" => Color::Magenta,
+        "cyan" => Color::Cyan,
+        "white" => Color::White,
+        "gray" | "grey" => Color::Gray,
+        "darkgray" | "darkgrey" => Color::DarkGray,
+        "lightred" => Color::LightRed,
+        "lightgreen" => Color::LightGreen,
+        "lightyellow" => Color::LightYellow,
+        "lightblue" => Color::LightBlue,
+        "lightmagenta" => Color::LightMagenta,
+        "lightcyan" => Color::LightCyan,
+        _ => return None,
+    })
+}
+
 /// Parsed colours for one tab state. Unset fields keep the layer below.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TabLookStyle {
@@ -49,8 +104,8 @@ impl TabLookStyle {
 
     fn from_config(style: &ApolloTabStyle) -> Self {
         Self {
-            fg: style.fg.as_deref().map(crate::config::parse_color),
-            bg: style.bg.as_deref().map(crate::config::parse_color),
+            fg: style.fg.as_deref().and_then(parse_ui_colour),
+            bg: style.bg.as_deref().and_then(parse_ui_colour),
             bold: style.bold,
         }
     }
@@ -131,10 +186,12 @@ pub(crate) struct TabLook {
     pub(crate) caps: Option<[String; 2]>,
     pub(crate) separator: String,
     pub(crate) new_tab_button: bool,
-    /// The local home, so a pane in it is named `~`.
-    // shortcut: a remote endpoint's home is not on the wire, so its home
+    /// The local home, so a local pane in it is named `~`.
     // folder shows by name instead of `~`.
     pub(crate) home: Option<String>,
+    /// Whether the panes run on this machine (the shell sets it from the
+    /// active endpoint). Only then can a pane be at [`Self::home`].
+    pub(crate) local: bool,
 }
 
 impl Default for TabLook {
@@ -157,6 +214,7 @@ impl TabLook {
             separator: ui.tab_separator.clone(),
             new_tab_button: ui.tab_bar_new_tab_button,
             home: local_home(),
+            local: true,
         }
     }
 
@@ -188,7 +246,8 @@ impl TabLook {
             ""
         };
         let number = tab.number.to_string();
-        let (title, suffix) = tab_title_parts(tab, snapshot, self.home.as_deref());
+        let home = self.home.as_deref().filter(|_| self.local);
+        let (title, suffix) = tab_title_parts(tab, snapshot, home);
         let tokens: [(&str, &[(&str, PieceKind)]); 5] = [
             ("{number}", &[(&number, PieceKind::Text)]),
             ("{icon}", &[(self.icon(tab, snapshot), PieceKind::Text)]),
@@ -390,7 +449,8 @@ fn status_mark(tab: &ClientShellTab) -> &'static str {
 
 #[cfg(test)]
 /// The apollo-app tab title (dot-configs `apollo-tabs` `tabPills`): a renamed
-/// tab keeps its name, any other tab shows its workspace's name; then ` #<n>`.
+/// tab keeps its name, any other tab shows its workspace's name; then ` #<n>`,
+/// the tab's position in its workspace (the tab `prefix+<n>` selects).
 pub(crate) fn tab_title(
     tab: &ClientShellTab,
     snapshot: &ClientShellSnapshot,
@@ -418,7 +478,13 @@ fn tab_title_parts(
                 |workspace| workspace_name(workspace, snapshot, home),
             )
     };
-    (title, format!(" #{}", tab.number))
+    let position = snapshot
+        .tabs
+        .iter()
+        .filter(|other| other.workspace_id == tab.workspace_id)
+        .position(|other| other.tab_id == tab.tab_id)
+        .map_or(tab.number, |index| index + 1);
+    (title, format!(" #{position}"))
 }
 
 /// The apollo-app workspace name (`spaceLabel`): its own name if renamed;

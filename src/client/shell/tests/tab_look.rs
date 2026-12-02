@@ -202,6 +202,7 @@ fn template_tokens_number_name_zoom() {
         zoomed: true,
         ..tab(3, "work")
     };
+    projected.tabs.push(tab(2, "2"));
     projected.tabs.push(work.clone());
     assert_eq!(look.label(&work, &projected), "3:work #3 ZOOM");
 
@@ -560,7 +561,7 @@ pub(super) fn local_at(hour: u8, minute: u8, second: u8) -> time::PrimitiveDateT
 }
 
 fn shell_with(config: &Config) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(config));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(config, true));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state
@@ -607,7 +608,7 @@ fn startup_and_reload_set_the_pills() {
     let defaults = ClientShellConfig::from_config(&Config::default());
     assert_eq!(defaults.pills, super::super::pills::PillBar::default());
     let config = dot_configs_config();
-    let startup = ClientShellConfig::from_config(&config);
+    let startup = ClientShellConfig::from_config_for(&config, true);
     assert_eq!(
         startup.pills,
         super::super::pills::PillBar::from_ui(&config.apollo.ui)
@@ -615,7 +616,7 @@ fn startup_and_reload_set_the_pills() {
     assert_eq!(startup.pills.left.len(), 1);
     assert_eq!(startup.pills.right.as_ref().map(Vec::len), Some(2));
 
-    let mut shell = ClientShellConfig::from_config(&Config::default());
+    let mut shell = ClientShellConfig::from_config_for(&Config::default(), true);
     shell.apply_live_config(&config, &[], &[]);
     assert_eq!(shell.pills, startup.pills);
     shell.apply_live_config(&Config::default(), &[], &["apollo".to_owned()]);
@@ -645,7 +646,7 @@ fn numbered_snapshot(count: usize, focused: usize) -> ClientShellSnapshot {
 
 /// A shell on `config` at 106x24, session `apollo`, clock at 09:05.
 fn row_state(config: &Config, projected: ClientShellSnapshot) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(config));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(config, true));
     state.session_name = "apollo".into();
     state.pill_clock = Some(local_at(9, 5, 0));
     state.set_snapshot(Box::new(projected));
@@ -1670,4 +1671,215 @@ fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
         shown.iter().any(|drawn| drawn.contains('…')),
         "a clipped tab shrinks its name: {shown:?}"
     );
+}
+
+// ---- Lane C QA cycle 1 ----
+
+#[test]
+fn qa1_herdr_bin_config_ignores_apollo_ui_at_startup_and_reload() {
+    use super::super::pills::PillBar;
+    let config = dot_configs_config();
+    let stock = ClientShellConfig::from_config_for(&config, false);
+    assert_eq!(stock.tab_look, TabLook::default());
+    assert_eq!(stock.pills, PillBar::default());
+    let mut reloaded = ClientShellConfig::from_config_for(&Config::default(), false);
+    reloaded.apply_live_config(&config, &[], &[]);
+    assert_eq!(
+        reloaded.tab_look,
+        TabLook::default(),
+        "a reload stays stock"
+    );
+    assert_eq!(reloaded.pills, PillBar::default());
+    let apollo = ClientShellConfig::from_config_for(&config, true);
+    assert_ne!(apollo.tab_look, TabLook::default());
+    let built = ClientShellConfig::from_config(&config);
+    assert_eq!(
+        built.tab_look == apollo.tab_look,
+        crate::brand::IS_APOLLO,
+        "from_config follows the binary"
+    );
+}
+
+#[test]
+fn qa2_hash_number_is_the_position_prefix_n_selects() {
+    let mut projected = numbered_snapshot(3, 2);
+    projected.tabs.remove(0);
+    let mut state = row_state(&dot_configs_config(), projected);
+    let (frame, _) = compose_row(&mut state);
+    let first = text(&frame, hit(&state, "tab_2"));
+    assert!(
+        first.contains(" #1 "),
+        "the first remaining tab is #1: {first:?}"
+    );
+    let second = text(&frame, hit(&state, "tab_3"));
+    assert!(second.contains(" #2 "), "{second:?}");
+    let Some(crate::api::schema::Method::TabFocus(target)) =
+        state.endpoint_method_for_action(crate::input::KeybindAction::SwitchTab(0))
+    else {
+        panic!("prefix+1 focuses a tab");
+    };
+    assert_eq!(target.tab_id, "tab_2", "#1 is the tab prefix+1 selects");
+}
+
+fn ssh_profile(session: &str) -> crate::client::endpoint::SavedSshEndpoint {
+    crate::client::endpoint::SavedSshEndpoint {
+        id: crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        label: "Build".into(),
+        target: "dev@build.example".into(),
+        session: session.into(),
+        enabled: true,
+    }
+}
+
+/// Makes an SSH endpoint whose session is `session` the active one.
+fn switch_to_ssh(state: &mut ClientShellState, session: &str, projected: ClientShellSnapshot) {
+    let profile = ssh_profile(session);
+    let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
+    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
+    let mut remote = projected;
+    remote.boot_id = "remote-boot".into();
+    state.set_endpoint_snapshot(&endpoint_id, Box::new(remote));
+    assert!(state.activate_endpoint_projection(&endpoint_id));
+    let mut remote_surface = surface();
+    remote_surface.boot_id = "remote-boot".into();
+    state.set_pane_surface(remote_surface);
+}
+
+fn bar_text(state: &mut ClientShellState) -> String {
+    let (frame, bar) = compose_row(state);
+    text(&frame, bar)
+}
+
+#[test]
+fn qa3_tilde_only_for_local_panes() {
+    let mut projected = numbered_snapshot(1, 1);
+    projected.panes[0].cwd = Some("/home/ann".into());
+    let mut state = row_state(&dot_configs_config(), projected.clone());
+    state.config.tab_look.home = Some("/home/ann".into());
+    let row = bar_text(&mut state);
+    assert!(row.contains(" ~ #1 "), "a local pane at home: {row:?}");
+    state.config.keybinding_source = ClientShellKeybindingSource::RemoteLocal;
+    let row = bar_text(&mut state);
+    assert!(row.contains(" ann #1 "), "a remote-client process: {row:?}");
+    state.config.keybinding_source = ClientShellKeybindingSource::Local;
+    switch_to_ssh(&mut state, "build", projected);
+    let row = bar_text(&mut state);
+    assert!(row.contains(" ann #1 "), "an SSH endpoint: {row:?}");
+}
+
+#[test]
+fn qa4_non_ascii_colours_fall_back_to_stock_without_panic() {
+    use super::super::tab_look::parse_ui_colour;
+    assert_eq!(
+        parse_ui_colour("#\u{ff11}\u{ff12}"),
+        None,
+        "fullwidth digits"
+    );
+    assert_eq!(parse_ui_colour("#83a598"), Some(rgb(0x83a598)));
+    assert_eq!(
+        parse_ui_colour(" #ABC "),
+        Some(Color::Rgb(0xaa, 0xbb, 0xcc))
+    );
+    assert_eq!(parse_ui_colour("rgb(1, 2, 3)"), Some(Color::Rgb(1, 2, 3)));
+    assert_eq!(parse_ui_colour("Blue"), Some(Color::Blue));
+    assert_eq!(parse_ui_colour("default"), Some(Color::Reset));
+    for bad in [
+        "",
+        "#12345",
+        "#ggg",
+        "rgb(1,2)",
+        "rgb(1,2,300)",
+        "bluish",
+        "\u{ff42}lue",
+    ] {
+        assert_eq!(parse_ui_colour(bad), None, "{bad:?}");
+    }
+    let mut config = dot_configs_config();
+    config.apollo.ui.tab_style.active.bg = Some("#\u{ff11}\u{ff12}".into());
+    config.apollo.ui.tab_bar_left[0].bg = Some("#\u{ff11}\u{ff12}".into());
+    let look = TabLook::from_ui(&config.apollo.ui);
+    assert_eq!(look.active.bg, None, "a bad colour keeps stock");
+    let mut state = row_state(&config, numbered_snapshot(2, 1));
+    let row = bar_text(&mut state);
+    assert!(row.contains("#1"), "{row:?}");
+}
+
+#[test]
+fn qa5_session_pill_follows_the_active_endpoint() {
+    let projected = numbered_snapshot(1, 1);
+    let mut state = row_state(&dot_configs_config(), projected.clone());
+    assert!(bar_text(&mut state).starts_with("\u{e0ba} apollo \u{e0bc}"));
+    switch_to_ssh(&mut state, "build", projected);
+    let row = bar_text(&mut state);
+    assert!(row.starts_with("\u{e0ba} build \u{e0bc}"), "{row:?}");
+    assert!(state.activate_endpoint_projection(&ClientEndpointId::Local));
+    state.set_pane_surface(surface());
+    let row = bar_text(&mut state);
+    assert!(
+        row.starts_with("\u{e0ba} apollo \u{e0bc}"),
+        "back on Local: {row:?}"
+    );
+}
+
+#[test]
+fn qa7_long_session_is_truncated_not_dropped() {
+    let name = "a-very-long-session-name-that-will-not-fit-at-80";
+    assert_eq!(name.len(), 48);
+    let mut state = row_state(
+        &dot_configs_config(),
+        narrow_space(8, 1, "/tmp/demo/apollo"),
+    );
+    state.session_name = name.into();
+    let frame = state.compose(80, 24).expect("narrow frame").frame;
+    let bar = state.layout(80, 24).tab_bar;
+    let row = text(&frame, bar);
+    let pill = format!("\u{e0ba} {}\u{2026} \u{e0bc}", &name[..18]);
+    assert!(row.starts_with(&pill), "{row:?}");
+    assert!(!state.hits.tabs.is_empty());
+    for (rect, tab_id) in &state.hits.tabs {
+        let number = tab_id.trim_start_matches("tab_");
+        assert!(text(&frame, *rect).contains(&format!(" #{number} ")));
+    }
+}
+
+#[test]
+fn qa7_left_pills_shrink_when_the_right_side_is_wide() {
+    let mut config = dot_configs_config();
+    config.apollo.ui.tab_bar_right = Some(vec![text_pill(&"r".repeat(45))]);
+    let mut state = row_state(&config, narrow_space(1, 1, "/tmp/demo/apollo"));
+    state.session_name = "a-much-longer-session".into();
+    let frame = state.compose(80, 24).expect("narrow frame").frame;
+    let bar = state.layout(80, 24).tab_bar;
+    let left: String = text(&frame, bar).chars().take(16).collect();
+    assert_eq!(left, "\u{e0ba} a-much-long\u{2026} \u{e0bc}");
+    assert_eq!(
+        hit(&state, "tab_1").x,
+        17,
+        "tabs start after the shrunk pill"
+    );
+}
+
+#[test]
+fn qa8_blank_or_invisible_prefix_pill_keeps_the_stock_mode_bar() {
+    for (prefix_text, fg, caps) in [(" ", "#d5c4a1", true), ("PREFIX", "#141617", false)] {
+        let mut config = prefix_config(true, TabBarPositionConfig::Bottom);
+        if !caps {
+            config.apollo.ui.tab_caps = None;
+        }
+        let right = config
+            .apollo
+            .ui
+            .tab_bar_right
+            .as_mut()
+            .expect("right pills");
+        right[0].text = Some(prefix_text.into());
+        right[0].fg = Some(fg.into());
+        let mut state = prefix_state(&config);
+        let (frame, _) = compose_row(&mut state);
+        assert!(
+            all_rows(&frame).contains("send prefix"),
+            "{prefix_text:?} fg {fg}: the stock mode bar shows"
+        );
+    }
 }

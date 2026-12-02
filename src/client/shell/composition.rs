@@ -137,6 +137,7 @@ impl ClientShellState {
     }
 
     fn compose_unavailable(&mut self, cols: u16, rows: u16) -> FrameData {
+        let session = self.active_session().to_owned();
         let layout = self.layout(cols, rows);
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         buffer.set_style(
@@ -194,7 +195,7 @@ impl ClientShellState {
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
             pills: super::pills::PillContext {
-                session: &self.session_name,
+                session: &session,
                 prefix: self.mode == ClientShellMode::Prefix,
                 now: self.pill_clock,
                 zoomed: false,
@@ -276,6 +277,8 @@ impl ClientShellState {
     ) -> Option<crate::client::frame_output::ComposedFrame> {
         self.last_composed_at = Some(std::time::Instant::now());
         self.selection_repaint_deadline = None;
+        self.config.tab_look.local = self.panes_are_local();
+        let session = self.active_session().to_owned();
         if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
             self.reveal_navigation_workspace = true;
             self.reveal_mobile_workspace = true;
@@ -312,8 +315,7 @@ impl ClientShellState {
             self.last_tab_bar_width = Some(layout.tab_bar.width);
             self.reveal_focused_tab = true;
         }
-        let status_widths =
-            render::tab_bar_status_widths(snapshot, &self.config, &self.session_name);
+        let status_widths = render::tab_bar_status_widths(snapshot, &self.config, &session);
         if self.last_tab_bar_status_widths != Some(status_widths) {
             self.last_tab_bar_status_widths = Some(status_widths);
             self.reveal_focused_tab = true;
@@ -367,7 +369,7 @@ impl ClientShellState {
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
                 pills: super::pills::PillContext {
-                    session: &self.session_name,
+                    session: &session,
                     prefix: self.mode == ClientShellMode::Prefix,
                     now: self.pill_clock,
                     zoomed: focused_tab_zoomed,
