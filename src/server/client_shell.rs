@@ -118,6 +118,9 @@ pub(super) fn snapshot_with_completions(
                 custom_label: !state.is_auto_named(),
                 zoomed: state.zoomed,
                 agent_status: tab.agent_status,
+                foreground_command: None,
+                activity: false,
+                bell: false,
             }
         })
         .collect();
@@ -207,12 +210,20 @@ pub(super) fn snapshot_with_completions(
                 Some(protocol::ClientShellTabStatusSegment {
                     text: "ZOOM".to_owned(),
                     accent: true,
+                    fg: None,
+                    bg: None,
+                    bold: false,
+                    prefix_only: false,
                 })
             }
             crate::app::state::TabBarStatusSegment::Text(Some(text)) if !text.is_empty() => {
                 Some(protocol::ClientShellTabStatusSegment {
                     text: text.clone(),
                     accent: false,
+                    fg: None,
+                    bg: None,
+                    bold: false,
+                    prefix_only: false,
                 })
             }
             crate::app::state::TabBarStatusSegment::Zoom
@@ -254,6 +265,7 @@ pub(super) fn snapshot_with_completions(
         focused_workspace_id,
         focused_tab_id,
         focused_pane_id,
+        tab_bar_left: Vec::new(),
         tab_bar_right,
         tab_bar_right_separator: app.state.tab_bar_right_separator.clone(),
         agent_view_label,

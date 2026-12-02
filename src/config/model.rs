@@ -1,11 +1,14 @@
-use std::{collections::BTreeSet, num::NonZeroUsize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
+};
 
 use crossterm::event::KeyModifiers;
 use serde::{de, Deserialize, Deserializer, Serialize};
 
 use super::{
     ActionKeybinds, BindingConfig, CommandKeybindConfig, IndexedKeybind, Keybinds, SidebarConfig,
-    SoundConfig, TabBarRightEntryConfig, ThemeConfig, DEFAULT_MOBILE_WIDTH_THRESHOLD,
+    SoundConfig, TabBarEntryConfig, ThemeConfig, DEFAULT_MOBILE_WIDTH_THRESHOLD,
     DEFAULT_MOUSE_SCROLL_LINES, DEFAULT_SCROLLBACK_LIMIT_BYTES,
 };
 
@@ -880,6 +883,36 @@ pub enum TabBarPositionConfig {
     Bottom,
 }
 
+/// When the host terminal gets OSC 8 hyperlinks for pane links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostHyperlinks {
+    /// Only while mouse capture is off (the upstream behavior).
+    #[default]
+    WithoutMouseCapture,
+    /// Always, so the host terminal can open links while apollo captures the mouse.
+    Always,
+}
+
+/// Colors for one tab state. Unset fields keep the default tab look.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct TabStyle {
+    pub fg: Option<String>,
+    pub bg: Option<String>,
+    pub bold: Option<bool>,
+}
+
+/// Per-state tab colors. Activity and bell layer over the inactive look.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct TabStyles {
+    pub active: TabStyle,
+    pub inactive: TabStyle,
+    pub activity: TabStyle,
+    pub bell: TabStyle,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PaneBordersConfig {
     #[default]
@@ -984,10 +1017,28 @@ pub struct UiConfig {
     pub hide_tab_bar_when_single_tab: bool,
     /// Desktop tab row placement. Default: top.
     pub tab_bar_position: TabBarPositionConfig,
+    /// Ordered entries shown at the left edge of the desktop tab row. Empty by default.
+    pub tab_bar_left: Vec<TabBarEntryConfig>,
     /// Ordered entries shown at the right edge of the desktop tab row. Empty by default.
-    pub tab_bar_right: Vec<TabBarRightEntryConfig>,
+    pub tab_bar_right: Vec<TabBarEntryConfig>,
     /// Text inserted between visible right-side tab bar entries. Default: one space.
     pub tab_bar_right_separator: String,
+    /// Show the new-tab button at the end of the tab row. Default: true.
+    pub tab_bar_new_tab_button: bool,
+    /// Tab label template with {index}, {icon}, and {name}. Unset keeps the default label.
+    pub tab_label: Option<String>,
+    /// Suffix added to the label of a zoomed tab when tab_label is set. Default: " ZOOM".
+    pub tab_zoom_text: String,
+    /// Icons keyed by a pane's foreground command name. Empty by default.
+    pub tab_icons: BTreeMap<String, String>,
+    /// Tab colors for the active, inactive, activity, and bell states.
+    pub tab_style: TabStyles,
+    /// Left and right cap glyphs drawn around each tab. Unset draws no caps.
+    pub tab_caps: Option<[String; 2]>,
+    /// Text inserted between tabs. Default: one space.
+    pub tab_separator: String,
+    /// When pane links become host-terminal hyperlinks. Default: without_mouse_capture.
+    pub host_hyperlinks: HostHyperlinks,
     /// Format for the outer terminal window title. Empty leaves the title alone.
     /// Default: "{hostname}: {workspace}".
     pub window_title: String,
@@ -1220,8 +1271,17 @@ impl Default for UiConfig {
             show_agent_labels_on_pane_borders: false,
             hide_tab_bar_when_single_tab: false,
             tab_bar_position: TabBarPositionConfig::Top,
+            tab_bar_left: Vec::new(),
             tab_bar_right: Vec::new(),
             tab_bar_right_separator: " ".into(),
+            tab_bar_new_tab_button: true,
+            tab_label: None,
+            tab_zoom_text: " ZOOM".into(),
+            tab_icons: BTreeMap::new(),
+            tab_style: TabStyles::default(),
+            tab_caps: None,
+            tab_separator: " ".into(),
+            host_hyperlinks: HostHyperlinks::WithoutMouseCapture,
             window_title: super::window_title::default_window_title(),
             agent_panel_sort: AgentPanelSortConfig::Spaces,
             _legacy_agent_panel_scope: None,
@@ -1333,6 +1393,7 @@ impl Default for AdvancedConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::TabBarRightEntryConfig;
 
     #[test]
     fn update_config_defaults_and_parses() {
@@ -1561,10 +1622,144 @@ tab_bar_right_separator = " · "
         assert_eq!(config.ui.tab_bar_position, TabBarPositionConfig::Bottom);
         assert_eq!(config.ui.tab_bar_right.len(), 5);
         assert!(matches!(
-            config.ui.tab_bar_right[1],
+            config.ui.tab_bar_right[1].kind,
             TabBarRightEntryConfig::Hostname
         ));
         assert_eq!(config.ui.tab_bar_right_separator, " · ");
+    }
+
+    #[test]
+    fn apollo_ui_keys_parse_and_default() {
+        let defaults = Config::default().ui;
+        assert_eq!(
+            defaults.host_hyperlinks,
+            HostHyperlinks::WithoutMouseCapture
+        );
+        assert_eq!(defaults.tab_label, None);
+        assert_eq!(defaults.tab_zoom_text, " ZOOM");
+        assert!(defaults.tab_icons.is_empty());
+        assert_eq!(defaults.tab_style, TabStyles::default());
+        assert_eq!(defaults.tab_style.active, TabStyle::default());
+        assert_eq!(
+            TabStyle::default(),
+            TabStyle {
+                fg: None,
+                bg: None,
+                bold: None
+            }
+        );
+        assert_eq!(defaults.tab_caps, None);
+        assert_eq!(defaults.tab_separator, " ");
+        assert!(defaults.tab_bar_new_tab_button);
+        assert!(defaults.tab_bar_left.is_empty());
+        assert!(defaults.tab_bar_right.is_empty());
+        assert_eq!(defaults.tab_bar_right_separator, " ");
+
+        let toml = r##"
+[ui]
+tab_bar_position = "bottom"
+host_hyperlinks = "always"
+tab_label = " {index}:{icon} {name} "
+tab_zoom_text = " Z"
+tab_caps = ["\ue0ba", "\ue0bc"]
+tab_separator = ""
+tab_bar_new_tab_button = false
+tab_bar_left = [
+  { type = "session", fg = "#1d2021", bg = "#fabd2f", bold = true, pad = 1 },
+]
+tab_bar_right = [
+  { type = "prefix", fg = "#1d2021", bg = "#fabd2f", bold = true, pad = 1 },
+  { type = "datetime", format = "%H:%M", fg = "#a89984" },
+]
+
+[ui.tab_icons]
+zsh = "\uf489"
+nvim = "\ue62b"
+
+[ui.tab_style.active]
+fg = "#1d2021"
+bg = "#83a598"
+bold = true
+
+[ui.tab_style.inactive]
+fg = "#a89984"
+bg = "#3c3836"
+
+[ui.tab_style.activity]
+fg = "#fb4934"
+bold = true
+
+[ui.tab_style.bell]
+bg = "#fb4934"
+"##;
+        assert_eq!(
+            crate::config::io::layer_diagnostics(toml),
+            Ok(Vec::new()),
+            "every apollo key is known"
+        );
+        let config: Config = toml::from_str(toml).unwrap();
+        assert!(config.collect_diagnostics().is_empty());
+        let ui = config.ui;
+        assert_eq!(ui.host_hyperlinks, HostHyperlinks::Always);
+        assert_eq!(ui.tab_label.as_deref(), Some(" {index}:{icon} {name} "));
+        assert_eq!(ui.tab_zoom_text, " Z");
+        assert_eq!(ui.tab_caps, Some(["\u{e0ba}".into(), "\u{e0bc}".into()]));
+        assert_eq!(ui.tab_separator, "");
+        assert!(!ui.tab_bar_new_tab_button);
+        assert_eq!(
+            ui.tab_icons,
+            [
+                ("nvim".to_string(), "\u{e62b}".to_string()),
+                ("zsh".to_string(), "\u{f489}".to_string()),
+            ]
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>()
+        );
+        assert_eq!(
+            ui.tab_style,
+            TabStyles {
+                active: TabStyle {
+                    fg: Some("#1d2021".into()),
+                    bg: Some("#83a598".into()),
+                    bold: Some(true),
+                },
+                inactive: TabStyle {
+                    fg: Some("#a89984".into()),
+                    bg: Some("#3c3836".into()),
+                    bold: None,
+                },
+                activity: TabStyle {
+                    fg: Some("#fb4934".into()),
+                    bg: None,
+                    bold: Some(true),
+                },
+                bell: TabStyle {
+                    fg: None,
+                    bg: Some("#fb4934".into()),
+                    bold: None,
+                },
+            }
+        );
+        assert_eq!(ui.tab_bar_left.len(), 1);
+        assert_eq!(ui.tab_bar_left[0].kind, TabBarRightEntryConfig::Session);
+        assert!(ui.tab_bar_left[0].style.bold);
+        assert_eq!(ui.tab_bar_left[0].style.pad, 1);
+        assert_eq!(
+            ui.tab_bar_right[0].kind,
+            TabBarRightEntryConfig::Prefix {
+                text: "PREFIX".into()
+            }
+        );
+        assert_eq!(ui.tab_bar_right[1].style.fg.as_deref(), Some("#a89984"));
+
+        let unknown = crate::config::io::layer_diagnostics(
+            "[ui.tab_style.active]\nfg = \"red\"\nunderline = true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            unknown,
+            vec!["unknown config key ui.tab_style.active.underline; ignoring key".to_string()]
+        );
     }
 
     #[test]

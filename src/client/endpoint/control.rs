@@ -108,6 +108,22 @@ mod tests {
     }
 
     #[test]
+    fn apollo_fields_round_trip_endpoint_json() {
+        let snapshot = crate::protocol::apollo_snapshot_fixture();
+        let crate::protocol::ServerMessage::EndpointControl { kind, data } =
+            crate::protocol::endpoint::snapshot_message(&snapshot).unwrap()
+        else {
+            panic!("expected endpoint snapshot control");
+        };
+        let EndpointControlMessage::Snapshot(decoded) =
+            decode_endpoint_control(&kind, &data).unwrap()
+        else {
+            panic!("expected decoded snapshot");
+        };
+        assert_eq!(*decoded, snapshot);
+    }
+
+    #[test]
     fn agent_view_projection_decodes_and_validates_the_view() {
         let view = crate::api::schema::AgentViewSetParams {
             source: "example.views".into(),

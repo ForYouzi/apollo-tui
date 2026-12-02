@@ -32,6 +32,14 @@ ROOT_STRUCT = "Config"
 # therefore not enumerable in a flat reference table.
 SKIPPED_SUBTREES = ("keys.command",)
 
+# Arrays of styled entry tables whose allowed values are the variants of the
+# named tagged enum. Documented as one enum-valued leaf per key; the shared
+# style keys (fg, bg, bold, pad) are described in the entry's prose.
+VEC_ENTRY_LEAVES = {
+    "ui.tab_bar_left": "TabBarRightEntryConfig",
+    "ui.tab_bar_right": "TabBarRightEntryConfig",
+}
+
 FIELD_RE = re.compile(r"^\s*pub ([a-z_][a-z0-9_]*):\s*(.+?),?\s*$")
 STRUCT_RE = re.compile(r"^\s*pub(?:\(crate\))? struct ([A-Za-z0-9_]+)\s*\{\s*$")
 ENUM_RE = re.compile(r"^\s*pub(?:\(crate\))? enum ([A-Za-z0-9_]+)\s*\{\s*$")
@@ -231,7 +239,11 @@ def collect_entries(model: Model, struct_name: str = ROOT_STRUCT, prefix: str = 
     for struct_field in model.structs[struct_name]:
         dotted = f"{prefix}{struct_field.name}"
         inner, is_vec = strip_wrappers(struct_field.rust_type)
-        if inner in model.structs:
+        if dotted in VEC_ENTRY_LEAVES:
+            entry = {"key": dotted, "rust_type": struct_field.rust_type, "doc": struct_field.doc}
+            entry["values"] = model.enums[VEC_ENTRY_LEAVES[dotted]]
+            entries.append(entry)
+        elif inner in model.structs:
             if dotted in SKIPPED_SUBTREES:
                 continue
             if is_vec:

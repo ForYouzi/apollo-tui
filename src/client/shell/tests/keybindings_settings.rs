@@ -246,10 +246,18 @@ fn tab_bar_renders_endpoint_status_ellipses_and_clamps_to_useful_scroll() {
         crate::protocol::ClientShellTabStatusSegment {
             text: "ZOOM".into(),
             accent: true,
+            fg: None,
+            bg: None,
+            bold: false,
+            prefix_only: false,
         },
         crate::protocol::ClientShellTabStatusSegment {
             text: "host".into(),
             accent: false,
+            fg: None,
+            bg: None,
+            bold: false,
+            prefix_only: false,
         },
     ];
     projected.tab_bar_right_separator = " · ".into();
@@ -263,6 +271,9 @@ fn tab_bar_renders_endpoint_status_ellipses_and_clamps_to_useful_scroll() {
             zoomed: false,
             focused: false,
             agent_status: AgentStatus::Idle,
+            foreground_command: None,
+            activity: false,
+            bell: false,
         });
     }
     let mut config = ClientShellConfig::from_config(&Config::default());
@@ -315,6 +326,9 @@ fn inactive_auto_named_tab_label_does_not_stack_terminal_faint() {
         zoomed: false,
         focused: false,
         agent_status: AgentStatus::Idle,
+        foreground_command: None,
+        activity: false,
+        bell: false,
     });
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));

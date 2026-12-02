@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from scripts.config_reference_check import (
+    VEC_ENTRY_LEAVES,
     Model,
     StructField,
     check,
@@ -238,6 +239,72 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("ui.host_cursor", errors[0])
         self.assertIn("allowed values", errors[0])
+
+
+VEC_ENTRY_MODEL = """
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub ui: UiConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// Left-side entries.
+    pub tab_bar_left: Vec<TabBarEntryConfig>,
+    /// Right-side entries.
+    pub tab_bar_right: Vec<TabBarEntryConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabBarEntryConfig {
+    pub kind: TabBarRightEntryConfig,
+    pub style: EntryStyle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct EntryStyle {
+    pub fg: Option<String>,
+    pub pad: u16,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TabBarRightEntryConfig {
+    Zoom,
+    Session,
+    Prefix {
+        #[serde(default = "default_prefix_text")]
+        text: String,
+    },
+}
+"""
+
+
+class VecEntryLeavesTest(unittest.TestCase):
+    def model(self) -> Model:
+        model = Model()
+        parse_file(VEC_ENTRY_MODEL, model)
+        return model
+
+    def test_styled_entry_vectors_are_enum_valued_leaves(self) -> None:
+        entries = {entry["key"]: entry for entry in collect_entries(self.model())}
+
+        for key in ("ui.tab_bar_left", "ui.tab_bar_right"):
+            self.assertEqual(entries[key]["values"], ["zoom", "session", "prefix"])
+        self.assertNotIn("ui.tab_bar_left.kind", entries)
+        self.assertNotIn("ui.tab_bar_left.style.fg", entries)
+
+    def test_both_sides_are_registered(self) -> None:
+        self.assertEqual(
+            VEC_ENTRY_LEAVES,
+            {
+                "ui.tab_bar_left": "TabBarRightEntryConfig",
+                "ui.tab_bar_right": "TabBarRightEntryConfig",
+            },
+        )
 
 
 class RealModelTests(unittest.TestCase):

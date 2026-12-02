@@ -929,6 +929,16 @@
           ]
         },
         {
+          "key": "ui.host_hyperlinks",
+          "type": "enum",
+          "default": "\"without_mouse_capture\"",
+          "description": "When pane links become host-terminal OSC 8 hyperlinks. without_mouse_capture only sends them while mouse capture is off; always also sends them while apollo captures the mouse.",
+          "values": [
+            "without_mouse_capture",
+            "always"
+          ]
+        },
+        {
           "key": "ui.right_click_passthrough_modifier",
           "type": "string",
           "default": "\"\"",
@@ -1016,16 +1026,33 @@
           ]
         },
         {
-          "key": "ui.tab_bar_right",
+          "key": "ui.tab_bar_left",
           "type": "array",
           "default": "[]",
-          "description": "Configure ordered right-aligned tab bar entries. Supported types are zoom, hostname, datetime, text, and command.",
+          "description": "Configure ordered left-aligned tab bar entries, drawn before the tabs. Supports the same types as tab_bar_right. Every entry also accepts fg, bg (colors), bold (boolean), and pad (spaces on each side).",
           "values": [
             "zoom",
             "hostname",
             "datetime",
             "text",
-            "command"
+            "command",
+            "session",
+            "prefix"
+          ]
+        },
+        {
+          "key": "ui.tab_bar_right",
+          "type": "array",
+          "default": "[]",
+          "description": "Configure ordered right-aligned tab bar entries. Supported types are zoom, hostname, datetime, text, command, session (the active session name), and prefix (text shown only in prefix mode; default \"PREFIX\"). Every entry also accepts fg, bg (colors), bold (boolean), and pad (spaces on each side).",
+          "values": [
+            "zoom",
+            "hostname",
+            "datetime",
+            "text",
+            "command",
+            "session",
+            "prefix"
           ]
         },
         {
@@ -1033,6 +1060,114 @@
           "type": "string",
           "default": "\" \"",
           "description": "Text inserted between visible right-aligned tab bar entries."
+        },
+        {
+          "key": "ui.tab_bar_new_tab_button",
+          "type": "boolean",
+          "default": "true",
+          "description": "Show the new-tab button at the end of the tab row."
+        },
+        {
+          "key": "ui.tab_label",
+          "type": "string",
+          "default": "unset",
+          "description": "Tab label template. Tokens are {index} (from 1), {icon}, and {name}. Unset keeps the default tab label."
+        },
+        {
+          "key": "ui.tab_zoom_text",
+          "type": "string",
+          "default": "\" ZOOM\"",
+          "description": "Suffix added to a zoomed tab's label when tab_label is set."
+        },
+        {
+          "key": "ui.tab_icons",
+          "type": "table of strings",
+          "default": "{}",
+          "description": "Icons keyed by a pane's foreground command name, used by the {icon} token."
+        },
+        {
+          "key": "ui.tab_style.active.fg",
+          "type": "color",
+          "default": "unset",
+          "description": "Foreground color for the current tab. Accepts hex, named colors, or rgb(r,g,b)."
+        },
+        {
+          "key": "ui.tab_style.active.bg",
+          "type": "color",
+          "default": "unset",
+          "description": "Background color for the current tab. Accepts hex, named colors, or rgb(r,g,b)."
+        },
+        {
+          "key": "ui.tab_style.active.bold",
+          "type": "boolean",
+          "default": "unset",
+          "description": "Draw the current tab in bold."
+        },
+        {
+          "key": "ui.tab_style.inactive.fg",
+          "type": "color",
+          "default": "unset",
+          "description": "Foreground color for other tabs. Accepts hex, named colors, or rgb(r,g,b)."
+        },
+        {
+          "key": "ui.tab_style.inactive.bg",
+          "type": "color",
+          "default": "unset",
+          "description": "Background color for other tabs. Accepts hex, named colors, or rgb(r,g,b)."
+        },
+        {
+          "key": "ui.tab_style.inactive.bold",
+          "type": "boolean",
+          "default": "unset",
+          "description": "Draw other tabs in bold."
+        },
+        {
+          "key": "ui.tab_style.activity.fg",
+          "type": "color",
+          "default": "unset",
+          "description": "Foreground color for a tab with background output; layered over inactive. Accepts hex, named colors, or rgb(r,g,b)."
+        },
+        {
+          "key": "ui.tab_style.activity.bg",
+          "type": "color",
+          "default": "unset",
+          "description": "Background color for a tab with background output; layered over inactive. Accepts hex, named colors, or rgb(r,g,b)."
+        },
+        {
+          "key": "ui.tab_style.activity.bold",
+          "type": "boolean",
+          "default": "unset",
+          "description": "Draw a tab with background output; layered over inactive in bold."
+        },
+        {
+          "key": "ui.tab_style.bell.fg",
+          "type": "color",
+          "default": "unset",
+          "description": "Foreground color for a tab that rang the bell; layered over inactive. Accepts hex, named colors, or rgb(r,g,b)."
+        },
+        {
+          "key": "ui.tab_style.bell.bg",
+          "type": "color",
+          "default": "unset",
+          "description": "Background color for a tab that rang the bell; layered over inactive. Accepts hex, named colors, or rgb(r,g,b)."
+        },
+        {
+          "key": "ui.tab_style.bell.bold",
+          "type": "boolean",
+          "default": "unset",
+          "description": "Draw a tab that rang the bell; layered over inactive in bold."
+        },
+        {
+          "key": "ui.tab_caps",
+          "type": "list of strings",
+          "default": "unset",
+          "description": "Two cap glyphs drawn on the left and right of each tab, for example [\"\\ue0ba\", \"\\ue0bc\"]. Unset draws no caps."
+        },
+        {
+          "key": "ui.tab_separator",
+          "type": "string",
+          "default": "\" \"",
+          "description": "Text inserted between tabs."
         },
         {
           "key": "ui.window_title",

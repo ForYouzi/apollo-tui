@@ -939,6 +939,9 @@ pub struct ClientShellSnapshot {
     pub focused_workspace_id: Option<String>,
     pub focused_tab_id: Option<String>,
     pub focused_pane_id: Option<String>,
+    /// Status entries at the left edge of the tab row (apollo).
+    #[serde(default)]
+    pub tab_bar_left: Vec<ClientShellTabStatusSegment>,
     pub tab_bar_right: Vec<ClientShellTabStatusSegment>,
     pub tab_bar_right_separator: String,
     pub agent_view_label: Option<String>,
@@ -1015,6 +1018,17 @@ pub struct ClientShellCommand {
 pub struct ClientShellTabStatusSegment {
     pub text: String,
     pub accent: bool,
+    /// Configured foreground color; unset keeps the default status color.
+    #[serde(default)]
+    pub fg: Option<String>,
+    /// Configured background color; unset draws no background.
+    #[serde(default)]
+    pub bg: Option<String>,
+    #[serde(default)]
+    pub bold: bool,
+    /// Shown only while the client's prefix mode is active.
+    #[serde(default)]
+    pub prefix_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1052,6 +1066,15 @@ pub struct ClientShellTab {
     pub focused: bool,
     #[serde(deserialize_with = "deserialize_client_shell_agent_status")]
     pub agent_status: crate::api::schema::AgentStatus,
+    /// Foreground command of the tab's focused pane, used for its icon.
+    #[serde(default)]
+    pub foreground_command: Option<String>,
+    /// Output arrived in a background pane of this tab.
+    #[serde(default)]
+    pub activity: bool,
+    /// A pane in this tab rang the bell.
+    #[serde(default)]
+    pub bell: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1766,6 +1789,58 @@ pub fn check_client_version(client_version: u32) -> VersionCheck {
     }
 }
 
+/// Snapshot with every apollo tab-bar field set to a non-default value, shared
+/// by the bincode and endpoint JSON round-trip tests.
+#[cfg(test)]
+pub(crate) fn apollo_snapshot_fixture() -> ClientShellSnapshot {
+    let segment = |text: &str, prefix_only: bool| ClientShellTabStatusSegment {
+        text: text.into(),
+        accent: false,
+        fg: Some("#1d2021".into()),
+        bg: Some("#fabd2f".into()),
+        bold: true,
+        prefix_only,
+    };
+    ClientShellSnapshot {
+        boot_id: "boot-apollo".into(),
+        revision: 9,
+        config_diagnostic: None,
+        product_announcement: None,
+        update_available: None,
+        update_install_command: "apollo update".into(),
+        server_keybindings_toml: None,
+        latest_release_notes_available: false,
+        integration_updates_available: false,
+        worktree_directory: String::new(),
+        release_notes: None,
+        focused_workspace_id: Some("w1".into()),
+        focused_tab_id: Some("w1:t1".into()),
+        focused_pane_id: None,
+        tab_bar_left: vec![segment(" main ", false)],
+        tab_bar_right: vec![segment(" PREFIX ", true), segment("12:34", false)],
+        tab_bar_right_separator: " ".into(),
+        agent_view_label: None,
+        agent_order: Vec::new(),
+        workspaces: Vec::new(),
+        tabs: vec![ClientShellTab {
+            tab_id: "w1:t1".into(),
+            workspace_id: "w1".into(),
+            number: 1,
+            label: "main".into(),
+            custom_label: false,
+            zoomed: true,
+            focused: true,
+            agent_status: crate::api::schema::AgentStatus::Idle,
+            foreground_command: Some("nvim".into()),
+            activity: true,
+            bell: true,
+        }],
+        panes: Vec::new(),
+        agents: Vec::new(),
+        commands: Vec::new(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1773,6 +1848,37 @@ pub fn check_client_version(client_version: u32) -> VersionCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apollo_fields_round_trip_bincode() {
+        let msg = ServerMessage::ClientShellSnapshot(Box::new(apollo_snapshot_fixture()));
+        let encoded = bincode::serde::encode_to_vec(&msg, bincode::config::standard()).unwrap();
+        let (decoded, _): (ServerMessage, _) =
+            bincode::serde::decode_from_slice(&encoded, bincode::config::standard()).unwrap();
+        assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn apollo_fields_default_when_absent_from_json() {
+        let mut value = serde_json::to_value(apollo_snapshot_fixture()).unwrap();
+        value.as_object_mut().unwrap().remove("tab_bar_left");
+        for key in ["foreground_command", "activity", "bell"] {
+            value["tabs"][0].as_object_mut().unwrap().remove(key);
+        }
+        for key in ["fg", "bg", "bold", "prefix_only"] {
+            value["tab_bar_right"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+        }
+        let decoded: ClientShellSnapshot = serde_json::from_value(value).unwrap();
+        assert!(decoded.tab_bar_left.is_empty());
+        assert_eq!(decoded.tabs[0].foreground_command, None);
+        assert!(!decoded.tabs[0].activity && !decoded.tabs[0].bell);
+        let segment = &decoded.tab_bar_right[0];
+        assert_eq!((segment.fg.as_deref(), segment.bg.as_deref()), (None, None));
+        assert!(!segment.bold && !segment.prefix_only);
+    }
 
     #[test]
     fn graphics_bulk_codec_preserves_legacy_wire_and_json() {
@@ -2810,9 +2916,14 @@ mod tests {
             focused_workspace_id: Some("w1".into()),
             focused_tab_id: Some("w1:t1".into()),
             focused_pane_id: Some("w1:p1".into()),
+            tab_bar_left: Vec::new(),
             tab_bar_right: vec![ClientShellTabStatusSegment {
                 text: "host".into(),
                 accent: false,
+                fg: None,
+                bg: None,
+                bold: false,
+                prefix_only: false,
             }],
             tab_bar_right_separator: " · ".into(),
             agent_view_label: None,
@@ -2840,6 +2951,9 @@ mod tests {
                 zoomed: false,
                 focused: true,
                 agent_status: crate::api::schema::AgentStatus::Idle,
+                foreground_command: None,
+                activity: false,
+                bell: false,
             }],
             panes: vec![ClientShellPane {
                 pane_id: "w1:p1".into(),

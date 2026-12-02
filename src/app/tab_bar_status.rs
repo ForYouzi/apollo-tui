@@ -10,7 +10,7 @@ use std::{
 use tokio::io::AsyncReadExt;
 
 use super::{state::TabBarStatusSegment, App};
-use crate::config::TabBarRightEntryConfig;
+use crate::config::{TabBarEntryConfig, TabBarRightEntryConfig};
 
 const DATETIME_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_COMMAND_LINE_BYTES: usize = 4096;
@@ -44,7 +44,7 @@ impl Drop for TabBarCommandRuntime {
 impl App {
     pub(super) fn configure_tab_bar_status(
         &mut self,
-        entries: &[TabBarRightEntryConfig],
+        entries: &[TabBarEntryConfig],
         separator: &str,
     ) {
         self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
@@ -58,7 +58,7 @@ impl App {
             .iter()
             .take(crate::config::MAX_TAB_BAR_RIGHT_ENTRIES)
         {
-            match entry {
+            match &entry.kind {
                 TabBarRightEntryConfig::Zoom => {
                     self.state.tab_bar_right.push(TabBarStatusSegment::Zoom);
                 }
@@ -115,6 +115,7 @@ impl App {
                         task: None,
                     });
                 }
+                TabBarRightEntryConfig::Session | TabBarRightEntryConfig::Prefix { .. } => continue,
             }
         }
 
@@ -688,14 +689,16 @@ mod tests {
                 command: MULTILINE_COMMAND.into(),
                 interval_seconds: 5,
                 timeout_seconds: 2,
-            }],
+            }
+            .into()],
             " ",
         );
         let stale_generation = app.tab_bar_status_generation;
         app.configure_tab_bar_status(
             &[TabBarRightEntryConfig::Text {
                 text: "fresh".into(),
-            }],
+            }
+            .into()],
             " ",
         );
 
@@ -723,7 +726,8 @@ mod tests {
                 command,
                 interval_seconds: 5,
                 timeout_seconds: 20,
-            }],
+            }
+            .into()],
             " ",
         );
         app.handle_tab_bar_status_tasks(std::time::Instant::now());
@@ -741,7 +745,8 @@ mod tests {
         app.configure_tab_bar_status(
             &[TabBarRightEntryConfig::Text {
                 text: "reloaded".into(),
-            }],
+            }
+            .into()],
             " ",
         );
 
@@ -769,7 +774,8 @@ mod tests {
                 command: MULTILINE_COMMAND.into(),
                 interval_seconds: 5,
                 timeout_seconds: 2,
-            }],
+            }
+            .into()],
             " ",
         );
 
@@ -787,7 +793,8 @@ mod tests {
         app.configure_tab_bar_status(
             &[TabBarRightEntryConfig::Datetime {
                 format: "%Y-%m-%d %H:%M:%S".into(),
-            }],
+            }
+            .into()],
             " ",
         );
         app.state.tab_bar_right[0] = TabBarStatusSegment::Text(None);

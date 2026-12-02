@@ -23,6 +23,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
         focused_workspace_id: Some("ws_1".into()),
         focused_tab_id: Some("tab_1".into()),
         focused_pane_id: Some("pane_1".into()),
+        tab_bar_left: Vec::new(),
         tab_bar_right: Vec::new(),
         tab_bar_right_separator: " ".into(),
         agent_view_label: None,
@@ -50,6 +51,9 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
             zoomed: false,
             focused: true,
             agent_status: AgentStatus::Idle,
+            foreground_command: None,
+            activity: false,
+            bell: false,
         }],
         panes: vec![ClientShellPane {
             pane_id: "pane_1".into(),

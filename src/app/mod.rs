@@ -911,7 +911,12 @@ impl App {
                 diagnostics.push(format!("{diagnostic}; keeping previous [ui] settings"));
             } else {
                 diagnostics.extend(config.ui.sound.diagnostics());
-                diagnostics.extend(crate::config::tab_bar_right_diagnostics(
+                diagnostics.extend(crate::config::tab_bar_diagnostics(
+                    "ui.tab_bar_left",
+                    &config.ui.tab_bar_left,
+                ));
+                diagnostics.extend(crate::config::tab_bar_diagnostics(
+                    "ui.tab_bar_right",
                     &config.ui.tab_bar_right,
                 ));
                 diagnostics.extend(crate::config::window_title_diagnostics(
@@ -1161,7 +1166,8 @@ mod tests {
                 command: "status".into(),
                 interval_seconds: 5,
                 timeout_seconds: 2,
-            }],
+            }
+            .into()],
             " ",
         );
         let generation = app.tab_bar_status_generation;
