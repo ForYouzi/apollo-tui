@@ -8,7 +8,6 @@ stays in the temp dir and never reaches the output.
 from __future__ import annotations
 
 import getpass
-import os
 import shutil
 import subprocess
 import tempfile
