@@ -1151,6 +1151,36 @@ fn host_hyperlinks_reload_switches_the_next_present() {
 }
 
 #[test]
+fn link_panes_map_each_pane_cwd_and_locality() {
+    let mut projected = snapshot();
+    projected.panes[0].cwd = Some("/repo/sub".into());
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("frame");
+    let hit = state.hits.panes[0].inner_rect;
+    assert_eq!(
+        state.link_panes(),
+        vec![crate::client::host_links::LinkPane {
+            inner: hit,
+            cwd: Some("/repo/sub".into()),
+            local: true,
+        }]
+    );
+
+    state.active_endpoint_id =
+        ClientEndpointId::Ssh(crate::client::endpoint::ProfileId::generate());
+    assert!(!state.link_panes()[0].local, "an SSH endpoint is remote");
+
+    state.active_endpoint_id = ClientEndpointId::Local;
+    state.config.keybinding_source = ClientShellKeybindingSource::RemoteLocal;
+    assert!(
+        !state.link_panes()[0].local,
+        "a remote-client/bridge process is never local"
+    );
+}
+
+#[test]
 fn every_configured_prefix_enters_prefix_mode() {
     let mut config = Config::default();
     config.keys.prefix =

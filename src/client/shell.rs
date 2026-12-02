@@ -22,6 +22,9 @@ mod graphics;
 mod input;
 mod input_source;
 mod link_hover;
+// shortcut: wired into the frame writer in T10; drop this allow there.
+#[cfg_attr(not(test), allow(dead_code))]
+mod link_panes;
 mod mobile;
 mod mouse;
 mod notification_policy;
