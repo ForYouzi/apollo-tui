@@ -8,9 +8,6 @@
 //! Only stock herdr 0.9.5 wire fields are read, so apollo works against a
 //! stock server.
 
-// shortcut: the tab row reads this from T14 on; drop the allow there.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::BTreeMap;
 
 use ratatui::style::{Color, Modifier, Style};

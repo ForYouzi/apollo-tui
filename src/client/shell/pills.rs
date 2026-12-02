@@ -3,9 +3,6 @@
 //! fg, bg or bold set is styled and gets the tab caps; others keep the stock
 //! status look. Nothing here needs a server change.
 
-// shortcut: the tab row reads this from T14 on; drop the allow there.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -55,14 +52,17 @@ impl Pill {
         }
     }
 
-    /// The stock look: zoom and prefix take the accent like the stock zoom
-    /// segment; the rest take the plain status colours.
+    /// The stock look: zoom takes the stock zoom segment's bold accent, prefix
+    /// the plain accent; the rest take the plain status colours.
     fn stock_style(&self, palette: &Palette) -> Style {
         match self.kind {
-            ApolloPillKind::Zoom | ApolloPillKind::Prefix => Style::default()
+            ApolloPillKind::Zoom => Style::default()
                 .fg(palette.accent_foreground())
                 .bg(palette.accent)
                 .add_modifier(Modifier::BOLD),
+            ApolloPillKind::Prefix => Style::default()
+                .fg(palette.accent_foreground())
+                .bg(palette.accent),
             ApolloPillKind::Session | ApolloPillKind::Datetime | ApolloPillKind::Text => {
                 Style::default().fg(palette.overlay1).bg(palette.panel_bg)
             }
@@ -118,6 +118,22 @@ pub(crate) struct PillContext<'a> {
     pub(crate) prefix: bool,
     pub(crate) now: Option<time::PrimitiveDateTime>,
     pub(crate) zoomed: bool,
+}
+
+impl<'a> PillContext<'a> {
+    /// Every pill at its widest: PREFIX shown, zoomed, a clock. Sides reserve
+    /// this, so a clock tick or a prefix toggle never moves the tabs.
+    pub(crate) fn widest(session: &'a str) -> Self {
+        let (year, month, day) = WIDEST_TIME;
+        Self {
+            session,
+            prefix: true,
+            now: time::Date::from_calendar_date(year, month, day)
+                .and_then(|date| date.with_hms(23, 59, 59))
+                .ok(),
+            zoomed: true,
+        }
+    }
 }
 
 /// The session pill's name: the named session, else herdr's default name.

@@ -117,6 +117,8 @@ pub(super) struct ShellHitMap {
     pub(super) mobile_max_scroll: usize,
     pub(super) global_launcher: Rect,
     pub(super) notification_toast: Rect,
+    /// The PREFIX pill cells the tab row drew; empty when none is drawn.
+    pub(super) tab_bar_prefix: Rect,
     pub(super) global_menu_rows: Vec<(Rect, usize)>,
     pub(super) context_menu_rows: Vec<(Rect, usize)>,
     pub(super) overlay_primary: Rect,
@@ -897,12 +899,17 @@ pub(crate) struct ClientShellState {
     pub(super) mobile_switcher_suspended: bool,
     pub(super) reveal_focused_tab: bool,
     pub(super) last_tab_bar_width: Option<u16>,
+    /// Left and right side widths at the last compose. A change resizes the
+    /// tab strip, so the focused tab is revealed again.
+    pub(super) last_tab_bar_status_widths: Option<(u16, u16)>,
     pub(super) last_composed_size: Option<(u16, u16)>,
     pub(super) last_composed_at: Option<std::time::Instant>,
     pub(super) selection_repaint_deadline: Option<std::time::Instant>,
     /// Local time the clock pills show; read once a second, only while a
     /// datetime pill exists.
     pub(super) pill_clock: Option<time::PrimitiveDateTime>,
+    /// The session pill's name, read once at startup.
+    pub(super) session_name: String,
     pub(super) pill_clock_deadline: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
@@ -1075,10 +1082,12 @@ impl ClientShellState {
             mobile_switcher_suspended: false,
             reveal_focused_tab: true,
             last_tab_bar_width: None,
+            last_tab_bar_status_widths: None,
             last_composed_size: None,
             last_composed_at: None,
             selection_repaint_deadline: None,
             pill_clock: None,
+            session_name: super::pills::session_label(crate::session::active_name()),
             pill_clock_deadline: None,
             hits: ShellHitMap::default(),
             endpoints: vec![local_endpoint()],
@@ -1265,6 +1274,7 @@ impl ClientShellState {
         self.mobile_switcher_suspended = false;
         self.reveal_focused_tab = true;
         self.last_tab_bar_width = None;
+        self.last_tab_bar_status_widths = None;
         self.last_composed_size = None;
         self.last_composed_at = None;
         self.selection_repaint_deadline = None;
@@ -1419,6 +1429,7 @@ impl ClientShellState {
                 self.mode = ClientShellMode::Terminal;
             }
         }
+        let look = &self.config.tab_look;
         let tab_layout_changed = self.snapshot.as_deref().is_none_or(|current| {
             current.tabs.len() != snapshot.tabs.len()
                 || current
@@ -1430,8 +1441,13 @@ impl ClientShellState {
                             || left.workspace_id != right.workspace_id
                             || left.label != right.label
                             || left.zoomed != right.zoomed
+                            // A template name follows cwds; only a width
+                            // change moves the tabs, so attention alone keeps
+                            // a manual scroll.
+                            || look.width(left, current) != look.width(right, &snapshot)
                     })
-                || render::tab_bar_status_width(current) != render::tab_bar_status_width(&snapshot)
+                || render::tab_bar_status_widths(current, &self.config, &self.session_name)
+                    != render::tab_bar_status_widths(&snapshot, &self.config, &self.session_name)
         });
         if self
             .snapshot

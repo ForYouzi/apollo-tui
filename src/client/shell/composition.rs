@@ -77,6 +77,12 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
+            pills: super::pills::PillContext {
+                session: &self.session_name,
+                prefix: self.mode == ClientShellMode::Prefix,
+                now: self.pill_clock,
+                zoomed: false,
+            },
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -190,6 +196,17 @@ impl ClientShellState {
             self.last_tab_bar_width = Some(layout.tab_bar.width);
             self.reveal_focused_tab = true;
         }
+        let status_widths =
+            render::tab_bar_status_widths(snapshot, &self.config, &self.session_name);
+        if self.last_tab_bar_status_widths != Some(status_widths) {
+            self.last_tab_bar_status_widths = Some(status_widths);
+            self.reveal_focused_tab = true;
+        }
+        let focused_tab_zoomed = snapshot
+            .tabs
+            .iter()
+            .find(|tab| Some(&tab.tab_id) == snapshot.focused_tab_id.as_ref())
+            .is_some_and(|tab| tab.zoomed);
         let tab_drag_insert_index = match &self.chrome_drag {
             Some(ClientChromeDrag::Tab { insert_index, .. }) => *insert_index,
             _ => None,
@@ -233,6 +250,12 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
+                pills: super::pills::PillContext {
+                    session: &self.session_name,
+                    prefix: self.mode == ClientShellMode::Prefix,
+                    now: self.pill_clock,
+                    zoomed: focused_tab_zoomed,
+                },
             },
         );
         self.hits.panes = surface

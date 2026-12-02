@@ -626,3 +626,501 @@ fn startup_and_reload_set_the_pills() {
     shell.apply_live_config(&Config::default(), &[], &[]);
     assert_eq!(shell.pills, super::super::pills::PillBar::default());
 }
+
+// ---- T14: the tab row draws the look and the pills ----
+
+fn numbered_snapshot(count: usize, focused: usize) -> ClientShellSnapshot {
+    let mut projected = snapshot();
+    projected.tabs = (1..=count)
+        .map(|number| ClientShellTab {
+            focused: number == focused,
+            ..tab(number, &format!("tab {number}"))
+        })
+        .collect();
+    let focused_id = format!("tab_{focused}");
+    projected.focused_tab_id = Some(focused_id.clone());
+    projected.workspaces[0].active_tab_id = focused_id;
+    projected
+}
+
+/// A shell on `config` at 106x24, session `apollo`, clock at 09:05.
+fn row_state(config: &Config, projected: ClientShellSnapshot) -> ClientShellState {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(config));
+    state.session_name = "apollo".into();
+    state.pill_clock = Some(local_at(9, 5, 0));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state
+}
+
+fn look_state(look: TabLook, projected: ClientShellSnapshot) -> ClientShellState {
+    let mut state = row_state(&Config::default(), projected);
+    state.config.tab_look = look;
+    state
+}
+
+fn compose_row(state: &mut ClientShellState) -> (FrameData, Rect) {
+    let frame = state.compose(106, 24).expect("tab row frame").frame;
+    (frame, state.layout(106, 24).tab_bar)
+}
+
+fn hit(state: &ClientShellState, tab_id: &str) -> Rect {
+    state
+        .hits
+        .tabs
+        .iter()
+        .find(|(_, id)| id == tab_id)
+        .unwrap_or_else(|| panic!("{tab_id} has a hit"))
+        .0
+}
+
+fn tab_rects(state: &ClientShellState) -> Vec<Rect> {
+    state.hits.tabs.iter().map(|(rect, _)| *rect).collect()
+}
+
+fn text(frame: &FrameData, rect: Rect) -> String {
+    frame_rows(frame)[rect.y as usize]
+        .chars()
+        .skip(rect.x as usize)
+        .take(rect.width as usize)
+        .collect()
+}
+
+fn cell(frame: &FrameData, x: u16, y: u16) -> ratatui::buffer::Cell {
+    frame.to_ratatui_buffer().expect("frame buffer")[(x, y)].clone()
+}
+
+#[test]
+fn tab_row_separator_moves_tab_2_three_columns_later() {
+    let (mut stock, mut wide) = (
+        look_state(TabLook::default(), numbered_snapshot(3, 1)),
+        look_state(
+            TabLook {
+                separator: " | ".into(),
+                ..TabLook::default()
+            },
+            numbered_snapshot(3, 1),
+        ),
+    );
+    compose_row(&mut stock);
+    let (frame, _) = compose_row(&mut wide);
+    assert_eq!(hit(&stock, "tab_2").x, hit(&stock, "tab_1").right() + 1);
+    assert_eq!(hit(&wide, "tab_1"), hit(&stock, "tab_1"));
+    assert_eq!(
+        hit(&wide, "tab_2").x,
+        hit(&wide, "tab_1").right() + 3,
+        "tab 2 hit x"
+    );
+    let gap = Rect::new(hit(&wide, "tab_1").right(), hit(&wide, "tab_1").y, 3, 1);
+    assert_eq!(text(&frame, gap), " | ");
+}
+
+#[test]
+fn tab_row_hits_include_caps_and_skip_separators() {
+    let apollo = TabLook {
+        label: Some(" {number}:{name} ".into()),
+        caps: Some(["<".into(), ">".into()]),
+        separator: " | ".into(),
+        ..TabLook::default()
+    };
+    for (name, look, gap) in [("stock", TabLook::default(), 1), ("apollo", apollo, 3)] {
+        let caps = look.caps.is_some();
+        let mut state = look_state(look, numbered_snapshot(3, 2));
+        let (frame, _) = compose_row(&mut state);
+        let rects = tab_rects(&state);
+        assert_eq!(rects.len(), 3, "{name}");
+        for pair in rects.windows(2) {
+            assert_eq!(pair[1].x, pair[0].right() + gap, "{name}: separator width");
+        }
+        if caps {
+            for rect in &rects {
+                assert_eq!(
+                    cell(&frame, rect.x, rect.y).symbol(),
+                    "<",
+                    "{name}: cap in hit"
+                );
+                assert_eq!(cell(&frame, rect.right() - 1, rect.y).symbol(), ">");
+            }
+            assert_eq!(text(&frame, rects[1]), "< 2:repo #2 >");
+        }
+    }
+}
+
+#[test]
+fn tab_row_separator_is_only_between_tabs_and_keeps_the_plus_gap() {
+    let look = TabLook {
+        separator: " || ".into(),
+        ..TabLook::default()
+    };
+    let mut state = look_state(look, numbered_snapshot(1, 1));
+    let (frame, bar) = compose_row(&mut state);
+    let rect = hit(&state, "tab_1");
+    assert_eq!(state.hits.new_tab, Rect::new(rect.right() + 1, bar.y, 3, 1));
+    assert_eq!(text(&frame, state.hits.new_tab), " + ");
+    assert!(!text(&frame, bar).contains('|'), "{:?}", text(&frame, bar));
+}
+
+#[test]
+fn tab_row_new_tab_button_false_has_no_plus_hit() {
+    for count in [2, 12] {
+        let look = TabLook {
+            new_tab_button: false,
+            ..TabLook::default()
+        };
+        let mut state = look_state(look, numbered_snapshot(count, 1));
+        let (frame, bar) = compose_row(&mut state);
+        assert_eq!(state.hits.new_tab, Rect::default(), "{count} tabs");
+        assert!(
+            !text(&frame, bar).contains('+'),
+            "{count}: {:?}",
+            text(&frame, bar)
+        );
+        if count == 12 {
+            assert_eq!(state.hits.tab_scroll_right.right(), bar.right());
+        }
+    }
+}
+
+#[test]
+fn tab_row_overflow_arrows_with_caps_and_separator() {
+    let look = TabLook {
+        label: Some(" {number} ".into()),
+        caps: Some(["<".into(), ">".into()]),
+        separator: " | ".into(),
+        ..TabLook::default()
+    };
+    let projected = numbered_snapshot(30, 20);
+    let focused_width = look.width(&projected.tabs[19], &projected);
+    let mut state = look_state(look, projected);
+    let (frame, _) = compose_row(&mut state);
+    let (left, right) = (state.hits.tab_scroll_left, state.hits.tab_scroll_right);
+    assert_eq!(
+        (text(&frame, left), text(&frame, right)),
+        (" < ".into(), " > ".into())
+    );
+    assert_eq!(
+        hit(&state, "tab_20").width,
+        focused_width,
+        "the focused tab fits"
+    );
+    let rects = tab_rects(&state);
+    for pair in rects.windows(2) {
+        assert_eq!(pair[1].x, pair[0].right() + 3);
+    }
+    assert!(rects.iter().all(|rect| rect.right() <= right.x));
+}
+
+fn text_pill(text: &str) -> crate::config::ApolloPillConfig {
+    crate::config::ApolloPillConfig {
+        kind: crate::config::ApolloPillKind::Text,
+        text: Some(text.into()),
+        format: None,
+        fg: None,
+        bg: None,
+        bold: None,
+        pad: 0,
+    }
+}
+
+fn server_segment(text: &str) -> crate::protocol::ClientShellTabStatusSegment {
+    crate::protocol::ClientShellTabStatusSegment {
+        text: text.into(),
+        accent: false,
+    }
+}
+
+#[test]
+fn tab_row_apollo_right_pills_replace_the_server_segments() {
+    let mut projected = numbered_snapshot(2, 1);
+    projected.tab_bar_right = vec![server_segment("server-seg")];
+    let mut stock = row_state(&Config::default(), projected.clone());
+    let (frame, bar) = compose_row(&mut stock);
+    assert!(text(&frame, bar).ends_with("server-seg"));
+
+    for (right, want) in [(vec![text_pill("mine")], "mine"), (Vec::new(), "")] {
+        let mut config = Config::default();
+        config.apollo.ui.tab_bar_right = Some(right);
+        let mut state = row_state(&config, projected.clone());
+        let (frame, bar) = compose_row(&mut state);
+        let row = text(&frame, bar);
+        assert!(!row.contains("server-seg"), "{row:?}");
+        assert!(row.trim_end().ends_with(want), "{row:?}");
+    }
+}
+
+#[test]
+fn tab_row_left_pills_reserve_the_left_edge() {
+    let mut config = Config::default();
+    config.apollo.ui.tab_caps = Some(["<".into(), ">".into()]);
+    config.apollo.ui.tab_bar_left = vec![crate::config::ApolloPillConfig {
+        kind: crate::config::ApolloPillKind::Session,
+        pad: 1,
+        bg: Some("#fabd2f".into()),
+        ..text_pill("")
+    }];
+    let mut state = row_state(&config, numbered_snapshot(2, 1));
+    let (frame, bar) = compose_row(&mut state);
+    let pill = Rect::new(bar.x, bar.y, 10, 1);
+    assert_eq!(text(&frame, pill), "< apollo >");
+    assert_eq!(
+        hit(&state, "tab_1").x,
+        pill.right() + 1,
+        "tabs start one cell after the left pills"
+    );
+}
+
+#[test]
+fn tab_row_status_width_change_reveals_the_focused_tab() {
+    let mut config = Config::default();
+    config.apollo.ui.tab_bar_left = vec![crate::config::ApolloPillConfig {
+        kind: crate::config::ApolloPillKind::Session,
+        ..text_pill("")
+    }];
+    let mut state = row_state(&config, numbered_snapshot(12, 7));
+    compose_row(&mut state);
+    let revealed = state.tab_scroll;
+    assert!(revealed > 0, "tab 7 is revealed");
+    state.tab_scroll = 0;
+    compose_row(&mut state);
+    assert_eq!(state.tab_scroll, 0, "a manual scroll stays");
+    state.session_name = "a-much-longer-session".into();
+    compose_row(&mut state);
+    assert!(
+        state.tab_scroll > 0,
+        "a left width change reveals the focused tab again"
+    );
+}
+
+/// Case name, look, snapshot edit, and whether the focused tab is revealed.
+type RevealCase = (
+    &'static str,
+    fn() -> TabLook,
+    fn(&mut ClientShellSnapshot),
+    bool,
+);
+
+#[test]
+fn tab_row_default_look_keeps_manual_scroll_when_only_attention_changes() {
+    let edits: [RevealCase; 6] = [
+        ("stock: revision only", TabLook::default, |_| {}, false),
+        (
+            "stock: attention",
+            TabLook::default,
+            |s| s.tabs[1].agent_status = AgentStatus::Working,
+            false,
+        ),
+        (
+            "stock: label",
+            TabLook::default,
+            |s| s.tabs[1].label = "x".into(),
+            true,
+        ),
+        (
+            "name: attention",
+            || TabLook {
+                label: Some("{name}".into()),
+                ..TabLook::default()
+            },
+            |s| s.tabs[1].agent_status = AgentStatus::Blocked,
+            false,
+        ),
+        (
+            "name: a cd changes the width",
+            || TabLook {
+                label: Some("{name}".into()),
+                ..TabLook::default()
+            },
+            |s| s.panes[0].cwd = Some("/srv/longer-folder".into()),
+            true,
+        ),
+        (
+            "name: a cd keeps the width",
+            || TabLook {
+                label: Some("{name}".into()),
+                ..TabLook::default()
+            },
+            |s| s.panes[0].cwd = Some("/srv/epor".into()),
+            false,
+        ),
+    ];
+    for (name, look, edit, reveals) in edits {
+        let mut projected = numbered_snapshot(3, 1);
+        projected.panes[0].tab_id = "tab_1".into();
+        let mut state = look_state(look(), projected.clone());
+        compose_row(&mut state);
+        state.reveal_focused_tab = false;
+        projected.revision = 2;
+        edit(&mut projected);
+        state.set_snapshot(Box::new(projected));
+        assert_eq!(state.reveal_focused_tab, reveals, "{name}");
+    }
+}
+
+#[test]
+fn tab_row_clock_tick_and_prefix_toggle_do_not_reflow() {
+    let config = dot_configs_config();
+    let mut top = config;
+    top.ui.tab_bar_position = TabBarPositionConfig::Top;
+    let mut state = row_state(&top, numbered_snapshot(30, 20));
+    compose_row(&mut state);
+    let before = (tab_rects(&state), state.tab_scroll);
+    state.pill_clock = Some(local_at(12, 34, 0));
+    compose_row(&mut state);
+    assert_eq!((tab_rects(&state), state.tab_scroll), before, "clock tick");
+    state.mode = ClientShellMode::Prefix;
+    compose_row(&mut state);
+    assert_eq!((tab_rects(&state), state.tab_scroll), before, "PREFIX on");
+    state.mode = ClientShellMode::Terminal;
+    compose_row(&mut state);
+    assert_eq!((tab_rects(&state), state.tab_scroll), before, "PREFIX off");
+}
+
+#[test]
+fn tab_row_attention_styles_unfocused_tabs_only() {
+    let mut projected = numbered_snapshot(3, 1);
+    projected.tabs[0].agent_status = AgentStatus::Blocked;
+    projected.tabs[1].agent_status = AgentStatus::Working;
+    projected.tabs[2].agent_status = AgentStatus::Blocked;
+    let mut state = row_state(&dot_configs_config(), projected);
+    let frame = state.compose(120, 20).expect("frame").frame;
+    let rgb = |hex: u32| Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    let body = |tab_id: &str| {
+        let rect = hit(&state, tab_id);
+        let body = cell(&frame, rect.x + 1, rect.y);
+        let cap = cell(&frame, rect.x, rect.y);
+        (body.fg, body.bg, body.modifier, cap.fg)
+    };
+    assert_eq!(
+        body("tab_1"),
+        (rgb(0x141617), rgb(0x83a598), Modifier::BOLD, rgb(0x83a598)),
+        "active wins over the bell"
+    );
+    assert_eq!(
+        body("tab_2"),
+        (rgb(0xfb4934), rgb(0x141617), Modifier::BOLD, rgb(0x141617)),
+        "Working: activity"
+    );
+    assert_eq!(
+        body("tab_3"),
+        (rgb(0x141617), rgb(0xfb4934), Modifier::BOLD, rgb(0xfb4934)),
+        "Blocked: bell"
+    );
+}
+
+/// The full visual target: the exact dot-configs config at 120x20, session
+/// `apollo`, clock 09:05; tab 1 runs claude, tab 2 is renamed "fix login",
+/// tab 3 is a plain shell, all in `/tmp/demo/apollo-tui`.
+pub(super) fn full_target(prefix: bool) -> (ClientShellState, FrameData) {
+    let mut projected = snapshot();
+    projected.workspaces[0].label = "1".into();
+    projected.tabs = vec![
+        ClientShellTab {
+            focused: true,
+            ..tab(1, "1")
+        },
+        ClientShellTab {
+            custom_label: true,
+            ..tab(2, "fix login")
+        },
+        tab(3, "3"),
+    ];
+    let demo = Some("/tmp/demo/apollo-tui");
+    projected.panes = vec![
+        pane("p1", "tab_1", demo, true),
+        pane("p2", "tab_2", demo, false),
+        pane("p3", "tab_3", demo, false),
+    ];
+    projected.agents = vec![agent("p1", "tab_1", "claude")];
+    projected.focused_pane_id = Some("p1".into());
+    let mut state = row_state(&dot_configs_config(), projected);
+    if prefix {
+        state.mode = ClientShellMode::Prefix;
+    }
+    let frame = state.compose(120, 20).expect("full target frame").frame;
+    (state, frame)
+}
+
+/// One expected cell: symbol, fg, bg, bold.
+type Want = (String, Color, Color, bool);
+
+pub(super) fn want_row(prefix: bool) -> Vec<Want> {
+    let rgb = |hex: u32| Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    let (chrome, yellow, blue, dim, muted) = (
+        rgb(0x141617),
+        rgb(0xfabd2f),
+        rgb(0x83a598),
+        rgb(0x928374),
+        rgb(0xd5c4a1),
+    );
+    let overlay0 = dim;
+    let mut row: Vec<Want> = Vec::new();
+    let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
+        row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
+    };
+    let pill = |put: &mut dyn FnMut(&str, Color, Color, bool), body: &str, fg, bg, bold| {
+        put("\u{e0ba}", bg, chrome, false);
+        put(body, fg, bg, bold);
+        put("\u{e0bc}", bg, chrome, false);
+    };
+    pill(&mut put, " apollo ", chrome, yellow, true);
+    put(" ", Color::Reset, chrome, false);
+    pill(&mut put, " \u{f0e7} apollo-tui #1 ", chrome, blue, true);
+    put(" ", Color::Reset, chrome, false);
+    pill(&mut put, " \u{f120} fix login #2 ", dim, chrome, false);
+    put(" ", Color::Reset, chrome, false);
+    pill(&mut put, " \u{f120} apollo-tui #3 ", dim, chrome, false);
+    let used = row.len();
+    let right = if prefix { 18 } else { 9 };
+    let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
+        row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
+    };
+    put(&" ".repeat(120 - used - right), Color::Reset, chrome, false);
+    if prefix {
+        pill(&mut put, "PREFIX", muted, chrome, false);
+        put(" ", overlay0, chrome, false);
+    }
+    pill(&mut put, " 09:05 ", muted, chrome, false);
+    row
+}
+
+pub(super) fn got_row(frame: &FrameData, y: u16) -> Vec<Want> {
+    let buffer = frame.to_ratatui_buffer().expect("frame buffer");
+    (0..frame.width)
+        .map(|x| {
+            let cell = &buffer[(x, y)];
+            (
+                cell.symbol().to_owned(),
+                cell.fg,
+                cell.bg,
+                cell.modifier.contains(Modifier::BOLD),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn assert_row(got: &[Want], want: &[Want]) {
+    let symbols = |row: &[Want]| row.iter().map(|cell| cell.0.as_str()).collect::<String>();
+    assert_eq!(symbols(got), symbols(want), "bottom row text");
+    for (x, (got, want)) in got.iter().zip(want).enumerate() {
+        assert_eq!(got, want, "cell {x}");
+    }
+    assert_eq!(got.len(), want.len());
+}
+
+#[test]
+fn full_target_bottom_row_prefix_off() {
+    let (state, frame) = full_target(false);
+    let bar = state.layout(120, 20).tab_bar;
+    assert_eq!(bar, Rect::new(0, 19, 120, 1), "bottom bar, no sidebar");
+    assert_row(&got_row(&frame, 19), &want_row(false));
+    assert_eq!(
+        tab_rects(&state),
+        [
+            Rect::new(11, 19, 19, 1),
+            Rect::new(31, 19, 18, 1),
+            Rect::new(50, 19, 19, 1)
+        ],
+        "hits are the drawn tabs, caps included"
+    );
+    assert_eq!(state.hits.new_tab, Rect::default());
+}
