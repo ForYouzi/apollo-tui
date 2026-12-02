@@ -338,6 +338,34 @@ esac
     expect(attempt("\0apollo \0" + "0.1.0\0 (herdr \0" + "0.9.5\0 0123456789ab)\0")).toBe(false);
   });
 
+  test.skipIf(process.platform === "win32")("a binary of the wrong arch fails the arch check on every target", () => {
+    const arch = step("build", "arch").run;
+    // Stub lipo/file report what the binary claims to be; its identity is always right.
+    const reports: Record<string, { lipo: string; file: string }> = {
+      "aarch64-apple-darwin": { lipo: "arm64", file: "" },
+      "x86_64-apple-darwin": { lipo: "x86_64", file: "" },
+      "x86_64-unknown-linux-gnu": { lipo: "", file: "apollo: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV)" },
+      "aarch64-unknown-linux-gnu": { lipo: "", file: "apollo: ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV)" },
+    };
+    const targets = Object.keys(reports);
+    const attempt = (target: string, claims: string) =>
+      withDir((dir) => {
+        const stubs = join(dir, "stubs");
+        mkdirSync(stubs);
+        writeFileSync(join(stubs, "lipo"), `#!/bin/sh\necho '${reports[claims].lipo || "x86_64 arm64"}'\n`, { mode: 0o755 });
+        writeFileSync(join(stubs, "file"), `#!/bin/sh\necho '${reports[claims].file || "apollo: Mach-O 64-bit executable"}'\n`, { mode: 0o755 });
+        writeFileSync(join(dir, "apollo"), "bin\0APOLLO_IDENTITY=apollo 0.1.0 (herdr 0.9.5 0123456789ab)\0bin");
+        return run(arch, dir, { TARGET: target }, stubs).status === 0;
+      });
+    for (const target of targets) {
+      for (const claims of targets) expect(attempt(target, claims), `${target} built as ${claims}`).toBe(target === claims);
+    }
+    // A universal binary is not an arm64 binary.
+    expect(attempt("aarch64-apple-darwin", "x86_64-unknown-linux-gnu")).toBe(false);
+    // A target with no arch rule fails closed.
+    expect(attempt("riscv64gc-unknown-linux-gnu", "x86_64-unknown-linux-gnu")).toBe(false);
+  });
+
   test.skipIf(process.platform === "win32")("only the apollo binary is zipped", () => {
     withDir((dir) => {
       for (const bin of ["apollo", "herdr"]) writeFileSync(join(dir, bin), "bin\n", { mode: 0o755 });

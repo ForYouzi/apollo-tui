@@ -217,6 +217,7 @@ jobs:
 
       # The binary must be for this platform's arch.
       - name: Check binary arch
+        id: arch
         run: |
           case "$TARGET" in
             aarch64-apple-darwin) want=arm64 ;;
