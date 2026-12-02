@@ -1,5 +1,8 @@
 use super::*;
 
+/// Appended to the local endpoint banner when stock's only issue is `[apollo]`.
+const APOLLO_SECTION_ANNOTATION: &str = " ([apollo] is apollo's section; stock herdr ignores it)";
+
 pub(super) fn merged_config_diagnostic(
     local: Option<&str>,
     endpoint: Option<&str>,
@@ -48,10 +51,34 @@ impl ClientShellState {
         self.local_config_diagnostic = diagnostic;
         self.config_diagnostic = merged_config_diagnostic(
             self.local_config_diagnostic.as_deref(),
-            self.snapshot
-                .as_deref()
-                .and_then(|snapshot| snapshot.config_diagnostic.as_deref()),
+            self.visible_endpoint_config_diagnostic(
+                self.snapshot
+                    .as_deref()
+                    .and_then(|snapshot| snapshot.config_diagnostic.as_deref()),
+            )
+            .as_deref(),
         );
+    }
+
+    /// The endpoint banner to show; it is never hidden. A stock summary looks
+    /// the same for `[apollo]` alone and for `[apollo]` plus a real warning,
+    /// so apollo only annotates it: on the local endpoint, when it is exactly
+    /// the summary a stock server prints for a config whose sole issue is
+    /// `[apollo]`. That expected summary is `None` in a remote client or
+    /// bridge process, so those show it unchanged.
+    pub(super) fn visible_endpoint_config_diagnostic<'a>(
+        &self,
+        endpoint: Option<&'a str>,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        let endpoint = endpoint?;
+        let annotate = crate::brand::IS_APOLLO
+            && self.active_endpoint_id == ClientEndpointId::Local
+            && Some(endpoint) == self.config.apollo_annotated_endpoint_diagnostic.as_deref();
+        Some(if annotate {
+            format!("{endpoint}{APOLLO_SECTION_ANNOTATION}").into()
+        } else {
+            endpoint.into()
+        })
     }
 
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
@@ -97,7 +124,21 @@ impl ClientShellState {
     }
 
     pub(crate) fn reload_client_config(&mut self) {
-        match crate::config::load_live_config() {
+        self.apply_reloaded_client_config(crate::config::load_live_config_with_apollo_banner());
+    }
+
+    /// Apply one live load. `apollo_banner` was computed from the same text
+    /// the load parsed, so the annotation can never follow a later file.
+    pub(crate) fn apply_reloaded_client_config(
+        &mut self,
+        (loaded, apollo_banner): (
+            Result<crate::config::LoadedConfig, Vec<String>>,
+            Option<String>,
+        ),
+    ) {
+        self.config
+            .set_apollo_annotated_endpoint_diagnostic(apollo_banner);
+        match loaded {
             Ok(loaded) => {
                 let agent_panel_sort = self.config.agent_panel_sort;
                 let diagnostics = self.config.apply_live_config(
@@ -182,7 +223,27 @@ impl ClientShellConfig {
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
             startup_onboarding: false,
+            apollo_banner_local_process: false,
+            apollo_annotated_endpoint_diagnostic: None,
         }
+    }
+
+    /// apollo: allow annotating the local endpoint's `[apollo]`-only banner.
+    /// `local_process` is false in a remote client or bridge process;
+    /// `apollo_banner` comes from the same load as this config.
+    pub(crate) fn with_apollo_banner_check(
+        mut self,
+        local_process: bool,
+        apollo_banner: Option<String>,
+    ) -> Self {
+        self.apollo_banner_local_process = local_process;
+        self.set_apollo_annotated_endpoint_diagnostic(apollo_banner);
+        self
+    }
+
+    pub(super) fn set_apollo_annotated_endpoint_diagnostic(&mut self, banner: Option<String>) {
+        self.apollo_annotated_endpoint_diagnostic =
+            banner.filter(|_| crate::brand::IS_APOLLO && self.apollo_banner_local_process);
     }
 
     pub(crate) fn with_startup_config_diagnostic(mut self, diagnostic: Option<String>) -> Self {

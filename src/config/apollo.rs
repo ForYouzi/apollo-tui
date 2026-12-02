@@ -6,6 +6,11 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use super::theme::is_valid_color;
+
+/// Largest pill `pad`; wider values are clamped with a warning.
+pub const MAX_PILL_PAD: u16 = 16;
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ApolloConfig {
@@ -56,6 +61,51 @@ impl Default for ApolloUiConfig {
     }
 }
 
+impl ApolloUiConfig {
+    /// Value warnings, each naming its full `apollo.ui.*` key path. Bad
+    /// colours fall back to stock and out-of-range pads are clamped.
+    pub fn diagnostics(&self) -> Vec<String> {
+        let styles = [
+            ("active", &self.tab_style.active),
+            ("inactive", &self.tab_style.inactive),
+            ("activity", &self.tab_style.activity),
+            ("bell", &self.tab_style.bell),
+        ];
+        let style_colours = styles.into_iter().flat_map(|(name, style)| {
+            colour_diagnostics(&format!("apollo.ui.tab_style.{name}"), &style.fg, &style.bg)
+        });
+        let pills = self
+            .tab_bar_left
+            .iter()
+            .enumerate()
+            .map(|(index, pill)| (format!("apollo.ui.tab_bar_left[{index}]"), pill))
+            .chain(
+                self.tab_bar_right
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(index, pill)| (format!("apollo.ui.tab_bar_right[{index}]"), pill)),
+            );
+        let pill_diagnostics = pills.flat_map(|(path, pill)| {
+            colour_diagnostics(&path, &pill.fg, &pill.bg)
+                .into_iter()
+                .chain(pill.pad_diagnostic(&path))
+        });
+        style_colours.chain(pill_diagnostics).collect()
+    }
+}
+
+fn colour_diagnostics(path: &str, fg: &Option<String>, bg: &Option<String>) -> Vec<String> {
+    [("fg", fg), ("bg", bg)]
+        .into_iter()
+        .filter_map(|(field, value)| {
+            let value = value.as_deref()?;
+            (!is_valid_color(value))
+                .then(|| format!("{path}.{field} {value:?} is not a colour; using stock"))
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HostHyperlinksConfig {
@@ -75,7 +125,7 @@ pub enum LinkDetectConfig {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct ApolloTabStyles {
     pub active: ApolloTabStyle,
     pub inactive: ApolloTabStyle,
@@ -84,7 +134,7 @@ pub struct ApolloTabStyles {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct ApolloTabStyle {
     pub fg: Option<String>,
     pub bg: Option<String>,
@@ -92,7 +142,6 @@ pub struct ApolloTabStyle {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct ApolloPillConfig {
     #[serde(rename = "type")]
     pub kind: ApolloPillKind,
@@ -110,6 +159,30 @@ pub struct ApolloPillConfig {
     /// of dropping the section.
     #[serde(default)]
     pub pad: i64,
+}
+
+impl ApolloPillConfig {
+    /// `pad` clamped to `0..=MAX_PILL_PAD`.
+    pub fn clamped_pad(&self) -> u16 {
+        self.pad.clamp(0, i64::from(MAX_PILL_PAD)) as u16
+    }
+
+    fn pad_diagnostic(&self, path: &str) -> Option<String> {
+        let clamped = self.clamped_pad();
+        if self.pad > i64::from(MAX_PILL_PAD) {
+            Some(format!(
+                "{path}.pad {} is above {MAX_PILL_PAD}; clamped to {clamped}",
+                self.pad
+            ))
+        } else if self.pad < 0 {
+            Some(format!(
+                "{path}.pad {} is below 0; clamped to {clamped}",
+                self.pad
+            ))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -160,10 +233,79 @@ mod tests {
     }
 
     #[test]
-    fn tab_style_rejects_unknown_fields() {
-        let error = toml::from_str::<ApolloConfig>("[ui.tab_style.active]\nbolt = true\n")
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("bolt"), "{error}");
+    fn tab_style_ignores_unknown_fields() {
+        let parsed: ApolloConfig =
+            toml::from_str("[ui.tab_style.active]\nbolt = true\nbold = false\n").unwrap();
+        assert_eq!(parsed.ui.tab_style.active.bold, Some(false));
+    }
+
+    #[test]
+    fn pill_ignores_unknown_fields() {
+        let parsed: ApolloConfig =
+            toml::from_str("[ui]\ntab_bar_left = [{ type = \"session\", colour = \"red\" }]\n")
+                .unwrap();
+        assert_eq!(parsed.ui.tab_bar_left[0].kind, ApolloPillKind::Session);
+    }
+
+    fn ui(content: &str) -> ApolloUiConfig {
+        toml::from_str::<ApolloConfig>(content).unwrap().ui
+    }
+
+    #[test]
+    fn default_ui_has_no_diagnostics() {
+        assert!(ApolloUiConfig::default().diagnostics().is_empty());
+    }
+
+    #[test]
+    fn pill_pad_above_max_is_clamped_with_a_warning() {
+        let ui = ui("[ui]\ntab_bar_left = [{ type = \"session\", pad = 16 }, { type = \"zoom\", pad = 20 }]\n");
+        assert_eq!(
+            ui.diagnostics(),
+            vec!["apollo.ui.tab_bar_left[1].pad 20 is above 16; clamped to 16"]
+        );
+        assert_eq!(ui.tab_bar_left[1].clamped_pad(), 16);
+        assert_eq!(ui.tab_bar_left[0].clamped_pad(), 16);
+    }
+
+    #[test]
+    fn negative_pill_pad_is_clamped_to_zero_with_a_warning() {
+        let ui = ui("[ui]\ntab_bar_right = [{ type = \"prefix\", pad = -3 }]\n");
+        assert_eq!(
+            ui.diagnostics(),
+            vec!["apollo.ui.tab_bar_right[0].pad -3 is below 0; clamped to 0"]
+        );
+        assert_eq!(ui.tab_bar_right.as_ref().unwrap()[0].clamped_pad(), 0);
+    }
+
+    #[test]
+    fn kelvin_sign_colour_is_a_warning() {
+        let ui = ui("[ui.tab_style.active]\nfg = \"blac\u{212a}\"\n");
+        assert_eq!(
+            ui.diagnostics(),
+            vec!["apollo.ui.tab_style.active.fg \"blac\u{212a}\" is not a colour; using stock"]
+        );
+    }
+
+    #[test]
+    fn invalid_colours_name_their_key_path() {
+        let ui = ui(r##"
+[ui]
+tab_bar_left = [{ type = "session", fg = "#141617", bg = "blurple" }]
+tab_bar_right = [{ type = "datetime", fg = "nah" }]
+[ui.tab_style.active]
+fg = "nope"
+bg = "#83a598"
+[ui.tab_style.bell]
+bg = "#12"
+"##);
+        assert_eq!(
+            ui.diagnostics(),
+            vec![
+                "apollo.ui.tab_style.active.fg \"nope\" is not a colour; using stock",
+                "apollo.ui.tab_style.bell.bg \"#12\" is not a colour; using stock",
+                "apollo.ui.tab_bar_left[0].bg \"blurple\" is not a colour; using stock",
+                "apollo.ui.tab_bar_right[0].fg \"nah\" is not a colour; using stock",
+            ]
+        );
     }
 }
