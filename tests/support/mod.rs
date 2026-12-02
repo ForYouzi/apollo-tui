@@ -29,6 +29,10 @@ const CLIENT_MESSAGE_ENDPOINT_CONTROL: u32 = 20;
 pub mod apollo_env;
 pub use apollo_env::WithoutApolloEnv;
 
+#[path = "../../src/remote/test_fake_ssh.rs"]
+mod fake_ssh;
+pub use fake_ssh::*;
+
 pub fn isolate_herdr_test_process(command: &mut CommandBuilder) {
     command.env_remove("HERDR_STARTUP_CWD");
     command.env_remove("HERDR_SESSION");

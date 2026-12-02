@@ -6,6 +6,8 @@ mod restart_policy;
 mod saved;
 #[cfg(unix)]
 mod ssh_agent;
+#[cfg(all(test, unix))]
+pub(crate) mod test_fake_ssh;
 
 pub(crate) use args::*;
 pub(crate) use attach::*;
