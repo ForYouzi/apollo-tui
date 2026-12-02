@@ -35,6 +35,16 @@ impl Drop for SpawnedHerdr {
     fn drop(&mut self) {
         let pid = self.child.process_id();
         support::stop_spawned_herdr(&mut *self.child);
+        // Wait for the exit: a server saves its session as it exits, and a
+        // removed base must not be recreated by that save.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
         unregister_spawned_herdr_pid(pid);
     }
 }
@@ -46,13 +56,102 @@ fn test_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn unique_test_dir() -> PathBuf {
+/// A test base this test created exclusively, under a random name (the pid
+/// alone can match a stale dir from an earlier run). Drop waits until no
+/// server listens on a socket inside it, then removes only this dir.
+struct TestBase(PathBuf);
+
+impl std::ops::Deref for TestBase {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestBase {
+    fn drop(&mut self) {
+        // A server may still be shutting down (a live-handoff replacement is
+        // not our child) and saves its session into the base as it exits.
+        // Wait until nothing holds a file inside the base, then remove it;
+        // remove it again if a late writer recreated it. Nothing is signalled.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && base_in_use(&self.0) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        // A server that has already closed its files can still save its
+        // session once more while exiting, recreating the base. Remove the
+        // base until it has stayed gone for 3 s (at most 15 s).
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut gone_since: Option<Instant> = None;
+        while Instant::now() < deadline {
+            if self.0.exists() {
+                let _ = fs::remove_dir_all(&self.0);
+                gone_since = None;
+            } else if gone_since.get_or_insert_with(Instant::now).elapsed()
+                >= Duration::from_secs(3)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// Whether any other process holds a file below `dir` open, or any unix
+/// socket below it still accepts a connection.
+fn base_in_use(dir: &Path) -> bool {
+    if sockets_listening_under(dir) {
+        return true;
+    }
+    let Ok(output) = std::process::Command::new("lsof")
+        .arg("-t")
+        .arg("+D")
+        .arg(dir)
+        .output()
+    else {
+        return false; // no lsof: rely on the socket check and the re-remove
+    };
+    let own = std::process::id().to_string();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|pid| !pid.trim().is_empty() && pid.trim() != own)
+}
+
+/// Whether any unix socket below `dir` still accepts a connection.
+fn sockets_listening_under(dir: &Path) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if std::os::unix::fs::FileTypeExt::is_socket(&meta.file_type())
+                && UnixStream::connect(&path).is_ok()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn unique_test_dir() -> TestBase {
+    use std::hash::{BuildHasher, Hasher};
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    support::claim_test_dir(PathBuf::from(format!(
-        "/tmp/hlh-{}-{n}",
+    let suffix = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    TestBase(support::claim_test_dir(PathBuf::from(format!(
+        "/tmp/hlh-{}-{n}-{suffix:016x}",
         std::process::id()
-    )))
+    ))))
 }
 
 fn spawn_server(config_home: &Path, runtime_dir: &Path, api_socket: &Path) -> SpawnedHerdr {
@@ -437,7 +536,7 @@ fn pid_marker_waits_for_complete_line() {
     }
     fs::write(&marker, "READY 1234\n").unwrap();
     assert_eq!(wait_for_pid_marker(&marker, Duration::from_secs(1)), 1234);
-    fs::remove_dir_all(base).unwrap();
+    drop(base);
 }
 
 #[cfg(target_os = "linux")]
@@ -2103,4 +2202,41 @@ fn live_handoff_import_failure_rolls_back_old_server_at(failure_point: &str) {
 #[test]
 fn live_handoff_after_restored_failure_rolls_back_old_server() {
     live_handoff_import_failure_rolls_back_old_server_at("after_restored");
+}
+
+/// Test bases are claimed exclusively under a random name (not just the pid),
+/// so a stale dir from an earlier run with the same pid never collides, and
+/// each base removes only itself, after its server has exited.
+#[test]
+fn test_bases_are_unique_and_removed_after_their_server() {
+    let _lock = test_lock();
+    // A dir at the old pid-only name, as a stale run would leave it.
+    let stale = PathBuf::from(format!("/tmp/hlh-{}-0", std::process::id()));
+    let stale_created = fs::create_dir(&stale).is_ok();
+
+    let first = unique_test_dir();
+    let second = unique_test_dir();
+    assert_ne!(first.to_path_buf(), second.to_path_buf());
+    assert_ne!(first.to_path_buf(), stale);
+    let paths = [first.to_path_buf(), second.to_path_buf()];
+    drop(second);
+    drop(first);
+    assert!(paths.iter().all(|path| !path.exists()), "{paths:?}");
+    if stale_created {
+        assert!(stale.exists(), "a dir it did not claim was removed");
+        fs::remove_dir(&stale).unwrap();
+    }
+
+    // A server that saves its session on exit must not recreate the base.
+    let base = unique_test_dir();
+    let path = base.to_path_buf();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let api_socket = support::apollo_socket_path(&config_home, None);
+    let spawned = spawn_server(&config_home, &runtime_dir, &api_socket);
+    wait_for_socket(&api_socket, Duration::from_secs(10));
+    drop(spawned);
+    drop(base);
+    thread::sleep(Duration::from_secs(1));
+    assert!(!path.exists(), "{} came back after cleanup", path.display());
 }
