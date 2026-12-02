@@ -200,18 +200,28 @@ fn validate_running_server_compatibility(saved_federation: bool) -> io::Result<(
 ///   socket overrides, etc.), except inherited socket overrides are cleared when
 ///   this CLI invocation explicitly selected a session.
 ///
-/// Returns the PID of the spawned server process.
-pub fn spawn_server_daemon() -> io::Result<u32> {
+/// Returns the spawned server process.
+pub fn spawn_server_daemon() -> io::Result<SpawnedServer> {
     let exe = std::env::current_exe().map_err(|err| {
         io::Error::new(
             err.kind(),
             format!("failed to determine herdr executable path: {err}"),
         )
     })?;
+    let exe = crate::brand::server_exe_for_self(exe)?;
 
     info!(exe = %exe.display(), "spawning server daemon");
 
     let mut command = build_server_daemon_command(exe);
+    if crate::brand::IS_APOLLO {
+        // The PATH herdr may be a release build while apollo is a debug build
+        // (or the reverse); pin the sockets apollo waits on so both agree.
+        pin_server_sockets(
+            &mut command,
+            &crate::api::socket_path(),
+            &client_socket_path(),
+        );
+    }
 
     let pid =
         crate::platform::launch_server_daemon_command(&mut command).map_err(|err: io::Error| {
@@ -219,7 +229,89 @@ pub fn spawn_server_daemon() -> io::Result<u32> {
         })?;
     info!(pid, "server daemon spawned");
 
-    Ok(pid)
+    Ok(SpawnedServer {
+        pid,
+        #[cfg(windows)]
+        process: crate::platform::OwnedProcess::open(pid),
+    })
+}
+
+/// A server process this client started.
+pub struct SpawnedServer {
+    /// 0 when launchd started it: launchd reports no pid, so that server is
+    /// left running when it never becomes ready, as stock herdr does. Marking
+    /// it some other way would leak into every pane's environment.
+    pid: u32,
+    /// Opened at spawn, so the stop below can never hit a reused pid.
+    #[cfg(windows)]
+    process: Option<crate::platform::OwnedProcess>,
+}
+
+impl SpawnedServer {
+    /// Stops a server that never became ready: SIGTERM, then SIGKILL after 2s.
+    fn stop(&self) {
+        #[cfg(not(windows))]
+        use crate::platform::{process_exists, signal_processes, Signal};
+        let mut pids = Vec::new();
+        if self.pid != 0 {
+            pids.push(self.pid);
+        }
+        if pids.is_empty() {
+            return;
+        }
+        tracing::warn!(?pids, "stopping a herdr server that never became ready");
+        #[cfg(windows)]
+        {
+            // Windows has no graceful signal for a detached server. Only the
+            // handle opened at spawn is used: a bare pid may have been reused.
+            if let Some(process) = &self.process {
+                process.force_stop();
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            signal_processes(&pids, Signal::Terminate);
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while pids.iter().any(|pid| process_exists(*pid))
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(SOCKET_POLL_INTERVAL);
+            }
+            pids.retain(|pid| process_exists(*pid));
+            crate::platform::force_stop_processes(&pids);
+        }
+    }
+}
+
+/// Starts a server daemon and waits for `socket_path`. When the server never
+/// becomes ready, apollo stops the server it started; stock herdr leaves it
+/// running, since it may still be starting.
+pub fn start_server_daemon_and_wait(socket_path: &Path, timeout: Duration) -> io::Result<()> {
+    let spawned = spawn_server_daemon()?;
+    let ready = wait_for_server_socket(socket_path, timeout);
+    if ready.is_err() && crate::brand::IS_APOLLO {
+        spawned.stop();
+    }
+    ready
+}
+
+/// Hands the server the client socket apollo waits on, in the form stock
+/// herdr reads. Stock derives its client socket from HERDR_SOCKET_PATH and
+/// ignores HERDR_CLIENT_SOCKET_PATH when both are set, so:
+/// - when the client socket is the one derived from the API socket, pin both
+///   (a debug apollo and a release herdr then agree on the config dir);
+/// - otherwise (a lone client override) pass only the client socket, which
+///   stock herdr honors, and let it resolve its own API socket.
+fn pin_server_sockets(command: &mut Command, api_socket: &Path, client_socket: &Path) {
+    command.env(
+        super::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR,
+        client_socket,
+    );
+    if super::socket_paths::derive_client_socket_from_api_socket(api_socket) == client_socket {
+        command.env(crate::api::SOCKET_PATH_ENV_VAR, api_socket);
+    } else {
+        command.env_remove(crate::api::SOCKET_PATH_ENV_VAR);
+    }
 }
 
 fn build_server_daemon_command(exe: PathBuf) -> Command {
@@ -324,12 +416,13 @@ pub fn auto_detect_launch(saved_federation: bool) -> io::Result<()> {
             }
         } else {
             info!("no server running, spawning server daemon");
-            spawn_server_daemon()
-                .and_then(|_| wait_for_server_socket(&socket_path, SERVER_READY_TIMEOUT))
+            start_server_daemon_and_wait(&socket_path, SERVER_READY_TIMEOUT)
         }
     });
     if let Err(error) = startup {
-        if !saved_federation {
+        // Saved machines keep the client usable without a local server, but
+        // apollo still says it cannot start one with no herdr on PATH.
+        if !saved_federation || (crate::brand::IS_APOLLO && crate::brand::is_no_herdr(&error)) {
             return Err(error);
         }
         tracing::warn!(%error, "Local startup failed; keeping saved machines available");
@@ -463,6 +556,46 @@ mod tests {
         std::env::remove_var("HERDR_CLIENT_SOCKET_PATH");
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
+    }
+
+    #[test]
+    fn pinned_sockets_follow_what_the_server_derives() {
+        let env_of = |command: &Command, key: &str| {
+            command
+                .get_envs()
+                .find(|(name, _)| *name == OsStr::new(key))
+                .map(|(_, value)| value.map(|value| value.to_os_string()))
+        };
+        let mut command = Command::new("herdr");
+        pin_server_sockets(
+            &mut command,
+            Path::new("/run/h/herdr.sock"),
+            Path::new("/run/h/herdr-client.sock"),
+        );
+        assert_eq!(
+            env_of(&command, crate::api::SOCKET_PATH_ENV_VAR),
+            Some(Some("/run/h/herdr.sock".into()))
+        );
+        assert_eq!(
+            env_of(&command, "HERDR_CLIENT_SOCKET_PATH"),
+            Some(Some("/run/h/herdr-client.sock".into()))
+        );
+        // A lone client override goes as-is, with no API socket: stock herdr
+        // honors HERDR_CLIENT_SOCKET_PATH only when HERDR_SOCKET_PATH is unset.
+        let mut command = Command::new("herdr");
+        pin_server_sockets(
+            &mut command,
+            Path::new("/run/h/herdr.sock"),
+            Path::new("/tmp/legacy-client.sock"),
+        );
+        assert_eq!(
+            env_of(&command, crate::api::SOCKET_PATH_ENV_VAR),
+            Some(None)
+        );
+        assert_eq!(
+            env_of(&command, "HERDR_CLIENT_SOCKET_PATH"),
+            Some(Some("/tmp/legacy-client.sock".into()))
+        );
     }
 
     #[test]

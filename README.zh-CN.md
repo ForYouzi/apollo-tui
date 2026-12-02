@@ -1,85 +1,95 @@
-# herdr
+<div align="center">
 
+<img src="assets/logo.png" alt="Apollo 图标：黄色圆角方块上的黑色 A" width="128" height="128"/>
+
+# Apollo TUI
+
+**herdr 的 tmux 风格外观：可点击的链接、智能体标签页、一份共享配置。**
+
+[![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-tui?include_prereleases&label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-tui/releases) [![CI](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
+
+**[下载](https://github.com/ForYouzi/apollo-tui/releases)** · **[文档](https://herdr.dev/zh-cn/docs/)**
+
+<sub>macOS（Apple 芯片与 Intel）· Linux x86_64 与 arm64</sub>
+
+[English](README.md) · 简体中文
+
+</div>
 
 <p align="center">
-  <img src="assets/logo.png" alt="herdr" width="100" />
+  <a href="assets/screenshots/hero.png">
+    <img src="assets/screenshots/hero.png" alt="Apollo TUI 打开 apollo-demo 工作区：标签页 1 运行 Claude Code，另有两个 shell 标签页，左侧是会话标签，右侧是时钟" width="100%"/>
+  </a>
+  <br/>
+  <sub><b>一行 tmux 风格的标签栏。</b>左侧是会话标签，每个标签页带智能体图标和 <code>#n</code>，右侧是时钟。</sub>
 </p>
 
-<p align="center">
-  <a href="https://herdr.dev">herdr.dev</a> · <a href="#安装">安装</a> · <a href="https://herdr.dev/zh-cn/docs/quick-start/">快速开始</a> · <a href="https://herdr.dev/zh-cn/docs/">文档</a></p>
+## 为什么选择 Apollo TUI
 
-<p align="center">
-  <a href="README.md">English</a> · 简体中文
-</p>
+- **还是你的 herdr，换上 tmux 外观。** apollo 是原版 herdr 服务器的客户端。窗格、智能体和会话都留在 herdr 里，只有界面变了。
+- **看到什么就点什么。** URL、`ls` 列出的名字和 `git status` 里的路径都会变成链接，开着鼠标捕获也能用。
+- **智能体标签页。** 每个标签页显示智能体图标、项目名和 `#n`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
+- **tmux 的习惯。** Powerline 标签栏，前缀键等待下一个键时显示 `PREFIX` 标签，放大的标签页显示 ` ZOOM`。
+- **一份配置文件。** apollo 读取 `~/.config/herdr/config.toml`，只多加一个 `[apollo.ui]` 表。
+- **本地或远程。** `apollo --remote <host>` 通过 SSH 连接另一台机器上的 herdr。
 
-<p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-666666?labelColor=333333" alt="Apache 2.0 license" /></a>
-  <a href="https://github.com/herdrdev/herdr/releases"><img src="https://img.shields.io/github/downloads/herdrdev/herdr/total?labelColor=333333&color=666666" alt="total GitHub release downloads" /></a>
-  <a href="https://github.com/herdrdev/herdr/stargazers"><img src="https://img.shields.io/github/stars/herdrdev/herdr?labelColor=333333&color=666666&logo=github" alt="GitHub stars" /></a>
-  <a href="https://github.com/herdrdev/herdr/releases/latest"><img src="https://img.shields.io/github/v/release/herdrdev/herdr?label=release&labelColor=333333&color=666666" alt="latest stable release" /></a>
-  <a href="https://formulae.brew.sh/formula/herdr"><img src="https://img.shields.io/homebrew/v/herdr?label=homebrew&labelColor=333333&color=666666" alt="Homebrew version" /></a>
-  <a href="https://x.com/herdrdev"><img src="https://img.shields.io/badge/follow-%40herdrdev-000000?logo=x&logoColor=white" alt="follow @herdrdev on X" /></a>
-</p>
+## 细节一览
 
----
+<table>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/links.png"><img src="assets/screenshots/links.png" alt="一个 shell 标签页，其中的 URL、ls 名字和 git status 路径都带下划线，表示是链接" width="100%"/></a><br/><sub><b>可点击的链接</b> — URL、<code>ls</code> 名字和 <code>git status</code> 路径；下划线标出 apollo 发送链接的位置。</sub></td>
+    <td width="50%"><a href="assets/screenshots/prefix.png"><img src="assets/screenshots/prefix.png" alt="同一个工作区，时钟旁显示 PREFIX 标签" width="100%"/></a><br/><sub><b>前缀模式</b> — <code>ctrl+q</code> 等待下一个键时，时钟旁显示 <code>PREFIX</code>。</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/split.png"><img src="assets/screenshots/split.png" alt="一个拆成两个窗格的标签页：左边是 git log，右边是一个 Rust 文件" width="100%"/></a><br/><sub><b>拆分</b> — <code>prefix |</code> 拆分标签页；窗格之间只有一条细分隔线。</sub></td>
+    <td width="50%"><a href="assets/screenshots/zoom.png"><img src="assets/screenshots/zoom.png" alt="拆分的标签页中一个窗格被放大，标签页上显示 ZOOM" width="100%"/></a><br/><sub><b>放大</b> — <code>prefix z</code> 让一个窗格占满标签页，并标上 <code>ZOOM</code>。</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/remote.png"><img src="assets/screenshots/remote.png" alt="apollo --remote 连接到远程主机，显示 web-api 标签页" width="100%"/></a><br/><sub><b>远程</b> — <code>apollo --remote demo-host</code> 在同一行标签栏里显示远程服务器的标签页。</sub></td>
+    <td width="50%"><a href="assets/screenshots/links-plain.png"><img src="assets/screenshots/links-plain.png" alt="终端实际绘制的链接标签页，没有下划线" width="100%"/></a><br/><sub><b>实际效果</b> — 终端实际绘制的链接标签页；Cmd+点击或 Ctrl+点击即可打开链接。</sub></td>
+  </tr>
+</table>
 
-https://github.com/user-attachments/assets/043ec09f-4bdd-41d5-aee0-8fda6b83e267
+## 开始使用
 
-**智能体复用器，住在你的终端里。**
+1. 安装 herdr 0.9.5，apollo 需要它在 `PATH` 上：`brew install herdr`，或参见 [herdr.dev](https://herdr.dev)。
+2. 从 [Releases](https://github.com/ForYouzi/apollo-tui/releases) 下载适合你平台的 zip，把 `apollo` 放到 `PATH` 上。
+3. 在工作目录里运行 `apollo`。运行 `apollo --remote <host>` 连接另一台机器上的 herdr。
 
-- **每个智能体一目了然**——`blocked`、`working`、`done`。真实的终端视图，而不是包装过的转述。
-- **分离后工作继续运行**——关闭客户端或 SSH 断线后，后台服务器仍会保持终端运行。服务器或机器重启后，Herdr 会恢复已保存的布局，并可恢复受支持的智能体会话；原有进程不会保留。[会话状态 →](https://herdr.dev/zh-cn/docs/session-state/)
-- **多台机器，一个窗口**——将本地工作和已保存的 SSH 机器放在一起，使用汇总的智能体列表，各连接独立重连。[远程机器 →](https://herdr.dev/zh-cn/docs/connecting-machines/)
-- **智能体也能使用 herdr**——纯 socket api：智能体可以创建窗格、读取输出、互相等待。[智能体技能 →](https://herdr.dev/zh-cn/docs/agent-skill/) 在开发智能体？[为你的智能体添加 herdr 支持 →](https://herdr.dev/zh-cn/docs/add-herdr-support/)
-- **键盘和鼠标都是一等公民**——tmux 风格的前缀键，*以及*点击、拖动、分割。按当下的场景选择，而不是被工具锁死。
-- **插件**——扩展窗格和工作流。[浏览插件市场 →](https://herdr.dev/plugins/)
-- **单个 rust 二进制，没有 electron**——运行在你已经在用的任何终端里。
+然后在 `~/.config/herdr/config.toml` 里加一个 `[apollo.ui]` 表：
 
----
+```toml
+[apollo.ui]
+tab_label = " {icon} {name}{zoom} "
+link_detect = "urls_and_paths"   # off | urls | urls_and_paths
+host_hyperlinks = "always"       # 开着鼠标捕获也发送链接
 
-## 安装
+[apollo.ui.tab_icons]
+claude = ""
+copilot = ""
+default = ""
 
-```bash
-curl -fsSL https://herdr.dev/install.sh | sh
+[apollo.ui.tab_style.active]
+fg = "#141617"
+bg = "#83a598"
+bold = true
 ```
 
-或者 `brew install herdr` · `mise use -g herdr` · Windows：`powershell -ExecutionPolicy Bypass -c "irm https://herdr.dev/install.ps1 | iex"` · [受端点保护的 Windows](https://herdr.dev/zh-cn/docs/windows-beta/) · [二进制文件](https://github.com/herdrdev/herdr/releases)
+截图使用的完整配置见 [tests/fixtures/dot_configs_herdr.toml](tests/fixtures/dot_configs_herdr.toml)。
 
-然后在工作所在的目录启动它：
+## 须知
 
-```bash
-herdr
-```
+- **打开链接：** macOS 上用 Cmd+点击，其他系统用 Ctrl+点击（例如在 SonicTerm 里）。
+- **原版 `herdr config check`** 会把 `[apollo]` 列为未知配置段并以 1 退出。herdr 仍会应用文件的其余部分。
+- **原版 herdr TUI** 会为 `[apollo]` 显示配置提示条。apollo 显示同样的提示条，并注明这一段属于 apollo。
+- **路径链接**只在 Cmd/Ctrl+点击时打开，而且只针对本机上存在的文件。远程端点（`apollo --remote`）只链接 URL。有一个缺口：原版 herdr 不报告窗格的前台命令，所以本地普通窗格里没有标题的 `ssh` 会话，仍可能把打印出的路径链接到本机的同名文件。
+- **本 fork 的 `herdr` 程序与原版只有一处不同：**无效颜色（例如 `#一二`）会回退为青色，而不是崩溃。
+- **apollo 从不启动或更新服务器。** 没有服务器在运行时，它运行 `PATH` 上的 `herdr server`。herdr 按你安装的方式更新；新的 apollo 版本从 Releases 获取。
 
-运行你的智能体、分割窗格，然后安心离开。`ctrl+b q` 分离，`herdr` 重新连接。[快速开始 →](https://herdr.dev/zh-cn/docs/quick-start/)
+## 感谢 herdr
 
-## 文档
-
-所有文档都在 [herdr.dev/docs](https://herdr.dev/zh-cn/docs/)：[快速开始](https://herdr.dev/zh-cn/docs/quick-start/) · [核心概念](https://herdr.dev/zh-cn/docs/concepts/) · [受支持的智能体](https://herdr.dev/zh-cn/docs/agents/) · [键盘](https://herdr.dev/zh-cn/docs/keyboard/) · [配置](https://herdr.dev/zh-cn/docs/configuration/) · [会话状态](https://herdr.dev/zh-cn/docs/session-state/) · [连接机器](https://herdr.dev/zh-cn/docs/connecting-machines/) · [远程访问](https://herdr.dev/zh-cn/docs/persistence-remote/) · [集成](https://herdr.dev/zh-cn/docs/integrations/) · [为智能体添加 herdr 支持](https://herdr.dev/zh-cn/docs/add-herdr-support/) · [插件](https://herdr.dev/zh-cn/docs/plugins/) · [socket api](https://herdr.dev/zh-cn/docs/socket-api/)
-
-## 致谢
-
-<a href="https://terminaltrove.com/"><img src="assets/sponsors/terminal-trove.png" alt="Terminal Trove" width="200" /></a>
-
-[Terminal Trove](https://terminaltrove.com/) 以及 [SPONSORS.md](./SPONSORS.md) 中列出的每一位支持者——谢谢 🐑
-
-企业/合作：hey@herdr.dev
-
-## 智能体须知
-
-如果你是协助本仓库的 AI 智能体：在改动代码前阅读 [`AGENTS.md`](./AGENTS.md)，在创建 issue 或 PR 前阅读 [`CONTRIBUTING.md`](./CONTRIBUTING.md)。
-
-## 开发
-
-```bash
-git clone https://github.com/herdrdev/herdr
-cd herdr
-cargo build --release
-
-just test        # 单元测试
-just check       # 格式检查、测试和维护性检查
-```
+Apollo TUI 是 [herdrdev/herdr](https://github.com/herdrdev/herdr) 的分支，保留了它的 [LICENSE](LICENSE)。真正干活的是 herdr：服务器、窗格和智能体。apollo 没有改动的部分，请阅读 [herdr 文档](https://herdr.dev/zh-cn/docs/)。
 
 ## 许可证
 
-herdr 基于 [Apache License 2.0](LICENSE) 许可证发布。
+[Apache-2.0](LICENSE)

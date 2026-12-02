@@ -27,6 +27,7 @@ mod frame_output;
 #[cfg(test)]
 mod frame_output_tests;
 mod handshake;
+mod host_links;
 mod image_files;
 mod input;
 mod loop_config;
@@ -179,7 +180,7 @@ fn run_client_with_mode(
 ) -> io::Result<()> {
     init_logging();
 
-    let loaded_config = crate::config::Config::load();
+    let (loaded_config, apollo_banner) = crate::config::load_with_apollo_banner();
     // Windows may not have virtual terminal processing enabled until the rendered
     // client initializes the terminal, so defer the host mouse reset to
     // `setup_terminal_with_capabilities` instead of emitting raw escapes early.
@@ -200,6 +201,7 @@ fn run_client_with_mode(
             .with_startup_onboarding(loaded_config.config.should_show_onboarding())
             .with_keybinding_source(keybinding_source)
             .with_process_endpoint_preferences(&socket_path)
+            .with_apollo_banner_check(!is_remote_client_process(), apollo_banner)
     });
     let mouse_capture = loaded_config.config.ui.mouse_capture;
     let mouse_scroll_lines = loaded_config.config.ui.mouse_scroll_lines();
@@ -227,6 +229,7 @@ fn run_client_with_mode(
         endpoint_keybindings,
         remote_image_paste_key,
         shell_config,
+        apollo_ui: loaded_config.config.apollo.ui.clone(),
     };
 
     crate::logging::startup("client");
@@ -492,6 +495,9 @@ async fn run_client_loop(
         draw_host_cursor,
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
+        host_hyperlinks: Default::default(),
+        host_linker: None,
+        host_link_events: None,
     };
     let mut federated = endpoint_catalog.has_enabled_ssh();
     if let Some(shell) = state.shell.as_mut() {
@@ -531,6 +537,8 @@ async fn run_client_loop(
 
     // Channel for events from the resize and server reader threads.
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<ClientLoopEvent>(256);
+    state.host_link_events = Some(event_tx.clone());
+    config_reload::apply_apollo_ui(&mut state, &config.apollo_ui);
     let (supervisor_tx, mut supervisor_rx) =
         tokio::sync::mpsc::channel::<endpoint::EndpointSupervisorEvent>(64);
     // Keep Windows console draining independent of server-frame backpressure.
@@ -2254,6 +2262,16 @@ async fn run_client_loop(
                     io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
                 );
             }
+            ClientLoopEvent::HostLinkPaths(results) => {
+                if state.absorb_host_link_paths(results) {
+                    let composed = state.shell.as_mut().and_then(|shell| {
+                        shell.compose(state.reported_size.0, state.reported_size.1)
+                    });
+                    if let Some(frame) = composed {
+                        state.present_frame(frame);
+                    }
+                }
+            }
             ClientLoopEvent::Timer => {
                 client_timer.fired();
                 #[cfg(unix)]
@@ -2349,7 +2367,8 @@ async fn run_client_loop(
                         outcome.repaint |= notification_repaint
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
-                            | shell.tick_endpoint_error(now);
+                            | shell.tick_endpoint_error(now)
+                            | shell.tick_pill_clock(now, crate::platform::local_datetime);
                         let frame = outcome
                             .repaint
                             .then(|| shell.compose(state.reported_size.0, state.reported_size.1))

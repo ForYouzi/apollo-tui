@@ -760,6 +760,50 @@ fn sound_from_notify_message_rejects_unknown_payloads() {
 }
 
 #[test]
+fn one_live_reload_reads_the_config_file_once() {
+    // The client settings and the shell (with its [apollo] banner check) must
+    // come from one read, so an edit between them can never split the result.
+    let _guard = crate::config::test_config_env_lock().lock().unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "herdr-client-config-one-read-{}-{}.toml",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::write(&path, "[ui]\nmouse_capture = false\n").unwrap();
+    let path_string = path.to_string_lossy().to_string();
+    let _env = EnvVarGuard::set(crate::config::CONFIG_PATH_ENV_VAR, &path_string);
+    struct NoPrefixSource;
+    impl crate::platform::PrefixInputSource for NoPrefixSource {
+        fn switch_to_ascii(&mut self) {}
+        fn restore(&mut self) {}
+    }
+    let mut state = ClientState::test_new();
+    assert!(state.shell.is_some());
+    let mut endpoints = endpoint::EndpointRegistry::empty();
+    let mut pending = None;
+    let capture = std::sync::atomic::AtomicBool::new(false);
+    let pixels = std::sync::atomic::AtomicBool::new(false);
+
+    crate::config::CONFIG_READS.with(|reads| reads.set(0));
+    config_reload::apply_reload(
+        &mut state,
+        &mut endpoints,
+        &mut pending,
+        &capture,
+        &pixels,
+        &mut NoPrefixSource,
+    )
+    .unwrap();
+
+    assert_eq!(crate::config::CONFIG_READS.with(|reads| reads.get()), 1);
+    assert!(!state.shell_mouse_capture_preference);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn reload_local_client_config_refreshes_local_client_presentation_state() {
     let _guard = crate::config::test_config_env_lock().lock().unwrap();
     let path = std::env::temp_dir().join(format!(
@@ -794,6 +838,85 @@ fn reload_local_client_config_refreshes_local_client_presentation_state() {
     assert!(!redraw_on_focus_gained);
     assert!(draw_host_cursor);
     assert!(!mouse_capture);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn absorbed_host_link_paths_never_present_without_a_visible_row() {
+    let mut state = ClientState::test_new();
+    assert!(
+        !state.absorb_host_link_paths(vec![("/a".into(), true)]),
+        "without a linker there is nothing to repaint"
+    );
+    let (tx, _rx) = std::sync::mpsc::sync_channel(4);
+    state.host_linker = Some(host_links::HostLinker::new(
+        crate::config::LinkDetectConfig::UrlsAndPaths,
+        None,
+        Some(host_links::PathCache::new(tx)),
+    ));
+    assert!(
+        !state.absorb_host_link_paths(vec![("/a".into(), true)]),
+        "no presented row uses /a"
+    );
+    assert!(!state.repaint_pending);
+}
+
+#[test]
+fn apply_apollo_ui_switches_link_detect_live() {
+    let mut state = ClientState::test_new();
+    let mut ui = crate::config::ApolloUiConfig {
+        link_detect: crate::config::LinkDetectConfig::Urls,
+        ..Default::default()
+    };
+    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
+    assert_eq!(
+        state.host_linker.as_ref().map(|linker| linker.mode()),
+        Some(crate::config::LinkDetectConfig::Urls)
+    );
+    assert!(state.repaint_pending);
+    state.repaint_pending = false;
+    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
+    assert!(!state.repaint_pending, "an unchanged mode keeps the linker");
+    ui.link_detect = crate::config::LinkDetectConfig::Off;
+    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
+    assert!(
+        state.host_linker.is_none(),
+        "off drops the linker and its worker"
+    );
+    assert!(state.repaint_pending);
+}
+
+#[test]
+fn reload_local_client_config_returns_host_hyperlinks_policy() {
+    let _guard = crate::config::test_config_env_lock().lock().unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "herdr-client-apollo-reload-{}-{}.toml",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::write(&path, "[apollo.ui]\nhost_hyperlinks = \"always\"\n").unwrap();
+    let path_string = path.to_string_lossy().to_string();
+    let _env = EnvVarGuard::set(crate::config::CONFIG_PATH_ENV_VAR, &path_string);
+
+    let apollo_ui = reload_local_client_config(
+        &mut crate::config::SoundConfig::default(),
+        &mut false,
+        &mut false,
+        &mut None,
+        &mut false,
+    );
+
+    // Only the apollo bin parses `[apollo]`; the herdr bin keeps stock
+    // parsing, so it sees the default.
+    let expected = if crate::brand::IS_APOLLO {
+        crate::config::HostHyperlinksConfig::Always
+    } else {
+        crate::config::HostHyperlinksConfig::default()
+    };
+    assert_eq!(apollo_ui.map(|ui| ui.host_hyperlinks), Some(expected));
     let _ = std::fs::remove_file(path);
 }
 

@@ -645,7 +645,8 @@ use windows_sys::{
                 OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread,
                 TerminateProcess, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS,
                 PROCESS_BASIC_INFORMATION, PROCESS_QUERY_INFORMATION,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, THREAD_SUSPEND_RESUME,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+                PROCESS_VM_READ, THREAD_SUSPEND_RESUME,
             },
         },
         UI::{
@@ -2803,6 +2804,33 @@ pub fn signal_processes(pids: &[u32], signal: Signal) {
         unsafe {
             TerminateProcess(process.0, 1);
         }
+    }
+}
+
+/// A handle to a process this client just started, opened right after the
+/// spawn so a later stop can never reach another process that reused the pid.
+pub(crate) struct OwnedProcess(ProcessHandle);
+
+// SAFETY: a process handle may be used and closed from any thread.
+unsafe impl Send for OwnedProcess {}
+unsafe impl Sync for OwnedProcess {}
+
+impl OwnedProcess {
+    pub(crate) fn open(pid: u32) -> Option<Self> {
+        ProcessHandle::open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE).map(Self)
+    }
+
+    /// Ends the process and waits up to 2 s for it to exit; logs a failure.
+    pub(crate) fn force_stop(&self) {
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        if unsafe { TerminateProcess((self.0).0, 1) } == 0 {
+            tracing::warn!(
+                error = %std::io::Error::last_os_error(),
+                "could not stop a process"
+            );
+            return;
+        }
+        unsafe { WaitForSingleObject((self.0).0, 2000) };
     }
 }
 

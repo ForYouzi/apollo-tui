@@ -181,12 +181,31 @@ pub struct App {
 pub(crate) const APP_EVENT_CHANNEL_CAPACITY: usize = 256;
 pub(crate) const APP_EVENT_DRAIN_LIMIT: usize = 64;
 
-fn auto_updates_enabled(background_updates: bool) -> bool {
-    background_updates && !cfg!(debug_assertions)
+fn update_check_enabled_for(release: bool, background_updates: bool, check_enabled: bool) -> bool {
+    release && background_updates && check_enabled
 }
 
 fn background_update_check_enabled(background_updates: bool, check_enabled: bool) -> bool {
-    auto_updates_enabled(background_updates) && check_enabled
+    update_check_enabled_for(!cfg!(debug_assertions), background_updates, check_enabled)
+}
+
+/// apollo never checks for or installs a new binary of itself.
+fn binary_update_check_enabled_for(
+    apollo: bool,
+    release: bool,
+    background_updates: bool,
+    check_enabled: bool,
+) -> bool {
+    !apollo && update_check_enabled_for(release, background_updates, check_enabled)
+}
+
+fn binary_update_check_enabled(background_updates: bool, check_enabled: bool) -> bool {
+    binary_update_check_enabled_for(
+        crate::brand::IS_APOLLO,
+        !cfg!(debug_assertions),
+        background_updates,
+        check_enabled,
+    )
 }
 
 fn load_plugin_registry(
@@ -596,7 +615,7 @@ impl App {
         // and in debug/test builds so local development never mutates the
         // running binary out from under spawned test processes.
         let version_check_enabled =
-            background_update_check_enabled(policy.background_updates, config.update.version_check);
+            binary_update_check_enabled(policy.background_updates, config.update.version_check);
         let manifest_check_enabled = background_update_check_enabled(
             policy.background_updates,
             config.update.manifest_check,
@@ -997,7 +1016,7 @@ impl App {
             if !self.update_version_check_enabled {
                 self.next_auto_update_check = None;
             } else if !previous_version_check_enabled
-                && background_update_check_enabled(
+                && binary_update_check_enabled(
                     self.policy.background_updates,
                     self.update_version_check_enabled,
                 )
@@ -1081,6 +1100,21 @@ mod tests {
     use crate::workspace::Workspace;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::sync::Mutex;
+
+    /// apollo never self-updates; agent-manifest checks stay on (G9).
+    #[test]
+    fn apollo_turns_off_binary_update_checks_only() {
+        // release build, background updates on, both checks configured on
+        assert!(binary_update_check_enabled_for(false, true, true, true));
+        assert!(!binary_update_check_enabled_for(true, true, true, true));
+        assert!(update_check_enabled_for(true, true, true));
+        // config and policy still gate both
+        assert!(!binary_update_check_enabled_for(false, true, true, false));
+        assert!(!binary_update_check_enabled_for(false, true, false, true));
+        assert!(!binary_update_check_enabled_for(false, false, true, true));
+        assert!(!update_check_enabled_for(true, true, false));
+        assert!(!update_check_enabled_for(false, true, true));
+    }
 
     fn test_app() -> App {
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();

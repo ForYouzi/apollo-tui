@@ -1,0 +1,483 @@
+#!/bin/bash
+# Real screenshots of the apollo client attached to a stock herdr server.
+#
+#   scripts/apollo-screenshots.sh <apollo> [stock=/opt/homebrew/bin/herdr]
+#   scripts/apollo-screenshots.sh --privacy-check <dir>
+#
+# Everything runs under one fresh root $T (see apollo-env.sh): the stock
+# server, an isolated tmux server at $T/tmux.sock with one 160x40 pane per
+# client, a demo git project in the isolated HOME ($T/home/apollo-demo), a
+# fake `claude` on PATH, a fake `ssh` and a fake remote HOME ($T/rhome). The
+# user and host on every screen are `demo` and `apollo`/`demo-host`.
+#
+# Scenes, each a `capture-pane -p -e` to $T/out/<name>.ansi: hero, prefix,
+# links, split, zoom, remote. Each is rendered to SVG by apollo-ansi-to-svg.py
+# (links twice: `links` underlines the cells inside OSC 8 links, which the
+# capture keeps; `links-plain` does not). The privacy gate then checks every
+# .ansi and .svg; only when it passes are the SVGs turned into PNGs with
+# `rsvg-convert -w 1600` and written to assets/screenshots/.
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=scripts/apollo-env.sh
+. "$HERE/apollo-env.sh"
+REPO=$(cd "$HERE/.." && pwd -P)
+
+usage() {
+    echo "usage: $(basename "$0") <apollo> [stock-herdr] | --privacy-check <dir>" >&2
+    exit 2
+}
+die() {
+    printf '%s\n' "$*" | sanitize >&2
+    exit 2
+}
+
+# Prints the rules file $1 breaks, comma separated; nothing when clean. The
+# matched text itself is never printed.
+privacy_hits() {
+    P_USER=$SANITIZE_USER P_HOST=$SANITIZE_HOST P_HOME=$SANITIZE_HOME \
+        /usr/bin/perl -0777 -ne '
+        my $t = $_;
+        my @hit;
+        my ($u, $h, $home) = @ENV{qw(P_USER P_HOST P_HOME)};
+        push @hit, "real user name" if length $u && $t =~ /\b\Q$u\E\b/i;
+        push @hit, "real host name" if length $h && $t =~ /\b\Q$h\E\b/i;
+        push @hit, "real HOME" if length($home) > 1 && index($t, $home) >= 0;
+        push @hit, "/Users/" if index($t, "/Users/") >= 0;
+        # The isolated root holds the demo HOME at $T/home; any other /home/
+        # path but /home/demo is a real one.
+        (my $n = $t) =~ s{(?:/private)?/tmp/apollo-accept\.[A-Za-z0-9]+}{<T>}g;
+        push @hit, "/home/" if $n =~ m{(?<!<T>)/home/(?!demo\b)};
+        # SGR first: `\e[1mdemo@` has no word break before `demo`.
+        (my $a = $t) =~ s/\e\[[0-9;:]*m//g;
+        $a =~ s/\bdemo@//g;
+        push @hit, "@ other than demo@" if index($a, "@") >= 0;
+        push @hit, "token-looking string" if $t =~ m{
+            (?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}
+            | \bsk-[A-Za-z0-9_-]{20,}
+            | \bxox[abprs]-[A-Za-z0-9-]{10,}
+            | \bAKIA[0-9A-Z]{16}\b
+            | -----BEGIN\ [A-Z\ ]*PRIVATE\ KEY
+            | (?<![A-Za-z0-9_+/=-])(?=[A-Za-z0-9_+/=-]*[0-9])(?=[A-Za-z0-9_+/=-]*[A-Za-z])
+              [A-Za-z0-9_+/=-]{40,}
+        }x;
+        print join(", ", @hit);
+    ' "$1"
+}
+
+# Fails when any .ansi or .svg in dir $1 breaks a rule, or none exists.
+privacy_check() {
+    local file hits found=0 failed=0
+    for file in "$1"/*.ansi "$1"/*.svg; do
+        [ -f "$file" ] || continue
+        found=1
+        hits=$(privacy_hits "$file")
+        if [ -n "$hits" ]; then
+            printf 'privacy: %s: %s\n' "$(basename "$file")" "$hits"
+            failed=1
+        fi
+    done
+    if [ "$found" = 0 ]; then
+        echo "privacy: no .ansi or .svg to check"
+        return 1
+    fi
+    [ "$failed" = 0 ] || return 1
+    echo "privacy ok"
+}
+
+if [ "${1:-}" = --privacy-check ]; then
+    [ $# = 2 ] && [ -d "$2" ] || usage
+    privacy_check "$2"
+    exit $?
+fi
+
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+case "$1" in -*) usage ;; esac
+APOLLO=$1
+STOCK=${2:-/opt/homebrew/bin/herdr}
+[ -x "$APOLLO" ] || die "not executable: $APOLLO"
+[ -x "$STOCK" ] || die "not executable: $STOCK"
+APOLLO=$(cd "$(dirname "$APOLLO")" && pwd -P)/$(basename "$APOLLO")
+STOCK_REAL=$(cd "$(dirname "$STOCK")" && pwd -P)/$(basename "$STOCK")
+FIXTURE=$REPO/tests/fixtures/dot_configs_herdr.toml
+SHOTS_DIR=$REPO/assets/screenshots
+RENDER=$HERE/apollo-ansi-to-svg.py
+[ -f "$FIXTURE" ] || die "missing fixture: $FIXTURE"
+grep -qx 'onboarding = false' "$FIXTURE" || die "fixture lacks onboarding = false"
+[ -n "$TMUX_BIN" ] || die "tmux not found"
+[ -n "$PYTHON_BIN" ] || die "python3 not found"
+RSVG=$(command -v rsvg-convert) || die "rsvg-convert not found"
+
+# --- isolated world under $T --------------------------------------------------
+apollo_env_init
+# HOME resolved (/private/tmp on macOS) so the prompt's \w shortens to ~.
+HOME_REAL=$TC/home
+DEMO=$AE_HOME/apollo-demo
+DEMO_REAL=$HOME_REAL/apollo-demo
+RHOME=$T/rhome
+RHOME_REAL=$TC/rhome
+OUT=$T/out
+for d in "$DEMO/src" "$T/fakebin" "$T/rbin" "$T/work" "$OUT" \
+    "$RHOME/.config/herdr" "$RHOME/.local/state" "$RHOME/.local/share" \
+    "$RHOME/.cache" "$RHOME/run" "$RHOME/tmp" "$RHOME/web-api/src"; do
+    guard_dir "$d"
+done
+chmod 700 "$RHOME/run"
+for f in "$AE_CONFIG" "$AE_HOME/.shrc" "$AE_HOME/.gitconfig" "$RHOME/.shrc" \
+    "$RHOME/.config/herdr/config.toml" "$T/bin/isolated" "$T/bin/claude" \
+    "$T/fakebin/ssh" "$T/bin/herdr" "$T/rbin/herdr"; do
+    guard_path "$f"
+done
+export PATH="$T/fakebin:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+ln -s "$STOCK_REAL" "$T/bin/herdr"
+ln -s "$STOCK_REAL" "$T/rbin/herdr"
+
+{
+    cat "$FIXTURE"
+    # Plain ssh: a managed config would place control sockets in /tmp/hssh-*.
+    printf '\n[remote]\nmanage_ssh_config = false\n'
+} >"$AE_CONFIG"
+echo "onboarding = false" >"$RHOME/.config/herdr/config.toml"
+# sh reads $ENV in interactive shells; fixed, fake user and host names.
+# shellcheck disable=SC2016 # \w and \$ are prompt escapes, not expansions
+printf '%s\n' "PS1='demo@apollo:\\w\\$ '" >"$AE_HOME/.shrc"
+# shellcheck disable=SC2016
+printf '%s\n' "PS1='demo@demo-host:\\w\\$ '" >"$RHOME/.shrc"
+cat >"$AE_HOME/.gitconfig" <<'EOF'
+[user]
+	name = demo
+	email = demo@example.invalid
+[init]
+	defaultBranch = main
+[core]
+	pager = cat
+[color]
+	ui = always
+EOF
+
+# --- the demo project -----------------------------------------------------------
+cat >"$DEMO/Cargo.toml" <<'EOF'
+[package]
+name = "apollo-demo"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+EOF
+cat >"$DEMO/src/lib.rs" <<'EOF'
+/// Builds the greeting the demo prints.
+pub fn greet(name: &str) -> String {
+    format!("Hello, {name}!")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn greets_by_name() {
+        assert_eq!(super::greet("Apollo"), "Hello, Apollo!");
+    }
+}
+EOF
+cat >"$DEMO/src/main.rs" <<'EOF'
+use apollo_demo::greet;
+
+fn main() {
+    let name = std::env::args().nth(1).unwrap_or_else(|| "world".into());
+    println!("{}", greet(&name));
+}
+EOF
+printf '# apollo-demo\n\nA tiny project for the Apollo TUI screenshots.\n' >"$DEMO/README.md"
+printf -- '- Cmd+click a path to open it\n- ctrl+q is the prefix\n' >"$DEMO/notes.txt"
+demo_git() {
+    (cd "$DEMO" && /usr/bin/env -i HOME="$HOME_REAL" PATH=/usr/bin:/bin \
+        GIT_CONFIG_NOSYSTEM=1 LANG=C \
+        GIT_AUTHOR_DATE=2026-11-30T10:00:00Z GIT_COMMITTER_DATE=2026-11-30T10:00:00Z \
+        git "$@")
+}
+{ demo_git init -q . && demo_git add -A && demo_git commit -q -m "Greet by name"; } ||
+    die "could not make the demo repo"
+cat >"$DEMO/src/main.rs" <<'EOF'
+use apollo_demo::greet;
+
+fn main() {
+    let verbose = std::env::args().any(|arg| arg == "--verbose");
+    let name = std::env::args().skip(1).find(|arg| !arg.starts_with('-'));
+    let name = name.unwrap_or_else(|| "world".into());
+    if verbose {
+        eprintln!("greeting {name}");
+    }
+    println!("{}", greet(&name));
+}
+EOF
+printf '/// Flags the demo CLI reads.\npub const VERBOSE: &str = "--verbose";\n' >"$DEMO/src/flags.rs"
+printf '# web-api\n' >"$RHOME/web-api/README.md"
+printf 'fn main() {}\n' >"$RHOME/web-api/src/main.rs"
+printf '[package]\nname = "web-api"\n' >"$RHOME/web-api/Cargo.toml"
+
+# A fake agent: `claude` on PATH draws a plausible idle transcript and waits.
+cat >"$T/bin/claude" <<'EOF'
+#!/bin/sh
+o='\033[38;2;215;119;87m' g='\033[38;2;184;187;38m' d='\033[38;2;146;131;116m'
+b='\033[1m' r='\033[0m'
+printf '\033[H\033[2J'
+printf "$o"' ╭──────────────────────────────────────────────────────────────╮'"$r"'\n'
+printf "$o"' │'"$r"' '"$o"'✻'"$r"' Welcome to '"$b"'Claude Code'"$r"'!                                    '"$o"'│'"$r"'\n'
+printf "$o"' │'"$r"'                                                              '"$o"'│'"$r"'\n'
+printf "$o"' │'"$r$d"'   /help for help, /status for your current setup             '"$r$o"'│'"$r"'\n'
+printf "$o"' │'"$r"'                                                              '"$o"'│'"$r"'\n'
+printf "$o"' │'"$r$d"'   cwd: ~/apollo-demo                                         '"$r$o"'│'"$r"'\n'
+printf "$o"' ╰──────────────────────────────────────────────────────────────╯'"$r"'\n\n'
+printf "$d"' > '"$r"'Add a --verbose flag to the demo CLI and keep the tests green\n\n'
+printf "$g"' ●'"$r"' '"$b"'Read'"$r"'(src/main.rs)\n'
+printf "$d"'   ⎿  Read 6 lines'"$r"'\n\n'
+printf "$g"' ●'"$r"' '"$b"'Update'"$r"'(src/main.rs)\n'
+printf "$d"'   ⎿  Updated src/main.rs with 5 additions and 1 removal'"$r"'\n\n'
+printf "$g"' ●'"$r"' '"$b"'Write'"$r"'(src/flags.rs)\n'
+printf "$d"'   ⎿  Wrote 2 lines to src/flags.rs'"$r"'\n\n'
+printf "$g"' ●'"$r"' '"$b"'Bash'"$r"'(cargo test)\n'
+printf "$d"'   ⎿  test result: ok. 1 passed; 0 failed; 0 ignored'"$r"'\n\n'
+printf ' ● Added --verbose to src/main.rs and kept the flag name in src/flags.rs.\n'
+printf '   The tests pass. Want me to document it in README.md?\n\n'
+printf "$d"' ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮'"$r"'\n'
+printf "$d"' │'"$r"' > '"$d"'                                                                                                                   │'"$r"'\n'
+printf "$d"' ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯'"$r"'\n'
+printf "$d"'   ? for shortcuts'"$r"'\n'
+while :; do sleep 60; done
+EOF
+chmod 755 "$T/bin/claude"
+
+# `isolated CMD...` runs CMD under exactly the isolated env, with the fake
+# user, the resolved HOME and the prompt file.
+{
+    echo '#!/bin/sh'
+    printf 'cd %q || exit 2\n' "$T/work"
+    printf 'exec /usr/bin/env -i'
+    while IFS= read -r line; do printf ' %q' "$line"; done < <(apollo_env_vars)
+    printf ' %q' "HOME=$HOME_REAL" USER=demo LOGNAME=demo "ENV=$HOME_REAL/.shrc" \
+        GIT_CONFIG_NOSYSTEM=1
+    printf ' "$@"\n'
+} >"$T/bin/isolated"
+chmod 755 "$T/bin/isolated"
+
+# The fake ssh (as in apollo-accept.sh): runs the remote command in the fake
+# remote HOME with its own XDG dirs and PATH=$T/rbin first.
+cat >"$T/fakebin/ssh" <<EOF
+#!/bin/sh
+query=
+host=
+while [ \$# -gt 0 ]; do
+    case "\$1" in
+        -G) query=1; shift ;;
+        -O) exit 255 ;;
+        -[BbcDEeFIiJLlmoPpQRSWw]) shift 2 ;;
+        -[BbcDEeFIiJLlmoPpQRSWw]?*) shift ;;
+        --) shift; host=\$1; shift; break ;;
+        -*) shift ;;
+        *) host=\$1; shift; break ;;
+    esac
+done
+[ "\$host" = demo-host ] || { echo "fake ssh: unknown host \$host" >&2; exit 255; }
+[ -z "\$query" ] || exit 0
+[ \$# -gt 0 ] || { echo "fake ssh: no remote command" >&2; exit 255; }
+cd '$RHOME_REAL' || exit 255
+exec /usr/bin/env -i HOME='$RHOME_REAL' USER=demo LOGNAME=demo \\
+    PATH='$T/rbin':/usr/bin:/bin:/usr/sbin:/sbin ENV='$RHOME_REAL/.shrc' \\
+    XDG_CONFIG_HOME='$RHOME/.config' XDG_STATE_HOME='$RHOME/.local/state' \\
+    XDG_DATA_HOME='$RHOME/.local/share' XDG_CACHE_HOME='$RHOME/.cache' \\
+    XDG_RUNTIME_DIR='$RHOME/run' TMPDIR='$RHOME/tmp' SHELL=/bin/sh \\
+    SSH_CONNECTION='$FAKE_SSH_CONNECTION' \\
+    TERM=xterm-256color LANG=en_US.UTF-8 /bin/sh -c "\$*"
+EOF
+chmod 755 "$T/fakebin/ssh"
+
+# shellcheck disable=SC2329 # used by stop_servers, the EXIT hook
+remote_env_run() {
+    /usr/bin/env -i HOME="$RHOME_REAL" PATH="$T/rbin:/usr/bin:/bin" \
+        XDG_CONFIG_HOME="$RHOME/.config" XDG_STATE_HOME="$RHOME/.local/state" \
+        XDG_DATA_HOME="$RHOME/.local/share" XDG_CACHE_HOME="$RHOME/.cache" \
+        XDG_RUNTIME_DIR="$RHOME/run" TMPDIR="$RHOME/tmp" \
+        SSH_CONNECTION="$FAKE_SSH_CONNECTION" "$@"
+}
+
+# Stops both servers with their own `server stop`; the EXIT trap then
+# signals only the pids recorded at spawn time.
+# shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
+stop_servers() {
+    [ -S "$RHOME/.config/herdr/herdr.sock" ] &&
+        remote_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
+    [ -S "$AE_SOCKET" ] && apollo_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
+}
+APOLLO_ENV_STOP_HOOK=stop_servers
+
+# --- helpers --------------------------------------------------------------------
+SESSION=shots
+hcli() { "$T/bin/isolated" "$STOCK_REAL" "$@"; }
+# jget KEY.PATH: one field of the JSON on stdin.
+jget() {
+    "$PYTHON_BIN" -I -c '
+import json, sys
+v = json.load(sys.stdin)
+for k in sys.argv[1].split("."):
+    v = v[int(k)] if k.isdigit() else v[k]
+print(v)
+' "$1"
+}
+# Plain text of a window: SGR and OSC 8 removed.
+cap() {
+    tm capture-pane -p -e -t "$SESSION:$1" 2>/dev/null |
+        sed -e $'s/\e\\[[0-9;:]*m//g' -e $'s/\e\\]8;[^\e]*\e\\\\//g'
+}
+wait_for() {
+    local deadline=$(($(date +%s) + $3))
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        cap "$1" | grep -Eq -- "$2" && return 0
+        sleep 0.2
+    done
+    return 1
+}
+window() {
+    local name=$1 cmd="$T/bin/isolated" a pid
+    shift
+    for a in "$@"; do cmd="$cmd $(printf '%q' "$a")"; done
+    tm new-window -d -t "$SESSION" -n "$name" "$cmd" || return 1
+    pid=$(tm display-message -p -t "$SESSION:$name" '#{pane_pid}' 2>/dev/null)
+    [ -n "$pid" ] && apollo_record_pid "$pid"
+}
+# prefix WINDOW [KEY]: ctrl+q, then KEY. tmux reads a lone `;` argument as
+# a command separator, so it goes as `\;`.
+prefix() {
+    local key=${2:-}
+    tm send-keys -t "$SESSION:$1" C-q
+    sleep 0.3
+    [ "$key" = ";" ] && key='\;'
+    [ -z "$key" ] || { tm send-keys -t "$SESSION:$1" "$key"; sleep 0.8; }
+}
+# Dies naming the scene, with the last screen lines (sanitized).
+scene_failed() {
+    die "$2: $(cap "$1" | grep -v '^ *$' | tail -n 4 | tr '\n' '|' | cut -c1-400)"
+}
+shoot() {
+    tm capture-pane -p -e -t "$SESSION:$1" >"$OUT/$2.ansi" || die "capture $2 failed"
+    echo "captured $2"
+}
+note() { printf 'note: %s\n' "$*" | sanitize; }
+
+tm new-session -d -s "$SESSION" -n idle -x 160 -y 40 "/bin/sh -c 'while :; do sleep 60; done'" ||
+    die "isolated tmux would not start"
+apollo_record_pid "$(tm display-message -p -t "$SESSION:idle" '#{pid}' 2>/dev/null)"
+tm set-option -g status off >/dev/null 2>&1
+
+# --- stock server, apollo window ----------------------------------------------
+(cd "$T/work" && exec "$T/bin/isolated" "$STOCK_REAL" server) \
+    </dev/null >"$T/server.out" 2>&1 &
+apollo_record_pid "$!"
+for _ in $(seq 1 100); do
+    [ -S "$AE_RUNTIME_DIR/herdr-client.sock" ] && break
+    sleep 0.1
+done
+[ -S "$AE_RUNTIME_DIR/herdr-client.sock" ] || die "stock server did not come up"
+window ui "$APOLLO"
+wait_for ui ' #1 ' 20 || die "apollo drew no tab row"
+
+# --- workspace apollo-demo: claude, git + ls, shell -----------------------------
+OLD_WS=$(hcli workspace list | jget result.workspaces.0.workspace_id) || die "workspace list failed"
+created=$(hcli workspace create --cwd "$DEMO_REAL" --focus) || die "workspace create failed"
+WS=$(printf '%s' "$created" | jget result.workspace.workspace_id)
+P1=$(printf '%s' "$created" | jget result.root_pane.pane_id)
+T1=$(printf '%s' "$created" | jget result.tab.tab_id)
+hcli workspace close "$OLD_WS" >/dev/null || die "could not close the first workspace"
+created=$(hcli tab create --workspace "$WS" --cwd "$DEMO_REAL") || die "tab create failed"
+T2=$(printf '%s' "$created" | jget result.tab.tab_id)
+P2=$(printf '%s' "$created" | jget result.root_pane.pane_id)
+created=$(hcli tab create --workspace "$WS" --cwd "$DEMO_REAL") || die "tab create failed"
+T3=$(printf '%s' "$created" | jget result.tab.tab_id)
+P3=$(printf '%s' "$created" | jget result.root_pane.pane_id)
+
+hcli pane wait-output "$P1" --match 'demo@apollo' --timeout 10000 >/dev/null
+hcli pane run "$P1" claude >/dev/null
+hcli pane wait-output "$P1" --match '? for shortcuts' --timeout 10000 >/dev/null ||
+    die "fake claude drew nothing"
+AGENT=
+for _ in $(seq 1 50); do
+    AGENT=$(hcli agent list | "$PYTHON_BIN" -I -c '
+import json, sys
+pane = sys.argv[1]
+for a in json.load(sys.stdin)["result"]["agents"]:
+    if a["pane_id"] == pane:
+        print(a["agent"], a["agent_status"])
+' "$P1")
+    [ -n "$AGENT" ] && break
+    sleep 0.2
+done
+if [ -n "$AGENT" ]; then
+    note "stock detection marks the fake claude as an agent: $AGENT"
+else
+    note "stock detection did NOT mark the fake claude as an agent"
+fi
+
+hcli pane wait-output "$P2" --match 'demo@apollo' --timeout 10000 >/dev/null
+hcli pane run "$P2" "echo 'Docs: https://github.com/ForYouzi/apollo-tui'" >/dev/null
+sleep 0.3
+hcli pane run "$P2" ls >/dev/null
+sleep 0.3
+hcli pane run "$P2" "git status" >/dev/null
+hcli pane wait-output "$P2" --match 'no changes added' --timeout 10000 >/dev/null ||
+    die "git status drew nothing"
+
+# --- 1 hero, 2 prefix -----------------------------------------------------------
+hcli tab focus "$T1" >/dev/null
+sleep 1.5
+wait_for ui 'apollo-demo #1' 10 || die "no apollo-demo #1 tab"
+shoot ui hero
+prefix ui
+wait_for ui 'PREFIX' 3 || scene_failed ui "prefix mode drew no PREFIX pill"
+shoot ui prefix
+tm send-keys -t "$SESSION:ui" Escape
+sleep 0.5
+
+# --- 3 links ----------------------------------------------------------------------
+hcli tab focus "$T2" >/dev/null
+sleep 2
+shoot ui links
+links=$(grep -o $'\e]8;[^;\e]*;[^\e]' "$OUT/links.ansi" | wc -l | tr -d ' ')
+note "links capture holds $links OSC 8 link(s)"
+[ "$links" -gt 0 ] || die "links capture holds no OSC 8 link"
+
+# --- 4 split, 5 zoom ---------------------------------------------------------------
+hcli tab focus "$T3" >/dev/null
+sleep 1
+prefix ui '|'
+hcli pane run "$P3" "git log --oneline; git diff --stat" >/dev/null
+sleep 0.5
+tm send-keys -t "$SESSION:ui" 'cat src/lib.rs' Enter
+sleep 1.5
+shoot ui split
+prefix ui ';'
+prefix ui z
+wait_for ui ' ZOOM' 5 || scene_failed ui "zoom drew no ZOOM"
+sleep 0.5
+shoot ui zoom
+
+# --- 6 remote ---------------------------------------------------------------------
+window remote "$APOLLO" --remote demo-host
+wait_for remote ' #1 ' 40 || scene_failed remote "apollo --remote drew no tab row"
+wait_for remote 'demo@demo-host' 20 || scene_failed remote "remote pane shows no prompt"
+tm send-keys -t "$SESSION:remote" "cd web-api && ls && echo 'Remote panes link URLs: https://herdr.dev'" Enter
+sleep 2.5
+shoot remote remote
+
+# --- render, gate, write PNGs -------------------------------------------------------
+for name in hero prefix links split zoom remote; do
+    flag=
+    [ "$name" = links ] && flag=--underline-links
+    "$PYTHON_BIN" -I "$RENDER" "$OUT/$name.ansi" "$OUT/$name.svg" $flag || die "render $name failed"
+done
+"$PYTHON_BIN" -I "$RENDER" "$OUT/links.ansi" "$OUT/links-plain.svg" || die "render links-plain failed"
+privacy_check "$OUT" || exit 1
+mkdir -p "$SHOTS_DIR"
+for svg in "$OUT"/*.svg; do
+    name=$(basename "$svg" .svg)
+    "$RSVG" -w 1600 "$svg" -o "$OUT/$name.png" || die "rsvg-convert $name failed"
+    cp "$OUT/$name.png" "$SHOTS_DIR/$name.png"
+    echo "wrote assets/screenshots/$name.png"
+done

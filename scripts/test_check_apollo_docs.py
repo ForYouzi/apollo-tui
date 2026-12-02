@@ -1,0 +1,130 @@
+"""Checks for scripts/check-apollo-docs.sh, the apollo README gate.
+
+Each test builds a small tree in a temp dir (four READMEs, the logo, one
+screenshot) and runs the gate on it with `sh check-apollo-docs.sh <root>`.
+Image paths in every README, docs/next included, resolve from the root.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+GATE = PROJECT_ROOT / "scripts" / "check-apollo-docs.sh"
+LOGO = PROJECT_ROOT / "assets" / "logo.png"
+READMES = ("README.md", "README.zh-CN.md", "docs/next/README.md", "docs/next/README.zh-CN.md")
+
+GOOD = """<img src="assets/logo.png" alt="logo" />
+<img src="assets/screenshots/hero.png" alt="hero" />
+![hero](assets/screenshots/hero.png)
+
+```toml
+[apollo.ui]
+link_detect = "urls_and_paths"
+host_hyperlinks = "always"
+
+[apollo.ui.tab_style.active]
+bg = "#83a598"
+```
+
+Run `apollo --remote <host>`.
+"""
+
+
+class DocsGateTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="apollo-docs-test-"))
+        (self.root / "assets" / "screenshots").mkdir(parents=True)
+        shutil.copy(LOGO, self.root / "assets" / "logo.png")
+        (self.root / "assets" / "screenshots" / "hero.png").write_bytes(b"png")
+        for name in READMES:
+            self.write(name, GOOD)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def write(self, name: str, text: str) -> None:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def gate(self) -> subprocess.CompletedProcess:
+        return subprocess.run(["sh", str(GATE), str(self.root)], capture_output=True, text=True)
+
+    def assert_fails(self, message: str) -> None:
+        result = self.gate()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(message, result.stdout + result.stderr)
+        self.assertNotIn("docs gate ok", result.stdout)
+
+    def test_good_tree_passes(self) -> None:
+        result = self.gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("docs gate ok", result.stdout)
+
+    def test_each_required_term_is_named(self) -> None:
+        for term in ("link_detect", "[apollo.ui.tab_style.active]", "host_hyperlinks", "apollo --remote"):
+            with self.subTest(term=term):
+                self.write("README.zh-CN.md", GOOD.replace(term, "x"))
+                self.assert_fails(f"README.zh-CN.md: README lacks {term}")
+                self.write("README.zh-CN.md", GOOD)
+
+    def test_missing_image_is_named(self) -> None:
+        self.write("README.md", GOOD + '\n<img src="assets/screenshots/gone.png" />\n')
+        self.assert_fails("README.md: missing image assets/screenshots/gone.png")
+        self.write("README.md", GOOD + "\n![x](assets/screenshots/gone2.png)\n")
+        self.assert_fails("README.md: missing image assets/screenshots/gone2.png")
+
+    def test_remote_images_are_not_file_checked(self) -> None:
+        self.write("README.md", GOOD + '\n<img src="https://img.shields.io/badge/x-y-z" />\n')
+        self.assertEqual(self.gate().returncode, 0)
+
+    def test_docs_next_image_paths_resolve_from_the_root(self) -> None:
+        # Release CI copies docs/next/README*.md over the root READMEs, so
+        # their image paths are root-relative, like the root READMEs'.
+        self.assertEqual(self.gate().returncode, 0)
+        self.write("docs/next/README.md", GOOD.replace('"assets/', '"../../assets/'))
+        self.assert_fails("docs/next/README.md: missing image ../../assets/logo.png")
+
+    def test_logo_hash_mismatch_fails(self) -> None:
+        (self.root / "assets" / "logo.png").write_bytes(b"not the apollo icon")
+        self.assert_fails("assets/logo.png is not the Apollo icon")
+
+    def test_videos_are_rejected(self) -> None:
+        for bad in (
+            "https://github.com/user-attachments/assets/043ec09f",
+            "<video src=x>",
+            "demo.mp4",
+            "demo.webm",
+            "demo.mov",
+            "demo.gif",
+        ):
+            with self.subTest(bad=bad):
+                self.write("README.md", GOOD + f"\n{bad}\n")
+                self.assert_fails("README.md: video or animation")
+                self.write("README.md", GOOD)
+
+    def test_latest_release_links_are_rejected(self) -> None:
+        # A preview is a pre-release; /releases/latest never lists one.
+        self.write("README.md", GOOD + "\n[Download](https://github.com/o/r/releases/latest)\n")
+        self.assert_fails("README.md: links releases/latest")
+
+    def test_missing_readme_fails(self) -> None:
+        (self.root / "docs" / "next" / "README.zh-CN.md").unlink()
+        self.assert_fails("docs/next/README.zh-CN.md: missing")
+
+    def test_shellcheck_clean_posix_sh(self) -> None:
+        shellcheck = shutil.which("shellcheck")
+        if not shellcheck:
+            self.skipTest("shellcheck not installed")
+        result = subprocess.run([shellcheck, "-s", "sh", str(GATE)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

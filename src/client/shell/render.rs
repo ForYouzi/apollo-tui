@@ -11,7 +11,7 @@ pub(super) use super::agent_sidebar::{ordered_agent_pane_ids, render_agent_panel
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
 pub(super) use overlays::{render_client_overlay, render_context_menu, render_global_menu};
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
-pub(super) use tabs::{render_tab_bar, tab_bar_status_width};
+pub(super) use tabs::{render_tab_bar, tab_bar_status_widths};
 
 pub(in crate::client::shell) fn render_sidebar_background(
     buffer: &mut Buffer,
@@ -248,6 +248,8 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_navigation_workspace: &'a mut bool,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
+    /// What the apollo pills read.
+    pub(super) pills: super::pills::PillContext<'a>,
 }
 
 pub(super) fn render_shell(
@@ -318,6 +320,7 @@ pub(super) fn render_shell(
             state.tab_scroll,
             state.reveal_focused_tab,
             state.tab_drag_insert_index,
+            &state.pills,
             &mut hits,
         );
     }
@@ -363,6 +366,41 @@ pub(super) fn put_segment(
     let width = display_width(text).min(right.saturating_sub(x));
     put_text(buffer, x, y, width, text, style);
     x.saturating_add(width)
+}
+
+/// apollo's drawer: one grapheme at a time, by the widths layout measured
+/// ([`super::tab_look::cell_width`]), so a laid-out cell is never lost. A
+/// control grapheme (a TAB) draws as one space, as layout counts it.
+pub(super) fn put_cells(
+    buffer: &mut Buffer,
+    x: u16,
+    y: u16,
+    right: u16,
+    text: &str,
+    style: Style,
+) -> u16 {
+    use unicode_segmentation::UnicodeSegmentation;
+    let right = right.min(buffer.area.right());
+    let mut cursor = x;
+    if y >= buffer.area.bottom() {
+        return cursor;
+    }
+    for grapheme in text.graphemes(true) {
+        let (symbol, cells) = if grapheme.contains(char::is_control) {
+            (" ", 1)
+        } else {
+            (grapheme, super::tab_look::cell_width(grapheme))
+        };
+        if cells == 0 {
+            continue;
+        }
+        if cursor.saturating_add(cells) > right {
+            break;
+        }
+        buffer.set_stringn(cursor, y, symbol, usize::from(cells), style);
+        cursor = cursor.saturating_add(cells);
+    }
+    cursor
 }
 
 pub(super) fn put_text(buffer: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {

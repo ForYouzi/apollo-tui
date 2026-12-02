@@ -51,6 +51,18 @@ pub(crate) struct ClientShellConfig {
     pub(super) preferences: preferences::ClientChromePreferences,
     pub(super) startup_config_diagnostic: Option<String>,
     pub(super) startup_onboarding: bool,
+    /// apollo only: this process is a local client, not a remote client or bridge.
+    pub(super) apollo_banner_local_process: bool,
+    /// apollo only: the endpoint banner a stock local server shows when its sole
+    /// complaint about the shared config is `[apollo]`; apollo annotates it.
+    /// Recomputed on reload.
+    pub(super) apollo_annotated_endpoint_diagnostic: Option<String>,
+    /// apollo tab look from `[apollo.ui]`, set at startup and on reload.
+    pub(super) tab_look: super::tab_look::TabLook,
+    /// apollo pills from `[apollo.ui]` `tab_bar_left` and `tab_bar_right`.
+    pub(super) pills: super::pills::PillBar,
+    /// Whether `[apollo.ui]` applies: only in the apollo bin.
+    pub(super) apollo_ui: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +103,12 @@ pub(super) struct ShellHitMap {
     pub(super) workspace_max_scroll: usize,
     pub(super) tabs: Vec<(Rect, String)>,
     pub(super) panes: Vec<PaneHit>,
+    /// Chrome drawn over panes (banners, toasts, popups, the mode bar,
+    /// overlays); apollo host links never link text under these.
+    pub(super) link_covered: Vec<Rect>,
+    /// The pane popup's inner rect, and how many `link_covered` rects come
+    /// before (and include) its frame: only those spare its own links.
+    pub(super) link_popup: Option<(usize, Rect)>,
     pub(super) popup: Option<PaneHit>,
     pub(super) pane_splits: Vec<PaneSplitHit>,
     pub(super) agents: Vec<(Rect, String)>,
@@ -113,6 +131,8 @@ pub(super) struct ShellHitMap {
     pub(super) mobile_max_scroll: usize,
     pub(super) global_launcher: Rect,
     pub(super) notification_toast: Rect,
+    /// The PREFIX pill cells the tab row drew; empty when none is drawn.
+    pub(super) tab_bar_prefix: Rect,
     pub(super) global_menu_rows: Vec<(Rect, usize)>,
     pub(super) context_menu_rows: Vec<(Rect, usize)>,
     pub(super) overlay_primary: Rect,
@@ -893,9 +913,19 @@ pub(crate) struct ClientShellState {
     pub(super) mobile_switcher_suspended: bool,
     pub(super) reveal_focused_tab: bool,
     pub(super) last_tab_bar_width: Option<u16>,
+    /// Left and right side widths at the last compose. A change resizes the
+    /// tab strip, so the focused tab is revealed again.
+    pub(super) last_tab_bar_status_widths: Option<(u16, u16)>,
     pub(super) last_composed_size: Option<(u16, u16)>,
     pub(super) last_composed_at: Option<std::time::Instant>,
     pub(super) selection_repaint_deadline: Option<std::time::Instant>,
+    /// Local time the clock pills show; read once a second, only while a
+    /// datetime pill exists.
+    pub(super) pill_clock: Option<time::PrimitiveDateTime>,
+    /// This process's session name, read once at startup; the pill shows
+    /// [`Self::active_session`].
+    pub(super) session_name: String,
+    pub(super) pill_clock_deadline: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
     pub(super) active_endpoint_id: ClientEndpointId,
@@ -1067,9 +1097,13 @@ impl ClientShellState {
             mobile_switcher_suspended: false,
             reveal_focused_tab: true,
             last_tab_bar_width: None,
+            last_tab_bar_status_widths: None,
             last_composed_size: None,
             last_composed_at: None,
             selection_repaint_deadline: None,
+            pill_clock: None,
+            session_name: super::pills::session_label(crate::session::active_name()),
+            pill_clock_deadline: None,
             hits: ShellHitMap::default(),
             endpoints: vec![local_endpoint()],
             active_endpoint_id: ClientEndpointId::Local,
@@ -1255,6 +1289,7 @@ impl ClientShellState {
         self.mobile_switcher_suspended = false;
         self.reveal_focused_tab = true;
         self.last_tab_bar_width = None;
+        self.last_tab_bar_status_widths = None;
         self.last_composed_size = None;
         self.last_composed_at = None;
         self.selection_repaint_deadline = None;
@@ -1364,7 +1399,8 @@ impl ClientShellState {
         };
         self.config_diagnostic = super::config::merged_config_diagnostic(
             self.local_config_diagnostic.as_deref(),
-            snapshot.config_diagnostic.as_deref(),
+            self.visible_endpoint_config_diagnostic(snapshot.config_diagnostic.as_deref())
+                .as_deref(),
         );
         let boot_changed = endpoint_boot_changed
             || self
@@ -1409,6 +1445,9 @@ impl ClientShellState {
                 self.mode = ClientShellMode::Terminal;
             }
         }
+        self.config.tab_look.local = self.panes_are_local();
+        let look = &self.config.tab_look;
+        let session = self.active_session();
         let tab_layout_changed = self.snapshot.as_deref().is_none_or(|current| {
             current.tabs.len() != snapshot.tabs.len()
                 || current
@@ -1420,8 +1459,13 @@ impl ClientShellState {
                             || left.workspace_id != right.workspace_id
                             || left.label != right.label
                             || left.zoomed != right.zoomed
+                            // A template name follows cwds; only a width
+                            // change moves the tabs, so attention alone keeps
+                            // a manual scroll.
+                            || look.width(left, current) != look.width(right, &snapshot)
                     })
-                || render::tab_bar_status_width(current) != render::tab_bar_status_width(&snapshot)
+                || render::tab_bar_status_widths(current, &self.config, session)
+                    != render::tab_bar_status_widths(&snapshot, &self.config, session)
         });
         if self
             .snapshot
@@ -1884,9 +1928,60 @@ impl ClientShellState {
         self.selection_autoscroll_deadline
             .into_iter()
             .chain(self.selection_repaint_deadline)
+            .chain(self.pill_clock_deadline)
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)
+    }
+
+    /// Whether the active endpoint's panes run on this machine: Local, and
+    /// not a remote-client process (the same rule host links use).
+    pub(super) fn panes_are_local(&self) -> bool {
+        self.active_endpoint_id.is_local()
+            && self.config.keybinding_source == ClientShellKeybindingSource::Local
+    }
+
+    /// The session the session pill shows: this process's session on Local,
+    /// else the saved machine's session, else `default`.
+    pub(super) fn active_session(&self) -> &str {
+        if self.active_endpoint_id.is_local() {
+            return &self.session_name;
+        }
+        self.endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .and_then(|endpoint| endpoint.session.as_deref())
+            .filter(|session| !session.is_empty())
+            .unwrap_or(crate::session::DEFAULT_SESSION_NAME)
+    }
+
+    /// Reads the local time once a second while a datetime pill exists.
+    /// Returns whether the drawn clock text changed, so only a new minute (for
+    /// `%H:%M`) repaints. The clock pill keeps one width, so a tick never
+    /// moves the tabs.
+    pub(crate) fn tick_pill_clock(
+        &mut self,
+        now: std::time::Instant,
+        read: impl FnOnce() -> Option<time::PrimitiveDateTime>,
+    ) -> bool {
+        if !self.config.pills.has_datetime() {
+            self.pill_clock = None;
+            self.pill_clock_deadline = None;
+            return false;
+        }
+        if self
+            .pill_clock_deadline
+            .is_some_and(|deadline| now < deadline)
+        {
+            return false;
+        }
+        self.pill_clock_deadline = Some(now + std::time::Duration::from_secs(1));
+        let first = self.pill_clock.is_none();
+        let next = read();
+        let changed =
+            self.config.pills.clock_text(self.pill_clock) != self.config.pills.clock_text(next);
+        self.pill_clock = next;
+        first || changed
     }
 
     pub(crate) fn invalidate_pane_surface(&mut self) {

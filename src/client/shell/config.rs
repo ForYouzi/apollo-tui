@@ -1,5 +1,8 @@
 use super::*;
 
+/// Appended to the local endpoint banner when stock's only issue is `[apollo]`.
+const APOLLO_SECTION_ANNOTATION: &str = " ([apollo] is apollo's section; stock herdr ignores it)";
+
 pub(super) fn merged_config_diagnostic(
     local: Option<&str>,
     endpoint: Option<&str>,
@@ -48,10 +51,34 @@ impl ClientShellState {
         self.local_config_diagnostic = diagnostic;
         self.config_diagnostic = merged_config_diagnostic(
             self.local_config_diagnostic.as_deref(),
-            self.snapshot
-                .as_deref()
-                .and_then(|snapshot| snapshot.config_diagnostic.as_deref()),
+            self.visible_endpoint_config_diagnostic(
+                self.snapshot
+                    .as_deref()
+                    .and_then(|snapshot| snapshot.config_diagnostic.as_deref()),
+            )
+            .as_deref(),
         );
+    }
+
+    /// The endpoint banner to show; it is never hidden. A stock summary looks
+    /// the same for `[apollo]` alone and for `[apollo]` plus a real warning,
+    /// so apollo only annotates it: on the local endpoint, when it is exactly
+    /// the summary a stock server prints for a config whose sole issue is
+    /// `[apollo]`. That expected summary is `None` in a remote client or
+    /// bridge process, so those show it unchanged.
+    pub(super) fn visible_endpoint_config_diagnostic<'a>(
+        &self,
+        endpoint: Option<&'a str>,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        let endpoint = endpoint?;
+        let annotate = crate::brand::IS_APOLLO
+            && self.active_endpoint_id == ClientEndpointId::Local
+            && Some(endpoint) == self.config.apollo_annotated_endpoint_diagnostic.as_deref();
+        Some(if annotate {
+            format!("{endpoint}{APOLLO_SECTION_ANNOTATION}").into()
+        } else {
+            endpoint.into()
+        })
     }
 
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
@@ -97,7 +124,21 @@ impl ClientShellState {
     }
 
     pub(crate) fn reload_client_config(&mut self) {
-        match crate::config::load_live_config() {
+        self.apply_reloaded_client_config(crate::config::load_live_config_with_apollo_banner());
+    }
+
+    /// Apply one live load. `apollo_banner` was computed from the same text
+    /// the load parsed, so the annotation can never follow a later file.
+    pub(crate) fn apply_reloaded_client_config(
+        &mut self,
+        (loaded, apollo_banner): (
+            Result<crate::config::LoadedConfig, Vec<String>>,
+            Option<String>,
+        ),
+    ) {
+        self.config
+            .set_apollo_annotated_endpoint_diagnostic(apollo_banner);
+        match loaded {
             Ok(loaded) => {
                 let agent_panel_sort = self.config.agent_panel_sort;
                 let diagnostics = self.config.apply_live_config(
@@ -134,6 +175,14 @@ impl ClientShellState {
 
 impl ClientShellConfig {
     pub(crate) fn from_config(config: &Config) -> Self {
+        Self::from_config_for(config, crate::brand::IS_APOLLO)
+    }
+
+    /// `apollo` is whether this is the apollo bin: only apollo applies
+    /// `[apollo.ui]`, so the stock herdr bin always draws the stock bar.
+    pub(crate) fn from_config_for(config: &Config, apollo: bool) -> Self {
+        let stock_ui = crate::config::ApolloUiConfig::default();
+        let apollo_ui = if apollo { &config.apollo.ui } else { &stock_ui };
         let theme_runtime = crate::app::client_theme_runtime_from_config(config);
         Self {
             sidebar_width: config.ui.sidebar_width,
@@ -182,7 +231,30 @@ impl ClientShellConfig {
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
             startup_onboarding: false,
+            apollo_banner_local_process: false,
+            apollo_annotated_endpoint_diagnostic: None,
+            tab_look: super::tab_look::TabLook::from_ui(apollo_ui),
+            pills: super::pills::PillBar::from_ui(apollo_ui),
+            apollo_ui: apollo,
         }
+    }
+
+    /// apollo: allow annotating the local endpoint's `[apollo]`-only banner.
+    /// `local_process` is false in a remote client or bridge process;
+    /// `apollo_banner` comes from the same load as this config.
+    pub(crate) fn with_apollo_banner_check(
+        mut self,
+        local_process: bool,
+        apollo_banner: Option<String>,
+    ) -> Self {
+        self.apollo_banner_local_process = local_process;
+        self.set_apollo_annotated_endpoint_diagnostic(apollo_banner);
+        self
+    }
+
+    pub(super) fn set_apollo_annotated_endpoint_diagnostic(&mut self, banner: Option<String>) {
+        self.apollo_annotated_endpoint_diagnostic =
+            banner.filter(|_| crate::brand::IS_APOLLO && self.apollo_banner_local_process);
     }
 
     pub(crate) fn with_startup_config_diagnostic(mut self, diagnostic: Option<String>) -> Self {
@@ -397,6 +469,10 @@ impl ClientShellConfig {
             self.theme_name = self.theme_runtime.manual_name.clone();
             self.palette = crate::app::client_palette_from_config(config);
         }
+        if self.apollo_ui && !invalid_section("apollo") {
+            self.tab_look = super::tab_look::TabLook::from_ui(&config.apollo.ui);
+            self.pills = super::pills::PillBar::from_ui(&config.apollo.ui);
+        }
         if !invalid_section("experimental") {
             self.switch_ascii_input_source_in_prefix =
                 config.experimental.switch_ascii_input_source_in_prefix;
@@ -541,6 +617,38 @@ mod tests {
             shell.keybinds.prefix,
             vec![(KeyCode::Char('a'), KeyModifiers::CONTROL)]
         );
+    }
+
+    #[test]
+    fn startup_and_reload_set_tab_look() {
+        let defaults = ClientShellConfig::from_config(&Config::default());
+        assert_eq!(
+            defaults.tab_look,
+            super::super::tab_look::TabLook::default()
+        );
+
+        let mut apollo = Config::default();
+        apollo.apollo.ui.tab_label = Some("{number}:{name}".into());
+        apollo.apollo.ui.tab_separator = String::new();
+        apollo.apollo.ui.tab_style.active.bg = Some("blue".into());
+        let startup = ClientShellConfig::from_config_for(&apollo, true);
+        assert_eq!(
+            startup.tab_look,
+            super::super::tab_look::TabLook::from_ui(&apollo.apollo.ui)
+        );
+
+        let mut shell = ClientShellConfig::from_config_for(&Config::default(), true);
+        shell.apply_live_config(&apollo, &[], &[]);
+        assert_eq!(shell.tab_look.label.as_deref(), Some("{number}:{name}"));
+        assert_eq!(shell.tab_look.active.bg, Some(ratatui::style::Color::Blue));
+
+        shell.apply_live_config(&Config::default(), &[], &["apollo".to_owned()]);
+        assert_eq!(
+            shell.tab_look.separator, "",
+            "an invalid [apollo] keeps the current look"
+        );
+        shell.apply_live_config(&Config::default(), &[], &[]);
+        assert_eq!(shell.tab_look, super::super::tab_look::TabLook::default());
     }
 
     #[test]

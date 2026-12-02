@@ -52,6 +52,10 @@ const WINDOWS_REMOTE_INSTALL_DIR_MARKER: &str = "herdr-remote-install-dir:1:";
 const WINDOWS_REMOTE_INSTALL_RESULT_MARKER: &str = "herdr-remote-install-result:1:";
 const SSH_CONTROL_SOCKET_NAME: &str = "ctl";
 pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
+    if crate::brand::IS_APOLLO {
+        // Refuse an apollo override before any SSH command or upload.
+        remote_binary_override_path()?;
+    }
     let session_name = crate::session::active_name()
         .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_string());
     let local_socket = local_forward_socket_path(&remote.target, &session_name);
@@ -155,6 +159,10 @@ impl SavedSshSetup {
     pub(crate) fn connect(target: &str) -> io::Result<Self> {
         super::validate_remote_target(target)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        if crate::brand::IS_APOLLO {
+            // Refuse an apollo override before any SSH command.
+            remote_binary_override_path()?;
+        }
         let manage = crate::config::Config::load()
             .config
             .remote
@@ -471,6 +479,10 @@ impl RemoteExecutable {
     }
 }
 
+/// A check run on an upload staged at its temporary path, before it may
+/// replace the remote herdr.
+type StagedCheck<'a> = &'a dyn Fn(&RemoteHerdr) -> io::Result<()>;
+
 #[derive(Debug, Clone)]
 pub(super) struct RemoteHerdr {
     install_suffix: String,
@@ -699,11 +711,31 @@ struct RemoteManifestReleaseRef<'a> {
 }
 
 fn current_version() -> String {
-    crate::build_info::version()
+    remote_release_version(crate::brand::IS_APOLLO, crate::build_info::version())
 }
 
 fn current_channel() -> &'static str {
-    crate::build_info::channel()
+    remote_release_channel(crate::brand::IS_APOLLO, crate::build_info::channel())
+}
+
+/// The herdr version a remote runs: the build version in stock herdr, and
+/// the herdr base version in apollo, whose build stamp names apollo, not a
+/// herdr release.
+fn remote_release_version(apollo: bool, build_version: String) -> String {
+    if apollo {
+        crate::build_info::BASE_VERSION.to_string()
+    } else {
+        build_version
+    }
+}
+
+/// The herdr release channel a remote installs from; always stable in apollo.
+fn remote_release_channel(apollo: bool, build_channel: &'static str) -> &'static str {
+    if apollo {
+        "stable"
+    } else {
+        build_channel
+    }
 }
 
 struct InstallSource {
@@ -1096,6 +1128,19 @@ impl RemoteSsh {
     }
 
     fn install_herdr(&self, remote_herdr: &RemoteHerdr, source_path: &Path) -> io::Result<()> {
+        self.install_herdr_checked(remote_herdr, source_path, None)
+    }
+
+    /// Uploads to a temporary file, then commits it over the destination.
+    /// apollo passes `staged_check`: it runs against the staged file (as a
+    /// `RemoteHerdr` at the temporary path) and must pass before the commit,
+    /// so a rejected upload never replaces a working remote herdr.
+    fn install_herdr_checked(
+        &self,
+        remote_herdr: &RemoteHerdr,
+        source_path: &Path,
+        staged_check: Option<StagedCheck<'_>>,
+    ) -> io::Result<()> {
         let output = self.sh_output(&remote_install_prepare_script(remote_herdr))?;
         if !output.status.success() {
             return Err(command_failed("remote install preparation failed", &output));
@@ -1126,7 +1171,35 @@ impl RemoteSsh {
         copy_result?;
 
         if status.success() {
-            let output = self.sh_output(&remote_install_commit_script(&tmp_path, &dest_path))?;
+            if let Some(check) = staged_check {
+                let mut staged = remote_herdr.clone();
+                staged.executable = RemoteExecutable::PosixShellPath(shell_quote(&tmp_path));
+                staged.resolved_executable = None;
+                let prepared =
+                    self.sh_output(&format!("chmod 755 {}", shell_quote(&tmp_path)))
+                        .map_err(|err| io::Error::new(err.kind(), err.to_string()))
+                        .and_then(|output| {
+                            output.status.success().then_some(()).ok_or_else(|| {
+                                command_failed("remote install chmod failed", &output)
+                            })
+                        });
+                if let Err(err) = prepared.and_then(|()| check(&staged)) {
+                    let _ = self.sh_output(&format!("rm -f {}", shell_quote(&tmp_path)));
+                    return Err(err);
+                }
+            }
+            let script = if crate::brand::IS_APOLLO {
+                // The staged bytes must answer as the herdr this client would
+                // install before they replace a working remote herdr.
+                remote_install_verified_commit_script(
+                    &tmp_path,
+                    &dest_path,
+                    &format!("herdr {}", current_version()),
+                )
+            } else {
+                remote_install_commit_script(&tmp_path, &dest_path)
+            };
+            let output = self.sh_output(&script)?;
             if output.status.success() {
                 Ok(())
             } else {
@@ -1331,6 +1404,22 @@ fn remote_install_commit_script(tmp_path: &str, dest_path: &str) -> String {
         "set -eu\nchmod 755 {tmp_path}\nmv {tmp_path} {dest_path}\n",
         tmp_path = shell_quote(tmp_path),
         dest_path = shell_quote(dest_path)
+    )
+}
+
+/// apollo's commit: run the staged file first; only an exact `herdr
+/// <version>` answer moves it over the destination. Anything else removes the
+/// staged file and leaves the remote herdr as it was.
+fn remote_install_verified_commit_script(
+    tmp_path: &str,
+    dest_path: &str,
+    expected: &str,
+) -> String {
+    format!(
+        "set -eu\nchmod 755 {tmp}\nif ! answer=$({tmp} --version 2>/dev/null) || [ \"$answer\" != {expected} ]; then\n  rm -f {tmp}\n  echo 'the uploaded file is not '{expected}'; the remote herdr was left as it was' >&2\n  exit 1\nfi\nmv {tmp} {dest}\n",
+        tmp = shell_quote(tmp_path),
+        dest = shell_quote(dest_path),
+        expected = shell_quote(expected),
     )
 }
 
@@ -1562,7 +1651,21 @@ fn prepare_discovered_remote_herdr(
         )?;
     }
     let source = resolve_install_source(&remote_herdr.platform, override_binary)?;
-    let install_result = ssh.install_herdr(&remote_herdr, &source.path);
+    let install_result = if crate::brand::IS_APOLLO {
+        let check = |staged: &RemoteHerdr| -> io::Result<()> {
+            if remote_binary_supports_endpoint_requirement(ssh, staged, require_surface_interest)? {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!(
+                    "the uploaded herdr does not support saved SSH endpoint federation; {} was left as it was",
+                    remote_herdr.executable.display()
+                )))
+            }
+        };
+        ssh.install_herdr_checked(&remote_herdr, &source.path, Some(&check))
+    } else {
+        ssh.install_herdr(&remote_herdr, &source.path)
+    };
     source.cleanup();
     install_result?;
 
@@ -1610,6 +1713,16 @@ fn prepare_windows_remote_herdr(
     require_surface_interest: bool,
 ) -> io::Result<PreparedRemoteHerdr> {
     let override_package = remote_binary_override_path()?;
+    if crate::brand::IS_APOLLO && override_package.is_some() {
+        // A package is a zip apollo cannot look inside, so it could hide an
+        // apollo herdr.exe: Windows hosts get herdr's own release.
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "apollo installs herdr's own release on Windows hosts; unset {REMOTE_BINARY_ENV_VAR}"
+            ),
+        ));
+    }
     let custom_package = override_package.is_some();
     if !custom_package {
         for candidate in candidates {
@@ -2083,8 +2196,41 @@ fn remote_binary_override_path() -> io::Result<Option<PathBuf>> {
             ),
         ));
     }
+    if crate::brand::IS_APOLLO {
+        reject_apollo_override(true, &path, &std::env::current_exe()?)?;
+    }
 
     Ok(Some(path))
+}
+
+/// The remote must run herdr, so apollo refuses an override that is apollo:
+/// the same file, a file with apollo's bytes or the apollo marker (also when
+/// it cannot run here: not executable, or another platform's build), or a
+/// program whose `--version` says apollo.
+fn reject_apollo_override(apollo: bool, override_binary: &Path, self_exe: &Path) -> io::Result<()> {
+    if !apollo {
+        return Ok(());
+    }
+    let unreadable = |err: io::Error| {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "failed to read {REMOTE_BINARY_ENV_VAR} path {}: {err}",
+                override_binary.display()
+            ),
+        )
+    };
+    if crate::brand::is_same_file(override_binary, self_exe)
+        || crate::brand::contains_apollo_marker(override_binary).map_err(unreadable)?
+        || crate::brand::files_have_equal_bytes(override_binary, self_exe).map_err(unreadable)?
+        || crate::brand::reports_apollo_version(override_binary)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{REMOTE_BINARY_ENV_VAR} points at apollo; set it to a herdr binary"),
+        ));
+    }
+    Ok(())
 }
 
 fn install_source_description(platform: &RemotePlatform, override_binary: Option<&Path>) -> String {
@@ -2092,6 +2238,7 @@ fn install_source_description(platform: &RemotePlatform, override_binary: Option
         platform,
         override_binary,
         local_binary_can_seed_remote(platform),
+        crate::brand::IS_APOLLO,
     )
 }
 
@@ -2099,12 +2246,15 @@ fn install_source_description_for(
     platform: &RemotePlatform,
     override_binary: Option<&Path>,
     local_binary_can_seed_remote: bool,
+    apollo: bool,
 ) -> String {
     if let Some(path) = override_binary {
         return format!("{REMOTE_BINARY_ENV_VAR} ({})", path.display());
     }
 
-    if local_binary_can_seed_remote {
+    if local_binary_can_seed_remote && apollo {
+        "the local herdr on PATH".to_string()
+    } else if local_binary_can_seed_remote {
         "the current local herdr binary".to_string()
     } else {
         format!(
@@ -2121,17 +2271,36 @@ fn resolve_install_source(
     override_binary: Option<PathBuf>,
 ) -> io::Result<InstallSource> {
     if let Some(path) = override_binary {
+        if crate::brand::IS_APOLLO {
+            return snapshot_override(&path, &std::env::current_exe()?);
+        }
         return Ok(InstallSource::persistent(path));
     }
 
     if *platform == RemotePlatform::local() {
         let path = std::env::current_exe()?;
-        if !crate::update::is_package_manager_managed_exe_path(&path) {
-            return Ok(InstallSource::persistent(path));
+        if let Some(source) =
+            local_install_source(crate::brand::IS_APOLLO, &path, &path_var(), platform)
+        {
+            return Ok(source);
         }
     }
 
     download_release_asset(platform)
+}
+
+/// apollo uploads a private copy of the override, checked again after the
+/// copy, so a file or link swapped after the first check is never uploaded.
+fn snapshot_override(path: &Path, self_exe: &Path) -> io::Result<InstallSource> {
+    let dir = private_download_dir("override")?;
+    let snapshot = dir.join("herdr.tmp");
+    let checked =
+        fs::copy(path, &snapshot).and_then(|_| reject_apollo_override(true, &snapshot, self_exe));
+    if let Err(err) = checked {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(err);
+    }
+    Ok(InstallSource::temporary(snapshot, dir))
 }
 
 fn local_binary_can_seed_remote(platform: &RemotePlatform) -> bool {
@@ -2140,8 +2309,174 @@ fn local_binary_can_seed_remote(platform: &RemotePlatform) -> bool {
     }
 
     std::env::current_exe()
-        .map(|path| !crate::update::is_package_manager_managed_exe_path(&path))
+        .map(|path| local_seed(crate::brand::IS_APOLLO, &path, &path_var(), platform).is_some())
         .unwrap_or(false)
+}
+
+fn path_var() -> std::ffi::OsString {
+    std::env::var_os("PATH").unwrap_or_default()
+}
+
+/// The local binary that can seed a same-platform remote: stock herdr seeds
+/// itself, apollo seeds the herdr on PATH and never itself. A package-manager
+/// install is not copied; `None` falls back to the herdr release download.
+fn local_seed(
+    apollo: bool,
+    self_exe: &Path,
+    path: &std::ffi::OsStr,
+    platform: &RemotePlatform,
+) -> Option<PathBuf> {
+    if apollo {
+        let path_herdr = crate::brand::find_herdr_on_path(path, self_exe)?;
+        return path_herdr_seed(&path_herdr, platform, self_exe);
+    }
+    let seed = self_exe.to_path_buf();
+    (!crate::update::is_package_manager_managed_exe_path(&seed)).then_some(seed)
+}
+
+/// A PATH herdr that may be uploaded to a `platform` remote: a
+/// [`seed_candidate`] that reports exactly the herdr version the release
+/// download would install.
+fn path_herdr_seed(
+    path_herdr: &Path,
+    platform: &RemotePlatform,
+    self_exe: &Path,
+) -> Option<PathBuf> {
+    seed_candidate(path_herdr, platform, self_exe).filter(|seed| seed_reports_base_version(seed))
+}
+
+/// The real binary behind a PATH `herdr`, when its bytes can be uploaded as
+/// is: the resolved file is named `herdr`, lies outside any shims dir, is not
+/// owned by a package manager, has a native header for `platform`, and is not
+/// apollo (not `self_exe`, not equal to it, and without the apollo marker).
+fn seed_candidate(
+    path_herdr: &Path,
+    platform: &RemotePlatform,
+    self_exe: &Path,
+) -> Option<PathBuf> {
+    let resolved = path_herdr.canonicalize().ok()?;
+    let name = format!("herdr{}", std::env::consts::EXE_SUFFIX);
+    let in_shims = |path: &Path| path.ancestors().skip(1).any(|dir| dir.ends_with("shims"));
+    let header = read_executable_header(&resolved)?;
+    (resolved.file_name()? == name.as_str()
+        && !in_shims(path_herdr)
+        && !in_shims(&resolved)
+        && !crate::update::is_package_manager_managed_exe_path(&resolved)
+        && native_header_matches(&header, platform)
+        && !crate::brand::is_same_file(&resolved, self_exe)
+        && matches!(crate::brand::contains_apollo_marker(&resolved), Ok(false))
+        && matches!(
+            crate::brand::files_have_equal_bytes(&resolved, self_exe),
+            Ok(false)
+        ))
+    .then_some(resolved)
+}
+
+/// True when `<seed> --version` prints exactly `herdr <version>`, the herdr
+/// release this client would otherwise download.
+fn seed_reports_base_version(seed: &Path) -> bool {
+    crate::brand::reported_version_line(seed).as_deref()
+        == Some(format!("herdr {}", current_version()).as_str())
+}
+
+/// Enough of a file to read its executable header, PE offset included.
+const EXECUTABLE_HEADER_BYTES: u64 = 4096;
+
+fn read_executable_header(path: &Path) -> Option<Vec<u8>> {
+    let mut header = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(EXECUTABLE_HEADER_BYTES)
+        .read_to_end(&mut header)
+        .ok()?;
+    Some(header)
+}
+
+/// True when `header` starts a 64-bit executable that runs natively on
+/// `platform`: ELF class and machine on Linux, Mach-O cputype (or a fat slice
+/// for it) on macOS, and the PE machine on Windows.
+fn native_header_matches(header: &[u8], platform: &RemotePlatform) -> bool {
+    const ELF_X86_64: u16 = 62;
+    const ELF_AARCH64: u16 = 183;
+    const CPU_X86_64: u32 = 0x0100_0007;
+    const CPU_ARM64: u32 = 0x0100_000c;
+    const PE_X86_64: u16 = 0x8664;
+    const PE_ARM64: u16 = 0xaa64;
+    let u16_at = |offset: usize, big: bool| {
+        let bytes: [u8; 2] = header.get(offset..offset + 2)?.try_into().ok()?;
+        Some(if big {
+            u16::from_be_bytes(bytes)
+        } else {
+            u16::from_le_bytes(bytes)
+        })
+    };
+    let u32_at = |offset: usize, big: bool| {
+        let bytes: [u8; 4] = header.get(offset..offset + 4)?.try_into().ok()?;
+        Some(if big {
+            u32::from_be_bytes(bytes)
+        } else {
+            u32::from_le_bytes(bytes)
+        })
+    };
+    let x86_64 = platform.arch == "x86_64";
+    let aarch64 = platform.arch == "aarch64";
+    match (platform.os, header.get(..4)) {
+        ("linux", Some([0x7f, b'E', b'L', b'F'])) => {
+            let big = header.get(5) == Some(&2);
+            let machine = u16_at(18, big);
+            header.get(4) == Some(&2)
+                && ((x86_64 && machine == Some(ELF_X86_64))
+                    || (aarch64 && machine == Some(ELF_AARCH64)))
+        }
+        ("macos", Some(magic)) => {
+            let wanted = if x86_64 {
+                CPU_X86_64
+            } else if aarch64 {
+                CPU_ARM64
+            } else {
+                return false;
+            };
+            match magic {
+                [0xcf, 0xfa, 0xed, 0xfe] => u32_at(4, false) == Some(wanted),
+                [0xfe, 0xed, 0xfa, 0xcf] => u32_at(4, true) == Some(wanted),
+                [0xca, 0xfe, 0xba, 0xbe | 0xbf] => {
+                    let entry_len = if magic[3] == 0xbf { 32 } else { 20 };
+                    let Some(count) = u32_at(4, true) else {
+                        return false;
+                    };
+                    // Java class files share this magic; their "count" is huge.
+                    count <= 32
+                        && (0..count as usize)
+                            .any(|slice| u32_at(8 + slice * entry_len, true) == Some(wanted))
+                }
+                _ => false,
+            }
+        }
+        ("windows", Some([b'M', b'Z', ..])) => {
+            let Some(pe) = u32_at(0x3c, false).map(|offset| offset as usize) else {
+                return false;
+            };
+            let machine = u16_at(pe + 4, false);
+            header.get(pe..pe + 4) == Some(b"PE\0\0")
+                && ((x86_64 && machine == Some(PE_X86_64))
+                    || (aarch64 && machine == Some(PE_ARM64)))
+        }
+        _ => false,
+    }
+}
+
+fn local_install_source(
+    apollo: bool,
+    self_exe: &Path,
+    path: &std::ffi::OsStr,
+    platform: &RemotePlatform,
+) -> Option<InstallSource> {
+    let seed = local_seed(apollo, self_exe, path, platform)?;
+    if apollo {
+        // Upload the checked bytes, not a path that may change later.
+        return snapshot_override(&seed, self_exe).ok();
+    }
+    Some(InstallSource::persistent(seed))
 }
 
 fn windows_package_identity(custom: bool, sha256: &str) -> String {
@@ -2212,6 +2547,15 @@ fn ensure_remote_server_ready(
     ) else {
         return Ok(());
     };
+    let Some(reason) = remote_server_replacement(
+        crate::brand::IS_APOLLO,
+        ssh.target(),
+        version.as_deref(),
+        reason,
+    )?
+    else {
+        return Ok(());
+    };
 
     if live_handoff_enabled && live_handoff {
         match live_handoff_remote_server(ssh, remote_herdr) {
@@ -2232,6 +2576,28 @@ fn ensure_remote_server_ready(
         stop_remote_server(ssh, remote_herdr)?;
     }
     Ok(())
+}
+
+/// Whether a running remote server that needs `reason` may be replaced.
+/// apollo never replaces or hands off a remote server, the same rule as
+/// locally: a required update is an error naming herdr on that host, and an
+/// optional restart is skipped.
+fn remote_server_replacement(
+    apollo: bool,
+    target: &str,
+    version: Option<&str>,
+    reason: RemoteServerRestartReason,
+) -> io::Result<Option<RemoteServerRestartReason>> {
+    if !apollo {
+        return Ok(Some(reason));
+    }
+    if reason == RemoteServerRestartReason::DaemonDetach {
+        return Ok(None);
+    }
+    Err(io::Error::other(format!(
+        "the remote herdr server on {target} is a different version (v{}); update it with herdr on that host",
+        version_label(version)
+    )))
 }
 
 fn confirm_remote_install_with_running_server(
@@ -2287,6 +2653,21 @@ fn confirm_remote_install_with_running_server(
         live_handoff_enabled,
         require_surface_interest,
     );
+
+    if plan != RemoteInstallRunningServerPlan::KeepRunning && crate::brand::IS_APOLLO {
+        // apollo installs herdr only beside a server it can keep running.
+        let reason = remote_server_restart_reason(
+            *endpoint_protocol_generation,
+            *detached_server_daemon,
+            require_surface_interest,
+            *surface_interest,
+            *health_check,
+        );
+        if let Some(reason) = reason {
+            remote_server_replacement(true, ssh.target(), version.as_deref(), reason)?;
+        }
+        return Ok(false);
+    }
 
     if plan == RemoteInstallRunningServerPlan::KeepRunning {
         if io::stdin().is_terminal() {
@@ -2750,7 +3131,7 @@ fn preview_assets_for_build<'a>(
 }
 
 fn remote_release_asset(asset_key: &str) -> io::Result<RemoteReleaseAsset> {
-    if crate::build_info::is_preview() {
+    if current_channel() == "preview" {
         let build_id = crate::build_info::build_id().ok_or_else(|| {
             io::Error::other("preview client has no build id; set HERDR_REMOTE_BINARY or install Herdr on the remote manually")
         })?;
@@ -4620,6 +5001,61 @@ mod tests {
         assert_eq!(ssh.scp_command().get_args().collect::<Vec<_>>(), vec!["-C"]);
     }
 
+    /// apollo's commit runs the staged file first: a file that is not the
+    /// expected herdr is removed and the remote herdr stays byte for byte.
+    #[cfg(unix)]
+    #[test]
+    fn verified_commit_leaves_the_remote_herdr_when_the_upload_is_not_herdr() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "apollo-verified-commit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let dest = root.join("herdr");
+        let original = b"#!/bin/sh\necho 'herdr 0.9.5'\n".to_vec();
+        fs::write(&dest, &original).unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |staged: &[u8]| {
+            let tmp = root.join("herdr.tmp");
+            fs::write(&tmp, staged).unwrap();
+            let script = remote_install_verified_commit_script(
+                tmp.to_str().unwrap(),
+                dest.to_str().unwrap(),
+                "herdr 0.9.5",
+            );
+            let status = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&script)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            (status.success(), tmp.exists())
+        };
+        for bad in [
+            &b"#!/bin/sh\necho 'herdr 0.9.5'\nexit 1\n"[..],
+            &b"plain text, not a program"[..],
+            &b"#!/bin/sh\necho 'apollo 0.1.0 (herdr 0.9.5 abc)'\n"[..],
+            &b"#!/bin/sh\necho 'herdr 0.9.6'\n"[..],
+        ] {
+            assert_eq!(
+                run(bad),
+                (false, false),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+            assert_eq!(fs::read(&dest).unwrap(), original, "remote herdr unchanged");
+        }
+        let good = b"#!/bin/sh\necho 'herdr 0.9.5'\n# new build\n";
+        assert_eq!(run(good), (true, false));
+        assert_eq!(fs::read(&dest).unwrap(), good.to_vec());
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn remote_install_stream_command_avoids_shell_c_wrapper() {
         let command = remote_install_stream_command("/home/a b/.local/bin/herdr.tmp.123");
@@ -6082,7 +6518,12 @@ function Get-Process {
             arch: "aarch64",
         };
         assert_eq!(
-            install_source_description_for(&platform, Some(Path::new("/tmp/herdr-aarch64")), false),
+            install_source_description_for(
+                &platform,
+                Some(Path::new("/tmp/herdr-aarch64")),
+                false,
+                false
+            ),
             "HERDR_REMOTE_BINARY (/tmp/herdr-aarch64)"
         );
     }
@@ -6092,7 +6533,7 @@ function Get-Process {
         let platform = RemotePlatform::local();
 
         assert_eq!(
-            install_source_description_for(&platform, None, true),
+            install_source_description_for(&platform, None, true, false),
             "the current local herdr binary"
         );
     }
@@ -6102,7 +6543,7 @@ function Get-Process {
         let platform = RemotePlatform::local();
 
         assert_eq!(
-            install_source_description_for(&platform, None, false),
+            install_source_description_for(&platform, None, false, false),
             format!(
                 "the {} {} asset for {}",
                 current_version(),
@@ -6112,16 +6553,565 @@ function Get-Process {
         );
     }
 
+    /// A temp root with a fake apollo binary, for local seed lookups.
+    fn seed_root(name: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("herdr-seed-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let self_exe = root.join("apollo");
+        seed_executable(&self_exe);
+        (root, self_exe)
+    }
+
+    fn seed_executable(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn local_seed_is_self_for_stock() {
+        let (root, self_exe) = seed_root("stock");
+        assert_eq!(
+            local_seed(
+                false,
+                &self_exe,
+                &std::ffi::OsString::new(),
+                &RemotePlatform::local()
+            ),
+            Some(self_exe.clone())
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn elf_header(class: u8, machine: u16) -> Vec<u8> {
+        let mut bytes = vec![0_u8; 64];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = class;
+        bytes[5] = 1; // little endian
+        bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+        bytes
+    }
+
+    fn macho_header(magic: [u8; 4], cputype: u32) -> Vec<u8> {
+        let mut bytes = magic.to_vec();
+        bytes.extend_from_slice(&cputype.to_le_bytes());
+        bytes.resize(64, 0);
+        bytes
+    }
+
+    fn fat_header(fat64: bool, cputypes: &[u32]) -> Vec<u8> {
+        let mut bytes = if fat64 {
+            vec![0xca, 0xfe, 0xba, 0xbf]
+        } else {
+            vec![0xca, 0xfe, 0xba, 0xbe]
+        };
+        bytes.extend_from_slice(&(cputypes.len() as u32).to_be_bytes());
+        for cputype in cputypes {
+            bytes.extend_from_slice(&cputype.to_be_bytes());
+            bytes.resize(bytes.len() + if fat64 { 28 } else { 16 }, 0);
+        }
+        bytes
+    }
+
+    fn pe_header(machine: u16) -> Vec<u8> {
+        let mut bytes = vec![0_u8; 0x100];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+        bytes
+    }
+
+    const MACHO64: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
+    const CPU_X86_64: u32 = 0x0100_0007;
+    const CPU_ARM64: u32 = 0x0100_000c;
+
+    /// A header that is native for this machine, enough for the seed check.
+    #[cfg(unix)]
+    fn local_native_header() -> Vec<u8> {
+        let platform = RemotePlatform::local();
+        match (platform.os, platform.arch) {
+            ("macos", "aarch64") => macho_header(MACHO64, CPU_ARM64),
+            ("macos", _) => macho_header(MACHO64, CPU_X86_64),
+            ("windows", "aarch64") => pe_header(0xaa64),
+            ("windows", _) => pe_header(0x8664),
+            (_, "aarch64") => elf_header(2, 183),
+            _ => elf_header(2, 62),
+        }
+    }
+
+    /// A file with this machine's native executable header.
+    #[cfg(unix)]
+    fn seed_native(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, local_native_header()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn local_seed_for_apollo_never_seeds_itself() {
+        let (root, self_exe) = seed_root("apollo-self");
+        assert_eq!(
+            local_seed(
+                true,
+                &self_exe,
+                &std::ffi::OsString::new(),
+                &RemotePlatform::local()
+            ),
+            None,
+            "apollo never seeds itself"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// The seed is the resolved native herdr, never the PATH entry itself.
+    #[cfg(unix)]
+    #[test]
+    fn path_herdr_seed_is_the_resolved_native_binary() {
+        let (root, _self_exe) = seed_root("seed-native");
+        let real = root.join("opt/herdr-0.9.5/herdr");
+        seed_native(&real);
+        let local = RemotePlatform::local();
+        assert_eq!(
+            seed_candidate(&real, &local, &_self_exe),
+            Some(real.canonicalize().unwrap())
+        );
+        let link = root.join("bin/herdr");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            seed_candidate(&link, &local, &_self_exe),
+            Some(real.canonicalize().unwrap())
+        );
+        let source = InstallSource::persistent(seed_candidate(&link, &local, &_self_exe).unwrap());
+        assert!(source.temporary_dir.is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// mise and asdf shims, scripts, and links that resolve to some other
+    /// program are never uploaded; the herdr release download is used instead.
+    #[cfg(unix)]
+    #[test]
+    fn path_herdr_seed_rejects_shims_scripts_and_other_programs() {
+        let (root, self_exe) = seed_root("seed-reject");
+        let local = RemotePlatform::local();
+        let mise = root.join("mise/bin/mise");
+        seed_native(&mise);
+        let shims = root.join(".local/share/mise/shims");
+        fs::create_dir_all(&shims).unwrap();
+        std::os::unix::fs::symlink(&mise, shims.join("herdr")).unwrap();
+        assert_eq!(
+            seed_candidate(&shims.join("herdr"), &local, &self_exe),
+            None,
+            "mise shim"
+        );
+        let native_shim = root.join("asdf/shims/herdr");
+        seed_native(&native_shim);
+        assert_eq!(
+            seed_candidate(&native_shim, &local, &self_exe),
+            None,
+            "native file in a shims dir"
+        );
+        let renamed = root.join("bin/herdr");
+        fs::create_dir_all(renamed.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&mise, &renamed).unwrap();
+        assert_eq!(
+            seed_candidate(&renamed, &local, &self_exe),
+            None,
+            "link to a program not named herdr"
+        );
+        let script = root.join("scripts/herdr");
+        seed_executable(&script);
+        assert_eq!(
+            seed_candidate(&script, &local, &self_exe),
+            None,
+            "shell script"
+        );
+        // A script that answers --version like herdr still is not a seed.
+        let bin = root.join("path");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("herdr"), "#!/bin/sh\necho 'herdr 0.9.5'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(bin.join("herdr"), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths([&bin]).unwrap();
+        assert_eq!(local_seed(true, &self_exe, &path, &local), None);
+        assert!(local_install_source(true, &self_exe, &path, &local).is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// The header must be native for the remote's OS and arch, not just a
+    /// known format: an x86_64 herdr (Rosetta) never seeds an arm64 remote.
+    #[test]
+    fn native_header_matches_the_remote_platform() {
+        let platform = |os, arch| RemotePlatform { os, arch };
+        let linux_x64 = platform("linux", "x86_64");
+        let linux_arm = platform("linux", "aarch64");
+        let mac_x64 = platform("macos", "x86_64");
+        let mac_arm = platform("macos", "aarch64");
+        let win_x64 = platform("windows", "x86_64");
+        let win_arm = platform("windows", "aarch64");
+        let all = [
+            &linux_x64, &linux_arm, &mac_x64, &mac_arm, &win_x64, &win_arm,
+        ];
+        let table: Vec<(&str, Vec<u8>, Vec<&RemotePlatform>)> = vec![
+            ("elf64 x86_64", elf_header(2, 62), vec![&linux_x64]),
+            ("elf64 aarch64", elf_header(2, 183), vec![&linux_arm]),
+            ("elf32 i386", elf_header(1, 3), vec![]),
+            ("elf32 claiming x86_64", elf_header(1, 62), vec![]),
+            (
+                "mach-o arm64",
+                macho_header(MACHO64, CPU_ARM64),
+                vec![&mac_arm],
+            ),
+            (
+                "mach-o x86_64",
+                macho_header(MACHO64, CPU_X86_64),
+                vec![&mac_x64],
+            ),
+            (
+                "mach-o 32-bit",
+                macho_header([0xce, 0xfa, 0xed, 0xfe], 7),
+                vec![],
+            ),
+            (
+                "fat x86_64 only",
+                fat_header(false, &[CPU_X86_64]),
+                vec![&mac_x64],
+            ),
+            (
+                "fat universal",
+                fat_header(false, &[CPU_X86_64, CPU_ARM64]),
+                vec![&mac_x64, &mac_arm],
+            ),
+            (
+                "fat64 arm64",
+                fat_header(true, &[CPU_ARM64]),
+                vec![&mac_arm],
+            ),
+            ("fat empty", fat_header(false, &[]), vec![]),
+            ("pe x86_64", pe_header(0x8664), vec![&win_x64]),
+            ("pe arm64", pe_header(0xaa64), vec![&win_arm]),
+            ("pe i386", pe_header(0x014c), vec![]),
+            ("script", b"#!/bin/sh\necho herdr\n".to_vec(), vec![]),
+            ("truncated", b"\x7fELF".to_vec(), vec![]),
+        ];
+        for (name, header, accepted) in &table {
+            for target in all {
+                assert_eq!(
+                    native_header_matches(header, target),
+                    accepted.contains(&target),
+                    "{name} for {} {}",
+                    target.os,
+                    target.arch
+                );
+            }
+        }
+    }
+
+    /// A PATH herdr seeds only when it reports exactly the herdr base version
+    /// the release download would use.
+    #[cfg(unix)]
+    #[test]
+    fn seed_must_report_the_herdr_base_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, _self_exe) = seed_root("seed-version");
+        let expected = format!("herdr {}", current_version());
+        for (body, ok) in [
+            (expected.clone(), true),
+            (format!("{expected}-preview.7"), false),
+            ("herdr 0.9.4".to_string(), false),
+            (format!("apollo 0.1.0 ({expected} abc1234)"), false),
+            (String::new(), false),
+        ] {
+            let program = root.join("herdr");
+            let _ = fs::remove_file(&program);
+            fs::write(&program, format!("#!/bin/sh\necho '{body}'\n")).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(seed_reports_base_version(&program), ok, "{body:?}");
+        }
+        // A native-looking file that cannot run here reports no version.
+        let native = root.join("native/herdr");
+        seed_native(&native);
+        assert!(!seed_reports_base_version(&native));
+        let local = RemotePlatform::local();
+        assert!(seed_candidate(&native, &local, &_self_exe).is_some());
+        assert_eq!(path_herdr_seed(&native, &local, &_self_exe), None);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Bytes decide, not names: a seed holding the apollo marker or equal to
+    /// apollo's own bytes is never uploaded.
+    #[cfg(unix)]
+    #[test]
+    fn seed_with_apollo_bytes_is_rejected() {
+        let (root, self_exe) = seed_root("seed-bytes");
+        let local = RemotePlatform::local();
+        let marked = root.join("marked/herdr");
+        let mut bytes = local_native_header();
+        bytes.extend_from_slice(&crate::brand::apollo_marker());
+        fs::create_dir_all(marked.parent().unwrap()).unwrap();
+        fs::write(&marked, &bytes).unwrap();
+        assert_eq!(seed_candidate(&marked, &local, &self_exe), None);
+        let same = root.join("same/herdr");
+        seed_native(&same);
+        let fake_self = root.join("fake-apollo");
+        fs::copy(&same, &fake_self).unwrap();
+        assert_eq!(seed_candidate(&same, &local, &fake_self), None);
+        assert!(seed_candidate(&same, &local, &self_exe).is_some());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// HERDR_REMOTE_BINARY holding apollo bytes is refused even when it
+    /// cannot run here (mode 0644, or another platform's build).
+    #[test]
+    fn override_with_apollo_bytes_is_refused() {
+        let (root, self_exe) = seed_root("override-bytes");
+        let marked = root.join("apollo-linux");
+        let mut bytes = elf_header(2, 62);
+        bytes.extend_from_slice(&crate::brand::apollo_marker());
+        fs::write(&marked, &bytes).unwrap();
+        let err = reject_apollo_override(true, &marked, &self_exe).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "HERDR_REMOTE_BINARY points at apollo; set it to a herdr binary"
+        );
+        let same = root.join("apollo-copy");
+        fs::copy(&self_exe, &same).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&same, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        assert!(reject_apollo_override(true, &same, &self_exe).is_err());
+        let herdr = root.join("herdr-linux");
+        fs::write(&herdr, elf_header(2, 62)).unwrap();
+        assert!(reject_apollo_override(true, &herdr, &self_exe).is_ok());
+        assert!(reject_apollo_override(false, &marked, &self_exe).is_ok());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_seed_for_apollo_skips_homebrew_herdr() {
+        let (root, self_exe) = seed_root("apollo-brew");
+        let keg_bin = root.join("Cellar/herdr/0.9.5/bin");
+        seed_native(&keg_bin.join("herdr"));
+        let local = RemotePlatform::local();
+        assert_eq!(
+            seed_candidate(&keg_bin.join("herdr"), &local, &self_exe),
+            None
+        );
+        let path = std::env::join_paths([&keg_bin]).unwrap();
+        assert_eq!(local_seed(true, &self_exe, &path, &local), None);
+        assert!(local_install_source(true, &self_exe, &path, &local).is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn apollo_rejects_remote_binary_override_pointing_at_itself() {
+        let (root, self_exe) = seed_root("override");
+        let err = reject_apollo_override(true, &self_exe, &self_exe).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "HERDR_REMOTE_BINARY points at apollo; set it to a herdr binary"
+        );
+        #[cfg(unix)]
+        {
+            let linked = root.join("herdr-link");
+            fs::hard_link(&self_exe, &linked).unwrap();
+            assert!(reject_apollo_override(true, &linked, &self_exe).is_err());
+        }
+        // Not the same bytes as the fake apollo, or the byte check refuses it.
+        let herdr = root.join("herdr");
+        seed_executable(&herdr);
+        fs::write(&herdr, "#!/bin/sh\necho 'herdr 0.9.5'\n").unwrap();
+        assert!(reject_apollo_override(true, &herdr, &self_exe).is_ok());
+        assert!(reject_apollo_override(false, &self_exe, &self_exe).is_ok());
+        #[cfg(unix)]
+        {
+            // A separate copy of apollo passes the identity check; its
+            // --version gives it away.
+            use std::os::unix::fs::PermissionsExt;
+            let copy = root.join("apollo-copy");
+            fs::write(
+                &copy,
+                "#!/bin/sh\necho 'apollo 0.1.0 (herdr 0.9.5 abc1234)'\n",
+            )
+            .unwrap();
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(
+                reject_apollo_override(true, &copy, &self_exe)
+                    .unwrap_err()
+                    .to_string(),
+                "HERDR_REMOTE_BINARY points at apollo; set it to a herdr binary"
+            );
+            assert!(reject_apollo_override(false, &copy, &self_exe).is_ok());
+            // A binary for another platform cannot run here and is kept.
+            let foreign = root.join("herdr-linux");
+            seed_native(&foreign);
+            assert!(reject_apollo_override(true, &foreign, &self_exe).is_ok());
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn install_source_description_names_path_herdr_for_apollo() {
+        let platform = RemotePlatform::local();
+        assert_eq!(
+            install_source_description_for(&platform, None, true, true),
+            "the local herdr on PATH"
+        );
+    }
+
+    /// The remote binary is herdr, so version checks and release downloads use
+    /// the herdr base version, never apollo's own version.
+    #[test]
+    fn remote_version_checks_use_herdr_base_version() {
+        if crate::brand::IS_APOLLO {
+            assert_eq!(current_version(), crate::build_info::BASE_VERSION);
+        } else {
+            assert_eq!(current_version(), crate::build_info::version());
+        }
+        assert!(current_version().starts_with(crate::build_info::BASE_VERSION));
+        assert_ne!(current_version(), crate::brand::APOLLO_VERSION);
+        let manifest: RemoteUpdateManifest = serde_json::from_str(&format!(
+            r#"{{
+                "version": "{}",
+                "assets": {{ "linux-x86_64": "https://example.com/herdr" }},
+                "releases": {{
+                    "{}": {{ "assets": {{ "linux-x86_64": "https://example.com/apollo" }} }}
+                }}
+            }}"#,
+            current_version(),
+            crate::brand::APOLLO_VERSION
+        ))
+        .unwrap();
+        let release = manifest.release_for_version(&current_version()).unwrap();
+        assert_eq!(
+            release.assets.get("linux-x86_64").map(RemoteAssetRef::url),
+            Some("https://example.com/herdr")
+        );
+    }
+
+    /// apollo always asks for the stable herdr release of its herdr base
+    /// version, whatever channel the apollo build was stamped with.
+    #[test]
+    fn apollo_remote_release_is_the_stable_herdr_base_version() {
+        let base = crate::build_info::BASE_VERSION;
+        assert_eq!(
+            remote_release_version(true, format!("{base}-preview.123")),
+            base
+        );
+        assert_eq!(
+            remote_release_version(true, format!("{base}-preview")),
+            base
+        );
+        assert_eq!(remote_release_channel(true, "preview"), "stable");
+        assert_eq!(remote_release_channel(true, "stable"), "stable");
+        // Stock keeps its build identity.
+        assert_eq!(
+            remote_release_version(false, format!("{base}-preview.123")),
+            format!("{base}-preview.123")
+        );
+        assert_eq!(remote_release_channel(false, "preview"), "preview");
+        if crate::brand::IS_APOLLO {
+            assert_eq!(current_channel(), "stable");
+        } else {
+            assert_eq!(current_channel(), crate::build_info::channel());
+        }
+    }
+
+    /// apollo never asks a remote to replace its server: a required update is
+    /// an error that names herdr on that host, and an optional restart is
+    /// skipped. Stock keeps its replacement flow.
+    #[test]
+    fn apollo_never_replaces_a_remote_server() {
+        let reasons = [
+            RemoteServerRestartReason::EndpointProtocol,
+            RemoteServerRestartReason::SurfaceInterest,
+            RemoteServerRestartReason::HealthCheck,
+            RemoteServerRestartReason::DaemonDetach,
+        ];
+        for reason in reasons {
+            assert_eq!(
+                remote_server_replacement(false, "dev", Some("0.8.2"), reason).unwrap(),
+                Some(reason)
+            );
+        }
+        for reason in &reasons[..3] {
+            let err = remote_server_replacement(true, "dev", Some("0.8.2"), *reason).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "the remote herdr server on dev is a different version (v0.8.2); update it with herdr on that host"
+            );
+        }
+        assert_eq!(
+            remote_server_replacement(
+                true,
+                "dev",
+                Some("0.9.5"),
+                RemoteServerRestartReason::DaemonDetach
+            )
+            .unwrap(),
+            None
+        );
+    }
+
     #[test]
     fn resolve_install_source_uses_override_binary_without_temporary_cleanup() {
         let platform = RemotePlatform {
             os: "linux",
             arch: "aarch64",
         };
+        if crate::brand::IS_APOLLO {
+            // apollo uploads a checked snapshot instead; see below.
+            return;
+        }
         let source = resolve_install_source(&platform, Some(PathBuf::from("/tmp/herdr-aarch64")))
             .expect("override source");
         assert_eq!(source.path, PathBuf::from("/tmp/herdr-aarch64"));
         assert!(source.temporary_dir.is_none());
+    }
+
+    /// apollo uploads a private copy of the override that it checked after
+    /// copying, and never a snapshot that turned out to be apollo.
+    #[test]
+    fn apollo_override_uploads_a_checked_snapshot() {
+        let root = std::env::temp_dir().join(format!(
+            "apollo-override-snapshot-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let self_exe = root.join("apollo");
+        fs::write(&self_exe, b"apollo bytes").unwrap();
+        let herdr = root.join("herdr");
+        fs::write(&herdr, b"\x7fELF stock herdr bytes").unwrap();
+
+        let source = snapshot_override(&herdr, &self_exe).expect("snapshot");
+        assert_ne!(source.path, herdr);
+        assert_eq!(fs::read(&source.path).unwrap(), fs::read(&herdr).unwrap());
+        let dir = source.temporary_dir.clone().expect("temporary snapshot");
+        source.cleanup();
+        assert!(!dir.exists());
+
+        let mut apollo_copy = b"stock-looking ".to_vec();
+        apollo_copy.extend(crate::brand::apollo_marker());
+        fs::write(&herdr, apollo_copy).unwrap();
+        assert!(snapshot_override(&herdr, &self_exe).is_err());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(windows)]
@@ -6138,6 +7128,77 @@ function Get-Process {
     fn remote_env_lock() -> &'static std::sync::Mutex<()> {
         static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| std::sync::Mutex::new(()))
+    }
+
+    /// ensure_remote_server_ready against a fake ssh: an old remote server
+    /// that needs an update. apollo refuses with the herdr-on-that-host
+    /// message and sends no stop or handoff; stock herdr stops it.
+    #[cfg(unix)]
+    #[test]
+    fn remote_server_that_needs_an_update_is_never_replaced_by_apollo() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = remote_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("herdr-fake-ssh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let log = root.join("commands.log");
+        let ssh = root.join("ssh");
+        fs::write(
+            &ssh,
+            format!(
+                r#"#!/bin/sh
+script=$(/bin/cat)
+printf '%s
+---
+' "$script" >> '{log}'
+printf '
+%s
+' '{REMOTE_OUTPUT_READY_MARKER}'
+case "$script" in
+    *"server stop"*) : > '{log}.stopped' ;;
+    *"status server --json"*)
+        if [ -e '{log}.stopped' ]; then
+            echo '{{"status":"not_running","running":false,"version":null,"protocol":null}}'
+        else
+            echo '{{"status":"running","running":true,"version":"0.8.2","protocol":22,"capabilities":{{"live_handoff":true,"detached_server_daemon":true}}}}'
+        fi ;;
+esac
+exit 0
+"#,
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        let old_path = std::env::var_os("PATH");
+        std::env::set_var("PATH", &root);
+
+        let remote_ssh = RemoteSsh::new("fake-host".into(), false, "default".into());
+        let remote_herdr = RemoteHerdr::for_platform(RemotePlatform {
+            os: "linux",
+            arch: "x86_64",
+        });
+        let result = ensure_remote_server_ready(&remote_ssh, &remote_herdr, true, true, false);
+
+        match old_path {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+        let commands = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_dir_all(&root);
+
+        if crate::brand::IS_APOLLO {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "the remote herdr server on fake-host is a different version (v0.8.2); update it with herdr on that host"
+            );
+            assert!(!commands.contains("server stop"), "{commands}");
+            assert!(!commands.contains("live-handoff"), "{commands}");
+            assert!(!commands.contains("status client"), "{commands}");
+        } else {
+            result.expect("stock stops the old server");
+            assert!(commands.contains("server stop"), "{commands}");
+        }
     }
 
     #[cfg(unix)]

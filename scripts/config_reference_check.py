@@ -29,8 +29,10 @@ DEFAULT_REFERENCE = Path("docs/next/website/src/data/config-reference.json")
 ROOT_STRUCT = "Config"
 
 # Dotted key prefixes that are open-ended (user-defined tables/arrays) and
-# therefore not enumerable in a flat reference table.
-SKIPPED_SUBTREES = ("keys.command",)
+# therefore not enumerable in a flat reference table. `apollo` is the apollo
+# client's own table; stock herdr ignores it and the herdr website does not
+# document it.
+SKIPPED_SUBTREES = ("keys.command", "apollo")
 
 FIELD_RE = re.compile(r"^\s*pub ([a-z_][a-z0-9_]*):\s*(.+?),?\s*$")
 STRUCT_RE = re.compile(r"^\s*pub(?:\(crate\))? struct ([A-Za-z0-9_]+)\s*\{\s*$")

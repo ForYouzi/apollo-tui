@@ -246,6 +246,12 @@ fn server_live_handoff(args: &[String]) -> std::io::Result<i32> {
     Ok(0)
 }
 
+/// True when `server live-handoff <args>` would send a handoff request;
+/// help and usage errors only print and exit.
+pub(super) fn live_handoff_would_run(args: &[String]) -> bool {
+    parse_live_handoff_params(args).is_ok()
+}
+
 fn parse_live_handoff_params(args: &[String]) -> Result<ServerLiveHandoffParams, ParseError> {
     projection::parse(
         live_handoff_command().bin_name("herdr server live-handoff"),

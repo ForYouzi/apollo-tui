@@ -3,6 +3,7 @@ name = "herdr"
 version = "0.9.5"
 edition = "2021"
 build = "build.rs"
+default-run = "herdr"
 description = "terminal workspace manager for AI coding agents"
 license = "Apache-2.0"
 repository = "https://github.com/herdrdev/herdr"
@@ -19,6 +20,19 @@ include = [
     "LICENSE",
     "Cargo.toml",
 ]
+
+[features]
+# Builds the `apollo` client bin: stock herdr with client-side UX changes.
+apollo = []
+
+[[bin]]
+name = "herdr"
+path = "src/main.rs"
+
+[[bin]]
+name = "apollo"
+path = "src/bin/apollo.rs"
+required-features = ["apollo"]
 
 [workspace]
 members = ["crates/ghostty-vt"]

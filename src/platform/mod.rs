@@ -370,6 +370,13 @@ pub(crate) fn terminal_grid_size() -> std::io::Result<(u16, u16)> {
     Ok((cols, rows))
 }
 
+/// Ends processes this client started, such as a server that never became
+/// ready (SIGKILL). Windows stops its own spawn through `OwnedProcess`.
+#[cfg(not(windows))]
+pub(crate) fn force_stop_processes(pids: &[u32]) {
+    signal_processes(pids, Signal::Kill);
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std::io::Result<u32> {
     command.spawn().map(|child| child.id())

@@ -57,13 +57,14 @@ jobs:
           - os: ubuntu-latest
             kind: unix
             nextest_filter: all()
-          - os: macos-latest
+          - os: macos-15-intel
             kind: unix
             nextest_filter: not binary(live_handoff)
           - os: windows-2022
             kind: windows
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # An uncached Intel macOS build alone takes longer than 15 minutes.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 45 || 15 }}
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -216,6 +217,66 @@ jobs:
         with:
           path: .zig-cache
           key: zig-build-v1-${{ runner.os }}-${{ runner.arch }}-0.16.0-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # apollo: the apollo client against a stock herdr 0.9.5 server, built here
+  # from the v0.9.5 tag, plus the apollo feature suite and lint.
+  apollo-compat:
+    name: apollo compat (macos-15-intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          components: rustfmt,clippy
+
+      - name: Install Rust tools
+        uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
+        with:
+          tool: just,cargo-nextest
+
+      - name: Install Zig
+        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
+        with:
+          version: 0.16.0
+
+      - name: Install tmux
+        run: brew install tmux
+
+      - name: Restore cargo cache
+        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        with:
+          cache-bin: false
+          key: apollo-compat
+          save-if: ${{ env.SAVE_CACHES }}
+
+      - name: Build stock herdr v0.9.5
+        run: |
+          git fetch --no-tags origin '+refs/tags/v0.9.5:refs/tags/v0.9.5' || git fetch --no-tags https://github.com/herdrdev/herdr.git '+refs/tags/v0.9.5:refs/tags/v0.9.5'
+          git worktree add --detach "$RUNNER_TEMP/stock" v0.9.5
+          (cd "$RUNNER_TEMP/stock" && cargo build --release --locked --bin herdr)
+          "$RUNNER_TEMP/stock/target/release/herdr" --version | grep -qx 'herdr 0.9.5'
+
+      - name: apollo lint
+        run: cargo clippy --all-targets --locked --features apollo -- -D warnings
+
+      - name: apollo feature suite
+        run: cargo nextest run --locked --features apollo --status-level fail --final-status-level slow --failure-output final --success-output never
+
+      - name: apollo against stock herdr
+        env:
+          APOLLO_STOCK_HERDR: ${{ runner.temp }}/stock/target/release/herdr
+        run: |
+          cargo nextest run --locked --features apollo -E 'binary(apollo_stock_server) | binary(apollo_cli)'
+          cargo build --locked --features apollo --bin apollo
+          scripts/apollo-accept.sh "$PWD/target/debug/apollo" "$APOLLO_STOCK_HERDR"
 
   windows-conpty-package:
     name: Windows ConPTY package

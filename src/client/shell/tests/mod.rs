@@ -7,6 +7,12 @@ use crate::protocol::{
 use crossterm::event::MouseEvent;
 mod text_editing;
 
+/// The herdr config dot-configs install.sh generates (`herdr_tui_generate`).
+pub(super) const DOT_CONFIGS_HERDR: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/dot_configs_herdr.toml"
+));
+
 pub(super) fn snapshot() -> ClientShellSnapshot {
     ClientShellSnapshot {
         boot_id: "boot-1".into(),
@@ -246,6 +252,7 @@ fn surface_with_popup() -> PaneSurfaceFrame {
 }
 
 mod agents_worktrees_notifications;
+mod apollo_banner;
 mod chrome_context;
 mod close_pane;
 mod close_tab;
@@ -253,6 +260,7 @@ mod copy;
 mod endpoint_requests;
 mod endpoints;
 mod graphics;
+mod host_links;
 mod input_conformance;
 #[path = "input.rs"]
 mod input_domain;
@@ -262,3 +270,5 @@ mod mobile;
 mod mouse_selection;
 mod popup_focus_projection;
 mod startup_overlays;
+mod tab_golden;
+mod tab_look;
