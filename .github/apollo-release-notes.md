@@ -22,4 +22,27 @@ apollo is a tmux-style client for a stock herdr server. Your panes, agents and s
 
 ## Acceptance (real build)
 
-<!-- accept.txt -->
+`scripts/apollo-accept.sh target/release/apollo /opt/homebrew/bin/herdr` on the release build (`apollo 0.1.0 (herdr 0.9.5 a0940825)`) against Homebrew stock herdr 0.9.5, macOS arm64. Everything ran under one isolated temp root (`$T`): its own HOME, XDG dirs, sockets and `tmux -S`; `--remote` used a fake ssh with its own remote HOME. Step 4 recorded the host bytes with `script`.
+
+```text
+ok 0 sentinel HOME=$T/outer-home config.toml=6b11737bc40c mtime=946713600; launchd herdr jobs=4
+ok 1 stock herdr 0.9.5 server pid=46845 socket=$T/run/herdr-client.sock
+ok 2 round-trip: rt-ok
+ok 2 label: 'X home #1'
+latency apollo=251 stock=271 (median of 3; apollo 79/251/282, stock 279/98/271)
+ok 3 remote tab row ' default apollo X rhome #1 '; rt-ok $T/rhome
+ok 4 screen shows: linked plain.example/x notes.txt src/a.rs
+ok 4 host bytes (25164) have ESC]8;<params>;<uri>ST for: https://linked.example https://plain.example/x file://$T/demo/notes.txt file://$T/repo/src/a.rs
+ok 5 stock config check exit=1: config: issues found|unknown config section [apollo]; ignoring section|
+ok 5 stock applies [ui] with [apollo] present: tab row on line 40/40 (bottom)
+ok 6 outer sentinel config.toml sha+mtime unchanged; no herdr.sock, tmux socket or new file in it
+ok 6 launchd dev.herdr.server jobs unchanged (4)
+```
+
+| Step | Checks |
+|---|---|
+| 1–2 | apollo attaches to a running stock herdr 0.9.5 server; the styled tab label shows; input round-trips. |
+| 3 | `apollo --remote demo-host` attaches to stock herdr over (fake) ssh. |
+| 4 | OSC 8 links reach the terminal: a pane link, a plain URL, an `ls` name and a `git status` path. |
+| 5 | Stock `herdr config check` flags only `[apollo]` and still applies `[ui]`. |
+| 6 | Nothing outside `$T` changed: no real config, socket, tmux server or launchd job touched. |
