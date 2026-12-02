@@ -142,14 +142,15 @@ fn read_full(file: &mut std::fs::File, buffer: &mut [u8]) -> io::Result<usize> {
 /// The exact `--version` line as one literal in the apollo binary, framed
 /// as `\0APOLLO_IDENTITY=<line>\0`, so a release check can read the identity
 /// of a build it cannot run (a cross-built arm64 binary) and compare it whole.
-/// Stable builds only: the herdr part is the base version, as there.
+/// build.rs forms the herdr part from the same channel and build id as
+/// `build_info::version()`, preview builds included.
 #[used]
 static APOLLO_IDENTITY: &str = if IS_APOLLO {
     concat!(
         "\0APOLLO_IDENTITY=apollo ",
         "0.1.0",
         " (herdr ",
-        env!("CARGO_PKG_VERSION"),
+        env!("APOLLO_IDENTITY_HERDR"),
         " ",
         env!("APOLLO_BUILD_COMMIT"),
         ")\0"
@@ -437,9 +438,8 @@ mod tests {
             .strip_prefix("\0APOLLO_IDENTITY=")
             .and_then(|rest| rest.strip_suffix('\0'))
             .expect("framed identity");
-        if crate::build_info::channel() == "stable" {
-            assert_eq!(line, super::version_line());
-        }
+        // Every channel: the identity is the line `--version` prints.
+        assert_eq!(line, super::version_line());
         assert!(line.starts_with(&format!("apollo {} (herdr ", super::APOLLO_VERSION)));
     }
 
