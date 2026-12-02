@@ -15,6 +15,7 @@ mod agent_resume;
 mod agent_view_eval;
 mod api;
 mod app;
+mod brand;
 mod build_info;
 mod checksum;
 mod cli;
@@ -724,7 +725,11 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         platform::begin_cli_output();
-        println!("herdr {}", crate::build_info::version());
+        if brand::IS_APOLLO {
+            println!("{}", brand::version_line());
+        } else {
+            println!("herdr {}", crate::build_info::version());
+        }
         return Ok(());
     }
 
