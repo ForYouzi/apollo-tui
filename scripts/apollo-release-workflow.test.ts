@@ -322,13 +322,16 @@ esac
   test.skipIf(process.platform === "win32")("a cross-built arm64 apollo is checked by its embedded version", () => {
     const smoke = step("build", "smoke").run;
     const sha = "0123456789abcdef0123456789abcdef01234567";
-    // On an arm64 host the binary runs, so this path only applies elsewhere.
-    if (spawnSync("uname", ["-m"], { encoding: "utf8" }).stdout.trim() === "arm64") return;
+    // A stub uname makes every host look like the Intel builder, so this
+    // path runs even on an arm64 machine.
     const attempt = (bytes: string) =>
       withDir((dir) => {
         writeTree(dir);
+        const stubs = join(dir, "stubs");
+        mkdirSync(stubs);
+        writeFileSync(join(stubs, "uname"), "#!/bin/sh\necho x86_64\n", { mode: 0o755 });
         writeFileSync(join(dir, "apollo"), bytes);
-        return run(smoke, dir, { GITHUB_SHA: sha, TARGET: "aarch64-apple-darwin" }).status === 0;
+        return run(smoke, dir, { GITHUB_SHA: sha, TARGET: "aarch64-apple-darwin" }, stubs).status === 0;
       });
     const id = (line: string) => `bin\0APOLLO_IDENTITY=${line}\0bin`;
     expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)"))).toBe(true);
@@ -336,6 +339,10 @@ esac
     expect(attempt(id("apollo 0.1.0-preview.1 (herdr 0.9.50 0123456789ab)"))).toBe(false);
     expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 deadbeefdead)"))).toBe(false);
     expect(attempt("\0apollo \0" + "0.1.0\0 (herdr \0" + "0.9.5\0 0123456789ab)\0")).toBe(false);
+    // The field must end at its NUL: trailing text after a newline, or a
+    // second identity, is not the expected line.
+    expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)\nextra"))).toBe(false);
+    expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)") + id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)"))).toBe(false);
   });
 
   test.skipIf(process.platform === "win32")("a binary of the wrong arch fails the arch check on every target", () => {

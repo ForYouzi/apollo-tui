@@ -692,6 +692,13 @@ impl ClientState {
         if self.reported_host_cwd.as_ref() == Some(&cwd) {
             return;
         }
+        // Only a folder that exists on this machine: the host opens it. A
+        // missing one counts as handled, so it is not checked every frame;
+        // a reload checks again.
+        if !cwd.is_dir() {
+            self.reported_host_cwd = Some(cwd);
+            return;
+        }
         let Some(uri) = host_links::file_uri_for_host(&cwd) else {
             return;
         };

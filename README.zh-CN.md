@@ -84,6 +84,7 @@ bold = true
 - **原版 `herdr config check`** 会把 `[apollo]` 列为未知配置段并以 1 退出。herdr 仍会应用文件的其余部分。
 - **原版 herdr TUI** 会为 `[apollo]` 显示配置提示条。apollo 显示同样的提示条，并注明这一段属于 apollo。
 - **路径链接**只在 Cmd/Ctrl+点击时打开，而且只针对本机上存在的文件。远程端点（`apollo --remote`）只链接 URL。有一个缺口：原版 herdr 不报告窗格的前台命令，所以本地普通窗格里没有标题的 `ssh` 会话，仍可能把打印出的路径链接到本机的同名文件。
+- **`host_cwd = "osc7"`** 只发送本机上存在的目录。运行 `ssh` 的普通窗格报告它启动时所在的本地目录，和 tmux 一样：herdr 会丢弃写明主机名的远端 OSC 7。有一个缺口：不带主机名的远端 OSC 7（`file:///tmp`），在本机也有这个目录时会被采用。
 - **本 fork 的 `herdr` 程序与原版只有一处不同：**无效颜色（例如 `#一二`）会回退为青色，而不是崩溃。
 - **apollo 从不启动或更新服务器。** 没有服务器在运行时，它运行 `PATH` 上的 `herdr server`。herdr 按你安装的方式更新；新的 apollo 版本从 Releases 获取。
 

@@ -424,16 +424,17 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
         host_cwd: crate::config::HostCwdConfig::Osc7,
         ..Default::default()
     };
-    // An absolute folder on this OS, and its file URI.
-    let (dir, uri, other) = if cfg!(windows) {
-        (
-            r"C:\srv\demo dir",
-            "file:///C:/srv/demo%20dir",
-            r"C:\srv\other",
-        )
-    } else {
-        ("/srv/demo dir", "file:///srv/demo%20dir", "/srv/other")
-    };
+    // Real folders on this machine (one with a space), and a missing one.
+    let root = std::env::temp_dir().join(format!("apollo-osc7-{}", std::process::id()));
+    let dir_path = root.join("demo dir");
+    let other_path = root.join("other");
+    std::fs::create_dir_all(&dir_path).unwrap();
+    std::fs::create_dir_all(&other_path).unwrap();
+    let dir = dir_path.to_str().unwrap();
+    let other = other_path.to_str().unwrap();
+    let missing = root.join("missing");
+    let uri = crate::client::host_links::file_uri_for_host(&dir_path).unwrap();
+    assert!(uri.ends_with("/demo%20dir"), "{uri}");
 
     let mut off = client("hello", LinkDetectConfig::Off, false);
     assert_eq!(osc7(&present(&mut off)), 0, "off by default");
@@ -467,6 +468,16 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
         .set_snapshot(Box::new(snap.clone()));
     assert_eq!(osc7(&present(&mut on)), 1, "a new folder is sent");
 
+    // A folder that is not on this machine is never sent.
+    snap.panes[0].cwd = Some(missing.to_str().unwrap().into());
+    on.shell
+        .as_mut()
+        .unwrap()
+        .set_snapshot(Box::new(snap.clone()));
+    assert_eq!(osc7(&present(&mut on)), 0, "a missing folder is not sent");
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+    assert_eq!(osc7(&present(&mut on)), 0, "nor after a reload");
+
     // An agent named ssh: path links treat the pane as remote, so it
     // reports no folder either (one shared locality rule).
     snap.panes[0].cwd = Some(dir.into());
@@ -492,4 +503,5 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
         0,
         "an ssh-looking pane reports nothing"
     );
+    std::fs::remove_dir_all(&root).unwrap();
 }

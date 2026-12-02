@@ -120,8 +120,10 @@ pub enum HostHyperlinksConfig {
 
 /// `osc7`: like tmux's `osc7` feature, apollo writes `ESC ] 7 ; file://…`
 /// to the host when the focused local pane's folder changes or focus moves,
-/// so new host tabs and splits start there. Remote panes report nothing:
-/// their folder is on another machine.
+/// so new host tabs and splits start there. Only a folder that exists on
+/// this machine is sent. Remote endpoints and panes labeled as a remote
+/// shell report nothing; a plain pane running `ssh` reports the local
+/// folder it started in, as tmux does.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HostCwdConfig {

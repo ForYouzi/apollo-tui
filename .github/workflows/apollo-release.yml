@@ -249,8 +249,9 @@ jobs:
           if [ "$TARGET" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
             # Cross-built: it cannot run here. The binary embeds its exact
             # version line, NUL-framed (src/brand.rs APOLLO_IDENTITY);
-            # compare that whole line.
-            identity="$(LC_ALL=C tr '\000' '\n' < apollo | LC_ALL=C sed -n 's/^APOLLO_IDENTITY=//p')"
+            # compare that whole field. tr swaps NUL and newline, so a
+            # newline inside the field cannot end it early.
+            identity="$(LC_ALL=C tr '\000\n' '\n\001' < apollo | LC_ALL=C sed -n 's/^APOLLO_IDENTITY=//p')"
             if [ "$identity" != "$expected" ]; then
               echo "error: cross-built apollo lacks '$expected'" >&2
               exit 1

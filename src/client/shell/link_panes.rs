@@ -71,7 +71,11 @@ impl ClientShellState {
     }
 
     /// The focused pane's folder when it is on this machine (the same rule
-    /// as path links), for the host's OSC 7.
+    /// as path links), for the host's OSC 7. A plain pane running `ssh` has
+    /// no label to match; its folder stays the local one it started in,
+    /// because the stock server drops an OSC 7 that names another host
+    /// (`pane/osc.rs` `parse_file_uri_cwd`) or a folder missing on this
+    /// machine (`pane.rs` `usable_reported_cwd`).
     pub(crate) fn focused_local_cwd(&self) -> Option<std::path::PathBuf> {
         let snapshot = self.snapshot.as_deref()?;
         let focused = snapshot.focused_pane_id.as_deref()?;
