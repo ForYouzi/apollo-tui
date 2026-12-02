@@ -162,12 +162,12 @@ fn find_urls(chars: &[char]) -> Vec<LinkSpan> {
         while raw_end < chars.len() && url_char(chars[raw_end]) && Some(chars[raw_end]) != quote {
             raw_end += 1;
         }
-        // A URL that runs on into any non-ASCII text that is not a space or
-        // punctuation (`café`, `cafe` + a combining accent, `/日本`) is left
-        // plain: linking its ASCII head would open another place.
-        let runs_on = chars.get(raw_end).is_some_and(|&c| {
-            !c.is_ascii() && !c.is_whitespace() && !is_sentence_punctuation(c) && !box_drawing(c)
-        });
+        // The URL must end at a clear boundary: the row end, whitespace, box
+        // drawing, or non-ASCII punctuation that the rest of the token does
+        // not continue (`x。` ends a sentence; `docs。example.org` and `café`
+        // do not). Anything else means the printed address goes on past its
+        // ASCII head, which would open another place: leave it plain.
+        let runs_on = !url_boundary(chars, raw_end);
         let end = trim_url_end(chars, index, raw_end);
         if end > body && !runs_on && has_authority(&chars[index..end], scheme) {
             spans.push(LinkSpan {
@@ -181,6 +181,28 @@ fn find_urls(chars: &[char]) -> Vec<LinkSpan> {
         index = raw_end.max(body);
     }
     spans
+}
+
+/// True when a URL may end before `chars[at]`: the row end, whitespace or
+/// box drawing; or a run of non-ASCII punctuation followed by the row end,
+/// whitespace, box drawing or more such punctuation (`x。`, `x）。`).
+fn url_boundary(chars: &[char], at: usize) -> bool {
+    let stop = |c: char| c.is_whitespace() || box_drawing(c);
+    let mut index = at;
+    while let Some(&c) = chars.get(index) {
+        if stop(c) {
+            return true;
+        }
+        if c.is_ascii() {
+            // Only reached past non-ASCII punctuation: `。example` goes on.
+            return index == at;
+        }
+        if !is_sentence_punctuation(c) {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 /// Non-ASCII sentence punctuation that may end a URL: the general
@@ -210,9 +232,15 @@ fn has_authority(url: &[char], scheme: &str) -> bool {
         Some(at) => &authority[at + 1..],
         None => authority,
     };
-    // Drop a `:port` (an IPv6 literal keeps its colons inside `[...]`).
+    // A `:port` must be digits (an IPv6 literal keeps its colons inside
+    // `[...]`); `example.org:notaport` is not a URL.
     let host = match host.iter().rposition(|&c| c == ':') {
-        Some(colon) if !host[colon..].contains(&']') => &host[..colon],
+        Some(colon) if !host[colon..].contains(&']') => {
+            if !host[colon + 1..].iter().all(char::is_ascii_digit) {
+                return false;
+            }
+            &host[..colon]
+        }
         _ => host,
     };
     host.iter().any(|c| c.is_ascii_alphanumeric())
@@ -819,6 +847,16 @@ mod tests {
         assert!(urls("https:///notes").is_empty());
         assert!(urls("see http://@/x").is_empty());
         assert!(urls("https://:443/notes").is_empty());
+        assert!(urls("https://docs\u{3002}example.org/help").is_empty());
+        assert!(urls("https://example.org:notaport/x").is_empty());
+        assert_eq!(
+            urls("\u{53c2}\u{89c1} https://example.org/x\u{ff09}\u{3002}"),
+            vec![(3, 24, "https://example.org/x".into())]
+        );
+        assert_eq!(
+            urls("https://example.org:8443"),
+            vec![(0, 24, "https://example.org:8443".into())]
+        );
         assert!(urls("https://example.org/\u{ff21}/menu").is_empty());
         assert_eq!(
             urls("https://[::1]:8080/x"),
