@@ -6,9 +6,9 @@
 
 **A tmux-style face for herdr: clickable links, agent tabs, one shared config.**
 
-[![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-tui?label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-tui/releases/latest) [![CI](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-tui?include_prereleases&label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-tui/releases) [![CI](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
 
-**[Download](https://github.com/ForYouzi/apollo-tui/releases/latest)** · **[Docs](https://herdr.dev/docs/)**
+**[Download](https://github.com/ForYouzi/apollo-tui/releases)** · **[Docs](https://herdr.dev/docs/)**
 
 <sub>macOS (Apple silicon and Intel) · Linux x86_64 and arm64</sub>
 
@@ -53,7 +53,7 @@ English · [简体中文](README.zh-CN.md)
 ## Get started
 
 1. Install herdr 0.9.5; apollo needs it on your `PATH`: `brew install herdr`, or see [herdr.dev](https://herdr.dev).
-2. Download the zip for your platform from [Releases](https://github.com/ForYouzi/apollo-tui/releases/latest) and put `apollo` on your `PATH`.
+2. Download the zip for your platform from [Releases](https://github.com/ForYouzi/apollo-tui/releases) and put `apollo` on your `PATH`.
 3. Run `apollo` where your work lives. Run `apollo --remote <host>` to attach to herdr on another machine.
 
 Then add an `[apollo.ui]` table to `~/.config/herdr/config.toml`:

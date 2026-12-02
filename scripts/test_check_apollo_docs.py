@@ -109,6 +109,11 @@ class DocsGateTest(unittest.TestCase):
                 self.assert_fails("README.md: video or animation")
                 self.write("README.md", GOOD)
 
+    def test_latest_release_links_are_rejected(self) -> None:
+        # A preview is a pre-release; /releases/latest never lists one.
+        self.write("README.md", GOOD + "\n[Download](https://github.com/o/r/releases/latest)\n")
+        self.assert_fails("README.md: links releases/latest")
+
     def test_missing_readme_fails(self) -> None:
         (self.root / "docs" / "next" / "README.zh-CN.md").unlink()
         self.assert_fails("docs/next/README.zh-CN.md: missing")

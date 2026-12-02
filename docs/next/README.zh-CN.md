@@ -6,9 +6,9 @@
 
 **herdr 的 tmux 风格外观：可点击的链接、智能体标签页、一份共享配置。**
 
-[![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-tui?label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-tui/releases/latest) [![CI](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-tui?include_prereleases&label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-tui/releases) [![CI](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
 
-**[下载](https://github.com/ForYouzi/apollo-tui/releases/latest)** · **[文档](https://herdr.dev/zh-cn/docs/)**
+**[下载](https://github.com/ForYouzi/apollo-tui/releases)** · **[文档](https://herdr.dev/zh-cn/docs/)**
 
 <sub>macOS（Apple 芯片与 Intel）· Linux x86_64 与 arm64</sub>
 
@@ -53,7 +53,7 @@
 ## 开始使用
 
 1. 安装 herdr 0.9.5，apollo 需要它在 `PATH` 上：`brew install herdr`，或参见 [herdr.dev](https://herdr.dev)。
-2. 从 [Releases](https://github.com/ForYouzi/apollo-tui/releases/latest) 下载适合你平台的 zip，把 `apollo` 放到 `PATH` 上。
+2. 从 [Releases](https://github.com/ForYouzi/apollo-tui/releases) 下载适合你平台的 zip，把 `apollo` 放到 `PATH` 上。
 3. 在工作目录里运行 `apollo`。运行 `apollo --remote <host>` 连接另一台机器上的 herdr。
 
 然后在 `~/.config/herdr/config.toml` 里加一个 `[apollo.ui]` 表：

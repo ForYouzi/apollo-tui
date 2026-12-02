@@ -200,29 +200,29 @@ fn url_in_token(chars: &[char], start: usize, end: usize) -> Option<LinkSpan> {
         {
             return None;
         }
-        // `(see https://x/a_(b))`: brackets inside the URL stay balanced.
-        to = close;
-        delimited = opener != '(' || balanced(&chars[from..to], '(', ')');
-        if !delimited {
-            // Not the URL's own bracket: treat the `(` as prose and keep the
-            // closer for the trim below.
-            to = close + 1;
+        // The explicit delimiters bound the URL exactly: nothing inside them
+        // is trimmed. A `(` pairs only when the brackets inside balance
+        // (`(see https://x/a_(b))`).
+        if opener == '(' && !balanced(&chars[from..close], '(', ')') {
+            return None;
         }
+        to = close;
+        delimited = true;
     }
     let scheme = URL_SCHEMES
         .iter()
         .find(|scheme| starts_with(chars, from, scheme))?;
     let raw_end = to;
-    if !delimited {
-        to = trim_url_end(chars, from, to);
+    // Without delimiters nothing tells prose from the URL: a trailing `!`,
+    // `.` or `)` may belong to the path (`file:///tmp/notes!`). Such a
+    // token stays plain rather than link a shorter, different destination.
+    if !delimited && to > from && ends_ambiguously(chars[to - 1]) {
+        return None;
     }
     let url = &chars[from..to];
-    // Trimming `.` right after a `/` would cut a `.`/`..` path segment.
-    let cut_dot_segment = !delimited && url.last() == Some(&'/') && chars.get(to) == Some(&'.');
     let body = &url[scheme.chars().count()..];
     let inner_scheme = (0..body.len()).any(|at| starts_with(body, at, "://"));
     (to > from + scheme.len()
-        && !cut_dot_segment
         && !inner_scheme
         && url.iter().copied().all(url_char)
         && valid_url(url, scheme))
@@ -276,15 +276,6 @@ fn is_cjk_sentence_mark(c: char) -> bool {
             | '\u{3009}' // 〉
             | '\u{2026}' // …
     )
-}
-
-/// True when the URL text (scheme included) has a `/`, `?` or `#` after
-/// its authority.
-fn has_path(url: &[char]) -> bool {
-    let Some(at) = (0..url.len()).find(|&at| starts_with(url, at, "://")) else {
-        return false;
-    };
-    url[at + 3..].iter().any(|c| matches!(c, '/' | '?' | '#'))
 }
 
 /// The whole candidate is one valid URL: a real host and port for http(s),
@@ -364,33 +355,13 @@ fn valid_host(host: &str) -> bool {
         })
 }
 
-/// Drops trailing sentence punctuation (ASCII or not) and closers with no
-/// opener in the URL: prose around a URL, not part of it (the GFM extended
-/// autolink rule). Inside an explicit quote, only the quote ends it.
-fn trim_url_end(chars: &[char], start: usize, mut end: usize) -> usize {
-    while end > start {
-        let last = chars[end - 1];
-        let unbalanced = |open: char| {
-            let url = &chars[start..end];
-            url.iter().filter(|&&c| c == last).count() > url.iter().filter(|&&c| c == open).count()
-        };
-        let trim = match last {
-            '.' | ',' | ';' | ':' | '!' | '?' => true,
-            ')' => unbalanced('('),
-            ']' => unbalanced('['),
-            '}' => unbalanced('{'),
-            '>' => unbalanced('<'),
-            // A CJK sentence mark ends the sentence, not the URL, but only
-            // once the URL has a path: after a bare host it could be part of
-            // an internationalized name (`docs.example〜` is another host).
-            c => is_cjk_sentence_mark(c) && has_path(&chars[start..end - 1]),
-        };
-        if !trim {
-            break;
-        }
-        end -= 1;
-    }
-    end
+/// A last char that may be either prose or part of the URL: sentence
+/// punctuation, any closing bracket or quote, or a non-ASCII char.
+fn ends_ambiguously(c: char) -> bool {
+    matches!(
+        c,
+        '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '>' | '\'' | '"'
+    ) || !c.is_ascii()
 }
 
 /// A path candidate: `start..end` as linked, `raw` as printed.
@@ -702,12 +673,10 @@ mod tests {
     }
 
     #[test]
-    fn url_trims_unbalanced_trailing_punctuation() {
-        assert_eq!(
-            urls("see https://a.b/c)."),
-            vec![(4, 17, "https://a.b/c".into())]
-        );
-        assert_eq!(urls("http://x.y, then"), vec![(0, 10, "http://x.y".into())]);
+    fn url_ending_in_punctuation_without_delimiters_stays_plain() {
+        // `.`, `)` or `,` may be prose or part of the URL: never guess.
+        assert!(urls("see https://a.b/c).").is_empty());
+        assert!(urls("http://x.y, then").is_empty());
         assert_eq!(
             urls("'https://a.b/c'"),
             vec![(1, 14, "https://a.b/c".into())]
@@ -721,17 +690,16 @@ mod tests {
     #[test]
     fn url_keeps_balanced_parens() {
         assert_eq!(
-            urls("(see https://x.org/a_(b))"),
-            vec![(5, 24, "https://x.org/a_(b)".into())]
+            urls("(https://x.org/a_(b))"),
+            vec![(1, 20, "https://x.org/a_(b)".into())]
         );
+        // Bare, a final `)` may be prose: plain. Delimited, it is exact.
+        assert!(urls("see https://x.org/a_(b) now").is_empty());
     }
 
     #[test]
     fn url_chars_are_ascii_only() {
-        assert_eq!(
-            urls("参见 https://example.org/x。"),
-            vec![(3, 24, "https://example.org/x".into())]
-        );
+        assert!(urls("参见 https://example.org/x。").is_empty());
         assert!(
             urls("https://a.b/c{d}").is_empty(),
             "braces are not URL chars"
@@ -743,9 +711,10 @@ mod tests {
     }
 
     #[test]
-    fn url_raw_end_keeps_the_trimmed_tail() {
-        let span = &spans_on("https://example.org/a?", false)[0];
-        assert_eq!((span.start, span.end, span.raw_end), (0, 21, 22));
+    fn url_raw_end_is_the_delimited_end() {
+        let span = &spans_on("<https://example.org/a?>", false)[0];
+        assert_eq!((span.start, span.end, span.raw_end), (1, 23, 23));
+        assert!(spans_on("https://example.org/a?", false).is_empty());
     }
 
     #[test]
@@ -974,10 +943,7 @@ mod tests {
         assert!(urls("https://:443/notes").is_empty());
         assert!(urls("https://docs\u{3002}example.org/help").is_empty());
         assert!(urls("https://example.org:notaport/x").is_empty());
-        assert_eq!(
-            urls("\u{53c2}\u{89c1} https://example.org/x\u{ff09}\u{3002}"),
-            vec![(3, 24, "https://example.org/x".into())]
-        );
+        assert!(urls("\u{53c2}\u{89c1} https://example.org/x\u{ff09}\u{3002}").is_empty());
         assert_eq!(
             urls("https://example.org:8443"),
             vec![(0, 24, "https://example.org:8443".into())]
@@ -987,16 +953,14 @@ mod tests {
             urls("https://[::1]:8080/x"),
             vec![(0, 20, "https://[::1]:8080/x".into())]
         );
+        assert!(urls("https://example.org:8443/x。").is_empty());
         assert_eq!(
-            urls("https://example.org:8443/x。"),
+            urls("https://example.org:8443/x"),
             vec![(0, 26, "https://example.org:8443/x".into())]
         );
         assert_eq!(urls("file:///tmp/x"), vec![(0, 13, "file:///tmp/x".into())]);
         assert!(urls("see https://example.org/日本 now").is_empty());
-        assert_eq!(
-            urls("参见 https://example.org/x。"),
-            vec![(3, 24, "https://example.org/x".into())]
-        );
+        assert!(urls("参见 https://example.org/x。").is_empty());
         // Prose after a closing quote makes the pairing ambiguous: plain.
         assert!(urls("'https://a.example/x','module'").is_empty());
         // Every git status prefix takes the whole name.
@@ -1046,11 +1010,21 @@ mod tests {
             ("https://example.org/cafe\u{301}/menu", None),
             ("https:///notes", None),
             ("https://:443/notes", None),
-            ("see https://example.org/x.", Some("https://example.org/x")),
+            ("see https://example.org/x.", None),
+            ("see https://example.org/x\u{ff09}\u{3002}", None),
             (
-                "see https://example.org/x\u{ff09}\u{3002}",
+                "see https://example.org/x now",
                 Some("https://example.org/x"),
             ),
+            // Tech Lead re-review 6: a trailing char may belong to the path.
+            ("file:///tmp/notes!", None),
+            ("https://example.org/search?q=hello!", None),
+            ("https://example.org/path\u{3002}", None),
+            (
+                "<https://example.org/search?q=hello!>",
+                Some("https://example.org/search?q=hello!"),
+            ),
+            ("<file:///tmp/notes!>", Some("file:///tmp/notes!")),
             ("(https://x.org/a_(b))", Some("https://x.org/a_(b)")),
             (
                 "'https://example.org/wow!'",
@@ -1079,7 +1053,7 @@ mod tests {
             ("https://example.org:+443/x", None),
             ("https://999.1.1.1/x", None),
             ("https://1.2.3.4/x", Some("https://1.2.3.4/x")),
-            ("(see https://x.org/a_(b))", Some("https://x.org/a_(b)")),
+            ("(see https://x.org/a_(b))", None),
             ("(https://x.org/y).", Some("https://x.org/y")),
             ("'https://example.org/x'.", Some("https://example.org/x")),
             (
@@ -1097,10 +1071,7 @@ mod tests {
             ("https://docs.example\u{3002}", None),
             ("https://example.org/x\u{301c}", None),
             ("\u{53c2}\u{89c1}https://example.org/x\u{3002}", None),
-            (
-                "https://example.org/x\u{3002}",
-                Some("https://example.org/x"),
-            ),
+            ("https://example.org/x\u{3002}", None),
             ("https://example.org/x\"", None),
             ("https://example.org/\u{2502}x", None),
         ];

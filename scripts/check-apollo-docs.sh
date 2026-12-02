@@ -59,6 +59,10 @@ for readme in $READMES; do
     for image in $(images "$readme"); do
         [ -f "$image" ] || problem "$readme: missing image $image"
     done
+    # Preview builds are pre-releases, which /releases/latest never shows.
+    if grep -qF 'releases/latest' "$readme"; then
+        problem "$readme: links releases/latest (pre-releases are not listed there)"
+    fi
     if grep -Eiq -e 'user-attachments/assets' -e '<video' \
         -e '\.(mp4|webm|mov|gif)([^A-Za-z0-9]|$)' "$readme"; then
         problem "$readme: video or animation (user-attachments/assets, <video, .mp4/.webm/.mov/.gif)"
