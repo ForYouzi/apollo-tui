@@ -4313,17 +4313,14 @@ mod tests {
 
         state.handle_app_event(AppEvent::UpdateReady {
             version: "0.5.0".into(),
-            install_command: "brew update && brew upgrade herdr".into(),
+            install_command: "some-installer upgrade".into(),
         });
 
-        assert_eq!(
-            state.update_install_command,
-            "brew update && brew upgrade herdr"
-        );
+        assert_eq!(state.update_install_command, "some-installer upgrade");
         let toast = state.toast.as_ref().expect("update toast");
         assert_eq!(
             toast.context,
-            "detach, run `brew update && brew upgrade herdr`, then run Apollo again to reconnect"
+            "detach, run `some-installer upgrade`, then run Apollo again to reconnect"
         );
     }
 

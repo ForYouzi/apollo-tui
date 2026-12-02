@@ -2488,10 +2488,10 @@ fn reset_keys_backup_is_a_byte_copy() {
     assert_eq!(fs::read(backup).unwrap(), original, "{stdout}");
 }
 
-/// T7: `apollo update`, `apollo channel set stable` and the exact update
-/// command the notices print all refuse offline: exit 0 with the message, no
-/// request (a recording curl stays silent), the executable and the overlay
-/// unchanged.
+/// T7: `apollo update` and `apollo channel set stable` refuse offline: exit
+/// 0 with the message, no request (a recording curl stays silent), the
+/// executable and the overlay unchanged. The update notices print that same
+/// GitHub Releases text, never a command to run.
 #[cfg(unix)]
 #[test]
 fn update_and_channel_are_offline() {
@@ -2555,14 +2555,12 @@ fn update_and_channel_are_offline() {
     drop(stream);
     let stop = sandbox.run(&["server", "stop"]);
     assert!(stop.status.success(), "{stop:?}");
-    let notice_args: Vec<&str> = notice_command.split_whitespace().collect();
-    assert_eq!(notice_args.first(), Some(&"apollo"), "{notice_command}");
+    assert_eq!(
+        notice_command, "apollo updates come from GitHub Releases",
+        "the notice names a command to run"
+    );
 
-    for args in [
-        &["update"][..],
-        &["channel", "set", "stable"],
-        &notice_args[1..],
-    ] {
+    for args in [&["update"][..], &["channel", "set", "stable"]] {
         let output = sandbox.run_with_env(args, &[("PATH", &path)]);
         assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
         assert!(

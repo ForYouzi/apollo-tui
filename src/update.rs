@@ -25,9 +25,6 @@ use serde::{Deserialize, Deserializer};
 const STABLE_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/latest.json";
 const PREVIEW_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/preview.json";
 const HOMEBREW_FORMULA_API_URL: &str = "https://formulae.brew.sh/api/formula/herdr.json";
-const SELF_UPDATE_COMMAND: &str = concat!(crate::brand::bin_name!(), " update");
-const HOMEBREW_UPDATE_COMMAND: &str = "brew update && brew upgrade herdr";
-const MISE_UPDATE_COMMAND: &str = "mise upgrade herdr";
 const NIX_UPDATE_COMMAND: &str = "update through Nix";
 const MISE_INSTALLS_DIR_ENV: &str = "MISE_INSTALLS_DIR";
 const FAKE_UPDATE_VERSION_ENV: &str = "HERDR_FAKE_UPDATE_VERSION";
@@ -1930,20 +1927,18 @@ fn running_session_update_outcome_lines(
 // Installation manager detection
 // ---------------------------------------------------------------------------
 
+/// What update notices tell users to do. Apollo's releases come from GitHub;
+/// it never names stock herdr's Homebrew or mise formula, or a self-update.
 pub(crate) fn update_install_command() -> &'static str {
-    if is_homebrew_managed_install() {
-        HOMEBREW_UPDATE_COMMAND
-    } else if is_mise_managed_install() {
-        MISE_UPDATE_COMMAND
-    } else if is_nix_managed_install() {
-        NIX_UPDATE_COMMAND
-    } else {
-        SELF_UPDATE_COMMAND
-    }
+    crate::brand::NO_SELF_UPDATE_MESSAGE
 }
 
 pub(crate) fn update_install_instruction(install_command: &str) -> String {
     match install_command {
+        crate::brand::NO_SELF_UPDATE_MESSAGE => format!(
+            "{install_command}; install the new release, then run {} again to reconnect",
+            crate::brand::PRODUCT
+        ),
         NIX_UPDATE_COMMAND => format!(
             "detach, update through Nix, then run {} again to reconnect",
             crate::brand::PRODUCT
@@ -1989,10 +1984,8 @@ pub(crate) fn preview_channel_rejection_for_current_install() -> Option<&'static
 
 pub(crate) fn package_manager_channel_update_guidance_for_current_install() -> Option<&'static str>
 {
-    if is_homebrew_managed_install() {
-        Some("Use `brew update && brew upgrade herdr` to update Homebrew installs.")
-    } else if is_mise_managed_install() {
-        Some("Use `mise upgrade herdr` to update mise installs.")
+    if is_homebrew_managed_install() || is_mise_managed_install() {
+        Some(crate::brand::NO_SELF_UPDATE_MESSAGE)
     } else if is_nix_managed_install() {
         Some("Update through Nix to update Nix-managed Herdr installs.")
     } else {
@@ -2003,11 +1996,11 @@ pub(crate) fn package_manager_channel_update_guidance_for_current_install() -> O
 fn preview_channel_rejection_for_exe_path(path: &Path) -> Option<&'static str> {
     if is_homebrew_managed_exe_path_following_links(path) {
         Some(
-            "preview channel is only available for direct Herdr installs; Homebrew installs update through `brew update && brew upgrade herdr`",
+            "preview channel is not available for Homebrew installs; apollo updates come from GitHub Releases",
         )
     } else if is_mise_managed_exe_path_following_links(path) {
         Some(
-            "preview channel is only available for direct Herdr installs; mise installs update through `mise upgrade herdr`",
+            "preview channel is not available for mise installs; apollo updates come from GitHub Releases",
         )
     } else if is_nix_store_exe_path_following_links(path) {
         Some("preview channel is only available for direct Herdr installs; Nix installs update through Nix")
@@ -2186,7 +2179,8 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
             );
         }
         return Err(format!(
-            "self-update is disabled for Homebrew installs; run `{HOMEBREW_UPDATE_COMMAND}`"
+            "self-update is disabled for Homebrew installs; {}",
+            crate::brand::NO_SELF_UPDATE_MESSAGE
         ));
     }
 
@@ -2197,7 +2191,8 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
             );
         }
         return Err(format!(
-            "self-update is disabled for mise installs; run `{MISE_UPDATE_COMMAND}`"
+            "self-update is disabled for mise installs; {}",
+            crate::brand::NO_SELF_UPDATE_MESSAGE
         ));
     }
 
@@ -2532,7 +2527,7 @@ fn auto_update_homebrew(events: tokio::sync::mpsc::Sender<crate::events::AppEven
 
     let _ = events.blocking_send(crate::events::AppEvent::UpdateReady {
         version: version.to_string(),
-        install_command: HOMEBREW_UPDATE_COMMAND.to_string(),
+        install_command: update_install_command().to_string(),
     });
 }
 
@@ -3326,19 +3321,65 @@ mod tests {
         }
     }
 
+    /// Apollo never points users at stock herdr's Homebrew or mise formula:
+    /// the notice is always the GitHub Releases text, and no production
+    /// string anywhere in src names a stock-formula upgrade.
+    #[test]
+    fn no_stock_formula_upgrade_hints() {
+        assert_eq!(
+            update_install_command(),
+            crate::brand::NO_SELF_UPDATE_MESSAGE
+        );
+        let instruction = update_install_instruction(update_install_command());
+        assert!(instruction.contains("GitHub Releases"), "{instruction}");
+
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src.clone()];
+        let mut offenders = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs")
+                    || path.components().any(|part| part.as_os_str() == "tests")
+                    || path
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().ends_with("tests.rs"))
+                {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                // Production text: everything before the first test module.
+                let production = source
+                    .find("#[cfg(test)]\nmod ")
+                    .map_or(source.as_str(), |at| &source[..at]);
+                for phrase in ["brew upgrade herdr", "mise upgrade herdr"] {
+                    if production.contains(phrase) {
+                        let name = path.strip_prefix(&src).unwrap().display();
+                        offenders.push(format!("{name}: {phrase}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "stock-formula hints:\n{}",
+            offenders.join("\n")
+        );
+    }
+
     #[test]
     fn update_install_instruction_distinguishes_install_from_restart() {
         assert_eq!(
-            update_install_instruction(SELF_UPDATE_COMMAND),
-            "detach, run `apollo update`, then run Apollo again to reconnect"
+            update_install_instruction(crate::brand::NO_SELF_UPDATE_MESSAGE),
+            "apollo updates come from GitHub Releases; install the new release, then run Apollo again to reconnect"
         );
         assert_eq!(
-            update_install_instruction(HOMEBREW_UPDATE_COMMAND),
-            "detach, run `brew update && brew upgrade herdr`, then run Apollo again to reconnect"
-        );
-        assert_eq!(
-            update_install_instruction(MISE_UPDATE_COMMAND),
-            "detach, run `mise upgrade herdr`, then run Apollo again to reconnect"
+            update_install_instruction("some-installer upgrade"),
+            "detach, run `some-installer upgrade`, then run Apollo again to reconnect"
         );
     }
 
