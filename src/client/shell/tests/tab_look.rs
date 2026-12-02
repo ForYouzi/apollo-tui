@@ -419,3 +419,140 @@ fn cap_colours_are_segment_bg_over_panel_bg() {
         Style::default().fg(palette.panel_bg).bg(palette.panel_bg)
     );
 }
+
+fn agent(pane_id: &str, tab_id: &str, name: &str) -> ClientShellAgent {
+    ClientShellAgent {
+        pane_id: pane_id.into(),
+        workspace_id: "ws_1".into(),
+        tab_id: tab_id.into(),
+        name: None,
+        display_agent: Some(name.into()),
+        agent: Some(name.into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Idle,
+        state_change_seq: 0,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: false,
+    }
+}
+
+#[test]
+fn tab_attention_from_agent_status() {
+    use super::super::tab_look::tab_attention;
+    let with = |focused, agent_status| ClientShellTab {
+        focused,
+        agent_status,
+        ..tab(1, "1")
+    };
+    assert_eq!(
+        tab_attention(&with(true, AgentStatus::Blocked)),
+        None,
+        "focused + Blocked: no bell"
+    );
+    assert_eq!(tab_attention(&with(true, AgentStatus::Working)), None);
+    assert_eq!(
+        tab_attention(&with(false, AgentStatus::Working)),
+        Some(TabAttention::Activity)
+    );
+    assert_eq!(
+        tab_attention(&with(false, AgentStatus::Blocked)),
+        Some(TabAttention::Bell)
+    );
+    for status in [AgentStatus::Idle, AgentStatus::Done, AgentStatus::Unknown] {
+        assert_eq!(tab_attention(&with(false, status)), None, "{status:?}");
+    }
+}
+
+/// Tab 1 has a shell pane p1 and a claude pane p2; tab 2 has copilot in p3.
+fn agent_space() -> ClientShellSnapshot {
+    let mut projected = snapshot();
+    projected.tabs = vec![
+        ClientShellTab {
+            focused: true,
+            ..tab(1, "1")
+        },
+        tab(2, "2"),
+        tab(3, "3"),
+    ];
+    projected.panes = vec![
+        pane("p1", "tab_1", Some("/w"), true),
+        pane("p2", "tab_1", Some("/w"), false),
+        pane("p3", "tab_2", Some("/w"), false),
+        pane("p4", "tab_3", Some("/w"), false),
+    ];
+    projected.agents = vec![
+        agent("p3", "tab_2", "copilot"),
+        agent("p2", "tab_1", "claude"),
+    ];
+    projected
+}
+
+#[test]
+fn tab_agent_follows_the_focused_pane_then_snapshot_order() {
+    use super::super::tab_look::tab_agent;
+    let mut projected = agent_space();
+    let agent_of = |projected: &ClientShellSnapshot, index: usize| {
+        tab_agent(&projected.tabs[index], projected).and_then(|agent| agent.agent.clone())
+    };
+    assert_eq!(
+        agent_of(&projected, 0),
+        None,
+        "the focused pane is known and runs no agent: default"
+    );
+    projected.panes[0].focused = false;
+    projected.panes[1].focused = true;
+    assert_eq!(
+        agent_of(&projected, 0).as_deref(),
+        Some("claude"),
+        "the focused agent pane"
+    );
+    projected.panes[1].focused = false;
+    assert_eq!(
+        agent_of(&projected, 0).as_deref(),
+        Some("claude"),
+        "no focused pane in the tab: the first pane with an agent"
+    );
+    assert_eq!(agent_of(&projected, 1).as_deref(), Some("copilot"));
+    assert_eq!(agent_of(&projected, 2), None, "no agents: default");
+}
+
+#[test]
+fn icon_is_the_agent_then_default_then_empty() {
+    let mut look = TabLook {
+        label: Some("{icon}|{number}".into()),
+        icons: [("claude", "C"), ("default", "D")]
+            .into_iter()
+            .map(|(key, icon)| (key.to_string(), icon.to_string()))
+            .collect(),
+        ..TabLook::default()
+    };
+    let mut projected = agent_space();
+    projected.panes[0].focused = false;
+    let labels = |look: &TabLook, projected: &ClientShellSnapshot| {
+        projected
+            .tabs
+            .iter()
+            .map(|tab| look.label(tab, projected))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        labels(&look, &projected),
+        ["C|1", "D|2", "D|3"],
+        "copilot is unmapped"
+    );
+    look.icons.remove("default");
+    assert_eq!(labels(&look, &projected), ["C|1", "|2", "|3"]);
+    let custom = ClientShellAgent {
+        agent: None,
+        ..agent("p4", "tab_3", "pi")
+    };
+    projected.agents.push(custom);
+    assert_eq!(
+        labels(&look, &projected)[2],
+        "|3",
+        "an agent with no id uses default"
+    );
+}

@@ -15,9 +15,12 @@ use std::collections::BTreeMap;
 
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::api::schema::AgentStatus;
 use crate::app::state::Palette;
 use crate::config::{ApolloTabStyle, ApolloUiConfig};
-use crate::protocol::{ClientShellSnapshot, ClientShellTab, ClientShellWorkspace};
+use crate::protocol::{
+    ClientShellAgent, ClientShellSnapshot, ClientShellTab, ClientShellWorkspace,
+};
 
 const ICON_FALLBACK_KEY: &str = "default";
 
@@ -124,7 +127,7 @@ impl TabLook {
             template,
             &[
                 ("{number}", &number),
-                ("{icon}", self.icon()),
+                ("{icon}", self.icon(tab, snapshot)),
                 ("{name}", &name),
                 ("{zoom}", zoom),
             ],
@@ -135,8 +138,14 @@ impl TabLook {
         label
     }
 
-    fn icon(&self) -> &str {
-        self.icons.get(ICON_FALLBACK_KEY).map_or("", String::as_str)
+    /// `tab_icons[agent]` for the tab's agent (see [`tab_agent`]), then
+    /// `tab_icons["default"]`, then "".
+    fn icon(&self, tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> &str {
+        tab_agent(tab, snapshot)
+            .and_then(|agent| agent.agent.as_deref())
+            .and_then(|agent| self.icons.get(agent))
+            .or_else(|| self.icons.get(ICON_FALLBACK_KEY))
+            .map_or("", String::as_str)
     }
 
     /// Cells the tab takes, caps included. A template label takes exactly its
@@ -188,6 +197,43 @@ impl TabLook {
             .fg(segment.bg.unwrap_or(palette.panel_bg))
             .bg(palette.panel_bg)
     }
+}
+
+/// From the stock `agent_status`: Working asks for activity, Blocked for the
+/// bell. The focused tab asks for nothing.
+pub(crate) fn tab_attention(tab: &ClientShellTab) -> Option<TabAttention> {
+    if tab.focused {
+        return None;
+    }
+    match tab.agent_status {
+        AgentStatus::Working => Some(TabAttention::Activity),
+        AgentStatus::Blocked => Some(TabAttention::Bell),
+        AgentStatus::Idle | AgentStatus::Done | AgentStatus::Unknown => None,
+    }
+}
+
+/// The agent a tab's icon shows (apollo-app: the agent pane, else the first
+/// pane). The tab's focused pane decides when it is known: its agent, or none
+/// (the `default` icon) for a plain shell. Otherwise the first of the tab's
+/// panes, in snapshot order, that runs an agent.
+pub(crate) fn tab_agent<'a>(
+    tab: &ClientShellTab,
+    snapshot: &'a ClientShellSnapshot,
+) -> Option<&'a ClientShellAgent> {
+    let agent_of = |pane_id: &str| {
+        snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.pane_id == pane_id)
+    };
+    let mut panes = snapshot
+        .panes
+        .iter()
+        .filter(|pane| pane.tab_id == tab.tab_id);
+    if let Some(focused) = panes.clone().find(|pane| pane.focused) {
+        return agent_of(&focused.pane_id);
+    }
+    panes.find_map(|pane| agent_of(&pane.pane_id))
 }
 
 /// The v0.9.5 tab colours.
