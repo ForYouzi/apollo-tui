@@ -170,16 +170,49 @@ impl Config {
                     invalid_sections: Vec::new(),
                 }
             }
-            Err(err) => {
+            Err(err) => load_without_broken_apollo(&content).unwrap_or_else(|| {
                 warn!(err = %err, "config parse error, using defaults");
                 LoadedConfig {
                     config: Self::default(),
                     diagnostics: vec![format!("config parse error: {err}; using defaults")],
                     invalid_sections: Vec::new(),
                 }
-            }
+            }),
         }
     }
+}
+
+/// Startup fallback when the one-pass parse fails: if `[apollo]` is the only
+/// broken section, keep every stock setting and default just `[apollo]`, the
+/// same rule the live reload applies per section. `None` when the stock part
+/// is broken too (or `[apollo]` is fine), so stock's whole-file error stands.
+fn load_without_broken_apollo(content: &str) -> Option<LoadedConfig> {
+    let mut table = content.parse::<toml::Table>().ok()?;
+    let apollo = table.remove("apollo")?;
+    let apollo_err = deserialize_with_ignored::<super::ApolloConfig, _>(apollo).err()?;
+    let (config, ignored_keys) =
+        deserialize_with_ignored::<Config, _>(toml::Value::Table(table)).ok()?;
+    warn!(err = %apollo_err, "apollo config error, using default apollo settings");
+
+    let (unknown_sections, mut diagnostics) = unknown_top_level_sections_from_str(content);
+    diagnostics.extend(unknown_config_key_diagnostics(
+        ignored_keys
+            .into_iter()
+            .filter(|path| {
+                !matches!(path.as_slice(), [ConfigKeyPathSegment::Key(key)] if unknown_sections.contains(key))
+            })
+            .collect(),
+        None,
+    ));
+    diagnostics.push(format!(
+        "invalid apollo config: {apollo_err}; using default apollo settings"
+    ));
+    diagnostics.extend(config.collect_diagnostics());
+    Some(LoadedConfig {
+        config,
+        diagnostics,
+        invalid_sections: vec!["apollo".to_string()],
+    })
 }
 
 pub(super) fn resolve_config_relative_path(path: &Path) -> PathBuf {
@@ -386,6 +419,7 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
     );
 
     diagnostics.extend(config.theme.diagnostics());
+    diagnostics.extend(config.apollo.ui.diagnostics());
 
     Ok(LoadedConfig {
         config,
@@ -1276,18 +1310,165 @@ tab_bar_left = [{ type = "session", colour = "#fff" }]
     }
 
     #[test]
-    fn apollo_pill_rejects_unknown_fields_with_key_path() {
+    fn apollo_pill_unknown_field_is_ignored_with_key_path() {
         let loaded = load_live_config_from_str(
             "[apollo.ui]\ntab_bar_left = [{ type = \"session\", colour = \"#fff\" }]\n",
         )
         .unwrap();
 
+        assert!(loaded.invalid_sections.is_empty());
+        assert_eq!(
+            loaded.diagnostics,
+            vec!["unknown config key apollo.ui.tab_bar_left.0.colour; ignoring key"]
+        );
+        assert_eq!(
+            loaded.config.apollo.ui.tab_bar_left[0].kind,
+            super::super::apollo::ApolloPillKind::Session
+        );
+    }
+
+    const APOLLO_UNKNOWN_FIELDS_WITH_SIBLING: &str = r##"
+[apollo.ui]
+link_detect = "urls"
+tab_bar_left = [{ type = "session", colour = "red" }]
+[apollo.ui.tab_style.active]
+bolt = true
+"##;
+
+    #[test]
+    fn apollo_unknown_fields_keep_valid_siblings_on_live_reload() {
+        let loaded = load_live_config_from_str(APOLLO_UNKNOWN_FIELDS_WITH_SIBLING).unwrap();
+
+        assert!(loaded.invalid_sections.is_empty());
+        assert_eq!(
+            loaded.diagnostics,
+            vec![
+                "unknown config key apollo.ui.tab_bar_left.0.colour; ignoring key",
+                "unknown config key apollo.ui.tab_style.active.bolt; ignoring key",
+            ]
+        );
+        assert_eq!(
+            loaded.config.apollo.ui.link_detect,
+            super::super::apollo::LinkDetectConfig::Urls
+        );
+    }
+
+    #[test]
+    fn apollo_unknown_fields_keep_valid_siblings_at_startup() {
+        let loaded = startup_load("apollo-unknown-fields", APOLLO_UNKNOWN_FIELDS_WITH_SIBLING);
+
+        assert!(loaded.invalid_sections.is_empty());
+        assert_eq!(
+            loaded.diagnostics,
+            vec![
+                "unknown config key apollo.ui.tab_bar_left.0.colour; ignoring key",
+                "unknown config key apollo.ui.tab_style.active.bolt; ignoring key",
+            ]
+        );
+        assert_eq!(
+            loaded.config.apollo.ui.link_detect,
+            super::super::apollo::LinkDetectConfig::Urls
+        );
+    }
+
+    /// Run the startup loader on `content` through a temp `HERDR_CONFIG_PATH`.
+    fn startup_load(name: &str, content: &str) -> super::super::model::LoadedConfig {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "herdr-config-{name}-{}-{}.toml",
+            env!("CARGO_BIN_NAME"),
+            std::process::id()
+        ));
+        std::fs::write(&path, content).unwrap();
+        std::env::set_var(CONFIG_PATH_ENV_VAR, &path);
+        let loaded = Config::load();
+        std::env::remove_var(CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_file(path);
+        loaded
+    }
+
+    const BROKEN_APOLLO_WITH_STOCK: &str = r##"
+[ui]
+confirm_close = false
+
+[keys]
+prefix = "ctrl+a"
+
+[apollo.ui]
+link_detect = "everything"
+"##;
+
+    #[test]
+    fn broken_apollo_section_at_startup_keeps_ui_and_keys() {
+        let loaded = startup_load("apollo-broken", BROKEN_APOLLO_WITH_STOCK);
+
         assert_eq!(loaded.invalid_sections, vec!["apollo"]);
+        assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
         assert!(
-            loaded.diagnostics[0].contains("colour")
-                && loaded.diagnostics[0].contains("tab_bar_left"),
+            loaded.diagnostics[0].starts_with("invalid apollo config:")
+                && loaded.diagnostics[0].ends_with("; using default apollo settings"),
             "{:?}",
             loaded.diagnostics
+        );
+        assert!(!loaded.config.ui.confirm_close);
+        assert_eq!(
+            loaded.config.prefix_keys(),
+            vec![(
+                crossterm::event::KeyCode::Char('a'),
+                crossterm::event::KeyModifiers::CONTROL
+            )]
+        );
+        assert_eq!(
+            loaded.config.apollo.ui,
+            super::super::apollo::ApolloUiConfig::default()
+        );
+    }
+
+    #[test]
+    fn broken_stock_section_at_startup_still_uses_defaults() {
+        let loaded = startup_load(
+            "apollo-broken-stock",
+            "[ui]\nconfirm_close = \"no\"\n[apollo.ui]\nlink_detect = \"urls\"\n",
+        );
+
+        assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
+        assert!(
+            loaded.diagnostics[0].starts_with("config parse error: TOML parse error at line 2")
+                && loaded.diagnostics[0].ends_with("; using defaults"),
+            "{:?}",
+            loaded.diagnostics
+        );
+        assert!(loaded.config.ui.confirm_close);
+    }
+
+    const APOLLO_VALUE_WARNINGS: &str = r##"
+[apollo.ui]
+tab_bar_left = [{ type = "session", pad = 20 }]
+[apollo.ui.tab_style.active]
+fg = "nope"
+"##;
+
+    #[test]
+    fn apollo_value_warnings_reach_startup_diagnostics() {
+        let loaded = startup_load("apollo-warnings", APOLLO_VALUE_WARNINGS);
+        assert_eq!(
+            loaded.diagnostics,
+            vec![
+                "apollo.ui.tab_style.active.fg \"nope\" is not a colour; using stock",
+                "apollo.ui.tab_bar_left[0].pad 20 is above 16; clamped to 16",
+            ]
+        );
+    }
+
+    #[test]
+    fn apollo_value_warnings_reach_live_reload_diagnostics() {
+        let loaded = load_live_config_from_str(APOLLO_VALUE_WARNINGS).unwrap();
+        assert_eq!(
+            loaded.diagnostics,
+            vec![
+                "apollo.ui.tab_style.active.fg \"nope\" is not a colour; using stock",
+                "apollo.ui.tab_bar_left[0].pad 20 is above 16; clamped to 16",
+            ]
         );
     }
 

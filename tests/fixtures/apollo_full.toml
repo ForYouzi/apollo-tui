@@ -1,0 +1,45 @@
+# Every [apollo.ui] key once, on the dot-configs contract. `apollo config check`
+# must print `config: ok` for this file (tests/apollo_cli.rs).
+
+[apollo.ui]
+host_hyperlinks = "always"
+link_detect = "urls_and_paths"
+tab_label = " {icon} {name}{zoom} "
+tab_zoom_text = " ZOOM"
+tab_caps = ["", ""]
+tab_separator = " "
+tab_bar_new_tab_button = false
+tab_bar_left = [
+  { type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true },
+  { type = "text", text = "apollo", pad = 0, fg = "#d5c4a1", bg = "#141617", bold = false },
+]
+tab_bar_right = [
+  { type = "zoom", text = "ZOOM", fg = "#141617", bg = "#fe8019", bold = true },
+  { type = "prefix", text = "PREFIX", fg = "#d5c4a1", bg = "#141617" },
+  { type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" },
+]
+
+[apollo.ui.tab_icons]
+claude = ""
+copilot = ""
+default = ""
+
+[apollo.ui.tab_style.active]
+fg = "#141617"
+bg = "#83a598"
+bold = true
+
+[apollo.ui.tab_style.inactive]
+fg = "#928374"
+bg = "#141617"
+bold = false
+
+[apollo.ui.tab_style.activity]
+fg = "#fb4934"
+bg = "#141617"
+bold = true
+
+[apollo.ui.tab_style.bell]
+fg = "#141617"
+bg = "#fb4934"
+bold = true
