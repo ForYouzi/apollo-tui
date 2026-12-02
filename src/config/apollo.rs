@@ -124,7 +124,9 @@ pub enum HostHyperlinksConfig {
 /// foreground process folder as the OS reports it. Before sending, apollo
 /// asks the server which programs run in the pane (`pane.process_info`):
 /// nothing is sent while a remote shell runs there, inside an SSH login,
-/// for remote endpoints, or for panes labeled as a remote shell.
+/// for remote endpoints, or for panes labeled as a remote shell. macOS and
+/// Linux only: on Windows the stock server cannot list a plain `ssh.exe`
+/// in a pane, so nothing is sent there.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HostCwdConfig {

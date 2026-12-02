@@ -417,6 +417,7 @@ fn overlays_clear_pane_links_on_the_cells_they_cover() {
 /// that path links treat as remote, nothing is written. On Unix the folder a
 /// program claims by its own OSC 7 (`cwd`) is never sent.
 #[test]
+#[cfg(not(windows))]
 fn host_cwd_osc7_reports_the_focused_local_folder_once() {
     use crate::client::host_cwd;
     let osc7 = |bytes: &[u8]| {
@@ -596,6 +597,7 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
 /// asked after it, even for the same pane and folder: a stale "local" never
 /// lets a folder out while the new question is pending or refused.
 #[test]
+#[cfg(not(windows))]
 fn host_cwd_a_stale_answer_never_clears_a_newer_question() {
     use crate::client::host_cwd::{spawn, HostCwdAnswer};
     let osc7 = |bytes: &[u8]| {
@@ -645,4 +647,146 @@ fn host_cwd_a_stale_answer_never_clears_a_newer_question() {
         local: false
     }));
     assert_eq!(osc7(&present(&mut on)), 0, "the refusal holds");
+}
+
+/// An answer is for one visit: report B, visit A and hold A's "local",
+/// return to B (already reported), deliver A's answer there, then ssh starts
+/// in A and A is focused again: A must be asked again, and the new refusal
+/// keeps its folder in.
+#[test]
+#[cfg(not(windows))]
+fn host_cwd_an_answer_does_not_outlive_a_focus_change() {
+    use crate::client::host_cwd::{spawn, HostCwdAnswer};
+    let osc7 = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .matches("\u{1b}]7;file://")
+            .count()
+    };
+    let on_ui = ApolloUiConfig {
+        host_cwd: crate::config::HostCwdConfig::Osc7,
+        ..Default::default()
+    };
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    let (held_tx, held) = std::sync::mpsc::channel();
+    on.host_cwd_asker = Some(
+        spawn(
+            |_| None,
+            move |answer: HostCwdAnswer| held_tx.send(answer).is_ok(),
+        )
+        .unwrap(),
+    );
+    let mut snap = snapshot();
+    snap.panes[0].foreground_cwd = Some("/b".into());
+    let mut pane_a = snap.panes[0].clone();
+    pane_a.pane_id = "pane_a".into();
+    pane_a.foreground_cwd = Some("/a".into());
+    snap.panes.push(pane_a);
+    let focus =
+        |client: &mut ClientState, snap: &mut crate::protocol::ClientShellSnapshot, pane: &str| {
+            snap.focused_pane_id = Some(pane.into());
+            client
+                .shell
+                .as_mut()
+                .unwrap()
+                .set_snapshot(Box::new(snap.clone()));
+        };
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+
+    // B is asked, cleared and reported.
+    focus(&mut on, &mut snap, "pane_1");
+    assert_eq!(osc7(&present(&mut on)), 0);
+    let b = held.recv().unwrap().ask;
+    assert!(on.absorb_host_cwd(HostCwdAnswer {
+        ask: b,
+        local: true
+    }));
+    assert_eq!(osc7(&present(&mut on)), 1, "B reported");
+
+    // A is asked; its "local" is held. Back to B, then A's answer arrives.
+    focus(&mut on, &mut snap, "pane_a");
+    assert_eq!(osc7(&present(&mut on)), 0);
+    let a = held.recv().unwrap().ask;
+    focus(&mut on, &mut snap, "pane_1");
+    assert_eq!(osc7(&present(&mut on)), 0, "B is already reported");
+    assert!(
+        !on.absorb_host_cwd(HostCwdAnswer {
+            ask: a,
+            local: true
+        }),
+        "an answer for a pane no longer focused is dropped"
+    );
+
+    // ssh starts in A; A is focused again and must be asked afresh.
+    focus(&mut on, &mut snap, "pane_a");
+    assert_eq!(osc7(&present(&mut on)), 0, "no report from an old answer");
+    let again = held
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("A asked again")
+        .ask;
+    assert!(!on.absorb_host_cwd(HostCwdAnswer {
+        ask: again,
+        local: false
+    }));
+    assert_eq!(osc7(&present(&mut on)), 0, "the new refusal holds");
+}
+
+/// Windows: the stock server cannot list a plain `ssh.exe` in a pane, so
+/// `host_cwd` never sends there.
+#[test]
+#[cfg(windows)]
+fn host_cwd_sends_nothing_on_windows() {
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    let mut snap = snapshot();
+    snap.panes[0].cwd = Some(r"C:\work".into());
+    on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
+    crate::client::config_reload::apply_apollo_ui_for(
+        &mut on,
+        &ApolloUiConfig {
+            host_cwd: crate::config::HostCwdConfig::Osc7,
+            ..Default::default()
+        },
+        true,
+    );
+    let bytes = present(&mut on);
+    assert!(!String::from_utf8_lossy(&bytes).contains("\u{1b}]7;"));
+    assert!(on.host_cwd_asker.is_none(), "the server is not even asked");
+}
+
+/// A clearance is spent by its report: if the same pane and folder need a
+/// report again (a write retried after the folder is forgotten), apollo
+/// asks the server again instead of reusing it.
+#[test]
+#[cfg(not(windows))]
+fn host_cwd_a_clearance_is_spent_by_its_report() {
+    use crate::client::host_cwd::{spawn, HostCwdAnswer};
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    let (held_tx, held) = std::sync::mpsc::channel();
+    on.host_cwd_asker = Some(
+        spawn(
+            |_| None,
+            move |answer: HostCwdAnswer| held_tx.send(answer).is_ok(),
+        )
+        .unwrap(),
+    );
+    let mut snap = snapshot();
+    snap.panes[0].foreground_cwd = Some("/work".into());
+    on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
+    crate::client::config_reload::apply_apollo_ui_for(
+        &mut on,
+        &ApolloUiConfig {
+            host_cwd: crate::config::HostCwdConfig::Osc7,
+            ..Default::default()
+        },
+        true,
+    );
+    present(&mut on);
+    let ask = held.recv().unwrap().ask;
+    assert!(on.absorb_host_cwd(HostCwdAnswer { ask, local: true }));
+    present(&mut on);
+    assert!(on.host_cwd_cleared.is_none(), "spent by the report");
+    on.reported_host_cwd = None;
+    let bytes = present(&mut on);
+    assert!(!String::from_utf8_lossy(&bytes).contains("\u{1b}]7;"));
+    held.recv_timeout(std::time::Duration::from_secs(2))
+        .expect("asked again");
 }

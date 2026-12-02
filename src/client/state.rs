@@ -194,6 +194,13 @@ impl ClientState {
         }
     }
 
+    /// Drops the question in flight and any clearance: their answers no
+    /// longer count.
+    fn forget_host_cwd_answers(&mut self) {
+        self.host_cwd_pending = None;
+        self.host_cwd_cleared = None;
+    }
+
     /// Asks `apollo-host-cwd` whether `cwd` of `pane_id` may go out, at most
     /// once while a question for it is in flight and once per
     /// `HOST_CWD_RETRY` after a refusal.
@@ -765,7 +772,12 @@ impl ClientState {
     /// With `host_cwd = "osc7"`, writes the focused local pane's folder to
     /// the host as OSC 7 when it differs from the last one reported.
     fn report_host_cwd(&mut self, writer: &mut impl io::Write) {
-        if self.host_cwd != crate::config::HostCwdConfig::Osc7 || self.host_is_remote {
+        // Windows: the stock server lists only the shell for a pane running
+        // a plain `ssh.exe`, so locality cannot be told; nothing is sent.
+        if self.host_cwd != crate::config::HostCwdConfig::Osc7
+            || self.host_is_remote
+            || cfg!(windows)
+        {
             return;
         }
         let Some((pane_id, cwd)) = self
@@ -773,20 +785,28 @@ impl ClientState {
             .as_ref()
             .and_then(|shell| shell.focused_local_cwd())
         else {
+            self.forget_host_cwd_answers();
             return;
         };
+        // An answer is for one visit to one folder: moving on to any other
+        // target drops it before anything else, so it cannot clear a later
+        // visit (when ssh may run there).
+        let current = |ask: &super::host_cwd::HostCwdAsk| ask.same_target(&pane_id, &cwd);
+        if !self.host_cwd_pending.as_ref().is_none_or(current)
+            || !self.host_cwd_cleared.as_ref().is_none_or(current)
+        {
+            self.forget_host_cwd_answers();
+        }
         if self.reported_host_cwd.as_ref() == Some(&cwd) {
             return;
         }
-        // The server must first say no remote shell runs in the pane.
-        let cleared = self
-            .host_cwd_cleared
-            .as_ref()
-            .is_some_and(|ask| ask.same_target(&pane_id, &cwd));
-        if !cleared {
+        // The server must first say no remote shell runs in the pane; a
+        // clearance is spent by the report it allows.
+        if !self.host_cwd_cleared.as_ref().is_some_and(current) {
             self.ask_host_cwd(pane_id, cwd);
             return;
         }
+        self.host_cwd_cleared = None;
         let Some(uri) = host_links::file_uri_for_host(&cwd) else {
             return;
         };
