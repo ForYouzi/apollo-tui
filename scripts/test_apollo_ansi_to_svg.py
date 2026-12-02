@@ -19,6 +19,8 @@ SVG_NS = "{http://www.w3.org/2000/svg}"
 def load():
     spec = importlib.util.spec_from_file_location("apollo_ansi_to_svg", SCRIPT)
     module = importlib.util.module_from_spec(spec)
+    # @dataclass looks its class's module up in sys.modules (Python 3.14).
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
