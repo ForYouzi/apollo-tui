@@ -144,32 +144,43 @@ fn find_urls(chars: &[char]) -> Vec<LinkSpan> {
     let mut spans = Vec::new();
     let mut index = 0;
     while index < chars.len() {
-        let boundary = index == 0 || !chars[index - 1].is_alphanumeric();
         let Some(scheme) = URL_SCHEMES
             .iter()
-            .find(|scheme| boundary && starts_with(chars, index, scheme))
+            .find(|scheme| scheme_boundary(chars, index) && starts_with(chars, index, scheme))
         else {
             index += 1;
             continue;
         };
         let body = index + scheme.len();
-        // A quoted URL ends at its closing quote: `'https://a/x','b'`.
+        // The whole printed token: up to whitespace, box drawing, a control
+        // char or the quote that opened it. It is validated as one unit; a
+        // token that is not one clean URL stays plain, so the link never
+        // opens a place other than the one printed.
         let quote = index
             .checked_sub(1)
             .map(|before| chars[before])
             .filter(|c| matches!(c, '\'' | '"' | '`'));
         let mut raw_end = body;
-        while raw_end < chars.len() && url_char(chars[raw_end]) && Some(chars[raw_end]) != quote {
+        while raw_end < chars.len() && !token_stop(chars[raw_end]) && Some(chars[raw_end]) != quote
+        {
             raw_end += 1;
         }
-        // The URL must end at a clear boundary: the row end, whitespace, box
-        // drawing, or non-ASCII punctuation that the rest of the token does
-        // not continue (`x。` ends a sentence; `docs。example.org` and `café`
-        // do not). Anything else means the printed address goes on past its
-        // ASCII head, which would open another place: leave it plain.
-        let runs_on = !url_boundary(chars, raw_end);
-        let end = trim_url_end(chars, index, raw_end);
-        if end > body && !runs_on && has_authority(&chars[index..end], scheme) {
+        // A quoted URL ends at its quote: keep every char inside it.
+        let quoted = quote.is_some() && chars.get(raw_end) == quote.as_ref();
+        let end = if quoted {
+            raw_end
+        } else {
+            trim_url_end(chars, index, raw_end)
+        };
+        let url = &chars[index..end];
+        // Trimming `.` right after a `/` would cut a `.`/`..` path segment
+        // (`/a/..` is `/`, not `/a/`): such a token stays plain.
+        let cut_dot_segment = url.last() == Some(&'/') && chars.get(end) == Some(&'.');
+        if end > body
+            && !cut_dot_segment
+            && url.iter().copied().all(url_char)
+            && valid_url(url, scheme)
+        {
             spans.push(LinkSpan {
                 start: index,
                 end,
@@ -183,70 +194,93 @@ fn find_urls(chars: &[char]) -> Vec<LinkSpan> {
     spans
 }
 
-/// True when a URL may end before `chars[at]`: the row end, whitespace or
-/// box drawing; or a run of non-ASCII punctuation followed by the row end,
-/// whitespace, box drawing or more such punctuation (`x。`, `x）。`).
-fn url_boundary(chars: &[char], at: usize) -> bool {
-    let stop = |c: char| c.is_whitespace() || box_drawing(c);
-    let mut index = at;
-    while let Some(&c) = chars.get(index) {
-        if stop(c) {
-            return true;
-        }
-        if c.is_ascii() {
-            // Only reached past non-ASCII punctuation: `。example` goes on.
-            return index == at;
-        }
-        if !is_sentence_punctuation(c) {
-            return false;
-        }
-        index += 1;
-    }
-    true
+/// A scheme starts a URL only at a clear boundary: not inside a word or
+/// another scheme (`git+https://`, `xhttps://`, `a.http://`).
+fn scheme_boundary(chars: &[char], at: usize) -> bool {
+    at == 0 || !(chars[at - 1].is_alphanumeric() || matches!(chars[at - 1], '+' | '-' | '.' | '_'))
 }
 
-/// Non-ASCII sentence punctuation that may end a URL: the general
-/// punctuation block, CJK symbols and punctuation, and the fullwidth forms
-/// that are punctuation, never fullwidth letters or digits (`Ａ`, `１`).
+fn token_stop(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || box_drawing(c)
+}
+
+/// Sentence punctuation that may follow a URL in prose: ASCII `.,;:!?`,
+/// and non-ASCII punctuation (`。`, `）`, `、`), never letters or digits.
 fn is_sentence_punctuation(c: char) -> bool {
     match c {
-        '\u{2000}'..='\u{206f}' | '\u{3000}'..='\u{303f}' => true,
+        '\u{2000}'..='\u{206f}' | '\u{3000}'..='\u{303f}' => !c.is_alphanumeric(),
         '\u{ff01}'..='\u{ff65}' => !c.is_alphanumeric(),
         _ => false,
     }
 }
 
-/// http(s) URLs need a host: `https:///notes` is not a link. `file://`
-/// may have an empty host (`file:///tmp/x`).
-fn has_authority(url: &[char], scheme: &str) -> bool {
-    if scheme == "file://" {
-        return true;
+/// The whole candidate is one valid URL: a real host and port for http(s),
+/// and no `.`/`..` path segment at the end, which a browser would resolve
+/// to another path.
+fn valid_url(url: &[char], scheme: &str) -> bool {
+    let rest: String = url[scheme.chars().count()..].iter().collect();
+    let (authority, path) = match rest.find(['/', '?', '#']) {
+        Some(at) => rest.split_at(at),
+        None => (rest.as_str(), ""),
+    };
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let last = path.rsplit('/').next().unwrap_or("");
+    if path.starts_with('/') && matches!(last, "." | "..") {
+        return false;
     }
-    let rest = &url[scheme.chars().count()..];
-    let host_end = rest
-        .iter()
-        .position(|c| matches!(c, '/' | '?' | '#'))
-        .unwrap_or(rest.len());
-    let authority = &rest[..host_end];
-    let host = match authority.iter().rposition(|&c| c == '@') {
-        Some(at) => &authority[at + 1..],
-        None => authority,
-    };
-    // A `:port` must be digits (an IPv6 literal keeps its colons inside
-    // `[...]`); `example.org:notaport` is not a URL.
-    let host = match host.iter().rposition(|&c| c == ':') {
-        Some(colon) if !host[colon..].contains(&']') => {
-            if !host[colon + 1..].iter().all(char::is_ascii_digit) {
-                return false;
-            }
-            &host[..colon]
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return false;
+    }
+    if scheme == "file://" {
+        return authority.is_empty() || valid_host(authority);
+    }
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let (host, port) = if let Some(v6) = host_port.strip_prefix('[') {
+        let Some((inside, after)) = v6.split_once(']') else {
+            return false;
+        };
+        if inside.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
         }
-        _ => host,
+        match after {
+            "" => ("[v6]", None),
+            port => match port.strip_prefix(':') {
+                Some(port) => ("[v6]", Some(port)),
+                None => return false,
+            },
+        }
+    } else {
+        match host_port.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (host_port, None),
+        }
     };
-    host.iter().any(|c| c.is_ascii_alphanumeric())
+    let port_ok = port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port > 0));
+    port_ok && (host == "[v6]" || valid_host(host))
 }
 
-/// Drops trailing sentence punctuation and closers with no opener in the URL.
+/// A DNS name or IPv4 address: dot-separated labels of ASCII letters,
+/// digits and inner hyphens.
+fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+}
+
+/// Drops trailing sentence punctuation (ASCII or not) and closers with no
+/// opener in the URL: prose around a URL, not part of it (the GFM extended
+/// autolink rule). Inside an explicit quote, only the quote ends it.
 fn trim_url_end(chars: &[char], start: usize, mut end: usize) -> usize {
     while end > start {
         let last = chars[end - 1];
@@ -260,7 +294,7 @@ fn trim_url_end(chars: &[char], start: usize, mut end: usize) -> usize {
             ']' => unbalanced('['),
             '}' => unbalanced('{'),
             '>' => unbalanced('<'),
-            _ => false,
+            c => is_sentence_punctuation(c),
         };
         if !trim {
             break;
@@ -609,9 +643,9 @@ mod tests {
             urls("参见 https://example.org/x。"),
             vec![(3, 24, "https://example.org/x".into())]
         );
-        assert_eq!(
-            urls("https://a.b/c{d}"),
-            vec![(0, 13, "https://a.b/c".into())]
+        assert!(
+            urls("https://a.b/c{d}").is_empty(),
+            "braces are not URL chars"
         );
         assert_eq!(
             urls("https://a.b/%E4?q=1#f"),
@@ -903,6 +937,60 @@ mod tests {
             names("-rw-r--r--   1 demo  staff  0 Dec  2 12:34 a -> b"),
             vec!["a -> b"]
         );
+    }
+
+    /// Every printed token links to exactly what was printed, or not at all.
+    #[test]
+    fn urls_link_the_whole_printed_token_or_nothing() {
+        let cases: &[(&str, Option<&str>)] = &[
+            ("https://docs.example\u{3007}", None),
+            ("https://example.org/a/..", None),
+            ("https://example.org/a/./b", None),
+            ("https://example.org/a{b}/c", None),
+            ("git+https://example.org/repo", None),
+            ("xhttps://example.org", None),
+            ("https://example.org:65536/x", None),
+            ("https://example.org:0/x", None),
+            ("https://[not-ipv6]/x", None),
+            ("https://-bad.example/x", None),
+            ("https://docs\u{3002}example.org/help", None),
+            ("https://example.org:notaport/x", None),
+            ("https://example.org/cafe\u{301}/menu", None),
+            ("https:///notes", None),
+            ("https://:443/notes", None),
+            ("see https://example.org/x.", Some("https://example.org/x")),
+            (
+                "see https://example.org/x\u{ff09}\u{3002}",
+                Some("https://example.org/x"),
+            ),
+            ("(https://x.org/a_(b))", Some("https://x.org/a_(b)")),
+            (
+                "'https://example.org/wow!'",
+                Some("https://example.org/wow!"),
+            ),
+            (
+                "https://example.org:8443/x?q=1#f",
+                Some("https://example.org:8443/x?q=1#f"),
+            ),
+            ("https://[::1]:8080/x", Some("https://[::1]:8080/x")),
+            (
+                "https://user@example.org/x",
+                Some("https://user@example.org/x"),
+            ),
+            ("file:///tmp/x", Some("file:///tmp/x")),
+            ("https://a.b/%E4?q=1#f", Some("https://a.b/%E4?q=1#f")),
+        ];
+        for (row, expected) in cases {
+            let found: Vec<String> = urls(row).into_iter().map(|(_, _, url)| url).collect();
+            assert_eq!(
+                found,
+                expected
+                    .iter()
+                    .map(|url| url.to_string())
+                    .collect::<Vec<_>>(),
+                "{row:?}"
+            );
+        }
     }
 
     #[test]
