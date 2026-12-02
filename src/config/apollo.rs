@@ -121,9 +121,10 @@ pub enum HostHyperlinksConfig {
 /// `osc7`: like tmux's `osc7` feature, apollo writes `ESC ] 7 ; file://…`
 /// to the host when the focused local pane's folder changes or focus moves,
 /// so new host tabs and splits start there. The folder is the pane's
-/// foreground process folder as the OS reports it, so a plain pane running
-/// `ssh` gives the local folder ssh runs in. Nothing is sent inside an SSH
-/// login, for remote endpoints, or for panes labeled as a remote shell.
+/// foreground process folder as the OS reports it. Before sending, apollo
+/// asks the server which programs run in the pane (`pane.process_info`):
+/// nothing is sent while a remote shell runs there, inside an SSH login,
+/// for remote endpoints, or for panes labeled as a remote shell.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HostCwdConfig {

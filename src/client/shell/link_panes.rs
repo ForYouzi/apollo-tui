@@ -78,7 +78,7 @@ impl ClientShellState {
     /// side's. Windows has no process folder, so there the shell's reported
     /// folder is used; the server keeps only one that exists here and names
     /// no other host.
-    pub(crate) fn focused_local_cwd(&self) -> Option<std::path::PathBuf> {
+    pub(crate) fn focused_local_cwd(&self) -> Option<(String, std::path::PathBuf)> {
         let snapshot = self.snapshot.as_deref()?;
         let focused = snapshot.focused_pane_id.as_deref()?;
         if !self.pane_is_local(focused) {
@@ -86,11 +86,13 @@ impl ClientShellState {
         }
         let pane = snapshot.panes.iter().find(|pane| pane.pane_id == focused)?;
         let reported = cfg!(windows).then_some(pane.cwd.as_deref()).flatten();
-        pane.foreground_cwd
+        let cwd = pane
+            .foreground_cwd
             .as_deref()
             .or(reported)
             .map(std::path::PathBuf::from)
-            .filter(|path| path.is_absolute())
+            .filter(|path| path.is_absolute())?;
+        Some((pane.pane_id.clone(), cwd))
     }
 
     /// Chrome rects from the last composition that host links must not touch.
@@ -117,7 +119,7 @@ const REMOTE_SHELLS: [&str; 4] = ["ssh", "mosh", "et", "sshpass"];
 /// True when `text` names a remote shell as a whole word (`ssh host`,
 /// `SSH host`, `ssh.exe`, `demo@host: mosh`), not as part of one
 /// (`ssh-agent`, `sshd_config.txt`).
-fn looks_like_remote_shell(text: &str) -> bool {
+pub(crate) fn looks_like_remote_shell(text: &str) -> bool {
     // `.` splits too, so `ssh.exe` and `ssh.` give `ssh` while `ssh-agent`
     // and `sshd_config.txt` stay whole words. Case does not matter.
     text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_')))

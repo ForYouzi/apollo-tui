@@ -27,6 +27,7 @@ mod frame_output;
 #[cfg(test)]
 mod frame_output_tests;
 mod handshake;
+mod host_cwd;
 mod host_links;
 mod image_files;
 mod input;
@@ -499,6 +500,10 @@ async fn run_client_loop(
         host_cwd: Default::default(),
         reported_host_cwd: None,
         host_is_remote: host_is_ssh_login(),
+        host_cwd_asker: None,
+        host_cwd_pending: None,
+        host_cwd_cleared: None,
+        host_cwd_refused: None,
         host_linker: None,
         host_link_events: None,
     };
@@ -2264,6 +2269,16 @@ async fn run_client_loop(
                     &endpoint_id,
                     io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
                 );
+            }
+            ClientLoopEvent::HostCwd(answer) => {
+                if state.absorb_host_cwd(answer) {
+                    let composed = state.shell.as_mut().and_then(|shell| {
+                        shell.compose(state.reported_size.0, state.reported_size.1)
+                    });
+                    if let Some(frame) = composed {
+                        state.present_frame(frame);
+                    }
+                }
             }
             ClientLoopEvent::HostLinkPaths(results) => {
                 if state.absorb_host_link_paths(results) {

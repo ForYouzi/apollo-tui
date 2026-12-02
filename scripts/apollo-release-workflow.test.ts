@@ -343,6 +343,8 @@ esac
     // second identity, is not the expected line.
     expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)\nextra"))).toBe(false);
     expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)") + id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)"))).toBe(false);
+    // A second, empty identity record makes two.
+    expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)") + "\0APOLLO_IDENTITY=\0")).toBe(false);
     // A field with no closing NUL (end-of-file ends it) is incomplete.
     expect(attempt("bin\0APOLLO_IDENTITY=apollo 0.1.0 (herdr 0.9.5 0123456789ab)")).toBe(false);
     // A complete field as the very last bytes still counts.

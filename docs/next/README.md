@@ -84,7 +84,7 @@ The screenshots use this full config: [tests/fixtures/dot_configs_herdr.toml](te
 - **Stock `herdr config check`** lists `[apollo]` as unknown and exits 1. herdr still applies the rest of the file.
 - **A stock herdr TUI** shows a config banner for `[apollo]`. apollo shows the same banner and notes that the section is apollo's.
 - **Path links** open only on Cmd/Ctrl+click, and only for files that exist on this machine. Remote endpoints (`apollo --remote`) link URLs only. One gap: stock herdr does not report a pane's foreground command, so an untitled `ssh` session inside a local plain pane can still link a printed path to a same-named local file.
-- **`host_cwd = "osc7"`** sends the folder of the focused pane's program as the OS reports it, so a plain pane running `ssh` gives the local folder ssh runs in, not the far side's. Nothing is sent inside an SSH login or for remote endpoints. Windows has no process folder, so there it uses the folder the shell reports; herdr keeps only one that exists here and names no other host.
+- **`host_cwd = "osc7"`** sends the folder of the focused pane's program as the OS reports it, never a folder a program claims for itself. It first asks herdr which programs run in the pane: while `ssh`, `mosh` or `et` runs there, nothing is sent. Nothing is sent inside an SSH login or for remote endpoints either. Windows has no process folder, so there it uses the folder the shell reports.
 - **The fork's `herdr` binary differs from stock in one place:** an invalid colour such as `#一二` falls back to cyan instead of crashing.
 - **apollo never starts or updates a server.** When no server is running, it runs `herdr server` from your `PATH`. Update herdr as you installed it; get new apollo builds from Releases.
 

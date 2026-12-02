@@ -249,11 +249,13 @@ jobs:
           if [ "$TARGET" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
             # Cross-built: it cannot run here. The binary embeds its exact
             # version line, NUL-framed (src/brand.rs APOLLO_IDENTITY);
-            # compare that whole field. tr swaps NUL and newline, so a
-            # newline inside the field cannot end it early; the trailing
-            # \001 spoils a field that end-of-file closes instead of NUL.
-            identity="$({ cat apollo; printf '\001'; } | LC_ALL=C tr '\000\n' '\n\001' | LC_ALL=C sed -n 's/^APOLLO_IDENTITY=//p')"
-            if [ "$identity" != "$expected" ]; then
+            # require exactly one record equal to that line. tr swaps NUL
+            # and newline, so a newline inside the field cannot end it
+            # early; the trailing \001 spoils a field that end-of-file
+            # closes instead of NUL. Every record keeps its prefix, so a
+            # second one, even empty, breaks the match.
+            records="$({ cat apollo; printf '\001'; } | LC_ALL=C tr '\000\n' '\n\001' | LC_ALL=C grep -a '^APOLLO_IDENTITY=' || true)"
+            if [ "$records" != "APOLLO_IDENTITY=$expected" ]; then
               echo "error: cross-built apollo lacks '$expected'" >&2
               exit 1
             fi

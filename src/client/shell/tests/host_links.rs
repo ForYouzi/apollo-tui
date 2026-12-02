@@ -411,12 +411,14 @@ fn overlays_clear_pane_links_on_the_cells_they_cover() {
 }
 
 /// `[apollo.ui] host_cwd = "osc7"`: the focused local pane's process folder
-/// reaches the host as OSC 7, once per change and again after a reload. Off,
-/// inside an SSH login, and for a pane that path links treat as remote,
-/// nothing is written. On Unix the folder a program claims by its own OSC 7
-/// (`cwd`, e.g. the far side of `ssh`) is never sent.
+/// reaches the host as OSC 7 once the server says no remote shell runs in
+/// the pane; once per change and again after a reload. Off, inside an SSH
+/// login, while ssh runs in the pane (also after a reload), and for a pane
+/// that path links treat as remote, nothing is written. On Unix the folder a
+/// program claims by its own OSC 7 (`cwd`) is never sent.
 #[test]
 fn host_cwd_osc7_reports_the_focused_local_folder_once() {
+    use crate::client::host_cwd;
     let osc7 = |bytes: &[u8]| {
         String::from_utf8_lossy(bytes)
             .matches("\u{1b}]7;file://")
@@ -458,42 +460,93 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
             .unwrap()
             .set_snapshot(Box::new(snap.clone()));
     };
+    // A stub server: the pane runs `ssh` while `running_ssh` holds.
+    let running_ssh = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (answers_tx, answers) = std::sync::mpsc::channel();
+    let with_server = |client: &mut ClientState| {
+        let ssh = running_ssh.clone();
+        let tx = answers_tx.clone();
+        client.host_cwd_asker = Some(
+            host_cwd::spawn(
+                move |_pane| {
+                    Some(if ssh.load(std::sync::atomic::Ordering::SeqCst) {
+                        vec!["zsh".into(), "ssh".into()]
+                    } else {
+                        vec!["zsh".into()]
+                    })
+                },
+                move |answer| tx.send(answer).is_ok(),
+            )
+            .unwrap(),
+        );
+    };
+    // Presents, hands the server's answer back as the loop does, and
+    // presents again when it asks to; returns the host bytes of both.
+    let round = |client: &mut ClientState| {
+        let mut bytes = present(client);
+        while let Ok(answer) = answers.recv_timeout(std::time::Duration::from_millis(200)) {
+            if client.absorb_host_cwd(answer) {
+                bytes.extend(present(client));
+            }
+        }
+        bytes
+    };
 
     let mut off = client("hello", LinkDetectConfig::Off, false);
-    assert_eq!(osc7(&present(&mut off)), 0, "off by default");
+    with_server(&mut off);
+    assert_eq!(osc7(&round(&mut off)), 0, "off by default");
 
     let mut on = client("hello", LinkDetectConfig::Off, false);
+    with_server(&mut on);
     let mut snap = snapshot();
     set(&mut snap, dir);
     show(&mut on, &snap);
     crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
-    let first = String::from_utf8_lossy(&present(&mut on)).into_owned();
+    assert_eq!(
+        osc7(&present(&mut on)),
+        0,
+        "nothing before the server answers"
+    );
+    let first = String::from_utf8_lossy(&round(&mut on)).into_owned();
     assert!(
         first.contains(&format!("\u{1b}]7;{uri}\u{1b}\\")),
         "{first:?}"
     );
     assert_eq!(
-        osc7(&present(&mut on)),
+        osc7(&round(&mut on)),
         0,
         "an unchanged folder is not re-sent"
     );
 
     crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
-    assert_eq!(osc7(&present(&mut on)), 1, "a reload re-reports");
+    assert_eq!(osc7(&round(&mut on)), 1, "a reload re-reports");
 
     set(&mut snap, other);
     show(&mut on, &snap);
-    assert_eq!(osc7(&present(&mut on)), 1, "a new folder is sent");
+    assert_eq!(osc7(&round(&mut on)), 1, "a new folder is sent");
+
+    // A plain, unlabeled pane running ssh: the OS gives ssh's own local
+    // folder, but the server lists ssh in the pane, so nothing goes out,
+    // not after a reload and not for a new folder.
+    running_ssh.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+    assert_eq!(
+        osc7(&round(&mut on)),
+        0,
+        "an ssh pane reports nothing after a reload"
+    );
+    set(&mut snap, dir);
+    show(&mut on, &snap);
+    assert_eq!(osc7(&round(&mut on)), 0, "nor a new folder");
+    running_ssh.store(false, std::sync::atomic::Ordering::SeqCst);
 
     if !cfg!(windows) {
-        // A plain, unlabeled pane running ssh: the server knows ssh's own
-        // folder, while `cwd` holds what the far side claimed. Only the
-        // local process folder may go out, also after a reload.
+        // The folder a program claims by its own OSC 7 is never sent.
         snap.panes[0].foreground_cwd = None;
         show(&mut on, &snap);
         crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
         assert_eq!(
-            osc7(&present(&mut on)),
+            osc7(&round(&mut on)),
             0,
             "a program's own OSC 7 folder is never sent"
         );
@@ -502,11 +555,12 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
 
     // Inside an SSH login the host terminal is another machine.
     let mut ssh_login = client("hello", LinkDetectConfig::Off, false);
+    with_server(&mut ssh_login);
     ssh_login.host_is_remote = true;
     show(&mut ssh_login, &snap);
     crate::client::config_reload::apply_apollo_ui_for(&mut ssh_login, &on_ui(), true);
     assert_eq!(
-        osc7(&present(&mut ssh_login)),
+        osc7(&round(&mut ssh_login)),
         0,
         "an SSH login sends nothing"
     );
@@ -532,7 +586,7 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
     show(&mut on, &snap);
     crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
     assert_eq!(
-        osc7(&present(&mut on)),
+        osc7(&round(&mut on)),
         0,
         "an ssh-looking pane reports nothing"
     );
