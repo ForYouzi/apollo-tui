@@ -177,12 +177,13 @@ impl ClientState {
     }
 
     /// Absorbs an `apollo-host-cwd` answer; true when the caller should
-    /// present once so the cleared folder goes out. Only the answer to the
-    /// question in flight counts: an older one (asked before a reload, or on
-    /// an earlier visit) is dropped.
+    /// present once. Only the answer to the question in flight can clear a
+    /// folder: an older one (asked before a reload, or on an earlier visit)
+    /// clears nothing. It still asks for a present, because the thread is
+    /// free again and the focused folder may have found it busy.
     pub(super) fn absorb_host_cwd(&mut self, answer: super::host_cwd::HostCwdAnswer) -> bool {
         if self.host_cwd_pending.as_ref() != Some(&answer.ask) {
-            return false;
+            return true;
         }
         self.host_cwd_pending = None;
         if answer.local {

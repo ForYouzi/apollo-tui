@@ -635,11 +635,11 @@ fn host_cwd_a_stale_answer_never_clears_a_newer_question() {
     assert_eq!((&before.pane_id, &before.cwd), (&after.pane_id, &after.cwd));
     assert_ne!(before.seq, after.seq);
 
-    // The old "local" arrives first: dropped, nothing goes out.
-    assert!(!on.absorb_host_cwd(HostCwdAnswer {
+    // The old "local" arrives first: it clears nothing.
+    on.absorb_host_cwd(HostCwdAnswer {
         ask: before,
-        local: true
-    }));
+        local: true,
+    });
     assert_eq!(osc7(&present(&mut on)), 0, "a stale answer clears nothing");
     // The new refusal arrives: still nothing.
     assert!(!on.absorb_host_cwd(HostCwdAnswer {
@@ -708,12 +708,14 @@ fn host_cwd_an_answer_does_not_outlive_a_focus_change() {
     let a = held.recv().unwrap().ask;
     focus(&mut on, &mut snap, "pane_1");
     assert_eq!(osc7(&present(&mut on)), 0, "B is already reported");
-    assert!(
-        !on.absorb_host_cwd(HostCwdAnswer {
-            ask: a,
-            local: true
-        }),
-        "an answer for a pane no longer focused is dropped"
+    on.absorb_host_cwd(HostCwdAnswer {
+        ask: a,
+        local: true,
+    });
+    assert_eq!(
+        osc7(&present(&mut on)),
+        0,
+        "an answer for a pane no longer focused clears nothing"
     );
 
     // ssh starts in A; A is focused again and must be asked afresh.
@@ -736,6 +738,9 @@ fn host_cwd_an_answer_does_not_outlive_a_focus_change() {
 #[cfg(windows)]
 fn host_cwd_sends_nothing_on_windows() {
     let mut on = client("hello", LinkDetectConfig::Off, false);
+    // A live loop channel, so only the Windows rule keeps the worker off.
+    let (events, _keep) = tokio::sync::mpsc::channel(4);
+    on.host_link_events = Some(events);
     let mut snap = snapshot();
     snap.panes[0].cwd = Some(r"C:\work".into());
     on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
@@ -789,4 +794,79 @@ fn host_cwd_a_clearance_is_spent_by_its_report() {
     assert!(!String::from_utf8_lossy(&bytes).contains("\u{1b}]7;"));
     held.recv_timeout(std::time::Duration::from_secs(2))
         .expect("asked again");
+}
+
+/// Focus A, B, C fast while the worker is busy: C's question finds it busy.
+/// The stale answers for A and B free it, and C must then be asked and
+/// reported exactly once, with no other frame from the user.
+#[test]
+#[cfg(not(windows))]
+fn host_cwd_the_last_focused_folder_is_asked_after_the_worker_was_busy() {
+    use crate::client::host_cwd::{spawn, HostCwdAnswer};
+    let on_ui = ApolloUiConfig {
+        host_cwd: crate::config::HostCwdConfig::Osc7,
+        ..Default::default()
+    };
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    // The worker tells when it took a question, then waits at a gate.
+    let (taken_tx, taken) = std::sync::mpsc::channel::<String>();
+    let (gate, gate_rx) = std::sync::mpsc::channel::<()>();
+    let (answers_tx, answers) = std::sync::mpsc::channel();
+    on.host_cwd_asker = Some(
+        spawn(
+            move |pane| {
+                taken_tx.send(pane.to_owned()).ok()?;
+                gate_rx.recv().ok()?;
+                Some(vec!["zsh".into()])
+            },
+            move |answer: HostCwdAnswer| answers_tx.send(answer).is_ok(),
+        )
+        .unwrap(),
+    );
+    let mut snap = snapshot();
+    snap.panes[0].foreground_cwd = Some("/a".into());
+    for (id, dir) in [("pane_b", "/b"), ("pane_c", "/c")] {
+        let mut pane = snap.panes[0].clone();
+        pane.pane_id = id.into();
+        pane.foreground_cwd = Some(dir.into());
+        snap.panes.push(pane);
+    }
+    let wait = std::time::Duration::from_secs(2);
+    let mut out = Vec::new();
+    let mut focus = |on: &mut ClientState, pane: &str, out: &mut Vec<u8>| {
+        snap.focused_pane_id = Some(pane.into());
+        on.shell
+            .as_mut()
+            .unwrap()
+            .set_snapshot(Box::new(snap.clone()));
+        out.extend(present(on));
+    };
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+    focus(&mut on, "pane_1", &mut out);
+    assert_eq!(
+        taken.recv_timeout(wait).unwrap(),
+        "pane_1",
+        "A is in the worker"
+    );
+    focus(&mut on, "pane_b", &mut out); // B fills the one-slot queue
+    focus(&mut on, "pane_c", &mut out); // C finds it busy
+                                        // Moving on dropped B's question; C was not sent.
+    assert!(on.host_cwd_pending.is_none());
+
+    // Run the loop: open the gate per question; present only when asked.
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        gate.send(()).unwrap();
+        let answer = answers.recv_timeout(wait).expect("an answer");
+        if on.absorb_host_cwd(answer) {
+            out.extend(present(&mut on));
+        }
+        if let Ok(pane) = taken.recv_timeout(std::time::Duration::from_millis(500)) {
+            asked.push(pane);
+        }
+    }
+    assert_eq!(asked, ["pane_b", "pane_c"]);
+    let text = String::from_utf8_lossy(&out);
+    assert_eq!(text.matches("\u{1b}]7;file://").count(), 1, "{text:?}");
+    assert!(text.contains("\u{1b}]7;file:///c\u{1b}\\"), "{text:?}");
 }
