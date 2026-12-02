@@ -53,6 +53,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) startup_onboarding: bool,
     /// apollo tab look from `[apollo.ui]`, set at startup and on reload.
     pub(super) tab_look: super::tab_look::TabLook,
+    /// apollo pills from `[apollo.ui]` `tab_bar_left` and `tab_bar_right`.
+    pub(super) pills: super::pills::PillBar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -898,6 +900,10 @@ pub(crate) struct ClientShellState {
     pub(super) last_composed_size: Option<(u16, u16)>,
     pub(super) last_composed_at: Option<std::time::Instant>,
     pub(super) selection_repaint_deadline: Option<std::time::Instant>,
+    /// Local time the clock pills show; read once a second, only while a
+    /// datetime pill exists.
+    pub(super) pill_clock: Option<time::PrimitiveDateTime>,
+    pub(super) pill_clock_deadline: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
     pub(super) active_endpoint_id: ClientEndpointId,
@@ -1072,6 +1078,8 @@ impl ClientShellState {
             last_composed_size: None,
             last_composed_at: None,
             selection_repaint_deadline: None,
+            pill_clock: None,
+            pill_clock_deadline: None,
             hits: ShellHitMap::default(),
             endpoints: vec![local_endpoint()],
             active_endpoint_id: ClientEndpointId::Local,
@@ -1886,9 +1894,39 @@ impl ClientShellState {
         self.selection_autoscroll_deadline
             .into_iter()
             .chain(self.selection_repaint_deadline)
+            .chain(self.pill_clock_deadline)
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)
+    }
+
+    /// Reads the local time once a second while a datetime pill exists.
+    /// Returns whether the drawn clock text changed, so only a new minute (for
+    /// `%H:%M`) repaints. The clock pill keeps one width, so a tick never
+    /// moves the tabs.
+    pub(crate) fn tick_pill_clock(
+        &mut self,
+        now: std::time::Instant,
+        read: impl FnOnce() -> Option<time::PrimitiveDateTime>,
+    ) -> bool {
+        if !self.config.pills.has_datetime() {
+            self.pill_clock = None;
+            self.pill_clock_deadline = None;
+            return false;
+        }
+        if self
+            .pill_clock_deadline
+            .is_some_and(|deadline| now < deadline)
+        {
+            return false;
+        }
+        self.pill_clock_deadline = Some(now + std::time::Duration::from_secs(1));
+        let first = self.pill_clock.is_none();
+        let next = read();
+        let changed =
+            self.config.pills.clock_text(self.pill_clock) != self.config.pills.clock_text(next);
+        self.pill_clock = next;
+        first || changed
     }
 
     pub(crate) fn invalidate_pane_surface(&mut self) {

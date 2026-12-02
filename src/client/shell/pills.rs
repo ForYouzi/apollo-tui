@@ -1,0 +1,519 @@
+//! Client-rendered tab bar pills from `[apollo.ui]` `tab_bar_left` and
+//! `tab_bar_right`: session, prefix, datetime, text and zoom. A pill with any
+//! fg, bg or bold set is styled and gets the tab caps; others keep the stock
+//! status look. Nothing here needs a server change.
+
+// shortcut: the tab row reads this from T14 on; drop the allow there.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use time::format_description::OwnedFormatItem;
+
+use super::render::{display_width, put_segment};
+use super::tab_look::{TabLook, TabLookStyle};
+use crate::app::state::Palette;
+use crate::config::{ApolloPillConfig, ApolloPillKind, ApolloUiConfig};
+
+const DEFAULT_DATETIME_FORMAT: &str = "%H:%M";
+/// Largest pill `pad`; the config check warns past it.
+const MAX_PAD: i64 = 16;
+/// A time whose English names and numbers are the widest, so a clock pill
+/// keeps one width as the time ticks and never reflows the tab strip.
+const WIDEST_TIME: (i32, time::Month, u8) = (2000, time::Month::September, 27);
+
+/// One pill, parsed once at startup and on reload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pill {
+    kind: ApolloPillKind,
+    text: Option<String>,
+    format: OwnedFormatItem,
+    style: TabLookStyle,
+    styled: bool,
+    pad: usize,
+}
+
+impl Pill {
+    fn from_config(config: &ApolloPillConfig) -> Self {
+        let format = config
+            .format
+            .as_deref()
+            .and_then(|format| crate::config::parse_tab_bar_datetime_format(format).ok())
+            .unwrap_or_else(default_format);
+        Self {
+            kind: config.kind,
+            text: config.text.clone(),
+            format,
+            style: TabLookStyle {
+                fg: config.fg.as_deref().map(crate::config::parse_color),
+                bg: config.bg.as_deref().map(crate::config::parse_color),
+                bold: config.bold,
+            },
+            styled: config.fg.is_some() || config.bg.is_some() || config.bold.is_some(),
+            pad: config.pad.clamp(0, MAX_PAD) as usize,
+        }
+    }
+
+    /// The stock look: zoom and prefix take the accent like the stock zoom
+    /// segment; the rest take the plain status colours.
+    fn stock_style(&self, palette: &Palette) -> Style {
+        match self.kind {
+            ApolloPillKind::Zoom | ApolloPillKind::Prefix => Style::default()
+                .fg(palette.accent_foreground())
+                .bg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+            ApolloPillKind::Session | ApolloPillKind::Datetime | ApolloPillKind::Text => {
+                Style::default().fg(palette.overlay1).bg(palette.panel_bg)
+            }
+        }
+    }
+}
+
+fn default_format() -> OwnedFormatItem {
+    crate::config::parse_tab_bar_datetime_format(DEFAULT_DATETIME_FORMAT)
+        .expect("the default datetime format parses")
+}
+
+/// Both sides of the tab bar. `right` is `Some` when apollo replaces the
+/// server's `tab_bar_right` segments.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PillBar {
+    pub(crate) left: Vec<Pill>,
+    pub(crate) right: Option<Vec<Pill>>,
+}
+
+impl PillBar {
+    pub(crate) fn from_ui(ui: &ApolloUiConfig) -> Self {
+        let parse = |pills: &[ApolloPillConfig]| pills.iter().map(Pill::from_config).collect();
+        Self {
+            left: parse(&ui.tab_bar_left),
+            right: ui.tab_bar_right.as_deref().map(parse),
+        }
+    }
+
+    fn pills(&self) -> impl Iterator<Item = &Pill> {
+        self.left.iter().chain(self.right.iter().flatten())
+    }
+
+    /// Whether a clock is drawn, so the client redraws it each second.
+    pub(crate) fn has_datetime(&self) -> bool {
+        self.pills()
+            .any(|pill| pill.kind == ApolloPillKind::Datetime)
+    }
+
+    /// The text of every clock pill at `now`; a change means a redraw.
+    pub(crate) fn clock_text(&self, now: Option<time::PrimitiveDateTime>) -> String {
+        self.pills()
+            .filter(|pill| pill.kind == ApolloPillKind::Datetime)
+            .filter_map(|pill| now.and_then(|now| datetime_text(&pill.format, now)))
+            .collect()
+    }
+}
+
+/// What pills read at draw time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PillContext<'a> {
+    pub(crate) session: &'a str,
+    pub(crate) prefix: bool,
+    pub(crate) now: Option<time::PrimitiveDateTime>,
+    pub(crate) zoomed: bool,
+}
+
+/// The session pill's name: the named session, else herdr's default name.
+pub(crate) fn session_label(active: Option<String>) -> String {
+    active.unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned())
+}
+
+/// The pill's text with its pad, or `None` when it is hidden now.
+pub(crate) fn pill_text(pill: &Pill, ctx: &PillContext) -> Option<String> {
+    let text = match pill.kind {
+        ApolloPillKind::Session => Some(ctx.session.to_owned()),
+        ApolloPillKind::Prefix => ctx
+            .prefix
+            .then(|| pill.text.clone().unwrap_or_else(|| "PREFIX".to_owned())),
+        ApolloPillKind::Zoom => ctx
+            .zoomed
+            .then(|| pill.text.clone().unwrap_or_else(|| "ZOOM".to_owned())),
+        ApolloPillKind::Datetime => ctx.now.and_then(|now| datetime_text(&pill.format, now)),
+        ApolloPillKind::Text => pill.text.clone(),
+    }
+    .map(|text| text.chars().filter(|c| !c.is_control()).collect::<String>())
+    .filter(|text| !text.is_empty())?;
+    let pad = " ".repeat(pill.pad);
+    Some(format!("{pad}{text}{pad}"))
+}
+
+/// `now` in `format`, padded at the end to the format's widest text.
+fn datetime_text(format: &OwnedFormatItem, now: time::PrimitiveDateTime) -> Option<String> {
+    let mut text = now.format(format).ok()?;
+    let (year, month, day) = WIDEST_TIME;
+    let widest = time::Date::from_calendar_date(year, month, day)
+        .and_then(|date| date.with_hms(23, 59, 59))
+        .ok()
+        .and_then(|widest| widest.format(format).ok())
+        .map_or(0, |widest| display_width(&widest));
+    let short = widest.saturating_sub(display_width(&text));
+    text.extend(std::iter::repeat_n(' ', usize::from(short)));
+    Some(text)
+}
+
+fn pill_width(pill: &Pill, text: &str, caps: Option<&[String; 2]>) -> u16 {
+    let caps = match caps {
+        Some([left, right]) if pill.styled => {
+            display_width(left).saturating_add(display_width(right))
+        }
+        _ => 0,
+    };
+    display_width(text).saturating_add(caps)
+}
+
+/// Cells the visible pills take: caps on styled pills, `separator` between.
+pub(crate) fn pills_width(
+    pills: &[Pill],
+    ctx: &PillContext,
+    caps: Option<&[String; 2]>,
+    separator: &str,
+) -> u16 {
+    let (count, width) = pills
+        .iter()
+        .filter_map(|pill| pill_text(pill, ctx).map(|text| pill_width(pill, &text, caps)))
+        .fold((0u16, 0u16), |(count, sum), width| {
+            (count.saturating_add(1), sum.saturating_add(width))
+        });
+    width.saturating_add(display_width(separator).saturating_mul(count.saturating_sub(1)))
+}
+
+/// What a pill row drew.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PillLayout {
+    pub(crate) width: u16,
+    /// The prefix pill's drawn cells, caps included; empty when not drawn.
+    pub(crate) prefix_rect: Rect,
+}
+
+/// Draws the visible pills from `x`, clipped to `width` cells.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_pills(
+    buffer: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: u16,
+    pills: &[Pill],
+    ctx: &PillContext,
+    caps: Option<&[String; 2]>,
+    separator: &str,
+    palette: &Palette,
+) -> PillLayout {
+    let right = x.saturating_add(width);
+    let mut layout = PillLayout::default();
+    let mut cursor = x;
+    for (index, (pill, text)) in pills
+        .iter()
+        .filter_map(|pill| pill_text(pill, ctx).map(|text| (pill, text)))
+        .enumerate()
+    {
+        if index > 0 {
+            cursor = put_segment(
+                buffer,
+                cursor,
+                y,
+                right,
+                separator,
+                Style::default().fg(palette.overlay0).bg(palette.panel_bg),
+            );
+        }
+        let start = cursor;
+        let style = pill.style.over(pill.stock_style(palette));
+        let cap_style = TabLook::cap_style(style, palette);
+        let caps = caps.filter(|_| pill.styled);
+        if let Some([left, _]) = caps {
+            cursor = put_segment(buffer, cursor, y, right, left, cap_style);
+        }
+        cursor = put_segment(buffer, cursor, y, right, &text, style);
+        if let Some([_, right_cap]) = caps {
+            cursor = put_segment(buffer, cursor, y, right, right_cap, cap_style);
+        }
+        if pill.kind == ApolloPillKind::Prefix && cursor > start {
+            layout.prefix_rect = Rect::new(start, y, cursor - start, 1);
+        }
+    }
+    layout.width = cursor.saturating_sub(x);
+    layout
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::{Color, Modifier};
+
+    use super::*;
+    use crate::config::{ApolloPillConfig, ApolloPillKind, ApolloUiConfig, Config};
+
+    fn pill(kind: ApolloPillKind) -> ApolloPillConfig {
+        ApolloPillConfig {
+            kind,
+            text: None,
+            format: None,
+            fg: None,
+            bg: None,
+            bold: None,
+            pad: 0,
+        }
+    }
+
+    fn parsed(config: ApolloPillConfig) -> Pill {
+        let ui = ApolloUiConfig {
+            tab_bar_left: vec![config],
+            ..ApolloUiConfig::default()
+        };
+        PillBar::from_ui(&ui).left.remove(0)
+    }
+
+    fn at(hour: u8, minute: u8) -> time::PrimitiveDateTime {
+        time::Date::from_calendar_date(2026, time::Month::December, 1)
+            .unwrap()
+            .with_hms(hour, minute, 7)
+            .unwrap()
+    }
+
+    fn ctx(prefix: bool) -> PillContext<'static> {
+        PillContext {
+            session: "apollo",
+            prefix,
+            now: Some(at(9, 5)),
+            zoomed: false,
+        }
+    }
+
+    fn palette() -> crate::app::state::Palette {
+        super::super::ClientShellConfig::from_config(&Config::default()).palette
+    }
+
+    fn caps() -> [String; 2] {
+        ["<".into(), ">".into()]
+    }
+
+    #[test]
+    fn pills_prefix_shows_only_in_prefix_mode() {
+        let prefix = parsed(ApolloPillConfig {
+            text: Some("PREFIX".into()),
+            ..pill(ApolloPillKind::Prefix)
+        });
+        assert_eq!(pill_text(&prefix, &ctx(false)), None);
+        assert_eq!(pill_text(&prefix, &ctx(true)).as_deref(), Some("PREFIX"));
+        let bare = parsed(pill(ApolloPillKind::Prefix));
+        assert_eq!(pill_text(&bare, &ctx(true)).as_deref(), Some("PREFIX"));
+    }
+
+    #[test]
+    fn pills_session_name_or_default() {
+        assert_eq!(session_label(None), "default");
+        assert_eq!(session_label(Some("apollo".into())), "apollo");
+        let session = parsed(pill(ApolloPillKind::Session));
+        assert_eq!(pill_text(&session, &ctx(false)).as_deref(), Some("apollo"));
+    }
+
+    #[test]
+    fn pills_pad_two_adds_four_columns() {
+        let plain = parsed(pill(ApolloPillKind::Session));
+        let padded = parsed(ApolloPillConfig {
+            pad: 2,
+            ..pill(ApolloPillKind::Session)
+        });
+        assert_eq!(
+            pill_text(&padded, &ctx(false)).as_deref(),
+            Some("  apollo  ")
+        );
+        let width = |pill: Pill| pills_width(&[pill], &ctx(false), None, " ");
+        assert_eq!(width(padded), width(plain) + 4);
+    }
+
+    #[test]
+    fn pills_pad_is_clamped_to_0_through_16() {
+        for (pad, spaces) in [(-3, 0), (0, 0), (16, 16), (17, 16), (65_536, 16)] {
+            let pill = parsed(ApolloPillConfig {
+                text: Some("x".into()),
+                pad,
+                ..pill(ApolloPillKind::Text)
+            });
+            let text = pill_text(&pill, &ctx(false)).unwrap();
+            assert_eq!(text.len(), 1 + 2 * spaces, "pad {pad}");
+        }
+    }
+
+    #[test]
+    fn pills_datetime_defaults_and_bad_format_falls_back() {
+        let default = parsed(pill(ApolloPillKind::Datetime));
+        assert_eq!(pill_text(&default, &ctx(false)).as_deref(), Some("09:05"));
+        let custom = parsed(ApolloPillConfig {
+            format: Some("%H:%M:%S".into()),
+            ..pill(ApolloPillKind::Datetime)
+        });
+        assert_eq!(pill_text(&custom, &ctx(false)).as_deref(), Some("09:05:07"));
+        for bad in ["", "%Q"] {
+            let pill = parsed(ApolloPillConfig {
+                format: Some(bad.into()),
+                ..pill(ApolloPillKind::Datetime)
+            });
+            assert_eq!(
+                pill_text(&pill, &ctx(false)).as_deref(),
+                Some("09:05"),
+                "{bad:?}"
+            );
+        }
+        let no_clock = PillContext {
+            now: None,
+            ..ctx(false)
+        };
+        assert_eq!(
+            pill_text(&default, &no_clock),
+            None,
+            "no local time: hidden"
+        );
+    }
+
+    #[test]
+    fn pills_text_and_zoom() {
+        let text = parsed(ApolloPillConfig {
+            text: Some("a\u{7}b".into()),
+            ..pill(ApolloPillKind::Text)
+        });
+        assert_eq!(pill_text(&text, &ctx(false)).as_deref(), Some("ab"));
+        assert_eq!(
+            pill_text(&parsed(pill(ApolloPillKind::Text)), &ctx(false)),
+            None
+        );
+        let zoom = parsed(pill(ApolloPillKind::Zoom));
+        assert_eq!(pill_text(&zoom, &ctx(false)), None);
+        let zoomed = PillContext {
+            zoomed: true,
+            ..ctx(false)
+        };
+        assert_eq!(pill_text(&zoom, &zoomed).as_deref(), Some("ZOOM"));
+    }
+
+    fn draw(pills: &[Pill], ctx: &PillContext, width: u16) -> (Buffer, PillLayout) {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, width, 1));
+        let layout = render_pills(
+            &mut buffer,
+            0,
+            0,
+            width,
+            pills,
+            ctx,
+            Some(&caps()),
+            " ",
+            &palette(),
+        );
+        (buffer, layout)
+    }
+
+    fn row(buffer: &Buffer) -> String {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, 0)].symbol().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn pills_styled_pill_has_caps_unstyled_has_none() {
+        let styled = parsed(ApolloPillConfig {
+            pad: 1,
+            fg: Some("#141617".into()),
+            bg: Some("#fabd2f".into()),
+            bold: Some(true),
+            ..pill(ApolloPillKind::Session)
+        });
+        let plain = parsed(ApolloPillConfig {
+            text: Some("t".into()),
+            ..pill(ApolloPillKind::Text)
+        });
+        let (buffer, layout) = draw(&[styled, plain], &ctx(false), 20);
+        assert_eq!(row(&buffer), "< apollo > t        ");
+        assert_eq!(layout.width, 12);
+        let palette = palette();
+        let yellow = Color::Rgb(0xfa, 0xbd, 0x2f);
+        for x in [0, 9] {
+            let cap = &buffer[(x, 0)];
+            assert_eq!((cap.fg, cap.bg), (yellow, palette.panel_bg), "cap at {x}");
+        }
+        for x in 1..9 {
+            let cell = &buffer[(x, 0)];
+            assert_eq!(
+                (cell.fg, cell.bg, cell.modifier),
+                (Color::Rgb(0x14, 0x16, 0x17), yellow, Modifier::BOLD),
+                "pad and text share the pill style at {x}"
+            );
+        }
+        let t = &buffer[(11, 0)];
+        assert_eq!(
+            (t.fg, t.bg),
+            (palette.overlay1, palette.panel_bg),
+            "unstyled: stock"
+        );
+        assert_eq!(layout.prefix_rect, Rect::default());
+    }
+
+    #[test]
+    fn pills_bold_false_drops_the_zoom_bold() {
+        let zoom = parsed(ApolloPillConfig {
+            bold: Some(false),
+            ..pill(ApolloPillKind::Zoom)
+        });
+        let zoomed = PillContext {
+            zoomed: true,
+            ..ctx(false)
+        };
+        let (buffer, _) = draw(&[zoom], &zoomed, 6);
+        assert_eq!(
+            row(&buffer),
+            "<ZOOM>",
+            "bold alone is styled, so it gets caps"
+        );
+        assert!(!buffer[(1, 0)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn pills_prefix_rect_is_the_drawn_prefix_cells() {
+        let prefix = parsed(ApolloPillConfig {
+            text: Some("PREFIX".into()),
+            fg: Some("#d5c4a1".into()),
+            ..pill(ApolloPillKind::Prefix)
+        });
+        let clock = parsed(ApolloPillConfig {
+            pad: 1,
+            ..pill(ApolloPillKind::Datetime)
+        });
+        let pills = [prefix, clock];
+        let (buffer, layout) = draw(&pills, &ctx(true), 20);
+        assert_eq!(row(&buffer), "<PREFIX>  09:05     ");
+        assert_eq!(layout.prefix_rect, Rect::new(0, 0, 8, 1));
+        assert_eq!(
+            layout.width,
+            pills_width(&pills, &ctx(true), Some(&caps()), " ")
+        );
+        let (_, hidden) = draw(&pills, &ctx(false), 20);
+        assert_eq!(hidden.prefix_rect, Rect::default());
+        assert_eq!(hidden.width, 7);
+        let (_, clipped) = draw(&pills, &ctx(true), 5);
+        assert_eq!(
+            clipped.prefix_rect,
+            Rect::new(0, 0, 5, 1),
+            "clipped to the room"
+        );
+    }
+
+    #[test]
+    fn pills_bar_knows_its_clock() {
+        let config: Config = toml::from_str(super::super::tests::DOT_CONFIGS_HERDR).unwrap();
+        let bar = PillBar::from_ui(&config.apollo.ui);
+        assert!(bar.has_datetime());
+        assert_eq!(bar.clock_text(Some(at(9, 5))), "09:05");
+        assert!(!PillBar::from_ui(&ApolloUiConfig::default()).has_datetime());
+        assert_eq!(
+            PillBar::from_ui(&ApolloUiConfig::default()).clock_text(Some(at(9, 5))),
+            ""
+        );
+    }
+}

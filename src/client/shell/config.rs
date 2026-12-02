@@ -183,6 +183,7 @@ impl ClientShellConfig {
             startup_config_diagnostic: None,
             startup_onboarding: false,
             tab_look: super::tab_look::TabLook::from_ui(&config.apollo.ui),
+            pills: super::pills::PillBar::from_ui(&config.apollo.ui),
         }
     }
 
@@ -400,6 +401,7 @@ impl ClientShellConfig {
         }
         if !invalid_section("apollo") {
             self.tab_look = super::tab_look::TabLook::from_ui(&config.apollo.ui);
+            self.pills = super::pills::PillBar::from_ui(&config.apollo.ui);
         }
         if !invalid_section("experimental") {
             self.switch_ascii_input_source_in_prefix =

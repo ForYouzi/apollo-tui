@@ -7,14 +7,9 @@ use ratatui::style::Color;
 
 use super::super::tab_look::{folder_name, tab_title, TabAttention, TabLook, TabLookStyle};
 
-/// The `[apollo.ui]` dot-configs generates (install.sh `herdr_tui_generate`).
-const DOT_CONFIGS_HERDR: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/dot_configs_herdr.toml"
-));
-
+/// The config dot-configs generates (install.sh `herdr_tui_generate`).
 pub(super) fn dot_configs_config() -> Config {
-    toml::from_str(DOT_CONFIGS_HERDR).expect("dot-configs herdr config parses")
+    toml::from_str(super::DOT_CONFIGS_HERDR).expect("dot-configs herdr config parses")
 }
 
 fn palette() -> Palette {
@@ -555,4 +550,79 @@ fn icon_is_the_agent_then_default_then_empty() {
         "|3",
         "an agent with no id uses default"
     );
+}
+
+pub(super) fn local_at(hour: u8, minute: u8, second: u8) -> time::PrimitiveDateTime {
+    time::Date::from_calendar_date(2026, time::Month::December, 1)
+        .unwrap()
+        .with_hms(hour, minute, second)
+        .unwrap()
+}
+
+fn shell_with(config: &Config) -> ClientShellState {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(config));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state
+}
+
+#[test]
+fn pill_clock_ticks_once_a_second_only_with_a_datetime_pill() {
+    use std::time::Duration;
+    let mut state = shell_with(&dot_configs_config());
+    let start = std::time::Instant::now();
+    let tick = |state: &mut ClientShellState, after_ms: u64, time| {
+        state.tick_pill_clock(start + Duration::from_millis(after_ms), || Some(time))
+    };
+    assert!(
+        tick(&mut state, 0, local_at(9, 5, 0)),
+        "the first read repaints"
+    );
+    assert_eq!(state.pill_clock, Some(local_at(9, 5, 0)));
+    assert!(
+        !state.tick_pill_clock(start + Duration::from_millis(500), || {
+            panic!("the clock is read once a second")
+        }),
+    );
+    assert!(
+        !tick(&mut state, 1_000, local_at(9, 5, 30)),
+        "same minute: no repaint"
+    );
+    assert!(
+        tick(&mut state, 2_000, local_at(9, 6, 0)),
+        "a new minute repaints"
+    );
+    assert!(
+        state.timer_delay(start + Duration::from_millis(2_950)) <= Duration::from_millis(50),
+        "the 1 s deadline is in the loop timer"
+    );
+
+    let mut stock = shell_with(&Config::default());
+    assert!(!stock.tick_pill_clock(start, || panic!("no datetime pill: no clock read")));
+    assert_eq!(stock.pill_clock, None);
+}
+
+#[test]
+fn startup_and_reload_set_the_pills() {
+    let defaults = ClientShellConfig::from_config(&Config::default());
+    assert_eq!(defaults.pills, super::super::pills::PillBar::default());
+    let config = dot_configs_config();
+    let startup = ClientShellConfig::from_config(&config);
+    assert_eq!(
+        startup.pills,
+        super::super::pills::PillBar::from_ui(&config.apollo.ui)
+    );
+    assert_eq!(startup.pills.left.len(), 1);
+    assert_eq!(startup.pills.right.as_ref().map(Vec::len), Some(2));
+
+    let mut shell = ClientShellConfig::from_config(&Config::default());
+    shell.apply_live_config(&config, &[], &[]);
+    assert_eq!(shell.pills, startup.pills);
+    shell.apply_live_config(&Config::default(), &[], &["apollo".to_owned()]);
+    assert_eq!(
+        shell.pills, startup.pills,
+        "an invalid [apollo] keeps the pills"
+    );
+    shell.apply_live_config(&Config::default(), &[], &[]);
+    assert_eq!(shell.pills, super::super::pills::PillBar::default());
 }
