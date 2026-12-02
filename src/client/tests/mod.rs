@@ -798,6 +798,36 @@ fn reload_local_client_config_refreshes_local_client_presentation_state() {
 }
 
 #[test]
+fn reload_local_client_config_returns_host_hyperlinks_policy() {
+    let _guard = crate::config::test_config_env_lock().lock().unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "herdr-client-apollo-reload-{}-{}.toml",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::write(&path, "[apollo.ui]\nhost_hyperlinks = \"always\"\n").unwrap();
+    let path_string = path.to_string_lossy().to_string();
+    let _env = EnvVarGuard::set(crate::config::CONFIG_PATH_ENV_VAR, &path_string);
+
+    let apollo_ui = reload_local_client_config(
+        &mut crate::config::SoundConfig::default(),
+        &mut false,
+        &mut false,
+        &mut None,
+        &mut false,
+    );
+
+    assert_eq!(
+        apollo_ui.map(|ui| ui.host_hyperlinks),
+        Some(crate::config::HostHyperlinksConfig::Always)
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn reload_local_client_config_keeps_ui_preferences_when_ui_is_invalid() {
     let _guard = crate::config::test_config_env_lock().lock().unwrap();
     let path = std::env::temp_dir().join(format!(

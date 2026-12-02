@@ -227,6 +227,7 @@ fn run_client_with_mode(
         endpoint_keybindings,
         remote_image_paste_key,
         shell_config,
+        apollo_ui: loaded_config.config.apollo.ui.clone(),
     };
 
     crate::logging::startup("client");
@@ -492,6 +493,7 @@ async fn run_client_loop(
         draw_host_cursor,
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
+        host_hyperlinks: config.apollo_ui.host_hyperlinks,
     };
     let mut federated = endpoint_catalog.has_enabled_ssh();
     if let Some(shell) = state.shell.as_mut() {

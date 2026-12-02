@@ -1099,6 +1099,57 @@ fn styled_client_composition_preserves_pane_hyperlinks() {
     }
 }
 
+/// A shell whose pane surface links `LIVE` to `https://example.com`, composed at 106x20.
+fn host_hyperlinks_frame() -> crate::client::frame_output::ComposedFrame {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let mut pane_surface = surface();
+    pane_surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
+        &Buffer::with_lines(["LIVE", "PANE"]),
+        None,
+        &[((0, 0), "L".into(), "https://example.com".into())],
+    );
+    state.set_pane_surface(pane_surface);
+    state.compose(106, 20).expect("linked frame")
+}
+
+fn host_hyperlinks_present(client: &mut crate::client::state::ClientState) -> String {
+    client.repaint_pending = true;
+    let mut output = Vec::new();
+    assert!(client.try_present_frame_to(&mut output, host_hyperlinks_frame()));
+    String::from_utf8(output).unwrap()
+}
+
+#[test]
+fn host_hyperlinks_always_keeps_pane_links_under_mouse_capture() {
+    let mut client = crate::client::state::ClientState::test_new();
+    client.shell_mouse_capture_preference = true;
+    client.mouse_capture_active = true;
+    assert!(
+        !host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"),
+        "stock policy strips pane links under capture"
+    );
+    client.host_hyperlinks = crate::config::HostHyperlinksConfig::Always;
+    assert!(host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"));
+}
+
+#[test]
+fn host_hyperlinks_reload_switches_the_next_present() {
+    let mut client = crate::client::state::ClientState::test_new();
+    client.shell_mouse_capture_preference = true;
+    client.mouse_capture_active = true;
+    let mut ui = crate::config::ApolloUiConfig {
+        host_hyperlinks: crate::config::HostHyperlinksConfig::Always,
+        ..Default::default()
+    };
+    crate::client::config_reload::apply_apollo_ui(&mut client, &ui);
+    assert!(client.repaint_pending, "a changed policy repaints");
+    assert!(host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"));
+    ui.host_hyperlinks = crate::config::HostHyperlinksConfig::WithoutMouseCapture;
+    crate::client::config_reload::apply_apollo_ui(&mut client, &ui);
+    assert!(!host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"));
+}
+
 #[test]
 fn every_configured_prefix_enters_prefix_mode() {
     let mut config = Config::default();

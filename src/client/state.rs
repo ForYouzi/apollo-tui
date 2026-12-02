@@ -80,6 +80,8 @@ pub(super) struct ClientState {
     pub(super) draw_host_cursor: bool,
     pub(super) detached_process_children: Vec<std::process::Child>,
     pub(super) shell: Option<shell::ClientShellState>,
+    /// `[apollo.ui] host_hyperlinks`: whether pane OSC 8 reaches the host under mouse capture.
+    pub(super) host_hyperlinks: crate::config::HostHyperlinksConfig,
 }
 
 impl Drop for ClientState {
@@ -143,6 +145,7 @@ impl ClientState {
             shell: Some(shell::ClientShellState::new(
                 shell::ClientShellConfig::from_config(&crate::config::Config::default()),
             )),
+            host_hyperlinks: Default::default(),
         }
     }
 
@@ -567,7 +570,9 @@ impl ClientState {
         } = frame_data.into();
         // With capture enabled, host OSC 8 can intercept Ctrl-click before plugins.
         // Keep semantic links internally and restore native links when capture is off.
-        if self.shell_mouse_capture_preference {
+        if self.shell_mouse_capture_preference
+            && self.host_hyperlinks != crate::config::HostHyperlinksConfig::Always
+        {
             frame_data.hyperlinks.clear();
         }
         let frame_data = if self.draw_host_cursor {
