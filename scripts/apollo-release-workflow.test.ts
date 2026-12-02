@@ -330,11 +330,12 @@ esac
         writeFileSync(join(dir, "apollo"), bytes);
         return run(smoke, dir, { GITHUB_SHA: sha, TARGET: "aarch64-apple-darwin" }).status === 0;
       });
-    expect(attempt("\0apollo \0" + "0.1.0\0 (herdr \0" + "0.9.5\0 0123456789ab)\0")).toBe(true);
-    // Right commit, wrong versions: rejected.
-    expect(attempt("\0apollo \0" + "9.9.9\0 (herdr \0" + "8.8.8\0 0123456789ab)\0")).toBe(false);
-    expect(attempt("\0apollo \0" + "0.1.0\0 (herdr \0 deadbeefdead)\0")).toBe(false);
-    expect(attempt("\0herdr 0.9.5\0 0123456789ab)\0")).toBe(false);
+    const id = (line: string) => `bin\0APOLLO_IDENTITY=${line}\0bin`;
+    expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)"))).toBe(true);
+    // Each piece present but a version wrong, or only a prefix: rejected.
+    expect(attempt(id("apollo 0.1.0-preview.1 (herdr 0.9.50 0123456789ab)"))).toBe(false);
+    expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 deadbeefdead)"))).toBe(false);
+    expect(attempt("\0apollo \0" + "0.1.0\0 (herdr \0" + "0.9.5\0 0123456789ab)\0")).toBe(false);
   });
 
   test.skipIf(process.platform === "win32")("only the apollo binary is zipped", () => {

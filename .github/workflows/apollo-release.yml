@@ -246,13 +246,11 @@ jobs:
           herdr="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           expected="apollo $brand (herdr $herdr ${GITHUB_SHA:0:12})"
           if [ "$TARGET" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
-            # Cross-built: it cannot run here. rustc stores the version
-            # line's pieces apart (`apollo `, the version, ` (herdr `,
-            # ` <sha12>)`), so check those pieces in the binary instead.
-            # The two versions are their own strings too: require each.
-            if ! grep -aqF "apollo " apollo || ! grep -aqF " (herdr " apollo ||
-              ! grep -aqF " ${GITHUB_SHA:0:12})" apollo ||
-              ! grep -aqF "$brand" apollo || ! grep -aqF "$herdr" apollo; then
+            # Cross-built: it cannot run here. The binary embeds its exact
+            # version line, NUL-framed (src/brand.rs APOLLO_IDENTITY);
+            # compare that whole line.
+            identity="$(LC_ALL=C tr '\000' '\n' < apollo | LC_ALL=C sed -n 's/^APOLLO_IDENTITY=//p')"
+            if [ "$identity" != "$expected" ]; then
               echo "error: cross-built apollo lacks '$expected'" >&2
               exit 1
             fi
