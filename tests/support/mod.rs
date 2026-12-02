@@ -549,6 +549,21 @@ pub fn decode_endpoint_control(payload: &[u8]) -> Result<(String, String), Strin
     Ok((kind, data))
 }
 
+/// A framed server `Welcome`: `encoding` 0 is SemanticFrame, 1 TerminalAnsi.
+pub fn welcome_frame(version: u32, encoding: u32, error: Option<&str>) -> Vec<u8> {
+    let mut payload = encode_varint_u32(0);
+    payload.extend_from_slice(&encode_varint_u32(version));
+    payload.extend_from_slice(&encode_varint_u32(encoding));
+    match error {
+        Some(error) => {
+            payload.push(1);
+            payload.extend_from_slice(&encode_string(error));
+        }
+        None => payload.push(0),
+    }
+    frame_message(&payload)
+}
+
 pub fn read_server_message(stream: &mut UnixStream) -> Result<(u32, Vec<u8>), String> {
     let mut len_buf = [0u8; 4];
     stream

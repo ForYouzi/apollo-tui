@@ -9,8 +9,8 @@
 #
 # shortcut: local-only. CI has no stock herdr binary, so this is not a test.
 #
-# Everything runs in a fresh temp HOME/XDG root and a throwaway `tmux -L`
-# server started with `-f /dev/null`. It never touches ~/.config/herdr, the
+# Everything runs in a fresh temp HOME/XDG root and a throwaway tmux server
+# on a socket inside that root, started with `-f /dev/null`. It never touches ~/.config/herdr, the
 # user's herdr.sock or the user's tmux server. The trap stops both servers it
 # started, kills only its own tmux server, and removes only its own temp root.
 #
@@ -37,7 +37,8 @@ REAL_HOME=$HOME
 # Short, so socket paths fit the unix limit.
 WORK=$(mktemp -d /tmp/ahs.XXXXXX)
 case "$WORK" in /tmp/ahs.*) ;; *) fail "unexpected temp root $WORK" ;; esac
-TMUX_NAME="apollo-hs-$$"
+# The script's own tmux socket: cleanup kills only the server on it.
+TMUX_SOCK="$WORK/tmux.sock"
 
 H="$WORK/h"
 C="$WORK/c"
@@ -75,7 +76,8 @@ cleanup() {
   set +e
   in_env "$APOLLO_BIN" server stop >/dev/null 2>&1
   stock_on_apollo_sock server stop >/dev/null 2>&1
-  tmux -L "$TMUX_NAME" kill-server >/dev/null 2>&1
+  # Only a server on the socket this script created.
+  [[ -S "$TMUX_SOCK" ]] && tmux -S "$TMUX_SOCK" kill-server >/dev/null 2>&1
   case "$WORK" in /tmp/ahs.*) rm -rf "$WORK" ;; esac
 }
 trap cleanup EXIT INT TERM
@@ -89,7 +91,7 @@ mkdir -p "$C/apollo" "$C/herdr"
 printf 'onboarding = false\n' >"$C/apollo/config.toml"
 printf 'onboarding = false\n' >"$C/herdr/config.toml"
 
-tmux -L "$TMUX_NAME" -f /dev/null new-session -d -s hs -x 120 -y 40 'sleep 600'
+tmux -S "$TMUX_SOCK" -f /dev/null new-session -d -s hs -x 120 -y 40 'sleep 600'
 
 # A unix-socket connect probe (macOS `nc -z -U` never reports success).
 can_connect() {
@@ -117,7 +119,7 @@ run_client() {
   shift
   local log="$WORK/$name.log" i
   printf '%q ' "$@" >"$WORK/$name.cmd"
-  tmux -L "$TMUX_NAME" new-window -d -n "$name" \
+  tmux -S "$TMUX_SOCK" new-window -d -n "$name" \
     "sh -c '. $WORK/env.sh; $(cat "$WORK/$name.cmd") 2>$log; echo exit=\$? >>$log; sleep 600'"
   for i in $(seq 1 200); do
     grep -q '^exit=' "$log" 2>/dev/null && break

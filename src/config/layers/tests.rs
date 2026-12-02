@@ -910,6 +910,7 @@ fn test_base_never_leaves_temp() {
 
 /// Item 1: `..` in the base path never hides that the overlay is inside it.
 /// The exact repro: `channel set`'s write with base `B/../B`, `B` absent.
+/// Since T5 QA cycle 3 a `..` in an env config path is refused outright.
 #[cfg(unix)]
 #[test]
 fn dotdot_base_path_still_contains_the_overlay() {
@@ -931,8 +932,11 @@ fn dotdot_base_path_still_contains_the_overlay() {
             "\"stable\"",
         ))
     });
-    assert!(result.is_err(), "{result:?}");
-    assert!(result.unwrap_err().contains("base"));
+    let err = result.unwrap_err();
+    assert!(
+        err.contains("HERDR_CONFIG_PATH must not contain '.' or '..' components"),
+        "{err}"
+    );
     assert!(!root.root.join("B").exists(), "B was created");
 }
 
@@ -1155,15 +1159,32 @@ fn serde_key_aliases(source: &str) -> Vec<(String, String)> {
                 .unwrap_or("")
                 .to_string();
             let after = rest[eq + 1..].trim_start();
-            let Some(quoted) = after.strip_prefix('"') else {
-                rest = &rest[eq + 1..];
-                continue;
+            // "x", r"x" or r#"x"# (any number of #).
+            let (hashes, quoted) = match after.strip_prefix('r') {
+                Some(raw) => {
+                    let hashes = raw.len() - raw.trim_start_matches('#').len();
+                    match raw[hashes..].strip_prefix('"') {
+                        Some(quoted) => (hashes, quoted),
+                        None => {
+                            rest = &rest[eq + 1..];
+                            continue;
+                        }
+                    }
+                }
+                None => match after.strip_prefix('"') {
+                    Some(quoted) => (0, quoted),
+                    None => {
+                        rest = &rest[eq + 1..];
+                        continue;
+                    }
+                },
             };
-            let Some(close) = quoted.find('"') else {
+            let closing = format!("\"{}", "#".repeat(hashes));
+            let Some(close) = quoted.find(&closing) else {
                 break;
             };
             out.push((key, quoted[..close].to_string()));
-            rest = &quoted[close + 1..];
+            rest = &quoted[close + closing.len()..];
         }
         out
     }
@@ -1222,7 +1243,7 @@ fn serde_key_aliases(source: &str) -> Vec<(String, String)> {
 
 #[test]
 fn alias_parser_reads_every_serde_attribute_form() {
-    let fixture = r#"
+    let fixture = r##"
 struct S {
     #[serde(default, alias = "old")]
     new: u32,
@@ -1238,16 +1259,21 @@ struct S {
     #[serde(alias = "w_old", skip_serializing_if = "Option::is_none")]
     w: Option<u32>,
 }
+    #[serde(alias = r#"raw_old"#, alias = r"raw2")]
+    raw: u32,
+}
 enum E {
     #[serde(alias = "v_old")]
     V,
 }
-"#;
+"##;
     let mut found = serde_key_aliases(fixture);
     found.sort();
     let mut expected: Vec<(String, String)> = [
         ("a1", "x"),
         ("a2", "x"),
+        ("raw2", "raw"),
+        ("raw_old", "raw"),
         ("old", "new"),
         ("w_old", "w"),
         ("z_old", "z"),
@@ -1302,4 +1328,185 @@ fn failed_replace_after_staging_leaves_no_staging_file() {
     let err = err.unwrap_err();
     assert!(err.contains("also failed to remove"), "{err}");
     assert_eq!(identity(&layers.overlay), before);
+}
+
+// ---------------------------------------------------------------------------
+// T5 QA cycle 3 (strict paths)
+// ---------------------------------------------------------------------------
+
+/// Item 1: a config path from the environment with a `.` or `..` segment
+/// is invalid, for reads and writes alike. The exact repro: `missing/..`
+/// let a save replace `victim.toml` while the reader saw no file.
+#[cfg(unix)]
+#[test]
+fn env_config_paths_with_dot_segments_are_invalid() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("env-dots");
+    let victim = root.root.join("victim.toml");
+    write(&victim, "[keys]\nprefix = \"ctrl+b\"\n");
+    let before = identity(&victim);
+    let overlay = root.root.join("missing/../victim.toml");
+    let base = root.root.join("./b.toml");
+    let _env = TestEnv::set(&[
+        (CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str())),
+        (BASE_CONFIG_PATH_ENV_VAR, Some(base.as_os_str())),
+    ]);
+
+    let err = save().unwrap_err();
+    assert!(
+        err.contains("APOLLO_CONFIG_PATH must not contain '.' or '..' components"),
+        "{err}"
+    );
+    assert_eq!(identity(&victim), before, "the victim was replaced");
+    assert!(!root.root.join("missing").exists());
+
+    let check = check_layers();
+    assert!(check.failed(), "{check:?}");
+    for (name, var) in [
+        ("overlay", "APOLLO_CONFIG_PATH"),
+        ("base", "HERDR_CONFIG_PATH"),
+    ] {
+        let layer = check
+            .layers
+            .iter()
+            .find(|layer| layer.name == name)
+            .unwrap();
+        assert!(
+            matches!(&layer.state, LayerState::Broken(msg) if msg.contains(var)),
+            "{layer:?}"
+        );
+    }
+    let live = load_live_merged().unwrap_err();
+    assert!(
+        live.iter().any(|line| line.contains("APOLLO_CONFIG_PATH")),
+        "{live:?}"
+    );
+    assert_eq!(identity(&victim), before);
+}
+
+/// Item 2: a missing base is protected at any depth. Below its deepest
+/// existing ancestor, a non-ASCII name anywhere is refused, and ASCII names
+/// that fold to the base path (or a path at, below or above it) are refused.
+#[cfg(unix)]
+#[test]
+fn missing_base_is_protected_at_any_depth() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("deep-base");
+    let nfc = "caf\u{e9}";
+    let nfd = "cafe\u{301}";
+    let cases = [
+        // Both parents absent; the dirs differ only in Unicode form.
+        (
+            format!("{nfc}/base.toml"),
+            format!("{nfd}/base.toml"),
+            "non-ASCII",
+        ),
+        // The overlay sits below a path spelled like the missing base.
+        (
+            format!("{nfc}.toml"),
+            format!("{nfd}.toml/o.toml"),
+            "non-ASCII",
+        ),
+        // ASCII: below, at and above the missing base path.
+        (
+            "a/b/config.toml".into(),
+            "a/b/config.toml/o.toml".into(),
+            "base",
+        ),
+        ("a/b/config.toml".into(), "a/b".into(), "base"),
+    ];
+    for (base, overlay, why) in &cases {
+        let (base, overlay) = (root.root.join(base), root.root.join(overlay));
+        let _env = TestEnv::set(&[
+            (BASE_CONFIG_PATH_ENV_VAR, Some(base.as_os_str())),
+            (CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str())),
+        ]);
+        let err = save().unwrap_err();
+        assert!(err.contains(why), "{}: {err}", overlay.display());
+        let created: Vec<_> = std::fs::read_dir(&root.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| !["config", "state", "home"].contains(&name.to_str().unwrap_or("")))
+            .collect();
+        assert!(
+            created.is_empty(),
+            "{} created {created:?}",
+            overlay.display()
+        );
+    }
+
+    // A sibling path that is not the base is still allowed.
+    let base = root.root.join("a/b/config.toml");
+    let overlay = root.root.join("a/c/o.toml");
+    let _env = TestEnv::set(&[
+        (BASE_CONFIG_PATH_ENV_VAR, Some(base.as_os_str())),
+        (CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str())),
+    ]);
+    save().unwrap();
+    assert!(overlay.exists());
+    assert!(!base.exists());
+}
+
+/// Item 2, macOS: ASCII names fold case below the deepest existing ancestor.
+#[cfg(target_os = "macos")]
+#[test]
+fn missing_base_case_variants_at_depth_are_refused() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("deep-case");
+    let base = root.root.join("x/Y/config.toml");
+    let overlay = root.root.join("X/y/CONFIG.toml");
+    let _env = TestEnv::set(&[
+        (BASE_CONFIG_PATH_ENV_VAR, Some(base.as_os_str())),
+        (CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str())),
+    ]);
+    let err = save().unwrap_err();
+    assert!(err.contains("base"), "{err}");
+    assert!(!root.root.join("x").exists() && !root.root.join("X").exists());
+}
+
+/// Item 4: the unit-test fallback base FILE is never read through a link
+/// out of the temp dir.
+#[cfg(unix)]
+#[test]
+fn fallback_base_file_link_out_of_temp_is_not_read() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("fallback-link");
+    // A base outside temp makes unit tests use the fallback.
+    let _env = TestEnv::set(&[
+        (
+            BASE_CONFIG_PATH_ENV_VAR,
+            Some("/apollo-no-such-dir/config.toml".as_ref()),
+        ),
+        (
+            CONFIG_PATH_ENV_VAR,
+            Some(root.root.join("o/config.toml").as_os_str()),
+        ),
+    ]);
+    let dir = crate::config::io::test_base_fallback_dir();
+    let made_dir = std::fs::create_dir(&dir).is_ok();
+    let file = dir.join("config.toml");
+    assert!(
+        std::fs::symlink_metadata(&file).is_err(),
+        "{} already exists; remove it to run this test",
+        file.display()
+    );
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/outside-base.toml");
+    std::os::unix::fs::symlink(&fixture, &file).unwrap();
+
+    let base = base_config_path();
+    let confirm_close = load_merged().config.ui.confirm_close;
+    let _ = std::fs::remove_file(&file);
+    if made_dir {
+        let _ = std::fs::remove_dir(&dir);
+    }
+    assert_ne!(base, file, "the linked fallback file was used");
+    assert!(confirm_close, "the outside file was read");
 }

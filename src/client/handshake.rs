@@ -299,6 +299,16 @@ pub(super) fn do_handshake(
             if let Some(error) = error {
                 return Err(ClientError::HandshakeRejected { version, error });
             }
+            // A stock herdr server speaks another protocol: stop here, before
+            // the caller sends any request.
+            if version != PROTOCOL_VERSION {
+                return Err(ClientError::HandshakeRejected {
+                    version,
+                    error: format!(
+                        "server speaks protocol {version}; this client speaks protocol {PROTOCOL_VERSION}"
+                    ),
+                });
+            }
             info!(version, ?encoding, "handshake succeeded");
             Ok(HandshakeResult {
                 encoding,

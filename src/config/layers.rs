@@ -41,12 +41,35 @@ pub(crate) fn base_config_path() -> PathBuf {
         Err(_) => super::io::herdr_config_dir().join("config.toml"),
     };
     // Unit tests never read the developer's real herdr config: the file
-    // itself, links followed, must really be in temp.
+    // itself, links followed, must really be in temp. The fallback file is
+    // checked the same way; if it leaks out of temp too, the base is a name
+    // that does not exist.
     #[cfg(test)]
     if !super::io::is_test_temp(&path) {
-        return super::io::test_base_fallback_dir().join("config.toml");
+        let fallback = super::io::test_base_fallback_dir().join("config.toml");
+        if super::io::is_test_temp(&fallback) {
+            return fallback;
+        }
+        return std::env::temp_dir().join(format!(
+            "apollo-unit-no-herdr-{}-missing.toml",
+            std::process::id()
+        ));
     }
     path
+}
+
+/// The env var each layer's path comes from.
+fn layer_env_var(name: &str) -> &'static str {
+    if name == "base" {
+        super::BASE_CONFIG_PATH_ENV_VAR
+    } else {
+        super::CONFIG_PATH_ENV_VAR
+    }
+}
+
+/// Why the overlay's path from the environment cannot be used, if it can't.
+pub(crate) fn overlay_env_problem() -> Option<String> {
+    super::io::env_path_problem(super::CONFIG_PATH_ENV_VAR)
 }
 
 fn layer_paths() -> [(&'static str, PathBuf); 2] {
@@ -68,7 +91,15 @@ struct Layer {
 /// One layer read, parsed, validated and rebased on its own. `Ok(None)` when
 /// the file is missing; `Err` names the file. Reading runs no write guard and
 /// never writes anything.
-fn read_layer(path: &Path) -> Result<Option<Layer>, String> {
+fn read_layer(name: &str, path: &Path) -> Result<Option<Layer>, String> {
+    if let Some(problem) = super::io::env_path_problem(layer_env_var(name)) {
+        return Err(problem);
+    }
+    // Unit tests read a base only when it really is in temp.
+    #[cfg(test)]
+    if name == "base" && !super::io::is_test_temp(path) {
+        return Ok(None);
+    }
     let content = match super::io::read_optional_config(path) {
         Ok(Some(content)) => content,
         Ok(None) => return Ok(None),
@@ -108,7 +139,7 @@ fn layer_dir(path: &Path) -> PathBuf {
 pub(crate) fn load_with_layers() -> (LoadedConfig, Vec<LayerReport>) {
     let read: Vec<_> = layer_paths()
         .into_iter()
-        .map(|(name, path)| (name, read_layer(&path), path))
+        .map(|(name, path)| (name, read_layer(name, &path), path))
         .collect();
     let any_ok = read
         .iter()
@@ -168,8 +199,8 @@ pub(crate) fn load_merged() -> LoadedConfig {
 pub(crate) fn load_live_merged() -> Result<LoadedConfig, Vec<String>> {
     let mut merged = toml::Table::new();
     let mut errors = Vec::new();
-    for (_, path) in layer_paths() {
-        match read_layer(&path) {
+    for (name, path) in layer_paths() {
+        match read_layer(name, &path) {
             Ok(None) => {}
             Ok(Some(layer)) => merge(&mut merged, layer.table),
             Err(err) => errors.push(format!("{err}; keeping current config")),
@@ -191,6 +222,18 @@ pub(crate) fn guard_overlay_write(path: &Path) -> Result<(), String> {
 // shortcut: check-then-write is not atomic; a link swapped in between is not
 // caught. Single-user trust, as the T2 root guard documents.
 pub(super) fn overlay_write_target(path: &Path) -> Result<PathBuf, String> {
+    // The same rule as reads: an env path with `.` or `..` is never used.
+    for var in [super::CONFIG_PATH_ENV_VAR, super::BASE_CONFIG_PATH_ENV_VAR] {
+        if let Some(problem) = super::io::env_path_problem(var) {
+            return Err(problem);
+        }
+    }
+    if super::io::has_dot_segment(path) {
+        return Err(format!(
+            "{} must not contain '.' or '..' components",
+            path.display()
+        ));
+    }
     let chain = crate::integration::resolve_config_target_chain(path)
         .map_err(|err| format!("failed to read config {}: {err}", path.display()))?;
     let target = chain.last().cloned().unwrap_or_else(|| path.to_path_buf());
@@ -228,9 +271,11 @@ fn refuse_stock_location(path: &Path) -> Result<(), String> {
 }
 
 /// Errors when `location`, the real place a write at `path` lands, is
-/// herdr's base or inside it (whether the base exists or not), when it may
-/// name the missing base under another spelling, or when `target` is the
-/// base file through a hard link.
+/// herdr's base or inside it, or `target` is the base through a hard link.
+/// A missing base cannot be compared by inode, so below its deepest
+/// existing dir the names are compared strictly: any non-ASCII name there
+/// is refused, and ASCII names (case folded on macOS and Windows) at, above
+/// or below the base path are refused.
 fn refuse_base(path: &Path, target: &Path, location: PathBuf) -> Result<(), String> {
     let base = base_config_path();
     let base_real = real_location(&base);
@@ -244,25 +289,49 @@ fn refuse_base(path: &Path, target: &Path, location: PathBuf) -> Result<(), Stri
     if path_within(&location, &base_real) || same_existing_file(target, &base_real) {
         return refused("it is, or is inside,");
     }
-    // A missing base cannot be compared by inode. In its own dir, a name may
-    // be the same file under another spelling on APFS or NTFS.
-    let base_missing = std::fs::symlink_metadata(&base_real).is_err();
-    if let (true, Some(base_dir), Some(base_name), Some(dir), Some(name)) = (
-        base_missing,
-        base_real.parent(),
-        base_real.file_name(),
-        location.parent(),
-        location.file_name(),
-    ) {
-        if same_dir(dir, base_dir) && !surely_distinct_names(name, base_name) {
-            let ascii = name.to_str().is_some_and(str::is_ascii)
-                && base_name.to_str().is_some_and(str::is_ascii);
-            return refused(if ascii {
-                "its name differs only in case from"
-            } else {
-                "its name or the base's is non-ASCII, so it may be the same file as"
-            });
+    if std::fs::symlink_metadata(&base_real).is_ok() {
+        return Ok(());
+    }
+    let Some(anchor) = base_real
+        .ancestors()
+        .skip(1)
+        .find(|dir| std::fs::symlink_metadata(dir).is_ok())
+    else {
+        return Ok(());
+    };
+    if !path_within(&location, anchor) {
+        return Ok(());
+    }
+    let depth = anchor.components().count();
+    let rest = |path: &Path| -> Vec<std::ffi::OsString> {
+        path.components()
+            .skip(depth)
+            .map(|part| part.as_os_str().to_owned())
+            .collect()
+    };
+    let (base_rest, over_rest) = (rest(&base_real), rest(&location));
+    if base_rest
+        .iter()
+        .chain(&over_rest)
+        .any(|part| !part.to_str().is_some_and(str::is_ascii))
+    {
+        return refused(
+            "a name below the deepest existing dir is non-ASCII, so it may be the same file as",
+        );
+    }
+    let fold = |part: &std::ffi::OsString| {
+        let part = part.to_str().unwrap_or_default();
+        if super::io::CASE_INSENSITIVE {
+            part.to_ascii_lowercase()
+        } else {
+            part.to_owned()
         }
+    };
+    let base_keys: Vec<_> = base_rest.iter().map(fold).collect();
+    let over_keys: Vec<_> = over_rest.iter().map(fold).collect();
+    let shared = base_keys.len().min(over_keys.len());
+    if base_keys[..shared] == over_keys[..shared] {
+        return refused("it is at, above or below the path of");
     }
     Ok(())
 }
@@ -306,21 +375,6 @@ fn entry_location(path: &Path) -> PathBuf {
 }
 
 use super::io::path_within;
-
-/// Whether two real dirs are the same dir.
-fn same_dir(a: &Path, b: &Path) -> bool {
-    path_within(a, b) && path_within(b, a)
-}
-
-/// Names that can only name different files in one dir, on any filesystem:
-/// both pure ASCII, and different even with ASCII case folded. Anything else
-/// may be one file on APFS or NTFS (Unicode normalization or case folding).
-fn surely_distinct_names(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
-    match (a.to_str(), b.to_str()) {
-        (Some(a), Some(b)) if a.is_ascii() && b.is_ascii() => !a.eq_ignore_ascii_case(b),
-        _ => false,
-    }
-}
 
 /// Overlay wins: tables merge key by key; anything else replaces.
 fn merge(base: &mut toml::Table, over: toml::Table) {

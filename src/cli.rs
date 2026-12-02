@@ -370,6 +370,11 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
         return Ok(2);
     }
 
+    // The reader treats such an overlay as broken; never touch what it names.
+    if let Some(problem) = crate::config::overlay_env_problem() {
+        eprintln!("{problem}");
+        return Ok(1);
+    }
     let path = crate::config::config_path();
     if !path.exists() {
         println!(

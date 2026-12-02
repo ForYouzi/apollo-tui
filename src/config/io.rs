@@ -151,6 +151,12 @@ fn platform_state_dir() -> PathBuf {
 // own private 0700 roots (per-file links, hard links, case-only aliases) are
 // out of scope, like a hand-copied binary.
 pub(crate) fn ensure_private_roots() -> std::io::Result<()> {
+    // Checked first, so a bad root is never mistaken for a herdr root.
+    for var in ["XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+        if let Some(problem) = env_path_problem(var) {
+            return Err(std::io::Error::other(problem));
+        }
+    }
     #[cfg(unix)]
     {
         let dirs = [config_dir(), state_dir()];
@@ -254,6 +260,23 @@ pub(super) fn path_within(inner: &Path, outer: &Path) -> bool {
     inner.len() >= outer.len() && inner[..outer.len()] == outer[..]
 }
 
+/// Whether `path`, as written, has a `.` or `..` segment. Checked on the raw
+/// text: `Path::components` drops inner `.` segments.
+pub(crate) fn has_dot_segment(path: &Path) -> bool {
+    path.as_os_str()
+        .as_encoded_bytes()
+        .split(|byte| *byte == b'/' || (cfg!(windows) && *byte == b'\\'))
+        .any(|segment| segment == b"." || segment == b"..")
+}
+
+/// An error naming `var` when the path it holds has a `.` or `..` segment.
+/// One rule for reads and writes, so both always mean the same file.
+pub(crate) fn env_path_problem(var: &str) -> Option<String> {
+    let value = std::env::var_os(var)?;
+    has_dot_segment(Path::new(&value))
+        .then(|| format!("{var} must not contain '.' or '..' components"))
+}
+
 /// `path` made absolute with `.` and `..` applied lexically, no link
 /// followed: where the path as written points.
 pub(super) fn lexical_path(path: &Path) -> PathBuf {
@@ -287,44 +310,6 @@ pub(super) fn real_path(path: &Path) -> Option<PathBuf> {
         .map(|walk| walk.real)
 }
 
-/// The real path `path` names: existing parts resolved, dangling links
-/// followed to their targets, and a missing tail appended. The flag is set
-/// when a dangling link was followed. `None` on a link loop.
-#[cfg(unix)]
-pub(super) fn resolve_path(path: &Path, depth: u8) -> Option<(PathBuf, bool)> {
-    if depth > 32 {
-        return None;
-    }
-    let path = if path.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        path
-    };
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return Some((real, false));
-    }
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if !meta.file_type().is_symlink() {
-                return None;
-            }
-            let link = std::fs::read_link(path).ok()?;
-            let target = match path.parent() {
-                Some(parent) if link.is_relative() => parent.join(link),
-                _ => link,
-            };
-            return resolve_path(&target, depth + 1).map(|(real, _)| (real, true));
-        }
-        // Only a path that truly does not exist may be rebuilt from its parent.
-        // Any other error (for example no search permission) hides what is
-        // there, so it cannot be judged safe.
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return None,
-        Err(_) => {}
-    }
-    let (parent, dangling) = resolve_path(path.parent()?, depth + 1)?;
-    Some((parent.join(path.file_name()?), dangling))
-}
-
 #[cfg(unix)]
 fn is_stock_path(real: &Path) -> bool {
     // A stock root that cannot be resolved (no permission, link loop) might be
@@ -343,9 +328,17 @@ fn refuse_herdr(path: &Path) -> std::io::Error {
 /// dangling link. Never creates, changes or opens anything.
 #[cfg(unix)]
 pub(crate) fn refuse_stock_alias(dir: &Path) -> std::io::Result<()> {
-    match resolve_path(dir, 0) {
-        Some((real, false)) if !is_stock_path(&real) => Ok(()),
-        _ => Err(refuse_herdr(dir)),
+    let Ok(walk) = crate::integration::walk_path(dir) else {
+        return Err(refuse_herdr(dir));
+    };
+    // A link whose target is missing: what it names may appear anywhere.
+    let dangling = walk.hops.iter().any(|hop| {
+        matches!(std::fs::metadata(hop), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+    });
+    if dangling || is_stock_path(&walk.real) {
+        Err(refuse_herdr(dir))
+    } else {
+        Ok(())
     }
 }
 
@@ -376,13 +369,13 @@ pub(super) fn refuse_stock_entry(path: &Path) -> std::io::Result<()> {
 /// delete of `dir` would reach herdr's files.
 #[cfg(unix)]
 pub(crate) fn refuse_stock_inside(dir: &Path) -> std::io::Result<()> {
-    let Some((real, _)) = resolve_path(dir, 0) else {
+    let Some(real) = real_path(dir) else {
         return Err(refuse_herdr(dir));
     };
     // An unresolvable stock root might lie inside `dir`, so it blocks the delete.
     let inside = stock_roots()
         .iter()
-        .any(|stock| resolve_path(stock, 0).is_none_or(|(stock, _)| stock.starts_with(&real)));
+        .any(|stock| real_path(stock).is_none_or(|stock| path_within(&stock, &real)));
     if inside {
         return Err(std::io::Error::other(format!(
             "{} holds herdr's own directory; refusing",
@@ -1316,7 +1309,7 @@ mod tests {
             let locked = tmp.0.join("locked");
             std::fs::create_dir(&locked).unwrap();
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
-            let resolved = resolve_path(&locked.join("sessions"), 0);
+            let resolved = real_path(&locked.join("sessions"));
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert!(
                 resolved.is_none(),

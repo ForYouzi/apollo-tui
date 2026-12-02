@@ -2579,3 +2579,172 @@ fn update_and_channel_are_offline() {
         "config changed"
     );
 }
+
+// ---------------------------------------------------------------------------
+// T5 QA cycle 3 (strict paths), T6 QA cycle 1
+// ---------------------------------------------------------------------------
+
+/// T5 item 1: `APOLLO_CONFIG_PATH=missing/../victim.toml` is reported, and
+/// no command replaces the victim.
+#[cfg(unix)]
+#[test]
+fn env_dot_path_is_reported_and_victim_kept() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let victim = sandbox.root.join("victim.toml");
+    fs::write(&victim, "[keys]\nprefix = \"ctrl+b\"\n").unwrap();
+    let before = fs::read(&victim).unwrap();
+    let env = [("APOLLO_CONFIG_PATH", "missing/../victim.toml")];
+    let message = "APOLLO_CONFIG_PATH must not contain '.' or '..' components";
+
+    let check = sandbox.run_with_env(&["config", "check"], &env);
+    assert_eq!(check.status.code(), Some(1), "{check:?}");
+    assert!(stdout_text(&check).contains(message), "{check:?}");
+    let reset = sandbox.run_with_env(&["config", "reset-keys"], &env);
+    assert_eq!(reset.status.code(), Some(1), "{reset:?}");
+    assert!(stderr_text(&reset).contains(message), "{reset:?}");
+    assert_eq!(
+        fs::read(&victim).unwrap(),
+        before,
+        "the victim was replaced"
+    );
+    assert!(!sandbox.root.join("missing").exists());
+}
+
+/// T5 item 3: a `.` or `..` segment in apollo's own XDG roots is a clear
+/// error naming the var, before any write; never a false "herdr root".
+#[cfg(unix)]
+#[test]
+fn xdg_dot_segments_are_refused_before_any_write() {
+    let sandbox = Sandbox::new();
+    for var in ["XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+        let run = sandbox.run_with_env(&["config", "check"], &[(var, "missing/../x")]);
+        let stderr = stderr_text(&run);
+        assert_eq!(run.status.code(), Some(1), "{var}: {run:?}");
+        assert!(
+            stderr.contains(&format!("{var} must not contain '.' or '..' components")),
+            "{var}: {stderr}"
+        );
+        assert!(!stderr.contains("herdr's own directory"), "{var}: {stderr}");
+        for name in ["x", "missing"] {
+            assert!(!sandbox.root.join(name).exists(), "{var} created {name}");
+        }
+    }
+}
+
+/// T6 item 6: a terminal client checks the server's protocol before it
+/// sends any request: a stock Welcome (version 22, no error) to `terminal
+/// session observe` gets no ObserveTerminal, and apollo exits non-zero.
+#[cfg(unix)]
+#[test]
+fn terminal_observe_rejects_stock_welcome_before_request() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+    let client_socket = socket.with_file_name("herdr-client.sock");
+    let listener = UnixListener::bind(&client_socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mock = std::thread::spawn(move || -> Result<Vec<u32>, String> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(err) => return Err(format!("no client connected: {err}")),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let (hello, _) = support::read_server_message(&mut stream)?;
+        stream
+            .write_all(&support::welcome_frame(support::STOCK_PROTOCOL, 1, None))
+            .map_err(|err| err.to_string())?;
+        let mut variants = vec![hello];
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+        while let Ok((variant, _)) = support::read_server_message(&mut stream) {
+            variants.push(variant);
+        }
+        Ok(variants)
+    });
+
+    let run = sandbox.run(&["terminal", "session", "observe", "qa"]);
+    let frames = mock.join().unwrap().unwrap();
+    let stderr = stderr_text(&run);
+    assert!(!run.status.success(), "{run:?}");
+    assert!(
+        stderr.contains("version 22") && stderr.contains("10022"),
+        "{stderr}"
+    );
+    assert_eq!(frames.len(), 1, "requests after the welcome: {frames:?}");
+}
+
+/// T6 item 7: the stock handshake script owns its tmux socket: it lives in
+/// the script's own temp root, and no command uses a shared `-L` name.
+#[test]
+fn stock_handshake_script_owns_its_tmux_socket() {
+    let script = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/apollo-stock-handshake.sh"),
+    )
+    .unwrap();
+    assert!(
+        script.contains("TMUX_SOCK=\"$WORK/"),
+        "tmux socket not in the temp root"
+    );
+    for (index, line) in script.lines().enumerate() {
+        let code = line.split('#').next().unwrap_or_default();
+        if code.contains("tmux -") || code.contains("tmux new") || code.contains("tmux kill") {
+            assert!(
+                code.contains("-S \"$TMUX_SOCK\""),
+                "line {}: tmux without the script's own socket: {line}",
+                index + 1
+            );
+        }
+        assert!(!code.contains("tmux -L"), "line {}: {line}", index + 1);
+    }
+}
+
+/// T6 item 8: no test asserts stock herdr's protocol 22 or generation 1 as
+/// the current value (the Linux-only files too, which macOS never runs).
+#[test]
+fn no_test_asserts_stock_protocol_as_current() {
+    let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    // Built at runtime so this file never matches itself.
+    let protocol = format!("\"], {})", 20 + 2);
+    let generation = format!("\"], {})", 2 - 1);
+    let protocol_text = format!("protocol: {}\"", 20 + 2);
+    let generation_text = format!("generation: {}\"", 2 - 1);
+    let mut offenders = Vec::new();
+    let mut stack = vec![tests_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            for (index, line) in source.lines().enumerate() {
+                let stale = (line.contains("protocol") && line.contains(&protocol))
+                    || (line.contains("generation") && line.contains(&generation))
+                    || line.contains(&protocol_text)
+                    || line.contains(&generation_text);
+                if stale {
+                    let name = path.strip_prefix(&tests_dir).unwrap().display();
+                    offenders.push(format!("{name}:{}: {}", index + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "stock values as current:\n{}",
+        offenders.join("\n")
+    );
+}
