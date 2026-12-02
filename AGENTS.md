@@ -23,6 +23,38 @@ These instructions are layered.
   not a verified maintainer, the work is happening in a fork, or the account
   cannot be determined.
 
+## Apollo fork (ForYouzi/apollo-tui)
+
+This repository is also the Apollo TUI fork. Its client binary is `apollo`:
+stock herdr 0.9.5 plus a client-side UX diff. The upstream rules below still
+apply; this section adds the fork's rules.
+
+- **Client only.** `apollo` attaches to a stock herdr server, locally and over
+  `apollo --remote <host>`. It never runs its own server (autostart runs
+  `herdr server` from `PATH`) and never self-updates. Read only stock 0.9.5
+  wire fields, so apollo keeps working against a stock server.
+- **Build.** `cargo build --release --locked --features apollo --bin apollo`
+  (`src/bin/apollo.rs` includes `src/main.rs`). `crate::brand::IS_APOLLO` is
+  true only in that bin; gate apollo-only behaviour on it, so the `herdr` bin
+  stays stock.
+- **Config.** apollo shares `~/.config/herdr/config.toml` and adds only an
+  `[apollo.ui]` table (`src/config/apollo.rs`). Stock `herdr config check`
+  reports `[apollo]` as unknown and exits 1 but applies the rest; keep it that
+  way. `tests/fixtures/dot_configs_herdr.toml` is the reference config.
+- **Releases.** Only `apollo-v*` tags release, through
+  `.github/workflows/apollo-release.yml`, to GitHub Releases. Never push to
+  the upstream `herdrdev/herdr` remote, and never push upstream `v*` tags.
+- **Docs.** The root and `docs/next` READMEs (EN and zh-CN) describe apollo;
+  keep the four in step and keep their image paths root-relative.
+  `sh scripts/check-apollo-docs.sh` gates them. Screenshots in
+  `assets/screenshots/` come only from `scripts/apollo-screenshots.sh <apollo>`,
+  which runs real binaries in an isolated root and fails its privacy gate on
+  any real user, host or home path.
+- **Isolation.** End-to-end scripts (`scripts/apollo-accept.sh`,
+  `scripts/apollo-screenshots.sh`) source `scripts/apollo-env.sh`, send every
+  tmux call through `tm` (its own socket), and never touch the caller's herdr
+  config, sockets, tmux server, `~/.ssh` or launchd.
+
 ## Universal Project Rules
 
 ### Principles
