@@ -186,7 +186,11 @@ fn u3_folder_name_vectors() {
         Some("~"),
         "Windows paths match in any case"
     );
-    assert_eq!(folder_name("/", home), None);
+    assert_eq!(
+        folder_name("/", home).as_deref(),
+        Some("/"),
+        "QA: the root is /"
+    );
     assert_eq!(folder_name("", home), None);
 }
 
@@ -684,6 +688,16 @@ fn text(frame: &FrameData, rect: Rect) -> String {
         .chars()
         .skip(rect.x as usize)
         .take(rect.width as usize)
+        .collect()
+}
+
+/// The symbols of the cells in `rect`, one per cell (a wide grapheme's
+/// trailing cell is a space).
+fn cell_text(frame: &FrameData, rect: Rect) -> String {
+    let row = usize::from(rect.y) * usize::from(frame.width);
+    frame.cells[row + usize::from(rect.x)..row + usize::from(rect.right())]
+        .iter()
+        .map(|cell| cell.symbol.as_str())
         .collect()
 }
 
@@ -1882,4 +1896,251 @@ fn qa8_blank_or_invisible_prefix_pill_keeps_the_stock_mode_bar() {
             "{prefix_text:?} fg {fg}: the stock mode bar shows"
         );
     }
+}
+
+// ---- Lane C QA cycle 2 ----
+
+#[test]
+fn qa2_1_huge_config_strings_never_panic() {
+    let mut config = dot_configs_config();
+    config.ui.mobile_width_threshold = 0;
+    let ui = &mut config.apollo.ui;
+    ui.tab_caps = Some(["\u{e0ba}".repeat(32_768), "\u{e0bc}".repeat(32_768)]);
+    ui.tab_separator = "-".repeat(40_000);
+    ui.tab_zoom_text = "Z".repeat(50_000);
+    ui.tab_label = Some(format!(
+        "{}{{icon}}{{status}} {{name}}{{zoom}}",
+        "L".repeat(70_000)
+    ));
+    ui.tab_icons.insert("default".into(), "I".repeat(70_000));
+    ui.tab_bar_left[0].pad = 16;
+    ui.tab_bar_right = Some(vec![text_pill(&"r".repeat(70_000)), text_pill("t")]);
+    let look = TabLook::from_ui(&config.apollo.ui);
+    let cells = super::super::tab_look::cell_width;
+    let caps = look.caps.clone().expect("caps");
+    assert!(
+        cells(&caps[0]) <= 64 && cells(&caps[1]) <= 64,
+        "caps clamped"
+    );
+    assert!(cells(&look.separator) <= 64 && cells(&look.zoom_text) <= 64);
+    assert!(look.icons.values().all(|icon| cells(icon) <= 64));
+    assert!(
+        cells(look.label.as_deref().unwrap()) <= 256,
+        "template clamped"
+    );
+    for mouse in [true, false] {
+        let mut projected = narrow_space(12, 6, "/tmp/x");
+        projected.tabs[5].zoomed = true;
+        projected.tabs[2].agent_status = AgentStatus::Blocked;
+        let mut state = row_state(&config, projected);
+        state.config.mouse_capture = mouse;
+        state.session_name = "s".repeat(100_000);
+        for cols in 1..=200u16 {
+            state.mode = if cols % 2 == 0 {
+                ClientShellMode::Prefix
+            } else {
+                ClientShellMode::Terminal
+            };
+            let _ = state.compose(cols, 24);
+        }
+    }
+}
+
+#[test]
+fn qa2_2_truncation_counts_graphemes_like_the_drawer() {
+    let keycaps = "1\u{fe0f}\u{20e3}".repeat(15);
+    let look = TabLook {
+        label: Some("{name}".into()),
+        ..TabLook::default()
+    };
+    let projected = snapshot();
+    let renamed = ClientShellTab {
+        custom_label: true,
+        ..tab(1, &keycaps)
+    };
+    let fitted = look
+        .fit_label(&renamed, &projected, 17)
+        .expect("fits in 17");
+    let mut buffer = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 17, 1));
+    super::super::render::put_text(&mut buffer, 0, 0, 17, &fitted.text(), Style::default());
+    let drawn: String = (0..17)
+        .map(|x| buffer[(x, 0)].symbol().to_owned())
+        .collect();
+    assert!(drawn.trim_end().ends_with(" #1"), "{drawn:?}");
+
+    let mut projected = narrow_space(8, 3, "/tmp/demo/apollo");
+    for tab in &mut projected.tabs {
+        tab.custom_label = true;
+        tab.label = keycaps.clone();
+    }
+    let mut state = row_state(&dot_configs_config(), projected);
+    let frame = state.compose(80, 24).expect("frame").frame;
+    // Each title is about 40 cells, so at 80 columns the focused tab is
+    // whole and a neighbour is shown only if its cut `… #n` still fits.
+    assert!(
+        state.hits.tabs.iter().any(|(_, id)| id == "tab_3"),
+        "the focused tab is shown"
+    );
+    for (rect, tab_id) in &state.hits.tabs {
+        let number = tab_id.trim_start_matches("tab_");
+        let shown = cell_text(&frame, *rect);
+        assert!(
+            shown.contains(&format!(" #{number} ")),
+            "{tab_id}: {shown:?}"
+        );
+        assert!(shown.ends_with('\u{e0bc}'), "{tab_id}: {shown:?}");
+    }
+}
+
+#[test]
+fn qa2_3_overflow_marker_owns_its_cell() {
+    for label in [None, Some(STATUS_LABEL)] {
+        for mouse in [true, false] {
+            for focused in [1, 6, 12] {
+                let mut config = dot_configs_config();
+                config.apollo.ui.tab_label = label.map(str::to_owned);
+                let mut state =
+                    row_state(&config, narrow_space(12, focused, "/tmp/demo/apollo-tui"));
+                state.config.mouse_capture = mouse;
+                let (frame, bar) = compose_row(&mut state);
+                let case = format!("label={label:?} mouse={mouse} focused={focused}");
+                let rects = tab_rects(&state);
+                assert!(!rects.is_empty(), "{case}");
+                for rect in &rects {
+                    assert_eq!(cell(&frame, rect.x, rect.y).symbol(), "\u{e0ba}", "{case}");
+                    assert_eq!(
+                        cell(&frame, rect.right() - 1, rect.y).symbol(),
+                        "\u{e0bc}",
+                        "{case}"
+                    );
+                }
+                // A templated name cut (`ap… #3`) is not the overflow marker.
+                let name_cut = |x: u16| {
+                    cell(&frame, x + 1, bar.y).symbol() == " "
+                        && cell(&frame, x + 2, bar.y).symbol() == "#"
+                };
+                let inside = |x: u16| {
+                    rects.iter().any(|rect| x >= rect.x && x < rect.right()) && !name_cut(x)
+                };
+                let ellipses = (bar.x..bar.right())
+                    .filter(|x| cell(&frame, *x, bar.y).symbol() == "\u{2026}")
+                    .collect::<Vec<_>>();
+                assert!(
+                    ellipses.iter().any(|x| !inside(*x)),
+                    "{case}: a marker is drawn"
+                );
+                assert!(
+                    ellipses.iter().all(|x| !inside(*x)),
+                    "{case}: markers are not hits"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn qa2_4_prefix_needs_readable_text_not_just_caps() {
+    let mut config = prefix_config(true, TabBarPositionConfig::Bottom);
+    let right = config
+        .apollo
+        .ui
+        .tab_bar_right
+        .as_mut()
+        .expect("right pills");
+    // Caps take the pill bg (yellow) over the bar bg, so they stand out; the
+    // text is yellow on yellow and cannot be read.
+    right[0].fg = Some("#fabd2f".into());
+    right[0].bg = Some("#fabd2f".into());
+    let mut state = prefix_state(&config);
+    let pill_style = Style::default().fg(rgb(0xfabd2f)).bg(rgb(0xfabd2f));
+    let cap = TabLook::cap_style(pill_style, &state.config.palette);
+    assert_ne!(cap.fg, cap.bg, "precondition: the caps are visible");
+    let (frame, _) = compose_row(&mut state);
+    assert_eq!(state.hits.tab_bar_prefix, Rect::default());
+    assert!(
+        all_rows(&frame).contains("send prefix"),
+        "caps alone do not make PREFIX readable"
+    );
+}
+
+#[test]
+fn qa2_6_right_pills_do_not_reflow_when_prefix_toggles() {
+    let mut config = dot_configs_config();
+    config
+        .apollo
+        .ui
+        .tab_bar_right
+        .as_mut()
+        .expect("right pills")
+        .reverse();
+    let render = |prefix: bool| {
+        let mut state = row_state(&config, numbered_snapshot(2, 1));
+        if prefix {
+            state.mode = ClientShellMode::Prefix;
+        }
+        let (frame, bar) = compose_row(&mut state);
+        let clock = cell_symbol_position(&frame, bar, "09:05").0;
+        (text(&frame, bar), clock, tab_rects(&state))
+    };
+    let (off, off_clock, off_tabs) = render(false);
+    let (on, on_clock, on_tabs) = render(true);
+    assert!(
+        on.contains("PREFIX") && !off.contains("PREFIX"),
+        "{on:?} / {off:?}"
+    );
+    assert_eq!(off_clock, on_clock, "the clock column stays");
+    assert_eq!(off_tabs, on_tabs);
+    assert_eq!(
+        off.matches('\u{e0ba}').count() + 1,
+        on.matches('\u{e0ba}').count(),
+        "the hidden PREFIX slot is blank, without caps"
+    );
+    assert_eq!(off.chars().count(), on.chars().count());
+}
+
+#[test]
+fn qa2_7_right_session_pill_shrinks_like_the_left() {
+    let mut config = dot_configs_config();
+    config.apollo.ui.tab_bar_left.clear();
+    config.apollo.ui.tab_bar_right = Some(vec![
+        text_pill(&"r".repeat(45)),
+        crate::config::ApolloPillConfig {
+            kind: crate::config::ApolloPillKind::Session,
+            pad: 1,
+            bg: Some("#fabd2f".into()),
+            ..text_pill("")
+        },
+    ]);
+    let mut state = row_state(&config, narrow_space(1, 1, "/tmp/demo/apollo"));
+    state.session_name = "a-much-longer-session".into();
+    let frame = state.compose(80, 24).expect("narrow frame").frame;
+    let bar = state.layout(80, 24).tab_bar;
+    let row = text(&frame, bar);
+    assert!(
+        row.ends_with("\u{e0ba} a-much-long\u{2026} \u{e0bc}"),
+        "{row:?}"
+    );
+    assert_eq!(state.hits.tabs.len(), 1);
+}
+
+#[test]
+fn qa2_9_root_and_posix_backslash_folders() {
+    assert_eq!(folder_name("/", Some("/")).as_deref(), Some("~"));
+    assert_eq!(folder_name("/", Some("/home/ann")).as_deref(), Some("/"));
+    assert_eq!(folder_name("//", None).as_deref(), Some("/"));
+    assert_eq!(
+        folder_name("/tmp/a\\b", Some("/home")).as_deref(),
+        Some("a\\b")
+    );
+    assert_eq!(folder_name("/tmp/a\\b/", None).as_deref(), Some("a\\b"));
+    assert_eq!(
+        folder_name("\\\\server\\share\\dir", None).as_deref(),
+        Some("dir")
+    );
+    assert_eq!(folder_name("C:\\x\\y", None).as_deref(), Some("y"));
+    assert_eq!(folder_name("C:/x/y/", None).as_deref(), Some("y"));
+    assert_eq!(
+        folder_name("c:\\Users\\Ann\\", Some("C:\\Users\\ann")).as_deref(),
+        Some("~")
+    );
 }

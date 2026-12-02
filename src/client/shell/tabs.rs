@@ -1,7 +1,7 @@
 use super::*;
 
 use super::super::pills::{pills_width, render_pills, shorten, PillContext, SESSION_MAX_CELLS};
-use super::super::tab_look::{tab_attention, PieceKind, TabLook};
+use super::super::tab_look::{cell_width, stock_label, tab_attention, PieceKind, TabLook};
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
 const MIN_TAB_STRIP_WIDTH: u16 =
@@ -31,7 +31,14 @@ pub(crate) fn render_tab_bar(
         .iter()
         .map(|tab| look.width(tab, snapshot))
         .collect::<Vec<_>>();
-    let gap = display_width(&look.separator);
+    let shaped = look.shaped();
+    // The stock look measures as upstream does; an apollo shape measures as
+    // the drawer draws.
+    let gap = if shaped {
+        cell_width(&look.separator)
+    } else {
+        display_width(&look.separator)
+    };
     let status = tab_bar_status_areas(snapshot, config, pills, area);
     let content = status.content;
     let mouse_chrome = config.mouse_capture;
@@ -49,10 +56,10 @@ pub(crate) fn render_tab_bar(
         .saturating_add(new_tab_width);
     let overflow =
         desired_total > content.width && (!mouse_chrome || content.width >= MIN_TAB_STRIP_WIDTH);
-    // A templated look keeps one cell at each end of an overflowing strip for
-    // the `…` markers, so they never cover a cap. The stock look draws them
-    // over its own padding.
-    let marker = u16::from(overflow && look.label.is_some());
+    // An apollo shape keeps one cell at each end of an overflowing strip for
+    // the `…` markers: they are never hits and never cover a cap. The stock
+    // look draws them over its own padding, as upstream does.
+    let marker = u16::from(overflow && shaped);
     let available = if overflow && mouse_chrome {
         content
             .width
@@ -119,14 +126,15 @@ pub(crate) fn render_tab_bar(
         if width == 0 {
             break;
         }
-        if width < desired && look.label.is_some() {
-            // A templated tab shrinks its name but keeps ` #n` and its caps;
-            // one that cannot is left out rather than cut.
+        if width < desired && shaped {
+            // A shaped tab shrinks (a template cuts its name but keeps ` #n`)
+            // and keeps both caps; one that cannot is left out rather than cut.
             let (left_cap, right_cap) = look.cap_widths();
-            let fits = width
-                .checked_sub(left_cap + right_cap)
-                .and_then(|body| look.fit_label(tab, snapshot, body))
-                .is_some();
+            let fits = match width.checked_sub(left_cap.saturating_add(right_cap)) {
+                Some(body) if look.label.is_some() => look.fit_label(tab, snapshot, body).is_some(),
+                Some(body) => body > 0,
+                None => false,
+            };
             if !fits {
                 break;
             }
@@ -274,6 +282,31 @@ fn render_tab(
     }
     // The right cap keeps its cells; without caps this is the stock clip.
     let body = body_desired.min(right.saturating_sub(x).saturating_sub(right_cap));
+    if look.label.is_none() {
+        // The v0.9.5 drawing: padding and label as one string, so a label
+        // that starts with a combining mark joins the padding as upstream.
+        let name = stock_label(tab);
+        let padding = body.saturating_sub(display_width(&name));
+        let left = padding / 2;
+        let text = format!(
+            "{empty:left$}{name}{empty:right_padding$}",
+            empty = "",
+            left = left as usize,
+            right_padding = padding.saturating_sub(left) as usize,
+        );
+        put_text(buffer, x, rect.y, body, &text, style);
+        if let Some([_, right_glyph]) = look.caps.as_ref() {
+            put_segment(
+                buffer,
+                x.saturating_add(body),
+                rect.y,
+                right,
+                right_glyph,
+                cap_style,
+            );
+        }
+        return;
+    }
     let label = look
         .fit_label(tab, snapshot, body)
         .unwrap_or_else(|| look.pieces(tab, snapshot));
@@ -340,8 +373,9 @@ pub(crate) fn tab_bar_status_widths(
 struct TabBarAreas {
     left: Option<Rect>,
     right: Option<Rect>,
-    /// The session the left pills draw, shortened to fit.
+    /// The session each side draws, shortened to fit.
     left_session: String,
+    right_session: String,
     /// What is left for the tabs: after the left pills plus one cell, before
     /// one cell and the right side.
     content: Rect,
@@ -359,6 +393,18 @@ fn tab_bar_status_areas(
         width > 0 && room.saturating_sub(width.saturating_add(1)) >= MIN_TAB_STRIP_WIDTH
     };
     let (left_width, right_width) = tab_bar_status_widths(snapshot, config, pills.session);
+    let (right_session, right_width) = match config.pills.right.as_deref() {
+        Some(right_pills) => fit_side(
+            config,
+            right_pills,
+            pills.session,
+            right_width,
+            area.width
+                .saturating_sub(1)
+                .saturating_sub(MIN_TAB_STRIP_WIDTH),
+        ),
+        None => (pills.session.to_owned(), right_width),
+    };
     let right = fits(area.width, right_width).then(|| {
         Rect::new(
             area.right().saturating_sub(right_width),
@@ -377,7 +423,8 @@ fn tab_bar_status_areas(
         .width
         .saturating_sub(1)
         .saturating_sub(MIN_TAB_STRIP_WIDTH);
-    let (left_session, left_width) = fit_left_pills(config, pills.session, left_width, room);
+    let (left_session, left_width) =
+        fit_side(config, &config.pills.left, pills.session, left_width, room);
     let left = fits(content.width, left_width).then(|| Rect::new(content.x, area.y, left_width, 1));
     if let Some(left) = left {
         let reserved = left.width.saturating_add(1);
@@ -388,15 +435,17 @@ fn tab_bar_status_areas(
         left,
         right,
         left_session,
+        right_session,
         content,
     }
 }
 
-/// The session the left pills draw and their width. When they are wider than
-/// `room`, the session name shrinks (to one character and `…` at least)
+/// The session one side's pills draw and their width. When they are wider
+/// than `room`, the session name shrinks (to one character and `…` at least)
 /// instead of the side being dropped, like tmux's session prefix.
-fn fit_left_pills(
+fn fit_side(
     config: &ClientShellConfig,
+    side: &[super::super::pills::Pill],
     session: &str,
     full: u16,
     room: u16,
@@ -405,11 +454,11 @@ fn fit_left_pills(
         return (session.to_owned(), full);
     }
     let look = &config.tab_look;
-    let shown = display_width(&shorten(session, SESSION_MAX_CELLS));
-    let target = shown.saturating_sub(full - room).max(2);
+    let shown = cell_width(&shorten(session, SESSION_MAX_CELLS));
+    let target = shown.saturating_sub(full.saturating_sub(room)).max(2);
     let fitted = shorten(session, target);
     let width = pills_width(
-        &config.pills.left,
+        side,
         &PillContext::widest(&fitted),
         look.caps.as_ref(),
         &look.separator,
@@ -432,9 +481,7 @@ fn render_tab_bar_sides(
     if let Some(left) = status.left {
         let left_pills = PillContext {
             session: &status.left_session,
-            prefix: pills.prefix,
-            now: pills.now,
-            zoomed: pills.zoomed,
+            ..*pills
         };
         let drawn = render_pills(
             buffer,
@@ -454,15 +501,20 @@ fn render_tab_bar_sides(
     };
     match config.pills.right.as_deref() {
         Some(right_pills) => {
+            let right_ctx = PillContext {
+                session: &status.right_session,
+                ..*pills
+            };
             // Right-aligned inside the reserved cells, like tmux status-right.
-            let width = pills_width(right_pills, pills, caps, &look.separator).min(right.width);
+            let width =
+                pills_width(right_pills, &right_ctx, caps, &look.separator).min(right.width);
             let drawn = render_pills(
                 buffer,
                 right.right().saturating_sub(width),
                 right.y,
                 width,
                 right_pills,
-                pills,
+                &right_ctx,
                 caps,
                 &look.separator,
                 palette,

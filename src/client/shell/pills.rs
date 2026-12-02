@@ -8,8 +8,11 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use time::format_description::OwnedFormatItem;
 
-use super::render::{display_width, put_segment};
-use super::tab_look::{parse_ui_colour, truncate_to_width, TabLook, TabLookStyle};
+use super::render::put_segment;
+use super::tab_look::{
+    cell_width as display_width, clamp_cells, parse_ui_colour, truncate_to_width, TabLook,
+    TabLookStyle, MAX_PART_CELLS,
+};
 use crate::app::state::Palette;
 use crate::config::{ApolloPillConfig, ApolloPillKind, ApolloUiConfig};
 
@@ -55,7 +58,10 @@ impl Pill {
         };
         Self {
             kind: config.kind,
-            text: config.text.clone(),
+            text: config
+                .text
+                .as_deref()
+                .map(|text| clamp_cells(text, MAX_PART_CELLS, "apollo.ui pill text")),
             format,
             styled: style.fg.is_some() || style.bg.is_some() || style.bold.is_some(),
             style,
@@ -175,8 +181,10 @@ pub(crate) fn pill_text(pill: &Pill, ctx: &PillContext) -> Option<String> {
 /// `text` in at most `cells` cells: as is when it fits, else its first
 /// `cells - 1` cells and `…`.
 pub(crate) fn shorten(text: &str, cells: u16) -> String {
-    if display_width(text) <= cells {
-        return text.to_owned();
+    // Both cuts stop after `cells`, so a huge name costs no more than a short one.
+    let whole = truncate_to_width(text, cells);
+    if whole.len() == text.len() {
+        return whole;
     }
     format!("{}…", truncate_to_width(text, cells.saturating_sub(1)))
 }
@@ -190,36 +198,87 @@ fn datetime_text(pill: &Pill, now: time::PrimitiveDateTime) -> Option<String> {
     Some(text)
 }
 
-/// The widest text `format` renders over a year of probes: every month, days
-/// 1/10/28/31, hours 0/12/23, minutes and seconds 0/59, plus [`WIDEST_TIME`].
-/// Names (months, weekdays) and unpadded numbers change width; these cover
-/// both.
-fn widest_clock(format: &OwnedFormatItem) -> u16 {
-    let width =
-        |time: time::PrimitiveDateTime| time.format(format).map_or(0, |text| display_width(&text));
-    let (year, month, day) = WIDEST_TIME;
-    let mut widest = time::Date::from_calendar_date(year, month, day)
-        .and_then(|date| date.with_hms(23, 59, 59))
-        .map_or(0, width);
-    let mut month = time::Month::January;
-    for _ in 0..12 {
-        for day in [1, 10, 28, 31] {
-            let Ok(date) = time::Date::from_calendar_date(2026, month, day) else {
-                continue;
-            };
-            for (hour, minute, second) in [0, 12, 23]
-                .into_iter()
-                .flat_map(|hour| [0, 59].map(|minute| (hour, minute)))
-                .flat_map(|(hour, minute)| [0, 59].map(|second| (hour, minute, second)))
-            {
-                if let Ok(time) = date.with_hms(hour, minute, second) {
-                    widest = widest.max(width(time));
-                }
+/// Probe times for clock widths: two years (1- and 2-digit `%-y`), every
+/// month, days 1-7 (every weekday name) plus 10, 16, 28 and 31 (1- and
+/// 2-digit days), and times that cover 1- and 2-digit hours on both clocks,
+/// AM and PM, and 1- and 2-digit minutes and seconds. 2026-09-16 and
+/// 2026-12-31 23:59 are in the set.
+fn clock_probes() -> Vec<time::PrimitiveDateTime> {
+    let times = [
+        (0, 0, 0),
+        (9, 9, 9),
+        (10, 10, 10),
+        (12, 59, 59),
+        (13, 0, 0),
+        (23, 59, 59),
+    ];
+    let mut probes = Vec::new();
+    for year in [2005, 2026] {
+        let mut month = time::Month::January;
+        for _ in 0..12 {
+            for day in [1, 2, 3, 4, 5, 6, 7, 10, 16, 28, 31] {
+                let Ok(date) = time::Date::from_calendar_date(year, month, day) else {
+                    continue;
+                };
+                probes.extend(times.iter().filter_map(|(hour, minute, second)| {
+                    date.with_hms(*hour, *minute, *second).ok()
+                }));
             }
+            month = month.next();
         }
-        month = month.next();
     }
-    widest
+    probes
+}
+
+/// The widest text `format` can render: each component's widest probe (see
+/// [`clock_probes`]) plus its literals. Taking each part's own maximum is an
+/// upper bound for every real date, even when no probe hits all at once.
+fn widest_clock(format: &OwnedFormatItem) -> u16 {
+    let probes = clock_probes();
+    widest_item(format, &probes)
+}
+
+fn widest_item(item: &OwnedFormatItem, probes: &[time::PrimitiveDateTime]) -> u16 {
+    match item {
+        OwnedFormatItem::Compound(items) => items.iter().fold(0u16, |width, item| {
+            width.saturating_add(widest_item(item, probes))
+        }),
+        OwnedFormatItem::StringLiteral(text) => display_width(text),
+        _ => probes
+            .iter()
+            .filter_map(|probe| probe.format(item).ok())
+            .map(|text| display_width(&text))
+            .max()
+            .unwrap_or(0),
+    }
+}
+
+/// A pill's place in its row: drawn with `text`, or a hidden PREFIX slot
+/// (`text` is `None`) that keeps its widest width so nothing moves.
+struct Slot {
+    text: Option<String>,
+    width: u16,
+}
+
+fn slot(pill: &Pill, ctx: &PillContext, caps: Option<&[String; 2]>) -> Option<Slot> {
+    if let Some(text) = pill_text(pill, ctx) {
+        let width = pill_width(pill, &text, caps);
+        return Some(Slot {
+            text: Some(text),
+            width,
+        });
+    }
+    if pill.kind != ApolloPillKind::Prefix {
+        return None;
+    }
+    let shown = PillContext {
+        prefix: true,
+        ..*ctx
+    };
+    pill_text(pill, &shown).map(|text| Slot {
+        text: None,
+        width: pill_width(pill, &text, caps),
+    })
 }
 
 fn pill_width(pill: &Pill, text: &str, caps: Option<&[String; 2]>) -> u16 {
@@ -232,7 +291,8 @@ fn pill_width(pill: &Pill, text: &str, caps: Option<&[String; 2]>) -> u16 {
     display_width(text).saturating_add(caps)
 }
 
-/// Cells the visible pills take: caps on styled pills, `separator` between.
+/// Cells the pills take: caps on styled pills, `separator` between, and a
+/// hidden PREFIX at its shown width.
 pub(crate) fn pills_width(
     pills: &[Pill],
     ctx: &PillContext,
@@ -241,9 +301,9 @@ pub(crate) fn pills_width(
 ) -> u16 {
     let (count, width) = pills
         .iter()
-        .filter_map(|pill| pill_text(pill, ctx).map(|text| pill_width(pill, &text, caps)))
-        .fold((0u16, 0u16), |(count, sum), width| {
-            (count.saturating_add(1), sum.saturating_add(width))
+        .filter_map(|pill| slot(pill, ctx, caps))
+        .fold((0u16, 0u16), |(count, sum), slot| {
+            (count.saturating_add(1), sum.saturating_add(slot.width))
         });
     width.saturating_add(display_width(separator).saturating_mul(count.saturating_sub(1)))
 }
@@ -256,14 +316,14 @@ pub(crate) struct PillLayout {
     pub(crate) prefix_rect: Rect,
 }
 
-/// Whether a drawn PREFIX pill can be seen: its text has a non-blank
-/// character, and its text or its caps stand out from their own bg.
-fn prefix_visible(text: &str, style: Style, cap_style: Option<Style>) -> bool {
-    text.chars().any(|c| !c.is_whitespace())
-        && (style.fg != style.bg || cap_style.is_some_and(|cap| cap.fg != cap.bg))
+/// Whether a drawn PREFIX pill can be read: its text has a non-blank
+/// character drawn in a fg that differs from its bg. Caps alone do not count.
+fn prefix_visible(text: &str, style: Style) -> bool {
+    text.chars().any(|c| !c.is_whitespace()) && style.fg != style.bg
 }
 
-/// Draws the visible pills from `x`, clipped to `width` cells.
+/// Draws the pills from `x`, clipped to `width` cells. A hidden PREFIX keeps
+/// its cells blank (bar bg, no caps), and so do the separators beside it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_pills(
     buffer: &mut Buffer,
@@ -277,23 +337,42 @@ pub(crate) fn render_pills(
     palette: &Palette,
 ) -> PillLayout {
     let right = x.saturating_add(width);
+    let blank = Style::default().bg(palette.panel_bg);
+    let blanks = |cells: u16| " ".repeat(usize::from(cells));
     let mut layout = PillLayout::default();
     let mut cursor = x;
-    for (index, (pill, text)) in pills
+    let mut previous_hidden = None;
+    for (pill, slot) in pills
         .iter()
-        .filter_map(|pill| pill_text(pill, ctx).map(|text| (pill, text)))
-        .enumerate()
+        .filter_map(|pill| slot(pill, ctx, caps).map(|slot| (pill, slot)))
     {
-        if index > 0 {
-            cursor = put_segment(
-                buffer,
-                cursor,
-                y,
-                right,
-                separator,
-                Style::default().fg(palette.overlay0).bg(palette.panel_bg),
-            );
+        let hidden = slot.text.is_none();
+        if let Some(previous_hidden) = previous_hidden {
+            if previous_hidden || hidden {
+                cursor = put_segment(
+                    buffer,
+                    cursor,
+                    y,
+                    right,
+                    &blanks(display_width(separator)),
+                    blank,
+                );
+            } else {
+                cursor = put_segment(
+                    buffer,
+                    cursor,
+                    y,
+                    right,
+                    separator,
+                    Style::default().fg(palette.overlay0).bg(palette.panel_bg),
+                );
+            }
         }
+        previous_hidden = Some(hidden);
+        let Some(text) = slot.text else {
+            cursor = put_segment(buffer, cursor, y, right, &blanks(slot.width), blank);
+            continue;
+        };
         let start = cursor;
         let style = pill.style.over(pill.stock_style(palette));
         let cap_style = TabLook::cap_style(style, palette);
@@ -305,11 +384,7 @@ pub(crate) fn render_pills(
         if let Some([_, right_cap]) = caps {
             cursor = put_segment(buffer, cursor, y, right, right_cap, cap_style);
         }
-        let cap_style = caps.map(|_| cap_style);
-        if pill.kind == ApolloPillKind::Prefix
-            && cursor > start
-            && prefix_visible(&text, style, cap_style)
-        {
+        if pill.kind == ApolloPillKind::Prefix && cursor > start && prefix_visible(&text, style) {
             layout.prefix_rect = Rect::new(start, y, cursor - start, 1);
         }
     }
@@ -568,9 +643,10 @@ mod tests {
             layout.width,
             pills_width(&pills, &ctx(true), Some(&caps()), " ")
         );
-        let (_, hidden) = draw(&pills, &ctx(false), 20);
+        let (buffer, hidden) = draw(&pills, &ctx(false), 20);
         assert_eq!(hidden.prefix_rect, Rect::default());
-        assert_eq!(hidden.width, 7);
+        assert_eq!(hidden.width, 16, "a hidden PREFIX keeps its cells");
+        assert_eq!(row(&buffer), "          09:05     ", "blank, without caps");
         let (_, clipped) = draw(&pills, &ctx(true), 5);
         assert_eq!(
             clipped.prefix_rect,
@@ -610,6 +686,77 @@ mod tests {
         );
         let (buffer, _) = draw(std::slice::from_ref(&pill), &december, widest);
         assert_eq!(row(&buffer), "12/02", "drawn in full");
+    }
+
+    #[test]
+    fn pills_clock_probes_every_name_and_digit_width() {
+        let clock = parsed(ApolloPillConfig {
+            format: Some("%A %B %-d %-y".into()),
+            ..pill(ApolloPillKind::Datetime)
+        });
+        let now = time::Date::from_calendar_date(2026, time::Month::September, 16)
+            .unwrap()
+            .with_hms(23, 59, 0)
+            .unwrap();
+        let shown = pill_text(
+            &clock,
+            &PillContext {
+                now: Some(now),
+                ..ctx(false)
+            },
+        )
+        .unwrap();
+        assert_eq!(shown.trim_end(), "Wednesday September 16 26");
+        let widest = pills_width(
+            std::slice::from_ref(&clock),
+            &PillContext::widest("apollo"),
+            None,
+            " ",
+        );
+        assert!(widest >= 25, "reserved {widest}");
+        let (buffer, _) = draw(
+            std::slice::from_ref(&clock),
+            &PillContext {
+                now: Some(now),
+                ..ctx(false)
+            },
+            widest,
+        );
+        assert!(row(&buffer).contains(" 16 26"), "{:?}", row(&buffer));
+        for format in ["%-I:%M %p", "%-m/%-d %-H", "%a %b %e"] {
+            let probe = parsed(ApolloPillConfig {
+                format: Some(format.into()),
+                ..pill(ApolloPillKind::Datetime)
+            });
+            let reserved = pills_width(
+                std::slice::from_ref(&probe),
+                &PillContext::widest("apollo"),
+                None,
+                " ",
+            );
+            for (month, day, hour) in [
+                (time::Month::December, 31, 23),
+                (time::Month::September, 16, 10),
+                (time::Month::May, 3, 0),
+            ] {
+                let now = time::Date::from_calendar_date(2026, month, day)
+                    .unwrap()
+                    .with_hms(hour, 59, 0)
+                    .unwrap();
+                let text = pill_text(
+                    &probe,
+                    &PillContext {
+                        now: Some(now),
+                        ..ctx(false)
+                    },
+                )
+                .unwrap();
+                assert!(
+                    display_width(text.trim_end()) <= reserved,
+                    "{format}: {text:?}"
+                );
+            }
+        }
     }
 
     #[test]

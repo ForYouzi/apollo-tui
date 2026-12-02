@@ -260,3 +260,85 @@ fn herdr_bin_with_the_dot_configs_apollo_ui_matches_v095() {
         "the apollo bin draws the apollo look, so the check above is not vacuous"
     );
 }
+
+/// Upstream cells for labels that start with or are a combining mark, as
+/// captured from untouched e8d7d970 (symbols escaped).
+fn combining_tab_capture(make: impl Fn() -> ClientShellConfig) -> String {
+    let mut out = String::new();
+    for mouse in [true, false] {
+        let mut projected = snapshot();
+        projected.tabs[0].label = "\u{301}A".into();
+        projected.tabs[0].custom_label = true;
+        let base = projected.tabs[0].clone();
+        projected.tabs.push(ClientShellTab {
+            tab_id: "tab_2".into(),
+            number: 2,
+            label: "\u{301}".into(),
+            custom_label: true,
+            focused: false,
+            ..base.clone()
+        });
+        projected.tabs.push(ClientShellTab {
+            tab_id: "tab_3".into(),
+            number: 3,
+            label: "e\u{301}\u{301}x".into(),
+            custom_label: false,
+            zoomed: true,
+            focused: false,
+            ..base
+        });
+        let mut config = make();
+        config.mouse_capture = mouse;
+        let mut state = ClientShellState::new(config);
+        state.set_snapshot(Box::new(projected));
+        state.set_pane_surface(surface());
+        let frame = state.compose(106, 24).expect("frame").frame;
+        let bar = state.layout(106, 24).tab_bar;
+        out.push_str(&format!(
+            "== combining mouse={mouse} bar={},{} {}x{}\n",
+            bar.x, bar.y, bar.width, bar.height
+        ));
+        let row = &frame.cells[usize::from(bar.y) * usize::from(frame.width)..]
+            [..usize::from(frame.width)];
+        for cell in &row[usize::from(bar.x)..usize::from(bar.right())] {
+            out.push_str(&format!(
+                "{}|{:08x}|{:08x}|{:04x}\n",
+                cell.symbol.escape_unicode(),
+                cell.fg,
+                cell.bg,
+                cell.modifier
+            ));
+        }
+        for (rect, tab_id) in &state.hits.tabs {
+            out.push_str(&format!(
+                "hit tab {tab_id} {},{} {}x{}\n",
+                rect.x, rect.y, rect.width, rect.height
+            ));
+        }
+    }
+    out
+}
+
+#[test]
+fn unset_keys_match_v095_combining_mark_labels() {
+    for apollo in [false, true] {
+        check(
+            "v095_combining_tab.txt",
+            combining_tab_capture(|| {
+                ClientShellConfig::from_config_for(&Config::default(), apollo)
+            }),
+        );
+    }
+    // Colours alone keep the stock geometry and drawing path.
+    let mut coloured = Config::default();
+    coloured.apollo.ui.tab_style.inactive.fg = Some("#928374".into());
+    let got = combining_tab_capture(|| ClientShellConfig::from_config_for(&coloured, true));
+    let want = std::fs::read_to_string(fixture_path("v095_combining_tab.txt")).unwrap();
+    let symbols = |capture: &str| {
+        capture
+            .lines()
+            .map(|line| line.split('|').next().unwrap_or("").to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(symbols(&got), symbols(&want), "same cells and hits");
+}

@@ -22,6 +22,45 @@ use crate::protocol::{
 
 const ICON_FALLBACK_KEY: &str = "default";
 
+/// Most cells a cap, separator, zoom text, icon or pill text takes.
+pub(crate) const MAX_PART_CELLS: u16 = 64;
+/// Most cells a label template takes.
+const MAX_TEMPLATE_CELLS: u16 = 256;
+
+/// Cells `text` takes when drawn: the sum over its graphemes, skipping
+/// control and zero-width ones, as ratatui's `Buffer::set_stringn` draws.
+pub(crate) fn cell_width(text: &str) -> u16 {
+    use unicode_segmentation::UnicodeSegmentation;
+    text.graphemes(true)
+        .filter(|grapheme| !grapheme.contains(char::is_control))
+        .fold(0u16, |width, grapheme| {
+            width.saturating_add(grapheme_width(grapheme))
+        })
+}
+
+fn grapheme_width(grapheme: &str) -> u16 {
+    u16::try_from(unicode_width::UnicodeWidthStr::width(grapheme)).unwrap_or(u16::MAX)
+}
+
+/// `text` cut to `max` cells (and a sane byte length), with a warning when
+/// it was longer; `key` names the config key.
+pub(crate) fn clamp_cells(text: &str, max: u16, key: &str) -> String {
+    let max_bytes = usize::from(max).saturating_mul(16);
+    if cell_width(text) <= max && text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    tracing::warn!(key, max, "[apollo.ui] value is too wide; truncated");
+    let mut clamped = truncate_to_width(text, max);
+    if clamped.len() > max_bytes {
+        let mut end = max_bytes;
+        while !clamped.is_char_boundary(end) {
+            end -= 1;
+        }
+        clamped.truncate(end);
+    }
+    clamped
+}
+
 /// Parses an `[apollo.ui]` colour: `#rgb`, `#rrggbb`, `rgb(r, g, b)`, a
 /// colour name or a reset alias. Anything else, non-ASCII included, is `None`
 /// so the stock colour stays; this never slices inside a character.
@@ -145,7 +184,7 @@ impl FittedLabel {
 
     pub(crate) fn width(&self) -> u16 {
         self.pieces.iter().fold(0u16, |width, piece| {
-            width.saturating_add(super::render::display_width(&piece.text))
+            width.saturating_add(cell_width(&piece.text))
         })
     }
 
@@ -202,16 +241,29 @@ impl Default for TabLook {
 
 impl TabLook {
     pub(crate) fn from_ui(ui: &ApolloUiConfig) -> Self {
+        let part = |text: &str, key: &str| clamp_cells(text, MAX_PART_CELLS, key);
         Self {
-            label: ui.tab_label.clone(),
-            zoom_text: ui.tab_zoom_text.clone(),
-            icons: ui.tab_icons.clone(),
+            label: ui
+                .tab_label
+                .as_deref()
+                .map(|label| clamp_cells(label, MAX_TEMPLATE_CELLS, "apollo.ui.tab_label")),
+            zoom_text: part(&ui.tab_zoom_text, "apollo.ui.tab_zoom_text"),
+            icons: ui
+                .tab_icons
+                .iter()
+                .map(|(agent, icon)| (agent.clone(), part(icon, "apollo.ui.tab_icons")))
+                .collect(),
             active: TabLookStyle::from_config(&ui.tab_style.active),
             inactive: TabLookStyle::from_config(&ui.tab_style.inactive),
             activity: TabLookStyle::from_config(&ui.tab_style.activity),
             bell: TabLookStyle::from_config(&ui.tab_style.bell),
-            caps: ui.tab_caps.clone(),
-            separator: ui.tab_separator.clone(),
+            caps: ui.tab_caps.as_ref().map(|[left, right]| {
+                [
+                    part(left, "apollo.ui.tab_caps"),
+                    part(right, "apollo.ui.tab_caps"),
+                ]
+            }),
+            separator: part(&ui.tab_separator, "apollo.ui.tab_separator"),
             new_tab_button: ui.tab_bar_new_tab_button,
             home: local_home(),
             local: true,
@@ -232,12 +284,7 @@ impl TabLook {
     ) -> FittedLabel {
         let mut label = FittedLabel::default();
         let Some(template) = self.label.as_deref() else {
-            let stock = if tab.zoomed {
-                format!("{} Z", tab.label)
-            } else {
-                tab.label.clone()
-            };
-            label.push(&stock, PieceKind::Text);
+            label.push(&stock_label(tab), PieceKind::Text);
             return label;
         };
         let zoom = if tab.zoomed {
@@ -284,7 +331,7 @@ impl TabLook {
             .pieces
             .iter_mut()
             .find(|piece| piece.kind == PieceKind::Name)?;
-        let other = width - super::render::display_width(&name.text);
+        let other = width.saturating_sub(cell_width(&name.text));
         let room = max.checked_sub(other)?.checked_sub(1)?;
         name.text = format!("{}…", truncate_to_width(&name.text, room));
         Some(label)
@@ -325,11 +372,13 @@ impl TabLook {
     /// Cells the tab takes, caps included. A template label takes exactly its
     /// display width (at least one cell); the stock label keeps its padding.
     pub(super) fn width(&self, tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> u16 {
-        let label = self.pieces(tab, snapshot).width();
         let body = if self.label.is_some() {
-            label.max(1)
+            self.pieces(tab, snapshot).width().max(1)
         } else {
-            label.saturating_add(4).max(super::MIN_TAB_WIDTH)
+            // The v0.9.5 width, measured as upstream measures it.
+            super::render::display_width(&stock_label(tab))
+                .saturating_add(4)
+                .max(super::MIN_TAB_WIDTH)
         };
         let (left, right) = self.cap_widths();
         body.saturating_add(left).saturating_add(right)
@@ -338,11 +387,14 @@ impl TabLook {
     /// Display widths of the left and right caps; zero without caps.
     pub(super) fn cap_widths(&self) -> (u16, u16) {
         self.caps.as_ref().map_or((0, 0), |[left, right]| {
-            (
-                super::render::display_width(left),
-                super::render::display_width(right),
-            )
+            (cell_width(left), cell_width(right))
         })
+    }
+
+    /// Whether the tabs take an apollo shape (a template or caps). Colours
+    /// alone keep the stock geometry and drawing path.
+    pub(super) fn shaped(&self) -> bool {
+        self.label.is_some() || self.caps.is_some()
     }
 
     /// Active wins; otherwise bell over activity over inactive. Each unset
@@ -408,6 +460,15 @@ pub(crate) fn tab_agent<'a>(
         return agent_of(&focused.pane_id);
     }
     panes.find_map(|pane| agent_of(&pane.pane_id))
+}
+
+/// The v0.9.5 tab label.
+pub(super) fn stock_label(tab: &ClientShellTab) -> String {
+    if tab.zoomed {
+        format!("{} Z", tab.label)
+    } else {
+        tab.label.clone()
+    }
 }
 
 /// The v0.9.5 tab colours.
@@ -513,17 +574,35 @@ fn workspace_name(
         .unwrap_or_else(|| workspace.label.clone())
 }
 
-/// The last folder of a path (`/` or `\`), `~` at home (any case on a
-/// Windows path); `None` for an empty path or the root.
+/// Whether `path` is Windows-shaped: a drive letter (`C:`) or a UNC
+/// prefix (`\\`). Only those split on `\`.
+fn windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with("\\\\")
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+}
+
+/// The last folder of a path, `~` at home (any case on a Windows path), `/`
+/// for the POSIX root; `None` for an empty path. POSIX paths split on `/`
+/// only, so `a\b` is one folder name there.
 pub(crate) fn folder_name(cwd: &str, home: Option<&str>) -> Option<String> {
-    let trim = |value: &str| value.trim_end_matches(['/', '\\']).to_owned();
+    if cwd.is_empty() {
+        return None;
+    }
+    let windows = windows_path(cwd);
+    let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+    let trim = |value: &str| {
+        let trimmed = value.trim_end_matches(separators);
+        if trimmed.is_empty() && !value.is_empty() && !windows {
+            "/".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    };
     let path = trim(cwd);
     if path.is_empty() {
         return None;
     }
-    let bytes = path.as_bytes();
-    let windows = path.contains('\\')
-        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':');
     if let Some(home) = home.map(trim).filter(|home| !home.is_empty()) {
         let at_home = if windows {
             path.eq_ignore_ascii_case(&home)
@@ -534,22 +613,34 @@ pub(crate) fn folder_name(cwd: &str, home: Option<&str>) -> Option<String> {
             return Some("~".to_owned());
         }
     }
-    path.rsplit(['/', '\\'])
+    if path == "/" {
+        return Some(path);
+    }
+    path.rsplit(separators)
         .next()
         .filter(|name| !name.is_empty())
         .map(str::to_owned)
 }
 
-/// The longest prefix of `text` that fits in `max` cells.
+/// The longest prefix of `text` that fits in `max` cells, cut between
+/// graphemes and measured as the drawer measures them (see [`cell_width`]).
 pub(crate) fn truncate_to_width(text: &str, max: u16) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
     let mut width = 0u16;
-    text.chars()
-        .take_while(|c| {
-            let cell = unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0) as u16;
-            width = width.saturating_add(cell);
-            width <= max
-        })
-        .collect()
+    let mut out = String::new();
+    for grapheme in text.graphemes(true) {
+        let cells = if grapheme.contains(char::is_control) {
+            0
+        } else {
+            grapheme_width(grapheme)
+        };
+        if width.saturating_add(cells) > max {
+            break;
+        }
+        width = width.saturating_add(cells);
+        out.push_str(grapheme);
+    }
+    out
 }
 
 /// Expands each token in one left-to-right pass into `out`, so a value that
