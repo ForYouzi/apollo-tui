@@ -14,7 +14,11 @@ pub(super) fn apply_reload(
 ) -> Result<(), ClientError> {
     let previous_mouse_capture = state.shell_mouse_capture_preference;
     let mut mouse_capture = previous_mouse_capture;
-    reload_local_client_config(
+    // One read of the config file serves both the client settings and the shell
+    // (and its [apollo] banner check), so they can never see different files.
+    let reloaded = crate::config::load_live_config_with_apollo_banner();
+    apply_local_client_config(
+        &reloaded.0,
         &mut state.sound_config,
         &mut state.redraw_on_focus_gained,
         &mut state.draw_host_cursor,
@@ -54,7 +58,7 @@ pub(super) fn apply_reload(
     let pixel_mouse_available = state.pixel_mouse_available();
     let (frame, resize) = if let Some(shell) = state.shell.as_mut() {
         let previous_size = shell.surface_size(state.reported_size.0, state.reported_size.1);
-        shell.reload_client_config();
+        shell.apply_reloaded_client_config(reloaded);
         let next_size = shell.surface_size(state.reported_size.0, state.reported_size.1);
         let resize = (previous_size != next_size).then(|| {
             shell.invalidate_pane_surface();
@@ -90,6 +94,7 @@ pub(super) fn apply_reload(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn reload_local_client_config(
     sound_config: &mut crate::config::SoundConfig,
     redraw_on_focus_gained: &mut bool,
@@ -100,7 +105,28 @@ pub(super) fn reload_local_client_config(
     )>,
     mouse_capture: &mut bool,
 ) {
-    match crate::config::load_live_config() {
+    apply_local_client_config(
+        &crate::config::load_live_config(),
+        sound_config,
+        redraw_on_focus_gained,
+        draw_host_cursor,
+        remote_image_paste_key,
+        mouse_capture,
+    );
+}
+
+pub(super) fn apply_local_client_config(
+    loaded: &Result<crate::config::LoadedConfig, Vec<String>>,
+    sound_config: &mut crate::config::SoundConfig,
+    redraw_on_focus_gained: &mut bool,
+    draw_host_cursor: &mut bool,
+    remote_image_paste_key: &mut Option<(
+        crossterm::event::KeyCode,
+        crossterm::event::KeyModifiers,
+    )>,
+    mouse_capture: &mut bool,
+) {
+    match loaded {
         Ok(loaded) => {
             let invalid_section = |section: &str| {
                 loaded

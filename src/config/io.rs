@@ -119,7 +119,15 @@ fn normalize_utf8_bom(content: &str) -> String {
     normalized
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Config-file reads on this thread, so tests can prove one reload reads once.
+    pub(crate) static CONFIG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn read_optional_config(path: &Path) -> std::io::Result<Option<String>> {
+    #[cfg(test)]
+    CONFIG_READS.with(|reads| reads.set(reads.get() + 1));
     match std::fs::read_to_string(path) {
         Ok(content) => Ok(Some(normalize_utf8_bom(&content))),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
