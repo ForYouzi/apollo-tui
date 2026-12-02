@@ -27,6 +27,9 @@ mod frame_output;
 #[cfg(test)]
 mod frame_output_tests;
 mod handshake;
+// shortcut: host links are wired into the frame writer in T10; drop this allow there.
+#[cfg_attr(not(test), allow(dead_code))]
+mod host_links;
 mod image_files;
 mod input;
 mod loop_config;
