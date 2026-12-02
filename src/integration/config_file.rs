@@ -41,16 +41,25 @@ fn reject_hard_links(path: &Path) -> io::Result<()> {
 
 // Unlike canonicalize, this also follows dangling symlinks on a first install.
 pub(crate) fn resolve_target(path: &Path) -> io::Result<PathBuf> {
+    let mut chain = resolve_target_chain(path)?;
+    Ok(chain.pop().unwrap_or_else(|| path.to_path_buf()))
+}
+
+/// Every path a write at `path` passes through: `path`, each symlink hop
+/// (relative to its link's parent), and last the file the write reaches.
+pub(crate) fn resolve_target_chain(path: &Path) -> io::Result<Vec<PathBuf>> {
     let mut current = path.to_path_buf();
+    let mut chain = Vec::new();
     for _ in 0..40 {
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 let link = fs::read_link(&current)?;
-                current = if link.is_absolute() {
+                let next = if link.is_absolute() {
                     link
                 } else {
                     current.parent().unwrap_or(Path::new(".")).join(link)
                 };
+                chain.push(std::mem::replace(&mut current, next));
             }
             Ok(metadata) if !metadata.is_file() => {
                 return Err(io::Error::other(format!(
@@ -58,8 +67,14 @@ pub(crate) fn resolve_target(path: &Path) -> io::Result<PathBuf> {
                     path.display()
                 )));
             }
-            Ok(_) => return Ok(current),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(current),
+            Ok(_) => {
+                chain.push(current);
+                return Ok(chain);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                chain.push(current);
+                return Ok(chain);
+            }
             Err(error) => return Err(error),
         }
     }

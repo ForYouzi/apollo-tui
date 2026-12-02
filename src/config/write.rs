@@ -47,15 +47,16 @@ impl ConfigEdit<'_> {
 }
 
 /// Updates apollo's overlay config at `path`. The symlink chain is resolved
-/// first and the guard runs on its end, so no write reaches herdr's base or
-/// roots. The new text is staged beside the real file, then renamed over it,
-/// so a link at `path` stays a link.
+/// first and the guard runs on every hop and on its end, so no write reaches
+/// herdr's base or roots. The new text is staged beside the real file, then
+/// renamed over it, so a link at `path` stays a link.
 pub(crate) fn update_file_at(
     path: &std::path::Path,
     description: &str,
     update: impl FnOnce(&str) -> Result<String, String>,
 ) -> Result<(), String> {
     let target = super::layers::overlay_write_target(path)?;
+    refuse_read_only(&target, description)?;
     let content = match super::io::read_optional_config(&target) {
         Ok(Some(content)) => content,
         Ok(None) => String::new(),
@@ -70,9 +71,25 @@ pub(crate) fn update_file_at(
         .map_err(|error| format!("failed to save {description}: {error}"))
 }
 
+/// A rename in a writable dir would replace a write-protected file, so an
+/// existing target must be writable by us. Opening it to write changes
+/// nothing.
+fn refuse_read_only(target: &std::path::Path, description: &str) -> Result<(), String> {
+    match std::fs::OpenOptions::new().write(true).open(target) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(format!(
+            "refusing to save {description}: {} is read-only",
+            target.display()
+        )),
+        Err(error) => Err(format!("failed to save {description}: {error}")),
+    }
+}
+
 static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Writes a temp file in `target`'s dir, then replaces `target` with it.
+/// Writes a temp file in `target`'s dir, then replaces `target` with it. On
+/// failure the temp file is removed; a failed removal is reported too.
 fn replace_contents(target: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let parent = target
@@ -106,14 +123,72 @@ fn replace_contents(target: &std::path::Path, contents: &[u8]) -> std::io::Resul
             drop(file);
             crate::platform::replace_file(&temporary, target)
         })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-        }
-        return written;
+        return written.map_err(|error| match std::fs::remove_file(&temporary) {
+            Ok(()) => error,
+            Err(cleanup) if cleanup.kind() == std::io::ErrorKind::NotFound => error,
+            Err(cleanup) => std::io::Error::new(
+                error.kind(),
+                format!(
+                    "{error}; also failed to remove {}: {cleanup}",
+                    temporary.display()
+                ),
+            ),
+        });
     }
     Err(std::io::Error::new(
         std::io::ErrorKind::AlreadyExists,
         "could not allocate a unique config temporary file",
+    ))
+}
+
+/// Creates a new backup file at `path`, or at `path.N` when that name is
+/// taken. The file is created exclusively, so a link pre-placed at a name is
+/// never followed, and every name is guarded like an overlay write.
+pub(crate) fn write_new_backup(
+    path: &std::path::Path,
+    contents: &[u8],
+) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("backup path {} has no file name", path.display()))?
+        .to_string_lossy()
+        .into_owned();
+    for attempt in 0..100 {
+        let candidate = if attempt == 0 {
+            path.to_path_buf()
+        } else {
+            path.with_file_name(format!("{name}.{attempt}"))
+        };
+        super::layers::refuse_backup_location(&candidate)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&candidate) {
+            Ok(mut file) => {
+                file.write_all(contents)
+                    .and_then(|()| file.sync_all())
+                    .map_err(|error| {
+                        format!("failed to write backup {}: {error}", candidate.display())
+                    })?;
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "failed to create backup {}: {error}",
+                    candidate.display()
+                ))
+            }
+        }
+    }
+    Err(format!(
+        "could not find a free backup name next to {}",
+        path.display()
     ))
 }
 

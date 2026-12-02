@@ -20,18 +20,28 @@ pub(crate) struct LayerReport {
     pub(crate) name: &'static str,
     pub(crate) path: PathBuf,
     pub(crate) state: LayerState,
+    /// This layer's own semantic problems, checked as if it stood alone.
+    pub(crate) diagnostics: Vec<String>,
 }
+
+/// serde key aliases in model.rs: (section, alias, canonical key). Each
+/// layer spells keys canonically before the merge, so an overlay key always
+/// replaces the base's whole alias group.
+pub(super) const KEY_ALIASES: &[(&str, &str, &str)] = &[
+    ("advanced", "scrollback_lines", "scrollback_limit_bytes"),
+    ("keys", "fullscreen", "zoom"),
+];
 
 /// herdr's config file, found as stock herdr finds it: `HERDR_CONFIG_PATH`,
 /// else `$XDG_CONFIG_HOME/herdr/config.toml`, else the platform config dir
-/// (`$HOME/.config/herdr` on unix, `%APPDATA%\\herdr` on Windows).
+/// (`$HOME/.config/herdr` on unix, `%APPDATA%\herdr` on Windows).
 pub(crate) fn base_config_path() -> PathBuf {
     if let Ok(path) = std::env::var(super::BASE_CONFIG_PATH_ENV_VAR) {
         let path = PathBuf::from(path);
         // Unit tests never read the developer's real herdr config.
-        #[cfg(all(test, not(windows)))]
+        #[cfg(test)]
         if !super::io::is_test_temp(&path) {
-            return std::env::temp_dir().join("herdr/config.toml");
+            return super::io::test_base_fallback_dir().join("config.toml");
         }
         return path;
     }
@@ -45,13 +55,19 @@ fn layer_paths() -> [(&'static str, PathBuf); 2] {
     ]
 }
 
+/// One layer, loaded and checked on its own.
+struct Layer {
+    table: toml::Table,
+    /// Unknown keys and sections.
+    diagnostics: Vec<String>,
+    /// Semantic problems of this layer alone.
+    semantic: Vec<String>,
+}
+
 /// One layer read, parsed, validated and rebased on its own. `Ok(None)` when
-/// the file is missing; `Err` names the file. Reading never writes anything.
-fn read_layer(name: &str, path: &Path) -> Result<Option<(toml::Table, Vec<String>)>, String> {
-    if name == "overlay" {
-        // The overlay is the file apollo writes, so it may not be herdr's.
-        super::refuse_stock_target(path).map_err(|err| format!("config refused: {err}"))?;
-    }
+/// the file is missing; `Err` names the file. Reading runs no write guard and
+/// never writes anything.
+fn read_layer(path: &Path) -> Result<Option<Layer>, String> {
     let content = match super::io::read_optional_config(path) {
         Ok(Some(content)) => content,
         Ok(None) => return Ok(None),
@@ -62,8 +78,28 @@ fn read_layer(name: &str, path: &Path) -> Result<Option<(toml::Table, Vec<String
     // shortcut: unknown-key diagnostics name the key, not the layer file.
     let diagnostics = super::io::layer_diagnostics(&content).map_err(|err| parse_error(&err))?;
     let mut table: toml::Table = content.parse().map_err(|err| parse_error(&err))?;
-    rebase(&mut table, path.parent().unwrap_or(Path::new("")));
-    Ok(Some((table, diagnostics)))
+    rebase(&mut table, &layer_dir(path));
+    normalize_aliases(&mut table);
+    let semantic = toml::Value::Table(table.clone())
+        .try_into::<Config>()
+        .map_err(|err| parse_error(&err))?
+        .collect_diagnostics();
+    Ok(Some(Layer {
+        table,
+        diagnostics,
+        semantic,
+    }))
+}
+
+/// The absolute dir a layer's relative paths are relative to.
+fn layer_dir(path: &Path) -> PathBuf {
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    std::fs::canonicalize(&dir)
+        .or_else(|_| std::path::absolute(&dir))
+        .unwrap_or(dir)
 }
 
 /// Startup config plus each layer's state, for `config check`. A broken layer
@@ -71,24 +107,21 @@ fn read_layer(name: &str, path: &Path) -> Result<Option<(toml::Table, Vec<String
 pub(crate) fn load_with_layers() -> (LoadedConfig, Vec<LayerReport>) {
     let read: Vec<_> = layer_paths()
         .into_iter()
-        .map(|(name, path)| {
-            let result = read_layer(name, &path);
-            (name, path, result)
-        })
+        .map(|(name, path)| (name, read_layer(&path), path))
         .collect();
     let any_ok = read
         .iter()
-        .any(|(_, _, result)| matches!(result, Ok(Some(_))));
+        .any(|(_, result, _)| matches!(result, Ok(Some(_))));
     let mut merged = toml::Table::new();
     let mut diagnostics = Vec::new();
     let mut reports = Vec::new();
-    for (name, path, result) in read {
-        let state = match result {
-            Ok(None) => LayerState::Missing,
-            Ok(Some((table, layer_diagnostics))) => {
-                merge(&mut merged, table);
-                diagnostics.extend(layer_diagnostics);
-                LayerState::Ok
+    for (name, result, path) in read {
+        let (state, layer_diagnostics) = match result {
+            Ok(None) => (LayerState::Missing, Vec::new()),
+            Ok(Some(layer)) => {
+                merge(&mut merged, layer.table);
+                diagnostics.extend(layer.diagnostics);
+                (LayerState::Ok, layer.semantic)
             }
             Err(err) => {
                 warn!(layer = name, err = %err, "config layer skipped");
@@ -99,10 +132,15 @@ pub(crate) fn load_with_layers() -> (LoadedConfig, Vec<LayerReport>) {
                 };
                 let diagnostic = format!("{err}; {impact}");
                 diagnostics.push(diagnostic.clone());
-                LayerState::Broken(diagnostic)
+                (LayerState::Broken(diagnostic), Vec::new())
             }
         };
-        reports.push(LayerReport { name, path, state });
+        reports.push(LayerReport {
+            name,
+            path,
+            state,
+            diagnostics: layer_diagnostics,
+        });
     }
     let config = match toml::Value::Table(merged).try_into::<Config>() {
         Ok(config) => config,
@@ -129,10 +167,10 @@ pub(crate) fn load_merged() -> LoadedConfig {
 pub(crate) fn load_live_merged() -> Result<LoadedConfig, Vec<String>> {
     let mut merged = toml::Table::new();
     let mut errors = Vec::new();
-    for (name, path) in layer_paths() {
-        match read_layer(name, &path) {
+    for (_, path) in layer_paths() {
+        match read_layer(&path) {
             Ok(None) => {}
-            Ok(Some((table, _))) => merge(&mut merged, table),
+            Ok(Some(layer)) => merge(&mut merged, layer.table),
             Err(err) => errors.push(format!("{err}; keeping current config")),
         }
     }
@@ -152,64 +190,127 @@ pub(crate) fn guard_overlay_write(path: &Path) -> Result<(), String> {
 // shortcut: check-then-write is not atomic; a link swapped in between is not
 // caught. Single-user trust, as the T2 root guard documents.
 pub(super) fn overlay_write_target(path: &Path) -> Result<PathBuf, String> {
-    let target = crate::integration::resolve_config_target(path)
+    let chain = crate::integration::resolve_config_target_chain(path)
         .map_err(|err| format!("failed to read config {}: {err}", path.display()))?;
-    for candidate in [path, target.as_path()] {
-        super::refuse_stock_target(candidate).map_err(|err| err.to_string())?;
+    let target = chain.last().cloned().unwrap_or_else(|| path.to_path_buf());
+    // The path itself and every link on the way, not only where they lead.
+    for entry in &chain {
+        refuse_stock_location(entry)?;
     }
-    let base = base_config_path();
-    let base_target =
-        crate::integration::resolve_config_target(&base).unwrap_or_else(|_| base.clone());
-    if same_file(&target, &base_target) {
+    super::refuse_stock_target(&target).map_err(|err| err.to_string())?;
+    refuse_base(path, &target, real_location(&target))?;
+    Ok(target)
+}
+
+/// Errors unless a new backup file may be created at `path` itself. The
+/// caller creates it exclusively, so no link at `path` is ever followed.
+pub(super) fn refuse_backup_location(path: &Path) -> Result<(), String> {
+    refuse_stock_location(path)?;
+    refuse_base(path, path, entry_location(path))
+}
+
+/// Errors when the entry `path` sits in herdr's roots, lexically or through
+/// its real parent dir. A link at `path` itself is not followed.
+fn refuse_stock_location(path: &Path) -> Result<(), String> {
+    super::io::refuse_stock_entry(path).map_err(|err| err.to_string())?;
+    let lexical = absolute(path);
+    if super::io::stock_roots()
+        .iter()
+        .any(|root| path_within(&lexical, &absolute(root)))
+    {
         return Err(format!(
-            "refusing to write {}: it is herdr's base config {}, which apollo only reads",
+            "{} is in herdr's own directory; refusing",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Errors when `location`, the real place a write at `path` lands, is
+/// herdr's base or inside it (whether the base exists or not), or when
+/// `target` is the base file through a hard link.
+fn refuse_base(path: &Path, target: &Path, location: PathBuf) -> Result<(), String> {
+    let base = base_config_path();
+    let base_target = crate::integration::resolve_config_target_chain(&base)
+        .ok()
+        .and_then(|mut chain| chain.pop())
+        .unwrap_or_else(|| base.clone());
+    let within = [&base, &base_target]
+        .into_iter()
+        .any(|base| path_within(&location, &real_location(base)));
+    if within || same_existing_file(target, &base_target) {
+        return Err(format!(
+            "refusing to write {}: it is, or is inside, herdr's base config {}, which apollo only reads",
             path.display(),
             base.display()
         ));
     }
-    Ok(target)
+    Ok(())
 }
 
-/// Same file when both exist (same device and inode); else the same location
-/// (real parent dir plus file name).
-fn same_file(a: &Path, b: &Path) -> bool {
-    if let (Ok(left), Ok(right)) = (std::fs::metadata(a), std::fs::metadata(b)) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            return (left.dev(), left.ino()) == (right.dev(), right.ino());
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (left, right);
-            // shortcut: no portable file id on Windows. A hard-linked overlay
-            // cannot be told apart from the base, so any file with more than
-            // one link counts as the base.
-            if !matches!(crate::platform::config_file_link_count(a), Ok(1)) {
-                return true;
-            }
-            return matches!(
+/// Same existing file: same device and inode.
+fn same_existing_file(a: &Path, b: &Path) -> bool {
+    let (Ok(left), Ok(right)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (left.dev(), left.ino()) == (right.dev(), right.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (left, right);
+        // shortcut: no portable file id on Windows. A hard-linked overlay
+        // cannot be told apart from the base, so any file with more than
+        // one link counts as the base.
+        !matches!(crate::platform::config_file_link_count(a), Ok(1))
+            || matches!(
                 (std::fs::canonicalize(a), std::fs::canonicalize(b)),
                 (Ok(left), Ok(right)) if left == right
-            );
-        }
+            )
     }
-    real_location(a) == real_location(b)
 }
 
-#[cfg(unix)]
-fn real_location(path: &Path) -> PathBuf {
-    super::io::resolve_path(path, 0).map_or_else(|| path.to_path_buf(), |(real, _)| real)
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-#[cfg(not(unix))]
+/// Where `path` really is: existing parts and links resolved, missing tail
+/// kept.
 fn real_location(path: &Path) -> PathBuf {
-    path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .and_then(|parent| std::fs::canonicalize(parent).ok())
-        .zip(path.file_name())
-        .map(|(parent, name)| parent.join(name))
-        .unwrap_or_else(|| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
+    super::io::real_path(path).unwrap_or_else(|| absolute(path))
+}
+
+/// Where the entry `path` itself is: its real parent dir plus its name.
+fn entry_location(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => real_location(parent).join(name),
+        _ => real_location(path),
+    }
+}
+
+/// Filesystems that ignore case by default: APFS/HFS+ and NTFS.
+// shortcut: macOS and Windows always fold case, even on a case-sensitive
+// volume. That can only refuse more, never write herdr's file.
+const CASE_INSENSITIVE: bool = cfg!(any(target_os = "macos", windows));
+
+/// Whether `inner` is `outer` or below it, component by component.
+fn path_within(inner: &Path, outer: &Path) -> bool {
+    let key = |path: &Path| -> Vec<String> {
+        path.components()
+            .map(|part| {
+                let part = part.as_os_str().to_string_lossy();
+                if CASE_INSENSITIVE {
+                    part.to_lowercase()
+                } else {
+                    part.into_owned()
+                }
+            })
+            .collect()
+    };
+    let (inner, outer) = (key(inner), key(outer));
+    inner.len() >= outer.len() && inner[..outer.len()] == outer[..]
 }
 
 /// Overlay wins: tables merge key by key; anything else replaces.
@@ -226,7 +327,23 @@ fn merge(base: &mut toml::Table, over: toml::Table) {
     }
 }
 
-/// Makes a layer's relative paths relative to that layer's own dir.
+/// Spells each aliased key by its canonical name. A layer that used both
+/// spellings already failed validation on its own.
+fn normalize_aliases(table: &mut toml::Table) {
+    for (section, alias, canonical) in KEY_ALIASES {
+        let Some(section) = table.get_mut(*section).and_then(toml::Value::as_table_mut) else {
+            continue;
+        };
+        if section.contains_key(*canonical) {
+            continue;
+        }
+        if let Some(value) = section.remove(*alias) {
+            section.insert((*canonical).to_string(), value);
+        }
+    }
+}
+
+/// Makes a layer's relative paths absolute under that layer's own dir.
 fn rebase(table: &mut toml::Table, dir: &Path) {
     let rebase_value = |value: &mut toml::Value| {
         if let toml::Value::String(text) = value {
@@ -255,386 +372,4 @@ fn rebase(table: &mut toml::Table, dir: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[cfg(unix)]
-    use crate::config::{
-        config_path, test_config_env_lock, write_edit, ConfigEdit, TempAppRoot, TestEnv,
-        ToastDelivery, BASE_CONFIG_PATH_ENV_VAR, CONFIG_PATH_ENV_VAR,
-    };
-
-    fn table(text: &str) -> toml::Table {
-        text.parse().unwrap()
-    }
-
-    #[test]
-    fn merge_nested_tables_arrays_and_scalars_replace() {
-        let mut base = table("a = 1\narr = [1, 2]\n[s]\nq = 1\n[t]\nx = 1\ny = 1\n[t.n]\nk = 1\n");
-        let over = table("arr = [3]\ns = 5\n[t]\ny = 2\n[t.n]\nj = 2\n");
-        merge(&mut base, over);
-        assert_eq!(
-            base,
-            table("a = 1\narr = [3]\ns = 5\n[t]\nx = 1\ny = 2\n[t.n]\nk = 1\nj = 2\n")
-        );
-    }
-
-    /// Layer paths under a fresh app root; env restored on drop.
-    #[cfg(unix)]
-    struct Layers {
-        _env: TestEnv,
-        root: TempAppRoot,
-        base: PathBuf,
-        overlay: PathBuf,
-    }
-
-    #[cfg(unix)]
-    impl Layers {
-        fn new(name: &str) -> Self {
-            let root = TempAppRoot::new(name);
-            let base = root.root.join("b/config.toml");
-            let overlay = root.root.join("o/config.toml");
-            let env = TestEnv::set(&[
-                (BASE_CONFIG_PATH_ENV_VAR, Some(base.as_os_str())),
-                (CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str())),
-            ]);
-            Self {
-                _env: env,
-                root,
-                base,
-                overlay,
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    fn write(path: &Path, text: &str) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-
-    #[cfg(unix)]
-    fn running_as_root() -> bool {
-        // SAFETY: geteuid has no preconditions.
-        unsafe { libc::geteuid() == 0 }
-    }
-
-    #[cfg(unix)]
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Case {
-        Missing,
-        Malformed,
-        Unreadable,
-        WrongType,
-    }
-
-    #[cfg(unix)]
-    fn write_case(path: &Path, case: Case) {
-        use std::os::unix::fs::PermissionsExt;
-        match case {
-            Case::Missing => {}
-            Case::Malformed => write(path, "[ui\nconfirm_close = false\n"),
-            Case::Unreadable => {
-                write(path, "[ui]\nconfirm_close = false\n");
-                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
-            }
-            Case::WrongType => write(path, "[ui]\nmouse_capture = \"x\"\n"),
-        }
-    }
-
-    #[cfg(unix)]
-    const BASE_GOOD: &str = "[ui]\nconfirm_close = false\n";
-    #[cfg(unix)]
-    const OVERLAY_GOOD: &str = "[ui]\nprompt_new_workspace_name = true\n";
-
-    #[cfg(unix)]
-    #[test]
-    fn layer_failure_matrix() {
-        let _guard = test_config_env_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        for broken_base in [true, false] {
-            for case in [
-                Case::Missing,
-                Case::Malformed,
-                Case::Unreadable,
-                Case::WrongType,
-            ] {
-                if case == Case::Unreadable && running_as_root() {
-                    continue;
-                }
-                let layers = Layers::new("matrix");
-                let (broken, good, good_text) = if broken_base {
-                    (&layers.base, &layers.overlay, OVERLAY_GOOD)
-                } else {
-                    (&layers.overlay, &layers.base, BASE_GOOD)
-                };
-                write(good, good_text);
-                write_case(broken, case);
-                let label = format!("broken {} {case:?}", broken.display());
-
-                let startup = load_merged();
-                if broken_base {
-                    assert!(startup.config.ui.prompt_new_workspace_name, "{label}");
-                    assert!(startup.config.ui.confirm_close, "{label}");
-                } else {
-                    assert!(!startup.config.ui.confirm_close, "{label}");
-                    assert!(!startup.config.ui.prompt_new_workspace_name, "{label}");
-                }
-                assert!(startup.config.ui.mouse_capture, "{label}");
-                let names_file =
-                    |diagnostic: &String| diagnostic.contains(&broken.display().to_string());
-                if case == Case::Missing {
-                    assert!(
-                        startup.diagnostics.is_empty(),
-                        "{label}: {:?}",
-                        startup.diagnostics
-                    );
-                } else {
-                    assert!(
-                        startup.diagnostics.iter().any(names_file),
-                        "{label}: {:?}",
-                        startup.diagnostics
-                    );
-                }
-
-                match (case, load_live_merged()) {
-                    (Case::Missing, Ok(loaded)) => {
-                        assert_eq!(
-                            loaded.config.ui.prompt_new_workspace_name, broken_base,
-                            "{label}"
-                        );
-                        assert_eq!(loaded.config.ui.confirm_close, broken_base, "{label}");
-                    }
-                    (Case::Missing, Err(err)) => panic!("{label}: {err:?}"),
-                    (_, Ok(_)) => panic!("{label}: reload must keep the current config"),
-                    (_, Err(err)) => assert!(
-                        err.iter().any(|diagnostic| names_file(diagnostic)
-                            && diagnostic.contains("keeping current config")),
-                        "{label}: {err:?}"
-                    ),
-                }
-            }
-        }
-
-        let layers = Layers::new("matrix-both");
-        write_case(&layers.base, Case::Malformed);
-        write_case(&layers.overlay, Case::WrongType);
-        let startup = load_merged();
-        assert!(startup.config.ui.confirm_close);
-        assert!(!startup.config.ui.prompt_new_workspace_name);
-        assert!(startup.config.ui.mouse_capture);
-        for path in [&layers.base, &layers.overlay] {
-            assert!(
-                startup
-                    .diagnostics
-                    .iter()
-                    .any(|diagnostic| diagnostic.contains(&path.display().to_string())),
-                "{}: {:?}",
-                path.display(),
-                startup.diagnostics
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn relative_paths_rebased_per_layer() {
-        let _guard = test_config_env_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let layers = Layers::new("rebase");
-        let base_dir = layers.base.parent().unwrap().to_path_buf();
-        let overlay_dir = layers.overlay.parent().unwrap().to_path_buf();
-        write(
-            &layers.base,
-            "[ui.sound]\npath = \"sounds/all.mp3\"\n[worktrees]\ndirectory = \"wt\"\n",
-        );
-        write(
-            &layers.overlay,
-            "[ui.sound]\ndone_path = \"done.mp3\"\nrequest_path = \"/abs/r.mp3\"\n",
-        );
-        for config in [load_merged().config, load_live_merged().unwrap().config] {
-            let sound = &config.ui.sound;
-            assert_eq!(sound.path, Some(base_dir.join("sounds/all.mp3")));
-            assert_eq!(sound.done_path, Some(overlay_dir.join("done.mp3")));
-            assert_eq!(sound.request_path, Some(PathBuf::from("/abs/r.mp3")));
-            assert_eq!(
-                PathBuf::from(&config.worktrees.directory),
-                base_dir.join("wt")
-            );
-        }
-
-        write(&layers.overlay, "[worktrees]\ndirectory = \"~/x\"\n");
-        assert_eq!(load_merged().config.worktrees.directory, "~/x");
-        assert_eq!(
-            load_live_merged().unwrap().config.worktrees.directory,
-            "~/x"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn default_paths_without_env() {
-        let _guard = test_config_env_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let root = TempAppRoot::new("defaults");
-        let _env = TestEnv::set(&[
-            (CONFIG_PATH_ENV_VAR, None),
-            (BASE_CONFIG_PATH_ENV_VAR, None),
-            ("XDG_CONFIG_HOME", None),
-            ("HOME", Some(root.root.as_os_str())),
-        ]);
-        assert_eq!(
-            base_config_path(),
-            root.root.join(".config/herdr/config.toml")
-        );
-        assert_eq!(
-            config_path(),
-            root.root.join(format!(
-                ".config/{}/config.toml",
-                crate::config::app_dir_name()
-            ))
-        );
-        assert!(crate::config::app_dir_name().starts_with("apollo"));
-    }
-
-    #[cfg(unix)]
-    fn identity(path: &Path) -> (u64, Vec<u8>) {
-        use std::os::unix::fs::MetadataExt;
-        (
-            std::fs::metadata(path).unwrap().ino(),
-            std::fs::read(path).unwrap(),
-        )
-    }
-
-    #[cfg(unix)]
-    fn save() -> Result<(), String> {
-        write_edit(ConfigEdit::ToastDelivery(ToastDelivery::Herdr))
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn write_guard_matrix() {
-        use std::os::unix::fs::symlink;
-        let _guard = test_config_env_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let layers = Layers::new("guard");
-        let root = layers.root.root.clone();
-        write(&layers.base, "[keys]\nprefix = \"ctrl+a\"\n");
-        let before = identity(&layers.base);
-
-        let link = root.join("o/link.toml");
-        let hard = root.join("o/hard.toml");
-        std::fs::create_dir_all(root.join("o")).unwrap();
-        symlink(&layers.base, &link).unwrap();
-        std::fs::hard_link(&layers.base, &hard).unwrap();
-        for overlay in [&layers.base, &link, &hard] {
-            let _env = TestEnv::set(&[(CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str()))]);
-            let err = save().unwrap_err();
-            assert!(err.contains("base"), "{}: {err}", overlay.display());
-            assert!(guard_overlay_write(overlay).is_err());
-            assert_eq!(identity(&layers.base), before, "{}", overlay.display());
-        }
-        assert!(std::fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-
-        // Both layers name the same missing file in a missing dir.
-        let same = root.join("none/config.toml");
-        {
-            let _env = TestEnv::set(&[
-                (CONFIG_PATH_ENV_VAR, Some(same.as_os_str())),
-                (BASE_CONFIG_PATH_ENV_VAR, Some(same.as_os_str())),
-            ]);
-            assert!(save().is_err());
-            assert!(!root.join("none").exists(), "nothing is created");
-        }
-
-        // A dangling chain whose end is the missing base path.
-        let missing_base = root.join("b2/config.toml");
-        let first = root.join("o/first.toml");
-        symlink("second.toml", &first).unwrap();
-        symlink(&missing_base, root.join("o/second.toml")).unwrap();
-        {
-            let _env = TestEnv::set(&[
-                (CONFIG_PATH_ENV_VAR, Some(first.as_os_str())),
-                (BASE_CONFIG_PATH_ENV_VAR, Some(missing_base.as_os_str())),
-            ]);
-            assert!(save().is_err());
-            assert!(!root.join("b2").exists(), "nothing is created");
-            assert!(std::fs::symlink_metadata(&first)
-                .unwrap()
-                .file_type()
-                .is_symlink());
-        }
-
-        // A first save creates a missing overlay.
-        let fresh = root.join("new/sub/config.toml");
-        {
-            let _env = TestEnv::set(&[(CONFIG_PATH_ENV_VAR, Some(fresh.as_os_str()))]);
-            save().unwrap();
-            let written = std::fs::read_to_string(&fresh).unwrap();
-            assert!(written.contains("delivery = \"herdr\""), "{written}");
-        }
-
-        // A save through an overlay symlink updates its target; the link stays.
-        let real = root.join("o2/real.toml");
-        let via = root.join("o2/config.toml");
-        write(&real, "onboarding = false\n");
-        symlink("real.toml", &via).unwrap();
-        {
-            let _env = TestEnv::set(&[(CONFIG_PATH_ENV_VAR, Some(via.as_os_str()))]);
-            save().unwrap();
-            let written = std::fs::read_to_string(&real).unwrap();
-            assert!(written.contains("onboarding = false"), "{written}");
-            assert!(written.contains("delivery = \"herdr\""), "{written}");
-            assert!(std::fs::symlink_metadata(&via)
-                .unwrap()
-                .file_type()
-                .is_symlink());
-        }
-        assert_eq!(identity(&layers.base), before);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn apollo_overlay_path_in_stock_root_is_refused() {
-        use std::os::unix::fs::symlink;
-        let _guard = test_config_env_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let root = TempAppRoot::new("stock-overlay");
-        let stock = root.root.join("config/herdr");
-        write(&stock.join("config.toml"), "[keys]\nprefix = \"ctrl+a\"\n");
-        let base_before = std::fs::read(stock.join("config.toml")).unwrap();
-        let inside = stock.join("apollo.toml");
-        let outside = root.root.join("o/config.toml");
-        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
-        symlink(stock.join("other.toml"), &outside).unwrap();
-
-        for overlay in [&inside, &outside] {
-            let _env = TestEnv::set(&[
-                (CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str())),
-                (BASE_CONFIG_PATH_ENV_VAR, None),
-            ]);
-            assert_eq!(base_config_path(), stock.join("config.toml"));
-            let err = save().unwrap_err();
-            assert!(err.contains("herdr"), "{}: {err}", overlay.display());
-            let (_, reports) = load_with_layers();
-            let report = reports.iter().find(|r| r.name == "overlay").unwrap();
-            assert!(
-                matches!(&report.state, LayerState::Broken(msg) if msg.contains("herdr")),
-                "{report:?}"
-            );
-        }
-        assert!(!inside.exists());
-        assert!(!stock.join("other.toml").exists());
-        assert_eq!(
-            std::fs::read(stock.join("config.toml")).unwrap(),
-            base_before
-        );
-    }
-}
+mod tests;

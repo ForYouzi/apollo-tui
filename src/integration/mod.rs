@@ -14,7 +14,7 @@ mod version;
 pub(crate) use actions::{
     install_experimental_letta, install_target, uninstall_experimental_letta, uninstall_target,
 };
-pub(crate) use config_file::resolve_target as resolve_config_target;
+pub(crate) use config_file::resolve_target_chain as resolve_config_target_chain;
 #[cfg(test)]
 pub(crate) use env::integration_env_lock;
 pub(crate) use env::{

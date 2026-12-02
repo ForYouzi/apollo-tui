@@ -31,18 +31,36 @@ pub fn config_dir() -> PathBuf {
 
 /// herdr's own config dir, found the way stock herdr finds it (release name).
 pub(super) fn herdr_config_dir() -> PathBuf {
-    // Unit tests never read the developer's real herdr config.
-    #[cfg(all(test, not(windows)))]
-    if std::env::var_os("XDG_CONFIG_HOME").is_some_and(|dir| !is_test_temp(Path::new(&dir))) {
-        return std::env::temp_dir().join("herdr");
+    let dir = config_dir_named("herdr");
+    // Unit tests never read the developer's real herdr config, on any OS.
+    #[cfg(test)]
+    if !is_test_temp(&dir) {
+        return test_base_fallback_dir();
     }
-    config_dir_named("herdr")
+    dir
 }
 
-/// A path under the temp dirs a unit test may own.
-#[cfg(all(test, not(windows)))]
+/// Where a unit test's base points when its env names no temp base.
+#[cfg(test)]
+pub(super) fn test_base_fallback_dir() -> PathBuf {
+    std::env::temp_dir().join("apollo-unit-no-herdr")
+}
+
+/// A path that really lies under the temp dirs a unit test may own: links
+/// are resolved first, so one pointing out of temp does not count.
+#[cfg(test)]
 pub(super) fn is_test_temp(path: &Path) -> bool {
-    path.starts_with("/tmp") || path.starts_with(std::env::temp_dir())
+    let Some(real) = real_path(path) else {
+        return false;
+    };
+    let temps = [
+        real_path(&std::env::temp_dir()),
+        cfg!(unix).then(|| real_path(Path::new("/tmp"))).flatten(),
+    ];
+    temps
+        .into_iter()
+        .flatten()
+        .any(|temp| real.starts_with(temp))
 }
 
 fn config_dir_named(name: &str) -> PathBuf {
@@ -153,23 +171,91 @@ pub(crate) fn ensure_private_roots() -> std::io::Result<()> {
 }
 
 /// herdr's own roots, matching its `platform_*_dir`: the XDG, home and
-/// temp-dir config and state dirs, release and dev.
-#[cfg(unix)]
-fn stock_roots() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let bases = [
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-        std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+/// temp-dir config and state dirs, release and dev; on Windows also the
+/// `%APPDATA%` and `%LOCALAPPDATA%` dirs.
+pub(super) fn stock_roots() -> Vec<PathBuf> {
+    let mut roots = stock_roots_for(
+        cfg!(windows),
+        &|key| std::env::var_os(key),
+        &std::env::temp_dir(),
+    );
+    roots.extend(["herdr", "herdr-dev"].map(config_dir_named));
+    roots
+}
+
+/// herdr's roots for the env `env` gives, as on Windows when `is_windows`.
+pub(super) fn stock_roots_for(
+    is_windows: bool,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    temp: &Path,
+) -> Vec<PathBuf> {
+    let var = |key: &str| env(key).map(PathBuf::from);
+    let home = var("HOME");
+    let mut bases = vec![
+        var("XDG_CONFIG_HOME"),
+        var("XDG_STATE_HOME"),
         home.as_ref().map(|home| home.join(".config")),
-        home.as_ref().map(|home| home.join(".local/state")),
+        home.as_ref().map(|home| home.join(".local").join("state")),
     ];
-    let temp = std::env::temp_dir();
+    if is_windows {
+        let profile = var("USERPROFILE");
+        bases.extend([
+            var("APPDATA"),
+            var("LOCALAPPDATA"),
+            profile
+                .as_ref()
+                .map(|profile| profile.join("AppData").join("Roaming")),
+            profile
+                .as_ref()
+                .map(|profile| profile.join("AppData").join("Local")),
+        ]);
+    }
     bases
         .into_iter()
         .flatten()
         .flat_map(|base| [base.join("herdr"), base.join("herdr-dev")])
         .chain(["herdr", "herdr-dev", "herdr-state", "herdr-dev-state"].map(|name| temp.join(name)))
         .collect()
+}
+
+/// Whether `path` really lies in one of `roots`. A path or root that cannot
+/// be resolved might be anywhere, so it counts as a match.
+pub(super) fn is_stock_among(path: &Path, roots: &[PathBuf]) -> bool {
+    real_path(path).is_none_or(|real| is_stock_real(&real, roots))
+}
+
+fn is_stock_real(real: &Path, roots: &[PathBuf]) -> bool {
+    roots
+        .iter()
+        .any(|stock| real_path(stock).is_none_or(|stock| real.starts_with(stock)))
+}
+
+/// The real path `path` names: existing parts resolved, dangling links
+/// followed, a missing tail appended. `None` when it cannot be judged.
+pub(super) fn real_path(path: &Path) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        resolve_path(path, 0).map(|(real, _)| real)
+    }
+    #[cfg(not(unix))]
+    {
+        let absolute = std::path::absolute(path).ok()?;
+        let mut tail = Vec::new();
+        let mut current = absolute.as_path();
+        loop {
+            match std::fs::canonicalize(current) {
+                Ok(mut real) => {
+                    real.extend(tail.iter().rev());
+                    return Some(real);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    tail.push(current.file_name()?.to_owned());
+                    current = current.parent()?;
+                }
+                Err(_) => return None,
+            }
+        }
+    }
 }
 
 /// The real path `path` names: existing parts resolved, dangling links
@@ -214,12 +300,9 @@ pub(super) fn resolve_path(path: &Path, depth: u8) -> Option<(PathBuf, bool)> {
 fn is_stock_path(real: &Path) -> bool {
     // A stock root that cannot be resolved (no permission, link loop) might be
     // anywhere, so it counts as a match.
-    stock_roots()
-        .iter()
-        .any(|stock| resolve_path(stock, 0).is_none_or(|(stock, _)| real.starts_with(stock)))
+    is_stock_real(real, &stock_roots())
 }
 
-#[cfg(unix)]
 fn refuse_herdr(path: &Path) -> std::io::Error {
     std::io::Error::other(format!(
         "{} resolves to herdr's own directory; refusing",
@@ -239,17 +322,25 @@ pub(crate) fn refuse_stock_alias(dir: &Path) -> std::io::Result<()> {
 
 /// Errors when the file a write, bind or connect at `path` would reach is in
 /// herdr's roots. Dangling links are followed, as a save through them would be.
-#[cfg(unix)]
 pub(crate) fn refuse_stock_target(path: &Path) -> std::io::Result<()> {
-    match resolve_path(path, 0) {
-        Some((real, _)) if !is_stock_path(&real) => Ok(()),
-        _ => Err(refuse_herdr(path)),
+    if is_stock_among(path, &stock_roots()) {
+        Err(refuse_herdr(path))
+    } else {
+        Ok(())
     }
 }
 
-#[cfg(not(unix))]
-pub(crate) fn refuse_stock_target(_path: &Path) -> std::io::Result<()> {
-    Ok(())
+/// Errors when the entry `path` itself (a link is not followed) sits in
+/// herdr's roots: its real parent dir plus its own name.
+pub(super) fn refuse_stock_entry(path: &Path) -> std::io::Result<()> {
+    let location = path
+        .file_name()
+        .zip(real_path(path.parent().unwrap_or(Path::new(""))))
+        .map(|(name, parent)| parent.join(name));
+    match location {
+        Some(location) if !is_stock_real(&location, &stock_roots()) => Ok(()),
+        _ => Err(refuse_herdr(path)),
+    }
 }
 
 /// Errors when any herdr root resolves to `dir` or inside it, so a recursive
@@ -331,12 +422,29 @@ fn normalize_utf8_bom(content: &str) -> String {
     normalized
 }
 
-pub(super) fn read_optional_config(path: &Path) -> std::io::Result<Option<String>> {
-    match std::fs::read_to_string(path) {
-        Ok(content) => Ok(Some(normalize_utf8_bom(&content))),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
+/// Reads a config file, or `None` when it is missing. Only a regular file is
+/// read: the open never blocks (a FIFO has no writer), and anything else is
+/// an error.
+pub(crate) fn read_optional_config(path: &Path) -> std::io::Result<Option<String>> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
     }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let mut content = String::new();
+    file.read_to_string(&mut content)?;
+    Ok(Some(normalize_utf8_bom(&content)))
 }
 
 impl Config {
@@ -364,14 +472,24 @@ pub(super) fn layer_diagnostics(content: &str) -> Result<Vec<String>, String> {
     Ok(diagnostics)
 }
 
+/// The file a config path names: absolute paths as they are, `~/` under
+/// home, anything else under the overlay's absolute dir. Layer loading has
+/// already made each layer's relative paths absolute.
 pub(super) fn resolve_config_relative_path(path: &Path) -> PathBuf {
     if path.is_absolute() {
         return path.to_path_buf();
     }
-
-    config_path()
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
+    if let Some(text) = path.to_str() {
+        let home_relative =
+            text == "~" || text.starts_with("~/") || (cfg!(windows) && text.starts_with("~\\"));
+        if home_relative {
+            return crate::worktree::expand_tilde_path(text);
+        }
+    }
+    let config = config_path();
+    let dir = config.parent().unwrap_or_else(|| Path::new(""));
+    std::path::absolute(dir)
+        .unwrap_or_else(|_| dir.to_path_buf())
         .join(path)
 }
 

@@ -2074,3 +2074,146 @@ fn writes_touch_only_overlay() {
     assert!(!listening(&socket));
     assert!(client.wait_exit(Duration::from_secs(10)).is_some());
 }
+
+/// QA item 7: relative layer overrides resolve each layer's sound paths onto
+/// that layer's real dir, once; `~/` stays under HOME.
+#[cfg(unix)]
+#[test]
+fn relative_layer_paths_resolve_once_per_layer() {
+    let sandbox = Sandbox::new();
+    write_file(
+        &sandbox.root.join("b/config.toml"),
+        "[ui.sound]\npath = \"bell.mp3\"\n",
+    );
+    write_file(
+        &sandbox.root.join("o/config.toml"),
+        "[ui.sound]\ndone_path = \"~/done.mp3\"\nrequest_path = \"req.mp3\"\n",
+    );
+    // The sandbox runs apollo with cwd = its root, so these are relative.
+    let check = sandbox.run_with_env(
+        &["config", "check"],
+        &[
+            ("HERDR_CONFIG_PATH", "b/config.toml"),
+            ("APOLLO_CONFIG_PATH", "o/config.toml"),
+        ],
+    );
+    let stdout = stdout_text(&check);
+    let real = fs::canonicalize(&sandbox.root).unwrap();
+    for resolved in [
+        real.join("b/bell.mp3"),
+        real.join("o/req.mp3"),
+        sandbox.root.join("h/done.mp3"),
+    ] {
+        assert!(
+            stdout.contains(&format!("resolves to {}", resolved.display())),
+            "{}: {stdout}",
+            resolved.display()
+        );
+    }
+    assert!(!stdout.contains("o/b/"), "{stdout}");
+    assert!(!stdout.contains("/~/"), "{stdout}");
+}
+
+/// QA item 1: a link pre-placed at the reset-keys backup name never lets the
+/// backup overwrite the base.
+#[cfg(unix)]
+#[test]
+fn reset_keys_backup_never_follows_a_link_to_the_base() {
+    use std::os::unix::fs::MetadataExt;
+    let sandbox = Sandbox::new();
+    let base = sandbox.config_home().join("herdr/config.toml");
+    let overlay = sandbox.own_root().join("config.toml");
+    write_file(&base, "[keys]\nprefix = \"ctrl+a\"\n");
+    write_file(&overlay, "[keys]\nprefix = \"ctrl+b\"\n");
+    let before = (sha256(&base), fs::metadata(&base).unwrap().ino());
+    // The backup name holds a timestamp in seconds: cover the next minute.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for second in now..now + 60 {
+        symlink(
+            &base,
+            overlay.with_file_name(format!("config.toml.bak-keybind-v2-{second}")),
+        )
+        .unwrap();
+    }
+
+    let reset = sandbox.run(&["config", "reset-keys"]);
+    assert_eq!(
+        (sha256(&base), fs::metadata(&base).unwrap().ino()),
+        before,
+        "{reset:?}"
+    );
+    if reset.status.success() {
+        let stdout = stdout_text(&reset);
+        let backup = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("Created backup: "))
+            .unwrap_or_else(|| panic!("{stdout}"));
+        let backup = Path::new(backup);
+        assert!(!fs::symlink_metadata(backup)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_to_string(backup).unwrap(),
+            "[keys]\nprefix = \"ctrl+b\"\n"
+        );
+    }
+}
+
+/// QA item 5: a missing overlay under a stock root is only a warning; the
+/// valid base still loads and the check passes.
+#[cfg(unix)]
+#[test]
+fn config_check_warns_for_missing_stock_overlay() {
+    let sandbox = Sandbox::new();
+    let base = sandbox.config_home().join("herdr/config.toml");
+    write_file(&base, "[ui]\nconfirm_close = false\n");
+    let overlay = sandbox.config_home().join("herdr/apollo.toml");
+    let check = sandbox.run_with_env(
+        &["config", "check"],
+        &[("APOLLO_CONFIG_PATH", overlay.to_str().unwrap())],
+    );
+    let stdout = stdout_text(&check);
+    assert_eq!(check.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains(&format!("base {}: ok", base.display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("warning: settings cannot be saved"),
+        "{stdout}"
+    );
+    assert!(!overlay.exists());
+}
+
+/// QA item 9: a base problem the overlay masks is still reported under the
+/// base's file.
+#[cfg(unix)]
+#[test]
+fn config_check_reports_masked_base_problems() {
+    let sandbox = Sandbox::new();
+    let base = sandbox.config_home().join("herdr/config.toml");
+    write_file(&base, "[server]\nheadless_cols = 0\n");
+    write_file(
+        &sandbox.own_root().join("config.toml"),
+        "[server]\nheadless_cols = 80\n",
+    );
+    let check = sandbox.run(&["config", "check"]);
+    let stdout = stdout_text(&check);
+    assert_eq!(check.status.code(), Some(1), "{stdout}");
+    let header = format!("base {}: issues found", base.display());
+    let after = stdout
+        .split_once(&header)
+        .unwrap_or_else(|| panic!("{stdout}"))
+        .1;
+    assert!(
+        after
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.contains("headless_cols")),
+        "{stdout}"
+    );
+}

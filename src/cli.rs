@@ -188,11 +188,7 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
     }
 
     let path = crate::config::config_path();
-    let content = if path.exists() {
-        std::fs::read_to_string(&path)?
-    } else {
-        String::new()
-    };
+    let content = crate::config::read_optional_config(&path)?.unwrap_or_default();
     if let Err(err) = content.parse::<toml::Value>() {
         eprintln!(
             "config file at {} is invalid TOML: {err}. Fix it before changing the update channel.",
@@ -321,24 +317,39 @@ fn config_check(args: &[String]) -> std::io::Result<i32> {
 
     let (loaded, layers) = crate::config::load_with_layers();
     let diagnostics = loaded.diagnostics;
-    if diagnostics.is_empty() {
-        println!("config: ok");
-    } else {
+    let layer_issues = layers.iter().any(|layer| !layer.diagnostics.is_empty());
+    let issues = !diagnostics.is_empty() || layer_issues;
+    if issues {
         println!("config: issues found");
+    } else {
+        println!("config: ok");
     }
     for layer in &layers {
         let state = match &layer.state {
             crate::config::LayerState::Missing => "missing",
-            crate::config::LayerState::Ok => "ok",
+            crate::config::LayerState::Ok if layer.diagnostics.is_empty() => "ok",
+            crate::config::LayerState::Ok => "issues found",
             crate::config::LayerState::Broken(_) => "broken",
         };
         println!("{} {}: {state}", layer.name, layer.path.display());
+        // This file's own problems, even where the other layer masks them.
+        for diagnostic in &layer.diagnostics {
+            println!("  {diagnostic}");
+        }
     }
     for diagnostic in &diagnostics {
         println!("{diagnostic}");
     }
+    // Reads never run the write guard; say so here when saves would fail.
+    let overlay = crate::config::config_path();
+    if let Err(err) = crate::config::guard_overlay_write(&overlay) {
+        println!(
+            "warning: settings cannot be saved to {}: {err}",
+            overlay.display()
+        );
+    }
 
-    Ok(i32::from(!diagnostics.is_empty()))
+    Ok(i32::from(issues))
 }
 
 fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
@@ -356,7 +367,13 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
         return Ok(0);
     }
 
-    let content = std::fs::read_to_string(&path)?;
+    let Some(content) = crate::config::read_optional_config(&path)? else {
+        println!(
+            "No config file found at {}. Built-in v2 keybindings already apply.",
+            path.display()
+        );
+        return Ok(0);
+    };
     let parsed = match content.parse::<toml::Value>() {
         Ok(value) => value,
         Err(err) => {
@@ -404,8 +421,16 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
         eprintln!("{err}");
         return Ok(1);
     }
-    let backup_path = key_config_backup_path(&path);
-    std::fs::copy(&path, &backup_path)?;
+    // A new file in the overlay's own dir; a link pre-placed at the name is
+    // never followed (it gets a fresh name instead).
+    let backup_path =
+        match crate::config::write_new_backup(&key_config_backup_path(&path), content.as_bytes()) {
+            Ok(backup_path) => backup_path,
+            Err(err) => {
+                eprintln!("{err}");
+                return Ok(1);
+            }
+        };
     if let Err(err) = crate::config::update_file_at(&path, "keybinding reset", |current| {
         Ok(crate::config::remove_keybinding_config_sections(current).0)
     }) {
