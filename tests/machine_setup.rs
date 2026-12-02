@@ -61,7 +61,7 @@ case "$script" in
         if [ -f "$FAKE_ROOT/stopped" ]; then
             echo '{"running":false}'
         elif [ "$FAKE_STRICT_HOST_KEY_FAILURE" = yes ]; then
-            echo '{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"detached_server_daemon":true,"endpoint_protocol_generation":1,"surface_interest":true,"health_check":true}}'
+            echo '{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"detached_server_daemon":true,"endpoint_protocol_generation":10001,"surface_interest":true,"health_check":true}}'
         else
             echo '{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"detached_server_daemon":true}}'
         fi ;;

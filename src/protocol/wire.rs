@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------------------
 
 /// Current protocol version. Bumped when wire format changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 22;
+/// Stock herdr's 22 plus 10000: apollo's own identity, so neither binary
+/// accepts the other's terminal hello.
+pub const PROTOCOL_VERSION: u32 = 10022;
 
 /// Maximum allowed frame payload size (2 MB). Frames larger than this are
 /// rejected to prevent denial-of-service via oversized length prefixes.
@@ -3276,6 +3278,22 @@ mod tests {
         if let VersionCheck::Incompatible(msg) = result {
             assert!(msg.contains("newer"), "error should mention newer version");
         }
+    }
+
+    /// Stock herdr speaks private protocol 22; apollo's is 10022, so each
+    /// rejects the other's terminal hello with its own version message.
+    #[test]
+    fn stock_protocol_22_is_incompatible() {
+        assert_eq!(PROTOCOL_VERSION, 10022);
+        let VersionCheck::Incompatible(msg) = check_client_version(22) else {
+            panic!("stock protocol 22 must be rejected");
+        };
+        assert!(msg.contains("client version 22"), "{msg}");
+        assert!(msg.contains("server version 10022"), "{msg}");
+        let VersionCheck::Incompatible(msg) = check_client_version(10022 + 1) else {
+            panic!("a newer client must be rejected");
+        };
+        assert!(msg.contains("newer"), "{msg}");
     }
 
     // ---- Pre-persistence client rejection ----

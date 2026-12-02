@@ -5755,12 +5755,15 @@ function Get-Process {
     #[test]
     fn parse_client_status_json_reads_last_json_record() {
         let status = parse_client_status_json(
-            "wrapper output\n{\"version\":\"0.8.0\",\"protocol\":20,\"endpoint_protocol_generation\":1,\"endpoint_capabilities\":[\"surface_interest\",\"health_check\"]}\n{\"wrapper\":true}\n",
+            "wrapper output\n{\"version\":\"0.8.0\",\"protocol\":20,\"endpoint_protocol_generation\":10001,\"endpoint_capabilities\":[\"surface_interest\",\"health_check\"]}\n{\"wrapper\":true}\n",
         )
         .unwrap();
         assert_eq!(status.version.as_deref(), Some("0.8.0"));
         assert_eq!(status.protocol, Some(20));
-        assert_eq!(status.endpoint_protocol_generation, Some(1));
+        assert_eq!(
+            status.endpoint_protocol_generation,
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION)
+        );
         assert_eq!(
             status.endpoint_capabilities,
             vec!["surface_interest", "health_check"]
@@ -5771,6 +5774,20 @@ function Get-Process {
     }
 
     #[test]
+    fn stock_generation_one_status_is_not_a_current_endpoint() {
+        let linux = RemotePlatform {
+            os: "linux",
+            arch: "x86_64",
+        };
+        let stock = parse_client_status_json(
+            r#"{"version":"0.9.5","protocol":22,"endpoint_protocol_generation":1,"endpoint_capabilities":["surface_interest","presentation_effects_fence","health_check"]}"#,
+        )
+        .unwrap();
+        assert!(!stock.supports_endpoint_requirement(&linux, false));
+        assert!(!stock.supports_endpoint_requirement(&linux, true));
+    }
+
+    #[test]
     fn saved_machine_setup_handoffs_old_server_missing_presentation_fence() {
         let linux = RemotePlatform {
             os: "linux",
@@ -5778,11 +5795,11 @@ function Get-Process {
         };
         // Captured from Rohan after installing a new binary while the old daemon stayed alive.
         let installed = parse_client_status_json(
-            r#"{"version":"0.8.2","protocol":22,"endpoint_protocol_generation":1,"endpoint_capabilities":["surface_interest","presentation_effects_fence","health_check"]}"#,
+            r#"{"version":"0.8.2","protocol":10022,"endpoint_protocol_generation":10001,"endpoint_capabilities":["surface_interest","presentation_effects_fence","health_check"]}"#,
         )
         .unwrap();
         let running_binary = parse_client_status_json(
-            r#"{"version":"0.8.2","protocol":22,"endpoint_protocol_generation":1,"endpoint_capabilities":["surface_interest","health_check"]}"#,
+            r#"{"version":"0.8.2","protocol":10022,"endpoint_protocol_generation":10001,"endpoint_capabilities":["surface_interest","health_check"]}"#,
         )
         .unwrap();
         assert!(installed.supports_endpoint_requirement(&linux, true));
@@ -5809,7 +5826,7 @@ function Get-Process {
                 detached_server_daemon,
                 ..
             } = parse_remote_server_status_json(
-                r#"{"status":"running","running":true,"version":"0.8.2","protocol":22,"capabilities":{"live_handoff":true,"detached_server_daemon":true,"endpoint_protocol_generation":1,"surface_interest":true,"health_check":true}}"#,
+                r#"{"status":"running","running":true,"version":"0.8.2","protocol":10022,"capabilities":{"live_handoff":true,"detached_server_daemon":true,"endpoint_protocol_generation":10001,"surface_interest":true,"health_check":true}}"#,
             )
             .unwrap()
             .with_endpoint_negotiation(&live_negotiation) else {
@@ -5843,10 +5860,10 @@ function Get-Process {
             arch: "x86_64",
         };
         let old =
-            parse_client_status_json(r#"{"version":"0.8.2","endpoint_protocol_generation":1}"#)
+            parse_client_status_json(r#"{"version":"0.8.2","endpoint_protocol_generation":10001}"#)
                 .unwrap();
         let current = parse_client_status_json(
-            r#"{"version":"0.9.0","endpoint_protocol_generation":1,"remote_host_bridge":true}"#,
+            r#"{"version":"0.9.0","endpoint_protocol_generation":10001,"remote_host_bridge":true}"#,
         )
         .unwrap();
 

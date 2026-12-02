@@ -2,9 +2,9 @@
 //!
 //! The endpoint generation is intentionally independent from the private
 //! binary protocol used by same-install CLI, direct-terminal, and handoff
-//! paths. Generation 1 is the compatibility floor for Local, SSH, and Cloud
-//! shell endpoints and must remain available indefinitely unless retired for a
-//! security reason. New JSON fields must be optional or have serde defaults;
+//! paths. Upstream generation 1 is stock herdr's; apollo speaks 10001 (its
+//! own identity) on the same codecs, and never accepts generation 1.
+//! New JSON fields must be optional or have serde defaults;
 //! new enum values need an `Unknown` fallback. Unknown named controls are
 //! optional and ignored unless negotiated as part of the core.
 
@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{ClientShellSnapshot, ClientSurfaceSize, ServerMessage};
 
-pub const ENDPOINT_PROTOCOL_GENERATION: u32 = 1;
+/// Apollo's endpoint generation: stock herdr's generation 1 plus 10000, so
+/// stock herdr and apollo reject each other's client handshake.
+pub const ENDPOINT_PROTOCOL_GENERATION: u32 = 10001;
 pub const ENDPOINT_HELLO_KIND: &str = "endpoint.hello.v1";
 pub const ENDPOINT_WELCOME_KIND: &str = "endpoint.welcome.v1";
 pub const SNAPSHOT_CODEC_V1: &str = "shell.snapshot.v1";
@@ -259,17 +261,18 @@ mod tests {
     }
 
     #[test]
-    fn frozen_generation_one_handshake_decodes() {
+    fn apollo_generation_handshake_decodes() {
         let hello: EndpointClientHello = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/endpoint-hello-v1.json"
+            "/tests/fixtures/endpoint-hello-apollo.json"
         )))
         .unwrap();
+        assert_eq!(hello.generation, ENDPOINT_PROTOCOL_GENERATION);
         assert!(hello.supports_required_codecs());
 
         let welcome: EndpointServerWelcome = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/endpoint-welcome-v1.json"
+            "/tests/fixtures/endpoint-welcome-apollo.json"
         )))
         .unwrap();
         assert_eq!(welcome.generation, ENDPOINT_PROTOCOL_GENERATION);
@@ -278,6 +281,27 @@ mod tests {
         assert_eq!(welcome.input_codec, INPUT_CODEC_V1);
         assert_eq!(welcome.blob_codec, BLOB_CODEC_V1);
         assert!(welcome.capabilities.is_empty());
+    }
+
+    /// Stock herdr's frozen generation-1 handshake still decodes, but its
+    /// generation is not apollo's, so either side rejects the other.
+    #[test]
+    fn stock_generation_one_is_not_current() {
+        let hello: EndpointClientHello = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-hello-v1.json"
+        )))
+        .unwrap();
+        let welcome: EndpointServerWelcome = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-welcome-v1.json"
+        )))
+        .unwrap();
+        assert_eq!(hello.generation, 1);
+        assert_eq!(welcome.generation, 1);
+        assert_ne!(hello.generation, ENDPOINT_PROTOCOL_GENERATION);
+        assert_ne!(welcome.generation, ENDPOINT_PROTOCOL_GENERATION);
+        assert_eq!(ENDPOINT_PROTOCOL_GENERATION, 10001);
     }
 
     #[test]

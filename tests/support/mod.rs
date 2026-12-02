@@ -15,8 +15,12 @@ static INIT: Once = Once::new();
 static CLEANUP_GUARD: OnceLock<CleanupGuard> = OnceLock::new();
 const WATCHDOG_SCAN_INTERVAL: Duration = Duration::from_secs(1);
 const RUNTIME_OWNER_MARKER: &str = ".herdr-test-owner-pid";
-pub const CURRENT_PROTOCOL: u32 = 22;
-pub const CURRENT_ENDPOINT_PROTOCOL_GENERATION: u32 = 1;
+pub const CURRENT_PROTOCOL: u32 = 10022;
+pub const CURRENT_ENDPOINT_PROTOCOL_GENERATION: u32 = 10001;
+/// Stock herdr's private protocol and endpoint generation; apollo's are
+/// these plus 10000, so the two never accept each other's handshake.
+pub const STOCK_PROTOCOL: u32 = 22;
+pub const STOCK_ENDPOINT_GENERATION: u32 = 1;
 pub const SERVER_MESSAGE_SERVER_SHUTDOWN: u32 = 3;
 pub const SERVER_MESSAGE_ENDPOINT_CONTROL: u32 = 20;
 pub const SERVER_MESSAGE_PANE_SURFACE: u32 = 13;
@@ -470,6 +474,27 @@ pub fn client_shell_handshake(
     surface_cols: u16,
     surface_rows: u16,
 ) -> Result<(u32, Option<String>), String> {
+    let value = client_shell_welcome(stream, endpoint_generation, surface_cols, surface_rows)?;
+    let generation = value["generation"]
+        .as_u64()
+        .ok_or_else(|| "endpoint welcome omitted generation".to_owned())?
+        as u32;
+    let error = value["error"]
+        .as_object()
+        .and_then(|error| error.get("message"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Ok((generation, error))
+}
+
+/// Sends an endpoint hello for `endpoint_generation` and returns the server's
+/// endpoint welcome JSON as it came, error code included.
+pub fn client_shell_welcome(
+    stream: &mut UnixStream,
+    endpoint_generation: u32,
+    surface_cols: u16,
+    surface_rows: u16,
+) -> Result<serde_json::Value, String> {
     let data = serde_json::json!({
         "generation": endpoint_generation,
         "cell_width_px": 8,
@@ -503,17 +528,25 @@ pub fn client_shell_handshake(
         return Err(format!("expected endpoint.welcome.v1, got {kind}"));
     }
     let data = decode_string(&response, &mut offset)?;
-    let value: serde_json::Value = serde_json::from_str(&data).map_err(|err| err.to_string())?;
-    let generation = value["generation"]
-        .as_u64()
-        .ok_or_else(|| "endpoint welcome omitted generation".to_owned())?
-        as u32;
-    let error = value["error"]
-        .as_object()
-        .and_then(|error| error.get("message"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    Ok((generation, error))
+    serde_json::from_str(&data).map_err(|err| err.to_string())
+}
+
+/// A framed `EndpointControl` message, as server or client would send it
+/// (both sides use variant 20 with a kind and a JSON body).
+pub fn endpoint_control_frame(kind: &str, data: &str) -> Vec<u8> {
+    frame_message(&encode_varint_enum(
+        SERVER_MESSAGE_ENDPOINT_CONTROL,
+        &[&encode_string(kind), &encode_string(data)],
+    ))
+}
+
+/// The kind and JSON body of an `EndpointControl` payload whose variant
+/// `read_server_message` already took off.
+pub fn decode_endpoint_control(payload: &[u8]) -> Result<(String, String), String> {
+    let mut offset = 0;
+    let kind = decode_string(payload, &mut offset)?;
+    let data = decode_string(payload, &mut offset)?;
+    Ok((kind, data))
 }
 
 pub fn read_server_message(stream: &mut UnixStream) -> Result<(u32, Vec<u8>), String> {

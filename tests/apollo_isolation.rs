@@ -2277,3 +2277,182 @@ fn config_check_prints_a_merged_problem_once() {
         "{stdout}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Protocol identity (T6): apollo's private protocol and endpoint generation
+// are stock herdr's plus 10000, so neither accepts the other's handshake.
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+mod apollo_identity {
+    use super::*;
+
+    /// Frames from `stream` until it closes or `window` passes.
+    fn frames_within(stream: &mut UnixStream, window: Duration) -> Vec<(u32, Vec<u8>)> {
+        let deadline = Instant::now() + window;
+        let mut frames = Vec::new();
+        while Instant::now() < deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            // macOS refuses a timeout on a socket the peer already closed.
+            if stream
+                .set_read_timeout(Some(left.max(Duration::from_millis(10))))
+                .is_err()
+            {
+                break;
+            }
+            match support::read_server_message(stream) {
+                Ok(frame) => frames.push(frame),
+                Err(err) if err.contains("would block") || err.contains("timed out") => continue,
+                Err(_) => break, // closed
+            }
+        }
+        frames
+    }
+
+    fn assert_no_snapshot(frames: &[(u32, Vec<u8>)], what: &str) {
+        let snapshots: Vec<_> = frames
+            .iter()
+            .filter(|(variant, _)| *variant == support::SERVER_MESSAGE_ENDPOINT_CONTROL)
+            .collect();
+        assert!(
+            snapshots.is_empty(),
+            "{what}: an endpoint frame followed the rejection: {} frames",
+            snapshots.len()
+        );
+        assert!(
+            !frames
+                .iter()
+                .any(|(variant, _)| *variant == support::SERVER_MESSAGE_PANE_SURFACE),
+            "{what}: a pane surface followed the rejection"
+        );
+    }
+
+    #[test]
+    fn stock_client_hello_rejected_before_snapshot() {
+        let sandbox = Sandbox::new();
+        sandbox.write_config();
+        let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+        let client_socket = socket.with_file_name("herdr-client.sock");
+        let _server = sandbox.spawn_server(&["server"]);
+        wait_listening(&socket);
+        wait_listening(&client_socket);
+
+        // A stock endpoint hello (generation 1).
+        let mut stream = UnixStream::connect(&client_socket).unwrap();
+        let welcome =
+            support::client_shell_welcome(&mut stream, support::STOCK_ENDPOINT_GENERATION, 80, 24)
+                .expect("endpoint welcome");
+        assert_eq!(
+            welcome["error"]["code"], "unsupported_generation",
+            "{welcome}"
+        );
+        assert_eq!(
+            welcome["generation"],
+            support::CURRENT_ENDPOINT_PROTOCOL_GENERATION,
+            "{welcome}"
+        );
+        let message = welcome["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("endpoint generation 1 is unsupported")
+                && message.contains("generation 10001"),
+            "{welcome}"
+        );
+        assert_no_snapshot(
+            &frames_within(&mut stream, Duration::from_secs(1)),
+            "stock endpoint hello",
+        );
+
+        // A stock terminal hello (private protocol 22).
+        let mut stream = UnixStream::connect(&client_socket).unwrap();
+        let (version, error) =
+            support::client_handshake(&mut stream, support::STOCK_PROTOCOL, 80, 24)
+                .expect("terminal welcome");
+        assert_eq!(version, support::CURRENT_PROTOCOL);
+        let error = error.expect("stock protocol must be rejected");
+        assert!(
+            error.contains("client version 22") && error.contains("server version 10022"),
+            "{error}"
+        );
+        assert_no_snapshot(
+            &frames_within(&mut stream, Duration::from_secs(1)),
+            "stock terminal hello",
+        );
+
+        let stop = sandbox.run(&["server", "stop"]);
+        assert!(stop.status.success(), "{stop:?}");
+    }
+
+    #[test]
+    fn apollo_client_rejects_stock_server_before_snapshot() {
+        let sandbox = Sandbox::new();
+        sandbox.write_config();
+        let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+        let client_socket = socket.with_file_name("herdr-client.sock");
+        fs::create_dir_all(client_socket.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&client_socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        // A stock server: answers with the frozen generation-1 welcome, then
+        // queues a snapshot, and records every frame the client sends.
+        let mock = std::thread::spawn(move || -> Result<usize, String> {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20))
+                    }
+                    Err(err) => return Err(format!("no client connected: {err}")),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let (variant, payload) = support::read_server_message(&mut stream)?;
+            let (kind, _) = support::decode_endpoint_control(&payload)?;
+            if variant != support::SERVER_MESSAGE_ENDPOINT_CONTROL || kind != "endpoint.hello.v1" {
+                return Err(format!("first frame was {variant}/{kind}, not a hello"));
+            }
+            let welcome = include_str!("fixtures/endpoint-welcome-v1.json");
+            let snapshot = include_str!("fixtures/endpoint-snapshot-v1.json");
+            stream
+                .write_all(&support::endpoint_control_frame(
+                    "endpoint.welcome.v1",
+                    welcome,
+                ))
+                .map_err(|err| err.to_string())?;
+            let _ = stream.write_all(&support::endpoint_control_frame(
+                "shell.snapshot.v1",
+                snapshot,
+            ));
+            let _ = stream.flush();
+            // Anything the client sends after the welcome.
+            let mut later = 0;
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            while support::read_server_message(&mut stream).is_ok() {
+                later += 1;
+            }
+            Ok(1 + later)
+        });
+
+        let mut client = sandbox.pty(&["client"]);
+        let status = client.wait_exit(Duration::from_secs(20));
+        let read = mock.join().unwrap();
+        let text = client.text();
+        let status = status.unwrap_or_else(|| panic!("client never exited: {text}"));
+        assert!(!status.success(), "{text}");
+        assert!(
+            text.contains("rejected handshake (version 1)")
+                && text.contains("no compatible endpoint core"),
+            "{text}"
+        );
+        assert_eq!(read, Ok(1), "the mock read only the hello; {text}");
+        let screen = client.screen();
+        for label in ["repo", "reviewer", "endpoint warning"] {
+            assert!(!screen.contains(label), "panes drawn ({label}): {screen}");
+        }
+    }
+}

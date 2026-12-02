@@ -410,7 +410,7 @@ fn status_commands_report_client_and_server_versions() {
         "stdout: {full_stdout}"
     );
     assert!(
-        full_stdout.contains("  protocol: 22"),
+        full_stdout.contains("  protocol: 10022"),
         "stdout: {full_stdout}"
     );
     assert!(full_stdout.contains("server:\n"), "stdout: {full_stdout}");
@@ -451,7 +451,7 @@ fn status_commands_report_client_and_server_versions() {
         "stdout: {server_stdout}"
     );
     assert!(
-        server_stdout.contains("private_protocol: 22"),
+        server_stdout.contains("private_protocol: 10022"),
         "stdout: {server_stdout}"
     );
 
@@ -463,11 +463,11 @@ fn status_commands_report_client_and_server_versions() {
         "stdout: {client_stdout}"
     );
     assert!(
-        client_stdout.contains("protocol: 22"),
+        client_stdout.contains("protocol: 10022"),
         "stdout: {client_stdout}"
     );
     assert!(
-        client_stdout.contains("endpoint_protocol_generation: 1"),
+        client_stdout.contains("endpoint_protocol_generation: 10001"),
         "stdout: {client_stdout}"
     );
     assert!(
@@ -477,8 +477,8 @@ fn status_commands_report_client_and_server_versions() {
 
     let full_json = run_cli_json(&socket_path, &["status", "--json"]);
     assert_eq!(full_json["client"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(full_json["client"]["protocol"], 22);
-    assert_eq!(full_json["client"]["endpoint_protocol_generation"], 1);
+    assert_eq!(full_json["client"]["protocol"], 10022);
+    assert_eq!(full_json["client"]["endpoint_protocol_generation"], 10001);
     assert_eq!(full_json["client"]["remote_host_bridge"], true);
     assert_eq!(full_json["server"]["status"], "running");
     assert_eq!(full_json["server"]["running"], true);
