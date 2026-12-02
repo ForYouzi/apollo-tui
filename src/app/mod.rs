@@ -181,12 +181,33 @@ pub struct App {
 pub(crate) const APP_EVENT_CHANNEL_CAPACITY: usize = 256;
 pub(crate) const APP_EVENT_DRAIN_LIMIT: usize = 64;
 
-fn auto_updates_enabled(background_updates: bool) -> bool {
-    background_updates && !cfg!(debug_assertions)
+/// Which background checks run: (binary version check, agent-detection
+/// manifest check). Both are off in debug builds and for apps without
+/// background updates; the binary check is off unless `brand::SELF_UPDATE`.
+pub(crate) fn update_check_flags(
+    background: bool,
+    version: bool,
+    manifest: bool,
+    debug: bool,
+) -> (bool, bool) {
+    let on = background && !debug;
+    (on && version && crate::brand::SELF_UPDATE, on && manifest)
 }
 
-fn background_update_check_enabled(background_updates: bool, check_enabled: bool) -> bool {
-    auto_updates_enabled(background_updates) && check_enabled
+/// Whether this is a debug build, as `update_check_flags` sees it.
+pub(crate) fn debug_build() -> bool {
+    #[cfg(test)]
+    if TEST_RELEASE_BUILD.with(std::cell::Cell::get) {
+        return false;
+    }
+    cfg!(debug_assertions)
+}
+
+// Test seam: makes this thread's `debug_build()` report a release build.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_RELEASE_BUILD: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 fn load_plugin_registry(
@@ -595,11 +616,11 @@ impl App {
         // Background auto-update is disabled for non-persistent test apps
         // and in debug/test builds so local development never mutates the
         // running binary out from under spawned test processes.
-        let version_check_enabled =
-            background_update_check_enabled(policy.background_updates, config.update.version_check);
-        let manifest_check_enabled = background_update_check_enabled(
+        let (version_check_enabled, manifest_check_enabled) = update_check_flags(
             policy.background_updates,
+            config.update.version_check,
             config.update.manifest_check,
+            debug_build(),
         );
         if version_check_enabled {
             let update_tx = event_tx.clone();
@@ -992,14 +1013,17 @@ impl App {
             let previous_manifest_check_enabled = self.update_manifest_check_enabled;
             self.update_version_check_enabled = config.update.version_check;
             self.update_manifest_check_enabled = config.update.manifest_check;
+            let (version_check_on, manifest_check_on) = update_check_flags(
+                self.policy.background_updates,
+                self.update_version_check_enabled,
+                self.update_manifest_check_enabled,
+                debug_build(),
+            );
 
             if !self.update_version_check_enabled {
                 self.next_auto_update_check = None;
             } else if !previous_version_check_enabled
-                && background_update_check_enabled(
-                    self.policy.background_updates,
-                    self.update_version_check_enabled,
-                )
+                && version_check_on
                 && self.state.update_available.is_none()
             {
                 self.next_auto_update_check = Some(now);
@@ -1007,12 +1031,7 @@ impl App {
 
             if !self.update_manifest_check_enabled {
                 self.next_agent_manifest_update_check = None;
-            } else if !previous_manifest_check_enabled
-                && background_update_check_enabled(
-                    self.policy.background_updates,
-                    self.update_manifest_check_enabled,
-                )
-            {
+            } else if !previous_manifest_check_enabled && manifest_check_on {
                 self.next_agent_manifest_update_check = Some(now);
             }
         }
@@ -1080,6 +1099,49 @@ mod tests {
     use crate::workspace::Workspace;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::sync::Mutex;
+
+    #[test]
+    fn update_flags_release_build() {
+        assert_eq!(update_check_flags(true, true, true, false), (false, true));
+        assert_eq!(update_check_flags(true, true, true, true), (false, false));
+        assert_eq!(update_check_flags(false, true, true, false), (false, false));
+        assert_eq!(
+            update_check_flags(true, false, false, false),
+            (false, false)
+        );
+    }
+
+    /// A live reload that turns `update.version_check` on, in a release
+    /// build with background updates, schedules no binary-update check and
+    /// sends no request.
+    #[cfg(unix)]
+    #[test]
+    fn live_reload_with_version_check_makes_no_binary_request() {
+        let _guard = config_env_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let root = crate::config::TempAppRoot::new("reload-version-check");
+        let _env = crate::config::TestEnv::set(&[
+            ("HERDR_FAKE_UPDATE_VERSION", None),
+            (crate::config::CONFIG_PATH_ENV_VAR, None),
+            (crate::config::BASE_CONFIG_PATH_ENV_VAR, None),
+        ]);
+        let curl = crate::noninteractive_process::RecordingCurl::install(&root.root);
+        TEST_RELEASE_BUILD.with(|release| release.set(true));
+
+        let mut app = test_app();
+        app.policy.background_updates = true;
+        let mut config = Config::default();
+        config.update.version_check = false;
+        app.apply_live_config(&config, &[], &[], false);
+        config.update.version_check = true;
+        app.apply_live_config(&config, &[], &[], false);
+        let scheduled = app.next_auto_update_check;
+        app.run_auto_update_check();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        TEST_RELEASE_BUILD.with(|release| release.set(false));
+
+        assert!(scheduled.is_none(), "a binary-update check was scheduled");
+        assert!(curl.requests().is_empty(), "{:?}", curl.requests());
+    }
 
     fn test_app() -> App {
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();

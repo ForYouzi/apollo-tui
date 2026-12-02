@@ -115,7 +115,7 @@ fn write_requested_help(
 
 fn update_command() -> Command {
     Command::new("update")
-        .about("Download and install the latest version")
+        .about("Show where apollo updates come from")
         .arg(flag("handoff").help("Try live handoff after installing"))
 }
 

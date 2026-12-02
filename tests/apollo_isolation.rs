@@ -2004,18 +2004,29 @@ fn writes_touch_only_overlay() {
     // An overlay that is a link to the base is refused; nothing changes.
     let link = sandbox.root.join("link.toml");
     symlink(&base, &link).unwrap();
-    for command in [&["config", "reset-keys"][..], &["channel", "set", "stable"]] {
-        let refused =
-            sandbox.run_with_env(command, &[("APOLLO_CONFIG_PATH", link.to_str().unwrap())]);
-        assert_eq!(refused.status.code(), Some(1), "{command:?}: {refused:?}");
-        // The stock-root guard or the base identity check refuses it.
-        let stderr = stderr_text(&refused);
-        assert!(
-            stderr.contains("herdr's own directory") || stderr.contains("base config"),
-            "{refused:?}"
-        );
-        assert_eq!(fingerprint(&herdr_root), herdr_before, "{command:?}");
-    }
+    let refused = sandbox.run_with_env(
+        &["config", "reset-keys"],
+        &[("APOLLO_CONFIG_PATH", link.to_str().unwrap())],
+    );
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    // The stock-root guard or the base identity check refuses it.
+    let stderr = stderr_text(&refused);
+    assert!(
+        stderr.contains("herdr's own directory") || stderr.contains("base config"),
+        "{refused:?}"
+    );
+    assert_eq!(fingerprint(&herdr_root), herdr_before);
+    // `channel set` writes nothing at all since T7 (no self-update).
+    let channel = sandbox.run_with_env(
+        &["channel", "set", "stable"],
+        &[("APOLLO_CONFIG_PATH", link.to_str().unwrap())],
+    );
+    assert_eq!(channel.status.code(), Some(0), "{channel:?}");
+    assert!(
+        stdout_text(&channel).contains("apollo updates come from GitHub Releases"),
+        "{channel:?}"
+    );
+    assert_eq!(fingerprint(&herdr_root), herdr_before);
 
     let reset = sandbox.run(&["config", "reset-keys"]);
     assert!(reset.status.success(), "{reset:?}");
@@ -2475,4 +2486,96 @@ fn reset_keys_backup_is_a_byte_copy() {
         .find_map(|line| line.strip_prefix("Created backup: "))
         .unwrap_or_else(|| panic!("{stdout}"));
     assert_eq!(fs::read(backup).unwrap(), original, "{stdout}");
+}
+
+/// T7: `apollo update`, `apollo channel set stable` and the exact update
+/// command the notices print all refuse offline: exit 0 with the message, no
+/// request (a recording curl stays silent), the executable and the overlay
+/// unchanged.
+#[cfg(unix)]
+#[test]
+fn update_and_channel_are_offline() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config();
+    let overlay = sandbox.own_root().join("config.toml");
+    let overlay_before = fs::read(&overlay).unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_apollo"));
+    let exe_before = sha256(exe);
+
+    let fake_bin = sandbox.root.join("fb");
+    fs::create_dir(&fake_bin).unwrap();
+    let curl_log = sandbox.root.join("curl.log");
+    fs::write(
+        fake_bin.join("curl"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 22\n",
+            curl_log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(fake_bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    // The exact command the update notices print, from the client snapshot.
+    let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+    let _server = sandbox.spawn_server_with_env(&["server"], &[("PATH", &path)]);
+    wait_listening(&socket);
+    let client_socket = socket.with_file_name("herdr-client.sock");
+    wait_listening(&client_socket);
+    let mut stream = UnixStream::connect(&client_socket).unwrap();
+    let welcome = support::client_shell_welcome(
+        &mut stream,
+        support::CURRENT_ENDPOINT_PROTOCOL_GENERATION,
+        80,
+        24,
+    )
+    .unwrap();
+    assert!(welcome["error"].is_null(), "{welcome}");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let notice_command = loop {
+        let (variant, payload) = support::read_server_message(&mut stream).expect("snapshot");
+        if variant != support::SERVER_MESSAGE_ENDPOINT_CONTROL {
+            continue;
+        }
+        let (kind, data) = support::decode_endpoint_control(&payload).unwrap();
+        if kind == "shell.snapshot.v1" {
+            let snapshot: serde_json::Value = serde_json::from_str(&data).unwrap();
+            break snapshot["update_install_command"]
+                .as_str()
+                .expect("update_install_command")
+                .to_string();
+        }
+    };
+    drop(stream);
+    let stop = sandbox.run(&["server", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+    let notice_args: Vec<&str> = notice_command.split_whitespace().collect();
+    assert_eq!(notice_args.first(), Some(&"apollo"), "{notice_command}");
+
+    for args in [
+        &["update"][..],
+        &["channel", "set", "stable"],
+        &notice_args[1..],
+    ] {
+        let output = sandbox.run_with_env(args, &[("PATH", &path)]);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert!(
+            stdout_text(&output).contains("apollo updates come from GitHub Releases"),
+            "{args:?}: {output:?}"
+        );
+    }
+    let requests = fs::read_to_string(&curl_log).unwrap_or_default();
+    assert!(requests.is_empty(), "network requests: {requests}");
+    assert_eq!(sha256(exe), exe_before, "the executable changed");
+    assert_eq!(
+        fs::read(&overlay).unwrap(),
+        overlay_before,
+        "config changed"
+    );
 }

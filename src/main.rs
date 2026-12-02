@@ -586,6 +586,13 @@ fn main() -> io::Result<()> {
         return client::run_client();
     }
 
+    if args.get(1).map(|s| s.as_str()) == Some("update") && !brand::SELF_UPDATE {
+        // No network, no config edit, the executable unchanged.
+        platform::begin_cli_output();
+        println!("{}", brand::NO_SELF_UPDATE_MESSAGE);
+        return Ok(());
+    }
+
     if args.get(1).map(|s| s.as_str()) == Some("update") {
         let options = match update::parse_self_update_args(&args[2..]) {
             Ok(options) => options,
@@ -647,7 +654,7 @@ fn main() -> io::Result<()> {
                 "apollo status [server|client]",
                 "Show local client and running server status",
             ),
-            ("apollo update", "Download and install the latest version"),
+            ("apollo update", "Show where apollo updates come from"),
             (
                 "apollo completion zsh",
                 "Generate shell completions for zsh",

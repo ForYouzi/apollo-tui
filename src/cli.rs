@@ -174,6 +174,11 @@ fn run_channel_command(args: &[String]) -> std::io::Result<i32> {
 }
 
 fn channel_set(args: &[String]) -> std::io::Result<i32> {
+    if !crate::brand::SELF_UPDATE {
+        // No network, no config edit, the executable unchanged.
+        println!("{}", crate::brand::NO_SELF_UPDATE_MESSAGE);
+        return Ok(0);
+    }
     let Some(channel) = parse_channel_set_arg(args) else {
         eprintln!("usage: apollo channel set <stable|preview>");
         return Ok(2);

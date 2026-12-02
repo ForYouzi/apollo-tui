@@ -4,7 +4,7 @@ use std::time::Instant;
 use std::time::Duration;
 
 use super::{
-    background_update_check_enabled, App, AUTO_UPDATE_CHECK_INTERVAL, MIN_RENDER_INTERVAL,
+    debug_build, update_check_flags, App, AUTO_UPDATE_CHECK_INTERVAL, MIN_RENDER_INTERVAL,
 };
 fn retain_detached_process_after_wait(
     pid: u32,
@@ -94,11 +94,18 @@ impl App {
         }
     }
 
-    pub(crate) fn run_auto_update_check(&mut self) {
-        if !background_update_check_enabled(
+    /// Both background checks as they apply now: (binary, manifest).
+    fn update_checks_on(&self) -> (bool, bool) {
+        update_check_flags(
             self.policy.background_updates,
             self.update_version_check_enabled,
-        ) {
+            self.update_manifest_check_enabled,
+            debug_build(),
+        )
+    }
+
+    pub(crate) fn run_auto_update_check(&mut self) {
+        if !self.update_checks_on().0 {
             self.next_auto_update_check = None;
             return;
         }
@@ -122,10 +129,7 @@ impl App {
     }
 
     pub(crate) fn run_agent_manifest_update_check(&mut self) {
-        if !background_update_check_enabled(
-            self.policy.background_updates,
-            self.update_manifest_check_enabled,
-        ) {
+        if !self.update_checks_on().1 {
             self.next_agent_manifest_update_check = None;
             return;
         }
@@ -229,6 +233,44 @@ mod tests {
 
         assert!(!app.can_render_now(foreground_echo));
         assert!(app.can_present_now(foreground_echo));
+    }
+
+    /// A due update timer, then `auto_update` called directly: neither asks
+    /// for a binary update (nothing reaches curl) nor reports one.
+    #[cfg(unix)]
+    #[test]
+    fn due_timer_makes_no_binary_request() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = crate::config::TempAppRoot::new("due-timer");
+        let _env = crate::config::TestEnv::set(&[
+            ("HERDR_FAKE_UPDATE_VERSION", None),
+            (crate::config::CONFIG_PATH_ENV_VAR, None),
+            (crate::config::BASE_CONFIG_PATH_ENV_VAR, None),
+        ]);
+        let curl = crate::noninteractive_process::RecordingCurl::install(&root.root);
+        crate::app::TEST_RELEASE_BUILD.with(|release| release.set(true));
+
+        let (mut app, _) = test_app_with_pane();
+        app.policy.background_updates = true;
+        app.update_version_check_enabled = true;
+        let now = Instant::now();
+        app.next_auto_update_check = Some(now.checked_sub(Duration::from_secs(1)).unwrap_or(now));
+        app.run_auto_update_check();
+        std::thread::sleep(Duration::from_secs(1));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        crate::update::auto_update(tx);
+        crate::app::TEST_RELEASE_BUILD.with(|release| release.set(false));
+
+        assert!(curl.requests().is_empty(), "{:?}", curl.requests());
+        assert!(rx.try_recv().is_err(), "auto_update reported an update");
+        while let Ok(event) = app.event_rx.try_recv() {
+            assert!(
+                !matches!(event, crate::events::AppEvent::UpdateReady { .. }),
+                "the timer reported an update"
+            );
+        }
     }
 
     #[test]

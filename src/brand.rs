@@ -29,9 +29,12 @@ pub fn version_line() -> String {
     )
 }
 
-// Used by T7 (updater scope cut).
-#[allow(dead_code)]
+/// Apollo never updates its own binary: releases come from GitHub. The
+/// agent-detection catalog check is separate and stays on.
 pub const SELF_UPDATE: bool = false;
+
+/// What `apollo update` and `apollo channel set` print instead of updating.
+pub const NO_SELF_UPDATE_MESSAGE: &str = concat!(bin_name!(), " updates come from GitHub Releases");
 
 /// Set to `1` in every pane, plugin command and custom command apollo starts.
 pub const ENV: &str = "APOLLO_ENV";

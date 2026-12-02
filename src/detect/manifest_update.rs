@@ -635,6 +635,29 @@ contains = ["{contains}"]
         result
     }
 
+    /// The agent-detection catalog check stays on: it still asks for the
+    /// catalog, through curl.
+    #[cfg(unix)]
+    #[test]
+    fn manifest_fetch_still_requests() {
+        with_state_dir("still-requests", || {
+            let dir = std::path::PathBuf::from(std::env::var_os("XDG_STATE_HOME").unwrap())
+                .parent()
+                .unwrap()
+                .to_path_buf();
+            fs::create_dir_all(&dir).unwrap();
+            let _env = crate::config::TestEnv::set(&[(CATALOG_URL_ENV, None)]);
+            let curl = crate::noninteractive_process::RecordingCurl::install(&dir);
+            let _ = check_and_update();
+            let requests = curl.requests();
+            assert_eq!(requests.len(), 1, "{requests:?}");
+            assert!(
+                requests[0].contains("herdr.dev/agent-detection/index.toml"),
+                "{requests:?}"
+            );
+        });
+    }
+
     #[test]
     fn manifest_version_compares_dotted_numeric_segments() {
         assert!(
