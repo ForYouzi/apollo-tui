@@ -1324,7 +1324,7 @@ tab_bar_left = [{ type = "session", colour = "#fff" }]
 [apollo.ui]
 host_hyperlinks = "always"
 link_detect = "urls_and_paths"
-tab_label = " {number}:{icon} {name}{zoom} "
+tab_label = " {icon} {name}{zoom} "
 tab_zoom_text = " ZOOM"
 tab_caps = ["", ""]
 tab_separator = " "
@@ -1365,10 +1365,7 @@ bold = true
             ui.link_detect,
             super::super::apollo::LinkDetectConfig::UrlsAndPaths
         );
-        assert_eq!(
-            ui.tab_label.as_deref(),
-            Some(" {number}:{icon} {name}{zoom} ")
-        );
+        assert_eq!(ui.tab_label.as_deref(), Some(" {icon} {name}{zoom} "));
         assert_eq!(ui.tab_caps, Some([String::new(), String::new()]));
         assert!(!ui.tab_bar_new_tab_button);
         assert_eq!(ui.tab_bar_left.len(), 1);
