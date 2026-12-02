@@ -167,16 +167,8 @@ fn find_urls(chars: &[char]) -> Vec<LinkSpan> {
 /// The URL that token `chars[start..end]` is, if any.
 fn url_in_token(chars: &[char], start: usize, end: usize) -> Option<LinkSpan> {
     let (mut from, mut to) = (start, end);
-    // A box border hugging the token (`│https://x│`) is chrome, not text.
-    while from < to && box_drawing(chars[from]) {
-        from += 1;
-    }
-    while to > from && box_drawing(chars[to - 1]) {
-        to -= 1;
-    }
-    if from == to {
-        return None;
-    }
+    // Each pane is scanned inside its own rect, so a box char in a token is
+    // text the program printed: never trimmed, and never part of a URL.
     // Prose before the URL: one opening quote or bracket.
     let opener = chars[from];
     let closer = match opener {
@@ -200,10 +192,12 @@ fn url_in_token(chars: &[char], start: usize, end: usize) -> Option<LinkSpan> {
         } else {
             (from..to).rev().find(|&at| chars[at] == closer)?
         };
-        let after_ok = chars[close + 1..to]
+        // Anything but sentence punctuation after the closer makes the
+        // pairing ambiguous (`'…/O'Reilly'`): the token stays plain.
+        if !chars[close + 1..to]
             .iter()
-            .all(|&c| is_trailing_punctuation(c));
-        if !after_ok && opener != closer {
+            .all(|&c| is_trailing_punctuation(c))
+        {
             return None;
         }
         // `(see https://x/a_(b))`: brackets inside the URL stay balanced.
@@ -257,19 +251,40 @@ fn balanced(text: &[char], open: char, close: char) -> bool {
     depth == 0
 }
 
-/// Punctuation that may follow a URL in prose (ASCII or not).
+/// Punctuation that may follow a URL's closing quote or bracket.
 fn is_trailing_punctuation(c: char) -> bool {
-    matches!(c, '.' | ',' | ';' | ':' | '!' | '?') || is_sentence_punctuation(c)
+    matches!(c, '.' | ',' | ';' | ':' | '!' | '?') || is_cjk_sentence_mark(c)
 }
 
-/// Sentence punctuation that may follow a URL in prose: ASCII `.,;:!?`,
-/// and non-ASCII punctuation (`。`, `）`, `、`), never letters or digits.
-fn is_sentence_punctuation(c: char) -> bool {
-    match c {
-        '\u{2000}'..='\u{206f}' | '\u{3000}'..='\u{303f}' => !c.is_alphanumeric(),
-        '\u{ff01}'..='\u{ff65}' => !c.is_alphanumeric(),
-        _ => false,
-    }
+/// CJK sentence marks that end prose around a URL; nothing else non-ASCII
+/// (`〜`, `〇`, letters) is ever trimmed.
+fn is_cjk_sentence_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3002}' // 。
+            | '\u{3001}' // 、
+            | '\u{ff0c}' // ，
+            | '\u{ff1b}' // ；
+            | '\u{ff1a}' // ：
+            | '\u{ff01}' // ！
+            | '\u{ff1f}' // ？
+            | '\u{ff09}' // ）
+            | '\u{300d}' // 」
+            | '\u{300f}' // 』
+            | '\u{3011}' // 】
+            | '\u{300b}' // 》
+            | '\u{3009}' // 〉
+            | '\u{2026}' // …
+    )
+}
+
+/// True when the URL text (scheme included) has a `/`, `?` or `#` after
+/// its authority.
+fn has_path(url: &[char]) -> bool {
+    let Some(at) = (0..url.len()).find(|&at| starts_with(url, at, "://")) else {
+        return false;
+    };
+    url[at + 3..].iter().any(|c| matches!(c, '/' | '?' | '#'))
 }
 
 /// The whole candidate is one valid URL: a real host and port for http(s),
@@ -332,12 +347,10 @@ fn valid_url(url: &[char], scheme: &str) -> bool {
 /// A DNS name or IPv4 address: dot-separated labels of ASCII letters,
 /// digits and inner hyphens.
 fn valid_host(host: &str) -> bool {
-    // All-numeric dotted labels are an IPv4 address and must parse as one
-    // (`999.1.1.1` is not a host a browser opens).
-    let numeric = host
-        .split('.')
-        .all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()));
-    if numeric {
+    // A browser parses a host whose last label starts with a digit as IPv4
+    // (`reports.123`, `0x7f.1`), so it must be a plain dotted quad.
+    let last = host.rsplit('.').next().unwrap_or("");
+    if last.starts_with(|c: char| c.is_ascii_digit()) {
         return host.parse::<std::net::Ipv4Addr>().is_ok();
     }
     !host.is_empty()
@@ -362,12 +375,15 @@ fn trim_url_end(chars: &[char], start: usize, mut end: usize) -> usize {
             url.iter().filter(|&&c| c == last).count() > url.iter().filter(|&&c| c == open).count()
         };
         let trim = match last {
-            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' => true,
+            '.' | ',' | ';' | ':' | '!' | '?' => true,
             ')' => unbalanced('('),
             ']' => unbalanced('['),
             '}' => unbalanced('{'),
             '>' => unbalanced('<'),
-            c => is_sentence_punctuation(c),
+            // A CJK sentence mark ends the sentence, not the URL, but only
+            // once the URL has a path: after a bare host it could be part of
+            // an internationalized name (`docs.example〜` is another host).
+            c => is_cjk_sentence_mark(c) && has_path(&chars[start..end - 1]),
         };
         if !trim {
             break;
@@ -981,11 +997,8 @@ mod tests {
             urls("参见 https://example.org/x。"),
             vec![(3, 24, "https://example.org/x".into())]
         );
-        // A quoted URL ends at its own closing quote.
-        assert_eq!(
-            urls("'https://a.example/x','module'"),
-            vec![(1, 20, "https://a.example/x".into())]
-        );
+        // Prose after a closing quote makes the pairing ambiguous: plain.
+        assert!(urls("'https://a.example/x','module'").is_empty());
         // Every git status prefix takes the whole name.
         for prefix in [
             "both deleted:",
@@ -1074,10 +1087,21 @@ mod tests {
                 Some("https://example.org/x"),
             ),
             ("https://a.example/x?r=https://b.example", None),
+            ("\u{2502}https://example.org/x\u{2502}", None),
+            // Tech Lead re-review 5.
+            ("https://docs.example\u{301c}", None),
+            ("https://docs.example\u{2502}", None),
+            ("'https://example.org/O'Reilly'", None),
+            ("https://reports.123/x", None),
+            ("https://0x7f.1/x", None),
+            ("https://docs.example\u{3002}", None),
+            ("https://example.org/x\u{301c}", None),
+            ("\u{53c2}\u{89c1}https://example.org/x\u{3002}", None),
             (
-                "\u{2502}https://example.org/x\u{2502}",
+                "https://example.org/x\u{3002}",
                 Some("https://example.org/x"),
             ),
+            ("https://example.org/x\"", None),
             ("https://example.org/\u{2502}x", None),
         ];
         for (row, expected) in cases {
