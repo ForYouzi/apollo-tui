@@ -742,6 +742,8 @@ fn host_cwd_sends_nothing_on_windows() {
     let (events, _keep) = tokio::sync::mpsc::channel(4);
     on.host_link_events = Some(events);
     let mut snap = snapshot();
+    // The absolute fallback folder, so only the Windows rule stops it.
+    snap.panes[0].foreground_cwd = None;
     snap.panes[0].cwd = Some(r"C:\work".into());
     on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
     crate::client::config_reload::apply_apollo_ui_for(
