@@ -118,6 +118,12 @@ pub(super) fn apply_apollo_ui_for(
         stock = crate::config::ApolloUiConfig::default();
         &stock
     };
+    if state.host_cwd != ui.host_cwd {
+        state.host_cwd = ui.host_cwd;
+        // Report the current folder again under the new setting.
+        state.reported_host_cwd = None;
+        state.request_repaint();
+    }
     if state.host_hyperlinks != ui.host_hyperlinks {
         state.host_hyperlinks = ui.host_hyperlinks;
         state.request_repaint();

@@ -14,7 +14,7 @@ mod write;
 pub use self::{
     apollo::{
         ApolloConfig, ApolloPillConfig, ApolloPillKind, ApolloTabStyle, ApolloUiConfig,
-        HostHyperlinksConfig, LinkDetectConfig,
+        HostCwdConfig, HostHyperlinksConfig, LinkDetectConfig,
     },
     io::{
         config_diagnostic_summary, config_dir, config_path, load_live_config,

@@ -84,6 +84,9 @@ pub(super) struct ClientState {
     pub(super) host_hyperlinks: crate::config::HostHyperlinksConfig,
     /// `[apollo.ui] link_detect`; `None` while off, so stock frames are untouched.
     pub(super) host_linker: Option<host_links::HostLinker>,
+    /// `[apollo.ui] host_cwd`, and the folder last reported to the host.
+    pub(super) host_cwd: crate::config::HostCwdConfig,
+    pub(super) reported_host_cwd: Option<std::path::PathBuf>,
     /// Where the `apollo-link-stat` worker reports; set by the client loop.
     pub(super) host_link_events: Option<tokio::sync::mpsc::Sender<ClientLoopEvent>>,
 }
@@ -151,6 +154,8 @@ impl ClientState {
             )),
             host_hyperlinks: Default::default(),
             host_linker: None,
+            host_cwd: Default::default(),
+            reported_host_cwd: None,
             host_link_events: None,
         }
     }
@@ -667,7 +672,35 @@ impl ClientState {
         }
         self.blit_encoder.commit(frame_data, encoded);
         self.repaint_pending = false;
+        self.report_host_cwd(writer);
         true
+    }
+
+    /// With `host_cwd = "osc7"`, writes the focused local pane's folder to
+    /// the host as OSC 7 when it differs from the last one reported.
+    fn report_host_cwd(&mut self, writer: &mut impl io::Write) {
+        if self.host_cwd != crate::config::HostCwdConfig::Osc7 {
+            return;
+        }
+        let Some(cwd) = self
+            .shell
+            .as_ref()
+            .and_then(|shell| shell.focused_local_cwd())
+        else {
+            return;
+        };
+        if self.reported_host_cwd.as_ref() == Some(&cwd) {
+            return;
+        }
+        let Some(uri) = host_links::file_uri_for_host(&cwd) else {
+            return;
+        };
+        if write!(writer, "\x1b]7;{uri}\x1b\\")
+            .and_then(|()| writer.flush())
+            .is_ok()
+        {
+            self.reported_host_cwd = Some(cwd);
+        }
     }
 }
 

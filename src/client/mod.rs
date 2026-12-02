@@ -496,6 +496,8 @@ async fn run_client_loop(
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
         host_hyperlinks: Default::default(),
+        host_cwd: Default::default(),
+        reported_host_cwd: None,
         host_linker: None,
         host_link_events: None,
     };

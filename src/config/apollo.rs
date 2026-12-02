@@ -24,6 +24,8 @@ pub struct ApolloUiConfig {
     pub host_hyperlinks: HostHyperlinksConfig,
     /// Which plain-text links apollo detects in panes.
     pub link_detect: LinkDetectConfig,
+    /// Report the focused local pane's folder to the host terminal.
+    pub host_cwd: HostCwdConfig,
     /// Tab label template with tokens `{number}`, `{icon}`, `{name}`, `{zoom}`.
     pub tab_label: Option<String>,
     /// Text that `{zoom}` expands to on a zoomed tab.
@@ -48,6 +50,7 @@ impl Default for ApolloUiConfig {
         Self {
             host_hyperlinks: HostHyperlinksConfig::default(),
             link_detect: LinkDetectConfig::default(),
+            host_cwd: HostCwdConfig::default(),
             tab_label: None,
             tab_zoom_text: " ZOOM".to_string(),
             tab_caps: None,
@@ -113,6 +116,18 @@ pub enum HostHyperlinksConfig {
     #[default]
     WithoutMouseCapture,
     Always,
+}
+
+/// `osc7`: like tmux's `osc7` feature, apollo writes `ESC ] 7 ; file://…`
+/// to the host when the focused local pane's folder changes or focus moves,
+/// so new host tabs and splits start there. Remote panes report nothing:
+/// their folder is on another machine.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HostCwdConfig {
+    #[default]
+    Off,
+    Osc7,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]

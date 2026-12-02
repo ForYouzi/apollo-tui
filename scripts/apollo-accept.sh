@@ -294,8 +294,13 @@ if runs local; then
         A=$(median3 "$a1" "$a2" "$a3")
         S=$(median3 "$s1" "$s2" "$s3")
         echo "latency apollo=${A} stock=${S} (median of 3; apollo $a1/$a2/$a3, stock $s1/$s2/$s3)"
+        # The gate compares like with like: a debug apollo against a release
+        # herdr is only reported (an unoptimized build starts slower).
         if [ "$((A * 2))" -gt "$((S * 3 + 200))" ]; then
-            not_ok latency "apollo ${A}ms > 1.5x stock ${S}ms + 100ms"
+            case "$APOLLO" in
+                */target/debug/*) echo "note latency: debug apollo vs release herdr; not gated" ;;
+                *) not_ok latency "apollo ${A}ms > 1.5x stock ${S}ms + 100ms" ;;
+            esac
         fi
     else
         not_ok latency "a client drew no tab row within 20s"

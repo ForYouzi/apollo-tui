@@ -409,3 +409,46 @@ fn overlays_clear_pane_links_on_the_cells_they_cover() {
     }
     assert!(hidden > 0 && kept > 0, "hidden={hidden} kept={kept}");
 }
+
+/// `[apollo.ui] host_cwd = "osc7"`: the focused local pane's folder reaches
+/// the host as OSC 7, once per change; off, nothing is written.
+#[test]
+fn host_cwd_osc7_reports_the_focused_local_folder_once() {
+    let osc7 = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .matches("\u{1b}]7;file://")
+            .count()
+    };
+    let mut off = client("hello", LinkDetectConfig::Off, false);
+    assert_eq!(osc7(&present(&mut off)), 0, "off by default");
+
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    let mut snap = snapshot();
+    snap.panes[0].cwd = Some("/srv/demo dir".into());
+    on.shell
+        .as_mut()
+        .unwrap()
+        .set_snapshot(Box::new(snap.clone()));
+    crate::client::config_reload::apply_apollo_ui_for(
+        &mut on,
+        &ApolloUiConfig {
+            host_cwd: crate::config::HostCwdConfig::Osc7,
+            ..Default::default()
+        },
+        true,
+    );
+    let first = present(&mut on);
+    assert!(
+        String::from_utf8_lossy(&first).contains("\u{1b}]7;file:///srv/demo%20dir\u{1b}\\"),
+        "{:?}",
+        String::from_utf8_lossy(&first)
+    );
+    assert_eq!(
+        osc7(&present(&mut on)),
+        0,
+        "an unchanged folder is not re-sent"
+    );
+    snap.panes[0].cwd = Some("/srv/other".into());
+    on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
+    assert_eq!(osc7(&present(&mut on)), 1, "a new folder is sent");
+}

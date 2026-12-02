@@ -649,6 +649,11 @@ fn file_uri(path: &Path) -> Option<String> {
     file_uri_from(path.to_str()?, cfg!(windows))
 }
 
+/// `file://` URI for a folder reported to the host (OSC 7).
+pub(crate) fn file_uri_for_host(path: &Path) -> Option<String> {
+    file_uri(path)
+}
+
 /// `file://` URI for absolute `path`. Every byte outside the unreserved path
 /// set is percent-encoded, so `#`, `%`, `?` and spaces stay in the name. With
 /// `windows`, backslashes are separators: `C:\x` gives `file:///C:/x` and the

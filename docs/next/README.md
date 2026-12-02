@@ -63,6 +63,7 @@ Then add an `[apollo.ui]` table to `~/.config/herdr/config.toml`:
 tab_label = " {icon} {name}{zoom} "
 link_detect = "urls_and_paths"   # off | urls | urls_and_paths
 host_hyperlinks = "always"       # links even with mouse capture on
+host_cwd = "osc7"                # tell the terminal the focused pane's folder
 
 [apollo.ui.tab_icons]
 claude = ""

@@ -63,6 +63,7 @@
 tab_label = " {icon} {name}{zoom} "
 link_detect = "urls_and_paths"   # off | urls | urls_and_paths
 host_hyperlinks = "always"       # 开着鼠标捕获也发送链接
+host_cwd = "osc7"                # 把聚焦窗格的目录告诉终端
 
 [apollo.ui.tab_icons]
 claude = ""

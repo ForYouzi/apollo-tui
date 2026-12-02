@@ -52,6 +52,41 @@ impl ClientShellState {
             .collect()
     }
 
+    /// The focused pane's folder when it is on this machine (the same local
+    /// rule as path links), for the host's OSC 7.
+    pub(crate) fn focused_local_cwd(&self) -> Option<std::path::PathBuf> {
+        let snapshot = self.snapshot.as_deref()?;
+        let focused = snapshot.focused_pane_id.as_deref()?;
+        let local = self.active_endpoint_id.is_local()
+            && self.config.keybinding_source == ClientShellKeybindingSource::Local;
+        if !local {
+            return None;
+        }
+        let pane = snapshot.panes.iter().find(|pane| pane.pane_id == focused)?;
+        let agent = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.pane_id == focused);
+        let remote_looking = pane
+            .label
+            .as_deref()
+            .into_iter()
+            .chain(agent.into_iter().flat_map(|agent| {
+                [agent.title.as_deref(), agent.terminal_title.as_deref()]
+                    .into_iter()
+                    .flatten()
+            }))
+            .any(looks_like_remote_shell);
+        if remote_looking {
+            return None;
+        }
+        pane.cwd
+            .as_deref()
+            .or(pane.foreground_cwd.as_deref())
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
+    }
+
     /// Chrome rects from the last composition that host links must not touch.
     pub(crate) fn link_covered(&self) -> &[Rect] {
         &self.hits.link_covered
