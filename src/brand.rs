@@ -1,7 +1,24 @@
 //! Apollo brand identity: the name and version shown by `apollo --version`.
 
-/// True in the `apollo` build (`--features apollo`).
-pub const IS_APOLLO: bool = cfg!(feature = "apollo");
+/// True only in the `apollo` binary. Cargo features apply to the whole
+/// package, so the brand follows the binary being compiled: the `herdr` bin
+/// built next to apollo (`--features apollo --bins`) stays stock.
+pub const IS_APOLLO: bool = str_eq(env!("CARGO_BIN_NAME"), "apollo");
+
+const fn str_eq(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
 
 /// Apollo's own version, separate from the herdr base it wraps.
 pub const APOLLO_VERSION: &str = "0.1.0";
@@ -17,6 +34,11 @@ pub fn version_line() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn is_apollo_follows_the_binary_name() {
+        assert_eq!(super::IS_APOLLO, env!("CARGO_BIN_NAME") == "apollo");
+    }
+
     #[test]
     fn version_line_names_herdr_base() {
         let line = super::version_line();

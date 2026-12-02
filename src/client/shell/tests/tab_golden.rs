@@ -104,8 +104,9 @@ fn upstream_tab_row_capture() -> String {
     out
 }
 
-/// The full first-frame host bytes for the twelve-tab shell, hex-encoded with
-/// 64 bytes per line, for mouse capture on and off.
+/// The full first-frame host bytes for the twelve-tab shell, mouse capture on
+/// and off: the frame through the final sync-output end as hex (64 bytes per
+/// line), then the bytes after it on an `after_sync` line.
 fn host_bytes_capture() -> String {
     let mut out = String::new();
     for mouse in [true, false] {
@@ -117,30 +118,80 @@ fn host_bytes_capture() -> String {
         client.repaint_pending = true;
         let mut output = Vec::new();
         assert!(client.try_present_frame_to(&mut output, frame));
+        let split = crate::protocol::render_ansi::final_sync_output_end(&output)
+            .map(|start| start + b"\x1b[?2026l".len())
+            .expect("frame ends synchronized output");
+        let (frame_bytes, after_sync) = output.split_at(split);
         out.push_str(&format!(
-            "== tabs=12 mouse={mouse} bytes={}\n",
-            output.len()
+            "== tabs=12 mouse={mouse} frame_bytes={}\n",
+            frame_bytes.len()
         ));
-        for chunk in output.chunks(64) {
-            for byte in chunk {
-                out.push_str(&format!("{byte:02x}"));
-            }
+        for chunk in frame_bytes.chunks(64) {
+            out.push_str(&hex(chunk));
             out.push('\n');
         }
+        out.push_str(&format!("after_sync {}\n", hex(after_sync)));
     }
     out
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The golden is the unix capture. Upstream leaves out the IME cursor anchor
+/// it repeats after the sync block on Windows (`repeat_ime_anchor_after_sync`
+/// in render_ansi.rs), so on Windows every `after_sync` line is empty.
+fn host_bytes_for_platform(golden: &str, windows: bool) -> String {
+    if !windows {
+        return golden.to_owned();
+    }
+    golden
+        .lines()
+        .map(|line| {
+            if line.starts_with("after_sync ") {
+                "after_sync \n".to_owned()
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect()
+}
+
+fn fixture_path(name: &str) -> String {
+    format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
 fn check(name: &str, got: String) {
-    let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    check_with(name, got, str::to_owned)
+}
+
+/// `expect` maps the stored golden to what this platform should produce.
+fn check_with(name: &str, got: String, expect: impl Fn(&str) -> String) {
+    let path = fixture_path(name);
     if std::env::var_os("APOLLO_WRITE_GOLDEN").is_some() {
+        if cfg!(windows) {
+            panic!("write goldens on unix; the windows golden is derived from it");
+        }
         std::fs::write(&path, &got).unwrap();
     }
     assert_eq!(
         got,
-        std::fs::read_to_string(&path).unwrap(),
+        expect(&std::fs::read_to_string(&path).unwrap()),
         "{name} drifted from v0.9.5"
     );
+}
+
+#[test]
+fn windows_host_bytes_drop_only_the_after_sync_anchor() {
+    let golden = "== tabs=12 mouse=true frame_bytes=2\n1b5b\nafter_sync 1b5b333b323848\n\
+                  == tabs=12 mouse=false frame_bytes=2\n1b5b\nafter_sync 1b5b3f323568\n";
+    assert_eq!(
+        host_bytes_for_platform(golden, true),
+        "== tabs=12 mouse=true frame_bytes=2\n1b5b\nafter_sync \n\
+         == tabs=12 mouse=false frame_bytes=2\n1b5b\nafter_sync \n"
+    );
+    assert_eq!(host_bytes_for_platform(golden, false), golden);
 }
 
 #[test]
@@ -150,5 +201,7 @@ fn unset_keys_match_v095_tab_rows() {
 
 #[test]
 fn unset_keys_match_v095_host_bytes() {
-    check("v095_host_bytes.txt", host_bytes_capture())
+    check_with("v095_host_bytes.txt", host_bytes_capture(), |golden| {
+        host_bytes_for_platform(golden, cfg!(windows))
+    })
 }

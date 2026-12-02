@@ -52,3 +52,16 @@ fn apollo_help_matches_herdr_help() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Cargo features apply to the whole package, so the herdr bin built next to
+/// apollo (`--features apollo --bins`) must still print the stock version.
+#[test]
+fn herdr_bin_in_the_apollo_build_stays_stock() {
+    let root = temp_root("herdr-version");
+    let output = run(env!("CARGO_BIN_EXE_herdr"), &root, &["--version"]);
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("utf-8 version"),
+        format!("herdr {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
