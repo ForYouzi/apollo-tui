@@ -83,6 +83,42 @@ pub fn server_exe_for_self(self_exe: PathBuf) -> io::Result<PathBuf> {
     )
 }
 
+/// Why apollo refuses `args` (argv without the program name): apollo never
+/// runs, replaces or hands off a server. Server client commands such as
+/// `server stop` pass through.
+pub fn server_refusal(args: &[String]) -> Option<&'static str> {
+    if args.first().map(String::as_str) != Some("server") {
+        return None;
+    }
+    match args.get(1).map(String::as_str) {
+        None => Some("apollo is a herdr client; run `herdr server` instead"),
+        Some("live-handoff") => {
+            Some("apollo is a herdr client; run `herdr server live-handoff` instead")
+        }
+        Some("--handoff-import") => {
+            Some("apollo is a herdr client; run `herdr server --handoff-import` instead")
+        }
+        Some("--allow-unelevated-clients") if cfg!(windows) && args.len() == 2 => {
+            Some("apollo is a herdr client; run `herdr server --allow-unelevated-clients` instead")
+        }
+        Some(_) => None,
+    }
+}
+
+/// apollo never updates itself or its channel; `update` and `channel set`
+/// print where updates come from instead.
+pub fn update_notice(args: &[String]) -> Option<&'static str> {
+    match (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    ) {
+        (Some("update"), _) | (Some("channel"), Some("set")) => {
+            Some("apollo updates come from GitHub Releases")
+        }
+        _ => None,
+    }
+}
+
 #[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -242,6 +278,87 @@ mod tests {
             self_exe
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn args(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn server_refusal_table() {
+        let refused = [
+            (
+                "server",
+                "apollo is a herdr client; run `herdr server` instead",
+            ),
+            (
+                "server live-handoff",
+                "apollo is a herdr client; run `herdr server live-handoff` instead",
+            ),
+            (
+                "server live-handoff --expected-protocol 22",
+                "apollo is a herdr client; run `herdr server live-handoff` instead",
+            ),
+            (
+                "server --handoff-import sock token",
+                "apollo is a herdr client; run `herdr server --handoff-import` instead",
+            ),
+        ];
+        for (line, message) in refused {
+            assert_eq!(super::server_refusal(&args(line)), Some(message), "{line}");
+        }
+        assert_eq!(
+            super::server_refusal(&args("server --allow-unelevated-clients")),
+            cfg!(windows).then_some(
+                "apollo is a herdr client; run `herdr server --allow-unelevated-clients` instead"
+            )
+        );
+        for line in [
+            "",
+            "server stop",
+            "server reload-config",
+            "server agent-manifests",
+            "server agent-manifests --json",
+            "server update-agent-manifests",
+            "server reload-agent-manifests",
+            "server help",
+            "server --help",
+            "server -h",
+            "status",
+            "status server",
+            "client",
+            "integration status",
+        ] {
+            assert_eq!(super::server_refusal(&args(line)), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn update_notice_table() {
+        for line in [
+            "update",
+            "update --handoff",
+            "update --help",
+            "channel set preview",
+            "channel set stable",
+            "channel set",
+        ] {
+            assert_eq!(
+                super::update_notice(&args(line)),
+                Some("apollo updates come from GitHub Releases"),
+                "{line}"
+            );
+        }
+        for line in [
+            "",
+            "channel",
+            "channel show",
+            "channel help",
+            "server",
+            "status",
+        ] {
+            assert_eq!(super::update_notice(&args(line)), None, "{line}");
+        }
     }
 
     #[test]

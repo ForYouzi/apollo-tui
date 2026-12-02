@@ -111,3 +111,202 @@ fn herdr_bin_in_the_apollo_build_stays_stock() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Like [`run_with`], but kills `bin` after 10s so a command that wrongly
+/// starts a foreground server fails the test instead of hanging it.
+fn run_bounded(
+    bin: &str,
+    root: &Path,
+    args: &[&str],
+    configure: impl FnOnce(&mut Command),
+) -> Output {
+    let mut command = Command::new(bin);
+    command
+        .args(args)
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_RUNTIME_DIR", root.join("run"))
+        .env_remove("HERDR_CONFIG_PATH")
+        .env_remove("HERDR_ENV")
+        .env_remove("HERDR_SESSION")
+        .env_remove("HERDR_SOCKET_PATH")
+        .env_remove("HERDR_CLIENT_SOCKET_PATH")
+        .env_remove("HERDR_REMOTE_BINARY")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    configure(&mut command);
+    let mut child = command.spawn().expect("spawn cli");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.try_wait().expect("poll cli").is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.wait_with_output().expect("collect cli output")
+}
+
+#[test]
+fn apollo_refuses_to_run_a_server() {
+    for (args, shown) in [
+        (&["server"][..], "herdr server"),
+        (&["server", "live-handoff"][..], "herdr server live-handoff"),
+        (
+            &["server", "--handoff-import", "sock", "token"][..],
+            "herdr server --handoff-import",
+        ),
+    ] {
+        let root = temp_root("refuse-server");
+        let path = empty_path(&root);
+        let output = run_bounded(env!("CARGO_BIN_EXE_apollo"), &root, args, |command| {
+            command.env("PATH", &path);
+        });
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("apollo is a herdr client; run `{shown}` instead\n"),
+            "{args:?}"
+        );
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+fn sha256_of(path: &Path) -> String {
+    use sha2::Digest;
+    format!(
+        "{:x}",
+        sha2::Sha256::digest(std::fs::read(path).expect("read file"))
+    )
+}
+
+/// Every file under `dir`, so a test can prove a command wrote nothing.
+fn tree(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                pending.push(path.clone());
+            }
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+/// `update` and `channel set` only point at GitHub Releases: exit 0, no
+/// config change, no new files and no curl call.
+#[test]
+fn apollo_update_and_channel_set_only_print_a_notice() {
+    for args in [
+        &["update"][..],
+        &["update", "--handoff"][..],
+        &["channel", "set", "preview"][..],
+    ] {
+        let root = temp_root("update-notice");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let curl_log = root.join("curl.log");
+        let curl = bin.join("curl");
+        std::fs::write(
+            &curl,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n",
+                curl_log.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for dir in ["herdr", "herdr-dev"] {
+            let config = root.join("config").join(dir);
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(
+                config.join("config.toml"),
+                "onboarding = false\n[update]\nchannel = \"stable\"\n",
+            )
+            .unwrap();
+        }
+        let config = root.join("config/herdr-dev/config.toml");
+        let before_sha = sha256_of(&config);
+        let before_tree = tree(&root);
+
+        let output = run_bounded(env!("CARGO_BIN_EXE_apollo"), &root, args, |command| {
+            command.env("PATH", &bin);
+        });
+
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "apollo updates come from GitHub Releases\n",
+            "{args:?}"
+        );
+        assert_eq!(sha256_of(&config), before_sha, "{args:?} changed config");
+        assert_eq!(tree(&root), before_tree, "{args:?} wrote files");
+        assert!(!curl_log.exists(), "{args:?} called curl");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// Server client commands and integrations pass through: apollo matches the
+/// stock herdr bin from the same target byte for byte.
+#[test]
+fn apollo_client_commands_match_herdr() {
+    for args in [
+        &["server", "stop"][..],
+        &["integration", "list"][..],
+        &["integration", "status"][..],
+    ] {
+        let root = temp_root("match-herdr");
+        let path = empty_path(&root);
+        let herdr = run_bounded(env!("CARGO_BIN_EXE_herdr"), &root, args, |command| {
+            command.env("PATH", &path);
+        });
+        let apollo = run_bounded(env!("CARGO_BIN_EXE_apollo"), &root, args, |command| {
+            command.env("PATH", &path);
+        });
+        // Under `--features apollo` the herdr bin shares IS_APOLLO, so also pin
+        // the stock behavior itself, not only apollo == herdr.
+        match args {
+            ["server", "stop"] => {
+                assert_eq!(herdr.status.code(), Some(1), "{herdr:?}");
+                assert!(
+                    String::from_utf8_lossy(&herdr.stderr)
+                        .starts_with("server is not running or cannot be reached at "),
+                    "{herdr:?}"
+                );
+            }
+            ["integration", "list"] => {
+                assert_eq!(herdr.status.code(), Some(2), "{herdr:?}");
+                assert!(
+                    String::from_utf8_lossy(&herdr.stderr)
+                        .starts_with("herdr integration commands:\n"),
+                    "{herdr:?}"
+                );
+            }
+            _ => {}
+        }
+        assert_eq!(apollo.status.code(), herdr.status.code(), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&apollo.stderr),
+            String::from_utf8_lossy(&herdr.stderr),
+            "{args:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&apollo.stdout),
+            String::from_utf8_lossy(&herdr.stdout),
+            "{args:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
