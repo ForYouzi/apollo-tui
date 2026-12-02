@@ -1,9 +1,13 @@
 use super::*;
 
+use super::super::pills::{pills_width, render_pills, shorten, PillContext, SESSION_MAX_CELLS};
+use super::super::tab_look::{cell_width, stock_label, tab_attention, PieceKind, TabLook};
+
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
 const MIN_TAB_STRIP_WIDTH: u16 =
     MIN_TAB_WIDTH + NEW_TAB_WIDTH + TAB_SCROLL_BUTTON_WIDTH.saturating_mul(2);
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_tab_bar(
     buffer: &mut Buffer,
     area: Rect,
@@ -12,9 +16,11 @@ pub(crate) fn render_tab_bar(
     tab_scroll: &mut usize,
     reveal_focused_tab: &mut bool,
     tab_drag_insert_index: Option<usize>,
+    pills: &PillContext,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
+    let look = &config.tab_look;
     buffer.set_style(area, Style::default().bg(palette.panel_bg));
     let tabs = snapshot
         .tabs
@@ -23,36 +29,53 @@ pub(crate) fn render_tab_bar(
         .collect::<Vec<_>>();
     let desired_widths = tabs
         .iter()
-        .map(|tab| {
-            let label = tab_label(tab);
-            display_width(&label).saturating_add(4).max(MIN_TAB_WIDTH)
-        })
+        .map(|tab| look.width(tab, snapshot))
         .collect::<Vec<_>>();
-    let content = tab_bar_content_area(snapshot, area);
+    let shaped = look.shaped();
+    // The stock look measures as upstream does; an apollo shape measures as
+    // the drawer draws.
+    let gap = if shaped {
+        cell_width(&look.separator)
+    } else {
+        display_width(&look.separator)
+    };
+    let status = tab_bar_status_areas(snapshot, config, pills, area);
+    let content = status.content;
     let mouse_chrome = config.mouse_capture;
-    let new_tab_width = if mouse_chrome { NEW_TAB_WIDTH } else { 0 };
+    let new_tab_width = if mouse_chrome && look.new_tab_button {
+        NEW_TAB_WIDTH
+    } else {
+        0
+    };
+    let gaps = tabs.len().saturating_sub(1).min(u16::MAX as usize) as u16;
     let desired_total = desired_widths
         .iter()
         .copied()
         .fold(0_u16, u16::saturating_add)
-        .saturating_add(tabs.len().saturating_sub(1).min(u16::MAX as usize) as u16)
+        .saturating_add(gap.saturating_mul(gaps))
         .saturating_add(new_tab_width);
     let overflow =
         desired_total > content.width && (!mouse_chrome || content.width >= MIN_TAB_STRIP_WIDTH);
+    // An apollo shape keeps one cell at each end of an overflowing strip for
+    // the `…` markers: they are never hits and never cover a cap. The stock
+    // look draws them over its own padding, as upstream does.
+    let marker = u16::from(overflow && shaped);
     let available = if overflow && mouse_chrome {
         content
             .width
-            .saturating_sub(NEW_TAB_WIDTH)
+            .saturating_sub(new_tab_width)
             .saturating_sub(TAB_SCROLL_BUTTON_WIDTH.saturating_mul(2))
     } else {
         content.width.saturating_sub(new_tab_width)
-    };
-    let max_scroll = max_tab_scroll(&desired_widths, available);
+    }
+    .saturating_sub(marker.saturating_mul(2));
+    let max_scroll = max_tab_scroll(&desired_widths, available, gap);
     if !overflow {
         *tab_scroll = 0;
     } else if *reveal_focused_tab {
         if let Some(focused) = tabs.iter().position(|tab| tab.focused) {
-            *tab_scroll = centered_tab_scroll(focused, &desired_widths, available).min(max_scroll);
+            *tab_scroll =
+                centered_tab_scroll(focused, &desired_widths, available, gap).min(max_scroll);
         }
     } else {
         *tab_scroll = (*tab_scroll).min(max_scroll);
@@ -84,52 +107,61 @@ pub(crate) fn render_tab_bar(
         x = hits.tab_scroll_left.right();
         content
             .right()
-            .saturating_sub(NEW_TAB_WIDTH + TAB_SCROLL_BUTTON_WIDTH)
+            .saturating_sub(new_tab_width + TAB_SCROLL_BUTTON_WIDTH)
     } else {
         content.right().saturating_sub(new_tab_width)
     };
 
+    x = x.saturating_add(marker);
+    // Where tabs may end; the scroll button and `…` keep their stock place.
+    let strip_right = tab_right.saturating_sub(marker);
     let mut first_visible = None;
     let mut last_visible = None;
     for (index, tab) in tabs.iter().enumerate().skip(*tab_scroll) {
-        let name = tab_label(tab);
         let desired = desired_widths[index];
-        let remaining = tab_right.saturating_sub(x);
-        let width = desired.min(remaining);
+        // Separators sit only between tabs: painted, never hits.
+        let separator = if first_visible.is_some() { gap } else { 0 };
+        let start = x.saturating_add(separator);
+        let width = desired.min(strip_right.saturating_sub(start));
         if width == 0 {
             break;
         }
-        let rect = Rect::new(x, area.y, width, 1);
-        let style = if tab.focused {
-            let base = Style::default()
-                .fg(palette.accent_foreground())
-                .bg(palette.accent);
-            if tab.custom_label {
-                base.add_modifier(Modifier::BOLD)
-            } else {
-                base
+        if width < desired && shaped {
+            // A shaped tab shrinks (a template cuts its name but keeps ` #n`)
+            // and keeps both caps; one that cannot is left out rather than cut.
+            let (left_cap, right_cap) = look.cap_widths();
+            let fits = match width.checked_sub(left_cap.saturating_add(right_cap)) {
+                Some(body) if look.label.is_some() => look.fit_label(tab, snapshot, body).is_some(),
+                Some(body) => body > 0,
+                None => false,
+            };
+            if !fits {
+                break;
             }
-        } else if tab.custom_label {
-            Style::default().fg(palette.overlay1).bg(palette.surface0)
-        } else {
-            Style::default().fg(palette.overlay0).bg(palette.surface0)
-        };
-        let padding = width.saturating_sub(display_width(&name));
-        let left = padding / 2;
-        let text = format!(
-            "{empty:left$}{name}{empty:right_padding$}",
-            empty = "",
-            left = left as usize,
-            right_padding = padding.saturating_sub(left) as usize,
-        );
-        put_text(buffer, rect.x, rect.y, rect.width, &text, style);
+        }
+        if separator > 0 {
+            put_text(
+                buffer,
+                x,
+                area.y,
+                separator,
+                &look.separator,
+                Style::default().bg(palette.panel_bg),
+            );
+        }
+        let rect = Rect::new(start, area.y, width, 1);
+        render_tab(buffer, rect, tab, snapshot, look, palette);
         hits.tabs.push((rect, tab.tab_id.clone()));
         first_visible.get_or_insert(index);
         last_visible = Some(index);
-        x = x.saturating_add(width + 1);
+        x = rect.right();
         if width < desired {
             break;
         }
+    }
+    if first_visible.is_some() {
+        // The stock one-cell gap before the new-tab button, whatever the separator.
+        x = x.saturating_add(1);
     }
 
     if overflow && mouse_chrome {
@@ -155,7 +187,7 @@ pub(crate) fn render_tab_bar(
             content
                 .right()
                 .saturating_sub(hits.tab_scroll_right.right())
-                .min(NEW_TAB_WIDTH),
+                .min(new_tab_width),
             1,
         );
     } else if mouse_chrome {
@@ -166,7 +198,9 @@ pub(crate) fn render_tab_bar(
             1,
         );
     }
-    if mouse_chrome {
+    if new_tab_width == 0 {
+        hits.new_tab = Rect::default();
+    } else {
         put_text(
             buffer,
             hits.new_tab.x,
@@ -220,10 +254,90 @@ pub(crate) fn render_tab_bar(
             );
         }
     }
-    render_tab_bar_status(buffer, area, snapshot, palette);
+    hits.tab_bar_prefix = render_tab_bar_sides(buffer, &status, snapshot, config, pills);
 }
 
-pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
+/// Draws one tab into `rect`, clipping from the right: left cap, body, right
+/// cap. Caps take the tab's bg as fg over the panel background. A templated
+/// label too wide for the body shrinks its name (see `TabLook::fit_label`).
+fn render_tab(
+    buffer: &mut Buffer,
+    rect: Rect,
+    tab: &ClientShellTab,
+    snapshot: &ClientShellSnapshot,
+    look: &TabLook,
+    palette: &Palette,
+) {
+    let style = look.style(tab, tab_attention(tab), palette);
+    let cap_style = TabLook::cap_style(style, palette);
+    let (left_cap, right_cap) = look.cap_widths();
+    let body_desired = look
+        .width(tab, snapshot)
+        .saturating_sub(left_cap)
+        .saturating_sub(right_cap);
+    let right = rect.right();
+    let mut x = rect.x;
+    if let Some([left, _]) = look.caps.as_ref() {
+        x = put_segment(buffer, x, rect.y, right, left, cap_style);
+    }
+    // The right cap keeps its cells; without caps this is the stock clip.
+    let body = body_desired.min(right.saturating_sub(x).saturating_sub(right_cap));
+    if look.label.is_none() {
+        // The v0.9.5 drawing: padding and label as one string, so a label
+        // that starts with a combining mark joins the padding as upstream.
+        let name = stock_label(tab);
+        let padding = body.saturating_sub(display_width(&name));
+        let left = padding / 2;
+        let text = format!(
+            "{empty:left$}{name}{empty:right_padding$}",
+            empty = "",
+            left = left as usize,
+            right_padding = padding.saturating_sub(left) as usize,
+        );
+        put_text(buffer, x, rect.y, body, &text, style);
+        if let Some([_, right_glyph]) = look.caps.as_ref() {
+            put_segment(
+                buffer,
+                x.saturating_add(body),
+                rect.y,
+                right,
+                right_glyph,
+                cap_style,
+            );
+        }
+        return;
+    }
+    let label = look
+        .fit_label(tab, snapshot, body)
+        .unwrap_or_else(|| look.pieces(tab, snapshot));
+    let padding = body.saturating_sub(label.width());
+    let left = padding / 2;
+    let body_right = x.saturating_add(body);
+    let pad = |cells: u16| " ".repeat(usize::from(cells));
+    let mut cursor = put_segment(buffer, x, rect.y, body_right, &pad(left), style);
+    for piece in &label.pieces {
+        let piece_style = if piece.kind == PieceKind::Status {
+            look.mark_style(tab, style, palette)
+        } else {
+            style
+        };
+        cursor = put_segment(buffer, cursor, rect.y, body_right, &piece.text, piece_style);
+    }
+    put_segment(
+        buffer,
+        cursor,
+        rect.y,
+        body_right,
+        &pad(padding - left),
+        style,
+    );
+    if let Some([_, right_glyph]) = look.caps.as_ref() {
+        put_segment(buffer, body_right, rect.y, right, right_glyph, cap_style);
+    }
+}
+
+/// Cells the server's `tab_bar_right` segments take (the stock status).
+fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
     let content = snapshot.tab_bar_right.iter().fold(0u16, |width, segment| {
         width.saturating_add(display_width(&segment.text))
     });
@@ -234,35 +348,193 @@ pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
     )
 }
 
-fn tab_bar_status_area(snapshot: &ClientShellSnapshot, area: Rect) -> Option<Rect> {
-    let width = tab_bar_status_width(snapshot);
-    if width == 0 {
-        return None;
-    }
-    let reserved = width.saturating_add(1);
-    (area.width.saturating_sub(reserved) >= MIN_TAB_STRIP_WIDTH)
-        .then(|| Rect::new(area.right().saturating_sub(width), area.y, width, 1))
+/// Cells the left and right sides reserve. Pills reserve their widest look
+/// (PREFIX shown, zoomed, the widest clock), so neither a clock tick nor a
+/// prefix toggle moves the tabs. Apollo right pills replace the server's
+/// segments.
+pub(crate) fn tab_bar_status_widths(
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    session: &str,
+) -> (u16, u16) {
+    let widest = PillContext::widest(session);
+    let look = &config.tab_look;
+    let width = |pills: &[super::super::pills::Pill]| {
+        pills_width(pills, &widest, look.caps.as_ref(), &look.separator)
+    };
+    let right = config
+        .pills
+        .right
+        .as_deref()
+        .map_or_else(|| tab_bar_status_width(snapshot), width);
+    (width(&config.pills.left), right)
 }
 
-fn tab_bar_content_area(snapshot: &ClientShellSnapshot, area: Rect) -> Rect {
-    let reserved = tab_bar_status_area(snapshot, area)
-        .map(|status| status.width.saturating_add(1))
-        .unwrap_or(0);
-    Rect {
-        width: area.width.saturating_sub(reserved),
-        ..area
-    }
+struct TabBarAreas {
+    left: Option<Rect>,
+    right: Option<Rect>,
+    /// The session each side draws, shortened to fit.
+    left_session: String,
+    right_session: String,
+    /// What is left for the tabs: after the left pills plus one cell, before
+    /// one cell and the right side.
+    content: Rect,
 }
 
-fn render_tab_bar_status(
-    buffer: &mut Buffer,
+/// Each side is drawn only while the tab strip keeps its minimum width; the
+/// right side claims room first.
+fn tab_bar_status_areas(
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    pills: &PillContext,
     area: Rect,
+) -> TabBarAreas {
+    let fits = |room: u16, width: u16| {
+        width > 0 && room.saturating_sub(width.saturating_add(1)) >= MIN_TAB_STRIP_WIDTH
+    };
+    let (left_width, right_width) = tab_bar_status_widths(snapshot, config, pills.session);
+    let (right_session, right_width) = match config.pills.right.as_deref() {
+        Some(right_pills) => fit_side(
+            config,
+            right_pills,
+            pills.session,
+            right_width,
+            area.width
+                .saturating_sub(1)
+                .saturating_sub(MIN_TAB_STRIP_WIDTH),
+        ),
+        None => (pills.session.to_owned(), right_width),
+    };
+    let right = fits(area.width, right_width).then(|| {
+        Rect::new(
+            area.right().saturating_sub(right_width),
+            area.y,
+            right_width,
+            1,
+        )
+    });
+    let mut content = Rect {
+        width: area
+            .width
+            .saturating_sub(right.map_or(0, |right| right.width.saturating_add(1))),
+        ..area
+    };
+    let room = content
+        .width
+        .saturating_sub(1)
+        .saturating_sub(MIN_TAB_STRIP_WIDTH);
+    let (left_session, left_width) =
+        fit_side(config, &config.pills.left, pills.session, left_width, room);
+    let left = fits(content.width, left_width).then(|| Rect::new(content.x, area.y, left_width, 1));
+    if let Some(left) = left {
+        let reserved = left.width.saturating_add(1);
+        content.x = content.x.saturating_add(reserved);
+        content.width = content.width.saturating_sub(reserved);
+    }
+    TabBarAreas {
+        left,
+        right,
+        left_session,
+        right_session,
+        content,
+    }
+}
+
+/// The session one side's pills draw and their width. When they are wider
+/// than `room`, the session name shrinks (to one character and `…` at least)
+/// instead of the side being dropped, like tmux's session prefix.
+fn fit_side(
+    config: &ClientShellConfig,
+    side: &[super::super::pills::Pill],
+    session: &str,
+    full: u16,
+    room: u16,
+) -> (String, u16) {
+    if full <= room {
+        return (session.to_owned(), full);
+    }
+    let look = &config.tab_look;
+    let shown = cell_width(&shorten(session, SESSION_MAX_CELLS));
+    let target = shown.saturating_sub(full.saturating_sub(room)).max(2);
+    let fitted = shorten(session, target);
+    let width = pills_width(
+        side,
+        &PillContext::widest(&fitted),
+        look.caps.as_ref(),
+        &look.separator,
+    );
+    (fitted, width)
+}
+
+/// Draws the left pills and the right side; returns the drawn PREFIX cells.
+fn render_tab_bar_sides(
+    buffer: &mut Buffer,
+    status: &TabBarAreas,
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    pills: &PillContext,
+) -> Rect {
+    let look = &config.tab_look;
+    let palette = &config.palette;
+    let caps = look.caps.as_ref();
+    let mut prefix = Rect::default();
+    if let Some(left) = status.left {
+        let left_pills = PillContext {
+            session: &status.left_session,
+            ..*pills
+        };
+        let drawn = render_pills(
+            buffer,
+            left.x,
+            left.y,
+            left.width,
+            &config.pills.left,
+            &left_pills,
+            caps,
+            &look.separator,
+            palette,
+        );
+        prefix = drawn.prefix_rect;
+    }
+    let Some(right) = status.right else {
+        return prefix;
+    };
+    match config.pills.right.as_deref() {
+        Some(right_pills) => {
+            let right_ctx = PillContext {
+                session: &status.right_session,
+                ..*pills
+            };
+            // Right-aligned inside the reserved cells, like tmux status-right.
+            let width =
+                pills_width(right_pills, &right_ctx, caps, &look.separator).min(right.width);
+            let drawn = render_pills(
+                buffer,
+                right.right().saturating_sub(width),
+                right.y,
+                width,
+                right_pills,
+                &right_ctx,
+                caps,
+                &look.separator,
+                palette,
+            );
+            if drawn.prefix_rect.width > 0 {
+                prefix = drawn.prefix_rect;
+            }
+        }
+        None => render_server_status(buffer, right, snapshot, palette),
+    }
+    prefix
+}
+
+/// The stock `tab_bar_right` segments.
+fn render_server_status(
+    buffer: &mut Buffer,
+    status: Rect,
     snapshot: &ClientShellSnapshot,
     palette: &Palette,
 ) {
-    let Some(status) = tab_bar_status_area(snapshot, area) else {
-        return;
-    };
     let separator_width = display_width(&snapshot.tab_bar_right_separator);
     let mut x = status.x;
     for (index, segment) in snapshot.tab_bar_right.iter().enumerate() {
@@ -270,7 +542,7 @@ fn render_tab_bar_status(
             put_text(
                 buffer,
                 x,
-                area.y,
+                status.y,
                 separator_width,
                 &snapshot.tab_bar_right_separator,
                 Style::default().fg(palette.overlay0).bg(palette.panel_bg),
@@ -286,7 +558,7 @@ fn render_tab_bar_status(
         } else {
             Style::default().fg(palette.overlay1).bg(palette.panel_bg)
         };
-        put_text(buffer, x, area.y, width, &segment.text, style);
+        put_text(buffer, x, status.y, width, &segment.text, style);
         x = x.saturating_add(width);
     }
 }
@@ -327,7 +599,7 @@ fn tab_drop_indicator_x(
     None
 }
 
-fn centered_tab_scroll(focused: usize, widths: &[u16], available: u16) -> usize {
+fn centered_tab_scroll(focused: usize, widths: &[u16], available: u16, gap: u16) -> usize {
     let mut best = focused;
     let mut best_distance = u16::MAX;
     for start in 0..=focused {
@@ -337,7 +609,9 @@ fn centered_tab_scroll(focused: usize, widths: &[u16], available: u16) -> usize 
             .enumerate()
             .skip(start)
             .take(focused.saturating_sub(start))
-            .fold(0u16, |width, (_, tab)| width.saturating_add(tab + 1));
+            .fold(0u16, |width, (_, tab)| {
+                width.saturating_add(tab).saturating_add(gap)
+            });
         if before >= available {
             continue;
         }
@@ -352,7 +626,7 @@ fn centered_tab_scroll(focused: usize, widths: &[u16], available: u16) -> usize 
     best
 }
 
-fn max_tab_scroll(widths: &[u16], available: u16) -> usize {
+fn max_tab_scroll(widths: &[u16], available: u16, gap: u16) -> usize {
     let Some((&last, preceding)) = widths.split_last() else {
         return 0;
     };
@@ -361,7 +635,7 @@ fn max_tab_scroll(widths: &[u16], available: u16) -> usize {
     // Keep the longest fully visible suffix, not merely a sliver of the last tab.
     // An oversized last tab must still be reachable at the start of the strip.
     for width in preceding.iter().rev() {
-        let required = used + 1 + u32::from(*width);
+        let required = used + u32::from(gap) + u32::from(*width);
         if required > u32::from(available) {
             break;
         }
@@ -369,14 +643,6 @@ fn max_tab_scroll(widths: &[u16], available: u16) -> usize {
         start -= 1;
     }
     start
-}
-
-fn tab_label(tab: &ClientShellTab) -> String {
-    if tab.zoomed {
-        format!("{} Z", tab.label)
-    } else {
-        tab.label.clone()
-    }
 }
 
 #[cfg(test)]
@@ -396,7 +662,7 @@ mod tests {
             (&[8, u16::MAX][..], u16::MAX, 1),
         ] {
             assert_eq!(
-                max_tab_scroll(widths, available),
+                max_tab_scroll(widths, available, 1),
                 expected,
                 "widths={widths:?}, available={available}"
             );

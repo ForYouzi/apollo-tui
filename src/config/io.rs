@@ -850,6 +850,16 @@ fn apollo_live(
 
 /// Swap stock's "unknown `[apollo]`" line for apollo's own read of it. A bad
 /// `[apollo]` value falls back alone; every stock setting is kept.
+/// Test helper: `content` parsed as the apollo bin parses it (stock
+/// sections, then `[apollo]` on its own), whatever bin the test runs in.
+#[cfg(test)]
+pub(crate) fn config_with_apollo_for_test(content: &str) -> Config {
+    let mut config: Config = toml::from_str(content).expect("stock sections parse");
+    let root: ApolloRoot = toml::from_str(content).expect("[apollo] parses");
+    config.apollo = root.apollo;
+    config
+}
+
 fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str) {
     loaded.diagnostics.retain(|diagnostic| {
         diagnostic != STOCK_APOLLO_SECTION_DIAGNOSTIC && diagnostic != STOCK_APOLLO_KEY_DIAGNOSTIC

@@ -12,7 +12,10 @@ mod window_title;
 mod write;
 
 pub use self::{
-    apollo::{ApolloConfig, ApolloUiConfig, HostHyperlinksConfig, LinkDetectConfig},
+    apollo::{
+        ApolloConfig, ApolloPillConfig, ApolloPillKind, ApolloTabStyle, ApolloUiConfig,
+        HostHyperlinksConfig, LinkDetectConfig,
+    },
     io::{
         config_diagnostic_summary, config_dir, config_path, load_live_config,
         load_live_config_with_apollo_banner, load_with_apollo_banner,
@@ -41,6 +44,8 @@ pub use self::{
     window_title::{WindowTitlePart, WindowTitleTemplate, WindowTitleToken},
 };
 
+#[cfg(test)]
+pub(crate) use self::io::config_with_apollo_for_test;
 #[cfg(test)]
 pub(crate) use self::io::CONFIG_READS;
 pub(crate) use self::keybinds::parse_key_combo;

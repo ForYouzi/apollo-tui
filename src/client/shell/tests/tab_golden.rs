@@ -29,7 +29,28 @@ fn styled_rows(frame: &FrameData) -> Vec<Vec<String>> {
 
 /// A shell with `tabs` tabs. Past one tab, tab 7 is focused, tab 5 is zoomed
 /// and every third tab has a custom label.
-fn tab_state(tabs: usize, mouse: bool, position: TabBarPositionConfig) -> ClientShellState {
+pub(super) fn tab_state(
+    tabs: usize,
+    mouse: bool,
+    position: TabBarPositionConfig,
+) -> ClientShellState {
+    tab_state_for(
+        tabs,
+        mouse,
+        position,
+        &Config::default(),
+        crate::brand::IS_APOLLO,
+    )
+}
+
+/// [`tab_state`] on `source`, as the herdr (`apollo = false`) or apollo bin.
+fn tab_state_for(
+    tabs: usize,
+    mouse: bool,
+    position: TabBarPositionConfig,
+    source: &Config,
+    apollo: bool,
+) -> ClientShellState {
     let mut projected = snapshot();
     let base = projected.tabs[0].clone();
     for number in 2..=tabs {
@@ -54,7 +75,7 @@ fn tab_state(tabs: usize, mouse: bool, position: TabBarPositionConfig) -> Client
         projected.focused_tab_id = Some("tab_7".into());
         projected.workspaces[0].active_tab_id = "tab_7".into();
     }
-    let mut config = ClientShellConfig::from_config(&Config::default());
+    let mut config = ClientShellConfig::from_config_for(source, apollo);
     config.mouse_capture = mouse;
     config.tab_bar_position = position;
     let mut state = ClientShellState::new(config);
@@ -66,11 +87,15 @@ fn tab_state(tabs: usize, mouse: bool, position: TabBarPositionConfig) -> Client
 /// Tab rows at 106x24 for one and twelve tabs, mouse capture on and off, bar
 /// on top and bottom. One styled cell per line, then the tab hit rects.
 fn upstream_tab_row_capture() -> String {
+    tab_row_capture(&Config::default(), crate::brand::IS_APOLLO)
+}
+
+fn tab_row_capture(base: &Config, apollo: bool) -> String {
     let mut out = String::new();
     for position in [TabBarPositionConfig::Top, TabBarPositionConfig::Bottom] {
         for tabs in [1usize, 12] {
             for mouse in [true, false] {
-                let mut state = tab_state(tabs, mouse, position);
+                let mut state = tab_state_for(tabs, mouse, position, base, apollo);
                 let frame = state.compose(COLS, ROWS).expect("tab row frame");
                 let bar = state.layout(COLS, ROWS).tab_bar;
                 out.push_str(&format!(
@@ -108,19 +133,31 @@ fn upstream_tab_row_capture() -> String {
 /// and off: the frame through the final sync-output end as hex (64 bytes per
 /// line), then the bytes after it on an `after_sync` line.
 fn host_bytes_capture() -> String {
-    host_bytes_capture_with(&crate::config::ApolloUiConfig::default())
+    host_bytes_capture_for(&Config::default(), crate::brand::IS_APOLLO, None)
 }
 
 /// `host_bytes_capture` with `[apollo.ui]` applied to a client that owns the
 /// composed shell, so the frame writer sees the real pane rects.
 fn host_bytes_capture_with(ui: &crate::config::ApolloUiConfig) -> String {
+    host_bytes_capture_for(&Config::default(), crate::brand::IS_APOLLO, Some(ui))
+}
+
+/// The capture with `base` config, the brand passed in, and an optional
+/// `[apollo.ui]` table for the client frame writer (lane B links).
+fn host_bytes_capture_for(
+    base: &Config,
+    apollo: bool,
+    ui: Option<&crate::config::ApolloUiConfig>,
+) -> String {
     let mut out = String::new();
     for mouse in [true, false] {
-        let mut state = tab_state(12, mouse, TabBarPositionConfig::Top);
+        let mut state = tab_state_for(12, mouse, TabBarPositionConfig::Top, base, apollo);
         let frame = state.compose(COLS, ROWS).expect("host frame");
         let mut client = crate::client::state::ClientState::test_new();
         client.shell = Some(state);
-        crate::client::config_reload::apply_apollo_ui_for(&mut client, ui, true);
+        if let Some(ui) = ui {
+            crate::client::config_reload::apply_apollo_ui_for(&mut client, ui, true);
+        }
         client.shell_mouse_capture_preference = mouse;
         client.mouse_capture_active = mouse;
         client.repaint_pending = true;
@@ -233,4 +270,112 @@ fn unset_keys_match_v095_host_bytes() {
     check_with("v095_host_bytes.txt", host_bytes_capture(), |golden| {
         host_bytes_for_platform(golden, cfg!(windows))
     })
+}
+
+/// Only the `[apollo]` part of the dot-configs config, on stock defaults.
+fn dot_configs_apollo_only() -> Config {
+    Config {
+        apollo: super::tab_look::dot_configs_config().apollo,
+        ..Config::default()
+    }
+}
+
+#[test]
+fn herdr_bin_with_the_dot_configs_apollo_ui_matches_v095() {
+    check(
+        "v095_tab_rows.txt",
+        tab_row_capture(&dot_configs_apollo_only(), false),
+    );
+    check_with(
+        "v095_host_bytes.txt",
+        host_bytes_capture_for(&dot_configs_apollo_only(), false, None),
+        |golden| host_bytes_for_platform(golden, cfg!(windows)),
+    );
+    assert_ne!(
+        tab_row_capture(&dot_configs_apollo_only(), true),
+        std::fs::read_to_string(fixture_path("v095_tab_rows.txt")).unwrap(),
+        "the apollo bin draws the apollo look, so the check above is not vacuous"
+    );
+}
+
+/// Upstream cells for labels that start with or are a combining mark, as
+/// captured from untouched e8d7d970 (symbols escaped).
+fn combining_tab_capture(make: impl Fn() -> ClientShellConfig) -> String {
+    let mut out = String::new();
+    for mouse in [true, false] {
+        let mut projected = snapshot();
+        projected.tabs[0].label = "\u{301}A".into();
+        projected.tabs[0].custom_label = true;
+        let base = projected.tabs[0].clone();
+        projected.tabs.push(ClientShellTab {
+            tab_id: "tab_2".into(),
+            number: 2,
+            label: "\u{301}".into(),
+            custom_label: true,
+            focused: false,
+            ..base.clone()
+        });
+        projected.tabs.push(ClientShellTab {
+            tab_id: "tab_3".into(),
+            number: 3,
+            label: "e\u{301}\u{301}x".into(),
+            custom_label: false,
+            zoomed: true,
+            focused: false,
+            ..base
+        });
+        let mut config = make();
+        config.mouse_capture = mouse;
+        let mut state = ClientShellState::new(config);
+        state.set_snapshot(Box::new(projected));
+        state.set_pane_surface(surface());
+        let frame = state.compose(106, 24).expect("frame").frame;
+        let bar = state.layout(106, 24).tab_bar;
+        out.push_str(&format!(
+            "== combining mouse={mouse} bar={},{} {}x{}\n",
+            bar.x, bar.y, bar.width, bar.height
+        ));
+        let row = &frame.cells[usize::from(bar.y) * usize::from(frame.width)..]
+            [..usize::from(frame.width)];
+        for cell in &row[usize::from(bar.x)..usize::from(bar.right())] {
+            out.push_str(&format!(
+                "{}|{:08x}|{:08x}|{:04x}\n",
+                cell.symbol.escape_unicode(),
+                cell.fg,
+                cell.bg,
+                cell.modifier
+            ));
+        }
+        for (rect, tab_id) in &state.hits.tabs {
+            out.push_str(&format!(
+                "hit tab {tab_id} {},{} {}x{}\n",
+                rect.x, rect.y, rect.width, rect.height
+            ));
+        }
+    }
+    out
+}
+
+#[test]
+fn unset_keys_match_v095_combining_mark_labels() {
+    for apollo in [false, true] {
+        check(
+            "v095_combining_tab.txt",
+            combining_tab_capture(|| {
+                ClientShellConfig::from_config_for(&Config::default(), apollo)
+            }),
+        );
+    }
+    // Colours alone keep the stock geometry and drawing path.
+    let mut coloured = Config::default();
+    coloured.apollo.ui.tab_style.inactive.fg = Some("#928374".into());
+    let got = combining_tab_capture(|| ClientShellConfig::from_config_for(&coloured, true));
+    let want = std::fs::read_to_string(fixture_path("v095_combining_tab.txt")).unwrap();
+    let symbols = |capture: &str| {
+        capture
+            .lines()
+            .map(|line| line.split('|').next().unwrap_or("").to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(symbols(&got), symbols(&want), "same cells and hits");
 }

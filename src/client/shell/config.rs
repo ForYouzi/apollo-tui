@@ -175,6 +175,14 @@ impl ClientShellState {
 
 impl ClientShellConfig {
     pub(crate) fn from_config(config: &Config) -> Self {
+        Self::from_config_for(config, crate::brand::IS_APOLLO)
+    }
+
+    /// `apollo` is whether this is the apollo bin: only apollo applies
+    /// `[apollo.ui]`, so the stock herdr bin always draws the stock bar.
+    pub(crate) fn from_config_for(config: &Config, apollo: bool) -> Self {
+        let stock_ui = crate::config::ApolloUiConfig::default();
+        let apollo_ui = if apollo { &config.apollo.ui } else { &stock_ui };
         let theme_runtime = crate::app::client_theme_runtime_from_config(config);
         Self {
             sidebar_width: config.ui.sidebar_width,
@@ -225,6 +233,9 @@ impl ClientShellConfig {
             startup_onboarding: false,
             apollo_banner_local_process: false,
             apollo_annotated_endpoint_diagnostic: None,
+            tab_look: super::tab_look::TabLook::from_ui(apollo_ui),
+            pills: super::pills::PillBar::from_ui(apollo_ui),
+            apollo_ui: apollo,
         }
     }
 
@@ -458,6 +469,10 @@ impl ClientShellConfig {
             self.theme_name = self.theme_runtime.manual_name.clone();
             self.palette = crate::app::client_palette_from_config(config);
         }
+        if self.apollo_ui && !invalid_section("apollo") {
+            self.tab_look = super::tab_look::TabLook::from_ui(&config.apollo.ui);
+            self.pills = super::pills::PillBar::from_ui(&config.apollo.ui);
+        }
         if !invalid_section("experimental") {
             self.switch_ascii_input_source_in_prefix =
                 config.experimental.switch_ascii_input_source_in_prefix;
@@ -602,6 +617,38 @@ mod tests {
             shell.keybinds.prefix,
             vec![(KeyCode::Char('a'), KeyModifiers::CONTROL)]
         );
+    }
+
+    #[test]
+    fn startup_and_reload_set_tab_look() {
+        let defaults = ClientShellConfig::from_config(&Config::default());
+        assert_eq!(
+            defaults.tab_look,
+            super::super::tab_look::TabLook::default()
+        );
+
+        let mut apollo = Config::default();
+        apollo.apollo.ui.tab_label = Some("{number}:{name}".into());
+        apollo.apollo.ui.tab_separator = String::new();
+        apollo.apollo.ui.tab_style.active.bg = Some("blue".into());
+        let startup = ClientShellConfig::from_config_for(&apollo, true);
+        assert_eq!(
+            startup.tab_look,
+            super::super::tab_look::TabLook::from_ui(&apollo.apollo.ui)
+        );
+
+        let mut shell = ClientShellConfig::from_config_for(&Config::default(), true);
+        shell.apply_live_config(&apollo, &[], &[]);
+        assert_eq!(shell.tab_look.label.as_deref(), Some("{number}:{name}"));
+        assert_eq!(shell.tab_look.active.bg, Some(ratatui::style::Color::Blue));
+
+        shell.apply_live_config(&Config::default(), &[], &["apollo".to_owned()]);
+        assert_eq!(
+            shell.tab_look.separator, "",
+            "an invalid [apollo] keeps the current look"
+        );
+        shell.apply_live_config(&Config::default(), &[], &[]);
+        assert_eq!(shell.tab_look, super::super::tab_look::TabLook::default());
     }
 
     #[test]

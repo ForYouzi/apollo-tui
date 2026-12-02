@@ -20,7 +20,124 @@ fn restore_mode_bar(
 }
 
 impl ClientShellState {
+    /// Paints the config warning, the lifecycle banner, and the endpoint notice
+    /// or toast, in that order. Reports every rect it covers to `cover` and
+    /// returns the notice or toast rect.
+    fn paint_status_overlays(
+        &self,
+        buffer: &mut Buffer,
+        layout: ClientShellLayout,
+        cols: u16,
+        rows: u16,
+        mut cover: impl FnMut(Rect),
+    ) -> Rect {
+        let screen = Rect::new(0, 0, cols, rows);
+        let has_config_diagnostic = self.config_diagnostic.is_some();
+        if let Some(diagnostic) = self.config_diagnostic.as_deref() {
+            let diagnostic_area = if layout.mobile_header.is_empty() {
+                screen
+            } else {
+                layout.pane_surface
+            };
+            crate::ui::render_config_diagnostic_buffer(
+                buffer,
+                diagnostic_area,
+                diagnostic,
+                &self.config.palette,
+                &mut cover,
+            );
+        }
+        let active_lifecycle = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .filter(|endpoint| endpoint.status != ClientEndpointStatus::Online)
+            .map(|endpoint| (endpoint.label.clone(), endpoint.status));
+        let lifecycle_offset = active_lifecycle.as_ref().map_or(0, |(label, status)| {
+            cover(endpoint_notices::render_lifecycle_banner(
+                buffer,
+                screen,
+                label,
+                *status,
+                u16::from(has_config_diagnostic) + layout.mobile_header.height,
+                &self.config.palette,
+            ));
+            1
+        });
+        let toast = if let Some(notice) = self.visible_endpoint_notice.as_ref() {
+            if layout.mobile_header.is_empty() {
+                endpoint_notices::render_notice(
+                    buffer,
+                    screen,
+                    notice,
+                    u16::from(has_config_diagnostic) + lifecycle_offset,
+                    &self.config.palette,
+                )
+            } else {
+                endpoint_notices::render_mobile_banner(
+                    buffer,
+                    screen,
+                    notice,
+                    has_config_diagnostic || lifecycle_offset > 0,
+                    &self.config.palette,
+                )
+            }
+        } else if let Some(notification) = self.visible_notification.as_ref() {
+            if layout.mobile_header.is_empty() {
+                notifications::render_visible_notification(
+                    buffer,
+                    screen,
+                    notification,
+                    self.config.toast_position,
+                    u16::from(has_config_diagnostic) + lifecycle_offset,
+                    &self.config.palette,
+                )
+            } else {
+                notifications::render_mobile_notification_banner(
+                    buffer,
+                    screen,
+                    notification,
+                    has_config_diagnostic || lifecycle_offset > 0,
+                    &self.config.palette,
+                )
+            }
+        } else {
+            Rect::default()
+        };
+        cover(toast);
+        toast
+    }
+
+    /// Whether the PREFIX pill the tab row drew stays visible in the final
+    /// frame: prefix mode, a drawn pill, no overlay or error, and none of the
+    /// later status overlays intersecting it. Those overlays are painted on a
+    /// scratch buffer, so this is their real geometry. Copy feedback and
+    /// popups stay in the pane area, never on the tab row.
+    pub(super) fn prefix_pill_visible(
+        &self,
+        layout: ClientShellLayout,
+        cols: u16,
+        rows: u16,
+    ) -> bool {
+        let prefix = self.hits.tab_bar_prefix;
+        if self.mode != ClientShellMode::Prefix
+            || prefix.is_empty()
+            || self.overlay.is_some()
+            || self.endpoint_error.is_some()
+            || !layout.mobile_header.is_empty()
+        {
+            return false;
+        }
+        let mut scratch = Buffer::empty(Rect::new(0, 0, cols, rows));
+        let mut covered = false;
+        self.paint_status_overlays(&mut scratch, layout, cols, rows, |rect| {
+            covered |= rect.intersects(prefix);
+        });
+        !covered
+    }
+
     fn compose_unavailable(&mut self, cols: u16, rows: u16) -> FrameData {
+        let session = self.active_session().to_owned();
         let layout = self.layout(cols, rows);
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         buffer.set_style(
@@ -77,6 +194,12 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
+            pills: super::pills::PillContext {
+                session: &session,
+                prefix: self.mode == ClientShellMode::Prefix,
+                now: self.pill_clock,
+                zoomed: false,
+            },
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -154,6 +277,8 @@ impl ClientShellState {
     ) -> Option<crate::client::frame_output::ComposedFrame> {
         self.last_composed_at = Some(std::time::Instant::now());
         self.selection_repaint_deadline = None;
+        self.config.tab_look.local = self.panes_are_local();
+        let session = self.active_session().to_owned();
         if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
             self.reveal_navigation_workspace = true;
             self.reveal_mobile_workspace = true;
@@ -190,6 +315,16 @@ impl ClientShellState {
             self.last_tab_bar_width = Some(layout.tab_bar.width);
             self.reveal_focused_tab = true;
         }
+        let status_widths = render::tab_bar_status_widths(snapshot, &self.config, &session);
+        if self.last_tab_bar_status_widths != Some(status_widths) {
+            self.last_tab_bar_status_widths = Some(status_widths);
+            self.reveal_focused_tab = true;
+        }
+        let focused_tab_zoomed = snapshot
+            .tabs
+            .iter()
+            .find(|tab| Some(&tab.tab_id) == snapshot.focused_tab_id.as_ref())
+            .is_some_and(|tab| tab.zoomed);
         let tab_drag_insert_index = match &self.chrome_drag {
             Some(ClientChromeDrag::Tab { insert_index, .. }) => *insert_index,
             _ => None,
@@ -233,6 +368,12 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
+                pills: super::pills::PillContext {
+                    session: &session,
+                    prefix: self.mode == ClientShellMode::Prefix,
+                    now: self.pill_clock,
+                    zoomed: focused_tab_zoomed,
+                },
             },
         );
         self.hits.panes = surface
@@ -318,7 +459,10 @@ impl ClientShellState {
         let mobile_navigate_panel = !layout.mobile_header.is_empty()
             && self.mode == ClientShellMode::Navigate
             && self.endpoint_error.is_none();
-        let mode_bar = if mobile_navigate_panel || self.overlay.is_some() {
+        // A drawn PREFIX pill replaces the prefix mode bar, so the tab row
+        // stays usable; only when nothing painted later covers it (G6).
+        let prefix_on_tab_row = self.prefix_pill_visible(layout, cols, rows);
+        let mode_bar = if mobile_navigate_panel || self.overlay.is_some() || prefix_on_tab_row {
             None
         } else {
             render::render_mode_bar(
@@ -468,70 +612,10 @@ impl ClientShellState {
         {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
-            if let Some(diagnostic) = self.config_diagnostic.as_deref() {
-                let diagnostic_area = if layout.mobile_header.is_empty() {
-                    Rect::new(0, 0, cols, rows)
-                } else {
-                    layout.pane_surface
-                };
-                crate::ui::render_config_diagnostic_buffer(
-                    &mut composed,
-                    diagnostic_area,
-                    diagnostic,
-                    &self.config.palette,
-                    |rect| occlusion.cover(rect),
-                );
-            }
-            let lifecycle_offset = active_lifecycle.as_ref().map_or(0, |(label, status)| {
-                occlusion.cover(endpoint_notices::render_lifecycle_banner(
-                    &mut composed,
-                    Rect::new(0, 0, cols, rows),
-                    label,
-                    *status,
-                    u16::from(has_config_diagnostic) + layout.mobile_header.height,
-                    &self.config.palette,
-                ));
-                1
-            });
-            if let Some(notice) = self.visible_endpoint_notice.as_ref() {
-                self.hits.notification_toast = if layout.mobile_header.is_empty() {
-                    endpoint_notices::render_notice(
-                        &mut composed,
-                        Rect::new(0, 0, cols, rows),
-                        notice,
-                        u16::from(has_config_diagnostic) + lifecycle_offset,
-                        &self.config.palette,
-                    )
-                } else {
-                    endpoint_notices::render_mobile_banner(
-                        &mut composed,
-                        Rect::new(0, 0, cols, rows),
-                        notice,
-                        has_config_diagnostic || lifecycle_offset > 0,
-                        &self.config.palette,
-                    )
-                };
-            } else if let Some(notification) = self.visible_notification.as_ref() {
-                self.hits.notification_toast = if layout.mobile_header.is_empty() {
-                    notifications::render_visible_notification(
-                        &mut composed,
-                        Rect::new(0, 0, cols, rows),
-                        notification,
-                        self.config.toast_position,
-                        u16::from(has_config_diagnostic) + lifecycle_offset,
-                        &self.config.palette,
-                    )
-                } else {
-                    notifications::render_mobile_notification_banner(
-                        &mut composed,
-                        Rect::new(0, 0, cols, rows),
-                        notification,
-                        has_config_diagnostic || lifecycle_offset > 0,
-                        &self.config.palette,
-                    )
-                };
-            }
-            occlusion.cover(self.hits.notification_toast);
+            self.hits.notification_toast =
+                self.paint_status_overlays(&mut composed, layout, cols, rows, |rect| {
+                    occlusion.cover(rect)
+                });
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         if let Some(feedback) = self.copy_feedback.as_ref() {
