@@ -1,5 +1,8 @@
 use super::*;
 
+/// Appended to the local endpoint banner when stock's only issue is `[apollo]`.
+const APOLLO_SECTION_ANNOTATION: &str = " ([apollo] is apollo's section; stock herdr ignores it)";
+
 pub(super) fn merged_config_diagnostic(
     local: Option<&str>,
     endpoint: Option<&str>,
@@ -52,23 +55,30 @@ impl ClientShellState {
                 self.snapshot
                     .as_deref()
                     .and_then(|snapshot| snapshot.config_diagnostic.as_deref()),
-            ),
+            )
+            .as_deref(),
         );
     }
 
-    /// The endpoint banner to show. apollo drops it only on the local endpoint,
-    /// and only when it is exactly the summary a stock server prints for a
-    /// config whose sole issue is `[apollo]`. That expected summary is `None`
-    /// in a remote client or bridge process, so those always show it.
+    /// The endpoint banner to show; it is never hidden. A stock summary looks
+    /// the same for `[apollo]` alone and for `[apollo]` plus a real warning,
+    /// so apollo only annotates it: on the local endpoint, when it is exactly
+    /// the summary a stock server prints for a config whose sole issue is
+    /// `[apollo]`. That expected summary is `None` in a remote client or
+    /// bridge process, so those show it unchanged.
     pub(super) fn visible_endpoint_config_diagnostic<'a>(
         &self,
         endpoint: Option<&'a str>,
-    ) -> Option<&'a str> {
-        let hide = crate::brand::IS_APOLLO
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        let endpoint = endpoint?;
+        let annotate = crate::brand::IS_APOLLO
             && self.active_endpoint_id == ClientEndpointId::Local
-            && endpoint.is_some()
-            && endpoint == self.config.apollo_hidden_endpoint_diagnostic.as_deref();
-        endpoint.filter(|_| !hide)
+            && Some(endpoint) == self.config.apollo_annotated_endpoint_diagnostic.as_deref();
+        Some(if annotate {
+            format!("{endpoint}{APOLLO_SECTION_ANNOTATION}").into()
+        } else {
+            endpoint.into()
+        })
     }
 
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
@@ -114,7 +124,7 @@ impl ClientShellState {
     }
 
     pub(crate) fn reload_client_config(&mut self) {
-        self.config.refresh_apollo_hidden_endpoint_diagnostic();
+        self.config.refresh_apollo_annotated_endpoint_diagnostic();
         match crate::config::load_live_config() {
             Ok(loaded) => {
                 let agent_panel_sort = self.config.agent_panel_sort;
@@ -201,20 +211,20 @@ impl ClientShellConfig {
             startup_config_diagnostic: None,
             startup_onboarding: false,
             apollo_banner_local_process: false,
-            apollo_hidden_endpoint_diagnostic: None,
+            apollo_annotated_endpoint_diagnostic: None,
         }
     }
 
-    /// apollo: allow hiding the local endpoint's `[apollo]`-only banner.
+    /// apollo: allow annotating the local endpoint's `[apollo]`-only banner.
     /// `local_process` is false in a remote client or bridge process.
     pub(crate) fn with_apollo_banner_check(mut self, local_process: bool) -> Self {
         self.apollo_banner_local_process = local_process;
-        self.refresh_apollo_hidden_endpoint_diagnostic();
+        self.refresh_apollo_annotated_endpoint_diagnostic();
         self
     }
 
-    pub(super) fn refresh_apollo_hidden_endpoint_diagnostic(&mut self) {
-        self.apollo_hidden_endpoint_diagnostic = (crate::brand::IS_APOLLO
+    pub(super) fn refresh_apollo_annotated_endpoint_diagnostic(&mut self) {
+        self.apollo_annotated_endpoint_diagnostic = (crate::brand::IS_APOLLO
             && self.apollo_banner_local_process)
             .then(crate::config::stock_sees_only_apollo_at_config_path)
             .flatten();

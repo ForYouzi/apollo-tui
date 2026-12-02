@@ -170,6 +170,11 @@ pub fn is_valid_color(s: &str) -> bool {
 fn try_parse_color(s: &str) -> Option<ratatui::style::Color> {
     use ratatui::style::Color;
     let s = s.trim().to_lowercase();
+    // Every accepted form is ASCII; this also keeps the byte slicing below on
+    // char boundaries (`"#一二"` is six bytes).
+    if !s.is_ascii() {
+        return None;
+    }
 
     match s.as_str() {
         "reset" | "default" | "none" | "transparent" => return Some(Color::Reset),
@@ -296,6 +301,17 @@ light_name = "lattee"
         }
         for value in ["nope", "#12345", "#ggg", "rgb(1,2)", "rgb(256,0,0)", ""] {
             assert!(!is_valid_color(value), "value: {value}");
+        }
+    }
+
+    #[test]
+    fn colours_with_non_ascii_bytes_are_invalid_and_do_not_panic() {
+        use ratatui::style::Color;
+
+        // Six or three bytes, so the hex branches see a plausible length.
+        for value in ["#一二", "#ab一c", "#一"] {
+            assert!(!is_valid_color(value), "value: {value}");
+            assert_eq!(parse_color(value), Color::Cyan, "value: {value}");
         }
     }
 

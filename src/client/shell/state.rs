@@ -54,8 +54,9 @@ pub(crate) struct ClientShellConfig {
     /// apollo only: this process is a local client, not a remote client or bridge.
     pub(super) apollo_banner_local_process: bool,
     /// apollo only: the endpoint banner a stock local server shows when its sole
-    /// complaint about the shared config is `[apollo]`. Recomputed on reload.
-    pub(super) apollo_hidden_endpoint_diagnostic: Option<String>,
+    /// complaint about the shared config is `[apollo]`; apollo annotates it.
+    /// Recomputed on reload.
+    pub(super) apollo_annotated_endpoint_diagnostic: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1369,7 +1370,8 @@ impl ClientShellState {
         };
         self.config_diagnostic = super::config::merged_config_diagnostic(
             self.local_config_diagnostic.as_deref(),
-            self.visible_endpoint_config_diagnostic(snapshot.config_diagnostic.as_deref()),
+            self.visible_endpoint_config_diagnostic(snapshot.config_diagnostic.as_deref())
+                .as_deref(),
         );
         let boot_changed = endpoint_boot_changed
             || self

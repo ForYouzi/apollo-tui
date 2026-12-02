@@ -33,9 +33,14 @@ fn run(bin: &str, root: &Path, args: &[&str]) -> Output {
 
 /// `apollo config check` against `config` written under the temp root.
 fn config_check(root: &Path, config: &str) -> (Option<i32>, String) {
+    config_check_with(env!("CARGO_BIN_EXE_apollo"), root, config)
+}
+
+/// `<bin> config check` against `config` written under the temp root.
+fn config_check_with(bin: &str, root: &Path, config: &str) -> (Option<i32>, String) {
     let path = root.join("check.toml");
     std::fs::write(&path, config).expect("write config");
-    let output = command(env!("CARGO_BIN_EXE_apollo"), root, &["config", "check"])
+    let output = command(bin, root, &["config", "check"])
         .env("HERDR_CONFIG_PATH", &path)
         .output()
         .expect("run config check");
@@ -110,4 +115,97 @@ fn config_check_accepts_every_apollo_key() {
     let (code, stdout) = config_check(&root, include_str!("fixtures/apollo_full.toml"));
     assert_eq!((code, stdout.as_str()), (Some(0), "config: ok\n"));
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn config_check_reports_a_non_ascii_colour_without_panicking() {
+    let root = temp_root("check-non-ascii");
+    let (code, stdout) = config_check(&root, "[apollo.ui.tab_style.active]\nfg = \"#一二\"\n");
+    assert_eq!(code, Some(1), "{stdout}");
+    assert_eq!(
+        stdout,
+        "config: issues found\napollo.ui.tab_style.active.fg \"#一二\" is not a colour; using stock\n"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+const MALFORMED_APOLLO: &str =
+    "[ui]\nconfirm_close = false\n\n[apollo.ui]\ntab_label = \" {icon} {name}\n";
+
+#[test]
+fn config_check_reports_malformed_apollo_and_that_stock_cannot_read_it() {
+    let root = temp_root("check-malformed");
+    let (code, stdout) = config_check(&root, MALFORMED_APOLLO);
+    assert_eq!(code, Some(1), "{stdout}");
+    // toml's error spans several lines (it quotes the bad line), as in stock.
+    assert!(
+        stdout.starts_with(
+            "config: issues found\ninvalid apollo config: TOML parse error at line 5, column 28\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with(
+            "; using default apollo settings\nstock herdr cannot parse this file either; a stock herdr server reading it uses defaults for every setting\n"
+        ),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("; using defaults\n"), "{stdout}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Files whose `herdr config check` output must match stock herdr exactly.
+const STOCK_PARITY_CONFIGS: &[&str] = &[
+    "[ui]\nconfirm_close = false\n[apollo.ui]\nlink_detectt = \"urls\"\ntab_bar_left = [{ type = \"session\", pad = 20 }]\n",
+    "[apollo.ui]\nlink_detect = \"everything\"\n[apollo.ui.tab_style.active]\nfg = \"#一二\"\n",
+    MALFORMED_APOLLO,
+    include_str!("fixtures/apollo_full.toml"),
+];
+
+/// What stock herdr 0.9.5 prints for a parseable file whose only issue is
+/// `[apollo]` (recorded from `/opt/homebrew/bin/herdr config check`).
+const STOCK_APOLLO_ONLY_CHECK: &str =
+    "config: issues found\nunknown config section [apollo]; ignoring section\n";
+
+/// The herdr bin built next to apollo never reads `[apollo]`: it prints the
+/// same unknown-section line stock 0.9.5 prints, and no apollo warnings.
+#[test]
+fn herdr_bin_config_check_ignores_apollo_like_stock() {
+    for (index, config) in [
+        STOCK_PARITY_CONFIGS[0],
+        STOCK_PARITY_CONFIGS[1],
+        STOCK_PARITY_CONFIGS[3],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = temp_root(&format!("herdr-check-{index}"));
+        let output = config_check_with(env!("CARGO_BIN_EXE_herdr"), &root, config);
+        assert_eq!(
+            output,
+            (Some(1), STOCK_APOLLO_ONLY_CHECK.to_string()),
+            "{config}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// Byte-for-byte parity with an installed stock herdr, each run in its own
+/// temp HOME. Skipped where stock herdr is not installed.
+#[test]
+fn herdr_bin_config_check_matches_installed_stock_herdr() {
+    let stock = Path::new("/opt/homebrew/bin/herdr");
+    if !stock.exists() {
+        eprintln!("skipping: {} is not installed", stock.display());
+        return;
+    }
+    for (index, config) in STOCK_PARITY_CONFIGS.iter().enumerate() {
+        let ours_root = temp_root(&format!("parity-ours-{index}"));
+        let stock_root = temp_root(&format!("parity-stock-{index}"));
+        let ours = config_check_with(env!("CARGO_BIN_EXE_herdr"), &ours_root, config);
+        let theirs = config_check_with(stock.to_str().unwrap(), &stock_root, config);
+        assert_eq!(ours, theirs, "{config}");
+        let _ = std::fs::remove_dir_all(ours_root);
+        let _ = std::fs::remove_dir_all(stock_root);
+    }
 }

@@ -22,7 +22,7 @@ const STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
 ];
 
 /// `STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS` plus `apollo`.
-const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
+const APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "advanced",
     "apollo",
     "experimental",
@@ -37,6 +37,16 @@ const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "update",
     "worktrees",
 ];
+
+/// The top-level keys this binary knows. Only the apollo bin reads `[apollo]`;
+/// the herdr bin built next to it reads the shared config exactly like stock.
+fn known_top_level_config_keys() -> &'static [&'static str] {
+    if crate::brand::IS_APOLLO {
+        APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS
+    } else {
+        STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS
+    }
+}
 
 pub fn app_dir_name() -> &'static str {
     if cfg!(debug_assertions) {
@@ -168,7 +178,7 @@ impl Config {
             }
         };
 
-        load_from_str_with_known(&content, KNOWN_TOP_LEVEL_CONFIG_KEYS)
+        load_from_str_with_known(&content, known_top_level_config_keys())
     }
 }
 
@@ -196,6 +206,9 @@ fn load_from_str_with_known(content: &str, known: &[&str]) -> LoadedConfig {
                 None,
             ));
             diagnostics.extend(config.collect_diagnostics());
+            if apollo_known {
+                diagnostics.extend(config.apollo.ui.diagnostics());
+            }
             LoadedConfig {
                 config,
                 diagnostics,
@@ -239,7 +252,7 @@ const STOCK_APOLLO_SECTION_DIAGNOSTIC: &str = "unknown config section [apollo]; 
 /// `None` otherwise.
 pub fn stock_sees_only_apollo(content: &str) -> Option<String> {
     let stock = load_from_str_with_known(content, STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS).diagnostics;
-    let own = load_from_str_with_known(content, KNOWN_TOP_LEVEL_CONFIG_KEYS).diagnostics;
+    let own = load_from_str_with_known(content, APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS).diagnostics;
     if stock != [STOCK_APOLLO_SECTION_DIAGNOSTIC] || !own.is_empty() {
         return None;
     }
@@ -251,20 +264,35 @@ pub fn stock_sees_only_apollo_at_config_path() -> Option<String> {
     stock_sees_only_apollo(&read_optional_config(&config_path()).ok()??)
 }
 
-/// Startup fallback when the one-pass parse fails: if `[apollo]` is the only
-/// broken section, keep every stock setting and default just `[apollo]`, the
-/// same rule the live reload applies per section. `None` when the stock part
-/// is broken too (or `[apollo]` is fine), so stock's whole-file error stands.
+const STOCK_CANNOT_PARSE_DIAGNOSTIC: &str = "stock herdr cannot parse this file either; a stock herdr server reading it uses defaults for every setting";
+
+/// apollo's startup fallback when the one-pass parse fails: if `[apollo]` is
+/// the only broken part, keep every stock setting and default just `[apollo]`,
+/// the same rule the live reload applies per section. A type error is found
+/// by parsing the stock tables alone; malformed TOML inside `[apollo...]`
+/// tables by blanking those tables and reparsing. `None` when the stock part
+/// is broken too, so stock's whole-file error stands.
 fn load_without_broken_apollo(content: &str) -> Option<LoadedConfig> {
-    let mut table = content.parse::<toml::Table>().ok()?;
-    let apollo = table.remove("apollo")?;
-    let apollo_err = deserialize_with_ignored::<super::ApolloConfig, _>(apollo).err()?;
+    let (table, apollo_err, stock_cannot_parse) = match content.parse::<toml::Table>() {
+        Ok(mut table) => {
+            let apollo = table.remove("apollo")?;
+            let err = deserialize_with_ignored::<super::ApolloConfig, _>(apollo).err()?;
+            (table, err.to_string(), false)
+        }
+        Err(err) => {
+            let mut table = blank_apollo_tables(content).parse::<toml::Table>().ok()?;
+            if table.remove("apollo").is_some() {
+                return None;
+            }
+            (table, err.to_string(), true)
+        }
+    };
+    let (unknown_sections, mut diagnostics) =
+        unknown_top_level_sections(&table, APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS);
     let (config, ignored_keys) =
         deserialize_with_ignored::<Config, _>(toml::Value::Table(table)).ok()?;
     warn!(err = %apollo_err, "apollo config error, using default apollo settings");
 
-    let (unknown_sections, mut diagnostics) =
-        unknown_top_level_sections_from_str(content, KNOWN_TOP_LEVEL_CONFIG_KEYS);
     diagnostics.extend(unknown_config_key_diagnostics(
         ignored_keys
             .into_iter()
@@ -277,12 +305,54 @@ fn load_without_broken_apollo(content: &str) -> Option<LoadedConfig> {
     diagnostics.push(format!(
         "invalid apollo config: {apollo_err}; using default apollo settings"
     ));
+    if stock_cannot_parse {
+        diagnostics.push(STOCK_CANNOT_PARSE_DIAGNOSTIC.to_string());
+    }
     diagnostics.extend(config.collect_diagnostics());
     Some(LoadedConfig {
         config,
         diagnostics,
         invalid_sections: vec!["apollo".to_string()],
     })
+}
+
+/// `content` with every `[apollo...]` / `[[apollo...]]` table blanked, from
+/// its header up to the next header that is not apollo's. Blank lines keep
+/// the remaining line numbers.
+fn blank_apollo_tables(content: &str) -> String {
+    let mut in_apollo = false;
+    content
+        .lines()
+        .map(|line| {
+            if let Some(name) = table_header_name(line) {
+                in_apollo = name == "apollo"
+                    || name
+                        .strip_prefix("apollo")
+                        .is_some_and(|rest| rest.trim_start().starts_with('.'));
+            }
+            if in_apollo {
+                ""
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The dotted name of a `[table]` or `[[array]]` header line, trimmed.
+fn table_header_name(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let line = line
+        .split_once('#')
+        .map_or(line, |(head, _)| head)
+        .trim_end();
+    let inner = line.strip_prefix('[')?.strip_suffix(']')?;
+    let inner = inner
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(inner);
+    Some(inner.trim())
 }
 
 pub(super) fn resolve_config_relative_path(path: &Path) -> PathBuf {
@@ -367,6 +437,15 @@ pub fn load_live_config() -> Result<LoadedConfig, Vec<String>> {
 }
 
 fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>> {
+    load_live_config_from_str_with_known(content, known_top_level_config_keys())
+}
+
+/// The live-reload parse, one section at a time, with `known` as the
+/// top-level keys. Without `apollo` in `known`, `[apollo]` is never read.
+fn load_live_config_from_str_with_known(
+    content: &str,
+    known: &[&str],
+) -> Result<LoadedConfig, Vec<String>> {
     let value = content
         .parse::<toml::Value>()
         .map_err(|err| vec![format!("config parse error: {err}; keeping current config")])?;
@@ -378,8 +457,8 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
     })?;
 
     let mut config = Config::default();
-    let mut diagnostics = unknown_top_level_section_diagnostics(table);
-    diagnostics.extend(unknown_top_level_config_key_diagnostics(table));
+    let mut diagnostics = unknown_top_level_section_diagnostics(table, known);
+    diagnostics.extend(unknown_top_level_config_key_diagnostics(table, known));
     let mut invalid_sections = Vec::new();
 
     if let Some(value) = table.get("onboarding") {
@@ -479,17 +558,22 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
         &mut invalid_sections,
         |section| config.remote = section,
     );
-    load_live_section(
-        table,
-        "apollo",
-        "apollo config",
-        &mut diagnostics,
-        &mut invalid_sections,
-        |section| config.apollo = section,
-    );
+    let apollo_known = known.contains(&"apollo");
+    if apollo_known {
+        load_live_section(
+            table,
+            "apollo",
+            "apollo config",
+            &mut diagnostics,
+            &mut invalid_sections,
+            |section| config.apollo = section,
+        );
+    }
 
     diagnostics.extend(config.theme.diagnostics());
-    diagnostics.extend(config.apollo.ui.diagnostics());
+    if apollo_known {
+        diagnostics.extend(config.apollo.ui.diagnostics());
+    }
 
     Ok(LoadedConfig {
         config,
@@ -508,7 +592,14 @@ fn unknown_top_level_sections_from_str(
     let Some(table) = value.as_table() else {
         return (Vec::new(), Vec::new());
     };
+    unknown_top_level_sections(table, known)
+}
 
+/// The unknown top-level sections of `table` and their diagnostics.
+fn unknown_top_level_sections(
+    table: &toml::map::Map<String, toml::Value>,
+    known: &[&str],
+) -> (Vec<String>, Vec<String>) {
     let mut keys = Vec::new();
     let mut diagnostics = Vec::new();
     for (key, value) in table {
@@ -522,12 +613,11 @@ fn unknown_top_level_sections_from_str(
 
 fn unknown_top_level_section_diagnostics(
     table: &toml::map::Map<String, toml::Value>,
+    known: &[&str],
 ) -> Vec<String> {
     table
         .iter()
-        .filter_map(|(key, value)| {
-            unknown_top_level_section_diagnostic(key, value, KNOWN_TOP_LEVEL_CONFIG_KEYS)
-        })
+        .filter_map(|(key, value)| unknown_top_level_section_diagnostic(key, value, known))
         .collect()
 }
 
@@ -562,13 +652,13 @@ fn unknown_top_level_section_diagnostic(
 
 fn unknown_top_level_config_key_diagnostics(
     table: &toml::map::Map<String, toml::Value>,
+    known: &[&str],
 ) -> Vec<String> {
     let paths = table
         .iter()
         .filter(|(key, value)| {
-            !KNOWN_TOP_LEVEL_CONFIG_KEYS.contains(&key.as_str())
-                && unknown_top_level_section_diagnostic(key, value, KNOWN_TOP_LEVEL_CONFIG_KEYS)
-                    .is_none()
+            !known.contains(&key.as_str())
+                && unknown_top_level_section_diagnostic(key, value, known).is_none()
         })
         .map(|(key, _)| vec![ConfigKeyPathSegment::Key(key.clone())])
         .collect();
@@ -1324,7 +1414,7 @@ mouse_capture = false
 
     #[test]
     fn apollo_table_is_known_and_parsed() {
-        let loaded = load_live_config_from_str(
+        let loaded = live_apollo(
             "[ui]\nconfirm_close=false\n[apollo.ui]\nlink_detect=\"urls\"\n[apollo.ui.tab_style.active]\nbold=true\n",
         )
         .unwrap();
@@ -1339,20 +1429,11 @@ mouse_capture = false
         assert!(!loaded.config.ui.confirm_close);
     }
 
+    const APOLLO_LINK_DETECT: &str = "[apollo.ui]\nlink_detect = \"urls\"\n";
+
     #[test]
     fn apollo_table_is_known_at_startup() {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
-        let path = std::env::temp_dir().join(format!(
-            "herdr-config-apollo-startup-{}.toml",
-            std::process::id()
-        ));
-        std::fs::write(&path, "[apollo.ui]\nlink_detect = \"urls\"\n").unwrap();
-        std::env::set_var(CONFIG_PATH_ENV_VAR, &path);
-
-        let loaded = Config::load();
-
-        std::env::remove_var(CONFIG_PATH_ENV_VAR);
-        let _ = std::fs::remove_file(path);
+        let loaded = startup_load(APOLLO_LINK_DETECT);
 
         assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
         assert_eq!(
@@ -1361,9 +1442,145 @@ mouse_capture = false
         );
     }
 
+    /// Only the apollo bin knows `[apollo]`; the herdr bin built next to it
+    /// reads the shared config exactly like stock herdr.
+    #[test]
+    fn startup_knows_apollo_only_in_the_apollo_bin() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "herdr-config-apollo-bin-startup-{}-{}.toml",
+            env!("CARGO_BIN_NAME"),
+            std::process::id()
+        ));
+        std::fs::write(&path, APOLLO_LINK_DETECT).unwrap();
+        std::env::set_var(CONFIG_PATH_ENV_VAR, &path);
+        let loaded = Config::load();
+        std::env::remove_var(CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_file(path);
+
+        assert_known_only_in_apollo(&loaded);
+    }
+
+    #[test]
+    fn live_reload_knows_apollo_only_in_the_apollo_bin() {
+        assert_known_only_in_apollo(&load_live_config_from_str(APOLLO_LINK_DETECT).unwrap());
+    }
+
+    fn assert_known_only_in_apollo(loaded: &super::super::model::LoadedConfig) {
+        use super::super::apollo::LinkDetectConfig;
+        if crate::brand::IS_APOLLO {
+            assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+            assert_eq!(loaded.config.apollo.ui.link_detect, LinkDetectConfig::Urls);
+        } else {
+            assert_eq!(
+                loaded.diagnostics,
+                vec!["unknown config section [apollo]; ignoring section"]
+            );
+            assert_eq!(loaded.config.apollo.ui.link_detect, LinkDetectConfig::Off);
+        }
+    }
+
+    /// The herdr bin never validates `[apollo]`: no value warnings and no
+    /// section errors, just stock's one unknown-section line.
+    #[test]
+    fn stock_known_parse_reports_no_apollo_value_or_section_errors() {
+        for content in [
+            APOLLO_VALUE_WARNINGS,
+            "[apollo.ui]\nlink_detect = \"everything\"\n",
+            "[apollo.ui]\nlink_detectt = \"urls\"\n",
+        ] {
+            let startup = load_from_str_with_known(content, STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS);
+            let live =
+                load_live_config_from_str_with_known(content, STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS)
+                    .unwrap();
+            for loaded in [startup, live] {
+                assert_eq!(
+                    loaded.diagnostics,
+                    vec!["unknown config section [apollo]; ignoring section"],
+                    "{content}"
+                );
+                assert!(loaded.invalid_sections.is_empty(), "{content}");
+            }
+        }
+    }
+
+    const MALFORMED_APOLLO: &str = "[ui]\nconfirm_close = false\n\n[apollo.ui]\nlink_detect = \"urls\"\ntab_label = \" {icon} {name}\n";
+
+    #[test]
+    fn malformed_apollo_toml_at_startup_keeps_stock_settings() {
+        let loaded = startup_load(MALFORMED_APOLLO);
+
+        assert!(!loaded.config.ui.confirm_close);
+        assert_eq!(
+            loaded.config.apollo.ui,
+            super::super::apollo::ApolloUiConfig::default()
+        );
+        assert_eq!(loaded.invalid_sections, vec!["apollo"]);
+        assert_eq!(loaded.diagnostics.len(), 2, "{:?}", loaded.diagnostics);
+        assert!(
+            loaded.diagnostics[0].starts_with("invalid apollo config: TOML parse error at line 6")
+                && loaded.diagnostics[0].ends_with("; using default apollo settings"),
+            "{:?}",
+            loaded.diagnostics
+        );
+        assert_eq!(
+            loaded.diagnostics[1],
+            "stock herdr cannot parse this file either; a stock herdr server reading it uses defaults for every setting"
+        );
+    }
+
+    #[test]
+    fn malformed_apollo_toml_after_stock_tables_keeps_them_all() {
+        let loaded = startup_load("[ui]\nconfirm_close = false\n[apollo.ui]\ntab_label = \"open\n[apollo.ui.tab_style.active]\nbold = true\n[[apollo.ui.tab_bar_left]]\ntype = \"session\"\n[keys]\nprefix = \"ctrl+a\"\n",
+        );
+
+        assert!(!loaded.config.ui.confirm_close);
+        assert_eq!(
+            loaded.config.prefix_keys(),
+            vec![(
+                crossterm::event::KeyCode::Char('a'),
+                crossterm::event::KeyModifiers::CONTROL
+            )]
+        );
+        assert_eq!(loaded.invalid_sections, vec!["apollo"]);
+    }
+
+    #[test]
+    fn malformed_stock_toml_still_uses_defaults() {
+        let loaded = startup_load("[ui]\nconfirm_close = false\ntab_label = \"open\n[apollo.ui]\nlink_detect = \"urls\"\n",
+        );
+
+        assert!(loaded.config.ui.confirm_close);
+        assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
+        assert!(
+            loaded.diagnostics[0].starts_with("config parse error:")
+                && loaded.diagnostics[0].ends_with("; using defaults"),
+            "{:?}",
+            loaded.diagnostics
+        );
+    }
+
+    #[test]
+    fn stock_known_parse_of_malformed_apollo_uses_defaults_like_stock() {
+        let loaded = load_from_str_with_known(MALFORMED_APOLLO, STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS);
+
+        assert!(loaded.config.ui.confirm_close);
+        assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
+        assert!(loaded.diagnostics[0].starts_with("config parse error:"));
+    }
+
+    #[test]
+    fn non_ascii_apollo_colour_is_a_warning_at_startup() {
+        let loaded = startup_load("[apollo.ui.tab_style.active]\nfg = \"#一二\"\n");
+        assert_eq!(
+            loaded.diagnostics,
+            vec!["apollo.ui.tab_style.active.fg \"#一二\" is not a colour; using stock"]
+        );
+    }
+
     #[test]
     fn broken_apollo_section_is_reported_and_keeps_the_rest() {
-        let loaded = load_live_config_from_str(
+        let loaded = live_apollo(
             r##"
 [ui]
 confirm_close = false
@@ -1391,7 +1608,7 @@ tab_bar_left = [{ type = "session", colour = "#fff" }]
 
     #[test]
     fn apollo_pill_unknown_field_is_ignored_with_key_path() {
-        let loaded = load_live_config_from_str(
+        let loaded = live_apollo(
             "[apollo.ui]\ntab_bar_left = [{ type = \"session\", colour = \"#fff\" }]\n",
         )
         .unwrap();
@@ -1417,7 +1634,7 @@ bolt = true
 
     #[test]
     fn apollo_unknown_fields_keep_valid_siblings_on_live_reload() {
-        let loaded = load_live_config_from_str(APOLLO_UNKNOWN_FIELDS_WITH_SIBLING).unwrap();
+        let loaded = live_apollo(APOLLO_UNKNOWN_FIELDS_WITH_SIBLING).unwrap();
 
         assert!(loaded.invalid_sections.is_empty());
         assert_eq!(
@@ -1435,7 +1652,7 @@ bolt = true
 
     #[test]
     fn apollo_unknown_fields_keep_valid_siblings_at_startup() {
-        let loaded = startup_load("apollo-unknown-fields", APOLLO_UNKNOWN_FIELDS_WITH_SIBLING);
+        let loaded = startup_load(APOLLO_UNKNOWN_FIELDS_WITH_SIBLING);
 
         assert!(loaded.invalid_sections.is_empty());
         assert_eq!(
@@ -1451,20 +1668,14 @@ bolt = true
         );
     }
 
-    /// Run the startup loader on `content` through a temp `HERDR_CONFIG_PATH`.
-    fn startup_load(name: &str, content: &str) -> super::super::model::LoadedConfig {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
-        let path = std::env::temp_dir().join(format!(
-            "herdr-config-{name}-{}-{}.toml",
-            env!("CARGO_BIN_NAME"),
-            std::process::id()
-        ));
-        std::fs::write(&path, content).unwrap();
-        std::env::set_var(CONFIG_PATH_ENV_VAR, &path);
-        let loaded = Config::load();
-        std::env::remove_var(CONFIG_PATH_ENV_VAR);
-        let _ = std::fs::remove_file(path);
-        loaded
+    /// apollo's startup parse of `content`.
+    fn startup_load(content: &str) -> super::super::model::LoadedConfig {
+        load_from_str_with_known(content, APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS)
+    }
+
+    /// apollo's live-reload parse of `content`.
+    fn live_apollo(content: &str) -> Result<super::super::model::LoadedConfig, Vec<String>> {
+        load_live_config_from_str_with_known(content, APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS)
     }
 
     const BROKEN_APOLLO_WITH_STOCK: &str = r##"
@@ -1480,7 +1691,7 @@ link_detect = "everything"
 
     #[test]
     fn broken_apollo_section_at_startup_keeps_ui_and_keys() {
-        let loaded = startup_load("apollo-broken", BROKEN_APOLLO_WITH_STOCK);
+        let loaded = startup_load(BROKEN_APOLLO_WITH_STOCK);
 
         assert_eq!(loaded.invalid_sections, vec!["apollo"]);
         assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
@@ -1506,10 +1717,8 @@ link_detect = "everything"
 
     #[test]
     fn broken_stock_section_at_startup_still_uses_defaults() {
-        let loaded = startup_load(
-            "apollo-broken-stock",
-            "[ui]\nconfirm_close = \"no\"\n[apollo.ui]\nlink_detect = \"urls\"\n",
-        );
+        let loaded =
+            startup_load("[ui]\nconfirm_close = \"no\"\n[apollo.ui]\nlink_detect = \"urls\"\n");
 
         assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
         assert!(
@@ -1530,7 +1739,7 @@ fg = "nope"
 
     #[test]
     fn apollo_value_warnings_reach_startup_diagnostics() {
-        let loaded = startup_load("apollo-warnings", APOLLO_VALUE_WARNINGS);
+        let loaded = startup_load(APOLLO_VALUE_WARNINGS);
         assert_eq!(
             loaded.diagnostics,
             vec![
@@ -1542,7 +1751,7 @@ fg = "nope"
 
     #[test]
     fn apollo_value_warnings_reach_live_reload_diagnostics() {
-        let loaded = load_live_config_from_str(APOLLO_VALUE_WARNINGS).unwrap();
+        let loaded = live_apollo(APOLLO_VALUE_WARNINGS).unwrap();
         assert_eq!(
             loaded.diagnostics,
             vec![
@@ -1554,7 +1763,7 @@ fg = "nope"
 
     #[test]
     fn apollo_unknown_ui_key_is_named_with_its_path() {
-        let loaded = load_live_config_from_str("[apollo.ui]\nlink_detectt = \"urls\"\n").unwrap();
+        let loaded = live_apollo("[apollo.ui]\nlink_detectt = \"urls\"\n").unwrap();
 
         assert!(loaded.invalid_sections.is_empty());
         assert_eq!(
@@ -1565,7 +1774,7 @@ fg = "nope"
 
     #[test]
     fn apollo_pill_pad_parses_wide() {
-        let loaded = load_live_config_from_str(
+        let loaded = live_apollo(
             "[apollo.ui]\ntab_bar_left = [{ type = \"text\", text = \"x\", pad = 65536 }]\n",
         )
         .unwrap();
@@ -1580,7 +1789,7 @@ fg = "nope"
 
     #[test]
     fn dot_configs_sample_parses() {
-        let loaded = load_live_config_from_str(
+        let loaded = live_apollo(
             r##"
 [apollo.ui]
 host_hyperlinks = "always"
@@ -1696,7 +1905,7 @@ bold = true
         let mut stock = STOCK_KNOWN_TOP_LEVEL_CONFIG_KEYS.to_vec();
         stock.push("apollo");
         stock.sort_unstable();
-        let mut known = KNOWN_TOP_LEVEL_CONFIG_KEYS.to_vec();
+        let mut known = APOLLO_KNOWN_TOP_LEVEL_CONFIG_KEYS.to_vec();
         known.sort_unstable();
         assert_eq!(stock, known);
     }

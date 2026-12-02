@@ -1,13 +1,15 @@
-//! apollo hides the local endpoint's config banner only when a stock server's
-//! sole complaint about the shared config is `[apollo]`, and apollo's own
-//! parse of that file is clean. The stock herdr bin always shows it, so every
-//! test expects "hidden" only when `IS_APOLLO`.
+//! apollo never hides the local endpoint's config banner. When a stock
+//! server's sole complaint about the shared config is `[apollo]` and apollo's
+//! own parse is clean, apollo annotates the banner so it explains itself; a
+//! stock summary cannot tell `[apollo]` alone from `[apollo]` plus a real
+//! warning, so the banner always stays. The stock herdr bin never annotates.
 
 use super::*;
 
 const APOLLO_ONLY: &str = "[ui]\nconfirm_close = false\n[apollo.ui]\nlink_detect = \"urls\"\n";
 const APOLLO_AND_TYPO: &str =
     "[ui]\nconfirm_close = false\ntpyo = 1\n[apollo.ui]\nlink_detect = \"urls\"\n";
+const ANNOTATION: &str = " ([apollo] is apollo's section; stock herdr ignores it)";
 
 /// A temp `HERDR_CONFIG_PATH`, held under the config env lock until dropped.
 struct TempConfig {
@@ -72,47 +74,67 @@ fn set_endpoint_diagnostic(state: &mut ClientShellState, diagnostic: &str) {
     state.set_snapshot(Box::new(projected));
 }
 
-/// `None` in apollo, where the banner is hidden; the banner in stock herdr.
-fn hidden_in_apollo(banner: &str) -> Option<String> {
-    (!crate::brand::IS_APOLLO).then(|| banner.to_string())
+/// The banner as stock herdr would show it, with no apollo annotation.
+fn unchanged(state: &ClientShellState, endpoint: &str) -> Option<String> {
+    crate::client::shell::config::merged_config_diagnostic(
+        state.local_config_diagnostic.as_deref(),
+        Some(endpoint),
+    )
+}
+
+/// The banner stays visible, keeps the stock summary, and in apollo carries
+/// the annotation.
+fn assert_annotated_in_apollo(state: &ClientShellState, summary: &str) {
+    if crate::brand::IS_APOLLO {
+        let shown = state.config_diagnostic.as_deref().expect("banner shown");
+        assert!(shown.contains(summary), "{shown}");
+        assert_eq!(shown, format!("{summary}{ANNOTATION}"));
+    } else {
+        assert_eq!(state.config_diagnostic, unchanged(state, summary));
+    }
+}
+
+fn assert_unchanged(state: &ClientShellState, endpoint: &str) {
+    let shown = state.config_diagnostic.as_deref().expect("banner shown");
+    assert!(!shown.contains(ANNOTATION), "{shown}");
+    assert_eq!(state.config_diagnostic, unchanged(state, endpoint));
 }
 
 #[test]
-fn local_only_apollo_banner_is_hidden() {
+fn local_only_apollo_banner_is_shown_annotated() {
     let _config = TempConfig::new("only", APOLLO_ONLY);
     let mut state = shell(true);
     let summary = stock_summary();
 
     set_endpoint_diagnostic(&mut state, &summary);
 
-    assert_eq!(state.config_diagnostic, hidden_in_apollo(&summary));
+    assert_annotated_in_apollo(&state, &summary);
 }
 
 #[test]
-fn local_banner_with_an_extra_typo_is_shown() {
+fn local_banner_with_an_extra_typo_is_shown_unchanged() {
     let _config = TempConfig::new("typo", APOLLO_AND_TYPO);
     let mut state = shell(true);
     let summary = stock_summary();
 
     set_endpoint_diagnostic(&mut state, &summary);
 
-    let shown = state.config_diagnostic.expect("banner shown");
-    assert!(shown.ends_with(&format!("endpoint: {summary}")), "{shown}");
+    assert_unchanged(&state, &summary);
 }
 
 #[test]
-fn remote_client_process_banner_is_shown() {
+fn remote_client_process_banner_is_shown_unchanged() {
     let _config = TempConfig::new("remote-process", APOLLO_ONLY);
     let mut state = shell(false);
     let summary = stock_summary();
 
     set_endpoint_diagnostic(&mut state, &summary);
 
-    assert_eq!(state.config_diagnostic.as_deref(), Some(summary.as_str()));
+    assert_unchanged(&state, &summary);
 }
 
 #[test]
-fn ssh_endpoint_banner_is_shown() {
+fn ssh_endpoint_banner_is_shown_unchanged() {
     let _config = TempConfig::new("ssh", APOLLO_ONLY);
     let mut state = shell(true);
     let summary = stock_summary();
@@ -127,7 +149,7 @@ fn ssh_endpoint_banner_is_shown() {
     state.set_endpoint_catalog(&[profile]);
     state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
     set_endpoint_diagnostic(&mut state, &summary);
-    assert_eq!(state.config_diagnostic, hidden_in_apollo(&summary));
+    assert_annotated_in_apollo(&state, &summary);
 
     let mut remote = snapshot();
     remote.boot_id = "remote-boot".into();
@@ -136,11 +158,11 @@ fn ssh_endpoint_banner_is_shown() {
     assert!(state.activate_endpoint_projection(&endpoint_id));
 
     assert_eq!(state.active_endpoint_id, endpoint_id);
-    assert_eq!(state.config_diagnostic.as_deref(), Some(summary.as_str()));
+    assert_unchanged(&state, &summary);
 }
 
 #[test]
-fn endpoint_banner_that_differs_from_the_computed_summary_is_shown() {
+fn endpoint_banner_that_differs_from_the_computed_summary_is_shown_unchanged() {
     let _config = TempConfig::new("differs", APOLLO_ONLY);
     let mut state = shell(true);
     let other = "config.toml has unknown keys; herdr config check";
@@ -148,25 +170,24 @@ fn endpoint_banner_that_differs_from_the_computed_summary_is_shown() {
 
     set_endpoint_diagnostic(&mut state, other);
 
-    assert_eq!(state.config_diagnostic.as_deref(), Some(other));
+    assert_unchanged(&state, other);
 }
 
 #[test]
-fn reload_that_adds_a_typo_shows_the_banner() {
+fn reload_that_adds_a_typo_drops_the_annotation() {
     let config = TempConfig::new("reload-typo", APOLLO_ONLY);
     let mut state = shell(true);
     let summary = stock_summary();
     set_endpoint_diagnostic(&mut state, &summary);
-    assert_eq!(state.config_diagnostic, hidden_in_apollo(&summary));
+    assert_annotated_in_apollo(&state, &summary);
 
     config.write(APOLLO_AND_TYPO);
     state.reload_client_config();
 
-    let shown = state.config_diagnostic.clone().expect("banner shown");
-    assert!(shown.ends_with(&format!("endpoint: {summary}")), "{shown}");
+    assert_unchanged(&state, &summary);
 
     config.write(APOLLO_ONLY);
     state.reload_client_config();
 
-    assert_eq!(state.config_diagnostic, hidden_in_apollo(&summary));
+    assert_annotated_in_apollo(&state, &summary);
 }
