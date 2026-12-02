@@ -343,6 +343,10 @@ esac
     // second identity, is not the expected line.
     expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)\nextra"))).toBe(false);
     expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)") + id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)"))).toBe(false);
+    // A field with no closing NUL (end-of-file ends it) is incomplete.
+    expect(attempt("bin\0APOLLO_IDENTITY=apollo 0.1.0 (herdr 0.9.5 0123456789ab)")).toBe(false);
+    // A complete field as the very last bytes still counts.
+    expect(attempt("bin\0APOLLO_IDENTITY=apollo 0.1.0 (herdr 0.9.5 0123456789ab)\0")).toBe(true);
   });
 
   test.skipIf(process.platform === "win32")("a binary of the wrong arch fails the arch check on every target", () => {

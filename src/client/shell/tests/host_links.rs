@@ -410,9 +410,11 @@ fn overlays_clear_pane_links_on_the_cells_they_cover() {
     assert!(hidden > 0 && kept > 0, "hidden={hidden} kept={kept}");
 }
 
-/// `[apollo.ui] host_cwd = "osc7"`: the focused local pane's folder reaches
-/// the host as OSC 7, once per change and again after a reload; off, and for
-/// a pane that path links treat as remote, nothing is written.
+/// `[apollo.ui] host_cwd = "osc7"`: the focused local pane's process folder
+/// reaches the host as OSC 7, once per change and again after a reload. Off,
+/// inside an SSH login, and for a pane that path links treat as remote,
+/// nothing is written. On Unix the folder a program claims by its own OSC 7
+/// (`cwd`, e.g. the far side of `ssh`) is never sent.
 #[test]
 fn host_cwd_osc7_reports_the_focused_local_folder_once() {
     let osc7 = |bytes: &[u8]| {
@@ -424,28 +426,46 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
         host_cwd: crate::config::HostCwdConfig::Osc7,
         ..Default::default()
     };
-    // Real folders on this machine (one with a space), and a missing one.
-    let root = std::env::temp_dir().join(format!("apollo-osc7-{}", std::process::id()));
-    let dir_path = root.join("demo dir");
-    let other_path = root.join("other");
-    std::fs::create_dir_all(&dir_path).unwrap();
-    std::fs::create_dir_all(&other_path).unwrap();
-    let dir = dir_path.to_str().unwrap();
-    let other = other_path.to_str().unwrap();
-    let missing = root.join("missing");
-    let uri = crate::client::host_links::file_uri_for_host(&dir_path).unwrap();
-    assert!(uri.ends_with("/demo%20dir"), "{uri}");
+    let (dir, uri, other, far) = if cfg!(windows) {
+        (
+            r"C:\srv\demo dir",
+            "file:///C:/srv/demo%20dir",
+            r"C:\srv\other",
+            r"C:\far",
+        )
+    } else {
+        (
+            "/srv/demo dir",
+            "file:///srv/demo%20dir",
+            "/srv/other",
+            "/far",
+        )
+    };
+    // Windows has no process folder: the shell's reported one stands in.
+    let set = |snap: &mut crate::protocol::ClientShellSnapshot, folder: &str| {
+        if cfg!(windows) {
+            snap.panes[0].foreground_cwd = None;
+            snap.panes[0].cwd = Some(folder.into());
+        } else {
+            snap.panes[0].foreground_cwd = Some(folder.into());
+            snap.panes[0].cwd = Some(far.into());
+        }
+    };
+    let show = |client: &mut ClientState, snap: &crate::protocol::ClientShellSnapshot| {
+        client
+            .shell
+            .as_mut()
+            .unwrap()
+            .set_snapshot(Box::new(snap.clone()));
+    };
 
     let mut off = client("hello", LinkDetectConfig::Off, false);
     assert_eq!(osc7(&present(&mut off)), 0, "off by default");
 
     let mut on = client("hello", LinkDetectConfig::Off, false);
     let mut snap = snapshot();
-    snap.panes[0].cwd = Some(dir.into());
-    on.shell
-        .as_mut()
-        .unwrap()
-        .set_snapshot(Box::new(snap.clone()));
+    set(&mut snap, dir);
+    show(&mut on, &snap);
     crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
     let first = String::from_utf8_lossy(&present(&mut on)).into_owned();
     assert!(
@@ -461,26 +481,38 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
     crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
     assert_eq!(osc7(&present(&mut on)), 1, "a reload re-reports");
 
-    snap.panes[0].cwd = Some(other.into());
-    on.shell
-        .as_mut()
-        .unwrap()
-        .set_snapshot(Box::new(snap.clone()));
+    set(&mut snap, other);
+    show(&mut on, &snap);
     assert_eq!(osc7(&present(&mut on)), 1, "a new folder is sent");
 
-    // A folder that is not on this machine is never sent.
-    snap.panes[0].cwd = Some(missing.to_str().unwrap().into());
-    on.shell
-        .as_mut()
-        .unwrap()
-        .set_snapshot(Box::new(snap.clone()));
-    assert_eq!(osc7(&present(&mut on)), 0, "a missing folder is not sent");
-    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
-    assert_eq!(osc7(&present(&mut on)), 0, "nor after a reload");
+    if !cfg!(windows) {
+        // A plain, unlabeled pane running ssh: the server knows ssh's own
+        // folder, while `cwd` holds what the far side claimed. Only the
+        // local process folder may go out, also after a reload.
+        snap.panes[0].foreground_cwd = None;
+        show(&mut on, &snap);
+        crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+        assert_eq!(
+            osc7(&present(&mut on)),
+            0,
+            "a program's own OSC 7 folder is never sent"
+        );
+        set(&mut snap, dir);
+    }
+
+    // Inside an SSH login the host terminal is another machine.
+    let mut ssh_login = client("hello", LinkDetectConfig::Off, false);
+    ssh_login.host_is_remote = true;
+    show(&mut ssh_login, &snap);
+    crate::client::config_reload::apply_apollo_ui_for(&mut ssh_login, &on_ui(), true);
+    assert_eq!(
+        osc7(&present(&mut ssh_login)),
+        0,
+        "an SSH login sends nothing"
+    );
 
     // An agent named ssh: path links treat the pane as remote, so it
     // reports no folder either (one shared locality rule).
-    snap.panes[0].cwd = Some(dir.into());
     snap.agents = vec![crate::protocol::ClientShellAgent {
         pane_id: snap.panes[0].pane_id.clone(),
         workspace_id: snap.panes[0].workspace_id.clone(),
@@ -497,11 +529,11 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
         tokens: Vec::new(),
         focused: true,
     }];
-    on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
+    show(&mut on, &snap);
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
     assert_eq!(
         osc7(&present(&mut on)),
         0,
         "an ssh-looking pane reports nothing"
     );
-    std::fs::remove_dir_all(&root).unwrap();
 }

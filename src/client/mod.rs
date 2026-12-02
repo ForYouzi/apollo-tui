@@ -498,6 +498,7 @@ async fn run_client_loop(
         host_hyperlinks: Default::default(),
         host_cwd: Default::default(),
         reported_host_cwd: None,
+        host_is_remote: host_is_ssh_login(),
         host_linker: None,
         host_link_events: None,
     };
@@ -2410,3 +2411,12 @@ async fn run_client_loop(
 
 #[cfg(test)]
 mod tests;
+
+/// True inside an SSH login (sshd sets these), where the host terminal is on
+/// another machine. tmux and screen keep the variables, so a nested session
+/// counts too.
+fn host_is_ssh_login() -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}

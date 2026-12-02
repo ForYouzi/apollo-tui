@@ -87,6 +87,9 @@ pub(super) struct ClientState {
     /// `[apollo.ui] host_cwd`, and the folder last reported to the host.
     pub(super) host_cwd: crate::config::HostCwdConfig,
     pub(super) reported_host_cwd: Option<std::path::PathBuf>,
+    /// This apollo runs inside an SSH login, so the host terminal is on
+    /// another machine and must not be sent a folder.
+    pub(super) host_is_remote: bool,
     /// Where the `apollo-link-stat` worker reports; set by the client loop.
     pub(super) host_link_events: Option<tokio::sync::mpsc::Sender<ClientLoopEvent>>,
 }
@@ -156,6 +159,7 @@ impl ClientState {
             host_linker: None,
             host_cwd: Default::default(),
             reported_host_cwd: None,
+            host_is_remote: false,
             host_link_events: None,
         }
     }
@@ -679,7 +683,7 @@ impl ClientState {
     /// With `host_cwd = "osc7"`, writes the focused local pane's folder to
     /// the host as OSC 7 when it differs from the last one reported.
     fn report_host_cwd(&mut self, writer: &mut impl io::Write) {
-        if self.host_cwd != crate::config::HostCwdConfig::Osc7 {
+        if self.host_cwd != crate::config::HostCwdConfig::Osc7 || self.host_is_remote {
             return;
         }
         let Some(cwd) = self
@@ -690,13 +694,6 @@ impl ClientState {
             return;
         };
         if self.reported_host_cwd.as_ref() == Some(&cwd) {
-            return;
-        }
-        // Only a folder that exists on this machine: the host opens it. A
-        // missing one counts as handled, so it is not checked every frame;
-        // a reload checks again.
-        if !cwd.is_dir() {
-            self.reported_host_cwd = Some(cwd);
             return;
         }
         let Some(uri) = host_links::file_uri_for_host(&cwd) else {

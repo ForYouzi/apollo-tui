@@ -70,12 +70,14 @@ impl ClientShellState {
         !names.any(looks_like_remote_shell)
     }
 
-    /// The focused pane's folder when it is on this machine (the same rule
-    /// as path links), for the host's OSC 7. A plain pane running `ssh` has
-    /// no label to match; its folder stays the local one it started in,
-    /// because the stock server drops an OSC 7 that names another host
-    /// (`pane/osc.rs` `parse_file_uri_cwd`) or a folder missing on this
-    /// machine (`pane.rs` `usable_reported_cwd`).
+    /// The focused pane's folder for the host's OSC 7, when the pane is on
+    /// this machine (the same rule as path links). It is the folder of the
+    /// pane's foreground process as the OS reports it (`foreground_cwd`),
+    /// never the folder the program inside claims by its own OSC 7: a plain
+    /// pane running `ssh` gives the local folder ssh runs in, not the far
+    /// side's. Windows has no process folder, so there the shell's reported
+    /// folder is used; the server keeps only one that exists here and names
+    /// no other host.
     pub(crate) fn focused_local_cwd(&self) -> Option<std::path::PathBuf> {
         let snapshot = self.snapshot.as_deref()?;
         let focused = snapshot.focused_pane_id.as_deref()?;
@@ -83,7 +85,12 @@ impl ClientShellState {
             return None;
         }
         let pane = snapshot.panes.iter().find(|pane| pane.pane_id == focused)?;
-        pane_cwd(pane).filter(|path| path.is_absolute())
+        let reported = cfg!(windows).then_some(pane.cwd.as_deref()).flatten();
+        pane.foreground_cwd
+            .as_deref()
+            .or(reported)
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
     }
 
     /// Chrome rects from the last composition that host links must not touch.
