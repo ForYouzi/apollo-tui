@@ -2456,3 +2456,23 @@ mod apollo_identity {
         }
     }
 }
+
+/// T5 QA cycle 2, item 8: the reset-keys backup is a raw byte copy of the
+/// overlay, BOM included, never re-serialized.
+#[cfg(unix)]
+#[test]
+fn reset_keys_backup_is_a_byte_copy() {
+    let sandbox = Sandbox::new();
+    let overlay = sandbox.own_root().join("config.toml");
+    let original = b"\xEF\xBB\xBF# keep\r\n[keys]\r\nprefix = \"ctrl+b\"\r\n".to_vec();
+    fs::create_dir_all(overlay.parent().unwrap()).unwrap();
+    fs::write(&overlay, &original).unwrap();
+    let reset = sandbox.run(&["config", "reset-keys"]);
+    assert!(reset.status.success(), "{reset:?}");
+    let stdout = stdout_text(&reset);
+    let backup = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("Created backup: "))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert_eq!(fs::read(backup).unwrap(), original, "{stdout}");
+}

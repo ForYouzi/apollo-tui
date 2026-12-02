@@ -45,43 +45,145 @@ pub(crate) fn resolve_target(path: &Path) -> io::Result<PathBuf> {
     Ok(chain.pop().unwrap_or_else(|| path.to_path_buf()))
 }
 
-/// Every path a write at `path` passes through: `path`, each symlink hop
-/// (relative to its link's parent), and last the file the write reaches.
+/// Every path a write at `path` passes through: `path` as given, each
+/// symlink met in ANY component (a directory link too), hop by hop, and last
+/// the real file the write reaches.
 pub(crate) fn resolve_target_chain(path: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut current = path.to_path_buf();
-    let mut chain = Vec::new();
-    for _ in 0..40 {
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                let link = fs::read_link(&current)?;
-                let next = if link.is_absolute() {
-                    link
-                } else {
-                    current.parent().unwrap_or(Path::new(".")).join(link)
-                };
-                chain.push(std::mem::replace(&mut current, next));
+    let walk = walk_path(path)?;
+    match fs::symlink_metadata(&walk.real) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(io::Error::other(format!(
+                "cannot update {}: config is not a regular file",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut chain = vec![path.to_path_buf()];
+    chain.extend(walk.hops);
+    chain.push(walk.real);
+    Ok(chain)
+}
+
+/// Where a path really leads, and every link on the way.
+pub(crate) struct PathWalk {
+    /// Each symlink met, as the real location of the link itself.
+    pub(crate) hops: Vec<PathBuf>,
+    /// The real absolute path: every link followed, `.` and `..` applied,
+    /// existing parts in their stored spelling, a missing tail kept as given.
+    pub(crate) real: PathBuf,
+}
+
+/// One piece of a path still to walk.
+enum Part {
+    Root(PathBuf),
+    Current,
+    Parent,
+    Name(std::ffi::OsString),
+}
+
+fn parts_of(path: &Path) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut root = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => root.push(prefix.as_os_str()),
+            std::path::Component::RootDir => {
+                root.push(component.as_os_str());
+                parts.push(Part::Root(std::mem::take(&mut root)));
             }
-            Ok(metadata) if !metadata.is_file() => {
-                return Err(io::Error::other(format!(
-                    "cannot update {}: config is not a regular file",
-                    path.display()
-                )));
-            }
-            Ok(_) => {
-                chain.push(current);
-                return Ok(chain);
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                chain.push(current);
-                return Ok(chain);
-            }
-            Err(error) => return Err(error),
+            std::path::Component::CurDir => parts.push(Part::Current),
+            std::path::Component::ParentDir => parts.push(Part::Parent),
+            std::path::Component::Normal(name) => parts.push(Part::Name(name.to_owned())),
         }
     }
-    Err(io::Error::other(format!(
-        "cannot update {}: too many symbolic links",
-        path.display()
-    )))
+    if !root.as_os_str().is_empty() {
+        parts.insert(0, Part::Root(root)); // a prefix with no root dir
+    }
+    parts
+}
+
+/// Walks `path` component by component, following every symlink (in any
+/// component, at most 40, each relative to the link's own dir) and applying
+/// `.` and `..` to the real path so far. An empty path is the current dir.
+/// A missing component is kept as given; anything under it is missing too.
+pub(crate) fn walk_path(path: &Path) -> io::Result<PathWalk> {
+    let start = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    let absolute = std::path::absolute(start)?;
+    let mut pending: std::collections::VecDeque<Part> = parts_of(&absolute).into();
+    let mut real = PathBuf::new();
+    let mut hops = Vec::new();
+    let mut links = 0;
+    while let Some(part) = pending.pop_front() {
+        match part {
+            Part::Root(root) => real = root,
+            Part::Current => {}
+            Part::Parent => {
+                real.pop();
+            }
+            Part::Name(name) => {
+                let next = real.join(&name);
+                match fs::symlink_metadata(&next) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                        links += 1;
+                        if links > 40 {
+                            return Err(io::Error::other(format!(
+                                "cannot update {}: too many symbolic links",
+                                path.display()
+                            )));
+                        }
+                        let mut target = fs::read_link(&next)?;
+                        if target.has_root() && !target.is_absolute() {
+                            // Windows `\dir`: rooted on the link's own drive.
+                            if let Some(std::path::Component::Prefix(prefix)) =
+                                real.components().next()
+                            {
+                                target = Path::new(prefix.as_os_str()).join(target);
+                            }
+                        }
+                        hops.push(next);
+                        for part in parts_of(&target).into_iter().rev() {
+                            pending.push_front(part);
+                        }
+                    }
+                    Ok(_) => real = next,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => real = next,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(PathWalk {
+        hops,
+        real: stored_spelling(real),
+    })
+}
+
+/// `real` with its longest existing part in the spelling the filesystem
+/// stores (case and Unicode form on APFS and NTFS). All links are already
+/// followed, so this only changes spelling.
+fn stored_spelling(real: PathBuf) -> PathBuf {
+    let mut tail = Vec::new();
+    let mut current = real.as_path();
+    loop {
+        if let Ok(mut stored) = fs::canonicalize(current) {
+            stored.extend(tail.iter().rev());
+            return stored;
+        }
+        match (current.parent(), current.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_owned());
+                current = parent;
+            }
+            _ => return real,
+        }
+    }
 }
 
 pub(super) fn write_config(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {

@@ -36,16 +36,17 @@ pub(super) const KEY_ALIASES: &[(&str, &str, &str)] = &[
 /// else `$XDG_CONFIG_HOME/herdr/config.toml`, else the platform config dir
 /// (`$HOME/.config/herdr` on unix, `%APPDATA%\herdr` on Windows).
 pub(crate) fn base_config_path() -> PathBuf {
-    if let Ok(path) = std::env::var(super::BASE_CONFIG_PATH_ENV_VAR) {
-        let path = PathBuf::from(path);
-        // Unit tests never read the developer's real herdr config.
-        #[cfg(test)]
-        if !super::io::is_test_temp(&path) {
-            return super::io::test_base_fallback_dir().join("config.toml");
-        }
-        return path;
+    let path = match std::env::var(super::BASE_CONFIG_PATH_ENV_VAR) {
+        Ok(path) => PathBuf::from(path),
+        Err(_) => super::io::herdr_config_dir().join("config.toml"),
+    };
+    // Unit tests never read the developer's real herdr config: the file
+    // itself, links followed, must really be in temp.
+    #[cfg(test)]
+    if !super::io::is_test_temp(&path) {
+        return super::io::test_base_fallback_dir().join("config.toml");
     }
-    super::io::herdr_config_dir().join("config.toml")
+    path
 }
 
 fn layer_paths() -> [(&'static str, PathBuf); 2] {
@@ -213,10 +214,10 @@ pub(super) fn refuse_backup_location(path: &Path) -> Result<(), String> {
 /// its real parent dir. A link at `path` itself is not followed.
 fn refuse_stock_location(path: &Path) -> Result<(), String> {
     super::io::refuse_stock_entry(path).map_err(|err| err.to_string())?;
-    let lexical = absolute(path);
+    let lexical = super::io::lexical_path(path);
     if super::io::stock_roots()
         .iter()
-        .any(|root| path_within(&lexical, &absolute(root)))
+        .any(|root| path_within(&lexical, &super::io::lexical_path(root)))
     {
         return Err(format!(
             "{} is in herdr's own directory; refusing",
@@ -227,23 +228,41 @@ fn refuse_stock_location(path: &Path) -> Result<(), String> {
 }
 
 /// Errors when `location`, the real place a write at `path` lands, is
-/// herdr's base or inside it (whether the base exists or not), or when
-/// `target` is the base file through a hard link.
+/// herdr's base or inside it (whether the base exists or not), when it may
+/// name the missing base under another spelling, or when `target` is the
+/// base file through a hard link.
 fn refuse_base(path: &Path, target: &Path, location: PathBuf) -> Result<(), String> {
     let base = base_config_path();
-    let base_target = crate::integration::resolve_config_target_chain(&base)
-        .ok()
-        .and_then(|mut chain| chain.pop())
-        .unwrap_or_else(|| base.clone());
-    let within = [&base, &base_target]
-        .into_iter()
-        .any(|base| path_within(&location, &real_location(base)));
-    if within || same_existing_file(target, &base_target) {
-        return Err(format!(
-            "refusing to write {}: it is, or is inside, herdr's base config {}, which apollo only reads",
+    let base_real = real_location(&base);
+    let refused = |why: &str| {
+        Err(format!(
+            "refusing to write {}: {why} herdr's base config {}, which apollo only reads",
             path.display(),
             base.display()
-        ));
+        ))
+    };
+    if path_within(&location, &base_real) || same_existing_file(target, &base_real) {
+        return refused("it is, or is inside,");
+    }
+    // A missing base cannot be compared by inode. In its own dir, a name may
+    // be the same file under another spelling on APFS or NTFS.
+    let base_missing = std::fs::symlink_metadata(&base_real).is_err();
+    if let (true, Some(base_dir), Some(base_name), Some(dir), Some(name)) = (
+        base_missing,
+        base_real.parent(),
+        base_real.file_name(),
+        location.parent(),
+        location.file_name(),
+    ) {
+        if same_dir(dir, base_dir) && !surely_distinct_names(name, base_name) {
+            let ascii = name.to_str().is_some_and(str::is_ascii)
+                && base_name.to_str().is_some_and(str::is_ascii);
+            return refused(if ascii {
+                "its name differs only in case from"
+            } else {
+                "its name or the base's is non-ASCII, so it may be the same file as"
+            });
+        }
     }
     Ok(())
 }
@@ -272,14 +291,10 @@ fn same_existing_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn absolute(path: &Path) -> PathBuf {
-    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
 /// Where `path` really is: existing parts and links resolved, missing tail
 /// kept.
 fn real_location(path: &Path) -> PathBuf {
-    super::io::real_path(path).unwrap_or_else(|| absolute(path))
+    super::io::real_path(path).unwrap_or_else(|| super::io::lexical_path(path))
 }
 
 /// Where the entry `path` itself is: its real parent dir plus its name.
@@ -290,27 +305,21 @@ fn entry_location(path: &Path) -> PathBuf {
     }
 }
 
-/// Filesystems that ignore case by default: APFS/HFS+ and NTFS.
-// shortcut: macOS and Windows always fold case, even on a case-sensitive
-// volume. That can only refuse more, never write herdr's file.
-const CASE_INSENSITIVE: bool = cfg!(any(target_os = "macos", windows));
+use super::io::path_within;
 
-/// Whether `inner` is `outer` or below it, component by component.
-fn path_within(inner: &Path, outer: &Path) -> bool {
-    let key = |path: &Path| -> Vec<String> {
-        path.components()
-            .map(|part| {
-                let part = part.as_os_str().to_string_lossy();
-                if CASE_INSENSITIVE {
-                    part.to_lowercase()
-                } else {
-                    part.into_owned()
-                }
-            })
-            .collect()
-    };
-    let (inner, outer) = (key(inner), key(outer));
-    inner.len() >= outer.len() && inner[..outer.len()] == outer[..]
+/// Whether two real dirs are the same dir.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    path_within(a, b) && path_within(b, a)
+}
+
+/// Names that can only name different files in one dir, on any filesystem:
+/// both pure ASCII, and different even with ASCII case folded. Anything else
+/// may be one file on APFS or NTFS (Unicode normalization or case folding).
+fn surely_distinct_names(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+    match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) if a.is_ascii() && b.is_ascii() => !a.eq_ignore_ascii_case(b),
+        _ => false,
+    }
 }
 
 /// Overlay wins: tables merge key by key; anything else replaces.
@@ -343,11 +352,17 @@ fn normalize_aliases(table: &mut toml::Table) {
     }
 }
 
+/// `~`, `~/…` and, on Windows, `~\\…` name the home dir. Any other leading `~`
+/// (`~bell.mp3`) is an ordinary relative name.
+pub(super) fn names_home(text: &str) -> bool {
+    text == "~" || text.starts_with("~/") || (cfg!(windows) && text.starts_with("~\\"))
+}
+
 /// Makes a layer's relative paths absolute under that layer's own dir.
 fn rebase(table: &mut toml::Table, dir: &Path) {
     let rebase_value = |value: &mut toml::Value| {
         if let toml::Value::String(text) = value {
-            if Path::new(text.as_str()).is_relative() && !text.starts_with('~') {
+            if Path::new(text.as_str()).is_relative() && !names_home(text) {
                 *text = dir.join(text.as_str()).to_string_lossy().into_owned();
             }
         }

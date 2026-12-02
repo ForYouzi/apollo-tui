@@ -46,16 +46,18 @@ impl ConfigCheck {
 /// - read, parse and deserialize failures and unknown keys stay as they are.
 pub(crate) fn check_layers() -> ConfigCheck {
     let (loaded, reports) = super::load_with_layers();
-    let merged_semantic = loaded.config.collect_diagnostics();
+    let merged_semantic = unique(loaded.config.collect_diagnostics());
     let mut layers: Vec<LayerCheck> = reports
         .into_iter()
         .map(|report: LayerReport| LayerCheck {
-            notes: report
-                .diagnostics
-                .iter()
-                .filter(|diagnostic| !merged_semantic.contains(diagnostic))
-                .cloned()
-                .collect(),
+            notes: unique(
+                report
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| !merged_semantic.contains(diagnostic))
+                    .cloned()
+                    .collect(),
+            ),
             name: report.name,
             path: report.path,
             state: report.state,
@@ -75,11 +77,13 @@ pub(crate) fn check_layers() -> ConfigCheck {
             None => merged.push(diagnostic.clone()),
         }
     }
-    let other = loaded
-        .diagnostics
-        .into_iter()
-        .filter(|diagnostic| !merged_semantic.contains(diagnostic))
-        .collect();
+    let other = unique(
+        loaded
+            .diagnostics
+            .into_iter()
+            .filter(|diagnostic| !merged_semantic.contains(diagnostic))
+            .collect(),
+    );
     for layer in &mut layers {
         layer.alone.clear();
     }
@@ -88,4 +92,11 @@ pub(crate) fn check_layers() -> ConfigCheck {
         merged,
         other,
     }
+}
+
+/// `lines` with repeats removed, first occurrence kept.
+fn unique(mut lines: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    lines.retain(|line| seen.insert(line.clone()));
+    lines
 }

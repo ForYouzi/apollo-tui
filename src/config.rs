@@ -44,8 +44,8 @@ pub(crate) use self::layers::{base_config_path, check_layers, guard_overlay_writ
 pub(crate) use self::write::{update_file_at, write_edit, write_new_backup, ConfigEdit};
 pub(crate) use self::{
     io::{
-        ensure_private_roots, read_optional_config, refuse_stock_alias, refuse_stock_inside,
-        refuse_stock_target, upsert_top_level_bool,
+        ensure_private_roots, read_optional_config, read_optional_config_bytes, refuse_stock_alias,
+        refuse_stock_inside, refuse_stock_target, upsert_top_level_bool,
     },
     tab_bar::{
         parse_tab_bar_datetime_format, tab_bar_right_diagnostics,

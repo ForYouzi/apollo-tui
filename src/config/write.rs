@@ -86,6 +86,38 @@ fn refuse_read_only(target: &std::path::Path, description: &str) -> Result<(), S
     }
 }
 
+/// Test seam: makes `replace_contents` fail after its staging file exists.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// The tests that inject faults are unix-only.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) enum ReplaceFault {
+    None,
+    FailReplace,
+    FailReplaceAndCleanup,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static REPLACE_FAULT: std::cell::Cell<ReplaceFault> =
+        const { std::cell::Cell::new(ReplaceFault::None) };
+}
+
+/// Fails the replace when a test asks. For `FailReplaceAndCleanup` the
+/// staging file is swapped for a dir, so removing it fails too.
+#[cfg(test)]
+fn injected_replace_fault(temporary: &std::path::Path) -> std::io::Result<()> {
+    match REPLACE_FAULT.with(std::cell::Cell::get) {
+        ReplaceFault::None => Ok(()),
+        ReplaceFault::FailReplace => Err(std::io::Error::other("injected replace failure")),
+        ReplaceFault::FailReplaceAndCleanup => {
+            std::fs::remove_file(temporary)?;
+            std::fs::create_dir(temporary)?;
+            Err(std::io::Error::other("injected replace failure"))
+        }
+    }
+}
+
 static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Writes a temp file in `target`'s dir, then replaces `target` with it. On
@@ -121,6 +153,8 @@ fn replace_contents(target: &std::path::Path, contents: &[u8]) -> std::io::Resul
             file.write_all(contents)?;
             file.sync_all()?;
             drop(file);
+            #[cfg(test)]
+            injected_replace_fault(&temporary)?;
             crate::platform::replace_file(&temporary, target)
         })();
         return written.map_err(|error| match std::fs::remove_file(&temporary) {

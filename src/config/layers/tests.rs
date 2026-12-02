@@ -690,34 +690,26 @@ fn aliases_across_layers_take_the_overlay_value() {
 /// Item 8: the alias table names every serde key alias in model.rs.
 #[test]
 fn alias_table_covers_every_serde_key_alias() {
-    let source = include_str!("../model.rs");
-    let lines: Vec<&str> = source.lines().collect();
-    let mut missing = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        let Some(rest) = line.trim().strip_prefix("#[serde(alias = \"") else {
-            continue;
-        };
-        let alias = &rest[..rest.find('"').unwrap()];
-        // The item the attribute is on: skip docs and other attributes.
-        let item = lines[index + 1..]
-            .iter()
-            .map(|line| line.trim())
-            .find(|line| !line.starts_with("///") && !line.starts_with("#["))
-            .unwrap();
-        let Some((name, _)) = item.split_once(':') else {
-            continue; // an enum variant alias names a value, not a key
-        };
-        let name = name
-            .trim()
-            .trim_start_matches("pub(crate) ")
-            .trim_start_matches("pub ");
-        if !KEY_ALIASES
-            .iter()
-            .any(|(_, known, canonical)| *known == alias && *canonical == name)
-        {
-            missing.push(format!("{alias} -> {name}"));
-        }
-    }
+    let sources = [
+        include_str!("../model.rs"),
+        include_str!("../keybinds.rs"),
+        include_str!("../sidebar.rs"),
+        include_str!("../sidebar/rules.rs"),
+        include_str!("../sound.rs"),
+        include_str!("../tab_bar.rs"),
+        include_str!("../theme.rs"),
+        include_str!("../window_title.rs"),
+    ];
+    let missing: Vec<_> = sources
+        .iter()
+        .flat_map(|source| serde_key_aliases(source))
+        .filter(|(alias, key)| {
+            !KEY_ALIASES
+                .iter()
+                .any(|(_, known, canonical)| known == alias && canonical == key)
+        })
+        .map(|(alias, key)| format!("{alias} -> {key}"))
+        .collect();
     assert!(missing.is_empty(), "add to KEY_ALIASES: {missing:?}");
 }
 
@@ -910,4 +902,404 @@ fn test_base_never_leaves_temp() {
         ]);
         assert!(in_temp(&base_config_path()), "{:?}", base_config_path());
     }
+}
+
+// ---------------------------------------------------------------------------
+// T5 QA cycle 2
+// ---------------------------------------------------------------------------
+
+/// Item 1: `..` in the base path never hides that the overlay is inside it.
+/// The exact repro: `channel set`'s write with base `B/../B`, `B` absent.
+#[cfg(unix)]
+#[test]
+fn dotdot_base_path_still_contains_the_overlay() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("dotdot");
+    let base = root.root.join("B/../B");
+    let overlay = root.root.join("B/overlay.toml");
+    let _env = TestEnv::set(&[
+        (BASE_CONFIG_PATH_ENV_VAR, Some(base.as_os_str())),
+        (CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str())),
+    ]);
+    let result = crate::config::update_file_at(&config_path(), "update channel", |content| {
+        Ok(crate::config::upsert_section_value(
+            content,
+            "update",
+            "channel",
+            "\"stable\"",
+        ))
+    });
+    assert!(result.is_err(), "{result:?}");
+    assert!(result.unwrap_err().contains("base"));
+    assert!(!root.root.join("B").exists(), "B was created");
+}
+
+/// Item 2: next to a missing base, a name that may be the same file on a
+/// normalizing or case-folding filesystem is refused; a plain ASCII name is
+/// allowed.
+#[cfg(unix)]
+#[test]
+fn unicode_variants_of_a_missing_base_are_refused() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("unicode");
+    let dir = root.root.join("d");
+    std::fs::create_dir(&dir).unwrap();
+    for (base, overlay) in [
+        ("caf\u{e9}.toml", "cafe\u{301}.toml"),
+        ("\u{3a3}.toml", "\u{3c2}.toml"),
+    ] {
+        let (base, overlay) = (dir.join(base), dir.join(overlay));
+        let _env = TestEnv::set(&[
+            (BASE_CONFIG_PATH_ENV_VAR, Some(base.as_os_str())),
+            (CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str())),
+        ]);
+        let err = save().unwrap_err();
+        assert!(err.contains("non-ASCII"), "{}: {err}", overlay.display());
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "{} created a file",
+            overlay.display()
+        );
+    }
+    let base = dir.join("config.toml");
+    let overlay = dir.join("apollo.toml");
+    let _env = TestEnv::set(&[
+        (BASE_CONFIG_PATH_ENV_VAR, Some(base.as_os_str())),
+        (CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str())),
+    ]);
+    save().unwrap();
+    assert!(overlay.exists());
+    assert!(!base.exists());
+}
+
+/// Item 3: a directory link in any component is followed hop by hop, and a
+/// hop that sits in herdr's dir is refused, even when it points outside.
+#[cfg(unix)]
+#[test]
+fn directory_links_in_any_component_are_guarded() {
+    use std::os::unix::fs::symlink;
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("dir-links");
+    let stock = root.root.join("config/herdr");
+    let outside = root.root.join("outside");
+    std::fs::create_dir_all(&stock).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    symlink(&outside, stock.join("redirect")).unwrap();
+    symlink(stock.join("redirect"), root.root.join("via")).unwrap();
+    let overlay = root.root.join("via/x.toml");
+    let _env = TestEnv::set(&[
+        (CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str())),
+        (BASE_CONFIG_PATH_ENV_VAR, None),
+    ]);
+    let err = save().unwrap_err();
+    assert!(err.contains("herdr"), "{err}");
+    assert!(!outside.join("x.toml").exists(), "written outside");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+
+    // The chain names every hop, and ends at the real file.
+    let chain = crate::integration::resolve_config_target_chain(&overlay).unwrap();
+    let real_outside = std::fs::canonicalize(&outside).unwrap();
+    assert_eq!(
+        chain.last(),
+        Some(&real_outside.join("x.toml")),
+        "{chain:?}"
+    );
+    assert!(
+        chain.iter().any(|hop| hop.ends_with("herdr/redirect")),
+        "{chain:?}"
+    );
+}
+
+/// Item 4: a bare file name (empty parent) resolves against the current
+/// dir, on every OS.
+#[test]
+fn bare_file_name_resolves_against_the_current_dir() {
+    let cwd = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+    let name = Path::new("apollo-no-such-config.toml");
+    assert_eq!(crate::config::io::real_path(name), Some(cwd.join(name)));
+    assert_eq!(
+        crate::config::io::real_path(Path::new("")),
+        Some(cwd.clone())
+    );
+    crate::config::io::refuse_stock_entry(name).unwrap();
+    let chain = crate::integration::resolve_config_target_chain(name).unwrap();
+    assert_eq!(chain.last(), Some(&cwd.join(name)), "{chain:?}");
+}
+
+/// Item 5: in unit tests, the default base FILE is never read through a link
+/// out of the temp dir, even when its dir is in temp.
+#[cfg(unix)]
+#[test]
+fn default_base_file_link_out_of_temp_is_not_read() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("base-file-link");
+    let _env = TestEnv::set(&[
+        (BASE_CONFIG_PATH_ENV_VAR, None),
+        (CONFIG_PATH_ENV_VAR, None),
+    ]);
+    let herdr = root.root.join("config/herdr");
+    std::fs::create_dir_all(&herdr).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/outside-base.toml");
+    std::os::unix::fs::symlink(&fixture, herdr.join("config.toml")).unwrap();
+
+    assert_ne!(base_config_path(), herdr.join("config.toml"));
+    assert!(
+        load_merged().config.ui.confirm_close,
+        "the outside file was read"
+    );
+}
+
+/// Item 6: only `~`, `~/…` (and `~\…` on Windows) name home; any other
+/// leading `~` is a relative name, rebased onto its own layer's dir.
+#[cfg(unix)]
+#[test]
+fn home_like_names_are_rebased_per_layer() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let layers = Layers::new("tilde");
+    write(
+        &layers.base,
+        "[ui.sound]\npath = \"~bell.mp3\"\n[worktrees]\ndirectory = \"~wt\"\n",
+    );
+    write(
+        &layers.overlay,
+        "[ui.sound]\ndone_path = \"~\"\nrequest_path = \"~/r.mp3\"\n",
+    );
+    let base_dir = std::fs::canonicalize(layers.base.parent().unwrap()).unwrap();
+    for config in [load_merged().config, load_live_merged().unwrap().config] {
+        assert_eq!(config.ui.sound.path, Some(base_dir.join("~bell.mp3")));
+        assert_eq!(config.ui.sound.done_path, Some(PathBuf::from("~")));
+        assert_eq!(config.ui.sound.request_path, Some(PathBuf::from("~/r.mp3")));
+        assert_eq!(
+            PathBuf::from(&config.worktrees.directory),
+            base_dir.join("~wt")
+        );
+    }
+}
+
+/// Item 7: one problem reported twice by the merged config prints once.
+#[cfg(unix)]
+#[test]
+fn identical_merged_problems_print_once() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let layers = Layers::new("dedupe");
+    write(
+        &layers.overlay,
+        "[keys]\nnew_tab = [\"not-a-key\", \"not-a-key\"]\n",
+    );
+    let check = check_layers();
+    assert!(check.failed(), "{check:?}");
+    let lines = all_lines(&check)
+        .into_iter()
+        .filter(|line| line.contains("keys.new_tab"))
+        .count();
+    assert_eq!(lines, 1, "{check:?}");
+}
+
+/// Item 7: documents current behaviour. An unknown field in a base
+/// `keys.command` entry is ignored with an unknown-key diagnostic: the layer
+/// still loads (it is not Broken), and the check fails (exit 1).
+#[cfg(unix)]
+#[test]
+fn base_keys_command_unknown_field_fails_check() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let layers = Layers::new("command-field");
+    write(
+        &layers.base,
+        "[[keys.command]]\nkey = \"prefix+g\"\ncommand = \"lazygit\"\nbogus = 1\n",
+    );
+    let check = check_layers();
+    assert!(check.failed(), "{check:?}");
+    assert!(
+        check
+            .other
+            .iter()
+            .any(|line| line == "unknown config key keys.command.0.bogus; ignoring key"),
+        "{check:?}"
+    );
+    let base = check
+        .layers
+        .iter()
+        .find(|layer| layer.name == "base")
+        .unwrap();
+    assert_eq!(base.state, LayerState::Ok);
+}
+
+/// Item 9: every `alias = "…"` in any `#[serde(…)]` form on a field (one
+/// attribute or several, one line or many, mixed with other keys), with the
+/// field's serialized key: its `rename` when it has one, else its name.
+/// Aliases on enum variants name values, not keys, and are skipped.
+fn serde_key_aliases(source: &str) -> Vec<(String, String)> {
+    /// Every `key = "value"` pair in an attribute body, in order.
+    fn pairs(body: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut rest = body;
+        while let Some(eq) = rest.find('=') {
+            let key = rest[..eq]
+                .rsplit(|c: char| c == ',' || c == '(' || c.is_whitespace())
+                .find(|part| !part.is_empty())
+                .unwrap_or("")
+                .to_string();
+            let after = rest[eq + 1..].trim_start();
+            let Some(quoted) = after.strip_prefix('"') else {
+                rest = &rest[eq + 1..];
+                continue;
+            };
+            let Some(close) = quoted.find('"') else {
+                break;
+            };
+            out.push((key, quoted[..close].to_string()));
+            rest = &quoted[close + 1..];
+        }
+        out
+    }
+
+    let mut found = Vec::new();
+    let mut aliases: Vec<String> = Vec::new();
+    let mut rename: Option<String> = None;
+    let mut attr = String::new();
+    let mut depth = 0usize;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if depth == 0 && trimmed.starts_with("///") {
+            continue;
+        }
+        if depth == 0 && trimmed.starts_with("#[") {
+            attr.clear();
+        }
+        if depth > 0 || trimmed.starts_with("#[") {
+            attr.push_str(trimmed);
+            attr.push(' ');
+            depth += trimmed.matches('[').count();
+            depth = depth.saturating_sub(trimmed.matches(']').count());
+            if depth == 0 {
+                if let Some(body) = attr.trim().strip_prefix("#[serde(") {
+                    for (key, value) in pairs(body) {
+                        match key.as_str() {
+                            "alias" => aliases.push(value),
+                            "rename" => rename = Some(value),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        // The item the pending attributes belong to.
+        if !aliases.is_empty() {
+            if let Some((name, _)) = trimmed.split_once(':') {
+                let name = name
+                    .trim()
+                    .trim_start_matches("pub(crate) ")
+                    .trim_start_matches("pub(super) ")
+                    .trim_start_matches("pub ")
+                    .trim();
+                let key = rename.clone().unwrap_or_else(|| name.to_string());
+                for alias in &aliases {
+                    found.push((alias.clone(), key.clone()));
+                }
+            }
+        }
+        aliases.clear();
+        rename = None;
+    }
+    found
+}
+
+#[test]
+fn alias_parser_reads_every_serde_attribute_form() {
+    let fixture = r#"
+struct S {
+    #[serde(default, alias = "old")]
+    new: u32,
+    #[serde(
+        rename = "x",
+        alias = "a1", alias = "a2"
+    )]
+    pub(crate) y: u32,
+    /// doc
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(alias = "z_old")]
+    pub z: Option<u32>,
+    #[serde(alias = "w_old", skip_serializing_if = "Option::is_none")]
+    w: Option<u32>,
+}
+enum E {
+    #[serde(alias = "v_old")]
+    V,
+}
+"#;
+    let mut found = serde_key_aliases(fixture);
+    found.sort();
+    let mut expected: Vec<(String, String)> = [
+        ("a1", "x"),
+        ("a2", "x"),
+        ("old", "new"),
+        ("w_old", "w"),
+        ("z_old", "z"),
+    ]
+    .iter()
+    .map(|(alias, key)| (alias.to_string(), key.to_string()))
+    .collect();
+    expected.sort();
+    assert_eq!(found, expected);
+}
+
+/// Item 10: a failure after the staging file exists leaves no staging file
+/// behind, and a failed cleanup is reported, not ignored.
+#[cfg(unix)]
+#[test]
+fn failed_replace_after_staging_leaves_no_staging_file() {
+    use crate::config::write::{ReplaceFault, REPLACE_FAULT};
+    use std::os::unix::fs::PermissionsExt;
+    if running_as_root() {
+        return;
+    }
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let layers = Layers::new("staging");
+    write(&layers.overlay, "onboarding = false\n");
+    let dir = layers.overlay.parent().unwrap().to_path_buf();
+    let before = identity(&layers.overlay);
+    let entries = || -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+
+    REPLACE_FAULT.with(|fault| fault.set(ReplaceFault::FailReplace));
+    let err = save();
+    REPLACE_FAULT.with(|fault| fault.set(ReplaceFault::None));
+    let err = err.unwrap_err();
+    assert!(err.contains("injected replace failure"), "{err}");
+    assert!(!err.contains("also failed to remove"), "{err}");
+    assert_eq!(identity(&layers.overlay), before);
+    assert_eq!(entries(), vec![std::ffi::OsString::from("config.toml")]);
+
+    // The staging file cannot be removed: the error says so.
+    REPLACE_FAULT.with(|fault| fault.set(ReplaceFault::FailReplaceAndCleanup));
+    let err = save();
+    REPLACE_FAULT.with(|fault| fault.set(ReplaceFault::None));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let err = err.unwrap_err();
+    assert!(err.contains("also failed to remove"), "{err}");
+    assert_eq!(identity(&layers.overlay), before);
 }

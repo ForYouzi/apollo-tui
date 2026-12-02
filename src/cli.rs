@@ -374,6 +374,13 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
         return Ok(0);
     }
 
+    let Some(original) = crate::config::read_optional_config_bytes(&path)? else {
+        println!(
+            "No config file found at {}. Built-in v2 keybindings already apply.",
+            path.display()
+        );
+        return Ok(0);
+    };
     let Some(content) = crate::config::read_optional_config(&path)? else {
         println!(
             "No config file found at {}. Built-in v2 keybindings already apply.",
@@ -430,8 +437,9 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
     }
     // A new file in the overlay's own dir; a link pre-placed at the name is
     // never followed (it gets a fresh name instead).
+    // The backup is the file's raw bytes (BOM, line endings), never re-encoded.
     let backup_path =
-        match crate::config::write_new_backup(&key_config_backup_path(&path), content.as_bytes()) {
+        match crate::config::write_new_backup(&key_config_backup_path(&path), &original) {
             Ok(backup_path) => backup_path,
             Err(err) => {
                 eprintln!("{err}");

@@ -227,35 +227,64 @@ pub(super) fn is_stock_among(path: &Path, roots: &[PathBuf]) -> bool {
 fn is_stock_real(real: &Path, roots: &[PathBuf]) -> bool {
     roots
         .iter()
-        .any(|stock| real_path(stock).is_none_or(|stock| real.starts_with(stock)))
+        .any(|stock| real_path(stock).is_none_or(|stock| path_within(real, &stock)))
 }
 
-/// The real path `path` names: existing parts resolved, dangling links
-/// followed, a missing tail appended. `None` when it cannot be judged.
-pub(super) fn real_path(path: &Path) -> Option<PathBuf> {
-    #[cfg(unix)]
-    {
-        resolve_path(path, 0).map(|(real, _)| real)
-    }
-    #[cfg(not(unix))]
-    {
-        let absolute = std::path::absolute(path).ok()?;
-        let mut tail = Vec::new();
-        let mut current = absolute.as_path();
-        loop {
-            match std::fs::canonicalize(current) {
-                Ok(mut real) => {
-                    real.extend(tail.iter().rev());
-                    return Some(real);
+/// Filesystems that ignore case by default: APFS/HFS+ and NTFS.
+// shortcut: macOS and Windows always fold case, even on a case-sensitive
+// volume. That can only refuse more, never write herdr's file.
+pub(super) const CASE_INSENSITIVE: bool = cfg!(any(target_os = "macos", windows));
+
+/// Whether `inner` is `outer` or below it, component by component (case
+/// folded where the filesystem ignores case).
+pub(super) fn path_within(inner: &Path, outer: &Path) -> bool {
+    let key = |path: &Path| -> Vec<String> {
+        path.components()
+            .map(|part| {
+                let part = part.as_os_str().to_string_lossy();
+                if CASE_INSENSITIVE {
+                    part.to_lowercase()
+                } else {
+                    part.into_owned()
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    tail.push(current.file_name()?.to_owned());
-                    current = current.parent()?;
-                }
-                Err(_) => return None,
+            })
+            .collect()
+    };
+    let (inner, outer) = (key(inner), key(outer));
+    inner.len() >= outer.len() && inner[..outer.len()] == outer[..]
+}
+
+/// `path` made absolute with `.` and `..` applied lexically, no link
+/// followed: where the path as written points.
+pub(super) fn lexical_path(path: &Path) -> PathBuf {
+    let path = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
             }
+            other => out.push(other.as_os_str()),
         }
     }
+    out
+}
+
+/// The real path `path` names: every link in every component followed,
+/// `.` and `..` applied, an empty path as the current dir, existing parts in
+/// their stored spelling, a missing tail kept. `None` when it cannot be
+/// judged (a loop, no permission, a file used as a dir). The one normalizer
+/// every guard comparison uses.
+pub(super) fn real_path(path: &Path) -> Option<PathBuf> {
+    crate::integration::walk_path(path)
+        .ok()
+        .map(|walk| walk.real)
 }
 
 /// The real path `path` names: existing parts resolved, dangling links
@@ -426,6 +455,17 @@ fn normalize_utf8_bom(content: &str) -> String {
 /// read: the open never blocks (a FIFO has no writer), and anything else is
 /// an error.
 pub(crate) fn read_optional_config(path: &Path) -> std::io::Result<Option<String>> {
+    let Some(bytes) = read_optional_config_bytes(path)? else {
+        return Ok(None);
+    };
+    let content = String::from_utf8(bytes)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    Ok(Some(normalize_utf8_bom(&content)))
+}
+
+/// The raw bytes of a config file, as stored (BOM and line endings kept), or
+/// `None` when it is missing. Same rules as `read_optional_config`.
+pub(crate) fn read_optional_config_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     use std::io::Read;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -442,9 +482,9 @@ pub(crate) fn read_optional_config(path: &Path) -> std::io::Result<Option<String
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }
-    let mut content = String::new();
-    file.read_to_string(&mut content)?;
-    Ok(Some(normalize_utf8_bom(&content)))
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 impl Config {
@@ -480,9 +520,7 @@ pub(super) fn resolve_config_relative_path(path: &Path) -> PathBuf {
         return path.to_path_buf();
     }
     if let Some(text) = path.to_str() {
-        let home_relative =
-            text == "~" || text.starts_with("~/") || (cfg!(windows) && text.starts_with("~\\"));
-        if home_relative {
+        if super::layers::names_home(text) {
             return crate::worktree::expand_tilde_path(text);
         }
     }
