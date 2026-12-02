@@ -22,6 +22,29 @@ pub(crate) fn refuse_entry(args: &[String]) -> Option<&'static str> {
     }
 }
 
+/// Whether the command line is `update` or `channel set`, with any args
+/// (`--help`, `--session x`, anything), which apollo answers with
+/// `brand::NO_SELF_UPDATE_MESSAGE` before parsing or root preflight. A
+/// leading `--session <name>` is skipped.
+pub(crate) fn refuses_self_update(args: &[String]) -> bool {
+    if crate::brand::SELF_UPDATE {
+        return false;
+    }
+    let mut rest = args.get(1..).unwrap_or_default();
+    loop {
+        match rest {
+            [flag, _, tail @ ..] if flag == "--session" => rest = tail,
+            [flag, tail @ ..] if flag.starts_with("--session=") => rest = tail,
+            _ => break,
+        }
+    }
+    match rest {
+        [command, ..] if command == "update" => true,
+        [command, sub, ..] => command == "channel" && sub == "set",
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

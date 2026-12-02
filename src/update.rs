@@ -1930,6 +1930,15 @@ fn running_session_update_outcome_lines(
 /// What update notices tell users to do. Apollo's releases come from GitHub;
 /// it never names stock herdr's Homebrew or mise formula, or a self-update.
 pub(crate) fn update_install_command() -> &'static str {
+    match env::current_exe() {
+        Ok(exe) => update_install_command_for_exe(&exe),
+        Err(_) => crate::brand::NO_SELF_UPDATE_MESSAGE,
+    }
+}
+
+/// `update_install_command` for an install at `exe`: the same text for every
+/// install method.
+fn update_install_command_for_exe(_exe: &Path) -> &'static str {
     crate::brand::NO_SELF_UPDATE_MESSAGE
 }
 
@@ -1984,13 +1993,17 @@ pub(crate) fn preview_channel_rejection_for_current_install() -> Option<&'static
 
 pub(crate) fn package_manager_channel_update_guidance_for_current_install() -> Option<&'static str>
 {
-    if is_homebrew_managed_install() || is_mise_managed_install() {
-        Some(crate::brand::NO_SELF_UPDATE_MESSAGE)
-    } else if is_nix_managed_install() {
-        Some("Update through Nix to update Nix-managed Herdr installs.")
-    } else {
-        None
-    }
+    let exe = env::current_exe().ok()?;
+    package_manager_channel_update_guidance_for_exe(&exe)
+}
+
+fn package_manager_channel_update_guidance_for_exe(exe: &Path) -> Option<&'static str> {
+    // Every package-manager install gets the same answer: apollo's releases
+    // come from GitHub, never from a stock formula or Nix.
+    (is_homebrew_managed_exe_path_following_links(exe)
+        || is_mise_managed_exe_path_following_links(exe)
+        || is_nix_store_exe_path_following_links(exe))
+    .then_some(crate::brand::NO_SELF_UPDATE_MESSAGE)
 }
 
 fn preview_channel_rejection_for_exe_path(path: &Path) -> Option<&'static str> {
@@ -2003,7 +2016,7 @@ fn preview_channel_rejection_for_exe_path(path: &Path) -> Option<&'static str> {
             "preview channel is not available for mise installs; apollo updates come from GitHub Releases",
         )
     } else if is_nix_store_exe_path_following_links(path) {
-        Some("preview channel is only available for direct Herdr installs; Nix installs update through Nix")
+        Some("preview channel is not available for Nix installs; apollo updates come from GitHub Releases")
     } else {
         None
     }
@@ -2202,9 +2215,10 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
                 "self-update is disabled for Nix installs; preview is only available for direct Herdr installs".into(),
             );
         }
-        return Err(
-            "self-update is disabled for Nix installs; update with `nix profile upgrade` or update the flake input that provides Herdr".into(),
-        );
+        return Err(format!(
+            "self-update is disabled for Nix installs; {}",
+            crate::brand::NO_SELF_UPDATE_MESSAGE
+        ));
     }
 
     if running_inside_herdr() {
@@ -3369,6 +3383,42 @@ mod tests {
             "stock-formula hints:\n{}",
             offenders.join("\n")
         );
+    }
+
+    /// Every install-method branch (Homebrew Cellar, mise, Nix, direct)
+    /// points at GitHub Releases, never at a stock formula or Nix.
+    #[test]
+    fn every_install_method_points_at_github_releases() {
+        for exe in [
+            "/opt/homebrew/Cellar/herdr/1/bin/herdr",
+            "/home/u/.local/share/mise/installs/herdr/1/bin/herdr",
+            "/nix/store/abc123-herdr-1/bin/herdr",
+            "/home/u/.local/bin/apollo",
+        ] {
+            let exe = Path::new(exe);
+            assert_eq!(
+                update_install_command_for_exe(exe),
+                crate::brand::NO_SELF_UPDATE_MESSAGE,
+                "{}",
+                exe.display()
+            );
+            for text in [
+                package_manager_channel_update_guidance_for_exe(exe),
+                preview_channel_rejection_for_exe_path(exe),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert!(
+                    text.contains("GitHub Releases"),
+                    "{}: {text}",
+                    exe.display()
+                );
+                for stale in ["upgrade herdr", "through Nix", "nix profile"] {
+                    assert!(!text.contains(stale), "{}: {text}", exe.display());
+                }
+            }
+        }
     }
 
     #[test]

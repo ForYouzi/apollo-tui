@@ -2568,8 +2568,21 @@ fn update_and_channel_are_offline() {
             "{args:?}: {output:?}"
         );
     }
+    // The agent-detection catalog fetch stays on (a release build may make
+    // it); no binary-update request may appear.
     let requests = fs::read_to_string(&curl_log).unwrap_or_default();
-    assert!(requests.is_empty(), "network requests: {requests}");
+    for url in [
+        "latest.json",
+        "preview.json",
+        "formulae",
+        "releases/download",
+        "/herdr-",
+    ] {
+        assert!(
+            !requests.contains(url),
+            "binary-update request ({url}): {requests}"
+        );
+    }
     assert_eq!(sha256(exe), exe_before, "the executable changed");
     assert_eq!(
         fs::read(&overlay).unwrap(),
@@ -2899,5 +2912,35 @@ mod apollo_scope {
             !sandbox.root.join("h/.claude").exists(),
             "hooks were installed"
         );
+    }
+}
+
+/// T7 QA item 4: `update` and `channel set` with any args (help, a session)
+/// refuse before arg parsing and before the root preflight: the message,
+/// exit 0, and no app dir is created.
+#[cfg(unix)]
+#[test]
+fn update_and_channel_refuse_before_preflight() {
+    let sandbox = Sandbox::new();
+    for args in [
+        &["update", "--help"][..],
+        &["update", "--session", "x"],
+        &["update", "--bogus"],
+        &["channel", "set", "--help"],
+        &["channel", "set", "--session", "x"],
+    ] {
+        let output = sandbox.run(args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert!(
+            stdout_text(&output).contains("apollo updates come from GitHub Releases"),
+            "{args:?}: {output:?}"
+        );
+        for root in [sandbox.config_home(), sandbox.state_home()] {
+            assert!(
+                !root.join(app_dir()).exists(),
+                "{args:?} created {}",
+                root.join(app_dir()).display()
+            );
+        }
     }
 }

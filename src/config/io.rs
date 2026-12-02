@@ -43,7 +43,16 @@ pub(super) fn herdr_config_dir() -> PathBuf {
 /// Where a unit test's base points when its env names no temp base.
 #[cfg(test)]
 pub(super) fn test_base_fallback_dir() -> PathBuf {
-    std::env::temp_dir().join("apollo-unit-no-herdr")
+    TEST_FALLBACK_DIR
+        .with(|dir| dir.borrow().clone())
+        .unwrap_or_else(|| std::env::temp_dir().join("apollo-unit-no-herdr"))
+}
+
+// Test seam: a fallback dir a test created itself, for this thread only.
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_FALLBACK_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// A path that really lies under the temp dirs a unit test may own: links
@@ -269,12 +278,27 @@ pub(crate) fn has_dot_segment(path: &Path) -> bool {
         .any(|segment| segment == b"." || segment == b"..")
 }
 
+/// Whether `text` is a Windows drive-relative path: a drive prefix with no
+/// root after it (`C:x`, `C:..\\x`). Judged on the text, so it means the same
+/// on every OS.
+pub(crate) fn has_prefix_without_root(text: &std::ffi::OsStr) -> bool {
+    match text.as_encoded_bytes() {
+        [drive, b':'] => drive.is_ascii_alphabetic(),
+        [drive, b':', next, ..] => drive.is_ascii_alphabetic() && *next != b'/' && *next != b'\\',
+        _ => false,
+    }
+}
+
 /// An error naming `var` when the path it holds has a `.` or `..` segment.
 /// One rule for reads and writes, so both always mean the same file.
 pub(crate) fn env_path_problem(var: &str) -> Option<String> {
     let value = std::env::var_os(var)?;
-    has_dot_segment(Path::new(&value))
-        .then(|| format!("{var} must not contain '.' or '..' components"))
+    if has_dot_segment(Path::new(&value)) {
+        return Some(format!("{var} must not contain '.' or '..' components"));
+    }
+    // `C:x` is relative to drive C's own current dir: never a fixed file.
+    (cfg!(windows) && has_prefix_without_root(&value))
+        .then(|| format!("{var} must not be a drive-relative path"))
 }
 
 /// `path` made absolute with `.` and `..` applied lexically, no link

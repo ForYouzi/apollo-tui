@@ -46,8 +46,10 @@ pub(crate) fn base_config_path() -> PathBuf {
     // that does not exist.
     #[cfg(test)]
     if !super::io::is_test_temp(&path) {
-        let fallback = super::io::test_base_fallback_dir().join("config.toml");
-        if super::io::is_test_temp(&fallback) {
+        let dir = super::io::test_base_fallback_dir();
+        let dir_is_link = std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_symlink());
+        let fallback = dir.join("config.toml");
+        if !dir_is_link && super::io::is_test_temp(&fallback) {
             return fallback;
         }
         return std::env::temp_dir().join(format!(
@@ -79,6 +81,12 @@ fn layer_paths() -> [(&'static str, PathBuf); 2] {
     ]
 }
 
+/// The file a read of the layer at `path` reaches: the same resolution the
+/// writer uses (`walk_path`), so reader and writer always mean one file.
+pub(super) fn layer_read_target(path: &Path) -> std::io::Result<PathBuf> {
+    crate::integration::walk_path(path).map(|walk| walk.real)
+}
+
 /// One layer, loaded and checked on its own.
 struct Layer {
     table: toml::Table,
@@ -100,7 +108,14 @@ fn read_layer(name: &str, path: &Path) -> Result<Option<Layer>, String> {
     if name == "base" && !super::io::is_test_temp(path) {
         return Ok(None);
     }
-    let content = match super::io::read_optional_config(path) {
+    // The file the writer would replace, resolved by the same walker: a
+    // path the kernel cannot open (`missing/..`) is a missing layer.
+    let target = match layer_read_target(path) {
+        Ok(target) => target,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("config read error: {}: {err}", path.display())),
+    };
+    let content = match super::io::read_optional_config(&target) {
         Ok(Some(content)) => content,
         Ok(None) => return Ok(None),
         Err(err) => return Err(format!("config read error: {}: {err}", path.display())),

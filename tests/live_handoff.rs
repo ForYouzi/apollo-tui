@@ -70,49 +70,58 @@ impl std::ops::Deref for TestBase {
 
 impl Drop for TestBase {
     fn drop(&mut self) {
-        // A server may still be shutting down (a live-handoff replacement is
-        // not our child) and saves its session into the base as it exits.
-        // Wait until nothing holds a file inside the base, then remove it;
-        // remove it again if a late writer recreated it. Nothing is signalled.
+        // A server may still be exiting (a live-handoff replacement is not
+        // our child) and saves its session into the base as it goes. Wait,
+        // up to 10 s overall, until no other process holds a file or socket
+        // inside the base; then remove it exactly once. If something
+        // recreates it afterwards, leave it: a uniquely named leak is fine,
+        // deleting what we do not own is not. Nothing is signalled.
         let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline && base_in_use(&self.0) {
+        while Instant::now() < deadline && base_in_use(&self.0, deadline) {
             thread::sleep(Duration::from_millis(50));
         }
-        // A server that has already closed its files can still save its
-        // session once more while exiting, recreating the base. Remove the
-        // base until it has stayed gone for 3 s (at most 15 s).
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let mut gone_since: Option<Instant> = None;
-        while Instant::now() < deadline {
-            if self.0.exists() {
-                let _ = fs::remove_dir_all(&self.0);
-                gone_since = None;
-            } else if gone_since.get_or_insert_with(Instant::now).elapsed()
-                >= Duration::from_secs(3)
-            {
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
 /// Whether any other process holds a file below `dir` open, or any unix
-/// socket below it still accepts a connection.
-fn base_in_use(dir: &Path) -> bool {
+/// socket below it still accepts a connection. Each `lsof` call is killed
+/// after 2 s (or at `deadline`); a call that times out counts as in use.
+fn base_in_use(dir: &Path, deadline: Instant) -> bool {
     if sockets_listening_under(dir) {
         return true;
     }
-    let Ok(output) = std::process::Command::new("lsof")
+    let Ok(mut child) = std::process::Command::new("lsof")
         .arg("-t")
         .arg("+D")
         .arg(dir)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
     else {
-        return false; // no lsof: rely on the socket check and the re-remove
+        return false; // no lsof: rely on the socket check
     };
+    let call_deadline = (Instant::now() + Duration::from_secs(2)).min(deadline);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < call_deadline => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return true;
+            }
+        }
+    }
+    let mut stdout = String::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        let _ = pipe.read_to_string(&mut stdout);
+    }
     let own = std::process::id().to_string();
-    String::from_utf8_lossy(&output.stdout)
+    stdout
         .lines()
         .any(|pid| !pid.trim().is_empty() && pid.trim() != own)
 }
@@ -2239,4 +2248,37 @@ fn test_bases_are_unique_and_removed_after_their_server() {
     drop(base);
     thread::sleep(Duration::from_secs(1));
     assert!(!path.exists(), "{} came back after cleanup", path.display());
+}
+
+/// Teardown never hangs on `lsof`: a stub that never returns is killed per
+/// call, and the whole wait stops at its deadline; the base is still removed.
+#[test]
+fn hanging_lsof_cannot_hang_teardown() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = test_lock();
+    let stub_dir = unique_test_dir();
+    let stub = stub_dir.join("lsof");
+    fs::write(&stub, "#!/bin/sh\nexec sleep 600\n").unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let old_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut path = std::ffi::OsString::from(stub_dir.as_os_str());
+    path.push(":");
+    path.push(&old_path);
+    // SAFETY: nextest runs each test in its own process, and test_lock keeps
+    // this file's tests serial.
+    std::env::set_var("PATH", &path);
+
+    let base = unique_test_dir();
+    let removed = base.to_path_buf();
+    fs::write(base.join("file"), "x").unwrap();
+    let started = Instant::now();
+    drop(base);
+    let elapsed = started.elapsed();
+    std::env::set_var("PATH", &old_path);
+
+    assert!(
+        elapsed < Duration::from_secs(13),
+        "teardown took {elapsed:?}"
+    );
+    assert!(!removed.exists(), "{} was not removed", removed.display());
 }

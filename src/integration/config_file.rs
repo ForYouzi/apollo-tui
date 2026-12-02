@@ -105,10 +105,14 @@ fn parts_of(path: &Path) -> Vec<Part> {
     parts
 }
 
-/// Walks `path` component by component, following every symlink (in any
-/// component, at most 40, each relative to the link's own dir) and applying
-/// `.` and `..` to the real path so far. An empty path is the current dir.
-/// A missing component is kept as given; anything under it is missing too.
+/// Walks `path` component by component the way the kernel does: every
+/// symlink (in any component, at most 40, each relative to the link's own
+/// dir) is followed, and `..` after an existing dir means that real dir's
+/// parent. An empty path is the current dir. A missing component starts a
+/// missing tail of plain names (a first save creates them); a `.` or `..`
+/// after a missing component is an error with kind `NotFound`
+/// (`path does not exist`), as the kernel's ENOENT. Reader and writer both
+/// resolve through this one function.
 pub(crate) fn walk_path(path: &Path) -> io::Result<PathWalk> {
     let start = if path.as_os_str().is_empty() {
         Path::new(".")
@@ -120,13 +124,23 @@ pub(crate) fn walk_path(path: &Path) -> io::Result<PathWalk> {
     let mut real = PathBuf::new();
     let mut hops = Vec::new();
     let mut links = 0;
+    let mut missing = false;
+    let does_not_exist = || {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("path does not exist: {}", path.display()),
+        )
+    };
     while let Some(part) = pending.pop_front() {
         match part {
             Part::Root(root) => real = root,
+            // The kernel cannot step through a missing dir, not even by `.`.
+            Part::Current | Part::Parent if missing => return Err(does_not_exist()),
             Part::Current => {}
             Part::Parent => {
                 real.pop();
             }
+            Part::Name(name) if missing => real.push(name),
             Part::Name(name) => {
                 let next = real.join(&name);
                 match fs::symlink_metadata(&next) {
@@ -153,7 +167,10 @@ pub(crate) fn walk_path(path: &Path) -> io::Result<PathWalk> {
                         }
                     }
                     Ok(_) => real = next,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => real = next,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        missing = true;
+                        real = next;
+                    }
                     Err(error) => return Err(error),
                 }
             }

@@ -528,6 +528,12 @@ fn main() -> io::Result<()> {
         eprintln!("{message}");
         std::process::exit(1);
     }
+    // No self-update: no network, no config edit, no app dir, exe unchanged.
+    if scope::refuses_self_update(&raw_args) {
+        platform::begin_cli_output();
+        println!("{}", brand::NO_SELF_UPDATE_MESSAGE);
+        return Ok(());
+    }
     if let Some(outcome) = cli::maybe_run_machine(&raw_args) {
         return finish_cli(outcome);
     }

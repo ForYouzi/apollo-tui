@@ -1471,7 +1471,8 @@ fn missing_base_case_variants_at_depth_are_refused() {
 }
 
 /// Item 4: the unit-test fallback base FILE is never read through a link
-/// out of the temp dir.
+/// out of the temp dir. The test uses a fallback dir it created itself and
+/// never creates anything in the shared one.
 #[cfg(unix)]
 #[test]
 fn fallback_base_file_link_out_of_temp_is_not_read() {
@@ -1479,7 +1480,6 @@ fn fallback_base_file_link_out_of_temp_is_not_read() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let root = TempAppRoot::new("fallback-link");
-    // A base outside temp makes unit tests use the fallback.
     let _env = TestEnv::set(&[
         (
             BASE_CONFIG_PATH_ENV_VAR,
@@ -1490,23 +1490,220 @@ fn fallback_base_file_link_out_of_temp_is_not_read() {
             Some(root.root.join("o/config.toml").as_os_str()),
         ),
     ]);
-    let dir = crate::config::io::test_base_fallback_dir();
-    let made_dir = std::fs::create_dir(&dir).is_ok();
-    let file = dir.join("config.toml");
-    assert!(
-        std::fs::symlink_metadata(&file).is_err(),
-        "{} already exists; remove it to run this test",
-        file.display()
-    );
+    let shared = std::env::temp_dir().join("apollo-unit-no-herdr");
+    let shared_before = std::fs::symlink_metadata(&shared)
+        .ok()
+        .map(|meta| meta.len());
+    let fallback = root.root.join("fallback");
+    std::fs::create_dir(&fallback).unwrap(); // exclusively ours
+    let file = fallback.join("config.toml");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/outside-base.toml");
     std::os::unix::fs::symlink(&fixture, &file).unwrap();
 
+    crate::config::io::TEST_FALLBACK_DIR.with(|dir| *dir.borrow_mut() = Some(fallback.clone()));
     let base = base_config_path();
     let confirm_close = load_merged().config.ui.confirm_close;
-    let _ = std::fs::remove_file(&file);
-    if made_dir {
-        let _ = std::fs::remove_dir(&dir);
-    }
+    crate::config::io::TEST_FALLBACK_DIR.with(|dir| *dir.borrow_mut() = None);
+
     assert_ne!(base, file, "the linked fallback file was used");
     assert!(confirm_close, "the outside file was read");
+    assert_eq!(
+        std::fs::symlink_metadata(&shared)
+            .ok()
+            .map(|meta| meta.len()),
+        shared_before,
+        "the shared fallback dir was touched"
+    );
+}
+
+/// Item 3 (POSIX QA): a test's own fallback dir is honoured.
+#[cfg(unix)]
+#[test]
+fn own_fallback_dir_is_honoured() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("fallback-own");
+    let _env = TestEnv::set(&[(
+        BASE_CONFIG_PATH_ENV_VAR,
+        Some("/apollo-no-such-dir/config.toml".as_ref()),
+    )]);
+    let fallback = root.root.join("fallback");
+    std::fs::create_dir(&fallback).unwrap();
+    crate::config::io::TEST_FALLBACK_DIR.with(|dir| *dir.borrow_mut() = Some(fallback.clone()));
+    let base = base_config_path();
+    crate::config::io::TEST_FALLBACK_DIR.with(|dir| *dir.borrow_mut() = None);
+    assert_eq!(base, fallback.join("config.toml"));
+}
+
+// ---------------------------------------------------------------------------
+// POSIX path resolution (T5 root cause)
+// ---------------------------------------------------------------------------
+
+/// The reviewer's repro: an overlay link whose target is
+/// `missing/../victim.toml`. The OS cannot open that path (ENOENT), so the
+/// layer is missing and a save refuses; the victim is never replaced.
+#[cfg(unix)]
+#[test]
+fn link_to_dotdot_after_missing_never_replaces_the_victim() {
+    use std::os::unix::fs::symlink;
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("posix-victim");
+    let dir = root.root.join("o");
+    std::fs::create_dir(&dir).unwrap();
+    let victim = dir.join("victim.toml");
+    write(&victim, "[ui]\nconfirm_close = false\n");
+    let before = identity(&victim);
+    let relative = dir.join("relative.toml");
+    symlink("missing/../victim.toml", &relative).unwrap();
+    let absolute = dir.join("absolute.toml");
+    symlink(dir.join("missing/../victim.toml"), &absolute).unwrap();
+
+    for overlay in [&relative, &absolute] {
+        let _env = TestEnv::set(&[
+            (CONFIG_PATH_ENV_VAR, Some(overlay.as_os_str())),
+            (
+                BASE_CONFIG_PATH_ENV_VAR,
+                Some(root.root.join("b/config.toml").as_os_str()),
+            ),
+        ]);
+        let err = save().unwrap_err();
+        assert!(
+            err.contains("path does not exist"),
+            "{}: {err}",
+            overlay.display()
+        );
+        assert!(
+            load_merged().config.ui.confirm_close,
+            "{}: the victim was read",
+            overlay.display()
+        );
+        let live = load_live_merged().unwrap();
+        assert!(live.config.ui.confirm_close, "{}", overlay.display());
+        assert_eq!(identity(&victim), before, "{}", overlay.display());
+        assert!(!dir.join("missing").exists(), "{}", overlay.display());
+    }
+}
+
+/// A relative `../real.toml` link in an existing dir (as dot-configs makes)
+/// still reads and writes, and the link stays a link.
+#[cfg(unix)]
+#[test]
+fn relative_parent_link_reads_and_writes() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("posix-parent-link");
+    let real = root.root.join("real.toml");
+    write(&real, "[ui]\nconfirm_close = false\n");
+    let dir = root.root.join("o");
+    std::fs::create_dir(&dir).unwrap();
+    let link = dir.join("config.toml");
+    std::os::unix::fs::symlink("../real.toml", &link).unwrap();
+    let _env = TestEnv::set(&[
+        (CONFIG_PATH_ENV_VAR, Some(link.as_os_str())),
+        (
+            BASE_CONFIG_PATH_ENV_VAR,
+            Some(root.root.join("b/config.toml").as_os_str()),
+        ),
+    ]);
+    assert!(!load_merged().config.ui.confirm_close);
+    assert!(!load_live_merged().unwrap().config.ui.confirm_close);
+    save().unwrap();
+    let written = std::fs::read_to_string(&real).unwrap();
+    assert!(written.contains("delivery = \"herdr\""), "{written}");
+    assert!(written.contains("confirm_close = false"), "{written}");
+    assert!(std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+/// Reader and writer resolve every path alike, and never to an existing
+/// file the OS itself cannot open at that path.
+#[cfg(unix)]
+#[test]
+fn reader_and_writer_resolve_alike() {
+    use std::os::unix::fs::symlink;
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let root = TempAppRoot::new("posix-agree");
+    let r = root.root.clone();
+    write(&r.join("real.toml"), "a = 1\n");
+    std::fs::create_dir(r.join("o")).unwrap();
+    write(&r.join("o/victim.toml"), "a = 2\n");
+    symlink("missing/../victim.toml", r.join("o/dotdot.toml")).unwrap();
+    symlink(r.join("missing/../real.toml"), r.join("o/abs-dotdot.toml")).unwrap();
+    symlink("../real.toml", r.join("o/parent.toml")).unwrap();
+    symlink("o", r.join("dirlink")).unwrap();
+    symlink("../o/./parent.toml", r.join("o/dot-hop.toml")).unwrap();
+    let paths = [
+        r.join("o/dotdot.toml"),
+        r.join("o/abs-dotdot.toml"),
+        r.join("o/parent.toml"),
+        r.join("dirlink/parent.toml"),
+        r.join("dirlink/../real.toml"),
+        r.join("o/./parent.toml"),
+        r.join("o/../real.toml"),
+        r.join("o/dot-hop.toml"),
+        r.join("missing/../real.toml"),
+        r.join("missing/./real.toml"),
+        r.join("new/sub/config.toml"),
+    ];
+    for path in &paths {
+        let read = super::layer_read_target(path);
+        let write = crate::integration::resolve_config_target_chain(path)
+            .map(|chain| chain.last().cloned().unwrap());
+        assert_eq!(
+            read.as_ref().ok(),
+            write.as_ref().ok(),
+            "{}: reader {read:?}, writer {write:?}",
+            path.display()
+        );
+        assert_eq!(read.is_err(), write.is_err(), "{}", path.display());
+        match std::fs::metadata(path) {
+            Ok(_) => assert_eq!(
+                read.as_ref().ok(),
+                Some(&std::fs::canonicalize(path).unwrap()),
+                "{}",
+                path.display()
+            ),
+            Err(_) => {
+                if let Ok(real) = &read {
+                    assert!(
+                        !real.exists(),
+                        "{} resolves to {}, which the OS cannot open at that path",
+                        path.display(),
+                        real.display()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Windows drive-relative paths (a prefix with no root) are invalid in the
+/// env vars. The predicate reads the text, so this runs on every OS.
+#[test]
+fn drive_relative_paths_are_detected_on_every_os() {
+    use crate::config::io::has_prefix_without_root;
+    for text in ["C:x", "C:..\\x", "c:config.toml", "C:", "z:./a"] {
+        assert!(has_prefix_without_root(text.as_ref()), "{text}");
+    }
+    for text in [
+        "C:\\x",
+        "C:/x",
+        "/x",
+        "x",
+        "./x",
+        "ab:c",
+        "\\\\server\\share\\x",
+        "/C:x",
+        "",
+    ] {
+        assert!(!has_prefix_without_root(text.as_ref()), "{text}");
+    }
 }
