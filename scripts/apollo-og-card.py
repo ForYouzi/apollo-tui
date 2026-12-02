@@ -5,7 +5,8 @@ Stdlib only. Run from anywhere with:
 
     python3 -I scripts/apollo-og-card.py
 
-Uses rsvg-convert when present, else falls back to qlmanage plus sips.
+Requires rsvg-convert (librsvg; `brew install librsvg`). Other renderers give
+different pixels, so there is no fallback: the committed PNG must be reproducible.
 """
 
 import base64
@@ -66,21 +67,6 @@ def render_with_rsvg(rsvg: str, svg_path: Path, output: Path) -> None:
     )
 
 
-def render_with_quicklook(svg_path: Path, output: Path, workdir: Path) -> None:
-    # shortcut: fallback path, not exercised where rsvg-convert is installed.
-    subprocess.run(
-        ["qlmanage", "-t", "-s", str(WIDTH), "-o", str(workdir), str(svg_path)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
-    thumbnail = workdir / f"{svg_path.name}.png"
-    subprocess.run(
-        ["sips", "-c", str(HEIGHT), str(WIDTH), str(thumbnail), "--out", str(output)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
-
-
 def main() -> int:
     svg = build_svg(ICON.read_bytes())
     with tempfile.TemporaryDirectory() as tmp:
@@ -88,10 +74,10 @@ def main() -> int:
         svg_path = workdir / "og-card.svg"
         svg_path.write_text(svg, encoding="utf-8")
         rsvg = find_rsvg_convert()
-        if rsvg:
-            render_with_rsvg(rsvg, svg_path, OUTPUT)
-        else:
-            render_with_quicklook(svg_path, OUTPUT, workdir)
+        if not rsvg:
+            print("error: rsvg-convert not found; install librsvg (brew install librsvg)", file=sys.stderr)
+            return 1
+        render_with_rsvg(rsvg, svg_path, OUTPUT)
     print(f"wrote {OUTPUT.relative_to(ROOT)} ({WIDTH}x{HEIGHT})")
     return 0
 
