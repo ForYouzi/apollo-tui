@@ -76,6 +76,9 @@ struct Root {
     stock: PathBuf,
     server: Option<Child>,
     found_servers: Vec<FoundServer>,
+    /// Only HERDR_CLIENT_SOCKET_PATH (a non-derived name) is set, never
+    /// HERDR_SOCKET_PATH: the lone client override a user may have.
+    client_only: bool,
 }
 
 impl Root {
@@ -101,7 +104,14 @@ impl Root {
             stock,
             server: None,
             found_servers: Vec::new(),
+            client_only: false,
         }
+    }
+
+    fn client_only(name: &str, stock: PathBuf) -> Self {
+        let mut root = Self::new(name, stock);
+        root.client_only = true;
+        root
     }
 
     /// `text` with this root, the caller's HOME and user name hidden.
@@ -121,7 +131,11 @@ impl Root {
             ("HERDR_CONFIG_PATH", at("cfg/config.toml")),
             // Debug apollo and release stock use different app dirs; one
             // explicit socket makes them meet.
-            ("HERDR_SOCKET_PATH", at("run/herdr.sock")),
+            if self.client_only {
+                ("HERDR_CLIENT_SOCKET_PATH", at("run/only-client.sock"))
+            } else {
+                ("HERDR_SOCKET_PATH", at("run/herdr.sock"))
+            },
             ("HERDR_DISABLE_SOUND", "1".into()),
             ("PATH", format!("{}:{SYSTEM_PATH}", at("bin"))),
             ("SHELL", "/bin/sh".into()),
@@ -141,7 +155,11 @@ impl Root {
     }
 
     fn client_socket(&self) -> PathBuf {
-        self.path.join("run/herdr-client.sock")
+        if self.client_only {
+            self.path.join("run/only-client.sock")
+        } else {
+            self.path.join("run/herdr-client.sock")
+        }
     }
 
     fn start_stock_server(&mut self) {
@@ -573,6 +591,36 @@ fn apollo_autostarts_stock_herdr() {
         shown(&exe),
         shown(&stock_exe)
     );
+    drop(apollo);
+}
+
+/// A lone HERDR_CLIENT_SOCKET_PATH that is not `<api>-client.sock`: apollo
+/// autostarts stock herdr, which listens on that exact socket, and attaches.
+#[test]
+fn apollo_cold_start_with_only_a_client_socket_override() {
+    let Some(stock) = stock_herdr() else {
+        return;
+    };
+    let mut root = Root::client_only("client-only", stock);
+    let mut apollo = ApolloPty::spawn(&root);
+    let up = wait_until(Duration::from_secs(20), || {
+        UnixStream::connect(root.client_socket()).is_ok()
+    });
+    if let Some(pids) = root.listening_server_pids() {
+        for pid in pids {
+            root.adopt_server(pid);
+        }
+    }
+    assert!(
+        up,
+        "stock herdr never listened on the override:\n{}",
+        root.redact(&apollo.screen())
+    );
+    apollo.type_line("echo apollo-client-only");
+    let (seen, screen) = apollo.wait_for(Duration::from_secs(15), |screen| {
+        shows_output_line(screen, "apollo-client-only")
+    });
+    assert!(seen, "no round trip:\n{}", root.redact(&screen));
     drop(apollo);
 }
 

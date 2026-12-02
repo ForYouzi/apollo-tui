@@ -63,7 +63,8 @@ jobs:
           - os: windows-2022
             kind: windows
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # An uncached Intel macOS build alone takes longer than 15 minutes.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 45 || 15 }}
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -273,7 +274,7 @@ jobs:
         env:
           APOLLO_STOCK_HERDR: ${{ runner.temp }}/stock/target/release/herdr
         run: |
-          cargo nextest run --locked --features apollo -E 'binary(apollo_stock_server)'
+          cargo nextest run --locked --features apollo -E 'binary(apollo_stock_server) | binary(apollo_cli)'
           cargo build --locked --features apollo --bin apollo
           scripts/apollo-accept.sh "$PWD/target/debug/apollo" "$APOLLO_STOCK_HERDR"
 

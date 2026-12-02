@@ -162,13 +162,14 @@ fn find_urls(chars: &[char]) -> Vec<LinkSpan> {
         while raw_end < chars.len() && url_char(chars[raw_end]) && Some(chars[raw_end]) != quote {
             raw_end += 1;
         }
-        // A URL that runs on into non-ASCII letters (`café`, `/日本`) is
-        // left plain: linking its ASCII head would open another place.
-        let runs_on = chars
-            .get(raw_end)
-            .is_some_and(|c| !c.is_ascii() && c.is_alphanumeric());
+        // A URL that runs on into any non-ASCII text that is not a space or
+        // punctuation (`café`, `cafe` + a combining accent, `/日本`) is left
+        // plain: linking its ASCII head would open another place.
+        let runs_on = chars.get(raw_end).is_some_and(|&c| {
+            !c.is_ascii() && !c.is_whitespace() && !is_sentence_punctuation(c) && !box_drawing(c)
+        });
         let end = trim_url_end(chars, index, raw_end);
-        if end > body && !runs_on {
+        if end > body && !runs_on && has_authority(&chars[index..end], scheme) {
             spans.push(LinkSpan {
                 start: index,
                 end,
@@ -180,6 +181,31 @@ fn find_urls(chars: &[char]) -> Vec<LinkSpan> {
         index = raw_end.max(body);
     }
     spans
+}
+
+/// Non-ASCII sentence punctuation that may end a URL: CJK and fullwidth
+/// stops, commas and brackets, and the general punctuation block.
+fn is_sentence_punctuation(c: char) -> bool {
+    matches!(c, '\u{2000}'..='\u{206f}' | '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ff65}')
+}
+
+/// http(s) URLs need a host: `https:///notes` is not a link. `file://`
+/// may have an empty host (`file:///tmp/x`).
+fn has_authority(url: &[char], scheme: &str) -> bool {
+    if scheme == "file://" {
+        return true;
+    }
+    let rest = &url[scheme.chars().count()..];
+    let host_end = rest
+        .iter()
+        .position(|c| matches!(c, '/' | '?' | '#'))
+        .unwrap_or(rest.len());
+    let authority = &rest[..host_end];
+    let host = match authority.iter().rposition(|&c| c == '@') {
+        Some(at) => &authority[at + 1..],
+        None => authority,
+    };
+    host.iter().any(|c| c.is_ascii_alphanumeric())
 }
 
 /// Drops trailing sentence punctuation and closers with no opener in the URL.
@@ -776,8 +802,13 @@ mod tests {
                 assert!(names_on(text, windows).is_empty(), "{text:?}");
             }
         }
-        // URLs that run on into non-ASCII letters stay plain.
+        // URLs that run on into non-ASCII letters or marks stay plain.
         assert!(urls("https://café.example/docs").is_empty());
+        assert!(urls("https://example.org/cafe\u{301}/menu").is_empty());
+        // http(s) needs a host.
+        assert!(urls("https:///notes").is_empty());
+        assert!(urls("see http://@/x").is_empty());
+        assert_eq!(urls("file:///tmp/x"), vec![(0, 13, "file:///tmp/x".into())]);
         assert!(urls("see https://example.org/日本 now").is_empty());
         assert_eq!(
             urls("参见 https://example.org/x。"),

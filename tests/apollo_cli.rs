@@ -32,7 +32,10 @@ fn command(bin: &str, root: &Path, args: &[&str]) -> Command {
         .env_remove("HERDR_SESSION")
         .env_remove("HERDR_SOCKET_PATH")
         .env_remove("HERDR_CLIENT_SOCKET_PATH")
-        .env_remove("HERDR_REMOTE_BINARY");
+        .env_remove("HERDR_REMOTE_BINARY")
+        // Looks like an SSH login, so a daemon autostart spawns directly and
+        // never submits a job to (or prunes jobs in) the user's launchd domain.
+        .env("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 2");
     command
 }
 
@@ -145,20 +148,8 @@ fn run_bounded(
     args: &[&str],
     configure: impl FnOnce(&mut Command),
 ) -> Output {
-    let mut command = Command::new(bin);
+    let mut command = command(bin, root, args);
     command
-        .args(args)
-        .env("HOME", root)
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_STATE_HOME", root.join("state"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_RUNTIME_DIR", root.join("run"))
-        .env_remove("HERDR_CONFIG_PATH")
-        .env_remove("HERDR_ENV")
-        .env_remove("HERDR_SESSION")
-        .env_remove("HERDR_SOCKET_PATH")
-        .env_remove("HERDR_CLIENT_SOCKET_PATH")
-        .env_remove("HERDR_REMOTE_BINARY")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -415,7 +406,18 @@ fn autostart_pins_sockets(name: &str, client_override: Option<&str>) {
     let server_pid = std::fs::read_to_string(&pid_file)
         .ok()
         .and_then(|pid| pid.trim().parse::<libc::pid_t>().ok());
-    let alive = |pid: libc::pid_t| unsafe { libc::kill(pid, 0) } == 0;
+    // A stopped server apollo spawned directly may linger as a zombie until
+    // apollo exits and it is reparented; a zombie counts as stopped.
+    let alive = |pid: libc::pid_t| {
+        (unsafe { libc::kill(pid, 0) } == 0)
+            && Command::new("/bin/ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .is_ok_and(|out| {
+                    let stat = String::from_utf8_lossy(&out.stdout);
+                    !stat.trim().is_empty() && !stat.trim_start().starts_with('Z')
+                })
+    };
     let stopped = server_pid.map(|pid| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while alive(pid) && std::time::Instant::now() < deadline {
@@ -426,7 +428,6 @@ fn autostart_pins_sockets(name: &str, client_override: Option<&str>) {
     if let Some(pid) = server_pid {
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
-    remove_launchd_jobs_under(&root);
     let env = std::fs::read_to_string(&env_log).unwrap_or_default();
     let socket_dir = root.join("config").join(config_dir_name());
     let _ = std::fs::remove_dir_all(&root);
@@ -436,13 +437,37 @@ fn autostart_pins_sockets(name: &str, client_override: Option<&str>) {
         String::from_utf8_lossy(&output.stderr).contains("server did not become ready"),
         "{output:?}"
     );
+    if client_override.is_some() {
+        // A lone client override goes to stock herdr as-is, which honors it
+        // only without HERDR_SOCKET_PATH.
+        assert!(
+            !env.lines()
+                .any(|line| line.starts_with("HERDR_SOCKET_PATH=")),
+            "{env}"
+        );
+    } else {
+        assert!(
+            env.lines().any(|line| line
+                == format!(
+                    "HERDR_SOCKET_PATH={}",
+                    socket_dir.join("herdr.sock").display()
+                )),
+            "{env}"
+        );
+    }
+    // Nothing apollo adds may reach the server or its panes. (Cargo itself
+    // gives test processes build env such as APOLLO_BUILD_COMMIT, so compare
+    // against what apollo was started with.)
+    let inherited: Vec<String> = std::env::vars()
+        .filter(|(key, _)| key.starts_with("APOLLO_"))
+        .map(|(key, _)| key)
+        .collect();
     assert!(
-        env.lines().any(|line| line
-            == format!(
-                "HERDR_SOCKET_PATH={}",
-                socket_dir.join("herdr.sock").display()
-            )),
-        "{env}"
+        !env.lines().any(|line| line.starts_with("APOLLO_")
+            && !inherited
+                .iter()
+                .any(|key| line.starts_with(&format!("{key}=")))),
+        "no apollo variable reaches the server or its panes: {env}"
     );
     let client_socket = client_override.unwrap_or_else(|| socket_dir.join("herdr-client.sock"));
     assert!(
@@ -451,41 +476,6 @@ fn autostart_pins_sockets(name: &str, client_override: Option<&str>) {
         "{env}"
     );
     assert_eq!(stopped, Some(true), "the spawned herdr must be stopped");
-}
-
-/// macOS starts the daemon as a launchd job; drop the jobs whose program
-/// lives under this test's root so no finished job outlives the test.
-#[cfg(unix)]
-fn remove_launchd_jobs_under(root: &Path) {
-    if !cfg!(target_os = "macos") {
-        return;
-    }
-    let domain = format!("gui/{}", unsafe { libc::getuid() });
-    let Ok(list) = Command::new("/bin/launchctl").arg("list").output() else {
-        return;
-    };
-    for label in String::from_utf8_lossy(&list.stdout)
-        .lines()
-        .filter_map(|line| line.split('\t').nth(2))
-        .filter(|label| label.starts_with("dev.herdr.server."))
-    {
-        let target = format!("{domain}/{label}");
-        let Ok(info) = Command::new("/bin/launchctl")
-            .args(["print", &target])
-            .output()
-        else {
-            continue;
-        };
-        let program = format!("program = {}", root.display());
-        if String::from_utf8_lossy(&info.stdout)
-            .lines()
-            .any(|line| line.trim_start().starts_with(&program))
-        {
-            let _ = Command::new("/bin/launchctl")
-                .args(["bootout", &target])
-                .output();
-        }
-    }
 }
 
 /// With a saved SSH machine and no herdr on PATH, apollo still says why it
@@ -752,8 +742,16 @@ fn herdr_bin_config_check_ignores_apollo_like_stock() {
 /// temp HOME. Skipped where stock herdr is not installed.
 #[test]
 fn herdr_bin_config_check_matches_installed_stock_herdr() {
-    let stock = Path::new("/opt/homebrew/bin/herdr");
+    // CI's compat job builds stock v0.9.5 and passes it here; locally the
+    // Homebrew herdr is used when present.
+    let stock = std::env::var_os("APOLLO_STOCK_HERDR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/opt/homebrew/bin/herdr"));
     if !stock.exists() {
+        assert!(
+            std::env::var_os("APOLLO_STOCK_HERDR").is_none(),
+            "APOLLO_STOCK_HERDR is set but missing"
+        );
         eprintln!("skipping: {} is not installed", stock.display());
         return;
     }

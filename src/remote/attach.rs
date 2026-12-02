@@ -1154,7 +1154,18 @@ impl RemoteSsh {
         copy_result?;
 
         if status.success() {
-            let output = self.sh_output(&remote_install_commit_script(&tmp_path, &dest_path))?;
+            let script = if crate::brand::IS_APOLLO {
+                // The staged bytes must answer as the herdr this client would
+                // install before they replace a working remote herdr.
+                remote_install_verified_commit_script(
+                    &tmp_path,
+                    &dest_path,
+                    &format!("herdr {}", current_version()),
+                )
+            } else {
+                remote_install_commit_script(&tmp_path, &dest_path)
+            };
+            let output = self.sh_output(&script)?;
             if output.status.success() {
                 Ok(())
             } else {
@@ -1359,6 +1370,22 @@ fn remote_install_commit_script(tmp_path: &str, dest_path: &str) -> String {
         "set -eu\nchmod 755 {tmp_path}\nmv {tmp_path} {dest_path}\n",
         tmp_path = shell_quote(tmp_path),
         dest_path = shell_quote(dest_path)
+    )
+}
+
+/// apollo's commit: run the staged file first; only an exact `herdr
+/// <version>` answer moves it over the destination. Anything else removes the
+/// staged file and leaves the remote herdr as it was.
+fn remote_install_verified_commit_script(
+    tmp_path: &str,
+    dest_path: &str,
+    expected: &str,
+) -> String {
+    format!(
+        "set -eu\nchmod 755 {tmp}\nif [ \"$({tmp} --version 2>/dev/null)\" != {expected} ]; then\n  rm -f {tmp}\n  echo 'the uploaded file is not '{expected}'; the remote herdr was left as it was' >&2\n  exit 1\nfi\nmv {tmp} {dest}\n",
+        tmp = shell_quote(tmp_path),
+        dest = shell_quote(dest_path),
+        expected = shell_quote(expected),
     )
 }
 
@@ -2396,7 +2423,12 @@ fn local_install_source(
     path: &std::ffi::OsStr,
     platform: &RemotePlatform,
 ) -> Option<InstallSource> {
-    local_seed(apollo, self_exe, path, platform).map(InstallSource::persistent)
+    let seed = local_seed(apollo, self_exe, path, platform)?;
+    if apollo {
+        // Upload the checked bytes, not a path that may change later.
+        return snapshot_override(&seed, self_exe).ok();
+    }
+    Some(InstallSource::persistent(seed))
 }
 
 fn windows_package_identity(custom: bool, sha256: &str) -> String {
@@ -4919,6 +4951,60 @@ mod tests {
 
         assert_eq!(args, vec!["-C", "-T", "example"]);
         assert_eq!(ssh.scp_command().get_args().collect::<Vec<_>>(), vec!["-C"]);
+    }
+
+    /// apollo's commit runs the staged file first: a file that is not the
+    /// expected herdr is removed and the remote herdr stays byte for byte.
+    #[cfg(unix)]
+    #[test]
+    fn verified_commit_leaves_the_remote_herdr_when_the_upload_is_not_herdr() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "apollo-verified-commit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let dest = root.join("herdr");
+        let original = b"#!/bin/sh\necho 'herdr 0.9.5'\n".to_vec();
+        fs::write(&dest, &original).unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |staged: &[u8]| {
+            let tmp = root.join("herdr.tmp");
+            fs::write(&tmp, staged).unwrap();
+            let script = remote_install_verified_commit_script(
+                tmp.to_str().unwrap(),
+                dest.to_str().unwrap(),
+                "herdr 0.9.5",
+            );
+            let status = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&script)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            (status.success(), tmp.exists())
+        };
+        for bad in [
+            &b"plain text, not a program"[..],
+            &b"#!/bin/sh\necho 'apollo 0.1.0 (herdr 0.9.5 abc)'\n"[..],
+            &b"#!/bin/sh\necho 'herdr 0.9.6'\n"[..],
+        ] {
+            assert_eq!(
+                run(bad),
+                (false, false),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+            assert_eq!(fs::read(&dest).unwrap(), original, "remote herdr unchanged");
+        }
+        let good = b"#!/bin/sh\necho 'herdr 0.9.5'\n# new build\n";
+        assert_eq!(run(good), (true, false));
+        assert_eq!(fs::read(&dest).unwrap(), good.to_vec());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
