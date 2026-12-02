@@ -275,8 +275,15 @@ fn apollo_client_commands_match_herdr() {
         let apollo = run_bounded(env!("CARGO_BIN_EXE_apollo"), &root, args, |command| {
             command.env("PATH", &path);
         });
-        // Under `--features apollo` the herdr bin shares IS_APOLLO, so also pin
-        // the stock behavior itself, not only apollo == herdr.
+        // The herdr bin is stock even in this build (IS_APOLLO is per bin), so
+        // pin stock herdr itself, not only apollo == herdr.
+        for apollo_only in ["apollo is a herdr client", "apollo updates come from"] {
+            assert!(
+                !String::from_utf8_lossy(&herdr.stderr).contains(apollo_only)
+                    && !String::from_utf8_lossy(&herdr.stdout).contains(apollo_only),
+                "{herdr:?}"
+            );
+        }
         match args {
             ["server", "stop"] => {
                 assert_eq!(herdr.status.code(), Some(1), "{herdr:?}");
