@@ -1,85 +1,95 @@
-# herdr
+<div align="center">
 
+<img src="assets/logo.png" alt="Apollo icon: a black A on a yellow rounded square" width="128" height="128"/>
+
+# Apollo TUI
+
+**A tmux-style face for herdr: clickable links, agent tabs, one shared config.**
+
+[![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-tui?label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-tui/releases/latest) [![CI](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
+
+**[Download](https://github.com/ForYouzi/apollo-tui/releases/latest)** · **[Docs](https://herdr.dev/docs/)**
+
+<sub>macOS (Apple silicon and Intel) · Linux x86_64 and arm64</sub>
+
+English · [简体中文](README.zh-CN.md)
+
+</div>
 
 <p align="center">
-  <img src="assets/logo.png" alt="herdr" width="100" />
+  <a href="assets/screenshots/hero.png">
+    <img src="assets/screenshots/hero.png" alt="Apollo TUI with an apollo-demo workspace: a Claude Code session in tab 1, two shell tabs, a session pill on the left and a clock on the right" width="100%"/>
+  </a>
+  <br/>
+  <sub><b>One tab row, tmux style.</b> The session pill on the left, an agent icon and <code>#n</code> on each tab, the clock on the right.</sub>
 </p>
 
-<p align="center">
-  <a href="https://herdr.dev">herdr.dev</a> · <a href="#install">install</a> · <a href="https://herdr.dev/docs/quick-start/">quick start</a> · <a href="https://herdr.dev/docs/">docs</a>
-</p>
+## Why Apollo TUI
 
-<p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a>
-</p>
+- **Your herdr, a tmux look.** apollo is a client for a stock herdr server. Your panes, agents and sessions stay in herdr; only the screen changes.
+- **Click what you see.** URLs, `ls` names and `git status` paths become links. They work even with mouse capture on.
+- **Agent tabs.** Each tab shows the agent's icon, the project name and `#n`; add `{status}` to the label for a mark (`!` blocked, `*` working).
+- **tmux habits.** A Powerline tab bar, a `PREFIX` pill while the prefix waits for a key, and ` ZOOM` on a zoomed tab.
+- **One config file.** apollo reads `~/.config/herdr/config.toml` and adds only an `[apollo.ui]` table.
+- **Local or remote.** `apollo --remote <host>` attaches to herdr on another machine over SSH.
 
-<p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-666666?labelColor=333333" alt="Apache 2.0 license" /></a>
-  <a href="https://github.com/herdrdev/herdr/releases"><img src="https://img.shields.io/github/downloads/herdrdev/herdr/total?labelColor=333333&color=666666" alt="total GitHub release downloads" /></a>
-  <a href="https://github.com/herdrdev/herdr/stargazers"><img src="https://img.shields.io/github/stars/herdrdev/herdr?labelColor=333333&color=666666&logo=github" alt="GitHub stars" /></a>
-  <a href="https://github.com/herdrdev/herdr/releases/latest"><img src="https://img.shields.io/github/v/release/herdrdev/herdr?label=release&labelColor=333333&color=666666" alt="latest stable release" /></a>
-  <a href="https://formulae.brew.sh/formula/herdr"><img src="https://img.shields.io/homebrew/v/herdr?label=homebrew&labelColor=333333&color=666666" alt="Homebrew version" /></a>
-  <a href="https://x.com/herdrdev"><img src="https://img.shields.io/badge/follow-%40herdrdev-000000?logo=x&logoColor=white" alt="follow @herdrdev on X" /></a>
-</p>
+## A closer look
 
----
+<table>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/links.png"><img src="assets/screenshots/links.png" alt="A shell tab where a URL, the ls names and the git status paths are underlined as links" width="100%"/></a><br/><sub><b>Clickable links</b> — a URL, <code>ls</code> names and <code>git status</code> paths, underlined here where apollo sends a link.</sub></td>
+    <td width="50%"><a href="assets/screenshots/prefix.png"><img src="assets/screenshots/prefix.png" alt="The same workspace with a PREFIX pill next to the clock" width="100%"/></a><br/><sub><b>Prefix mode</b> — <code>PREFIX</code> shows next to the clock while <code>ctrl+q</code> waits for a key.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/split.png"><img src="assets/screenshots/split.png" alt="A tab split into two panes: git log on the left, a Rust file on the right" width="100%"/></a><br/><sub><b>Splits</b> — <code>prefix |</code> splits a tab; panes share one thin divider.</sub></td>
+    <td width="50%"><a href="assets/screenshots/zoom.png"><img src="assets/screenshots/zoom.png" alt="The split tab with one pane zoomed and ZOOM on its tab" width="100%"/></a><br/><sub><b>Zoom</b> — <code>prefix z</code> fills the tab with one pane and marks it <code>ZOOM</code>.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/remote.png"><img src="assets/screenshots/remote.png" alt="apollo --remote attached to a remote host, with a web-api tab" width="100%"/></a><br/><sub><b>Remote</b> — <code>apollo --remote demo-host</code> shows the remote server's tabs in the same tab row.</sub></td>
+    <td width="50%"><a href="assets/screenshots/links-plain.png"><img src="assets/screenshots/links-plain.png" alt="The links tab as the terminal draws it, with no underlines" width="100%"/></a><br/><sub><b>As drawn</b> — the links tab as your terminal draws it; Cmd+click or Ctrl+click opens a link.</sub></td>
+  </tr>
+</table>
 
-https://github.com/user-attachments/assets/043ec09f-4bdd-41d5-aee0-8fda6b83e267
+## Get started
 
-**the runtime your coding agents live on.**
+1. Install herdr 0.9.5; apollo needs it on your `PATH`: `brew install herdr`, or see [herdr.dev](https://herdr.dev).
+2. Download the zip for your platform from [Releases](https://github.com/ForYouzi/apollo-tui/releases/latest) and put `apollo` on your `PATH`.
+3. Run `apollo` where your work lives. Run `apollo --remote <host>` to attach to herdr on another machine.
 
-- **detach without stopping work** — herdr keeps terminals running in a background server when you close the client or lose your SSH connection. after a server or machine restart, herdr restores the saved layout and can resume supported agent sessions; the original processes do not survive. [session state →](https://herdr.dev/docs/session-state/)
-- **several machines, one window** — keep local work and saved ssh machines together, with a combined agent list and independent reconnects. [remote machines →](https://herdr.dev/docs/connecting-machines/)
-- **never hunt for the stuck one** — every pane is marked working, blocked, or idle. when an agent stops and needs an answer, herdr says so.
-- **agent-native** — agents drive herdr through the cli and socket api: they can spawn panes, prompt each other, and wait until another agent is genuinely blocked. [agent skill →](https://herdr.dev/docs/agent-skill/)
-- **runs what you already run** — claude code, codex, cursor, opencode, grok and the rest. herdr doesn't wrap or replace them; it owns their terminals. building an agent? [add herdr support →](https://herdr.dev/docs/add-herdr-support/)
-- **keyboard and mouse, both first-class** — tmux-style prefix keys *and* click, drag, split. pick per moment, not per tool.
-- **plugins** — extend panes and workflows. [browse the marketplace →](https://herdr.dev/plugins/)
-- **one rust binary, no electron** — runs in whatever terminal you already use.
+Then add an `[apollo.ui]` table to `~/.config/herdr/config.toml`:
 
----
+```toml
+[apollo.ui]
+tab_label = " {icon} {name}{zoom} "
+link_detect = "urls_and_paths"   # off | urls | urls_and_paths
+host_hyperlinks = "always"       # links even with mouse capture on
 
-## install
+[apollo.ui.tab_icons]
+claude = ""
+copilot = ""
+default = ""
 
-```bash
-curl -fsSL https://herdr.dev/install.sh | sh
+[apollo.ui.tab_style.active]
+fg = "#141617"
+bg = "#83a598"
+bold = true
 ```
 
-or `brew install herdr` · `mise use -g herdr` · windows: `powershell -ExecutionPolicy Bypass -c "irm https://herdr.dev/install.ps1 | iex"` · [endpoint-protected Windows](https://herdr.dev/docs/windows-beta/) · [binaries](https://github.com/herdrdev/herdr/releases)
+The screenshots use this full config: [tests/fixtures/dot_configs_herdr.toml](tests/fixtures/dot_configs_herdr.toml).
 
-then start it where the work lives:
+## Good to know
 
-```bash
-herdr
-```
+- **Open a link:** Cmd+click on macOS, Ctrl+click elsewhere (for example in SonicTerm).
+- **Stock `herdr config check`** lists `[apollo]` as unknown and exits 1. herdr still applies the rest of the file.
+- **A stock herdr TUI** shows a config banner for `[apollo]`. apollo shows the same banner and notes that the section is apollo's.
+- **Path links** open only on Cmd/Ctrl+click, and only for files that exist on this machine. Remote endpoints (`apollo --remote`) link URLs only. One gap: stock herdr does not report a pane's foreground command, so an untitled `ssh` session inside a local plain pane can still link a printed path to a same-named local file.
+- **The fork's `herdr` binary differs from stock in one place:** an invalid colour such as `#一二` falls back to cyan instead of crashing.
+- **apollo never starts or updates a server.** When no server is running, it runs `herdr server` from your `PATH`. Update herdr as you installed it; get new apollo builds from Releases.
 
-run your agents, split panes, walk away. `ctrl+b q` detaches, `herdr` reattaches. [quick start →](https://herdr.dev/docs/quick-start/)
+## Thanks, herdr
 
-## docs
+Apollo TUI is a fork of [herdrdev/herdr](https://github.com/herdrdev/herdr) and keeps its [LICENSE](LICENSE). herdr does the real work: the server, the panes and the agents. Read the [herdr docs](https://herdr.dev/docs/) for everything apollo does not change.
 
-everything lives at [herdr.dev/docs](https://herdr.dev/docs/): [quick start](https://herdr.dev/docs/quick-start/) · [concepts](https://herdr.dev/docs/concepts/) · [supported agents](https://herdr.dev/docs/agents/) · [keyboard](https://herdr.dev/docs/keyboard/) · [configuration](https://herdr.dev/docs/configuration/) · [session state](https://herdr.dev/docs/session-state/) · [connecting machines](https://herdr.dev/docs/connecting-machines/) · [remote](https://herdr.dev/docs/persistence-remote/) · [integrations](https://herdr.dev/docs/integrations/) · [add herdr support to your agent](https://herdr.dev/docs/add-herdr-support/) · [plugins](https://herdr.dev/docs/plugins/) · [socket api](https://herdr.dev/docs/socket-api/)
+## License
 
-## thanks
-
-every past sponsor and backer is listed in [SPONSORS.md](./SPONSORS.md) — thank you 🐑
-
-enterprise / partnership: hey@herdr.dev
-
-## agent instructions
-
-if you are an ai agent helping with this repository, read [`AGENTS.md`](./AGENTS.md) before making changes and read [`CONTRIBUTING.md`](./CONTRIBUTING.md) before opening issues or PRs.
-
-## development
-
-```bash
-git clone https://github.com/herdrdev/herdr
-cd herdr
-cargo build --release
-
-just test        # unit tests
-just check       # formatting, tests, and maintenance checks
-```
-
-## license
-
-Herdr is licensed under the [Apache License 2.0](LICENSE).
+[Apache-2.0](LICENSE)
