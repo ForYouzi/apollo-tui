@@ -28,7 +28,7 @@ mod frame_output;
 mod frame_output_tests;
 mod handshake;
 // shortcut: host links are wired into the frame writer in T10; drop this allow there.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod host_links;
 mod image_files;
 mod input;
@@ -497,6 +497,7 @@ async fn run_client_loop(
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
         host_hyperlinks: config.apollo_ui.host_hyperlinks,
+        host_link_cache: None,
     };
     let mut federated = endpoint_catalog.has_enabled_ssh();
     if let Some(shell) = state.shell.as_mut() {
@@ -2258,6 +2259,16 @@ async fn run_client_loop(
                     &endpoint_id,
                     io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
                 );
+            }
+            ClientLoopEvent::HostLinkPaths(results) => {
+                if state.absorb_host_link_paths(results) {
+                    let composed = state.shell.as_mut().and_then(|shell| {
+                        shell.compose(state.reported_size.0, state.reported_size.1)
+                    });
+                    if let Some(frame) = composed {
+                        state.present_frame(frame);
+                    }
+                }
             }
             ClientLoopEvent::Timer => {
                 client_timer.fired();

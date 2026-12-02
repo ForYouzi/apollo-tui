@@ -82,6 +82,8 @@ pub(super) struct ClientState {
     pub(super) shell: Option<shell::ClientShellState>,
     /// `[apollo.ui] host_hyperlinks`: whether pane OSC 8 reaches the host under mouse capture.
     pub(super) host_hyperlinks: crate::config::HostHyperlinksConfig,
+    /// Path existence answers for `link_detect = "urls_and_paths"`; `None` while off.
+    pub(super) host_link_cache: Option<host_links::PathCache>,
 }
 
 impl Drop for ClientState {
@@ -146,7 +148,18 @@ impl ClientState {
                 shell::ClientShellConfig::from_config(&crate::config::Config::default()),
             )),
             host_hyperlinks: Default::default(),
+            host_link_cache: None,
         }
+    }
+
+    /// Absorbs worker answers; true when the caller should present once.
+    pub(super) fn absorb_host_link_paths(
+        &mut self,
+        results: Vec<(std::path::PathBuf, bool)>,
+    ) -> bool {
+        self.host_link_cache
+            .as_mut()
+            .is_some_and(|cache| cache.absorb(results, std::time::Instant::now()))
     }
 
     pub(super) fn request_repaint(&mut self) {
