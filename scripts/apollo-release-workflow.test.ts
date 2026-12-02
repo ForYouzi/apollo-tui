@@ -278,11 +278,12 @@ esac
   });
 
   test("build covers exactly four Unix targets and no Windows", () => {
-    expect(jobs.build.strategy.matrix.include.map((row: any) => [row.os, row.name])).toEqual([
-      ["macos-15", "macos-aarch64"],
-      ["macos-15-intel", "macos-x86_64"],
-      ["ubuntu-latest", "linux-x86_64"],
-      ["ubuntu-24.04-arm", "linux-aarch64"],
+    // macOS arm64 cross-compiles on Intel: arm64 runners are often never acquired.
+    expect(jobs.build.strategy.matrix.include.map((row: any) => [row.os, row.name, row.target])).toEqual([
+      ["macos-15-intel", "macos-aarch64", "aarch64-apple-darwin"],
+      ["macos-15-intel", "macos-x86_64", "x86_64-apple-darwin"],
+      ["ubuntu-latest", "linux-x86_64", "x86_64-unknown-linux-gnu"],
+      ["ubuntu-24.04-arm", "linux-aarch64", "aarch64-unknown-linux-gnu"],
     ]);
     expect(text.toLowerCase()).not.toContain("windows");
     expect(text).not.toContain(".exe");
@@ -290,8 +291,11 @@ esac
       APOLLO_BUILD_COMMIT_OVERRIDE: "${{ github.sha }}",
       VERSION: "${{ needs.checks.outputs.version }}",
       PLATFORM: "${{ matrix.name }}",
+      TARGET: "${{ matrix.target }}",
     });
-    expect(step("build", "build").run.trim()).toBe("cargo build --release --locked --features apollo --bin apollo");
+    expect(step("build", "build").run.trim()).toBe(
+      'cargo build --release --locked --features apollo --bin apollo --target "$TARGET"\ncp "target/$TARGET/release/apollo" apollo',
+    );
   });
 
   test.skipIf(process.platform === "win32")("the smoke check wants apollo 0.1.0 (herdr 0.9.5 <sha12>)", () => {
@@ -300,9 +304,8 @@ esac
     const attempt = (line: string, tree: (dir: string) => void = (dir) => writeTree(dir)) =>
       withDir((dir) => {
         tree(dir);
-        mkdirSync(join(dir, "target/release"), { recursive: true });
-        writeFileSync(join(dir, "target/release/apollo"), `#!/bin/sh\necho '${line}'\n`, { mode: 0o755 });
-        return run(smoke, dir, { GITHUB_SHA: sha }).status === 0;
+        writeFileSync(join(dir, "apollo"), `#!/bin/sh\necho '${line}'\n`, { mode: 0o755 });
+        return run(smoke, dir, { GITHUB_SHA: sha, TARGET: "x86_64-unknown-linux-gnu" }).status === 0;
       });
     expect(attempt("apollo 0.1.0 (herdr 0.9.5 0123456789ab)")).toBe(true);
     expect(attempt("apollo 0.1.0 (herdr 0.9.5 deadbeef)")).toBe(false);
@@ -316,10 +319,25 @@ esac
     expect(attempt("apollo 0.1.0 (herdr 0.9.5 0123456789ab)", real)).toBe(true);
   });
 
+  test.skipIf(process.platform === "win32")("a cross-built arm64 apollo is checked by its embedded version", () => {
+    const smoke = step("build", "smoke").run;
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    // On an arm64 host the binary runs, so this path only applies elsewhere.
+    if (spawnSync("uname", ["-m"], { encoding: "utf8" }).stdout.trim() === "arm64") return;
+    const attempt = (bytes: string) =>
+      withDir((dir) => {
+        writeTree(dir);
+        writeFileSync(join(dir, "apollo"), bytes);
+        return run(smoke, dir, { GITHUB_SHA: sha, TARGET: "aarch64-apple-darwin" }).status === 0;
+      });
+    expect(attempt("\0apollo \0" + "0.1.0\0 (herdr \0 0123456789ab)\0")).toBe(true);
+    expect(attempt("\0apollo \0" + "0.1.0\0 (herdr \0 deadbeefdead)\0")).toBe(false);
+    expect(attempt("\0herdr 0.9.5\0 0123456789ab)\0")).toBe(false);
+  });
+
   test.skipIf(process.platform === "win32")("only the apollo binary is zipped", () => {
     withDir((dir) => {
-      mkdirSync(join(dir, "target/release"), { recursive: true });
-      for (const bin of ["apollo", "herdr"]) writeFileSync(join(dir, "target/release", bin), "bin\n", { mode: 0o755 });
+      for (const bin of ["apollo", "herdr"]) writeFileSync(join(dir, bin), "bin\n", { mode: 0o755 });
       const result = run(step("build", "package").run, dir, { VERSION: "0.1.0", PLATFORM: "linux-x86_64" });
       expect(result.status, result.stderr).toBe(0);
       const list = spawnSync("unzip", ["-Z1", join(dir, "apollo-0.1.0-linux-x86_64.zip")], { encoding: "utf8" });
