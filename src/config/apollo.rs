@@ -1,0 +1,169 @@
+//! Typed `[apollo.ui]`: apollo's client-side UX keys. Stock herdr ignores the
+//! whole `[apollo]` table, so every key here is opt-in and unset keys keep the
+//! stock look.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ApolloConfig {
+    pub ui: ApolloUiConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ApolloUiConfig {
+    /// When pane hyperlinks reach the host terminal.
+    pub host_hyperlinks: HostHyperlinksConfig,
+    /// Which plain-text links apollo detects in panes.
+    pub link_detect: LinkDetectConfig,
+    /// Tab label template with tokens `{number}`, `{icon}`, `{name}`, `{zoom}`.
+    pub tab_label: Option<String>,
+    /// Text that `{zoom}` expands to on a zoomed tab.
+    pub tab_zoom_text: String,
+    /// Left and right caps drawn around each tab.
+    pub tab_caps: Option<[String; 2]>,
+    /// Text between tabs.
+    pub tab_separator: String,
+    /// Show the `+` new-tab button.
+    pub tab_bar_new_tab_button: bool,
+    /// Agent name to tab icon; `default` covers tabs with no known agent.
+    pub tab_icons: BTreeMap<String, String>,
+    pub tab_style: ApolloTabStyles,
+    /// Pills drawn left of the tabs.
+    pub tab_bar_left: Vec<ApolloPillConfig>,
+    /// Pills drawn right of the tabs; `Some` replaces the server's segments.
+    pub tab_bar_right: Option<Vec<ApolloPillConfig>>,
+}
+
+impl Default for ApolloUiConfig {
+    fn default() -> Self {
+        Self {
+            host_hyperlinks: HostHyperlinksConfig::default(),
+            link_detect: LinkDetectConfig::default(),
+            tab_label: None,
+            tab_zoom_text: " ZOOM".to_string(),
+            tab_caps: None,
+            tab_separator: " ".to_string(),
+            tab_bar_new_tab_button: true,
+            tab_icons: BTreeMap::new(),
+            tab_style: ApolloTabStyles::default(),
+            tab_bar_left: Vec::new(),
+            tab_bar_right: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HostHyperlinksConfig {
+    /// Send links to the host only while mouse capture is off (stock behavior).
+    #[default]
+    WithoutMouseCapture,
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkDetectConfig {
+    #[default]
+    Off,
+    Urls,
+    UrlsAndPaths,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApolloTabStyles {
+    pub active: ApolloTabStyle,
+    pub inactive: ApolloTabStyle,
+    pub activity: ApolloTabStyle,
+    pub bell: ApolloTabStyle,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApolloTabStyle {
+    pub fg: Option<String>,
+    pub bg: Option<String>,
+    pub bold: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ApolloPillConfig {
+    #[serde(rename = "type")]
+    pub kind: ApolloPillKind,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub fg: Option<String>,
+    #[serde(default)]
+    pub bg: Option<String>,
+    #[serde(default)]
+    pub bold: Option<bool>,
+    /// Parsed wide so an out-of-range value is clamped with a warning instead
+    /// of dropping the section.
+    #[serde(default)]
+    pub pad: i64,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApolloPillKind {
+    Session,
+    Prefix,
+    Datetime,
+    Text,
+    Zoom,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_default_has_default_apollo_ui() {
+        assert_eq!(
+            crate::config::Config::default().apollo.ui,
+            ApolloUiConfig::default()
+        );
+    }
+
+    #[test]
+    fn apollo_ui_defaults_keep_the_stock_look() {
+        let ui = ApolloUiConfig::default();
+        assert_eq!(
+            ui.host_hyperlinks,
+            HostHyperlinksConfig::WithoutMouseCapture
+        );
+        assert_eq!(ui.link_detect, LinkDetectConfig::Off);
+        assert_eq!(ui.tab_label, None);
+        assert_eq!(ui.tab_zoom_text, " ZOOM");
+        assert_eq!(ui.tab_caps, None);
+        assert_eq!(ui.tab_separator, " ");
+        assert!(ui.tab_bar_new_tab_button);
+        assert!(ui.tab_icons.is_empty());
+        assert_eq!(ui.tab_style, ApolloTabStyles::default());
+        assert!(ui.tab_bar_left.is_empty());
+        assert_eq!(ui.tab_bar_right, None);
+    }
+
+    #[test]
+    fn empty_apollo_ui_table_is_the_default() {
+        let parsed: ApolloConfig = toml::from_str("[ui]\n").unwrap();
+        assert_eq!(parsed.ui, ApolloUiConfig::default());
+    }
+
+    #[test]
+    fn tab_style_rejects_unknown_fields() {
+        let error = toml::from_str::<ApolloConfig>("[ui.tab_style.active]\nbolt = true\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("bolt"), "{error}");
+    }
+}

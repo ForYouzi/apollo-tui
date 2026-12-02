@@ -6,6 +6,7 @@ use super::{model::LoadedConfig, Config, CONFIG_PATH_ENV_VAR};
 
 const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "advanced",
+    "apollo",
     "experimental",
     "keys",
     "onboarding",
@@ -374,6 +375,14 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
         &mut diagnostics,
         &mut invalid_sections,
         |section| config.remote = section,
+    );
+    load_live_section(
+        table,
+        "apollo",
+        "apollo config",
+        &mut diagnostics,
+        &mut invalid_sections,
+        |section| config.apollo = section,
     );
 
     diagnostics.extend(config.theme.diagnostics());
@@ -1197,5 +1206,224 @@ mouse_capture = false
 
         assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
         assert_eq!(loaded.config.terminal.default_shell, "pwsh.exe");
+    }
+
+    #[test]
+    fn apollo_table_is_known_and_parsed() {
+        let loaded = load_live_config_from_str(
+            "[ui]\nconfirm_close=false\n[apollo.ui]\nlink_detect=\"urls\"\n[apollo.ui.tab_style.active]\nbold=true\n",
+        )
+        .unwrap();
+
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        assert!(loaded.invalid_sections.is_empty());
+        assert_eq!(
+            loaded.config.apollo.ui.link_detect,
+            super::super::apollo::LinkDetectConfig::Urls
+        );
+        assert_eq!(loaded.config.apollo.ui.tab_style.active.bold, Some(true));
+        assert!(!loaded.config.ui.confirm_close);
+    }
+
+    #[test]
+    fn apollo_table_is_known_at_startup() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "herdr-config-apollo-startup-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&path, "[apollo.ui]\nlink_detect = \"urls\"\n").unwrap();
+        std::env::set_var(CONFIG_PATH_ENV_VAR, &path);
+
+        let loaded = Config::load();
+
+        std::env::remove_var(CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_file(path);
+
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        assert_eq!(
+            loaded.config.apollo.ui.link_detect,
+            super::super::apollo::LinkDetectConfig::Urls
+        );
+    }
+
+    #[test]
+    fn broken_apollo_section_is_reported_and_keeps_the_rest() {
+        let loaded = load_live_config_from_str(
+            r##"
+[ui]
+confirm_close = false
+
+[apollo.ui]
+link_detect = "everything"
+tab_bar_left = [{ type = "session", colour = "#fff" }]
+"##,
+        )
+        .unwrap();
+
+        assert_eq!(loaded.invalid_sections, vec!["apollo"]);
+        assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
+        assert!(
+            loaded.diagnostics[0].starts_with("invalid apollo config:"),
+            "{:?}",
+            loaded.diagnostics
+        );
+        assert!(!loaded.config.ui.confirm_close);
+        assert_eq!(
+            loaded.config.apollo.ui,
+            super::super::apollo::ApolloUiConfig::default()
+        );
+    }
+
+    #[test]
+    fn apollo_pill_rejects_unknown_fields_with_key_path() {
+        let loaded = load_live_config_from_str(
+            "[apollo.ui]\ntab_bar_left = [{ type = \"session\", colour = \"#fff\" }]\n",
+        )
+        .unwrap();
+
+        assert_eq!(loaded.invalid_sections, vec!["apollo"]);
+        assert!(
+            loaded.diagnostics[0].contains("colour")
+                && loaded.diagnostics[0].contains("tab_bar_left"),
+            "{:?}",
+            loaded.diagnostics
+        );
+    }
+
+    #[test]
+    fn apollo_unknown_ui_key_is_named_with_its_path() {
+        let loaded = load_live_config_from_str("[apollo.ui]\nlink_detectt = \"urls\"\n").unwrap();
+
+        assert!(loaded.invalid_sections.is_empty());
+        assert_eq!(
+            loaded.diagnostics,
+            vec!["unknown config key apollo.ui.link_detectt; ignoring key"]
+        );
+    }
+
+    #[test]
+    fn apollo_pill_pad_parses_wide() {
+        let loaded = load_live_config_from_str(
+            "[apollo.ui]\ntab_bar_left = [{ type = \"text\", text = \"x\", pad = 65536 }]\n",
+        )
+        .unwrap();
+
+        assert!(
+            loaded.invalid_sections.is_empty(),
+            "{:?}",
+            loaded.diagnostics
+        );
+        assert_eq!(loaded.config.apollo.ui.tab_bar_left[0].pad, 65536);
+    }
+
+    #[test]
+    fn dot_configs_sample_parses() {
+        let loaded = load_live_config_from_str(
+            r##"
+[apollo.ui]
+host_hyperlinks = "always"
+link_detect = "urls_and_paths"
+tab_label = " {number}:{icon} {name}{zoom} "
+tab_zoom_text = " ZOOM"
+tab_caps = ["", ""]
+tab_separator = " "
+tab_bar_new_tab_button = false
+tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
+tab_bar_right = [{ type = "prefix", text = "PREFIX", fg = "#d5c4a1", bg = "#141617" }, { type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
+[apollo.ui.tab_icons]
+claude = ""
+copilot = ""
+default = ""
+[apollo.ui.tab_style.active]
+fg = "#141617"
+bg = "#83a598"
+bold = true
+[apollo.ui.tab_style.inactive]
+fg = "#928374"
+bg = "#141617"
+[apollo.ui.tab_style.activity]
+fg = "#fb4934"
+bg = "#141617"
+bold = true
+[apollo.ui.tab_style.bell]
+fg = "#141617"
+bg = "#fb4934"
+bold = true
+"##,
+        )
+        .unwrap();
+
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        assert!(loaded.invalid_sections.is_empty());
+        let ui = &loaded.config.apollo.ui;
+        assert_eq!(
+            ui.host_hyperlinks,
+            super::super::apollo::HostHyperlinksConfig::Always
+        );
+        assert_eq!(
+            ui.link_detect,
+            super::super::apollo::LinkDetectConfig::UrlsAndPaths
+        );
+        assert_eq!(
+            ui.tab_label.as_deref(),
+            Some(" {number}:{icon} {name}{zoom} ")
+        );
+        assert_eq!(ui.tab_caps, Some([String::new(), String::new()]));
+        assert!(!ui.tab_bar_new_tab_button);
+        assert_eq!(ui.tab_bar_left.len(), 1);
+        assert_eq!(
+            ui.tab_bar_left[0].kind,
+            super::super::apollo::ApolloPillKind::Session
+        );
+        let right = ui
+            .tab_bar_right
+            .as_ref()
+            .expect("right pills replace server");
+        assert_eq!(right[0].kind, super::super::apollo::ApolloPillKind::Prefix);
+        assert_eq!(right[1].format.as_deref(), Some("%H:%M"));
+        assert_eq!(
+            ui.tab_icons.keys().collect::<Vec<_>>(),
+            ["claude", "copilot", "default"]
+        );
+        assert_eq!(ui.tab_style.bell.bg.as_deref(), Some("#fb4934"));
+        assert_eq!(ui.tab_style.inactive.bold, None);
+    }
+
+    #[test]
+    fn stock_ui_parsing_unchanged() {
+        // The stock fixture from remove_keybinding_config_sections_removes_keys_tables_only.
+        let content = r#"onboarding = false
+
+[theme]
+name = "catppuccin"
+
+[keys]
+prefix = "ctrl+a"
+new_tab = "c"
+
+[[keys.command]]
+key = "g"
+command = "lazygit"
+
+[keys.indexed]
+tabs = "ctrl"
+
+[ui]
+mouse_capture = false
+"#;
+        let loaded = load_live_config_from_str(content).unwrap();
+
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        assert!(loaded.invalid_sections.is_empty());
+        assert!(!loaded.config.ui.mouse_capture);
+        assert_eq!(loaded.config.onboarding, Some(false));
+        assert_eq!(
+            loaded.config.apollo.ui,
+            super::super::apollo::ApolloUiConfig::default()
+        );
+        let stock_ui: super::super::model::UiConfig =
+            toml::from_str("mouse_capture = false\n").unwrap();
+        assert_eq!(format!("{:?}", loaded.config.ui), format!("{stock_ui:?}"));
     }
 }
