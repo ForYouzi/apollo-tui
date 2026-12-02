@@ -833,17 +833,17 @@ fn apply_apollo_ui_switches_link_detect_live() {
         link_detect: crate::config::LinkDetectConfig::Urls,
         ..Default::default()
     };
-    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
+    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
     assert_eq!(
         state.host_linker.as_ref().map(|linker| linker.mode()),
         Some(crate::config::LinkDetectConfig::Urls)
     );
     assert!(state.repaint_pending);
     state.repaint_pending = false;
-    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
+    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
     assert!(!state.repaint_pending, "an unchanged mode keeps the linker");
     ui.link_detect = crate::config::LinkDetectConfig::Off;
-    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
+    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
     assert!(
         state.host_linker.is_none(),
         "off drops the linker and its worker"

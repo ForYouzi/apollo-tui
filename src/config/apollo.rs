@@ -71,6 +71,11 @@ pub enum LinkDetectConfig {
     #[default]
     Off,
     Urls,
+    /// URLs and file paths that exist on this machine. Remote endpoints link
+    /// URLs only, and so do local panes labelled or titled like `ssh`,
+    /// `mosh`, `et` or `sshpass`. herdr does not report a plain pane's
+    /// foreground command, so an untitled ssh session inside a local pane
+    /// can still link a printed path to a local file with the same name.
     UrlsAndPaths,
 }
 

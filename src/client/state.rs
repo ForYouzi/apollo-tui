@@ -626,17 +626,28 @@ impl ClientState {
         // Keep semantic links internally and restore native links when capture is off.
         if !self.host_links_allowed() {
             frame_data.hyperlinks.clear();
-        } else if let (Some(linker), Some(shell)) = (self.host_linker.as_mut(), self.shell.as_ref())
-        {
-            // apollo link_detect: the composed frame is final here, and both
-            // the full and the patch paths (which falls back to this writer
-            // whenever links change) reach the host through it.
-            linker.apply(
+        } else if let Some(shell) = self.shell.as_ref().filter(|_| {
+            self.host_linker.is_some()
+                || self.host_hyperlinks == crate::config::HostHyperlinksConfig::Always
+        }) {
+            // apollo host links: no link may be clicked through chrome drawn
+            // over a pane. Then link_detect wraps plain text; the composed
+            // frame is final here, and both the full and the patch paths
+            // (which fall back to this writer whenever links change) reach
+            // the host through it.
+            host_links::clear_covered_links(
                 &mut frame_data,
-                &shell.link_panes(),
                 shell.link_covered(),
-                std::time::Instant::now(),
+                shell.link_popup(),
             );
+            if let Some(linker) = self.host_linker.as_mut() {
+                linker.apply(
+                    &mut frame_data,
+                    &shell.link_panes(),
+                    shell.link_covered(),
+                    std::time::Instant::now(),
+                );
+            }
         }
         let frame_data = if self.draw_host_cursor {
             render_ansi::frame_with_drawn_cursor(frame_data)

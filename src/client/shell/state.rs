@@ -94,6 +94,9 @@ pub(super) struct ShellHitMap {
     /// Chrome drawn over panes (banners, toasts, popups, the mode bar,
     /// overlays); apollo host links never link text under these.
     pub(super) link_covered: Vec<Rect>,
+    /// The pane popup's inner rect, and how many `link_covered` rects come
+    /// before (and include) its frame: only those spare its own links.
+    pub(super) link_popup: Option<(usize, Rect)>,
     pub(super) popup: Option<PaneHit>,
     pub(super) pane_splits: Vec<PaneSplitHit>,
     pub(super) agents: Vec<(Rect, String)>,

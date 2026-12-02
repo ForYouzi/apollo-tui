@@ -54,12 +54,13 @@ fn client(first: &str, link_detect: LinkDetectConfig, capture: bool) -> ClientSt
     client.shell = Some(shell);
     client.shell_mouse_capture_preference = capture;
     client.mouse_capture_active = capture;
-    crate::client::config_reload::apply_apollo_ui(
+    crate::client::config_reload::apply_apollo_ui_for(
         &mut client,
         &ApolloUiConfig {
             link_detect,
             ..Default::default()
         },
+        true,
     );
     client
 }
@@ -259,4 +260,152 @@ fn text_under_an_overlay_is_not_linked() {
         }
     }
     assert!(hidden > 0 && linked > 0, "hidden={hidden} linked={linked}");
+}
+
+/// Runs in both bins under `--features apollo`: the stock `herdr` bin must
+/// ignore `[apollo.ui]` entirely, so it sends no host OSC 8 under capture.
+#[test]
+fn only_the_apollo_bin_applies_apollo_ui() {
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    shell.set_snapshot(Box::new(snapshot()));
+    let mut surface = wide_surface(&format!("{URL} plain"));
+    surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
+        &Buffer::with_lines([format!("{:<40}", format!("LIVE {URL}")).as_str(), ""]),
+        None,
+        &[((0, 0), "L".into(), "https://pane.example/".into())],
+    );
+    shell.set_pane_surface(surface);
+    let mut client = ClientState::test_new();
+    client.shell = Some(shell);
+    client.shell_mouse_capture_preference = true;
+    client.mouse_capture_active = true;
+    crate::client::config_reload::apply_apollo_ui(
+        &mut client,
+        &ApolloUiConfig {
+            host_hyperlinks: HostHyperlinksConfig::Always,
+            link_detect: LinkDetectConfig::UrlsAndPaths,
+            ..Default::default()
+        },
+    );
+    let output = String::from_utf8(present(&mut client)).unwrap();
+    assert_eq!(
+        output.contains("\x1b]8;;https://"),
+        crate::brand::IS_APOLLO,
+        "IS_APOLLO={} must decide whether [apollo.ui] reaches the host",
+        crate::brand::IS_APOLLO
+    );
+}
+
+/// Applies a patch made of `runs` (column, text) on pane row 0 and presents
+/// it as the client loop does. Returns the host bytes and whether the patch
+/// path presented.
+fn present_runs(client: &mut ClientState, revision: u64, runs: &[(u16, &str)]) -> (Vec<u8>, bool) {
+    let mut pane = wide_surface("").panes.remove(0);
+    pane.content_revision = revision * 2;
+    let rows = runs
+        .iter()
+        .map(|(x, text)| PaneSurfacePatchRow {
+            x: *x,
+            y: 0,
+            cells: FrameData::from_ratatui_buffer(&Buffer::with_lines([*text]), None).cells,
+        })
+        .collect();
+    let patch = PaneSurfacePatch {
+        boot_id: "boot-1".into(),
+        projection_revision: 1,
+        base_surface_revision: revision - 1,
+        surface_revision: revision,
+        rows,
+        panes: vec![pane],
+        cursor: None,
+    };
+    let ClientPaneSurfacePatchOutcome::Applied(Some(patch)) = client
+        .shell
+        .as_mut()
+        .unwrap()
+        .apply_pane_surface_patch(patch)
+    else {
+        panic!("expected a fast retained patch");
+    };
+    let mut output = Vec::new();
+    let presented = client
+        .present_surface_patch_to(&mut output, patch)
+        .expect("patch written");
+    if !presented {
+        let frame = client
+            .shell
+            .as_mut()
+            .unwrap()
+            .compose(COLS, ROWS)
+            .expect("fallback frame");
+        assert!(client.try_present_frame_to(&mut output, frame));
+    }
+    (output, presented)
+}
+
+#[test]
+fn a_patch_is_scanned_against_its_whole_new_row() {
+    // Two dirty runs only make a URL together: `hXtp:YY` -> `http://`.
+    let mut client = client("hXtp:YYplain.example/x", LinkDetectConfig::Urls, false);
+    let mut terminal = crate::ghostty::Terminal::new(COLS, ROWS, 0).unwrap();
+    terminal.write(&present(&mut client));
+    let (output, presented) = present_runs(&mut client, 2, &[(1, "t"), (5, "//")]);
+    assert!(!presented, "the row's link set changed, so it is composed");
+    terminal.write(&output);
+    let (x, y) = pane_origin(&client);
+    assert_eq!(
+        terminal
+            .viewport_hyperlink_uri(x, u32::from(y))
+            .unwrap()
+            .as_deref(),
+        Some(URL.replace("https", "http").as_str())
+    );
+}
+
+#[test]
+fn a_row_edit_that_keeps_its_links_stays_a_patch() {
+    let mut client = client(&format!("see {URL} now"), LinkDetectConfig::Urls, false);
+    present(&mut client);
+    let (_, presented) = present_runs(&mut client, 2, &[(0, "SEE")]);
+    assert!(presented, "same link set: no forced compose");
+}
+
+#[test]
+fn overlays_clear_pane_links_on_the_cells_they_cover() {
+    let mut client = client("", LinkDetectConfig::Urls, false);
+    let shell = client.shell.as_mut().unwrap();
+    let area = shell.layout(COLS, ROWS).pane_surface;
+    // A pane OSC 8 link over blank cells, as padded links often are.
+    let mut surface = sized_surface(&[], area.width, area.height);
+    surface
+        .frame
+        .hyperlinks
+        .push("https://pane.example/".into());
+    for cell in &mut surface.frame.cells {
+        cell.hyperlink = Some(0);
+    }
+    shell.set_pane_surface(surface);
+    let mut open = ClientShellInput::default();
+    shell.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::Help),
+        &mut open,
+    );
+    let output = present(&mut client);
+    let popup = client.shell.as_ref().unwrap().hits.help_popup;
+    assert!(!popup.is_empty());
+    let mut terminal = crate::ghostty::Terminal::new(COLS, ROWS, 0).unwrap();
+    terminal.write(&output);
+    let (mut hidden, mut kept) = (0, 0);
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let link = terminal.viewport_hyperlink_uri(x, u32::from(y)).unwrap();
+            if popup.contains((x, y).into()) {
+                assert_eq!(link, None, "a hidden pane link at {x},{y}");
+                hidden += 1;
+            } else if link.is_some() {
+                kept += 1;
+            }
+        }
+    }
+    assert!(hidden > 0 && kept > 0, "hidden={hidden} kept={kept}");
 }

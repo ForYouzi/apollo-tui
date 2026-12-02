@@ -93,9 +93,27 @@ pub(super) fn apply_reload(
     Ok(())
 }
 
-/// Applies the live `[apollo.ui]` keys the client frame writer owns. A changed
-/// policy repaints so the next present carries (or drops) host links.
+/// Applies the live `[apollo.ui]` keys the client frame writer owns, in the
+/// apollo bin only; the stock `herdr` bin always keeps stock behavior.
 pub(super) fn apply_apollo_ui(state: &mut ClientState, ui: &crate::config::ApolloUiConfig) {
+    apply_apollo_ui_for(state, ui, crate::brand::IS_APOLLO);
+}
+
+/// `apply_apollo_ui` with the brand passed in. Without `apollo` every key
+/// reads as unset. A changed policy repaints so the next present carries (or
+/// drops) host links.
+pub(super) fn apply_apollo_ui_for(
+    state: &mut ClientState,
+    ui: &crate::config::ApolloUiConfig,
+    apollo: bool,
+) {
+    let stock;
+    let ui = if apollo {
+        ui
+    } else {
+        stock = crate::config::ApolloUiConfig::default();
+        &stock
+    };
     if state.host_hyperlinks != ui.host_hyperlinks {
         state.host_hyperlinks = ui.host_hyperlinks;
         state.request_repaint();

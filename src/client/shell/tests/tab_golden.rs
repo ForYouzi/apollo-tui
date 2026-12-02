@@ -120,7 +120,7 @@ fn host_bytes_capture_with(ui: &crate::config::ApolloUiConfig) -> String {
         let frame = state.compose(COLS, ROWS).expect("host frame");
         let mut client = crate::client::state::ClientState::test_new();
         client.shell = Some(state);
-        crate::client::config_reload::apply_apollo_ui(&mut client, ui);
+        crate::client::config_reload::apply_apollo_ui_for(&mut client, ui, true);
         client.shell_mouse_capture_preference = mouse;
         client.mouse_capture_active = mouse;
         client.repaint_pending = true;

@@ -30,7 +30,6 @@ const GIT_STATUS_PREFIXES: [&str; 9] = [
     "both added:",
     "both deleted:",
 ];
-const MAX_EXTENSION_CHARS: usize = 10;
 
 pub(crate) fn scan_row(row: &str, mode: LinkDetectConfig) -> Vec<LinkSpan> {
     if mode == LinkDetectConfig::Off {
@@ -119,10 +118,43 @@ fn trim_url_end(chars: &[char], start: usize, mut end: usize) -> usize {
     end
 }
 
+/// Path candidates. Each name region (the text after a `git status` or
+/// `ls -l` prefix, else the trimmed row) is offered whole, which covers names
+/// with spaces, then as whitespace tokens with and without wrapping
+/// punctuation or a `:line:col` suffix. Only candidates the existence cache
+/// confirms ever link, and the linker prefers the longest one.
 fn find_paths(chars: &[char], urls: &[LinkSpan]) -> Vec<LinkSpan> {
-    let named = git_status_names(chars).or_else(|| ls_long_names(chars));
-    let candidates = named.unwrap_or_else(|| general_tokens(chars, urls));
-    candidates
+    let regions = git_status_names(chars)
+        .or_else(|| ls_long_names(chars))
+        .unwrap_or_else(|| {
+            let start = skip_spaces(chars, 0);
+            let end = trim_end(chars, start, chars.len());
+            if start < end {
+                vec![(start, end)]
+            } else {
+                Vec::new()
+            }
+        });
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    let mut push = |range: (usize, usize)| {
+        if !found.contains(&range) {
+            found.push(range);
+        }
+    };
+    for (start, end) in regions {
+        let region = &chars[start..end];
+        if region.iter().any(|c| c.is_whitespace()) && whole_region_candidate(region) {
+            push((start, end));
+        }
+        for (token_start, token_end) in tokens(chars, start, end) {
+            for range in token_variants(chars, token_start, token_end) {
+                if path_candidate(&chars[range.0..range.1]) {
+                    push(range);
+                }
+            }
+        }
+    }
+    let mut spans: Vec<LinkSpan> = found
         .into_iter()
         .filter(|&(start, end)| !urls.iter().any(|url| start < url.end && url.start < end))
         .map(|(start, end)| LinkSpan {
@@ -130,7 +162,83 @@ fn find_paths(chars: &[char], urls: &[LinkSpan]) -> Vec<LinkSpan> {
             end,
             kind: SpanKind::Path(text(chars, start, end)),
         })
-        .collect()
+        .collect();
+    spans.sort_by_key(|span| span.start);
+    spans
+}
+
+/// Most chars in one candidate; longer text is never a file name.
+const MAX_CANDIDATE_CHARS: usize = 255;
+
+/// A whole region may hold one name with single spaces (`ls -1`), but runs
+/// of spaces or tabs separate columns.
+fn whole_region_candidate(region: &[char]) -> bool {
+    !region.contains(&'\t')
+        && !region
+            .windows(2)
+            .any(|pair| pair[0].is_whitespace() && pair[1].is_whitespace())
+        && path_candidate(region)
+}
+
+/// Separators inside a region: whitespace, controls and box drawing.
+fn separator(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || ('\u{2500}'..='\u{259f}').contains(&c)
+}
+
+fn tokens(chars: &[char], start: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut index = start;
+    while index < end {
+        while index < end && separator(chars[index]) {
+            index += 1;
+        }
+        let token_start = index;
+        while index < end && !separator(chars[index]) {
+            index += 1;
+        }
+        if token_start < index {
+            out.push((token_start, index));
+        }
+    }
+    out
+}
+
+/// The token as printed, then without wrapping quotes and brackets, sentence
+/// punctuation or a `:line[:col]` suffix.
+fn token_variants(chars: &[char], start: usize, end: usize) -> Vec<(usize, usize)> {
+    let (mut inner_start, mut inner_end) = (start, end);
+    while inner_start < inner_end
+        && matches!(chars[inner_start], '(' | '[' | '{' | '<' | '"' | '\'' | '`')
+    {
+        inner_start += 1;
+    }
+    loop {
+        let before = inner_end;
+        while inner_end > inner_start
+            && matches!(
+                chars[inner_end - 1],
+                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '>' | '"' | '\'' | '`'
+            )
+        {
+            inner_end -= 1;
+        }
+        let digits = chars[inner_start..inner_end]
+            .iter()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        if digits > 0 && inner_end - digits > inner_start && chars[inner_end - digits - 1] == ':' {
+            inner_end -= digits + 1;
+        }
+        if inner_end == before {
+            break;
+        }
+    }
+    let mut out = vec![(start, end)];
+    if (inner_start, inner_end) != (start, end) && inner_start < inner_end {
+        out.push((inner_start, inner_end));
+    }
+    out
 }
 
 fn skip_spaces(chars: &[char], mut index: usize) -> usize {
@@ -227,58 +335,21 @@ fn ls_long_names(chars: &[char]) -> Option<Vec<(usize, usize)>> {
     Some(arrow_names(chars, start, end))
 }
 
-fn token_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '/' | '~' | '+' | '@')
-}
-
-fn general_tokens(chars: &[char], urls: &[LinkSpan]) -> Vec<(usize, usize)> {
-    let in_url = |index: usize| urls.iter().any(|url| (url.start..url.end).contains(&index));
-    let mut out = Vec::new();
-    let mut index = 0;
-    while index < chars.len() {
-        if !token_char(chars[index]) || in_url(index) {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        while index < chars.len() && token_char(chars[index]) && !in_url(index) {
-            index += 1;
-        }
-        let mut end = index;
-        while end > start && chars[end - 1] == '.' {
-            end -= 1;
-        }
-        if path_candidate(&chars[start..end]) {
-            out.push((start, end));
-        }
-    }
-    out
-}
-
+/// Plausible file name text: something with a letter that is not a flag,
+/// an email address, a URL or a version number. `#`, `%` and `?` are valid
+/// in names. Whether it exists is the cache's question, not the scanner's.
 fn path_candidate(token: &[char]) -> bool {
-    if token.is_empty() || token.contains(&'@') || !token.iter().any(|c| c.is_alphabetic()) {
+    if token.is_empty()
+        || token.len() > MAX_CANDIDATE_CHARS
+        || matches!(token[0], '-' | '+')
+        || !token.iter().any(|c| c.is_alphabetic())
+    {
         return false;
     }
     let token: String = token.iter().collect();
-    if ["/", "~/", "./", "../"]
-        .iter()
-        .any(|prefix| token.starts_with(prefix))
-        || token.contains('/')
-    {
-        return true;
-    }
-    if let Some(dotfile) = token.strip_prefix('.') {
-        return dotfile.starts_with(|c: char| c.is_ascii_alphabetic());
-    }
-    let Some((stem, extension)) = token.rsplit_once('.') else {
-        return false;
-    };
-    !stem.is_empty()
-        && stem.chars().any(char::is_alphabetic)
-        && !version_like(&token)
-        && (1..=MAX_EXTENSION_CHARS).contains(&extension.chars().count())
-        && extension.chars().all(|c| c.is_ascii_alphanumeric())
-        && extension.chars().any(|c| c.is_ascii_alphabetic())
+    !(token.contains("://")
+        || (token.contains('@') && !token.contains('/'))
+        || version_like(&token))
 }
 
 /// `v0.9.5`, `1.2.3-rc1` and the like.
@@ -302,35 +373,43 @@ mod tests {
             .collect()
     }
 
-    fn paths(row: &str) -> Vec<String> {
+    fn urls(row: &str) -> Vec<(usize, usize, SpanKind)> {
+        spans(row)
+            .into_iter()
+            .filter(|(_, _, kind)| matches!(kind, SpanKind::Url(_)))
+            .collect()
+    }
+
+    /// Path candidates as `(start, text)`.
+    fn paths(row: &str) -> Vec<(usize, String)> {
         scan_row(row, LinkDetectConfig::UrlsAndPaths)
             .into_iter()
             .filter_map(|span| match span.kind {
-                SpanKind::Path(path) => Some(path),
+                SpanKind::Path(path) => Some((span.start, path)),
                 SpanKind::Url(_) => None,
             })
             .collect()
+    }
+
+    fn names(row: &str) -> Vec<String> {
+        paths(row).into_iter().map(|(_, path)| path).collect()
     }
 
     fn url(text: &str) -> SpanKind {
         SpanKind::Url(text.into())
     }
 
-    fn path(text: &str) -> SpanKind {
-        SpanKind::Path(text.into())
-    }
-
     #[test]
     fn url_trims_unbalanced_trailing_punctuation() {
         assert_eq!(
-            spans("see https://a.b/c)."),
+            urls("see https://a.b/c)."),
             vec![(4, 17, url("https://a.b/c"))]
         );
         assert_eq!(
-            spans("(https://a.b/wiki/X_(y))"),
+            urls("(https://a.b/wiki/X_(y))"),
             vec![(1, 23, url("https://a.b/wiki/X_(y)"))]
         );
-        assert_eq!(spans("http://x.y, then"), vec![(0, 10, url("http://x.y"))]);
+        assert_eq!(urls("http://x.y, then"), vec![(0, 10, url("http://x.y"))]);
     }
 
     #[test]
@@ -341,29 +420,55 @@ mod tests {
     #[test]
     fn url_stops_at_quotes_and_box_drawing() {
         assert_eq!(
-            spans("\"https://a.b/c\" https://d.e/f│x"),
+            urls("\"https://a.b/c\" https://d.e/f│x"),
             vec![
                 (1, 14, url("https://a.b/c")),
                 (16, 29, url("https://d.e/f"))
             ]
         );
-        assert!(spans("https://").is_empty());
+        assert!(urls("https://").is_empty());
     }
 
     #[test]
     fn git_status_prefix_is_stripped() {
         assert_eq!(
-            spans("\tmodified:   src/main.rs"),
-            vec![(13, 24, path("src/main.rs"))]
+            paths("\tmodified:   src/main.rs"),
+            vec![(13, "src/main.rs".into())]
         );
     }
 
     #[test]
-    fn bare_names_with_an_extension_are_paths() {
+    fn bare_names_are_candidates_with_or_without_an_extension() {
         assert_eq!(
-            spans("Cargo.toml  notes.txt"),
-            vec![(0, 10, path("Cargo.toml")), (12, 21, path("notes.txt"))]
+            paths("Cargo.toml  notes.txt  Makefile"),
+            vec![
+                (0, "Cargo.toml".into()),
+                (12, "notes.txt".into()),
+                (23, "Makefile".into())
+            ]
         );
+    }
+
+    #[test]
+    fn the_whole_row_is_a_candidate_for_names_with_spaces() {
+        // `ls -1` prints one name per row, spaces and all.
+        assert_eq!(
+            paths("a b.txt"),
+            vec![(0, "a b.txt".into()), (0, "a".into()), (2, "b.txt".into())]
+        );
+        // Column output separates names with runs of spaces: no whole row.
+        assert!(!names("a.txt  b.txt").contains(&"a.txt  b.txt".to_string()));
+    }
+
+    #[test]
+    fn hash_percent_and_question_marks_stay_in_names() {
+        assert_eq!(names("notes#1?.txt"), vec!["notes#1?.txt"]);
+        assert_eq!(names("100%.md"), vec!["100%.md"]);
+    }
+
+    #[test]
+    fn backslashes_stay_in_names() {
+        assert_eq!(names(r"src\main.rs"), vec![r"src\main.rs"]);
     }
 
     #[test]
@@ -382,17 +487,22 @@ mod tests {
     }
 
     #[test]
-    fn versions_times_emails_and_words_are_not_paths() {
-        for row in [
-            "v0.9.5",
-            "herdr 1.2.3 released",
-            "at 12:34 today",
-            "mail me@example.com now",
-            "hello world Makefile",
-            "--- +++ ... -rw-r--r--",
+    fn versions_times_emails_and_flags_are_not_candidates() {
+        for (row, rejected) in [
+            ("v0.9.5", "v0.9.5"),
+            ("herdr 1.2.3 released", "1.2.3"),
+            ("at 12:34 today", "12:34"),
+            ("mail me@example.com now", "me@example.com"),
+            ("--- +++ ... -rw-r--r--", "-rw-r--r--"),
         ] {
-            assert!(spans(row).is_empty(), "{row:?} gave {:?}", spans(row));
+            let found = names(row);
+            assert!(
+                !found.contains(&rejected.to_string()),
+                "{row:?} gave {found:?}"
+            );
         }
+        assert!(names("v0.9.5").is_empty());
+        assert!(names("--- +++ ...").is_empty());
     }
 
     #[test]
@@ -404,65 +514,71 @@ mod tests {
     }
 
     #[test]
-    fn prefixed_and_slashed_tokens_are_paths() {
-        assert_eq!(
-            paths("/tmp/x ~/notes ./run ../up src/lib"),
-            vec!["/tmp/x", "~/notes", "./run", "../up", "src/lib"]
-        );
-        assert!(paths("/ ~ // ./").is_empty());
+    fn prefixed_and_slashed_tokens_are_candidates() {
+        let found = names("/tmp/x ~/notes ./run ../up src/lib");
+        for expected in ["/tmp/x", "~/notes", "./run", "../up", "src/lib"] {
+            assert!(found.contains(&expected.to_string()), "{found:?}");
+        }
+        assert!(names("/ ~ // ./").is_empty());
     }
 
     #[test]
-    fn compiler_locations_and_sentence_ends_keep_the_path() {
-        assert_eq!(paths("  --> src/main.rs:12:5"), vec!["src/main.rs"]);
-        assert_eq!(paths("open notes.txt."), vec!["notes.txt"]);
-        assert_eq!(paths("(see docs/a.md)"), vec!["docs/a.md"]);
+    fn compiler_locations_and_wrappers_offer_the_bare_name() {
+        assert!(names("  --> src/main.rs:12:5").contains(&"src/main.rs".to_string()));
+        assert!(names("open notes.txt.").contains(&"notes.txt".to_string()));
+        assert!(names("(see docs/a.md)").contains(&"docs/a.md".to_string()));
+        assert!(names("is it notes.txt?").contains(&"notes.txt?".to_string()));
+        assert!(names("is it notes.txt?").contains(&"notes.txt".to_string()));
     }
 
     #[test]
     fn columns_count_chars_not_bytes() {
-        assert_eq!(spans("日本 notes.txt"), vec![(3, 12, path("notes.txt"))]);
+        assert!(paths("日本 notes.txt").contains(&(3, "notes.txt".into())));
     }
 
     #[test]
     fn git_status_sample() {
         let sample = [
-            "On branch main",
-            "Changes to be committed:",
-            "  (use \"git restore --staged <file>...\" to unstage)",
             "\tnew file:   docs/guide.md",
             "\trenamed:    old_name.rs -> src/new_name.rs",
             "\tdeleted:    Makefile",
-            "",
-            "Changes not staged for commit:",
-            "\tmodified:   README",
+            "\tmodified:   docs/my notes.md",
         ];
-        let found: Vec<String> = sample.iter().flat_map(|row| paths(row)).collect();
-        assert_eq!(
-            found,
-            vec![
-                "docs/guide.md",
-                "old_name.rs",
-                "src/new_name.rs",
-                "Makefile",
-                "README"
-            ]
-        );
+        let found: Vec<String> = sample.iter().flat_map(|row| names(row)).collect();
+        for expected in [
+            "docs/guide.md",
+            "old_name.rs",
+            "src/new_name.rs",
+            "Makefile",
+            "docs/my notes.md",
+        ] {
+            assert!(
+                found.contains(&expected.to_string()),
+                "{expected} in {found:?}"
+            );
+        }
+        assert!(!found
+            .iter()
+            .any(|name| name.contains("modified") || name.contains("->")));
     }
 
     #[test]
     fn ls_long_sample() {
         let sample = [
-            "total 16",
             "drwxr-xr-x   4 demo  staff   128 Dec  1 12:34 src",
             "-rw-r--r--   1 demo  staff  1234 Dec  1 12:34 Cargo.toml",
             "lrwxr-xr-x@  1 demo  staff     9 Dec  1  2025 latest -> notes.txt",
             "-rw-r--r--   1 demo  staff  1.2K 2026-12-01 12:34 a b.txt",
         ];
-        let found: Vec<String> = sample.iter().flat_map(|row| paths(row)).collect();
-        assert_eq!(
-            found,
-            vec!["src", "Cargo.toml", "latest", "notes.txt", "a b.txt"]
-        );
+        let found: Vec<String> = sample.iter().flat_map(|row| names(row)).collect();
+        for expected in ["src", "Cargo.toml", "latest", "notes.txt", "a b.txt"] {
+            assert!(
+                found.contains(&expected.to_string()),
+                "{expected} in {found:?}"
+            );
+        }
+        assert!(!found
+            .iter()
+            .any(|name| name == "demo" || name == "staff" || name == "Dec"));
     }
 }

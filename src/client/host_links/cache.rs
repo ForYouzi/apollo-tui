@@ -20,15 +20,12 @@ pub(crate) enum Lookup {
     Pending,
 }
 
-#[derive(Clone, Copy)]
-enum State {
-    Known(bool),
-    InFlight,
-}
-
 struct Entry {
-    state: State,
-    since: Instant,
+    /// The last answer, kept past its TTL and served while a refresh runs.
+    known: Option<bool>,
+    checked: Instant,
+    /// When a check was queued; a lost answer is re-queued after the TTL.
+    in_flight: Option<Instant>,
     used: u64,
 }
 
@@ -55,41 +52,57 @@ impl PathCache {
         self.entries.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn lookup(&mut self, path: &Path, now: Instant) -> Lookup {
-        let fresh = self.entries.get(path).and_then(|entry| {
-            (now.saturating_duration_since(entry.since) < TTL).then_some(entry.state)
-        });
-        match fresh {
-            Some(State::Known(exists)) => {
-                self.touch(path);
-                Lookup::Exists(exists)
+        let mut unlimited = usize::MAX;
+        self.lookup_within(path, now, &mut unlimited)
+    }
+
+    /// Answers from memory. A miss or an expired answer queues one check
+    /// when `sends` allows (each queue send spends one); hits spend nothing.
+    /// An expired answer is still served until the refresh lands.
+    pub(crate) fn lookup_within(&mut self, path: &Path, now: Instant, sends: &mut usize) -> Lookup {
+        let Some(entry) = self.entries.get(path) else {
+            if self.try_queue(path, sends) {
+                self.store(path.to_path_buf(), None, now, Some(now));
             }
-            Some(State::InFlight) => {
-                self.touch(path);
-                Lookup::Pending
+            return Lookup::Pending;
+        };
+        let known = entry.known;
+        let fresh = known.is_some() && now.saturating_duration_since(entry.checked) < TTL;
+        let waiting = entry
+            .in_flight
+            .is_some_and(|since| now.saturating_duration_since(since) < TTL);
+        if !fresh && !waiting && self.try_queue(path, sends) {
+            if let Some(entry) = self.entries.get_mut(path) {
+                entry.in_flight = Some(now);
             }
-            None => {
-                match self.tx.try_send(path.to_path_buf()) {
-                    Ok(()) => self.insert(path.to_path_buf(), State::InFlight, now),
-                    // Full or gone: stay plain and retry on a later frame.
-                    Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {}
-                }
-                Lookup::Pending
+        }
+        self.touch(path);
+        known.map_or(Lookup::Pending, Lookup::Exists)
+    }
+
+    /// Full or gone: stay as is and retry on a later frame.
+    fn try_queue(&mut self, path: &Path, sends: &mut usize) -> bool {
+        if *sends == 0 {
+            return false;
+        }
+        match self.tx.try_send(path.to_path_buf()) {
+            Ok(()) => {
+                *sends -= 1;
+                true
             }
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
         }
     }
 
-    /// Stores worker answers. Returns true when any answer may change what a
-    /// frame links, so the caller presents once.
+    /// Stores worker answers. Returns true only when an answer changed, so
+    /// a TTL refresh with the same answer costs no frame.
     pub(crate) fn absorb(&mut self, results: Vec<(PathBuf, bool)>, now: Instant) -> bool {
         let mut changed = false;
         for (path, exists) in results {
-            let same = self
-                .entries
-                .get(&path)
-                .is_some_and(|entry| matches!(entry.state, State::Known(known) if known == exists));
-            changed |= !same;
-            self.insert(path, State::Known(exists), now);
+            changed |= self.entries.get(&path).and_then(|entry| entry.known) != Some(exists);
+            self.store(path, Some(exists), now, None);
         }
         changed
     }
@@ -109,12 +122,21 @@ impl PathCache {
         }
     }
 
-    fn insert(&mut self, path: PathBuf, state: State, since: Instant) {
+    fn store(
+        &mut self,
+        path: PathBuf,
+        known: Option<bool>,
+        checked: Instant,
+        in_flight: Option<Instant>,
+    ) {
         let used = self.next_tick();
-        if let Some(old) = self
-            .entries
-            .insert(path.clone(), Entry { state, since, used })
-        {
+        let entry = Entry {
+            known,
+            checked,
+            in_flight,
+            used,
+        };
+        if let Some(old) = self.entries.insert(path.clone(), entry) {
             self.order.remove(&old.used);
         }
         self.order.insert(used, path);
@@ -173,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn known_entry_is_pending_again_after_the_ttl() {
+    fn expired_entry_serves_the_stale_answer_while_it_refreshes() {
         let (mut cache, rx) = cache();
         let now = Instant::now();
         cache.absorb(vec![(PathBuf::from("/a/yes"), true)], now);
@@ -183,11 +205,58 @@ mod tests {
             Lookup::Exists(true)
         );
         assert!(rx.try_recv().is_err());
+        let expired = now + TTL;
         assert_eq!(
-            cache.lookup(Path::new("/a/yes"), now + TTL),
-            Lookup::Pending
+            cache.lookup(Path::new("/a/yes"), expired),
+            Lookup::Exists(true)
         );
         assert_eq!(rx.try_recv().unwrap(), PathBuf::from("/a/yes"));
+        assert_eq!(
+            cache.lookup(Path::new("/a/yes"), expired),
+            Lookup::Exists(true)
+        );
+        assert!(rx.try_recv().is_err(), "one refresh in flight at a time");
+    }
+
+    #[test]
+    fn only_a_changed_refresh_answer_reports_a_change() {
+        let (mut cache, _rx) = cache();
+        let now = Instant::now();
+        cache.absorb(vec![(PathBuf::from("/a/yes"), true)], now);
+        let expired = now + TTL;
+        cache.lookup(Path::new("/a/yes"), expired);
+        assert!(!cache.absorb(vec![(PathBuf::from("/a/yes"), true)], expired));
+        assert_eq!(
+            cache.lookup(Path::new("/a/yes"), expired),
+            Lookup::Exists(true)
+        );
+        let again = expired + TTL;
+        cache.lookup(Path::new("/a/yes"), again);
+        assert!(cache.absorb(vec![(PathBuf::from("/a/yes"), false)], again));
+        assert_eq!(
+            cache.lookup(Path::new("/a/yes"), again),
+            Lookup::Exists(false)
+        );
+    }
+
+    #[test]
+    fn a_full_queue_still_serves_the_stale_answer() {
+        let (mut cache, rx) = cache();
+        let now = Instant::now();
+        cache.absorb(vec![(PathBuf::from("/a/yes"), true)], now);
+        for index in 0..QUEUE_CAP {
+            cache.lookup(&PathBuf::from(format!("/q/{index}")), now);
+        }
+        assert_eq!(
+            cache.lookup(Path::new("/a/yes"), now + TTL),
+            Lookup::Exists(true)
+        );
+        rx.try_recv().unwrap();
+        cache.lookup(Path::new("/a/yes"), now + TTL);
+        assert!(
+            rx.try_iter().any(|path| path == Path::new("/a/yes")),
+            "retried"
+        );
     }
 
     #[test]

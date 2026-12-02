@@ -1142,11 +1142,11 @@ fn host_hyperlinks_reload_switches_the_next_present() {
         host_hyperlinks: crate::config::HostHyperlinksConfig::Always,
         ..Default::default()
     };
-    crate::client::config_reload::apply_apollo_ui(&mut client, &ui);
+    crate::client::config_reload::apply_apollo_ui_for(&mut client, &ui, true);
     assert!(client.repaint_pending, "a changed policy repaints");
     assert!(host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"));
     ui.host_hyperlinks = crate::config::HostHyperlinksConfig::WithoutMouseCapture;
-    crate::client::config_reload::apply_apollo_ui(&mut client, &ui);
+    crate::client::config_reload::apply_apollo_ui_for(&mut client, &ui, true);
     assert!(!host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"));
 }
 
@@ -1178,6 +1178,53 @@ fn link_panes_map_each_pane_cwd_and_locality() {
         !state.link_panes()[0].local,
         "a remote-client/bridge process is never local"
     );
+}
+
+fn link_agent(pane_id: &str, title: Option<&str>) -> crate::protocol::ClientShellAgent {
+    crate::protocol::ClientShellAgent {
+        pane_id: pane_id.into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: None,
+        display_agent: None,
+        agent: None,
+        title: None,
+        terminal_title: title.map(str::to_owned),
+        terminal_title_stripped: None,
+        agent_status: crate::api::schema::AgentStatus::Idle,
+        state_change_seq: 0,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: true,
+    }
+}
+
+#[test]
+fn link_panes_treat_ssh_looking_panes_as_remote() {
+    for (label, title, local) in [
+        (None, None, true),
+        (None, Some("notes"), true),
+        (None, Some("ssh-agent setup"), true),
+        (None, Some("ssh demo-host"), false),
+        (None, Some("demo@host: mosh"), false),
+        (Some("et box"), None, false),
+        (Some("sshpass -p x ssh h"), None, false),
+    ] {
+        let mut projected = snapshot();
+        projected.panes[0].label = label.map(str::to_owned);
+        if title.is_some() {
+            projected.agents = vec![link_agent("pane_1", title)];
+        }
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.set_snapshot(Box::new(projected));
+        state.set_pane_surface(surface());
+        state.compose(106, 20).expect("frame");
+        assert_eq!(
+            state.link_panes()[0].local,
+            local,
+            "label={label:?} title={title:?}"
+        );
+    }
 }
 
 #[test]

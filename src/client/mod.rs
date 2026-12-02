@@ -494,7 +494,7 @@ async fn run_client_loop(
         draw_host_cursor,
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
-        host_hyperlinks: config.apollo_ui.host_hyperlinks,
+        host_hyperlinks: Default::default(),
         host_linker: None,
         host_link_events: None,
     };
