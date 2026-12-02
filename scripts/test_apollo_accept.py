@@ -1,0 +1,197 @@
+"""Checks for scripts/apollo-accept.sh and its helper scripts/apollo-env.sh.
+
+The grep checks keep the acceptance script off the caller's tmux server and
+herdr config. The helper checks source apollo-env.sh in bash with a fake HOME;
+each run makes (and its trap removes) one /tmp/apollo-accept.* root.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+ACCEPT = PROJECT_ROOT / "scripts" / "apollo-accept.sh"
+ENV_HELPER = PROJECT_ROOT / "scripts" / "apollo-env.sh"
+BASH = shutil.which("bash") or "/bin/bash"
+
+# tmux (or "$TMUX_BIN") run as a command: at a command position, after any
+# `NAME=value` or `env ...` prefix. Every such call must name the isolated socket.
+TMUX_CALL = re.compile(
+    r"""(?:^|[;&|({]|\$\(|\b(?:then|do|else|exec|command)\s)\s*"""
+    r"""(?:\w+=\S*\s+)*(?:env(?:\s+-\S+(?:\s+[A-Z_]+)?)*\s+)?"""
+    r"""(?:tmux|"\$TMUX_BIN")\s+(?P<rest>.*)"""
+)
+ISOLATED_SOCKET = '-S "$T'
+REAL_CONFIG = re.compile(r"(?:\$\{?(?:REAL_)?HOME\}?|~)/\.config")
+
+
+def code_lines(path: Path):
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.lstrip().startswith("#"):
+            yield number, line
+
+
+def process_gone(pid: int) -> bool:
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.strip()
+    return state == "" or state.startswith("Z")
+
+
+class AcceptScriptGrepTest(unittest.TestCase):
+    def test_every_tmux_call_uses_the_isolated_socket(self) -> None:
+        offenders = []
+        for path in (ACCEPT, ENV_HELPER):
+            for number, line in code_lines(path):
+                for match in TMUX_CALL.finditer(line):
+                    if not match.group("rest").startswith(ISOLATED_SOCKET):
+                        offenders.append(f"{path.name}:{number}: {line.strip()}")
+        self.assertEqual(offenders, [])
+
+    def test_accept_script_never_names_the_real_herdr_config(self) -> None:
+        offenders = [
+            f"{number}: {line.strip()}"
+            for number, line in code_lines(ACCEPT)
+            if REAL_CONFIG.search(line)
+        ]
+        self.assertEqual(offenders, [])
+
+
+class AcceptEnvHelperTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.scratch = Path(tempfile.mkdtemp(prefix="apollo-env-test-"))
+        self.home = self.scratch / "home"
+        self.home.mkdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.scratch, ignore_errors=True)
+
+    def run_helper(self, body: str, **extra_env: str) -> subprocess.CompletedProcess:
+        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.home)}
+        env.update(extra_env)
+        script = f'. "$1" || exit 99\n{body}'
+        return subprocess.run(
+            [BASH, "-c", script, "helper", str(ENV_HELPER)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def root_of(self, result: subprocess.CompletedProcess) -> Path:
+        line = next(l for l in result.stdout.splitlines() if l.startswith("T="))
+        return Path(line[2:])
+
+    def test_trap_removes_the_root_and_ignores_an_inherited_stop_hook(self) -> None:
+        marker = self.scratch / "hook-ran"
+        hook = self.scratch / "hook.sh"
+        hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        hook.chmod(0o755)
+        result = self.run_helper(
+            'apollo_env_init\necho "T=$T"\n', APOLLO_ENV_STOP_HOOK=str(hook)
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists(), "an inherited stop hook ran")
+        self.assertFalse(self.root_of(result).exists(), "the trap left $T behind")
+
+    def test_isolated_env_marks_ssh_and_drops_git_vars(self) -> None:
+        result = self.run_helper(
+            'apollo_env_init\necho "T=$T"\napollo_env_run /usr/bin/env\n',
+            GIT_DIR=str(self.scratch),
+            GIT_INDEX_FILE=str(self.scratch / "index"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertIn("SSH_CONNECTION=127.0.0.1 1 127.0.0.1 2", lines)
+        self.assertEqual([l for l in lines if l.startswith("GIT_")], [])
+        root = str(self.root_of(result))
+        home = next(l for l in lines if l.startswith("HOME="))
+        self.assertTrue(home.startswith(f"HOME={root}/"), home)
+
+    def test_guard_path_rejects_dotdot_outside_and_links_out(self) -> None:
+        outside = self.scratch / "outside"
+        outside.mkdir()
+        result = self.run_helper(
+            f"""apollo_env_init
+echo "T=$T"
+( guard_path "$T/a/b/file" ) && echo inside-ok
+( guard_path "$T/a/../../x" ) || echo dotdot-rejected
+( guard_path "{self.scratch}/elsewhere/x" ) || echo outside-rejected
+ln -s "{outside}" "$T/link"
+( guard_path "$T/link/sub/x" ) || echo link-rejected
+"""
+        )
+        self.assertEqual(
+            [l for l in result.stdout.splitlines() if not l.startswith("T=")],
+            ["inside-ok", "dotdot-rejected", "outside-rejected", "link-rejected"],
+            result.stderr,
+        )
+        self.assertFalse((self.scratch / "elsewhere").exists())
+        self.assertFalse((outside / "sub").exists(), "guard created a dir through a link")
+
+    def test_trap_signals_only_pids_whose_start_time_still_matches(self) -> None:
+        result = self.run_helper(
+            """apollo_env_init
+sleep 60 >/dev/null 2>&1 &
+matching=$!
+sleep 60 >/dev/null 2>&1 &
+reused=$!
+apollo_record_pid "$matching"
+# As if the pid were reused by a process started at another time.
+printf '%s|%s\n' "$reused" "Thu Jan  1 00:00:00 1970" >>"$APOLLO_PID_FILE"
+echo "PIDS=$matching $reused"
+"""
+        )
+        line = next(l for l in result.stdout.splitlines() if l.startswith("PIDS="))
+        matching, reused = (int(p) for p in line[5:].split())
+        try:
+            deadline = time.monotonic() + 5
+            while not process_gone(matching) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            self.assertTrue(process_gone(matching), "recorded pid survived the trap")
+            self.assertFalse(process_gone(reused), "trap signalled a reused pid")
+        finally:
+            for pid in (matching, reused):
+                try:
+                    os.kill(pid, 9)
+                except ProcessLookupError:
+                    pass
+
+    def test_sanitize_works_before_init_and_hides_home_and_user(self) -> None:
+        result = self.run_helper('printf "%s\\n" "$HOME/x $(id -un) end" | sanitize\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "~/x <user> end\n")
+        self.assertEqual(result.stderr, "")
+
+    def test_osc8_has_matches_only_the_exact_uri_with_a_terminator(self) -> None:
+        sample = self.scratch / "bytes"
+        sample.write_bytes(
+            b"\x1b]8;;https://a.example\x1b\\a\x1b]8;;\x1b\\ "
+            b"\x1b]8;id=7;https://b.example/x\x07b\x1b]8;;\x07 "
+            b"\x1b]8;;https://c.example/longer\x1b\\c "
+            b"https://d.example "
+        )
+        cases = {
+            "https://a.example": "0",
+            "https://b.example/x": "0",
+            "https://c.example": "1",
+            "https://d.example": "1",
+        }
+        body = "".join(
+            f'osc8_has "$1" "{uri}"; echo "$?"\n'.replace("$1", str(sample))
+            for uri in cases
+        )
+        result = self.run_helper(body)
+        self.assertEqual(result.stdout.split(), list(cases.values()), result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

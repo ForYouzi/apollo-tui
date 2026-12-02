@@ -1,16 +1,21 @@
 //! apollo against a stock herdr 0.9.5: set `APOLLO_STOCK_HERDR` to the stock
 //! binary (e.g. `/opt/homebrew/bin/herdr`); unset, every test skips.
 //!
-//! Each test owns a fresh temp root: HOME, XDG_*, HERDR_CONFIG_PATH and the
-//! sockets live under it, and PATH starts with `$T/bin`, where `herdr` links
-//! to the stock binary. Nothing reads or writes the user's herdr state.
+//! Each test owns a fresh temp root made by mkdtemp: HOME, XDG_*,
+//! HERDR_CONFIG_PATH and the sockets live under it, and PATH starts with
+//! `$T/bin`, where `herdr` links to the stock binary. Nothing reads or writes
+//! the user's herdr state. `SSH_CONNECTION` is set for every apollo and herdr
+//! run, so an autostart spawns the daemon directly and never submits a job to
+//! the user's launchd domain (src/platform/macos/launchd_spawn.rs).
 #![cfg(all(unix, feature = "apollo"))]
 
 #[path = "support/terminal_screen.rs"]
 mod terminal_screen;
 
+use std::ffi::{CString, OsString};
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -27,6 +32,8 @@ const ROWS: u16 = 24;
 const STYLED_LABEL: &str = r"X \S+ #1";
 const FIXTURE: &str = include_str!("fixtures/apollo_full.toml");
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+/// Any value makes herdr spawn its daemon directly instead of via launchd.
+const FAKE_SSH_CONNECTION: &str = "127.0.0.1 1 127.0.0.1 2";
 
 fn stock_herdr() -> Option<PathBuf> {
     match std::env::var_os("APOLLO_STOCK_HERDR") {
@@ -38,19 +45,42 @@ fn stock_herdr() -> Option<PathBuf> {
     }
 }
 
-/// An isolated root; dropping it stops its server and removes the root.
+/// A fresh private dir (mode 0700) made atomically by mkdtemp; never a
+/// predictable path, so nothing already there is reused or removed.
+fn make_temp_root(name: &str) -> PathBuf {
+    // Short: macOS caps unix socket paths at 104 bytes.
+    let template = std::env::temp_dir().join(format!("as-{name}.XXXXXX"));
+    let mut bytes = CString::new(template.as_os_str().as_bytes())
+        .expect("temp path has no NUL")
+        .into_bytes_with_nul();
+    let made = unsafe { libc::mkdtemp(bytes.as_mut_ptr().cast()) };
+    assert!(
+        !made.is_null(),
+        "mkdtemp failed: {}",
+        std::io::Error::last_os_error()
+    );
+    bytes.pop();
+    PathBuf::from(OsString::from_vec(bytes))
+}
+
+/// A server the test found on its own socket, with the start time it had
+/// then; it is signalled only while that start time still matches.
+struct FoundServer {
+    pid: u32,
+    started: String,
+}
+
+/// An isolated root; dropping it stops its servers and removes the root.
 struct Root {
     path: PathBuf,
     stock: PathBuf,
     server: Option<Child>,
-    server_pids: Vec<u32>,
+    found_servers: Vec<FoundServer>,
 }
 
 impl Root {
     fn new(name: &str, stock: PathBuf) -> Self {
-        // Short: macOS caps unix socket paths at 104 bytes.
-        let path = std::env::temp_dir().join(format!("as-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
+        let path = make_temp_root(name);
         for dir in [
             "bin", "config", "state", "data", "cache", "run", "cfg", "stockws",
         ] {
@@ -70,8 +100,13 @@ impl Root {
             path,
             stock,
             server: None,
-            server_pids: Vec::new(),
+            found_servers: Vec::new(),
         }
+    }
+
+    /// `text` with this root, the caller's HOME and user name hidden.
+    fn redact(&self, text: &str) -> String {
+        redact(text, &self.path)
     }
 
     fn env(&self) -> Vec<(&'static str, String)> {
@@ -91,6 +126,7 @@ impl Root {
             ("PATH", format!("{}:{SYSTEM_PATH}", at("bin"))),
             ("SHELL", "/bin/sh".into()),
             ("TERM", "xterm-256color".into()),
+            ("SSH_CONNECTION", FAKE_SSH_CONNECTION.into()),
         ]
     }
 
@@ -116,7 +152,6 @@ impl Root {
             .stderr(Stdio::null())
             .spawn()
             .expect("start stock server");
-        self.server_pids.push(child.id());
         self.server = Some(child);
         assert!(
             wait_until(Duration::from_secs(15), || UnixStream::connect(
@@ -127,29 +162,32 @@ impl Root {
         );
     }
 
-    /// Pids of `server` processes holding this root's client socket.
-    fn listening_server_pids(&self) -> Vec<u32> {
-        let Ok(output) = Command::new("/usr/sbin/lsof")
-            .arg("-t")
-            .arg(self.client_socket())
-            .output()
-        else {
-            return Vec::new();
-        };
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| line.trim().parse::<u32>().ok())
-            .filter(|pid| {
-                Command::new("/bin/ps")
-                    .args(["-o", "args=", "-p", &pid.to_string()])
-                    .output()
-                    .is_ok_and(|out| {
-                        String::from_utf8_lossy(&out.stdout)
-                            .split_whitespace()
-                            .any(|arg| arg == "server")
-                    })
-            })
-            .collect()
+    /// Pids of `server` processes holding this root's client socket, or
+    /// `None` when there is no way to inspect sockets here.
+    fn listening_server_pids(&self) -> Option<Vec<u32>> {
+        let holders = socket_holders(&self.client_socket())?;
+        Some(
+            holders
+                .into_iter()
+                .filter(|pid| {
+                    Command::new("/bin/ps")
+                        .args(["-o", "args=", "-p", &pid.to_string()])
+                        .output()
+                        .is_ok_and(|out| {
+                            String::from_utf8_lossy(&out.stdout)
+                                .split_whitespace()
+                                .any(|arg| arg == "server")
+                        })
+                })
+                .collect(),
+        )
+    }
+
+    /// Records a server found on this root's socket, with its start time.
+    fn adopt_server(&mut self, pid: u32) {
+        if let Some(started) = process_start(pid) {
+            self.found_servers.push(FoundServer { pid, started });
+        }
     }
 }
 
@@ -161,6 +199,7 @@ impl Drop for Root {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        // Our own child: wait for `server stop`, then kill and reap it.
         if let Some(mut child) = self.server.take() {
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
@@ -169,11 +208,18 @@ impl Drop for Root {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // Only pids this test recorded as servers on its own socket.
-        for pid in &self.server_pids {
-            if process_alive(*pid) {
+        // A server apollo spawned is not our child: signal it only while it
+        // is still the process found on our socket (same start time).
+        for found in &self.found_servers {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline
+                && process_start(found.pid).as_deref() == Some(found.started.as_str())
+            {
+                thread::sleep(Duration::from_millis(50));
+            }
+            if process_start(found.pid).as_deref() == Some(found.started.as_str()) {
                 unsafe {
-                    libc::kill(*pid as libc::pid_t, libc::SIGTERM);
+                    libc::kill(found.pid as libc::pid_t, libc::SIGTERM);
                 }
             }
         }
@@ -181,8 +227,137 @@ impl Drop for Root {
     }
 }
 
-fn process_alive(pid: u32) -> bool {
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+/// `ps -o lstart=` for a live pid.
+fn process_start(pid: u32) -> Option<String> {
+    let out = Command::new("/bin/ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let start = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !start.is_empty()).then_some(start)
+}
+
+/// `text` with `root` as `$T`, the caller's HOME as `~` and the user name
+/// as `<user>`.
+fn redact(text: &str, root: &Path) -> String {
+    let mut text = text.to_owned();
+    let mut roots = vec![root.display().to_string()];
+    if let Ok(real) = fs::canonicalize(root) {
+        roots.insert(0, real.display().to_string());
+    }
+    for path in roots {
+        text = text.replace(&path, "$T");
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|home| home.len() > 1) {
+        text = text.replace(&*home.to_string_lossy(), "~");
+    }
+    for var in ["USER", "LOGNAME"] {
+        if let Some(user) = std::env::var_os(var).filter(|user| !user.is_empty()) {
+            text = text.replace(&*user.to_string_lossy(), "<user>");
+        }
+    }
+    text
+}
+
+/// Executable lookup on PATH, like `command -v`.
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain([PathBuf::from("/usr/sbin")])
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Pids holding the unix socket at `path`: lsof from PATH, else Linux
+/// `/proc/net/unix`; `None` when neither can tell.
+fn socket_holders(path: &Path) -> Option<Vec<u32>> {
+    if let Some(lsof) = find_on_path("lsof") {
+        let out = Command::new(lsof).arg("-t").arg(path).output().ok()?;
+        return Some(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect(),
+        );
+    }
+    let table = fs::read_to_string("/proc/net/unix").ok()?;
+    let wanted = path.to_string_lossy();
+    let inodes: Vec<String> = table
+        .lines()
+        .filter(|line| line.split_whitespace().last() == Some(&*wanted))
+        .filter_map(|line| line.split_whitespace().nth(6).map(str::to_owned))
+        .collect();
+    let mut pids = Vec::new();
+    for entry in fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(fds) = fs::read_dir(entry.path().join("fd")) else {
+            continue;
+        };
+        let holds = fds.flatten().any(|fd| {
+            fs::read_link(fd.path()).is_ok_and(|target| {
+                inodes
+                    .iter()
+                    .any(|inode| target.to_string_lossy() == format!("socket:[{inode}]"))
+            })
+        });
+        if holds {
+            pids.push(pid);
+        }
+    }
+    Some(pids)
+}
+
+/// Labels of herdr jobs in the user's launchd domain (read only), or `None`
+/// where there is no launchd.
+fn launchd_herdr_jobs() -> Option<Vec<String>> {
+    let out = Command::new("/bin/launchctl").arg("list").output().ok()?;
+    let mut jobs: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.split('\t').nth(2))
+        .filter(|label| label.starts_with("dev.herdr.server"))
+        .map(str::to_owned)
+        .collect();
+    jobs.sort();
+    Some(jobs)
+}
+
+/// Asserts that no herdr launchd job new since `before` belongs to `root`:
+/// a job from this test carries the root in its program, arguments or env
+/// (`launchctl print`, read only). New jobs of other processes are ignored.
+fn assert_no_launchd_job_for(root: &Path, before: &Option<Vec<String>>) {
+    let (Some(before), Some(after)) = (before, launchd_herdr_jobs()) else {
+        eprintln!("skip: launchd inspection unavailable");
+        return;
+    };
+    let uid = unsafe { libc::getuid() };
+    let mut roots = vec![root.display().to_string()];
+    if let Ok(real) = fs::canonicalize(root) {
+        roots.push(real.display().to_string());
+    }
+    let ours: Vec<&String> = after
+        .iter()
+        .filter(|label| !before.contains(label))
+        .filter(|label| {
+            Command::new("/bin/launchctl")
+                .arg("print")
+                .arg(format!("gui/{uid}/{label}"))
+                .output()
+                .is_ok_and(|out| {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    roots.iter().any(|root| text.contains(root.as_str()))
+                })
+        })
+        .collect();
+    assert!(
+        ours.is_empty(),
+        "this test submitted launchd jobs: {ours:?}"
+    );
 }
 
 fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
@@ -220,7 +395,8 @@ fn pid_exe(pid: u32) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 
-/// apollo in a 106x24 pty with the root's env; dropping it kills the client.
+/// apollo in a 106x24 pty with the root's env; dropping it kills and reaps
+/// the client through its own handle.
 struct ApolloPty {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     writer: Box<dyn Write + Send>,
@@ -313,12 +489,17 @@ fn stock_server_accepts_apollo_client() {
     };
     let mut root = Root::new("accept", stock);
     root.start_stock_server();
+    let launchd_before = launchd_herdr_jobs();
     let mut apollo = ApolloPty::spawn(&root);
 
     // The sidebar header means the client attached and drew a frame; the pane
     // shell may not draw its prompt until the first input.
     let (attached, screen) = apollo.wait_for(Duration::from_secs(20), |s| s.contains("spaces"));
-    assert!(attached, "apollo never drew a frame:\n{screen}");
+    assert!(
+        attached,
+        "apollo never drew a frame:\n{}",
+        root.redact(&screen)
+    );
     let mut round_trip = false;
     for _ in 0..3 {
         apollo.type_line("echo apollo-rt");
@@ -334,14 +515,16 @@ fn stock_server_accepts_apollo_client() {
     assert!(
         round_trip,
         "`echo apollo-rt` did not round-trip:\n{}",
-        apollo.screen()
+        root.redact(&apollo.screen())
     );
+    assert_no_launchd_job_for(&root.path, &launchd_before);
 
     let label = regex::Regex::new(STYLED_LABEL).expect("label pattern");
     let (styled, screen) = apollo.wait_for(Duration::from_secs(5), |s| label.is_match(s));
     assert!(
         styled,
-        "styled tab label {STYLED_LABEL:?} missing:\n{screen}"
+        "styled tab label {STYLED_LABEL:?} missing:\n{}",
+        root.redact(&screen)
     );
 }
 
@@ -352,21 +535,44 @@ fn apollo_autostarts_stock_herdr() {
     };
     let mut root = Root::new("auto", stock.clone());
     assert!(UnixStream::connect(root.client_socket()).is_err());
+    if root.listening_server_pids().is_none() {
+        eprintln!("skip: socket inspection unavailable (no lsof or /proc/net/unix)");
+        return;
+    }
+    let launchd_before = launchd_herdr_jobs();
     let apollo = ApolloPty::spawn(&root);
 
     let started = wait_until(Duration::from_secs(20), || {
-        !root.listening_server_pids().is_empty()
+        root.listening_server_pids()
+            .is_some_and(|pids| !pids.is_empty())
     });
-    let pids = root.listening_server_pids();
-    root.server_pids.extend(&pids);
-    assert!(started, "apollo started no server:\n{}", apollo.screen());
+    let pids = root.listening_server_pids().unwrap_or_default();
+    for pid in &pids {
+        root.adopt_server(*pid);
+    }
+    assert!(
+        started,
+        "apollo started no server:\n{}",
+        root.redact(&apollo.screen())
+    );
     assert_eq!(pids.len(), 1, "one server per root: {pids:?}");
+    assert_no_launchd_job_for(&root.path, &launchd_before);
 
     let exe = pid_exe(pids[0]).expect("server exe path");
     let stock_exe = fs::canonicalize(&stock).expect("canonical stock herdr");
     let apollo_exe = fs::canonicalize(env!("CARGO_BIN_EXE_apollo")).expect("canonical apollo bin");
-    assert_ne!(exe, apollo_exe, "apollo must never run the server itself");
-    assert_eq!(exe, stock_exe, "autostart must run `herdr` from PATH");
+    let shown = |path: &Path| root.redact(&path.display().to_string());
+    assert!(
+        exe != apollo_exe,
+        "apollo must never run the server itself: server exe {}",
+        shown(&exe)
+    );
+    assert!(
+        exe == stock_exe,
+        "autostart must run `herdr` from PATH: server exe {}, want {}",
+        shown(&exe),
+        shown(&stock_exe)
+    );
     drop(apollo);
 }
 

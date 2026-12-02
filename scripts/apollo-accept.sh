@@ -4,17 +4,27 @@
 #   scripts/apollo-accept.sh <apollo> [stock=/opt/homebrew/bin/herdr]
 #       [--local-only | --remote-only]
 #
-# Everything runs under one fresh `mktemp -d` root $T (see apollo-env.sh):
-# HOME, XDG_*, HERDR_CONFIG_PATH, sockets, an isolated tmux server at
-# $T/tmux.sock, a fake `ssh` and a fake remote HOME. The real ~/.config/herdr
-# and default tmux server are only read (step 0) and compared (step 6).
+# Everything runs under one fresh root $T (see apollo-env.sh): the inner
+# env (HOME, XDG_*, HERDR_CONFIG_PATH, sockets), an isolated tmux server at
+# $T/tmux.sock, a fake `ssh` and a fake remote HOME. The outer HOME is a
+# sentinel at $T/outer-home; step 6 checks nothing touched it. The script
+# reads nothing outside $T but the binaries it runs.
 #
-# Each check prints `ok N <evidence>` or `not ok N <reason>`; any failure
-# makes the script exit 1 after the remaining steps run.
+# Each check prints `ok N <evidence>`, `not ok N <reason>` or `skip N
+# <reason>` (inspection unavailable); any `not ok` makes the script exit 1
+# after the remaining steps run.
 set -u
 
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=scripts/apollo-env.sh
+. "$HERE/apollo-env.sh"
+
 usage() {
-    echo "usage: $0 <apollo> [stock-herdr] [--local-only|--remote-only]" >&2
+    echo "usage: $(basename "$0") <apollo> [stock-herdr] [--local-only|--remote-only]" >&2
+    exit 2
+}
+die() {
+    printf '%s\n' "$*" | sanitize >&2
     exit 2
 }
 
@@ -40,17 +50,13 @@ for arg in "$@"; do
 done
 [ -n "$APOLLO" ] || usage
 STOCK=${STOCK:-/opt/homebrew/bin/herdr}
-[ -x "$APOLLO" ] || { echo "not executable: $APOLLO" >&2; exit 2; }
-[ -x "$STOCK" ] || { echo "not executable: $STOCK" >&2; exit 2; }
+[ -x "$APOLLO" ] || die "not executable: $APOLLO"
+[ -x "$STOCK" ] || die "not executable: $STOCK"
 APOLLO=$(cd "$(dirname "$APOLLO")" && pwd -P)/$(basename "$APOLLO")
 STOCK_REAL=$(cd "$(dirname "$STOCK")" && pwd -P)/$(basename "$STOCK")
-
-HERE=$(cd "$(dirname "$0")" && pwd -P)
 FIXTURE="$HERE/../tests/fixtures/apollo_full.toml"
-[ -f "$FIXTURE" ] || { echo "missing fixture: $FIXTURE" >&2; exit 2; }
-
-# shellcheck source=scripts/apollo-env.sh
-. "$HERE/apollo-env.sh"
+[ -f "$FIXTURE" ] || die "missing fixture: $FIXTURE"
+[ -n "$TMUX_BIN" ] || die "tmux not found"
 
 FAILED=0
 ok() { printf 'ok %s %s\n' "$1" "$2" | sanitize; }
@@ -58,49 +64,32 @@ not_ok() {
     printf 'not ok %s %s\n' "$1" "$2" | sanitize
     FAILED=1
 }
+skip() { printf 'skip %s %s\n' "$1" "$2" | sanitize; }
 runs() { [ "$MODE" = all ] || [ "$MODE" = "$1" ]; }
 
-# --- step 0: read-only snapshot of the real state --------------------------
-ORIG_TMUX_TMPDIR=${TMUX_TMPDIR-}
-real_stat() {
-    if [ -e "$REAL_HOME/.config/herdr" ]; then
-        stat -f '%m %z' "$REAL_HOME/.config/herdr"
-    else
-        echo absent
-    fi
-}
-real_sha() {
-    if [ -f "$REAL_HOME/.config/herdr/config.toml" ]; then
-        shasum -a 256 "$REAL_HOME/.config/herdr/config.toml" | cut -d' ' -f1
-    else
-        echo absent
-    fi
-}
-# The default tmux server's session names, read only; never printed.
-real_tmux() {
-    if [ -n "$ORIG_TMUX_TMPDIR" ]; then
-        TMUX_TMPDIR=$ORIG_TMUX_TMPDIR "$TMUX_BIN" list-sessions -F '#{session_name}' 2>/dev/null
-    else
-        env -u TMUX_TMPDIR -u TMUX "$TMUX_BIN" list-sessions -F '#{session_name}' 2>/dev/null
-    fi
-    return 0
-}
-STAT0=$(real_stat)
-SHA0=$(real_sha)
-TMUX0=$(real_tmux | shasum -a 256 | cut -d' ' -f1)
-TMUX0_COUNT=$(real_tmux | grep -c . || true)
-
+# --- step 0: outer sentinel and launchd baseline ----------------------------
 apollo_env_init
-ok 0 "snapshot ~/.config/herdr=${STAT0%% *}:${STAT0#* } config.toml=${SHA0:0:12} tmux-sessions=$TMUX0_COUNT"
+LAUNCHD0=$(launchd_herdr_jobs)
+LAUNCHD_STATUS=$?
+if [ "$LAUNCHD_STATUS" = 3 ]; then
+    LAUNCHD_NOTE="launchd=n/a"
+else
+    LAUNCHD_NOTE="launchd herdr jobs=$(printf '%s' "$LAUNCHD0" | grep -c . || true)"
+fi
+ok 0 "sentinel HOME=$OUTER_HOME config.toml=${SENTINEL_SHA:0:12} mtime=$SENTINEL_MTIME; $LAUNCHD_NOTE"
 
 # --- fixture world under $T ------------------------------------------------
 RHOME="$T/rhome"
-mkdir -p "$T/fakebin" "$T/rbin" "$T/work" "$T/demo" "$T/repo/src" \
+for d in "$T/fakebin" "$T/rbin" "$T/work" "$T/demo" "$T/repo/src" \
     "$RHOME/.config/herdr" "$RHOME/.local/state" "$RHOME/.local/share" \
-    "$RHOME/.cache" "$RHOME/run" "$RHOME/tmp" || exit 2
+    "$RHOME/.cache" "$RHOME/run" "$RHOME/tmp"; do
+    guard_dir "$d"
+done
 chmod 700 "$RHOME/run"
-for v in "$RHOME" "$T/fakebin" "$T/rbin"; do
-    case "$v" in "$T"/*) ;; *) exit 2 ;; esac
+for f in "$AE_CONFIG" "$RHOME/.config/herdr/config.toml" "$AE_HOME/.profile" \
+    "$RHOME/.profile" "$T/demo/osc8.sh" "$T/demo/notes.txt" "$T/bin/isolated" \
+    "$T/fakebin/ssh" "$T/bin/herdr" "$T/rbin/herdr" "$T/host.bytes"; do
+    guard_path "$f"
 done
 export PATH="$T/fakebin:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 ln -s "$STOCK_REAL" "$T/bin/herdr"
@@ -111,28 +100,27 @@ ln -s "$STOCK_REAL" "$T/rbin/herdr"
     cat "$FIXTURE"
     # Plain ssh: a managed config would place control sockets in /tmp/hssh-*.
     printf '\n[remote]\nmanage_ssh_config = false\n'
-} >"$HERDR_CONFIG_PATH"
+} >"$AE_CONFIG"
 echo "onboarding = false" >"$RHOME/.config/herdr/config.toml"
 # A fixed prompt keeps host and user names off every screen.
-echo "PS1='\$ '" >"$HOME/.profile"
+echo "PS1='\$ '" >"$AE_HOME/.profile"
 echo "PS1='\$ '" >"$RHOME/.profile"
 
-echo "linked" >"$T/demo/osc8.txt"
 # The link URL must not be typed into the pane, or plain-URL detection would
 # wrap the typed text and hide a missing OSC 8 passthrough.
 printf '%s\n' "printf '\\033]8;;https://linked.example\\033\\\\linked\\033]8;;\\033\\\\\\n'" \
     >"$T/demo/osc8.sh"
 echo "notes" >"$T/demo/notes.txt"
-(
-    cd "$T/repo" || exit 1
-    export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-    /usr/bin/git init -q . &&
-        echo "fn a() {}" >src/a.rs &&
-        /usr/bin/git add src/a.rs &&
-        /usr/bin/git -c user.name=accept -c user.email=accept@example.invalid \
-            commit -q -m init &&
-        echo "fn b() {}" >>src/a.rs
-) || exit 2
+# git under `env -i`: the isolated HOME and PATH, no GIT_* from the caller.
+fixture_git() {
+    (cd "$T/repo" && /usr/bin/env -i HOME="$AE_HOME" PATH=/usr/bin:/bin \
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null LANG=C \
+        git -c user.name=accept -c user.email=accept@example.invalid "$@")
+}
+echo "fn a() {}" >"$T/repo/src/a.rs"
+{ fixture_git init -q . && fixture_git add src/a.rs && fixture_git commit -q -m init; } ||
+    die "could not make the git fixture"
+echo "fn b() {}" >>"$T/repo/src/a.rs"
 
 # `isolated CMD...` runs CMD under exactly the isolated env (tmux panes too).
 {
@@ -149,7 +137,6 @@ chmod 755 "$T/bin/isolated"
 # PATH=$T/rbin first. No HERDR_* var crosses over.
 cat >"$T/fakebin/ssh" <<EOF
 #!/bin/sh
-echo \$\$ >>'$T/ssh.pids'
 query=
 host=
 while [ \$# -gt 0 ]; do
@@ -167,11 +154,12 @@ done
 [ -z "\$query" ] || exit 0
 [ \$# -gt 0 ] || { echo "fake ssh: no remote command" >&2; exit 255; }
 cd '$RHOME' || exit 255
-exec /usr/bin/env -i HOME='$RHOME' USER='$ME' LOGNAME='$ME' \\
+exec /usr/bin/env -i HOME='$RHOME' USER='$SANITIZE_USER' LOGNAME='$SANITIZE_USER' \\
     PATH='$T/rbin':/usr/bin:/bin:/usr/sbin:/sbin \\
     XDG_CONFIG_HOME='$RHOME/.config' XDG_STATE_HOME='$RHOME/.local/state' \\
     XDG_DATA_HOME='$RHOME/.local/share' XDG_CACHE_HOME='$RHOME/.cache' \\
     XDG_RUNTIME_DIR='$RHOME/run' TMPDIR='$RHOME/tmp' SHELL=/bin/sh \\
+    SSH_CONNECTION='$FAKE_SSH_CONNECTION' \\
     TERM=xterm-256color LANG=en_US.UTF-8 /bin/sh -c "\$*"
 EOF
 chmod 755 "$T/fakebin/ssh"
@@ -181,36 +169,19 @@ remote_env_run() {
     /usr/bin/env -i HOME="$RHOME" PATH="$T/rbin:/usr/bin:/bin" \
         XDG_CONFIG_HOME="$RHOME/.config" XDG_STATE_HOME="$RHOME/.local/state" \
         XDG_DATA_HOME="$RHOME/.local/share" XDG_CACHE_HOME="$RHOME/.cache" \
-        XDG_RUNTIME_DIR="$RHOME/run" TMPDIR="$RHOME/tmp" "$@"
+        XDG_RUNTIME_DIR="$RHOME/run" TMPDIR="$RHOME/tmp" \
+        SSH_CONNECTION="$FAKE_SSH_CONNECTION" "$@"
 }
 
-# Servers on a socket under $T: pids of `server` processes holding it.
-# shellcheck disable=SC2329 # used by stop_servers, the EXIT hook
-socket_server_pids() {
-    local pid
-    for pid in $(lsof -t "$1" 2>/dev/null); do
-        ps -o args= -p "$pid" 2>/dev/null | tr ' ' '\n' | grep -qx server && echo "$pid"
-    done
-}
-
+# Stops both servers with their own `server stop`. Run by the EXIT trap,
+# which then signals only the pids recorded at spawn time.
 # shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
 stop_servers() {
-    local pid
-    for pid in $(socket_server_pids "$RHOME/.config/herdr/herdr-client.sock"); do
-        apollo_record_pid "$pid"
-    done
-    if [ -f "$T/ssh.pids" ]; then
-        while read -r pid; do apollo_record_pid "$pid"; done <"$T/ssh.pids"
-    fi
-    for entry in ${WINDOW_PIDS[@]+"${WINDOW_PIDS[@]}"}; do
-        [ -n "$entry" ] && apollo_record_pid "$entry"
-    done
     [ -S "$RHOME/.config/herdr/herdr.sock" ] &&
         remote_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
-    [ -S "$HERDR_SOCKET_PATH" ] && apollo_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
+    [ -S "$AE_SOCKET" ] && apollo_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
 }
 APOLLO_ENV_STOP_HOOK=stop_servers
-WINDOW_PIDS=()
 
 # --- tmux helpers -------------------------------------------------------------
 SESSION=accept
@@ -239,7 +210,7 @@ window() {
     tm new-window -d -t "$SESSION" -n "$name" "$cmd" || return 1
     local pid
     pid=$(tm display-message -p -t "$SESSION:$name" '#{pane_pid}' 2>/dev/null)
-    [ -n "$pid" ] && WINDOW_PIDS+=("$pid") && apollo_record_pid "$pid"
+    [ -n "$pid" ] && apollo_record_pid "$pid"
 }
 
 close_window() { tm kill-window -t "$SESSION:$1" 2>/dev/null; sleep 0.3; }
@@ -263,6 +234,7 @@ screen_tail() { cap "$1" | grep -v '^ *$' | tail -n 6 | tr '\n' '|' | cut -c1-40
 
 tm new-session -d -s "$SESSION" -n idle -x 160 -y 40 "/bin/sh -c 'while :; do sleep 60; done'" ||
     { not_ok 1 "isolated tmux would not start"; exit 1; }
+apollo_record_pid "$(tm display-message -p -t "$SESSION:idle" '#{pid}' 2>/dev/null)"
 tm set-option -g -t "$SESSION" history-limit 2000 >/dev/null 2>&1
 
 # --- step 1: stock server on the isolated root -------------------------------
@@ -270,7 +242,7 @@ tm set-option -g -t "$SESSION" history-limit 2000 >/dev/null 2>&1
     </dev/null >"$T/server.out" 2>&1 &
 SERVER_PID=$!
 apollo_record_pid "$SERVER_PID"
-CLIENT_SOCK="$T/run/herdr-client.sock"
+CLIENT_SOCK="$AE_RUNTIME_DIR/herdr-client.sock"
 for _ in $(seq 1 100); do
     [ -S "$CLIENT_SOCK" ] && break
     sleep 0.1
@@ -383,27 +355,20 @@ if runs local; then
         fi
         missing=
         found=
-        for want in "]8;;https://linked.example" "]8;;https://plain.example/x" \
-            "]8;;file://@/demo/notes.txt" "]8;;file://@/repo/src/a.rs"; do
-            hit=
-            case "$want" in
-                *@*)
-                    for root in "$TC" "$T"; do
-                        w=${want/@/$root}
-                        LC_ALL=C grep -aqF -- "$w" "$BYTES" && hit=$w && break
-                    done
-                    ;;
-                *) LC_ALL=C grep -aqF -- "$want" "$BYTES" && hit=$want ;;
+        unchecked=
+        for uri in https://linked.example https://plain.example/x \
+            "file://$TC/demo/notes.txt" "file://$TC/repo/src/a.rs"; do
+            osc8_has "$BYTES" "$uri"
+            case $? in
+                0) found="$found $uri" ;;
+                3) unchecked="$unchecked $uri" ;;
+                *) missing="$missing $uri" ;;
             esac
-            if [ -n "$hit" ]; then
-                found="$found ${hit#]8;;}"
-            else
-                missing="$missing ${want/@/\$T}"
-            fi
         done
         size=$(wc -c <"$BYTES" | tr -d ' ')
-        [ -n "$found" ] && ok 4 "host bytes ($size) link:$found"
-        [ -n "$missing" ] && not_ok 4 "host bytes ($size) lack OSC 8 for:$missing"
+        [ -n "$found" ] && ok 4 "host bytes ($size) have ESC]8;<params>;<uri>ST for:$found"
+        [ -n "$missing" ] && not_ok 4 "host bytes ($size) lack ESC]8;<params>;<uri>ST for:$missing"
+        [ -n "$unchecked" ] && skip 4 "python3 unavailable; OSC 8 not inspected for:$unchecked"
     else
         not_ok 4 "recorded apollo drew no tab row: $(screen_tail record)"
     fi
@@ -437,18 +402,24 @@ if runs local; then
     close_window stockui
 fi
 
-# --- step 6: the real state is unchanged -------------------------------------
-STAT1=$(real_stat)
-SHA1=$(real_sha)
-TMUX1=$(real_tmux | shasum -a 256 | cut -d' ' -f1)
-if [ "$STAT1" = "$STAT0" ] && [ "$SHA1" = "$SHA0" ] && [ "$TMUX1" = "$TMUX0" ]; then
-    ok 6 "real ~/.config/herdr stat, config.toml sha and tmux sessions unchanged"
+# --- step 6: nothing escaped into the outer sentinel or launchd -------------
+if changed=$(apollo_sentinel_check); then
+    ok 6 "outer sentinel config.toml sha+mtime unchanged; no herdr.sock, tmux socket or new file in it"
 else
-    diffs=
-    [ "$STAT1" = "$STAT0" ] || diffs="$diffs stat"
-    [ "$SHA1" = "$SHA0" ] || diffs="$diffs config.toml"
-    [ "$TMUX1" = "$TMUX0" ] || diffs="$diffs tmux-sessions"
-    not_ok 6 "real state changed:$diffs"
+    not_ok 6 "outer sentinel changed:$changed"
+fi
+if [ "$LAUNCHD_STATUS" = 3 ]; then
+    skip 6 "launchctl unavailable; launchd inspection skipped"
+else
+    LAUNCHD1=$(launchd_herdr_jobs)
+    OURS=$(launchd_jobs_naming_root "$LAUNCHD0" "$LAUNCHD1")
+    if [ "$LAUNCHD1" = "$LAUNCHD0" ]; then
+        ok 6 "launchd dev.herdr.server jobs unchanged ($(printf '%s' "$LAUNCHD1" | grep -c . || true))"
+    elif [ -z "$OURS" ]; then
+        ok 6 "no launchd job names \$T; $(printf '%s\n' "$LAUNCHD1" | grep -cvxF -f <(printf '%s\n' "$LAUNCHD0") || true) new dev.herdr.server job(s) from other processes ignored"
+    else
+        not_ok 6 "launchd jobs from this run: $(printf '%s' "$OURS" | tr '\n' ' ')"
+    fi
 fi
 
 exit "$FAILED"
