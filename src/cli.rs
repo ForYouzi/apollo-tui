@@ -91,6 +91,12 @@ pub(super) fn print_read_response(response: &serde_json::Value) -> std::io::Resu
     Ok(0)
 }
 
+/// True when `server live-handoff <args>` would hand off rather than print
+/// help or a usage error.
+pub(crate) fn live_handoff_would_run(args: &[String]) -> bool {
+    server::live_handoff_would_run(args)
+}
+
 pub(crate) fn maybe_run_machine(args: &[String]) -> Option<std::io::Result<CommandOutcome>> {
     target::maybe_run(args)
 }

@@ -556,6 +556,19 @@ fn main() -> io::Result<()> {
         std::process::exit(2);
     }
 
+    if brand::IS_APOLLO {
+        let command = args.get(1..).unwrap_or_default();
+        if let Some(refusal) = brand::server_refusal(command) {
+            eprintln!("{refusal}");
+            std::process::exit(1);
+        }
+        if let Some(notice) = brand::update_notice(command) {
+            platform::begin_cli_output();
+            println!("{notice}");
+            return Ok(());
+        }
+    }
+
     finish_cli(cli::maybe_run(&args))?;
 
     if args.get(1).map(String::as_str) == Some("remote-api-bridge") {
