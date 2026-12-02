@@ -208,6 +208,7 @@ pub fn spawn_server_daemon() -> io::Result<u32> {
             format!("failed to determine herdr executable path: {err}"),
         )
     })?;
+    let exe = crate::brand::server_exe_for_self(exe)?;
 
     info!(exe = %exe.display(), "spawning server daemon");
 

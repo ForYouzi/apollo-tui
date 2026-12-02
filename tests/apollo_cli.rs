@@ -12,7 +12,15 @@ fn temp_root(name: &str) -> PathBuf {
 }
 
 fn run(bin: &str, root: &Path, args: &[&str]) -> Output {
-    let output = Command::new(bin)
+    let output = run_with(bin, root, args, |_| {});
+    assert!(output.status.success(), "{bin} {args:?}: {output:?}");
+    output
+}
+
+/// Runs `bin` in an isolated temp HOME/XDG root; `configure` adds more env.
+fn run_with(bin: &str, root: &Path, args: &[&str], configure: impl FnOnce(&mut Command)) -> Output {
+    let mut command = Command::new(bin);
+    command
         .args(args)
         .env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
@@ -21,10 +29,48 @@ fn run(bin: &str, root: &Path, args: &[&str]) -> Output {
         .env("XDG_RUNTIME_DIR", root.join("run"))
         .env_remove("HERDR_CONFIG_PATH")
         .env_remove("HERDR_ENV")
-        .output()
-        .expect("run cli");
-    assert!(output.status.success(), "{bin} {args:?}: {output:?}");
-    output
+        .env_remove("HERDR_SESSION")
+        .env_remove("HERDR_SOCKET_PATH")
+        .env_remove("HERDR_CLIENT_SOCKET_PATH")
+        .env_remove("HERDR_REMOTE_BINARY");
+    configure(&mut command);
+    command.output().expect("run cli")
+}
+
+/// A PATH holding only an empty temp dir: no herdr, no curl.
+fn empty_path(root: &Path) -> PathBuf {
+    let dir = root.join("empty-bin");
+    std::fs::create_dir_all(&dir).expect("create empty bin dir");
+    dir
+}
+
+const NO_HERDR: &str =
+    "apollo is a herdr client; install herdr (https://herdr.dev) to start a server";
+
+/// Autostart (here through the remote bridge, which needs no terminal) runs
+/// `herdr server` from PATH; with no herdr there, apollo fails and never
+/// starts itself as the server.
+#[test]
+fn apollo_autostart_without_herdr_on_path_fails() {
+    let root = temp_root("no-herdr");
+    let path = empty_path(&root);
+    let output = run_with(
+        env!("CARGO_BIN_EXE_apollo"),
+        &root,
+        &["remote-client-bridge"],
+        |command| {
+            command.env("PATH", &path);
+        },
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr.contains(NO_HERDR), "{stderr}");
+    assert!(
+        !root.join("config/herdr/herdr-client.sock").exists()
+            && !root.join("config/herdr-dev/herdr-client.sock").exists(),
+        "apollo must not start a server"
+    );
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
