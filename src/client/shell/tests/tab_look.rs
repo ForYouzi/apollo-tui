@@ -1124,3 +1124,175 @@ fn full_target_bottom_row_prefix_off() {
     );
     assert_eq!(state.hits.new_tab, Rect::default());
 }
+
+// ---- T15: PREFIX pill replaces the prefix mode bar (G6) ----
+
+fn prefix_config(with_pill: bool, position: TabBarPositionConfig) -> Config {
+    let mut config = dot_configs_config();
+    config.ui.tab_bar_position = position;
+    if !with_pill {
+        config
+            .apollo
+            .ui
+            .tab_bar_right
+            .as_mut()
+            .expect("right pills")
+            .retain(|pill| pill.kind != crate::config::ApolloPillKind::Prefix);
+    }
+    config
+}
+
+fn prefix_state(config: &Config) -> ClientShellState {
+    let mut state = row_state(config, numbered_snapshot(2, 1));
+    state.mode = ClientShellMode::Prefix;
+    state
+}
+
+fn all_rows(frame: &FrameData) -> String {
+    frame_rows(frame).join("\n")
+}
+
+#[test]
+fn prefix_pill_keeps_the_tab_row_and_shows_prefix() {
+    let mut state = prefix_state(&prefix_config(true, TabBarPositionConfig::Bottom));
+    let (frame, bar) = compose_row(&mut state);
+    let row = text(&frame, bar);
+    assert!(
+        !all_rows(&frame).contains("send prefix"),
+        "mode bar drawn over tab row"
+    );
+    assert!(row.contains("PREFIX"), "{row:?}");
+    assert_eq!(state.hits.tabs.len(), 2, "the tab row keeps its hits");
+    assert!(state.hits.tab_bar_prefix.width > 0);
+}
+
+#[test]
+fn prefix_pill_missing_keeps_the_stock_mode_bar() {
+    let mut state = prefix_state(&prefix_config(false, TabBarPositionConfig::Bottom));
+    let (frame, bar) = compose_row(&mut state);
+    assert!(
+        text(&frame, bar).contains("send prefix"),
+        "{:?}",
+        text(&frame, bar)
+    );
+    assert!(
+        state.hits.tabs.is_empty(),
+        "the stock mode bar takes the bottom row"
+    );
+
+    let mut terminal = row_state(
+        &prefix_config(true, TabBarPositionConfig::Bottom),
+        numbered_snapshot(2, 1),
+    );
+    let (frame, bar) = compose_row(&mut terminal);
+    assert!(
+        !text(&frame, bar).contains("PREFIX"),
+        "PREFIX only in prefix mode"
+    );
+}
+
+#[test]
+fn prefix_pill_with_an_overlay_open_keeps_the_stock_decision() {
+    let mut state = prefix_state(&prefix_config(true, TabBarPositionConfig::Bottom));
+    let layout = state.layout(106, 24);
+    compose_row(&mut state);
+    assert!(state.prefix_pill_visible(layout, 106, 24));
+    state.overlay = Some(ClientShellOverlay::Onboarding);
+    compose_row(&mut state);
+    assert!(
+        !state.prefix_pill_visible(layout, 106, 24),
+        "an overlay may cover PREFIX"
+    );
+}
+
+#[test]
+fn prefix_pill_under_a_toast_keeps_the_mode_bar() {
+    let toast = |position| ClientVisibleNotification {
+        endpoint_id: ClientEndpointId::Local,
+        event: SemanticNotification {
+            kind: SemanticNotificationKind::Custom,
+            title: "toast".into(),
+            body: None,
+            sound: None,
+            agent: None,
+            workspace_id: None,
+            tab_id: None,
+            pane_id: None,
+            position: Some(position),
+        },
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    };
+    let render = |position| {
+        let mut state = prefix_state(&prefix_config(true, TabBarPositionConfig::Bottom));
+        state.visible_notification = Some(toast(position));
+        let (frame, bar) = compose_row(&mut state);
+        (state, frame, bar)
+    };
+
+    let (state, frame, bar) = render(crate::config::ToastHerdrPosition::TopLeft);
+    assert!(
+        state.hits.notification_toast.width > 0,
+        "the toast is drawn"
+    );
+    assert!(!state.hits.notification_toast.intersects(bar));
+    assert!(
+        !all_rows(&frame).contains("send prefix"),
+        "a far toast leaves PREFIX visible"
+    );
+    assert!(text(&frame, bar).contains("PREFIX"));
+
+    let (state, frame, _) = render(crate::config::ToastHerdrPosition::BottomRight);
+    assert!(
+        state
+            .hits
+            .notification_toast
+            .intersects(state.hits.tab_bar_prefix)
+            || all_rows(&frame).contains("send prefix"),
+        "precondition: the toast covers PREFIX, or the bar shows"
+    );
+    assert!(
+        all_rows(&frame).contains("send prefix"),
+        "a toast over PREFIX keeps the mode bar"
+    );
+}
+
+#[test]
+fn prefix_pill_under_the_config_warning_keeps_the_mode_bar() {
+    let warning = Some("config.toml has unknown keys".to_owned());
+    let mut top = prefix_state(&prefix_config(true, TabBarPositionConfig::Top));
+    let (frame, _) = compose_row(&mut top);
+    assert!(
+        !all_rows(&frame).contains("send prefix"),
+        "PREFIX on the top row"
+    );
+
+    let mut top = prefix_state(&prefix_config(true, TabBarPositionConfig::Top));
+    top.set_local_config_diagnostic(warning.clone());
+    let (frame, _) = compose_row(&mut top);
+    assert!(
+        all_rows(&frame).contains("send prefix"),
+        "the warning covers the top row"
+    );
+
+    let mut bottom = prefix_state(&prefix_config(true, TabBarPositionConfig::Bottom));
+    bottom.set_local_config_diagnostic(warning);
+    let (frame, bar) = compose_row(&mut bottom);
+    assert!(
+        !all_rows(&frame).contains("send prefix"),
+        "the warning is not on the bottom row"
+    );
+    assert!(text(&frame, bar).contains("PREFIX"));
+}
+
+#[test]
+fn prefix_pill_full_target_bottom_row() {
+    let (state, frame) = full_target(true);
+    assert_row(&got_row(&frame, 19), &want_row(true));
+    assert!(!all_rows(&frame).contains("send prefix"));
+    let (off, _) = full_target(false);
+    assert_eq!(
+        tab_rects(&state),
+        tab_rects(&off),
+        "PREFIX does not move the tabs"
+    );
+}
