@@ -50,6 +50,7 @@ mod release_notes;
 mod remote;
 mod render_prof;
 mod render_signal;
+mod scope;
 mod selection;
 mod server;
 mod session;
@@ -521,6 +522,11 @@ fn main() -> io::Result<()> {
     #[cfg(windows)]
     if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
         return result;
+    }
+    // Scope cuts refuse before any dispatch or root preflight.
+    if let Some(message) = scope::refuse_entry(&raw_args) {
+        eprintln!("{message}");
+        std::process::exit(1);
     }
     if let Some(outcome) = cli::maybe_run_machine(&raw_args) {
         return finish_cli(outcome);

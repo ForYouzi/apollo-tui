@@ -2746,3 +2746,158 @@ fn no_test_asserts_stock_protocol_as_current() {
         offenders.join("\n")
     );
 }
+
+// ---------------------------------------------------------------------------
+// v0.1.0 scope cut (T8): agent hooks are refused; SSH and machines stay in.
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+mod apollo_scope {
+    use super::*;
+    use support::WithoutAgentDirs;
+
+    const HOOKS_CUT: &str = "agent hooks are not part of apollo v0.1.0";
+
+    /// Path and SHA-256 of every file under `root` (none when it is missing).
+    fn digests(root: &Path) -> Vec<(PathBuf, String)> {
+        if !root.exists() {
+            return Vec::new();
+        }
+        fingerprint(root)
+            .into_iter()
+            .map(|(path, _, digest)| (path, digest))
+            .collect()
+    }
+
+    /// A stock Claude setup under the sandbox HOME.
+    fn seed_claude(sandbox: &Sandbox) -> PathBuf {
+        let claude = sandbox.root.join("h/.claude");
+        fs::create_dir_all(claude.join("hooks")).unwrap();
+        fs::write(claude.join("settings.json"), "{\"theme\":\"dark\"}\n").unwrap();
+        fs::write(claude.join("hooks/herdr-agent-state.sh"), "# stock hook\n").unwrap();
+        let letta = sandbox.root.join("h/.letta");
+        fs::create_dir_all(letta.join("hooks")).unwrap();
+        fs::write(letta.join("settings.json"), "{}\n").unwrap();
+        sandbox.root.join("h")
+    }
+
+    #[test]
+    fn integration_subcommands_refused() {
+        let sandbox = Sandbox::new();
+        let home = seed_claude(&sandbox);
+        let before = digests(&home);
+        for args in [
+            &["integration", "install", "claude"][..],
+            &["integration", "install", "letta"],
+            &["integration", "uninstall", "claude"],
+            &["integration", "uninstall", "letta"],
+            &["integration", "status"],
+        ] {
+            let mut command = sandbox.command(args);
+            command.without_agent_dirs();
+            let output = command.stdin(Stdio::null()).output().expect("run apollo");
+            assert!(!output.status.success(), "{args:?}: {output:?}");
+            assert!(
+                stderr_text(&output).contains(HOOKS_CUT),
+                "{args:?}: {output:?}"
+            );
+        }
+        assert_eq!(digests(&home), before, "hook files changed");
+    }
+
+    #[test]
+    fn api_letta_is_invalid_request() {
+        let sandbox = Sandbox::new();
+        sandbox.write_config();
+        let home = seed_claude(&sandbox);
+        fs::remove_dir_all(home.join(".letta")).unwrap();
+        let before = digests(&home);
+        let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+        let _server = sandbox.spawn_server(&["server"]);
+        wait_listening(&socket);
+        let response = api_request(
+            &socket,
+            serde_json::json!({"id":"l","method":"integration.install","params":{"target":"letta"}}),
+        );
+        assert_eq!(response["error"]["code"], "invalid_request", "{response}");
+        let claude = api_request(
+            &socket,
+            serde_json::json!({"id":"c","method":"integration.install","params":{"target":"claude"}}),
+        );
+        assert_eq!(claude["error"]["code"], "integration_refused", "{claude}");
+        let stop = sandbox.run(&["server", "stop"]);
+        assert!(stop.status.success(), "{stop:?}");
+        assert_eq!(digests(&home), before, "files changed under HOME");
+    }
+
+    #[test]
+    fn stock_machine_catalog_untouched() {
+        let sandbox = Sandbox::new();
+        let id = "0123456789abcdef0123456789abcdef";
+        let stock = sandbox.state_home().join("herdr/client/endpoints.json");
+        fs::create_dir_all(stock.parent().unwrap()).unwrap();
+        fs::write(
+            &stock,
+            format!(
+                "{{\"version\":1,\"ssh\":[{{\"id\":\"{id}\",\"label\":\"stock\",\"target\":\"user@stock\",\"session\":\"default\",\"enabled\":true}}]}}\n"
+            ),
+        )
+        .unwrap();
+        let before = (sha256(&stock), fs::metadata(&stock).unwrap().ino());
+
+        let list = sandbox.run(&["machine", "list", "--json"]);
+        assert!(list.status.success(), "{list:?}");
+        assert!(!stdout_text(&list).contains("user@stock"), "{list:?}");
+        let remove = sandbox.run(&["machine", "remove", id]);
+        assert!(!remove.status.success(), "{remove:?}");
+        assert!(stderr_text(&remove).contains("was not found"), "{remove:?}");
+
+        assert_eq!(
+            (sha256(&stock), fs::metadata(&stock).unwrap().ino()),
+            before,
+            "the stock catalog changed"
+        );
+        assert!(
+            sandbox.state_home().join(app_dir()).exists(),
+            "apollo used its own state root"
+        );
+    }
+
+    #[test]
+    fn hook_free_claude_pane_is_agent() {
+        let sandbox = Sandbox::new();
+        sandbox.write_config();
+        assert!(!sandbox.root.join("h/.claude").exists());
+        let bin = sandbox.root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::copy("/bin/sleep", bin.join("claude")).unwrap();
+        let socket = support::apollo_socket_path(&sandbox.config_home(), None);
+        let _server = sandbox.spawn_server(&["server"]);
+        wait_listening(&socket);
+        let pane_id = create_workspace(&socket, &sandbox.root);
+        let run = sandbox.run(&[
+            "pane",
+            "run",
+            &pane_id,
+            &format!("{} 30", bin.join("claude").display()),
+        ]);
+        assert!(run.status.success(), "{run:?}");
+
+        let mut last = serde_json::Value::Null;
+        let detected =
+            support::wait_until(Duration::from_secs(10), Duration::from_millis(100), || {
+                last = api_request(
+                    &socket,
+                    serde_json::json!({"id":"g","method":"pane.get","params":{"pane_id":pane_id}}),
+                );
+                last["result"]["pane"]["agent"] == "claude"
+            });
+        let stop = sandbox.run(&["server", "stop"]);
+        assert!(stop.status.success(), "{stop:?}");
+        assert!(detected, "no claude agent: {last}");
+        assert!(
+            !sandbox.root.join("h/.claude").exists(),
+            "hooks were installed"
+        );
+    }
+}

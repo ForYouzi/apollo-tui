@@ -16,6 +16,9 @@ use super::{KIMI_MIN_VERSION, PI_EXTENSION_INSTALL_NAME};
 pub(crate) fn install_target(
     target: crate::api::schema::IntegrationTarget,
 ) -> io::Result<Vec<String>> {
+    if !crate::scope::AGENT_HOOKS {
+        return Err(crate::scope::hooks_refused());
+    }
     let result = install_target_inner(target);
     let outcome = if result.is_ok() { "ok" } else { "error" };
     crate::logging::integration_action("install", integration_target_label(target), outcome);
@@ -25,6 +28,9 @@ pub(crate) fn install_target(
 /// Experimental Letta install that bypasses the frozen client endpoint
 /// `IntegrationTarget` enum. Fold into the agent registry when it lands.
 pub(crate) fn install_experimental_letta() -> io::Result<Vec<String>> {
+    if !crate::scope::AGENT_HOOKS {
+        return Err(crate::scope::hooks_refused());
+    }
     let result = install_letta().map(|installed| {
         vec![
             format!(
@@ -44,6 +50,9 @@ pub(crate) fn install_experimental_letta() -> io::Result<Vec<String>> {
 
 /// Experimental Letta uninstall counterpart.
 pub(crate) fn uninstall_experimental_letta() -> io::Result<Vec<String>> {
+    if !crate::scope::AGENT_HOOKS {
+        return Err(crate::scope::hooks_refused());
+    }
     let result = uninstall_letta().map(|result| {
         let mut messages = Vec::new();
         if result.removed_hook_file {
@@ -75,7 +84,11 @@ pub(crate) fn uninstall_experimental_letta() -> io::Result<Vec<String>> {
     result
 }
 
-fn install_target_inner(target: crate::api::schema::IntegrationTarget) -> io::Result<Vec<String>> {
+/// `install_target` without the scope switch or logging; the target guards'
+/// tests call it directly.
+pub(super) fn install_target_inner(
+    target: crate::api::schema::IntegrationTarget,
+) -> io::Result<Vec<String>> {
     if !integration_target_supported(target) {
         return Err(io::Error::other(format!(
             "{} integration is not supported on Windows",
@@ -324,6 +337,17 @@ fn install_target_inner(target: crate::api::schema::IntegrationTarget) -> io::Re
 }
 
 pub(crate) fn uninstall_target(
+    target: crate::api::schema::IntegrationTarget,
+) -> io::Result<Vec<String>> {
+    if !crate::scope::AGENT_HOOKS {
+        return Err(crate::scope::hooks_refused());
+    }
+    uninstall_target_inner(target)
+}
+
+/// `uninstall_target` without the scope switch; the target guards' tests
+/// call it directly.
+pub(super) fn uninstall_target_inner(
     target: crate::api::schema::IntegrationTarget,
 ) -> io::Result<Vec<String>> {
     let messages = match target {
@@ -771,4 +795,83 @@ pub(crate) fn uninstall_target(
 
     crate::logging::integration_action("uninstall", integration_target_label(target), "ok");
     Ok(messages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::path::{Path, PathBuf};
+
+    /// Path and SHA-256 of every file under `root`.
+    fn digests(root: &Path) -> Vec<(PathBuf, String)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let digest = format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap()));
+                    out.push((path, digest));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Stock Claude settings, a Claude hook and the Letta files under a temp
+    /// HOME. Every shared install/uninstall fn refuses and changes nothing.
+    #[test]
+    fn shared_fns_refuse_and_keep_bytes() {
+        let _config = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _lock = super::super::integration_env_lock();
+        let root = crate::config::TempAppRoot::new("hooks-cut");
+        let home = root.root.join("home");
+        let _env = crate::config::TestEnv::set(&[
+            ("HOME", Some(home.as_os_str())),
+            ("CLAUDE_CONFIG_DIR", None),
+            ("USERPROFILE", None),
+        ]);
+        let claude = home.join(".claude");
+        let letta = home.join(".letta");
+        std::fs::create_dir_all(claude.join("hooks")).unwrap();
+        std::fs::create_dir_all(letta.join("hooks")).unwrap();
+        std::fs::write(claude.join("settings.json"), "{\"theme\":\"dark\"}\n").unwrap();
+        std::fs::write(
+            claude
+                .join("hooks")
+                .join(super::super::CLAUDE_HOOK_INSTALL_NAME),
+            "# stock hook\n",
+        )
+        .unwrap();
+        std::fs::write(letta.join("settings.json"), "{}\n").unwrap();
+        std::fs::write(
+            letta
+                .join("hooks")
+                .join(super::super::LETTA_HOOK_INSTALL_NAME),
+            "# stock letta hook\n",
+        )
+        .unwrap();
+        let before = digests(&home);
+
+        let claude_target = crate::api::schema::IntegrationTarget::Claude;
+        for (name, result) in [
+            ("install_target", install_target(claude_target)),
+            ("uninstall_target", uninstall_target(claude_target)),
+            ("install_experimental_letta", install_experimental_letta()),
+            (
+                "uninstall_experimental_letta",
+                uninstall_experimental_letta(),
+            ),
+        ] {
+            let err = result.expect_err(name);
+            assert_eq!(err.to_string(), crate::scope::HOOKS_CUT, "{name}");
+        }
+        assert_eq!(digests(&home), before);
+    }
 }

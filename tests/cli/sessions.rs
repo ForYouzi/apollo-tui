@@ -255,6 +255,7 @@ fn dead_server_cli_reports_one_session_aware_json_line() {
 }
 
 #[test]
+#[ignore = "agent hooks are not part of apollo v0.1.0"]
 fn integration_commands_run_locally_when_server_is_missing() {
     let base = unique_test_dir();
     let home_dir = base.join("home");
@@ -329,6 +330,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
 }
 
 #[test]
+#[ignore = "agent hooks are not part of apollo v0.1.0"]
 fn integration_status_outdated_only_prints_action_for_legacy_install() {
     let base = unique_test_dir();
     let home_dir = base.join("home");
@@ -364,6 +366,7 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
 }
 
 #[test]
+#[ignore = "agent hooks are not part of apollo v0.1.0"]
 fn integration_status_rejects_unknown_flags() {
     let base = unique_test_dir();
     let home_dir = base.join("home");
