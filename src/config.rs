@@ -59,6 +59,12 @@ pub(crate) use self::{
 };
 
 pub(crate) use self::{keybinds::CommandKeybindType, model::KeysConfig};
+// B5's remote code consumes these; until it lands only tests do.
+#[cfg(unix)]
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use self::io::{
+    resolve_path, stock_roots, STOCK_APP_NAMES, STOCK_ROOT_BASES, STOCK_TEMP_NAMES,
+};
 
 /// Overrides the overlay: apollo's own config file, the only one it writes.
 pub const CONFIG_PATH_ENV_VAR: &str = crate::brand::CONFIG_PATH_ENV;

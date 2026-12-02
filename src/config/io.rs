@@ -152,23 +152,38 @@ pub(crate) fn ensure_private_roots() -> std::io::Result<()> {
     Ok(())
 }
 
-/// herdr's own roots, matching its `platform_*_dir`: the XDG, home and
-/// temp-dir config and state dirs, release and dev.
+/// Bases of herdr's roots, matching its `platform_*_dir`: an env var or a
+/// path under HOME. Each base holds one root per `STOCK_APP_NAMES` entry.
 #[cfg(unix)]
-fn stock_roots() -> Vec<PathBuf> {
+pub(crate) const STOCK_ROOT_BASES: &[(Option<&str>, Option<&str>)] = &[
+    (Some("XDG_CONFIG_HOME"), None),
+    (Some("XDG_STATE_HOME"), None),
+    (None, Some(".config")),
+    (None, Some(".local/state")),
+];
+/// herdr's app dir names, release and dev.
+#[cfg(unix)]
+pub(crate) const STOCK_APP_NAMES: &[&str] = &["herdr", "herdr-dev"];
+/// herdr's temp-dir fallbacks when HOME is unset.
+#[cfg(unix)]
+pub(crate) const STOCK_TEMP_NAMES: &[&str] =
+    &["herdr", "herdr-dev", "herdr-state", "herdr-dev-state"];
+
+/// herdr's own roots: every `STOCK_ROOT_BASES` base joined with each app
+/// name, then the temp-dir fallbacks.
+#[cfg(unix)]
+pub(crate) fn stock_roots() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let bases = [
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-        std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
-        home.as_ref().map(|home| home.join(".config")),
-        home.as_ref().map(|home| home.join(".local/state")),
-    ];
     let temp = std::env::temp_dir();
-    bases
-        .into_iter()
-        .flatten()
-        .flat_map(|base| [base.join("herdr"), base.join("herdr-dev")])
-        .chain(["herdr", "herdr-dev", "herdr-state", "herdr-dev-state"].map(|name| temp.join(name)))
+    STOCK_ROOT_BASES
+        .iter()
+        .filter_map(|(var, rel)| match (var, rel) {
+            (Some(var), _) => std::env::var_os(var).map(PathBuf::from),
+            (None, Some(rel)) => home.as_ref().map(|home| home.join(rel)),
+            _ => None,
+        })
+        .flat_map(|base| STOCK_APP_NAMES.iter().map(move |name| base.join(name)))
+        .chain(STOCK_TEMP_NAMES.iter().map(|name| temp.join(name)))
         .collect()
 }
 
@@ -176,7 +191,7 @@ fn stock_roots() -> Vec<PathBuf> {
 /// followed to their targets, and a missing tail appended. The flag is set
 /// when a dangling link was followed. `None` on a link loop.
 #[cfg(unix)]
-pub(super) fn resolve_path(path: &Path, depth: u8) -> Option<(PathBuf, bool)> {
+pub(crate) fn resolve_path(path: &Path, depth: u8) -> Option<(PathBuf, bool)> {
     if depth > 32 {
         return None;
     }
@@ -1084,6 +1099,70 @@ mod tests {
             assert!(err.to_string().contains("herdr's own directory"), "{err}");
             assert!(!config.join(app_dir_name()).exists());
             assert!(!tmp.0.join("state").exists());
+        }
+
+        #[test]
+        fn stock_roots_home_only() {
+            let _guard = crate::config::test_config_env_lock()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let _env = crate::config::TestEnv::set(&[
+                ("XDG_CONFIG_HOME", None),
+                ("XDG_STATE_HOME", None),
+                ("HOME", Some(std::ffi::OsStr::new("/h"))),
+            ]);
+            let temp = std::env::temp_dir();
+
+            let expected: Vec<PathBuf> = [
+                "/h/.config/herdr",
+                "/h/.config/herdr-dev",
+                "/h/.local/state/herdr",
+                "/h/.local/state/herdr-dev",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .chain(["herdr", "herdr-dev", "herdr-state", "herdr-dev-state"].map(|n| temp.join(n)))
+            .collect();
+            assert_eq!(crate::config::stock_roots(), expected);
+            assert_eq!(
+                crate::config::STOCK_ROOT_BASES.len() * crate::config::STOCK_APP_NAMES.len()
+                    + crate::config::STOCK_TEMP_NAMES.len(),
+                12
+            );
+        }
+
+        #[test]
+        fn stock_roots_with_xdg() {
+            let _guard = crate::config::test_config_env_lock()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let _env = crate::config::TestEnv::set(&[
+                ("XDG_CONFIG_HOME", Some(std::ffi::OsStr::new("/x/config"))),
+                ("XDG_STATE_HOME", Some(std::ffi::OsStr::new("/x/state"))),
+                ("HOME", Some(std::ffi::OsStr::new("/h"))),
+            ]);
+            let temp = std::env::temp_dir();
+
+            let expected: Vec<PathBuf> = [
+                "/x/config/herdr",
+                "/x/config/herdr-dev",
+                "/x/state/herdr",
+                "/x/state/herdr-dev",
+                "/h/.config/herdr",
+                "/h/.config/herdr-dev",
+                "/h/.local/state/herdr",
+                "/h/.local/state/herdr-dev",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .chain(crate::config::STOCK_TEMP_NAMES.iter().map(|n| temp.join(n)))
+            .collect();
+            assert_eq!(crate::config::stock_roots(), expected);
+            assert_eq!(expected.len(), 12);
+            assert_eq!(
+                crate::config::resolve_path(Path::new("/"), 0),
+                Some((std::fs::canonicalize("/").unwrap(), false))
+            );
         }
 
         #[test]
