@@ -266,6 +266,10 @@ fn apollo_client_commands_match_herdr() {
         &["server", "stop"][..],
         &["integration", "list"][..],
         &["integration", "status"][..],
+        &["server", "live-handoff", "--help"][..],
+        &["server", "live-handoff", "-h"][..],
+        &["server", "live-handoff", "help"][..],
+        &["server", "--help"][..],
     ] {
         let root = temp_root("match-herdr");
         let path = empty_path(&root);
@@ -316,4 +320,214 @@ fn apollo_client_commands_match_herdr() {
         );
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+#[cfg(unix)]
+fn config_dir_name() -> &'static str {
+    if cfg!(debug_assertions) {
+        "herdr-dev"
+    } else {
+        "herdr"
+    }
+}
+
+/// apollo spawns the PATH herdr with the sockets apollo waits on, so a
+/// release herdr and a debug apollo agree; a herdr that never listens is
+/// stopped when the wait times out.
+#[cfg(unix)]
+#[test]
+fn apollo_autostart_pins_sockets_and_stops_a_herdr_that_never_listens() {
+    let root = temp_root("pin-sockets");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let env_log = root.join("server.env");
+    let pid_file = root.join("server.pid");
+    // macOS hides the environment of Apple platform binaries; the server
+    // ends as a copy of sleep, an ordinary binary like a real herdr.
+    let sleeper = root.join("sleeper");
+    std::fs::copy("/bin/sleep", &sleeper).unwrap();
+    let herdr = bin.join("herdr");
+    std::fs::write(
+        &herdr,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'herdr 0.9.5'; exit 0; fi\necho $$ > '{pid}'\n/usr/bin/env > '{env}.tmp' && /bin/mv '{env}.tmp' '{env}'\nexec '{sleeper}' 60\n",
+            pid = pid_file.display(),
+            env = env_log.display(),
+            sleeper = sleeper.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let output = run_bounded(
+        env!("CARGO_BIN_EXE_apollo"),
+        &root,
+        &["remote-client-bridge"],
+        |command| {
+            command.env("PATH", &bin);
+        },
+    );
+
+    let server_pid = std::fs::read_to_string(&pid_file)
+        .ok()
+        .and_then(|pid| pid.trim().parse::<libc::pid_t>().ok());
+    let alive = |pid: libc::pid_t| unsafe { libc::kill(pid, 0) } == 0;
+    let stopped = server_pid.map(|pid| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while alive(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        !alive(pid)
+    });
+    if let Some(pid) = server_pid {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    remove_launchd_jobs_under(&root);
+    let env = std::fs::read_to_string(&env_log).unwrap_or_default();
+    let socket_dir = root.join("config").join(config_dir_name());
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("server did not become ready"),
+        "{output:?}"
+    );
+    assert!(
+        env.lines().any(|line| line
+            == format!(
+                "HERDR_SOCKET_PATH={}",
+                socket_dir.join("herdr.sock").display()
+            )),
+        "{env}"
+    );
+    assert!(
+        env.lines().any(|line| line
+            == format!(
+                "HERDR_CLIENT_SOCKET_PATH={}",
+                socket_dir.join("herdr-client.sock").display()
+            )),
+        "{env}"
+    );
+    assert_eq!(stopped, Some(true), "the spawned herdr must be stopped");
+}
+
+/// macOS starts the daemon as a launchd job; drop the jobs whose program
+/// lives under this test's root so no finished job outlives the test.
+#[cfg(unix)]
+fn remove_launchd_jobs_under(root: &Path) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let domain = format!("gui/{}", unsafe { libc::getuid() });
+    let Ok(list) = Command::new("/bin/launchctl").arg("list").output() else {
+        return;
+    };
+    for label in String::from_utf8_lossy(&list.stdout)
+        .lines()
+        .filter_map(|line| line.split('\t').nth(2))
+        .filter(|label| label.starts_with("dev.herdr.server."))
+    {
+        let target = format!("{domain}/{label}");
+        let Ok(info) = Command::new("/bin/launchctl")
+            .args(["print", &target])
+            .output()
+        else {
+            continue;
+        };
+        let program = format!("program = {}", root.display());
+        if String::from_utf8_lossy(&info.stdout)
+            .lines()
+            .any(|line| line.trim_start().starts_with(&program))
+        {
+            let _ = Command::new("/bin/launchctl")
+                .args(["bootout", &target])
+                .output();
+        }
+    }
+}
+
+/// With a saved SSH machine and no herdr on PATH, apollo still says why it
+/// cannot start a local server, and exits 1, instead of hiding it.
+#[cfg(unix)]
+#[test]
+fn apollo_with_saved_machines_and_no_herdr_exits_with_no_herdr() {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    use std::io::Read;
+    use std::sync::{Arc, Mutex};
+
+    let root = temp_root("federation-no-herdr");
+    let path = empty_path(&root);
+    let catalog = root
+        .join("state")
+        .join(config_dir_name())
+        .join("client/endpoints.json");
+    std::fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+    std::fs::write(
+        &catalog,
+        r#"{"version":1,"ssh":[{"id":"0123456789abcdef0123456789abcdef","label":"box","target":"box.invalid","session":"default","enabled":true}]}"#,
+    )
+    .unwrap();
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+    command.env("HOME", &root);
+    command.env("XDG_CONFIG_HOME", root.join("config"));
+    command.env("XDG_STATE_HOME", root.join("state"));
+    command.env("XDG_DATA_HOME", root.join("data"));
+    command.env("XDG_RUNTIME_DIR", root.join("run"));
+    command.env("PATH", &path);
+    command.env("TERM", "xterm-256color");
+    for key in [
+        "HERDR_CONFIG_PATH",
+        "HERDR_ENV",
+        "HERDR_SESSION",
+        "HERDR_SOCKET_PATH",
+        "HERDR_CLIENT_SOCKET_PATH",
+        "HERDR_REMOTE_BINARY",
+        "HERDR_STARTUP_CWD",
+    ] {
+        command.env_remove(key);
+    }
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let sink = Arc::clone(&output);
+    std::thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        while let Ok(len) = reader.read(&mut buffer) {
+            if len == 0 {
+                break;
+            }
+            sink.lock().unwrap().extend_from_slice(&buffer[..len]);
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let text = String::from_utf8_lossy(&output.lock().unwrap()).to_string();
+    drop(pair.master);
+    let _ = std::fs::remove_dir_all(&root);
+
+    let status = status.expect("apollo must exit instead of opening the client");
+    assert_eq!(status.exit_code(), 1, "{text}");
+    assert!(text.contains(NO_HERDR), "{text}");
 }
