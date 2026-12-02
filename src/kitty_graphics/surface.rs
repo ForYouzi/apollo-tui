@@ -69,6 +69,16 @@ impl Occlusion {
         }
     }
 
+    /// A position in the cover list, for `regions_since`.
+    pub(crate) fn mark(&self) -> usize {
+        self.regions.len()
+    }
+
+    /// Rects covered after `mark` was taken.
+    pub(crate) fn regions_since(&self, mark: usize) -> &[Rect] {
+        self.regions.get(mark..).unwrap_or_default()
+    }
+
     pub(crate) fn start_popup(&mut self, rect: Rect) {
         self.cover(rect);
         self.popup_start = self.regions.len();

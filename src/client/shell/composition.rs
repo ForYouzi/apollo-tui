@@ -450,6 +450,8 @@ impl ClientShellState {
                 }
             }
         }
+        // Everything covered from here on is chrome drawn over pane text.
+        let link_chrome_mark = occlusion.mark();
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
@@ -566,6 +568,10 @@ impl ClientShellState {
                 crate::popup_size::resolve_popup_geometry(width, height, layout.pane_surface)
             {
                 occlusion.start_popup(geometry.outer);
+                self.hits.link_popup = Some((
+                    occlusion.regions_since(link_chrome_mark).len(),
+                    geometry.inner,
+                ));
                 let mut composed = frame.to_ratatui_buffer()?;
                 let block = ratatui::widgets::Block::default()
                     .borders(ratatui::widgets::Borders::ALL)
@@ -719,6 +725,10 @@ impl ClientShellState {
             self.hits.panes.clear();
             self.hits.pane_splits.clear();
             self.hits.popup = None;
+        }
+        self.hits.link_covered = occlusion.regions_since(link_chrome_mark).to_vec();
+        if self.hits.popup.is_none() {
+            self.hits.link_popup = None;
         }
         let graphics = self.compose_graphics(layout, &occlusion);
         Some(crate::client::frame_output::ComposedFrame { frame, graphics })

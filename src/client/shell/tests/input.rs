@@ -1099,6 +1099,141 @@ fn styled_client_composition_preserves_pane_hyperlinks() {
     }
 }
 
+/// A shell whose pane surface links `LIVE` to `https://example.com`, composed at 106x20.
+fn host_hyperlinks_frame() -> crate::client::frame_output::ComposedFrame {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let mut pane_surface = surface();
+    pane_surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
+        &Buffer::with_lines(["LIVE", "PANE"]),
+        None,
+        &[((0, 0), "L".into(), "https://example.com".into())],
+    );
+    state.set_pane_surface(pane_surface);
+    state.compose(106, 20).expect("linked frame")
+}
+
+fn host_hyperlinks_present(client: &mut crate::client::state::ClientState) -> String {
+    client.repaint_pending = true;
+    let mut output = Vec::new();
+    assert!(client.try_present_frame_to(&mut output, host_hyperlinks_frame()));
+    String::from_utf8(output).unwrap()
+}
+
+#[test]
+fn host_hyperlinks_always_keeps_pane_links_under_mouse_capture() {
+    let mut client = crate::client::state::ClientState::test_new();
+    client.shell_mouse_capture_preference = true;
+    client.mouse_capture_active = true;
+    assert!(
+        !host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"),
+        "stock policy strips pane links under capture"
+    );
+    client.host_hyperlinks = crate::config::HostHyperlinksConfig::Always;
+    assert!(host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"));
+}
+
+#[test]
+fn host_hyperlinks_reload_switches_the_next_present() {
+    let mut client = crate::client::state::ClientState::test_new();
+    client.shell_mouse_capture_preference = true;
+    client.mouse_capture_active = true;
+    let mut ui = crate::config::ApolloUiConfig {
+        host_hyperlinks: crate::config::HostHyperlinksConfig::Always,
+        ..Default::default()
+    };
+    crate::client::config_reload::apply_apollo_ui_for(&mut client, &ui, true);
+    assert!(client.repaint_pending, "a changed policy repaints");
+    assert!(host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"));
+    ui.host_hyperlinks = crate::config::HostHyperlinksConfig::WithoutMouseCapture;
+    crate::client::config_reload::apply_apollo_ui_for(&mut client, &ui, true);
+    assert!(!host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"));
+}
+
+#[test]
+fn link_panes_map_each_pane_cwd_and_locality() {
+    let mut projected = snapshot();
+    projected.panes[0].cwd = Some("/repo/sub".into());
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("frame");
+    let hit = state.hits.panes[0].inner_rect;
+    assert_eq!(
+        state.link_panes(),
+        vec![crate::client::host_links::LinkPane {
+            inner: hit,
+            cwd: Some("/repo/sub".into()),
+            local: true,
+        }]
+    );
+
+    state.active_endpoint_id =
+        ClientEndpointId::Ssh(crate::client::endpoint::ProfileId::generate());
+    assert!(!state.link_panes()[0].local, "an SSH endpoint is remote");
+
+    state.active_endpoint_id = ClientEndpointId::Local;
+    state.config.keybinding_source = ClientShellKeybindingSource::RemoteLocal;
+    assert!(
+        !state.link_panes()[0].local,
+        "a remote-client/bridge process is never local"
+    );
+}
+
+fn link_agent(pane_id: &str, title: Option<&str>) -> crate::protocol::ClientShellAgent {
+    crate::protocol::ClientShellAgent {
+        pane_id: pane_id.into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: None,
+        display_agent: None,
+        agent: None,
+        title: None,
+        terminal_title: title.map(str::to_owned),
+        terminal_title_stripped: None,
+        agent_status: crate::api::schema::AgentStatus::Idle,
+        state_change_seq: 0,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: true,
+    }
+}
+
+#[test]
+fn link_panes_treat_ssh_looking_panes_as_remote() {
+    for (label, title, local) in [
+        (None, None, true),
+        (None, Some("notes"), true),
+        (None, Some("ssh-agent setup"), true),
+        (None, Some("ssh demo-host"), false),
+        (None, Some("demo@host: mosh"), false),
+        (Some("et box"), None, false),
+        (Some("sshpass -p x ssh h"), None, false),
+        (None, Some("ssh.exe host"), false),
+        (None, Some("SSH host"), false),
+        (Some("mosh.exe"), None, false),
+        (None, Some("C:\\Windows\\System32\\OpenSSH\\ssh.exe"), false),
+        (Some("connect via ssh."), None, false),
+        (Some("sshd_config.txt"), None, true),
+        (Some("ssh-agent"), None, true),
+    ] {
+        let mut projected = snapshot();
+        projected.panes[0].label = label.map(str::to_owned);
+        if title.is_some() {
+            projected.agents = vec![link_agent("pane_1", title)];
+        }
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.set_snapshot(Box::new(projected));
+        state.set_pane_surface(surface());
+        state.compose(106, 20).expect("frame");
+        assert_eq!(
+            state.link_panes()[0].local,
+            local,
+            "label={label:?} title={title:?}"
+        );
+    }
+}
+
 #[test]
 fn every_configured_prefix_enters_prefix_mode() {
     let mut config = Config::default();

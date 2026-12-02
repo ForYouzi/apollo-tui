@@ -33,5 +33,7 @@ pub(super) enum ClientLoopEvent {
         /// latest target have the same identity after restoration.
         force: bool,
     },
+    /// Path existence answers from the `apollo-link-stat` worker.
+    HostLinkPaths(Vec<(std::path::PathBuf, bool)>),
     Timer,
 }

@@ -12,7 +12,7 @@ mod window_title;
 mod write;
 
 pub use self::{
-    apollo::ApolloConfig,
+    apollo::{ApolloConfig, ApolloUiConfig, HostHyperlinksConfig, LinkDetectConfig},
     io::{
         config_diagnostic_summary, config_dir, config_path, load_live_config,
         load_live_config_with_apollo_banner, load_with_apollo_banner,
