@@ -591,3 +591,58 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
         "an ssh-looking pane reports nothing"
     );
 }
+
+/// An answer to a question asked before a reload cannot clear the question
+/// asked after it, even for the same pane and folder: a stale "local" never
+/// lets a folder out while the new question is pending or refused.
+#[test]
+fn host_cwd_a_stale_answer_never_clears_a_newer_question() {
+    use crate::client::host_cwd::{spawn, HostCwdAnswer};
+    let osc7 = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .matches("\u{1b}]7;file://")
+            .count()
+    };
+    let on_ui = ApolloUiConfig {
+        host_cwd: crate::config::HostCwdConfig::Osc7,
+        ..Default::default()
+    };
+    let dir = if cfg!(windows) { r"C:\work" } else { "/work" };
+    let mut on = client("hello", LinkDetectConfig::Off, false);
+    // A server that answers nothing by itself: the test hands in answers.
+    let (held_tx, held) = std::sync::mpsc::channel();
+    on.host_cwd_asker = Some(
+        spawn(
+            |_| None,
+            move |answer: HostCwdAnswer| held_tx.send(answer).is_ok(),
+        )
+        .unwrap(),
+    );
+    let mut snap = snapshot();
+    snap.panes[0].foreground_cwd = Some(dir.into());
+    snap.panes[0].cwd = Some(dir.into());
+    on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+
+    assert_eq!(osc7(&present(&mut on)), 0);
+    let before = held.recv().unwrap().ask;
+    // ssh starts; a reload asks again for the same pane and folder.
+    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+    assert_eq!(osc7(&present(&mut on)), 0);
+    let after = held.recv().unwrap().ask;
+    assert_eq!((&before.pane_id, &before.cwd), (&after.pane_id, &after.cwd));
+    assert_ne!(before.seq, after.seq);
+
+    // The old "local" arrives first: dropped, nothing goes out.
+    assert!(!on.absorb_host_cwd(HostCwdAnswer {
+        ask: before,
+        local: true
+    }));
+    assert_eq!(osc7(&present(&mut on)), 0, "a stale answer clears nothing");
+    // The new refusal arrives: still nothing.
+    assert!(!on.absorb_host_cwd(HostCwdAnswer {
+        ask: after,
+        local: false
+    }));
+    assert_eq!(osc7(&present(&mut on)), 0, "the refusal holds");
+}

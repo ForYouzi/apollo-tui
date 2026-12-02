@@ -96,6 +96,7 @@ pub(super) struct ClientState {
     pub(super) host_cwd_pending: Option<super::host_cwd::HostCwdAsk>,
     pub(super) host_cwd_cleared: Option<super::host_cwd::HostCwdAsk>,
     pub(super) host_cwd_refused: Option<(super::host_cwd::HostCwdAsk, std::time::Instant)>,
+    pub(super) host_cwd_seq: u64,
     /// Where the `apollo-link-stat` worker reports; set by the client loop.
     pub(super) host_link_events: Option<tokio::sync::mpsc::Sender<ClientLoopEvent>>,
 }
@@ -170,16 +171,20 @@ impl ClientState {
             host_cwd_pending: None,
             host_cwd_cleared: None,
             host_cwd_refused: None,
+            host_cwd_seq: 0,
             host_link_events: None,
         }
     }
 
     /// Absorbs an `apollo-host-cwd` answer; true when the caller should
-    /// present once so the cleared folder goes out.
+    /// present once so the cleared folder goes out. Only the answer to the
+    /// question in flight counts: an older one (asked before a reload, or on
+    /// an earlier visit) is dropped.
     pub(super) fn absorb_host_cwd(&mut self, answer: super::host_cwd::HostCwdAnswer) -> bool {
-        if self.host_cwd_pending.as_ref() == Some(&answer.ask) {
-            self.host_cwd_pending = None;
+        if self.host_cwd_pending.as_ref() != Some(&answer.ask) {
+            return false;
         }
+        self.host_cwd_pending = None;
         if answer.local {
             self.host_cwd_cleared = Some(answer.ask);
             true
@@ -189,16 +194,21 @@ impl ClientState {
         }
     }
 
-    /// Asks `apollo-host-cwd` whether `ask` may go out, at most once while it
-    /// is in flight and once per `HOST_CWD_RETRY` after a refusal.
-    fn ask_host_cwd(&mut self, ask: super::host_cwd::HostCwdAsk) {
+    /// Asks `apollo-host-cwd` whether `cwd` of `pane_id` may go out, at most
+    /// once while a question for it is in flight and once per
+    /// `HOST_CWD_RETRY` after a refusal.
+    fn ask_host_cwd(&mut self, pane_id: String, cwd: std::path::PathBuf) {
         const HOST_CWD_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
-        if self.host_cwd_pending.as_ref() == Some(&ask) {
+        if self
+            .host_cwd_pending
+            .as_ref()
+            .is_some_and(|pending| pending.same_target(&pane_id, &cwd))
+        {
             return;
         }
         let now = std::time::Instant::now();
         if self.host_cwd_refused.as_ref().is_some_and(|(refused, at)| {
-            *refused == ask && now.duration_since(*at) < HOST_CWD_RETRY
+            refused.same_target(&pane_id, &cwd) && now.duration_since(*at) < HOST_CWD_RETRY
         }) {
             return;
         }
@@ -206,16 +216,28 @@ impl ClientState {
             let Some(events) = self.host_link_events.clone() else {
                 return;
             };
-            self.host_cwd_asker =
-                super::host_cwd::spawn(super::host_cwd::foreground_names, move |answer| {
+            // No folder goes out unless the server apollo shows can be asked.
+            let Some(api_socket) = super::host_cwd::paired_api_socket() else {
+                return;
+            };
+            self.host_cwd_asker = super::host_cwd::spawn(
+                move |pane| super::host_cwd::foreground_names(&api_socket, pane),
+                move |answer| {
                     events
                         .blocking_send(super::ClientLoopEvent::HostCwd(answer))
                         .is_ok()
-                })
-                .ok();
+                },
+            )
+            .ok();
         }
         let Some(asker) = self.host_cwd_asker.as_ref() else {
             return;
+        };
+        self.host_cwd_seq += 1;
+        let ask = super::host_cwd::HostCwdAsk {
+            seq: self.host_cwd_seq,
+            pane_id,
+            cwd,
         };
         match super::host_cwd::offer(asker, ask.clone()) {
             super::host_cwd::Offer::Sent => self.host_cwd_pending = Some(ask),
@@ -757,12 +779,14 @@ impl ClientState {
             return;
         }
         // The server must first say no remote shell runs in the pane.
-        let ask = super::host_cwd::HostCwdAsk { pane_id, cwd };
-        if self.host_cwd_cleared.as_ref() != Some(&ask) {
-            self.ask_host_cwd(ask);
+        let cleared = self
+            .host_cwd_cleared
+            .as_ref()
+            .is_some_and(|ask| ask.same_target(&pane_id, &cwd));
+        if !cleared {
+            self.ask_host_cwd(pane_id, cwd);
             return;
         }
-        let cwd = ask.cwd;
         let Some(uri) = host_links::file_uri_for_host(&cwd) else {
             return;
         };

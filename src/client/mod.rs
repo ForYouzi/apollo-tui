@@ -504,6 +504,7 @@ async fn run_client_loop(
         host_cwd_pending: None,
         host_cwd_cleared: None,
         host_cwd_refused: None,
+        host_cwd_seq: 0,
         host_linker: None,
         host_link_events: None,
     };

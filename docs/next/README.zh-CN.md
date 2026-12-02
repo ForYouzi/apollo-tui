@@ -84,7 +84,7 @@ bold = true
 - **原版 `herdr config check`** 会把 `[apollo]` 列为未知配置段并以 1 退出。herdr 仍会应用文件的其余部分。
 - **原版 herdr TUI** 会为 `[apollo]` 显示配置提示条。apollo 显示同样的提示条，并注明这一段属于 apollo。
 - **路径链接**只在 Cmd/Ctrl+点击时打开，而且只针对本机上存在的文件。远程端点（`apollo --remote`）只链接 URL。有一个缺口：原版 herdr 不报告窗格的前台命令，所以本地普通窗格里没有标题的 `ssh` 会话，仍可能把打印出的路径链接到本机的同名文件。
-- **`host_cwd = "osc7"`** 发送系统报告的聚焦窗格程序所在目录，从不采用程序自己声称的目录。发送前先问 herdr 窗格里在运行哪些程序：只要 `ssh`、`mosh` 或 `et` 在运行，就不发送。在 SSH 登录里或远程端点上也不发送。Windows 没有进程目录，所以那里用 shell 报告的目录。
+- **`host_cwd = "osc7"`** 发送系统报告的聚焦窗格程序所在目录，从不采用程序自己声称的目录。发送前先问 herdr 窗格里在运行哪些程序：只要 `ssh`、`mosh` 或 `et` 在运行，或者 herdr 说不清，就不发送。在 SSH 登录里、远程端点上，或只用 `HERDR_CLIENT_SOCKET_PATH` 连接时（请改用 `HERDR_SOCKET_PATH` 或 `--session`），也不发送。Windows 没有进程目录，所以那里用 shell 报告的目录。
 - **本 fork 的 `herdr` 程序与原版只有一处不同：**无效颜色（例如 `#一二`）会回退为青色，而不是崩溃。
 - **apollo 从不启动或更新服务器。** 没有服务器在运行时，它运行 `PATH` 上的 `herdr server`。herdr 按你安装的方式更新；新的 apollo 版本从 Releases 获取。
 
