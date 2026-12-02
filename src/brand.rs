@@ -47,16 +47,21 @@ pub const NO_HERDR: &str =
 /// PATH entries are skipped so the current directory never supplies a server.
 pub fn find_herdr_on_path(path: &OsStr, self_exe: &Path) -> Option<PathBuf> {
     let name = format!("herdr{}", std::env::consts::EXE_SUFFIX);
-    let self_canonical = self_exe.canonicalize().ok();
-    let self_id = file_id(self_exe);
     std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(&name))
-        .find(|candidate| {
-            is_executable_file(candidate)
-                && (self_canonical.is_none() || candidate.canonicalize().ok() != self_canonical)
-                && (self_id.is_none() || file_id(candidate) != self_id)
-        })
+        .find(|candidate| is_executable_file(candidate) && !is_same_file(candidate, self_exe))
+}
+
+/// True when `a` and `b` are one file: the same canonical path (symlinks) or
+/// the same device and inode (hard links).
+pub fn is_same_file(a: &Path, b: &Path) -> bool {
+    let canonical = a.canonicalize().ok();
+    if canonical.is_some() && canonical == b.canonicalize().ok() {
+        return true;
+    }
+    let id = file_id(a);
+    id.is_some() && id == file_id(b)
 }
 
 /// The program a client runs as `<exe> server`: stock herdr runs itself,
