@@ -2,7 +2,8 @@ name: Apollo release
 
 # apollo fork: the only publishing workflow. Upstream's release.yml fires on
 # `v*` tags and only in herdrdev/herdr, so `apollo-v*` tags never reach it.
-# A manual dispatch is a dry run: everything except `gh release create`.
+# A manual dispatch is a dry run: checks, builds and the dry-run-bundle job
+# (read-only). Only a tag push runs publish, the one job that can write.
 on:
   push:
     tags: ["apollo-v*"]
@@ -122,6 +123,20 @@ jobs:
         with:
           bun-version: 1.3.14
 
+      - name: Test this workflow
+        id: workflow-tests
+        run: bun test scripts/apollo-release-workflow.test.ts
+
+      # The docs gate lands later; run it once the script is in the tree.
+      - name: Check apollo docs
+        id: docs-gate
+        run: |
+          if [ -f scripts/check-apollo-docs.sh ]; then
+            sh scripts/check-apollo-docs.sh
+          else
+            echo "scripts/check-apollo-docs.sh not present; skipping the docs gate"
+          fi
+
       - name: Install Zig
         uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
         with:
@@ -214,8 +229,87 @@ jobs:
           path: apollo-${{ needs.checks.outputs.version }}-${{ matrix.name }}.zip
           if-no-files-found: error
 
+  # A dispatch: bundle and check the four zips, read-only, no release.
+  # No checkout: it only downloads, checks, sums and re-uploads artifacts.
+  dry-run-bundle:
+    needs: [checks, build]
+    if: github.event_name == 'workflow_dispatch' && needs.checks.outputs.dry_run == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      # Copied from release.yml: the pusher and any rerun actor must be admins.
+      - name: Require repository admins for publishing and reruns
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq .permission)"
+            if [ "$permission" != "admin" ]; then
+              echo "error: $actor must have repository admin permission to publish" >&2
+              exit 1
+            fi
+          done
+
+      - name: Download artifacts
+        id: download
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: apollo-*
+          merge-multiple: true
+          path: dist
+
+      - name: Check artifact names
+        id: names
+        working-directory: dist
+        run: |
+          expected="$(for platform in macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64; do
+            echo "apollo-$VERSION-$platform.zip"
+          done | sort)"
+          actual="$(printf '%s\n' * | sort)"
+          if [ "$actual" != "$expected" ]; then
+            printf 'error: expected\n%s\ngot\n%s\n' "$expected" "$actual" >&2
+            exit 1
+          fi
+
+      - name: Check each zip holds only the apollo binary
+        id: contents
+        working-directory: dist
+        run: |
+          for zip in *.zip; do
+            if [ "$(unzip -Z1 "$zip")" != "apollo" ]; then
+              echo "error: $zip must contain exactly apollo" >&2
+              exit 1
+            fi
+          done
+
+      - name: Write and verify checksums
+        id: checksums
+        working-directory: dist
+        # The names step allows only apollo-<version>-<platform>.zip here.
+        run: |
+          # shellcheck disable=SC2035
+          shasum -a 256 *.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS
+
+      # Named outside the apollo-* download pattern so reruns never pull it back in.
+      - name: Upload dry-run release files
+        id: dry-run-upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: dryrun-apollo-${{ needs.checks.outputs.version }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  # A tag push: the only job that can write, and the only release creator.
   publish:
     needs: [checks, build]
+    if: github.event_name == 'push' && needs.checks.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -238,13 +332,14 @@ jobs:
             fi
           done
 
-      # Only for the optional release notes in the tagged tree.
+      # For the optional release notes and the tag check against origin.
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           persist-credentials: false
 
       - name: Download artifacts
+        id: download
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           pattern: apollo-*
@@ -293,13 +388,22 @@ jobs:
             printf 'apollo %s: the apollo client for herdr.\n\nVerify downloads with: shasum -a 256 -c SHA256SUMS --ignore-missing\n' "$VERSION" > "$notes"
           fi
 
+      # origin's tag must still name the commit this run built: a tag moved
+      # or deleted after the push fails here, right before the release.
       - name: Create GitHub release
         id: release
-        if: needs.checks.outputs.dry_run == 'false'
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          tagged="$(git ls-remote origin "refs/tags/$TAG^{}" | cut -f1)"
+          if [ -z "$tagged" ]; then
+            tagged="$(git ls-remote origin "refs/tags/$TAG" | cut -f1)"
+          fi
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "error: origin's $TAG is ${tagged:-missing}, not $GITHUB_SHA" >&2
+            exit 1
+          fi
           prerelease=()
           case "$TAG" in
             *-preview.*) prerelease=(--prerelease) ;;
@@ -311,15 +415,3 @@ jobs:
             "apollo-$VERSION-linux-x86_64.zip" \
             "apollo-$VERSION-linux-aarch64.zip" \
             SHA256SUMS
-
-      # Named outside the apollo-* download pattern so reruns never pull it back in.
-      - name: Upload dry-run release files
-        id: dry-run-upload
-        if: needs.checks.outputs.dry_run == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: dryrun-apollo-${{ needs.checks.outputs.version }}
-          path: |
-            dist/*.zip
-            dist/SHA256SUMS
-          if-no-files-found: error
