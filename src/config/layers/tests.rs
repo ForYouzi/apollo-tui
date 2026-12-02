@@ -4,6 +4,8 @@ use crate::config::{
     config_path, test_config_env_lock, write_edit, ConfigEdit, TempAppRoot, TestEnv, ToastDelivery,
     BASE_CONFIG_PATH_ENV_VAR, CONFIG_PATH_ENV_VAR,
 };
+#[cfg(unix)]
+use check::ConfigCheck;
 
 fn table(text: &str) -> toml::Table {
     text.parse().unwrap()
@@ -719,8 +721,8 @@ fn alias_table_covers_every_serde_key_alias() {
     assert!(missing.is_empty(), "add to KEY_ALIASES: {missing:?}");
 }
 
-/// Item 9: each layer's own semantic problems are reported under its file,
-/// even when the other layer masks them in the merged result.
+/// Item 9: a layer's own semantic problem that the other layer masks is a
+/// note under that layer, never a failure.
 #[cfg(unix)]
 #[test]
 fn masked_layer_semantic_errors_are_reported() {
@@ -730,22 +732,118 @@ fn masked_layer_semantic_errors_are_reported() {
     let layers = Layers::new("semantic");
     write(&layers.base, "[server]\nheadless_cols = 0\n");
     write(&layers.overlay, "[server]\nheadless_cols = 80\n");
-    let (loaded, reports) = load_with_layers();
+    let (loaded, _) = load_with_layers();
     assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
     assert_eq!(loaded.config.headless_size().0, 80);
-    let base = reports.iter().find(|report| report.name == "base").unwrap();
+
+    let check = check_layers();
+    assert!(!check.failed(), "{check:?}");
+    let base = check
+        .layers
+        .iter()
+        .find(|layer| layer.name == "base")
+        .unwrap();
     assert_eq!(base.state, LayerState::Ok);
+    assert!(base.errors.is_empty(), "{base:?}");
     assert!(
-        base.diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.contains("headless_cols")),
+        base.notes.iter().any(|note| note.contains("headless_cols")),
         "{base:?}"
     );
-    let overlay = reports
+    let overlay = check
+        .layers
         .iter()
-        .find(|report| report.name == "overlay")
+        .find(|layer| layer.name == "overlay")
         .unwrap();
-    assert!(overlay.diagnostics.is_empty(), "{overlay:?}");
+    assert!(
+        overlay.errors.is_empty() && overlay.notes.is_empty(),
+        "{overlay:?}"
+    );
+    assert!(
+        check.merged.is_empty() && check.other.is_empty(),
+        "{check:?}"
+    );
+}
+
+/// Every finding of `check`, in print order.
+#[cfg(unix)]
+fn all_lines(check: &ConfigCheck) -> Vec<&String> {
+    check
+        .layers
+        .iter()
+        .flat_map(|layer| layer.errors.iter().chain(&layer.notes))
+        .chain(&check.merged)
+        .chain(&check.other)
+        .collect()
+}
+
+/// A merged-config problem prints once: under the layer whose own keys cause
+/// it, else under "merged". Either way it fails the check.
+#[cfg(unix)]
+#[test]
+fn merged_problems_print_once_under_their_layer() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let layers = Layers::new("attribute");
+
+    // The overlay alone causes it: min 40 against the default max 36.
+    write(&layers.base, BASE_GOOD);
+    write(&layers.overlay, "[ui]\nsidebar_min_width = 40\n");
+    let check = check_layers();
+    assert!(check.failed(), "{check:?}");
+    let overlay = check
+        .layers
+        .iter()
+        .find(|layer| layer.name == "overlay")
+        .unwrap();
+    assert_eq!(overlay.errors.len(), 1, "{check:?}");
+    assert!(overlay.errors[0].contains("sidebar_min_width (40)"));
+    assert!(overlay.notes.is_empty(), "{check:?}");
+    let sidebar = all_lines(&check)
+        .into_iter()
+        .filter(|line| line.contains("sidebar_min_width"))
+        .count();
+    assert_eq!(sidebar, 1, "printed once: {check:?}");
+
+    // Only the merge causes it: base max 30, overlay min 32.
+    write(&layers.base, "[ui]\nsidebar_max_width = 30\n");
+    write(&layers.overlay, "[ui]\nsidebar_min_width = 32\n");
+    let check = check_layers();
+    assert!(check.failed(), "{check:?}");
+    assert_eq!(check.merged.len(), 1, "{check:?}");
+    assert!(check.merged[0].contains("sidebar_min_width (32)"));
+    assert!(check
+        .layers
+        .iter()
+        .all(|layer| layer.errors.is_empty() && layer.notes.is_empty()));
+    assert!(check.other.is_empty(), "{check:?}");
+}
+
+/// Bounds split across layers that are valid once merged are no error.
+#[cfg(unix)]
+#[test]
+fn cross_layer_sidebar_bounds_are_not_an_error() {
+    let _guard = test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let layers = Layers::new("cross-bounds");
+    write(&layers.base, "[ui]\nsidebar_max_width = 50\n");
+    write(&layers.overlay, "[ui]\nsidebar_min_width = 40\n");
+    let check = check_layers();
+    assert!(!check.failed(), "{check:?}");
+    let overlay = check
+        .layers
+        .iter()
+        .find(|layer| layer.name == "overlay")
+        .unwrap();
+    assert!(overlay.errors.is_empty(), "{check:?}");
+    assert!(
+        overlay
+            .notes
+            .iter()
+            .any(|note| note.contains("sidebar_min_width (40)")),
+        "{check:?}"
+    );
 }
 
 /// Item 10: a write-protected overlay is refused, not replaced.

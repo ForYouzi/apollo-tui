@@ -315,29 +315,36 @@ fn config_check(args: &[String]) -> std::io::Result<i32> {
         }
     }
 
-    let (loaded, layers) = crate::config::load_with_layers();
-    let diagnostics = loaded.diagnostics;
-    let layer_issues = layers.iter().any(|layer| !layer.diagnostics.is_empty());
-    let issues = !diagnostics.is_empty() || layer_issues;
-    if issues {
+    let check = crate::config::check_layers();
+    let failed = check.failed();
+    if failed {
         println!("config: issues found");
     } else {
         println!("config: ok");
     }
-    for layer in &layers {
+    for layer in &check.layers {
         let state = match &layer.state {
             crate::config::LayerState::Missing => "missing",
-            crate::config::LayerState::Ok if layer.diagnostics.is_empty() => "ok",
+            crate::config::LayerState::Ok if layer.errors.is_empty() => "ok",
             crate::config::LayerState::Ok => "issues found",
             crate::config::LayerState::Broken(_) => "broken",
         };
         println!("{} {}: {state}", layer.name, layer.path.display());
-        // This file's own problems, even where the other layer masks them.
-        for diagnostic in &layer.diagnostics {
+        for error in &layer.errors {
+            println!("  {error}");
+        }
+        // Problems of this file alone that the merged config does not have.
+        for note in &layer.notes {
+            println!("  note: {note}");
+        }
+    }
+    if !check.merged.is_empty() {
+        println!("merged: issues found");
+        for diagnostic in &check.merged {
             println!("  {diagnostic}");
         }
     }
-    for diagnostic in &diagnostics {
+    for diagnostic in &check.other {
         println!("{diagnostic}");
     }
     // Reads never run the write guard; say so here when saves would fail.
@@ -349,7 +356,7 @@ fn config_check(args: &[String]) -> std::io::Result<i32> {
         );
     }
 
-    Ok(i32::from(issues))
+    Ok(i32::from(failed))
 }
 
 fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {

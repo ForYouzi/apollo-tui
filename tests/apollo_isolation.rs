@@ -2189,8 +2189,8 @@ fn config_check_warns_for_missing_stock_overlay() {
     assert!(!overlay.exists());
 }
 
-/// QA item 9: a base problem the overlay masks is still reported under the
-/// base's file.
+/// QA item 9: a base problem the overlay masks is a note under the base's
+/// file, printed once, and never fails the check.
 #[cfg(unix)]
 #[test]
 fn config_check_reports_masked_base_problems() {
@@ -2203,8 +2203,9 @@ fn config_check_reports_masked_base_problems() {
     );
     let check = sandbox.run(&["config", "check"]);
     let stdout = stdout_text(&check);
-    assert_eq!(check.status.code(), Some(1), "{stdout}");
-    let header = format!("base {}: issues found", base.display());
+    assert_eq!(check.status.code(), Some(0), "{stdout}");
+    assert!(stdout.starts_with("config: ok\n"), "{stdout}");
+    let header = format!("base {}: ok\n", base.display());
     let after = stdout
         .split_once(&header)
         .unwrap_or_else(|| panic!("{stdout}"))
@@ -2212,8 +2213,67 @@ fn config_check_reports_masked_base_problems() {
     assert!(
         after
             .lines()
-            .nth(1)
-            .is_some_and(|line| line.contains("headless_cols")),
+            .next()
+            .is_some_and(|line| line.starts_with("  note: ") && line.contains("headless_cols")),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("headless_cols").count(), 1, "{stdout}");
+}
+
+/// Sidebar bounds split across layers that are valid once merged: exit 0 and
+/// no error line, only a note.
+#[cfg(unix)]
+#[test]
+fn cross_layer_sidebar_bounds_are_not_an_error() {
+    let sandbox = Sandbox::new();
+    write_file(
+        &sandbox.config_home().join("herdr/config.toml"),
+        "[ui]\nsidebar_max_width = 50\n",
+    );
+    write_file(
+        &sandbox.own_root().join("config.toml"),
+        "[ui]\nsidebar_min_width = 40\n",
+    );
+    let check = sandbox.run(&["config", "check"]);
+    let stdout = stdout_text(&check);
+    assert_eq!(check.status.code(), Some(0), "{stdout}");
+    assert!(stdout.starts_with("config: ok\n"), "{stdout}");
+    for line in stdout.lines().filter(|line| line.contains("sidebar")) {
+        assert!(
+            line.starts_with("  note: "),
+            "error line {line:?}: {stdout}"
+        );
+    }
+}
+
+/// A merged-config problem one layer causes prints once, under that layer.
+#[cfg(unix)]
+#[test]
+fn config_check_prints_a_merged_problem_once() {
+    let sandbox = Sandbox::new();
+    let overlay = sandbox.own_root().join("config.toml");
+    write_file(
+        &overlay,
+        "[ui]\nsidebar_min_width = 50\nsidebar_max_width = 30\n",
+    );
+    let check = sandbox.run(&["config", "check"]);
+    let stdout = stdout_text(&check);
+    assert_eq!(check.status.code(), Some(1), "{stdout}");
+    assert_eq!(
+        stdout.matches("sidebar_min_width (50)").count(),
+        1,
+        "{stdout}"
+    );
+    let header = format!("overlay {}: issues found\n", overlay.display());
+    let after = stdout
+        .split_once(&header)
+        .unwrap_or_else(|| panic!("{stdout}"))
+        .1;
+    assert!(
+        after
+            .lines()
+            .next()
+            .is_some_and(|line| line.starts_with("  ") && line.contains("sidebar_min_width (50)")),
         "{stdout}"
     );
 }

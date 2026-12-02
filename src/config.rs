@@ -40,9 +40,7 @@ pub use self::{
 };
 
 pub(crate) use self::keybinds::parse_key_combo;
-pub(crate) use self::layers::{
-    base_config_path, guard_overlay_write, load_with_layers, LayerState,
-};
+pub(crate) use self::layers::{base_config_path, check_layers, guard_overlay_write, LayerState};
 pub(crate) use self::write::{update_file_at, write_edit, write_new_backup, ConfigEdit};
 pub(crate) use self::{
     io::{

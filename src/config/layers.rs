@@ -371,5 +371,8 @@ fn rebase(table: &mut toml::Table, dir: &Path) {
     }
 }
 
+mod check;
+pub(crate) use check::check_layers;
+
 #[cfg(test)]
 mod tests;
