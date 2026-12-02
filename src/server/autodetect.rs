@@ -273,6 +273,8 @@ impl SpawnedServer {
         if self.pid != 0 {
             pids.push(self.pid);
         }
+        // Best effort: macOS hides the environment of Apple platform binaries,
+        // so a wrapper that execs one (such as /bin/sleep) is not found.
         #[cfg(target_os = "macos")]
         if let Some(id) = &self.spawn_id {
             pids.extend(crate::platform::processes_with_environment_entry(&format!(
@@ -283,13 +285,18 @@ impl SpawnedServer {
             return;
         }
         tracing::warn!(?pids, "stopping a herdr server that never became ready");
+        if cfg!(windows) {
+            // Windows has no graceful signal for a detached server.
+            crate::platform::force_stop_processes(&pids);
+            return;
+        }
         signal_processes(&pids, Signal::Terminate);
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while pids.iter().any(|pid| process_exists(*pid)) && std::time::Instant::now() < deadline {
             std::thread::sleep(SOCKET_POLL_INTERVAL);
         }
         pids.retain(|pid| process_exists(*pid));
-        signal_processes(&pids, Signal::Kill);
+        crate::platform::force_stop_processes(&pids);
     }
 }
 
@@ -305,19 +312,26 @@ pub fn start_server_daemon_and_wait(socket_path: &Path, timeout: Duration) -> io
     ready
 }
 
-/// Hands the server the sockets this client resolved. The API socket is
-/// pinned only when the server would derive this client socket from it; a
-/// legacy client-socket override then stays the only override.
+/// Hands the server both sockets this client resolved, as exact paths, so a
+/// lone override or another build's config dir name cannot split them.
+// shortcut: stock herdr derives its client socket from HERDR_SOCKET_PATH and
+// ignores HERDR_CLIENT_SOCKET_PATH when both are set, so a lone client override
+// that is not `<api stem>-client.sock` makes the server listen elsewhere; apollo
+// then times out and stops it. Upgrade when herdr honors both overrides.
 fn pin_server_sockets(command: &mut Command, api_socket: &Path, client_socket: &Path) {
-    command.env(
-        super::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR,
-        client_socket,
-    );
-    if super::socket_paths::derive_client_socket_from_api_socket(api_socket) == client_socket {
-        command.env(crate::api::SOCKET_PATH_ENV_VAR, api_socket);
-    } else {
-        command.env_remove(crate::api::SOCKET_PATH_ENV_VAR);
+    if super::socket_paths::derive_client_socket_from_api_socket(api_socket) != client_socket {
+        tracing::warn!(
+            api_socket = %api_socket.display(),
+            client_socket = %client_socket.display(),
+            "the client socket is not the one herdr derives from the API socket"
+        );
     }
+    command
+        .env(crate::api::SOCKET_PATH_ENV_VAR, api_socket)
+        .env(
+            super::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR,
+            client_socket,
+        );
 }
 
 fn build_server_daemon_command(exe: PathBuf) -> Command {
@@ -586,7 +600,7 @@ mod tests {
             env_of(&command, "HERDR_CLIENT_SOCKET_PATH"),
             Some(Some("/run/h/herdr-client.sock".into()))
         );
-        // A legacy client override the API socket would not derive.
+        // A lone client override: both are still the exact paths apollo uses.
         let mut command = Command::new("herdr");
         pin_server_sockets(
             &mut command,
@@ -595,7 +609,7 @@ mod tests {
         );
         assert_eq!(
             env_of(&command, crate::api::SOCKET_PATH_ENV_VAR),
-            Some(None)
+            Some(Some("/run/h/herdr.sock".into()))
         );
         assert_eq!(
             env_of(&command, "HERDR_CLIENT_SOCKET_PATH"),

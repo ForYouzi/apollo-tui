@@ -52,6 +52,10 @@ const WINDOWS_REMOTE_INSTALL_DIR_MARKER: &str = "herdr-remote-install-dir:1:";
 const WINDOWS_REMOTE_INSTALL_RESULT_MARKER: &str = "herdr-remote-install-result:1:";
 const SSH_CONTROL_SOCKET_NAME: &str = "ctl";
 pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
+    if crate::brand::IS_APOLLO {
+        // Refuse an apollo override before any SSH command or upload.
+        remote_binary_override_path()?;
+    }
     let session_name = crate::session::active_name()
         .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_string());
     let local_socket = local_forward_socket_path(&remote.target, &session_name);
@@ -2110,13 +2114,27 @@ fn remote_binary_override_path() -> io::Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
-/// The remote must run herdr, so apollo refuses an override that is itself,
-/// a link to it, or a copy of it (its `--version` says apollo). A binary for
-/// another platform cannot run here and is kept.
+/// The remote must run herdr, so apollo refuses an override that is apollo:
+/// the same file, a file with apollo's bytes or the apollo marker (also when
+/// it cannot run here: not executable, or another platform's build), or a
+/// program whose `--version` says apollo.
 fn reject_apollo_override(apollo: bool, override_binary: &Path, self_exe: &Path) -> io::Result<()> {
-    if apollo
-        && (crate::brand::is_same_file(override_binary, self_exe)
-            || crate::brand::reports_apollo_version(override_binary))
+    if !apollo {
+        return Ok(());
+    }
+    let unreadable = |err: io::Error| {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "failed to read {REMOTE_BINARY_ENV_VAR} path {}: {err}",
+                override_binary.display()
+            ),
+        )
+    };
+    if crate::brand::is_same_file(override_binary, self_exe)
+        || crate::brand::contains_apollo_marker(override_binary).map_err(unreadable)?
+        || crate::brand::files_have_equal_bytes(override_binary, self_exe).map_err(unreadable)?
+        || crate::brand::reports_apollo_version(override_binary)
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -2169,7 +2187,9 @@ fn resolve_install_source(
 
     if *platform == RemotePlatform::local() {
         let path = std::env::current_exe()?;
-        if let Some(source) = local_install_source(crate::brand::IS_APOLLO, &path, &path_var()) {
+        if let Some(source) =
+            local_install_source(crate::brand::IS_APOLLO, &path, &path_var(), platform)
+        {
             return Ok(source);
         }
     }
@@ -2183,7 +2203,7 @@ fn local_binary_can_seed_remote(platform: &RemotePlatform) -> bool {
     }
 
     std::env::current_exe()
-        .map(|path| local_seed(crate::brand::IS_APOLLO, &path, &path_var()).is_some())
+        .map(|path| local_seed(crate::brand::IS_APOLLO, &path, &path_var(), platform).is_some())
         .unwrap_or(false)
 }
 
@@ -2194,54 +2214,158 @@ fn path_var() -> std::ffi::OsString {
 /// The local binary that can seed a same-platform remote: stock herdr seeds
 /// itself, apollo seeds the herdr on PATH and never itself. A package-manager
 /// install is not copied; `None` falls back to the herdr release download.
-fn local_seed(apollo: bool, self_exe: &Path, path: &std::ffi::OsStr) -> Option<PathBuf> {
+fn local_seed(
+    apollo: bool,
+    self_exe: &Path,
+    path: &std::ffi::OsStr,
+    platform: &RemotePlatform,
+) -> Option<PathBuf> {
     if apollo {
-        return path_herdr_seed(&crate::brand::find_herdr_on_path(path, self_exe)?);
+        let path_herdr = crate::brand::find_herdr_on_path(path, self_exe)?;
+        return path_herdr_seed(&path_herdr, platform, self_exe);
     }
     let seed = self_exe.to_path_buf();
     (!crate::update::is_package_manager_managed_exe_path(&seed)).then_some(seed)
 }
 
-/// The real binary behind a PATH `herdr`, when it can be uploaded as is: the
-/// resolved file is a native executable named `herdr` outside any shims dir
-/// and not owned by a package manager. Shims, scripts and links to other
-/// programs give `None`, which falls back to the herdr release download.
-fn path_herdr_seed(path_herdr: &Path) -> Option<PathBuf> {
+/// A PATH herdr that may be uploaded to a `platform` remote: a
+/// [`seed_candidate`] that reports exactly the herdr version the release
+/// download would install.
+fn path_herdr_seed(
+    path_herdr: &Path,
+    platform: &RemotePlatform,
+    self_exe: &Path,
+) -> Option<PathBuf> {
+    seed_candidate(path_herdr, platform, self_exe).filter(|seed| seed_reports_base_version(seed))
+}
+
+/// The real binary behind a PATH `herdr`, when its bytes can be uploaded as
+/// is: the resolved file is named `herdr`, lies outside any shims dir, is not
+/// owned by a package manager, has a native header for `platform`, and is not
+/// apollo (not `self_exe`, not equal to it, and without the apollo marker).
+fn seed_candidate(
+    path_herdr: &Path,
+    platform: &RemotePlatform,
+    self_exe: &Path,
+) -> Option<PathBuf> {
     let resolved = path_herdr.canonicalize().ok()?;
     let name = format!("herdr{}", std::env::consts::EXE_SUFFIX);
     let in_shims = |path: &Path| path.ancestors().skip(1).any(|dir| dir.ends_with("shims"));
+    let header = read_executable_header(&resolved)?;
     (resolved.file_name()? == name.as_str()
         && !in_shims(path_herdr)
         && !in_shims(&resolved)
         && !crate::update::is_package_manager_managed_exe_path(&resolved)
-        && is_native_executable(&resolved))
+        && native_header_matches(&header, platform)
+        && !crate::brand::is_same_file(&resolved, self_exe)
+        && matches!(crate::brand::contains_apollo_marker(&resolved), Ok(false))
+        && matches!(
+            crate::brand::files_have_equal_bytes(&resolved, self_exe),
+            Ok(false)
+        ))
     .then_some(resolved)
 }
 
-/// Starts with a Mach-O (thin or fat), ELF or PE header.
-fn is_native_executable(path: &Path) -> bool {
-    let mut magic = [0_u8; 4];
-    if File::open(path)
-        .and_then(|mut file| file.read_exact(&mut magic))
-        .is_err()
-    {
-        return false;
+/// True when `<seed> --version` prints exactly `herdr <version>`, the herdr
+/// release this client would otherwise download.
+fn seed_reports_base_version(seed: &Path) -> bool {
+    crate::brand::reported_version_line(seed).as_deref()
+        == Some(format!("herdr {}", current_version()).as_str())
+}
+
+/// Enough of a file to read its executable header, PE offset included.
+const EXECUTABLE_HEADER_BYTES: u64 = 4096;
+
+fn read_executable_header(path: &Path) -> Option<Vec<u8>> {
+    let mut header = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(EXECUTABLE_HEADER_BYTES)
+        .read_to_end(&mut header)
+        .ok()?;
+    Some(header)
+}
+
+/// True when `header` starts a 64-bit executable that runs natively on
+/// `platform`: ELF class and machine on Linux, Mach-O cputype (or a fat slice
+/// for it) on macOS, and the PE machine on Windows.
+fn native_header_matches(header: &[u8], platform: &RemotePlatform) -> bool {
+    const ELF_X86_64: u16 = 62;
+    const ELF_AARCH64: u16 = 183;
+    const CPU_X86_64: u32 = 0x0100_0007;
+    const CPU_ARM64: u32 = 0x0100_000c;
+    const PE_X86_64: u16 = 0x8664;
+    const PE_ARM64: u16 = 0xaa64;
+    let u16_at = |offset: usize, big: bool| {
+        let bytes: [u8; 2] = header.get(offset..offset + 2)?.try_into().ok()?;
+        Some(if big {
+            u16::from_be_bytes(bytes)
+        } else {
+            u16::from_le_bytes(bytes)
+        })
+    };
+    let u32_at = |offset: usize, big: bool| {
+        let bytes: [u8; 4] = header.get(offset..offset + 4)?.try_into().ok()?;
+        Some(if big {
+            u32::from_be_bytes(bytes)
+        } else {
+            u32::from_le_bytes(bytes)
+        })
+    };
+    let x86_64 = platform.arch == "x86_64";
+    let aarch64 = platform.arch == "aarch64";
+    match (platform.os, header.get(..4)) {
+        ("linux", Some([0x7f, b'E', b'L', b'F'])) => {
+            let big = header.get(5) == Some(&2);
+            let machine = u16_at(18, big);
+            header.get(4) == Some(&2)
+                && ((x86_64 && machine == Some(ELF_X86_64))
+                    || (aarch64 && machine == Some(ELF_AARCH64)))
+        }
+        ("macos", Some(magic)) => {
+            let wanted = if x86_64 {
+                CPU_X86_64
+            } else if aarch64 {
+                CPU_ARM64
+            } else {
+                return false;
+            };
+            match magic {
+                [0xcf, 0xfa, 0xed, 0xfe] => u32_at(4, false) == Some(wanted),
+                [0xfe, 0xed, 0xfa, 0xcf] => u32_at(4, true) == Some(wanted),
+                [0xca, 0xfe, 0xba, 0xbe | 0xbf] => {
+                    let entry_len = if magic[3] == 0xbf { 32 } else { 20 };
+                    let Some(count) = u32_at(4, true) else {
+                        return false;
+                    };
+                    // Java class files share this magic; their "count" is huge.
+                    count <= 32
+                        && (0..count as usize)
+                            .any(|slice| u32_at(8 + slice * entry_len, true) == Some(wanted))
+                }
+                _ => false,
+            }
+        }
+        ("windows", Some([b'M', b'Z', ..])) => {
+            let Some(pe) = u32_at(0x3c, false).map(|offset| offset as usize) else {
+                return false;
+            };
+            let machine = u16_at(pe + 4, false);
+            header.get(pe..pe + 4) == Some(b"PE\0\0")
+                && ((x86_64 && machine == Some(PE_X86_64))
+                    || (aarch64 && machine == Some(PE_ARM64)))
+        }
+        _ => false,
     }
-    matches!(
-        magic,
-        [0x7f, b'E', b'L', b'F']
-            | [0xcf | 0xce, 0xfa, 0xed, 0xfe]
-            | [0xfe, 0xed, 0xfa, 0xce | 0xcf]
-            | [0xca, 0xfe, 0xba, 0xbe]
-    ) || magic.starts_with(b"MZ")
 }
 
 fn local_install_source(
     apollo: bool,
     self_exe: &Path,
     path: &std::ffi::OsStr,
+    platform: &RemotePlatform,
 ) -> Option<InstallSource> {
-    local_seed(apollo, self_exe, path).map(InstallSource::persistent)
+    local_seed(apollo, self_exe, path, platform).map(InstallSource::persistent)
 }
 
 fn windows_package_identity(custom: bool, sha256: &str) -> String {
@@ -6287,17 +6411,79 @@ function Get-Process {
     fn local_seed_is_self_for_stock() {
         let (root, self_exe) = seed_root("stock");
         assert_eq!(
-            local_seed(false, &self_exe, &std::ffi::OsString::new()),
+            local_seed(
+                false,
+                &self_exe,
+                &std::ffi::OsString::new(),
+                &RemotePlatform::local()
+            ),
             Some(self_exe.clone())
         );
         let _ = fs::remove_dir_all(root);
     }
 
-    /// A file with a native executable header (ELF), enough for the seed check.
+    fn elf_header(class: u8, machine: u16) -> Vec<u8> {
+        let mut bytes = vec![0_u8; 64];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = class;
+        bytes[5] = 1; // little endian
+        bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+        bytes
+    }
+
+    fn macho_header(magic: [u8; 4], cputype: u32) -> Vec<u8> {
+        let mut bytes = magic.to_vec();
+        bytes.extend_from_slice(&cputype.to_le_bytes());
+        bytes.resize(64, 0);
+        bytes
+    }
+
+    fn fat_header(fat64: bool, cputypes: &[u32]) -> Vec<u8> {
+        let mut bytes = if fat64 {
+            vec![0xca, 0xfe, 0xba, 0xbf]
+        } else {
+            vec![0xca, 0xfe, 0xba, 0xbe]
+        };
+        bytes.extend_from_slice(&(cputypes.len() as u32).to_be_bytes());
+        for cputype in cputypes {
+            bytes.extend_from_slice(&cputype.to_be_bytes());
+            bytes.resize(bytes.len() + if fat64 { 28 } else { 16 }, 0);
+        }
+        bytes
+    }
+
+    fn pe_header(machine: u16) -> Vec<u8> {
+        let mut bytes = vec![0_u8; 0x100];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+        bytes
+    }
+
+    const MACHO64: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
+    const CPU_X86_64: u32 = 0x0100_0007;
+    const CPU_ARM64: u32 = 0x0100_000c;
+
+    /// A header that is native for this machine, enough for the seed check.
+    #[cfg(unix)]
+    fn local_native_header() -> Vec<u8> {
+        let platform = RemotePlatform::local();
+        match (platform.os, platform.arch) {
+            ("macos", "aarch64") => macho_header(MACHO64, CPU_ARM64),
+            ("macos", _) => macho_header(MACHO64, CPU_X86_64),
+            ("windows", "aarch64") => pe_header(0xaa64),
+            ("windows", _) => pe_header(0x8664),
+            (_, "aarch64") => elf_header(2, 183),
+            _ => elf_header(2, 62),
+        }
+    }
+
+    /// A file with this machine's native executable header.
     #[cfg(unix)]
     fn seed_native(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"\x7fELF\x02\x01\x01\x00rest-of-binary").unwrap();
+        fs::write(path, local_native_header()).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -6309,7 +6495,12 @@ function Get-Process {
     fn local_seed_for_apollo_never_seeds_itself() {
         let (root, self_exe) = seed_root("apollo-self");
         assert_eq!(
-            local_seed(true, &self_exe, &std::ffi::OsString::new()),
+            local_seed(
+                true,
+                &self_exe,
+                &std::ffi::OsString::new(),
+                &RemotePlatform::local()
+            ),
             None,
             "apollo never seeds itself"
         );
@@ -6323,12 +6514,19 @@ function Get-Process {
         let (root, _self_exe) = seed_root("seed-native");
         let real = root.join("opt/herdr-0.9.5/herdr");
         seed_native(&real);
-        assert_eq!(path_herdr_seed(&real), Some(real.canonicalize().unwrap()));
+        let local = RemotePlatform::local();
+        assert_eq!(
+            seed_candidate(&real, &local, &_self_exe),
+            Some(real.canonicalize().unwrap())
+        );
         let link = root.join("bin/herdr");
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        assert_eq!(path_herdr_seed(&link), Some(real.canonicalize().unwrap()));
-        let source = InstallSource::persistent(path_herdr_seed(&link).unwrap());
+        assert_eq!(
+            seed_candidate(&link, &local, &_self_exe),
+            Some(real.canonicalize().unwrap())
+        );
+        let source = InstallSource::persistent(seed_candidate(&link, &local, &_self_exe).unwrap());
         assert!(source.temporary_dir.is_none());
         let _ = fs::remove_dir_all(root);
     }
@@ -6339,16 +6537,21 @@ function Get-Process {
     #[test]
     fn path_herdr_seed_rejects_shims_scripts_and_other_programs() {
         let (root, self_exe) = seed_root("seed-reject");
+        let local = RemotePlatform::local();
         let mise = root.join("mise/bin/mise");
         seed_native(&mise);
         let shims = root.join(".local/share/mise/shims");
         fs::create_dir_all(&shims).unwrap();
         std::os::unix::fs::symlink(&mise, shims.join("herdr")).unwrap();
-        assert_eq!(path_herdr_seed(&shims.join("herdr")), None, "mise shim");
+        assert_eq!(
+            seed_candidate(&shims.join("herdr"), &local, &self_exe),
+            None,
+            "mise shim"
+        );
         let native_shim = root.join("asdf/shims/herdr");
         seed_native(&native_shim);
         assert_eq!(
-            path_herdr_seed(&native_shim),
+            seed_candidate(&native_shim, &local, &self_exe),
             None,
             "native file in a shims dir"
         );
@@ -6356,13 +6559,17 @@ function Get-Process {
         fs::create_dir_all(renamed.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&mise, &renamed).unwrap();
         assert_eq!(
-            path_herdr_seed(&renamed),
+            seed_candidate(&renamed, &local, &self_exe),
             None,
             "link to a program not named herdr"
         );
         let script = root.join("scripts/herdr");
         seed_executable(&script);
-        assert_eq!(path_herdr_seed(&script), None, "shell script");
+        assert_eq!(
+            seed_candidate(&script, &local, &self_exe),
+            None,
+            "shell script"
+        );
         // A script that answers --version like herdr still is not a seed.
         let bin = root.join("path");
         fs::create_dir_all(&bin).unwrap();
@@ -6370,28 +6577,159 @@ function Get-Process {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(bin.join("herdr"), fs::Permissions::from_mode(0o755)).unwrap();
         let path = std::env::join_paths([&bin]).unwrap();
-        assert_eq!(local_seed(true, &self_exe, &path), None);
-        assert!(local_install_source(true, &self_exe, &path).is_none());
+        assert_eq!(local_seed(true, &self_exe, &path, &local), None);
+        assert!(local_install_source(true, &self_exe, &path, &local).is_none());
         let _ = fs::remove_dir_all(root);
     }
 
+    /// The header must be native for the remote's OS and arch, not just a
+    /// known format: an x86_64 herdr (Rosetta) never seeds an arm64 remote.
     #[test]
-    fn native_executable_headers() {
-        let (root, _self_exe) = seed_root("magic");
-        for (name, bytes) in [
-            ("elf", &b"\x7fELF\x02"[..]),
-            ("macho64", &b"\xcf\xfa\xed\xfe"[..]),
-            ("macho32", &b"\xce\xfa\xed\xfe"[..]),
-            ("fat", &b"\xca\xfe\xba\xbe"[..]),
-            ("pe", &b"MZ\x90\x00"[..]),
+    fn native_header_matches_the_remote_platform() {
+        let platform = |os, arch| RemotePlatform { os, arch };
+        let linux_x64 = platform("linux", "x86_64");
+        let linux_arm = platform("linux", "aarch64");
+        let mac_x64 = platform("macos", "x86_64");
+        let mac_arm = platform("macos", "aarch64");
+        let win_x64 = platform("windows", "x86_64");
+        let win_arm = platform("windows", "aarch64");
+        let all = [
+            &linux_x64, &linux_arm, &mac_x64, &mac_arm, &win_x64, &win_arm,
+        ];
+        let table: Vec<(&str, Vec<u8>, Vec<&RemotePlatform>)> = vec![
+            ("elf64 x86_64", elf_header(2, 62), vec![&linux_x64]),
+            ("elf64 aarch64", elf_header(2, 183), vec![&linux_arm]),
+            ("elf32 i386", elf_header(1, 3), vec![]),
+            ("elf32 claiming x86_64", elf_header(1, 62), vec![]),
+            (
+                "mach-o arm64",
+                macho_header(MACHO64, CPU_ARM64),
+                vec![&mac_arm],
+            ),
+            (
+                "mach-o x86_64",
+                macho_header(MACHO64, CPU_X86_64),
+                vec![&mac_x64],
+            ),
+            (
+                "mach-o 32-bit",
+                macho_header([0xce, 0xfa, 0xed, 0xfe], 7),
+                vec![],
+            ),
+            (
+                "fat x86_64 only",
+                fat_header(false, &[CPU_X86_64]),
+                vec![&mac_x64],
+            ),
+            (
+                "fat universal",
+                fat_header(false, &[CPU_X86_64, CPU_ARM64]),
+                vec![&mac_x64, &mac_arm],
+            ),
+            (
+                "fat64 arm64",
+                fat_header(true, &[CPU_ARM64]),
+                vec![&mac_arm],
+            ),
+            ("fat empty", fat_header(false, &[]), vec![]),
+            ("pe x86_64", pe_header(0x8664), vec![&win_x64]),
+            ("pe arm64", pe_header(0xaa64), vec![&win_arm]),
+            ("pe i386", pe_header(0x014c), vec![]),
+            ("script", b"#!/bin/sh\necho herdr\n".to_vec(), vec![]),
+            ("truncated", b"\x7fELF".to_vec(), vec![]),
+        ];
+        for (name, header, accepted) in &table {
+            for target in all {
+                assert_eq!(
+                    native_header_matches(header, target),
+                    accepted.contains(&target),
+                    "{name} for {} {}",
+                    target.os,
+                    target.arch
+                );
+            }
+        }
+    }
+
+    /// A PATH herdr seeds only when it reports exactly the herdr base version
+    /// the release download would use.
+    #[cfg(unix)]
+    #[test]
+    fn seed_must_report_the_herdr_base_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, _self_exe) = seed_root("seed-version");
+        let expected = format!("herdr {}", current_version());
+        for (body, ok) in [
+            (expected.clone(), true),
+            (format!("{expected}-preview.7"), false),
+            ("herdr 0.9.4".to_string(), false),
+            (format!("apollo 0.1.0 ({expected} abc1234)"), false),
+            (String::new(), false),
         ] {
-            fs::write(root.join(name), bytes).unwrap();
-            assert!(is_native_executable(&root.join(name)), "{name}");
+            let program = root.join("herdr");
+            let _ = fs::remove_file(&program);
+            fs::write(&program, format!("#!/bin/sh\necho '{body}'\n")).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(seed_reports_base_version(&program), ok, "{body:?}");
         }
-        for (name, bytes) in [("script", &b"#!/bin/sh\n"[..]), ("short", &b"\x7f"[..])] {
-            fs::write(root.join(name), bytes).unwrap();
-            assert!(!is_native_executable(&root.join(name)), "{name}");
+        // A native-looking file that cannot run here reports no version.
+        let native = root.join("native/herdr");
+        seed_native(&native);
+        assert!(!seed_reports_base_version(&native));
+        let local = RemotePlatform::local();
+        assert!(seed_candidate(&native, &local, &_self_exe).is_some());
+        assert_eq!(path_herdr_seed(&native, &local, &_self_exe), None);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Bytes decide, not names: a seed holding the apollo marker or equal to
+    /// apollo's own bytes is never uploaded.
+    #[cfg(unix)]
+    #[test]
+    fn seed_with_apollo_bytes_is_rejected() {
+        let (root, self_exe) = seed_root("seed-bytes");
+        let local = RemotePlatform::local();
+        let marked = root.join("marked/herdr");
+        let mut bytes = local_native_header();
+        bytes.extend_from_slice(&crate::brand::apollo_marker());
+        fs::create_dir_all(marked.parent().unwrap()).unwrap();
+        fs::write(&marked, &bytes).unwrap();
+        assert_eq!(seed_candidate(&marked, &local, &self_exe), None);
+        let same = root.join("same/herdr");
+        seed_native(&same);
+        let fake_self = root.join("fake-apollo");
+        fs::copy(&same, &fake_self).unwrap();
+        assert_eq!(seed_candidate(&same, &local, &fake_self), None);
+        assert!(seed_candidate(&same, &local, &self_exe).is_some());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// HERDR_REMOTE_BINARY holding apollo bytes is refused even when it
+    /// cannot run here (mode 0644, or another platform's build).
+    #[test]
+    fn override_with_apollo_bytes_is_refused() {
+        let (root, self_exe) = seed_root("override-bytes");
+        let marked = root.join("apollo-linux");
+        let mut bytes = elf_header(2, 62);
+        bytes.extend_from_slice(&crate::brand::apollo_marker());
+        fs::write(&marked, &bytes).unwrap();
+        let err = reject_apollo_override(true, &marked, &self_exe).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "HERDR_REMOTE_BINARY points at apollo; set it to a herdr binary"
+        );
+        let same = root.join("apollo-copy");
+        fs::copy(&self_exe, &same).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&same, fs::Permissions::from_mode(0o644)).unwrap();
         }
+        assert!(reject_apollo_override(true, &same, &self_exe).is_err());
+        let herdr = root.join("herdr-linux");
+        fs::write(&herdr, elf_header(2, 62)).unwrap();
+        assert!(reject_apollo_override(true, &herdr, &self_exe).is_ok());
+        assert!(reject_apollo_override(false, &marked, &self_exe).is_ok());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -6401,10 +6739,14 @@ function Get-Process {
         let (root, self_exe) = seed_root("apollo-brew");
         let keg_bin = root.join("Cellar/herdr/0.9.5/bin");
         seed_native(&keg_bin.join("herdr"));
-        assert_eq!(path_herdr_seed(&keg_bin.join("herdr")), None);
+        let local = RemotePlatform::local();
+        assert_eq!(
+            seed_candidate(&keg_bin.join("herdr"), &local, &self_exe),
+            None
+        );
         let path = std::env::join_paths([&keg_bin]).unwrap();
-        assert_eq!(local_seed(true, &self_exe, &path), None);
-        assert!(local_install_source(true, &self_exe, &path).is_none());
+        assert_eq!(local_seed(true, &self_exe, &path, &local), None);
+        assert!(local_install_source(true, &self_exe, &path, &local).is_none());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -6422,8 +6764,10 @@ function Get-Process {
             fs::hard_link(&self_exe, &linked).unwrap();
             assert!(reject_apollo_override(true, &linked, &self_exe).is_err());
         }
+        // Not the same bytes as the fake apollo, or the byte check refuses it.
         let herdr = root.join("herdr");
         seed_executable(&herdr);
+        fs::write(&herdr, "#!/bin/sh\necho 'herdr 0.9.5'\n").unwrap();
         assert!(reject_apollo_override(true, &herdr, &self_exe).is_ok());
         assert!(reject_apollo_override(false, &self_exe, &self_exe).is_ok());
         #[cfg(unix)]
@@ -6466,7 +6810,11 @@ function Get-Process {
     /// the herdr base version, never apollo's own version.
     #[test]
     fn remote_version_checks_use_herdr_base_version() {
-        assert_eq!(current_version(), crate::build_info::version());
+        if crate::brand::IS_APOLLO {
+            assert_eq!(current_version(), crate::build_info::BASE_VERSION);
+        } else {
+            assert_eq!(current_version(), crate::build_info::version());
+        }
         assert!(current_version().starts_with(crate::build_info::BASE_VERSION));
         assert_ne!(current_version(), crate::brand::APOLLO_VERSION);
         let manifest: RemoteUpdateManifest = serde_json::from_str(&format!(
@@ -6509,7 +6857,11 @@ function Get-Process {
             format!("{base}-preview.123")
         );
         assert_eq!(remote_release_channel(false, "preview"), "preview");
-        assert_eq!(current_channel(), crate::build_info::channel());
+        if crate::brand::IS_APOLLO {
+            assert_eq!(current_channel(), "stable");
+        } else {
+            assert_eq!(current_channel(), crate::build_info::channel());
+        }
     }
 
     /// apollo never asks a remote to replace its server: a required update is
@@ -6574,6 +6926,77 @@ function Get-Process {
     fn remote_env_lock() -> &'static std::sync::Mutex<()> {
         static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| std::sync::Mutex::new(()))
+    }
+
+    /// ensure_remote_server_ready against a fake ssh: an old remote server
+    /// that needs an update. apollo refuses with the herdr-on-that-host
+    /// message and sends no stop or handoff; stock herdr stops it.
+    #[cfg(unix)]
+    #[test]
+    fn remote_server_that_needs_an_update_is_never_replaced_by_apollo() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = remote_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("herdr-fake-ssh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let log = root.join("commands.log");
+        let ssh = root.join("ssh");
+        fs::write(
+            &ssh,
+            format!(
+                r#"#!/bin/sh
+script=$(/bin/cat)
+printf '%s
+---
+' "$script" >> '{log}'
+printf '
+%s
+' '{REMOTE_OUTPUT_READY_MARKER}'
+case "$script" in
+    *"server stop"*) : > '{log}.stopped' ;;
+    *"status server --json"*)
+        if [ -e '{log}.stopped' ]; then
+            echo '{{"status":"not_running","running":false,"version":null,"protocol":null}}'
+        else
+            echo '{{"status":"running","running":true,"version":"0.8.2","protocol":22,"capabilities":{{"live_handoff":true,"detached_server_daemon":true}}}}'
+        fi ;;
+esac
+exit 0
+"#,
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        let old_path = std::env::var_os("PATH");
+        std::env::set_var("PATH", &root);
+
+        let remote_ssh = RemoteSsh::new("fake-host".into(), false, "default".into());
+        let remote_herdr = RemoteHerdr::for_platform(RemotePlatform {
+            os: "linux",
+            arch: "x86_64",
+        });
+        let result = ensure_remote_server_ready(&remote_ssh, &remote_herdr, true, true, false);
+
+        match old_path {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+        let commands = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_dir_all(&root);
+
+        if crate::brand::IS_APOLLO {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "the remote herdr server on fake-host is a different version (v0.8.2); update it with herdr on that host"
+            );
+            assert!(!commands.contains("server stop"), "{commands}");
+            assert!(!commands.contains("live-handoff"), "{commands}");
+            assert!(!commands.contains("status client"), "{commands}");
+        } else {
+            result.expect("stock stops the old server");
+            assert!(commands.contains("server stop"), "{commands}");
+        }
     }
 
     #[cfg(unix)]

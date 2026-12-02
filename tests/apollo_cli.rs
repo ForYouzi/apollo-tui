@@ -337,7 +337,21 @@ fn config_dir_name() -> &'static str {
 #[cfg(unix)]
 #[test]
 fn apollo_autostart_pins_sockets_and_stops_a_herdr_that_never_listens() {
-    let root = temp_root("pin-sockets");
+    autostart_pins_sockets("pin-sockets", None);
+}
+
+/// A lone HERDR_CLIENT_SOCKET_PATH: the child still gets both sockets, the
+/// exact paths apollo resolved, so its API socket cannot fall into another
+/// build's config dir.
+#[cfg(unix)]
+#[test]
+fn apollo_autostart_pins_both_sockets_with_only_a_client_override() {
+    autostart_pins_sockets("pin-client-only", Some("run/client-override.sock"));
+}
+
+#[cfg(unix)]
+fn autostart_pins_sockets(name: &str, client_override: Option<&str>) {
+    let root = temp_root(name);
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let env_log = root.join("server.env");
@@ -360,12 +374,16 @@ fn apollo_autostart_pins_sockets_and_stops_a_herdr_that_never_listens() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    let client_override = client_override.map(|relative| root.join(relative));
     let output = run_bounded(
         env!("CARGO_BIN_EXE_apollo"),
         &root,
         &["remote-client-bridge"],
         |command| {
             command.env("PATH", &bin);
+            if let Some(path) = &client_override {
+                command.env("HERDR_CLIENT_SOCKET_PATH", path);
+            }
         },
     );
 
@@ -401,12 +419,10 @@ fn apollo_autostart_pins_sockets_and_stops_a_herdr_that_never_listens() {
             )),
         "{env}"
     );
+    let client_socket = client_override.unwrap_or_else(|| socket_dir.join("herdr-client.sock"));
     assert!(
-        env.lines().any(|line| line
-            == format!(
-                "HERDR_CLIENT_SOCKET_PATH={}",
-                socket_dir.join("herdr-client.sock").display()
-            )),
+        env.lines()
+            .any(|line| line == format!("HERDR_CLIENT_SOCKET_PATH={}", client_socket.display())),
         "{env}"
     );
     assert_eq!(stopped, Some(true), "the spawned herdr must be stopped");
@@ -530,4 +546,48 @@ fn apollo_with_saved_machines_and_no_herdr_exits_with_no_herdr() {
     let status = status.expect("apollo must exit instead of opening the client");
     assert_eq!(status.exit_code(), 1, "{text}");
     assert!(text.contains(NO_HERDR), "{text}");
+}
+
+/// A HERDR_REMOTE_BINARY that is a copy of apollo, even one that cannot run
+/// (mode 0644), is refused before any SSH command: nothing is uploaded.
+#[cfg(unix)]
+#[test]
+fn apollo_refuses_an_apollo_copy_as_remote_binary_before_ssh() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_root("override-copy");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ssh_log = root.join("ssh.log");
+    let ssh = bin.join("ssh");
+    std::fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\n/bin/cat > /dev/null\nexit 255\n",
+            ssh_log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let copy = root.join("apollo-copy");
+    std::fs::copy(env!("CARGO_BIN_EXE_apollo"), &copy).unwrap();
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let output = run_bounded(
+        env!("CARGO_BIN_EXE_apollo"),
+        &root,
+        &["--remote", "fake-host"],
+        |command| {
+            command.env("PATH", &bin).env("HERDR_REMOTE_BINARY", &copy);
+        },
+    );
+    let ssh_calls = std::fs::read_to_string(&ssh_log).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("HERDR_REMOTE_BINARY points at apollo; set it to a herdr binary"),
+        "{output:?}"
+    );
+    assert!(ssh_calls.is_empty(), "ssh was called: {ssh_calls}");
 }

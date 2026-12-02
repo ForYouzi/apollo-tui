@@ -32,8 +32,107 @@ const fn str_eq(left: &str, right: &str) -> bool {
 /// Apollo's own version, separate from the herdr base it wraps.
 pub const APOLLO_VERSION: &str = "0.1.0";
 
+/// The apollo marker, stored XOR-masked so the plain bytes are in no build;
+/// only the apollo binary carries them, in [`APOLLO_MARKER_IN_BINARY`].
+const MASKED_MARKER: [u8; 40] = [
+    0xc4, 0xd5, 0xca, 0xc9, 0xc9, 0xca, 0x88, 0xc6, 0xc9, 0xcc, 0xc0, 0xcb, 0xd1, 0x88, 0xc7, 0xcc,
+    0xcb, 0xc4, 0xd7, 0xdc, 0x88, 0xc8, 0xc4, 0xd7, 0xce, 0xc0, 0xd7, 0x8a, 0x97, 0xc0, 0x9c, 0xc7,
+    0x91, 0x94, 0xc6, 0x92, 0xc1, 0x95, 0x90, 0xc4,
+];
+const MARKER_MASK: u8 = 0xa5;
+
+const fn unmask_marker(masked: [u8; 40]) -> [u8; 40] {
+    let mut plain = masked;
+    let mut index = 0;
+    while index < plain.len() {
+        plain[index] ^= MARKER_MASK;
+        index += 1;
+    }
+    plain
+}
+
+/// The marker bytes in the apollo binary; zeros in every other binary.
+#[used]
+static APOLLO_MARKER_IN_BINARY: [u8; 40] = if IS_APOLLO {
+    unmask_marker(MASKED_MARKER)
+} else {
+    [0; 40]
+};
+
+/// The marker bytes that identify an apollo build. Built at run time so the
+/// plain bytes never appear in a binary that only scans for them.
+pub fn apollo_marker() -> Vec<u8> {
+    std::hint::black_box(MASKED_MARKER)
+        .iter()
+        .map(|byte| byte ^ MARKER_MASK)
+        .collect()
+}
+
+const SCAN_CHUNK: usize = 64 * 1024;
+
+/// True when the file holds the apollo marker anywhere. Streams the file in
+/// chunks, so a large binary is never loaded whole.
+pub fn contains_apollo_marker(path: &Path) -> io::Result<bool> {
+    let marker = apollo_marker();
+    let mut file = std::fs::File::open(path)?;
+    let mut buffer = vec![0_u8; SCAN_CHUNK + marker.len()];
+    let mut kept = 0;
+    loop {
+        let read = file.read(&mut buffer[kept..])?;
+        if read == 0 {
+            return Ok(false);
+        }
+        let end = kept + read;
+        if contains_bytes(&buffer[..end], &marker) {
+            return Ok(true);
+        }
+        let keep = (marker.len() - 1).min(end);
+        buffer.copy_within(end - keep..end, 0);
+        kept = keep;
+    }
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.len() >= needle.len()
+        && (0..=haystack.len() - needle.len()).any(|start| {
+            haystack[start] == needle[0] && &haystack[start..start + needle.len()] == needle
+        })
+}
+
+/// True when both files hold the same bytes, compared in chunks.
+pub fn files_have_equal_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    if std::fs::metadata(a)?.len() != std::fs::metadata(b)?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    let (mut chunk_a, mut chunk_b) = (vec![0_u8; SCAN_CHUNK], vec![0_u8; SCAN_CHUNK]);
+    loop {
+        let read_a = read_full(&mut a, &mut chunk_a)?;
+        let read_b = read_full(&mut b, &mut chunk_b)?;
+        if read_a != read_b || chunk_a[..read_a] != chunk_b[..read_b] {
+            return Ok(false);
+        }
+        if read_a == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+fn read_full(file: &mut std::fs::File, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match file.read(&mut buffer[filled..])? {
+            0 => break,
+            read => filled += read,
+        }
+    }
+    Ok(filled)
+}
+
 /// `apollo <version> (herdr <base version> <build commit>)`.
 pub fn version_line() -> String {
+    // A live reference keeps the marker through linker dead-stripping.
+    std::hint::black_box(&APOLLO_MARKER_IN_BINARY);
     format!(
         "apollo {APOLLO_VERSION} (herdr {} {})",
         crate::build_info::version(),
@@ -77,14 +176,39 @@ pub fn reports_apollo_version(program: &Path) -> bool {
     version_line_of(program).is_some_and(|line| line.starts_with("apollo "))
 }
 
-/// The first `--version` line of `program`, cached per path and mtime.
+/// The first line `<program> --version` prints, if it runs.
+pub fn reported_version_line(program: &Path) -> Option<String> {
+    version_line_of(program)
+}
+
+/// What a cached `--version` answer belongs to: the file behind the path
+/// (canonical path, device and inode on unix), its size and its mtime.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ProbeKey {
+    path: PathBuf,
+    id: Option<(u64, u64)>,
+    len: Option<u64>,
+    modified: Option<SystemTime>,
+}
+
+fn probe_key(program: &Path) -> ProbeKey {
+    let path = program
+        .canonicalize()
+        .unwrap_or_else(|_| program.to_path_buf());
+    let metadata = std::fs::metadata(&path).ok();
+    ProbeKey {
+        id: file_id(&path),
+        len: metadata.as_ref().map(std::fs::Metadata::len),
+        modified: metadata.and_then(|meta| meta.modified().ok()),
+        path,
+    }
+}
+
+/// The first `--version` line of `program`, cached per [`ProbeKey`].
 fn version_line_of(program: &Path) -> Option<String> {
-    type Cache = HashMap<(PathBuf, Option<SystemTime>), Option<String>>;
+    type Cache = HashMap<ProbeKey, Option<String>>;
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let modified = std::fs::metadata(program)
-        .and_then(|meta| meta.modified())
-        .ok();
-    let key = (program.to_path_buf(), modified);
+    let key = probe_key(program);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(line) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return line.clone();
@@ -411,6 +535,96 @@ mod tests {
             .unwrap();
         assert!(super::reports_herdr_version(&herdr));
         assert_eq!(run_count(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The cache follows the file, not the name: a PATH symlink moved to a
+    /// different file with the same mtime is probed again.
+    #[cfg(unix)]
+    #[test]
+    fn version_cache_reprobes_a_retargeted_symlink_with_the_same_mtime() {
+        let root = temp_root("retarget");
+        // Same size and mtime, so only the file identity tells them apart.
+        let apollo_body = "echo 'apollo 0.1.0 (herdr 0.9.5 abc1234)'";
+        let herdr_body = format!(
+            "{:<width$}",
+            "echo 'herdr 0.9.5'",
+            width = apollo_body.len()
+        );
+        let herdr = root.join("herdr-real");
+        script(&herdr, &herdr_body);
+        let apollo = root.join("apollo-copy");
+        script(&apollo, apollo_body);
+        assert_eq!(
+            std::fs::metadata(&herdr).unwrap().len(),
+            std::fs::metadata(&apollo).unwrap().len()
+        );
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for file in [&herdr, &apollo] {
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+        let link = bin_dir(&root, "bin").join("herdr");
+        std::os::unix::fs::symlink(&herdr, &link).unwrap();
+        assert!(super::reports_herdr_version(&link));
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&apollo, &link).unwrap();
+        assert!(!super::reports_herdr_version(&link));
+        assert!(super::reports_apollo_version(&link));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The marker is found by a streaming scan, also across chunk edges.
+    #[test]
+    fn apollo_marker_is_found_by_streaming_scan() {
+        let root = temp_root("marker");
+        let marker = super::apollo_marker();
+        assert!(marker.len() >= 16);
+        for offset in [0, 65_536 - marker.len() / 2, 65_536, 200_000] {
+            let mut bytes = vec![b'x'; offset];
+            bytes.extend_from_slice(&marker);
+            bytes.extend_from_slice(&[b'y'; 1000]);
+            std::fs::write(root.join("with"), &bytes).unwrap();
+            assert!(
+                super::contains_apollo_marker(&root.join("with")).unwrap(),
+                "{offset}"
+            );
+        }
+        let mut cut = vec![b'x'; 70_000];
+        cut.extend_from_slice(&marker[..marker.len() - 1]);
+        std::fs::write(root.join("cut"), &cut).unwrap();
+        assert!(!super::contains_apollo_marker(&root.join("cut")).unwrap());
+        assert!(super::contains_apollo_marker(&root.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Only the apollo binary carries the marker bytes.
+    #[test]
+    fn only_the_apollo_binary_carries_the_marker() {
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(
+            super::contains_apollo_marker(&exe).unwrap(),
+            super::IS_APOLLO
+        );
+    }
+
+    #[test]
+    fn files_with_equal_bytes() {
+        let root = temp_root("equal");
+        let big: Vec<u8> = (0..200_000_u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(root.join("a"), &big).unwrap();
+        std::fs::write(root.join("b"), &big).unwrap();
+        let mut changed = big.clone();
+        changed[150_000] ^= 1;
+        std::fs::write(root.join("c"), &changed).unwrap();
+        std::fs::write(root.join("d"), &big[..1000]).unwrap();
+        assert!(super::files_have_equal_bytes(&root.join("a"), &root.join("b")).unwrap());
+        assert!(!super::files_have_equal_bytes(&root.join("a"), &root.join("c")).unwrap());
+        assert!(!super::files_have_equal_bytes(&root.join("a"), &root.join("d")).unwrap());
         let _ = std::fs::remove_dir_all(root);
     }
 

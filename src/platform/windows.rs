@@ -645,7 +645,8 @@ use windows_sys::{
                 OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread,
                 TerminateProcess, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS,
                 PROCESS_BASIC_INFORMATION, PROCESS_QUERY_INFORMATION,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, THREAD_SUSPEND_RESUME,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+                PROCESS_VM_READ, THREAD_SUSPEND_RESUME,
             },
         },
         UI::{
@@ -2803,6 +2804,32 @@ pub fn signal_processes(pids: &[u32], signal: Signal) {
         unsafe {
             TerminateProcess(process.0, 1);
         }
+    }
+}
+
+/// Ends processes this client started, such as a server that never became
+/// ready, and waits up to 2 s for each to exit. Failures are logged.
+pub(crate) fn force_stop_processes(pids: &[u32]) {
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    for &pid in pids {
+        let Some(process) = ProcessHandle::open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)
+        else {
+            tracing::warn!(
+                pid,
+                error = %std::io::Error::last_os_error(),
+                "could not open a process to stop it"
+            );
+            continue;
+        };
+        if unsafe { TerminateProcess(process.0, 1) } == 0 {
+            tracing::warn!(
+                pid,
+                error = %std::io::Error::last_os_error(),
+                "could not stop a process"
+            );
+            continue;
+        }
+        unsafe { WaitForSingleObject(process.0, 2000) };
     }
 }
 
