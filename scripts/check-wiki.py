@@ -31,15 +31,19 @@ MARKERS = re.compile(r"<!-- (?:BEGIN|END) GENERATED: (?:keybindings|pages) -->")
 RAW_HTML = re.compile(r"<[A-Za-z/!?]")
 
 def prose(lines):
-    """(line number, line) outside fenced code blocks. A backtick fence's info string has no backtick."""
+    """(line number, line) outside fenced code blocks. A backtick fence's info string has no backtick;
+    a closing fence is a bare run of the opening character, at least as long (CommonMark)."""
     fence = ""
     for number, line in enumerate(lines, 1):
         marker = FENCE.match(line)
         if marker and marker.group(1)[0] == "`" and "`" in line[marker.end():]:
             marker = None
         if marker:
-            run = marker.group(1)
-            fence = run if not fence else ("" if run[0] == fence[0] and len(run) >= len(fence) else fence)
+            run, rest = marker.group(1), line[marker.end():]
+            if not fence:
+                fence = run
+            elif run[0] == fence[0] and len(run) >= len(fence) and not rest.strip(" \t"):
+                fence = ""
         elif not fence:
             yield number, line
 

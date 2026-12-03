@@ -144,7 +144,9 @@ class CheckWikiTest(unittest.TestCase):
                     GOOD["Home.md"].replace(block, f"```\n{block}```\n"),
                     GOOD["Home.md"].replace(f"## Pages\n\n{block}", f"{block}\n## Pages\n"),
                     GOOD["Home.md"].replace(block, f"{END}\n- [Usage](Usage)\n{BEGIN}\n"),
-                    GOOD["Home.md"] + f"\n```\n{BEGIN}\n```\n"):
+                    GOOD["Home.md"] + f"\n```\n{BEGIN}\n```\n",
+                    # A fence line with an info string never closes a fence: the block is code.
+                    GOOD["Home.md"].replace(block, f"```sh\n```sh\n{block}```\n")):
             with self.subTest(bad=bad):
                 self.write("Home.md", bad)
                 self.assert_fails(f"wiki/Home.md: needs {BEGIN} then {END}, once each, outside code, under ## Pages")
