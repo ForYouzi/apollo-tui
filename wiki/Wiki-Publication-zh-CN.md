@@ -65,27 +65,26 @@ GitHub wiki 在有第一个页面之前没有 Git 仓库，也没有 API 可以�
 
 ## 核实一次发布
 
-每次合并后，核实 wiki 的提交指向该次运行所发布的 SHA。保存下面的脚本，并把合并提交的 SHA 传给它，这个 SHA 可以用 `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid` 取得。只有该次合并恰好有一次发布运行、它成功了、并且 wiki 与运行记录一致时，脚本才不会以 1 退出（`exit 1`）：
+每次合并后，用这次合并核对线上的 wiki。在仓库的最新克隆里运行下面的脚本，并把合并提交的 SHA 传给它，这个 SHA 可以用 `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid` 取得。它选取这次合并的推送所触发的发布运行，而不是之后的手动触发；只有该运行成功、并且合并时 `wiki/*.md` 的每个页面都与线上 wiki 里的副本逐字节相同时，脚本才不会以 1 退出（`exit 1`）：
 
 ```bash
 set -euo pipefail
 merge_sha="$1"
-runs="$(gh run list --workflow=publish-wiki.yml --branch master --commit "$merge_sha" --limit 1 \
+runs="$(gh run list --workflow=publish-wiki.yml --event push --commit "$merge_sha" --limit 1 \
   --json databaseId,conclusion --jq '.[] | "\(.databaseId) \(.conclusion)"')"
-if [ "$(printf '%s' "$runs" | grep -c .)" != 1 ]; then echo "no publish run for $merge_sha"; exit 1; fi
+if [ -z "$runs" ]; then echo "no push run of publish-wiki.yml for $merge_sha"; exit 1; fi
 read -r run conclusion <<<"$runs"
 if [ "$conclusion" != success ]; then echo "run $run concluded '$conclusion'"; exit 1; fi
-log="$(gh run view "$run" --log)"
-sha="$(grep -oE 'publishing [0-9a-f]{40}' <<<"$log" | tail -1 | cut -d' ' -f2 || true)"
-if [ -z "$sha" ]; then echo "run $run logged no publishing line"; exit 1; fi
+pages="$(git show "$merge_sha":wiki/ | grep '\.md$' || true)"
+if [ -z "$pages" ]; then echo "no wiki pages at $merge_sha; fetch it first"; exit 1; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 git clone -q https://github.com/ForYouzi/apollo-tui.wiki.git "$tmp/wiki"
-subject="$(git -C "$tmp/wiki" log -1 --format=%s)"
-if [ "$subject" = "Publish wiki from ${sha:0:7}" ] || grep -qF "wiki already matches $sha" <<<"$log"; then
-  echo "wiki publishes $sha"
-else
-  echo "check: the wiki is at '$subject', but run $run published $sha"; exit 1
-fi
+while read -r page; do
+  if ! cmp -s <(git cat-file blob "$merge_sha:wiki/$page") "$tmp/wiki/$page"; then
+    echo "wiki/$page differs from the live wiki"; exit 1
+  fi
+done <<<"$pages"
+echo "the live wiki matches wiki/ at $merge_sha"
 ```
 
-没有任何变化的运行会记录 `wiki already matches <sha>`，不会产生 wiki 提交。最后打开线上的 wiki，点一些有代表性的英文和中文链接与锚点。
+请在之后的推送改动 `wiki/` 之前运行它，否则 wiki 显示的是那个更新的提交。没有任何变化的运行会记录 `wiki already matches <sha>`，不会产生 wiki 提交，比较结果依然成立。最后打开线上的 wiki，点一些有代表性的英文和中文链接与锚点。

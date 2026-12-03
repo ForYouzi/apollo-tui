@@ -249,9 +249,8 @@ class RepositoryWikiTest(unittest.TestCase):
     def test_publication_page_documents_rollout_and_verification(self) -> None:
         for page in ("Wiki-Publication.md", "Wiki-Publication-zh-CN.md"):
             for needle in ("`Home`", "Restrict editing to collaborators only", "ref: master",
-                           "gh run list --workflow=publish-wiki.yml", "publishing [0-9a-f]{40}",
-                           "apollo-tui.wiki.git", "Publish wiki from ${sha:0:7}",
-                           '--commit "$merge_sha"', "exit 1"):
+                           "gh run list --workflow=publish-wiki.yml", '--event push --commit "$merge_sha"',
+                           "apollo-tui.wiki.git", 'git show "$merge_sha":wiki/', "cmp -s", "exit 1"):
                 self.assertIn(needle, self.read(page), page)
 
 if __name__ == "__main__":

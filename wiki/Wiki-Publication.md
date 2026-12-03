@@ -65,27 +65,26 @@ Until then the clone step fails with that instruction. Afterwards rerun the fail
 
 ## Verify a publication
 
-After each merge, check that the wiki commit names the SHA the run published. Save this script and pass it the merge commit's SHA, from `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid`. It exits 1 unless exactly one publish run exists for that merge, it succeeded, and the wiki matches what it logged:
+After each merge, check the live wiki against the merge. Run this script in an up-to-date clone of the repository and pass it the merge commit's SHA, from `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid`. It takes the publish run that the push of that merge started, not a later dispatch, and exits 1 unless that run succeeded and every `wiki/*.md` page at the merge is byte-identical to the live wiki's copy:
 
 ```bash
 set -euo pipefail
 merge_sha="$1"
-runs="$(gh run list --workflow=publish-wiki.yml --branch master --commit "$merge_sha" --limit 1 \
+runs="$(gh run list --workflow=publish-wiki.yml --event push --commit "$merge_sha" --limit 1 \
   --json databaseId,conclusion --jq '.[] | "\(.databaseId) \(.conclusion)"')"
-if [ "$(printf '%s' "$runs" | grep -c .)" != 1 ]; then echo "no publish run for $merge_sha"; exit 1; fi
+if [ -z "$runs" ]; then echo "no push run of publish-wiki.yml for $merge_sha"; exit 1; fi
 read -r run conclusion <<<"$runs"
 if [ "$conclusion" != success ]; then echo "run $run concluded '$conclusion'"; exit 1; fi
-log="$(gh run view "$run" --log)"
-sha="$(grep -oE 'publishing [0-9a-f]{40}' <<<"$log" | tail -1 | cut -d' ' -f2 || true)"
-if [ -z "$sha" ]; then echo "run $run logged no publishing line"; exit 1; fi
+pages="$(git show "$merge_sha":wiki/ | grep '\.md$' || true)"
+if [ -z "$pages" ]; then echo "no wiki pages at $merge_sha; fetch it first"; exit 1; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 git clone -q https://github.com/ForYouzi/apollo-tui.wiki.git "$tmp/wiki"
-subject="$(git -C "$tmp/wiki" log -1 --format=%s)"
-if [ "$subject" = "Publish wiki from ${sha:0:7}" ] || grep -qF "wiki already matches $sha" <<<"$log"; then
-  echo "wiki publishes $sha"
-else
-  echo "check: the wiki is at '$subject', but run $run published $sha"; exit 1
-fi
+while read -r page; do
+  if ! cmp -s <(git cat-file blob "$merge_sha:wiki/$page") "$tmp/wiki/$page"; then
+    echo "wiki/$page differs from the live wiki"; exit 1
+  fi
+done <<<"$pages"
+echo "the live wiki matches wiki/ at $merge_sha"
 ```
 
-A run that changed nothing logs `wiki already matches <sha>` and makes no wiki commit. Finally open the live wiki and click representative English and Chinese links and anchors.
+Run it before a later push changes `wiki/`, because the wiki then shows that later tip. A run that changed nothing logs `wiki already matches <sha>` and makes no wiki commit; the comparison still holds. Finally open the live wiki and click representative English and Chinese links and anchors.
