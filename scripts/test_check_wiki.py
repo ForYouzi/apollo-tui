@@ -179,5 +179,26 @@ class CheckWikiTest(unittest.TestCase):
         self.assertEqual(run_checker(self.root, "--write").returncode, 1)
         self.assertEqual((self.root / "outside.md").read_text(encoding="utf-8"), GOOD["Usage-zh-CN.md"])
 
+REQUIRED_PAGES = ["Home", "Wiki-Publication"]
+
+class RepositoryWikiTest(unittest.TestCase):
+    def read(self, name: str) -> str:
+        return (PROJECT_ROOT / "wiki" / name).read_text(encoding="utf-8")
+
+    def test_repository_wiki_passes(self) -> None:
+        result = run_checker(PROJECT_ROOT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_spec_pages_exist_in_both_languages(self) -> None:
+        self.assertEqual([f"{s}{z}.md" for s in REQUIRED_PAGES for z in ("", ZH)
+                          if not (PROJECT_ROOT / "wiki" / f"{s}{z}.md").is_file()], [])
+
+    def test_sidebar_english_open_chinese_folded(self) -> None:
+        english, _, chinese = self.read("_Sidebar.md").partition("<details>\n<summary><b>简体中文</b></summary>")
+        self.assertTrue(english.startswith("<details open>\n<summary><b>English</b></summary>"))
+        self.assertTrue(chinese, "the Chinese section must be a folded <details>")
+        self.assertEqual([t for t in re.findall(r"\]\(([^)]+)\)", english) if t.endswith(ZH)], [])
+        self.assertEqual([t for t in re.findall(r"\]\(([^)]+)\)", chinese) if not t.endswith(ZH)], [])
+
 if __name__ == "__main__":
     unittest.main()
