@@ -22,7 +22,79 @@ impl WorkspaceNavigationTarget {
     }
 }
 
+/// Adjacent sidebar groups are ordered by their first snapshot member, which
+/// can be a child even when the sidebar draws its parent first. Stock
+/// `workspace.move_block` accepts that child's ID as an insertion anchor.
+fn adjacent_workspace_move(
+    snapshot: &ClientShellSnapshot,
+    earlier: bool,
+) -> Option<crate::api::schema::WorkspaceMoveBlockParams> {
+    let focus = snapshot.focused_workspace_id.as_deref()?;
+    let rows = &snapshot.workspaces;
+    let focused = rows.iter().find(|w| w.workspace_id == focus)?;
+    if focused
+        .worktree
+        .as_ref()
+        .is_some_and(|t| t.is_linked_worktree)
+    {
+        return None;
+    }
+    let grouped: HashSet<&str> = render::workspace_entries(snapshot, &HashSet::new())
+        .into_iter()
+        .filter(|entry| entry.indented)
+        .filter_map(|entry| rows[entry.index].worktree.as_ref().map(|t| t.key.as_str()))
+        .collect();
+    let mut groups: Vec<Vec<&str>> = Vec::new();
+    let mut positions = HashMap::new();
+    let mut source = None;
+    for w in rows {
+        let key = w
+            .worktree
+            .as_ref()
+            .map(|t| t.key.as_str())
+            .filter(|k| grouped.contains(k));
+        let position = key.map_or(groups.len(), |k| {
+            *positions.entry(k).or_insert(groups.len())
+        });
+        if position == groups.len() {
+            groups.push(Vec::new());
+        }
+        groups[position].push(w.workspace_id.as_str());
+        if w.workspace_id == focus {
+            source = Some(position);
+        }
+    }
+    let position = source?;
+    let before = if earlier {
+        Some(*groups[position.checked_sub(1)?].first()?)
+    } else {
+        groups.get(position + 1)?;
+        groups.get(position + 2).and_then(|g| g.first()).copied()
+    };
+    Some(crate::api::schema::WorkspaceMoveBlockParams {
+        workspace_ids: groups[position].iter().map(|id| (*id).to_owned()).collect(),
+        before_workspace_id: before.map(str::to_owned),
+    })
+}
+
 impl ClientShellState {
+    pub(super) fn reorder_focused_workspace(
+        &mut self,
+        earlier: bool,
+        outcome: &mut ClientShellInput,
+    ) {
+        if let Some(params) = self
+            .snapshot
+            .as_deref()
+            .and_then(|s| adjacent_workspace_move(s, earlier))
+        {
+            self.push_endpoint_method(
+                crate::api::schema::Method::WorkspaceMoveBlock(params),
+                outcome,
+            );
+        }
+    }
+
     pub(crate) fn tick_workspace_highlight(&mut self, now: std::time::Instant) -> bool {
         if self
             .pending_workspace_highlight

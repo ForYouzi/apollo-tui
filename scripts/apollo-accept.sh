@@ -459,6 +459,60 @@ if runs local; then
     close_window stockui
 fi
 
+# The server reply and the client frame arrive independently. Check the two
+# fixture labels in the sidebar (before its divider), not in the tab or pane.
+reorder_frame_matches() {
+    (set -o pipefail; cap reorder | awk -F '│' -v want="$1" '
+        NF > 1 && match($1, /order-[AB]/) {
+            seen = seen (seen ? "," : "") substr($1, RSTART, RLENGTH)
+        }
+        END { exit seen != want }
+    ')
+}
+
+wait_reorder() {
+    local run=$1 order=$2 deadline=$(($(date +%s) + 5))
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        if "$run" "$STOCK_REAL" workspace list | "$PYTHON_BIN" -I -c '
+import json, sys
+rows = json.load(sys.stdin)["result"]["workspaces"]
+labels = [w["label"] for w in rows if w["label"] in ("order-A", "order-B")]
+focus = [w["label"] for w in rows if w["focused"]]
+sys.exit(labels != sys.argv[1].split(",") or focus != ["order-B"])
+' "$order" && reorder_frame_matches "$order"; then return 0; fi
+        sleep 0.1
+    done
+    return 1
+}
+
+check_keyboard_reorder() {
+    local kind=$1 run=$2 a b
+    shift 2
+    window reorder "$APOLLO" "$@" || { not_ok reorder "$kind: attach failed"; return; }
+    if ! wait_for reorder "$TAB_ROW_RE" 40; then
+        not_ok reorder "$kind: no shell frame"; close_window reorder; return
+    fi
+    for a in A B; do
+        "$run" "$STOCK_REAL" workspace create --label "order-$a" --cwd "$T/work" --focus >/dev/null ||
+            { not_ok reorder "$kind: workspace fixture creation failed"; close_window reorder; return; }
+    done
+    if ! wait_reorder "$run" order-A,order-B; then
+        not_ok reorder "$kind: focused fixture or initial order incorrect"; close_window reorder; return
+    fi
+    for b in 'S-Up:order-B,order-A' 'S-Down:order-A,order-B'; do
+        tm send-keys -t "$SESSION:reorder" C-b "${b%%:*}"
+        if wait_reorder "$run" "${b#*:}"; then
+            ok reorder "$kind: ${b%%:*} reordered workspaces without changing focus"
+        else
+            not_ok reorder "$kind: ${b%%:*} did not produce ${b#*:} with order-B focused"
+            break
+        fi
+    done
+    close_window reorder
+}
+if runs local; then check_keyboard_reorder local apollo_env_run; fi
+if runs remote; then check_keyboard_reorder remote remote_env_run --remote demo-host; fi
+
 # --- step 6: nothing escaped into the outer sentinel or launchd -------------
 if changed=$(apollo_sentinel_check); then
     ok 6 "outer sentinel config.toml sha+mtime unchanged; no herdr.sock, tmux socket or new file in it"

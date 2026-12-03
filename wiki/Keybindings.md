@@ -10,6 +10,8 @@ In apollo, press the prefix, then `F10`, to open the global menu even with the s
 
 With the prefix, `F7` opens the focused workspace menu, `F8` the focused tab menu, and `F9` the focused pane menu. They are the same menus as right-click: use `Up` or `Down` to choose, `Enter` to activate, and `Esc` to cancel. A configured binding takes precedence over any of these shortcuts.
 
+To move the focused workspace one place earlier or later without switching focus, press the prefix, then `Shift+Up` or `Shift+Down`. A parent and its linked worktrees move together. A linked child cannot be moved on its own. At either end of the list the workspace stays put. Configured bindings take precedence.
+
 ## Over --remote
 
 With `apollo --remote <host>`, `--remote-keybindings local` (the default) keeps the keybindings from your local config, and `--remote-keybindings server` uses the remote server's. See [Remote](Remote#keybindings).
