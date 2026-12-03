@@ -6,7 +6,8 @@ publisher="$root/scripts/publish-wiki.sh" workflow="$root/.github/workflows/publ
 fail() { printf 'publish-wiki test: %s\n' "$1" >&2; exit 1; }
 [[ -x "$publisher" && -f "$workflow" ]] || fail "publisher or workflow is missing"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-src="$tmp/source" wiki="$tmp/wiki"
+# Like the workflow, the clone is a sibling whose name starts with the source's name.
+src="$tmp/wiki" wiki="$tmp/wiki-repo"
 commits() { git -C "$wiki" rev-list --count HEAD; }
 mkdir -p "$src" "$tmp/empty" "$tmp/nogit"
 git init -q -b master "$wiki"; git -C "$wiki" config user.name t; git -C "$wiki" config user.email t@example.invalid
@@ -36,11 +37,22 @@ cmp -s "$src/Id.md" <(git -C "$wiki" cat-file blob HEAD:Id.md) || fail "an attri
 custom="$tmp/custom"
 git init -q -b master "$custom"; mkdir -p "$custom/.git/info"
 printf '*.md diff\n' > "$custom/.git/info/attributes"; printf '# local edit\n' > "$custom/Home.md"
-state() { (cd "$custom" && { find . -print; find . -type f -exec cksum {} +; } | LC_ALL=C sort); }
-before="$(state)"
+state() { (cd "$1" && { find . -print; find . -type f -exec cksum {} +; } | LC_ALL=C sort); }
+before="$(state "$custom")"
 if "$publisher" "$src" "$custom" abc 2>"$tmp/err"; then fail "overwrote a destination's own .git/info/attributes"; fi
 grep -Fq 'wiki destination has its own .git/info/attributes; refusing to overwrite' "$tmp/err" || fail "the refusal does not name .git/info/attributes"
-[[ "$(state)" == "$before" ]] || fail "a refused publish changed the destination"
+[[ "$(state "$custom")" == "$before" ]] || fail "a refused publish changed the destination"
+# Source and destination must be separate: the same directory, also through a symlink alias, or one
+# inside the other is refused before anything changes, uncommitted pages included.
+outer="$tmp/outer"; mkdir -p "$outer"; printf '# page\n' > "$outer/Page.md"
+git init -q -b master "$outer/repo"; printf '# local edit\n' > "$outer/repo/Home.md"
+mkdir "$outer/repo/pages"; printf '# page\n' > "$outer/repo/pages/Page.md"; ln -s "$outer/repo" "$tmp/alias"
+before="$(state "$outer")"
+for pair in "$outer/repo|$outer/repo" "$tmp/alias|$outer/repo" "$outer/repo|$tmp/alias" "$outer/repo/pages|$outer/repo" "$outer|$outer/repo"; do
+  if "$publisher" "${pair%|*}" "${pair#*|}" abc 2>"$tmp/err"; then fail "published from ${pair%|*} into ${pair#*|}"; fi
+  grep -Fq 'wiki source and destination must be separate directories' "$tmp/err" || fail "did not refuse overlapping ${pair%|*} and ${pair#*|}"
+done
+[[ "$(state "$outer")" == "$before" ]] || fail "a refused overlapping publish changed the destination"
 # Symlinks: a source link is rejected before anything changes; destination links are removed, never followed.
 printf 'outside\n' > "$tmp/outside.md"; ln -s "$tmp/outside.md" "$src/Link.md"
 if "$publisher" "$src" "$wiki" abc 2>/dev/null; then fail "published a symlinked source page"; fi
