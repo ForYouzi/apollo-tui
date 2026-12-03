@@ -704,6 +704,14 @@ impl ClientShellState {
                     self.record_binding(binding, outcome);
                     return None;
                 }
+                // A fallback, not an override: configured prefix bindings win.
+                if self.config.apollo_ui
+                    && key.code == KeyCode::F(10)
+                    && key.modifiers.is_empty()
+                    && self.snapshot.is_some()
+                {
+                    self.toggle_global_menu();
+                }
                 self.mode = return_mode;
                 outcome.repaint = true;
                 None

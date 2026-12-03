@@ -254,6 +254,24 @@ else
     exit 1
 fi
 
+# Both isolated configs below use the stock ctrl+b prefix. The global menu is
+# local to the client: open it, select keybinds, and return to the same pane.
+check_keyboard_menu() {
+    local win=$1
+    tm send-keys -t "$SESSION:$win" C-b F10
+    if ! wait_for "$win" 'reload config' 5; then
+        not_ok menu "$win: prefix+F10 did not show global menu"
+        return
+    fi
+    tm send-keys -t "$SESSION:$win" Down Enter
+    if wait_for "$win" 'prefix mode' 5; then
+        ok menu "$win: prefix+F10 opened menu and Down/Enter opened keybinds"
+    else
+        not_ok menu "$win: menu did not open keybinds"
+    fi
+    tm send-keys -t "$SESSION:$win" Escape
+}
+
 # --- step 2: apollo attaches, shows the label, round-trips -------------------
 if runs local; then
     window local "$APOLLO"
@@ -272,6 +290,7 @@ if runs local; then
     else
         not_ok 2 "apollo drew no tab row: $(screen_tail local)"
     fi
+    check_keyboard_menu local
     close_window local
 
     # --- latency: start to first tab row, same server -----------------------
@@ -325,6 +344,7 @@ if runs remote; then
     else
         not_ok 3 "apollo --remote drew no tab row: $(screen_tail remote)"
     fi
+    check_keyboard_menu remote
     close_window remote
 fi
 
