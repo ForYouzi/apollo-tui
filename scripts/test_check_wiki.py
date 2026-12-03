@@ -1,0 +1,183 @@
+"""Checks for scripts/check-wiki.py on small wiki/ trees, and the repository wiki."""
+from __future__ import annotations
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CHECKER = PROJECT_ROOT / "scripts" / "check-wiki.py"
+ZH = "-zh-CN"
+BEGIN, END = "<!-- BEGIN GENERATED: pages -->", "<!-- END GENERATED: pages -->"
+GOOD = {
+    "_Sidebar.md": "<details open>\n<summary><b>English</b></summary>\n\n- [Home](Home)\n- [Usage](Usage)\n\n</details>\n\n"
+                   "<details>\n<summary><b>简体中文</b></summary>\n\n- [首页](Home-zh-CN)\n- [用法](Usage-zh-CN)\n\n</details>\n",
+    "Home.md": "# Home\n\n[简体中文](Home-zh-CN) · [Usage](Usage#start) · ![b](https://example.com/b.svg) · "
+               f"[web](https://example.com) · [mail](mailto:a@example.com)\n\n## Pages\n\n{BEGIN}\n- [Usage](Usage)\n{END}\n",
+    "Home-zh-CN.md": f"# 首页\n\n[English](Home) · [用法](Usage-zh-CN#开始)\n\n## 页面\n\n{BEGIN}\n- [用法](Usage-zh-CN)\n{END}\n",
+    "Usage.md": "# Usage\n\n## Start\n\n```sh\n# not a heading\n[no](Missing) <b> [r][x]\n```\n\n"
+                "[Home](Home) · [top](#usage) `<b>[x][y]`\n\nPlain [apollo.ui] text.\n",
+    "Usage-zh-CN.md": "# 用法\n\n## 开始\n\n[首页](Home-zh-CN)\n",
+}
+PLAIN = "Plain [apollo.ui] text."
+STALE = "stale navigation; run python3 scripts/check-wiki.py --write"
+
+def run_checker(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(CHECKER), *args, str(root)], capture_output=True, text=True, encoding="utf-8")
+
+class CheckWikiTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="apollo-wiki-test-"))
+        for name, text in GOOD.items():
+            self.write(name, text)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def write(self, name: str, text: str) -> None:
+        path = self.root / "wiki" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def mutate(self, name: str, old: str, new: str) -> None:
+        self.assertIn(old, GOOD[name])
+        self.write(name, GOOD[name].replace(old, new))
+
+    def assert_fails(self, message: str) -> None:
+        result = run_checker(self.root)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(message, result.stderr)
+
+    def snapshot(self) -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in (self.root / "wiki").iterdir()}
+
+    def test_good_tree_passes(self) -> None:
+        result = run_checker(self.root)
+        self.assertEqual((result.returncode, result.stdout), (0, "check-wiki: ok\n"), result.stderr)
+
+    def test_missing_pair_fails_both_ways(self) -> None:
+        for gone, other in (("Usage-zh-CN.md", "Usage.md"), ("Usage.md", "Usage-zh-CN.md")):
+            with self.subTest(gone=gone):
+                (self.root / "wiki" / gone).unlink()
+                self.assert_fails(f"wiki/{other}: missing pair wiki/{gone}")
+                self.write(gone, GOOD[gone])
+
+    TARGET = "link target must be a bare page, #anchor or URL (no title)"
+    HTML = "raw HTML is not allowed outside code"
+    CASES = (  # (page, old, new, expected message)
+        ("Usage-zh-CN.md", "## 开始", "### 开始", "wiki/Usage.md: heading outline [1, 2] differs from wiki/Usage-zh-CN.md [1, 3]"),
+        ("Usage.md", "](Home)", "](Gone)", "wiki/Usage.md:10: broken link Gone"),
+        ("Usage.md", "](Home)", "](Home.md)", "wiki/Usage.md:10: link Home.md must omit .md"),
+        ("Usage.md", "](Home)", "](ftp://e.com)", "wiki/Usage.md:10: unsupported link target ftp://e.com"),
+        ("Home.md", "Usage#start", "Usage#stop", "wiki/Home.md:3: no heading #stop in Usage"),
+        ("Usage.md", "](#usage)", "](#nope)", "wiki/Usage.md:10: no heading #nope in Usage"),
+        ("Usage.md", "](Home)", '](Home "t")', f"wiki/Usage.md:10: {TARGET}"),
+        ("Usage.md", "](Home)", "](Home 't')", f"wiki/Usage.md:10: {TARGET}"),
+        ("Usage.md", PLAIN, "See [home][h].", "wiki/Usage.md:12: reference-style links are not allowed"),
+        ("Usage.md", PLAIN, "See [Home][].", "wiki/Usage.md:12: reference-style links are not allowed"),
+        ("Usage.md", PLAIN, "[h]: Home", "wiki/Usage.md:12: reference definitions are not allowed"),
+        ("Usage.md", PLAIN, "[[x]](Home)", "wiki/Usage.md:12: unsupported link syntax"),
+        ("Usage.md", PLAIN, "![logo](logo.png)", "wiki/Usage.md:12: images must use an absolute https URL"),
+        ("Usage.md", PLAIN, "![logo](http://e.com/a.png)", "wiki/Usage.md:12: images must use an absolute https URL"),
+        ("Usage.md", PLAIN, '<img src="https://e.com/a.png"/>', f"wiki/Usage.md:12: {HTML}"),
+        ("Usage.md", PLAIN, '<a href="Home">x</a>', f"wiki/Usage.md:12: {HTML}"),
+        ("Usage.md", PLAIN, "<https://example.com>", f"wiki/Usage.md:12: {HTML}"),
+        ("Usage.md", PLAIN, "<!-- x -->", f"wiki/Usage.md:12: {HTML}"),
+        ("Home.md", "[简体中文]", "<details> [简体中文]", f"wiki/Home.md:3: {HTML}"),
+        ("_Sidebar.md", "- [Home](Home)", "- <i>x</i> [Home](Home)", f"wiki/_Sidebar.md:4: {HTML}"),
+        ("Home.md", "[Usage](Usage#start)", "\\[Usage](Usage#start)", "wiki/Home.md:3: escaped brackets are not allowed"),
+        ("Usage.md", PLAIN, "Use `\\[` here.", "wiki/Usage.md:12: escaped brackets are not allowed"),
+        ("Usage.md", PLAIN, "> [ref]: Missing", "wiki/Usage.md:12: blockquotes are not allowed"),
+        ("Usage.md", PLAIN, "Run ``a`` now.", "wiki/Usage.md:12: multi-backtick code spans are not allowed"),
+        ("_Sidebar.md", "](Usage-zh-CN)", "](https://example.com)", f"wiki/_Sidebar.md: {STALE}"),
+        ("Home.md", "- [Usage](Usage)\n", "- [Usage](Usage#start)\n", f"wiki/Home.md: {STALE}"),
+        ("Home-zh-CN.md", "- [用法](Usage-zh-CN)\n", "", f"wiki/Home-zh-CN.md: {STALE}"),
+    )
+
+    def test_each_mutation_fails_with_its_message(self) -> None:
+        for page, old, new, message in self.CASES:
+            with self.subTest(page=page, new=new):
+                self.mutate(page, old, new)
+                self.assert_fails(message)
+                self.write(page, GOOD[page])
+
+    def test_backtick_in_a_fence_info_string_is_not_a_fence(self) -> None:
+        self.mutate("Usage.md", PLAIN, "```x```\n[x](Gone)")
+        self.assert_fails("wiki/Usage.md:12: multi-backtick code spans are not allowed")
+        self.assert_fails("wiki/Usage.md:13: broken link Gone")
+
+    def test_repeated_headings_take_the_next_free_suffix(self) -> None:
+        self.write("Usage.md", GOOD["Usage.md"] + "\n## Start-1\n\n## Start\n")
+        self.write("Usage-zh-CN.md", GOOD["Usage-zh-CN.md"] + "\n## 开始-1\n\n## 开始\n")
+        self.mutate("Home.md", "Usage#start", "Usage#start-2")
+        self.assertEqual(run_checker(self.root).returncode, 0)
+        self.mutate("Home.md", "Usage#start", "Usage#start-3")
+        self.assert_fails("wiki/Home.md:3: no heading #start-3 in Usage")
+
+    def test_write_regenerates_stale_navigation(self) -> None:
+        self.write("Extra.md", "# Extra\n")
+        self.write("Extra-zh-CN.md", "# 额外\n")
+        (self.root / "wiki" / "_Sidebar.md").unlink()
+        self.assert_fails("wiki/_Sidebar.md: missing")
+        self.assert_fails(f"wiki/Home.md: {STALE}")
+        self.assert_fails(f"wiki/Home-zh-CN.md: {STALE}")
+        result = run_checker(self.root, "--write")
+        self.assertEqual((result.returncode, result.stdout), (0, "check-wiki: ok\n"), result.stderr)
+        self.assertEqual(run_checker(self.root).returncode, 0)
+        wiki = self.root / "wiki"
+        self.assertEqual((wiki / "_Sidebar.md").read_text(encoding="utf-8"), GOOD["_Sidebar.md"]
+                         .replace("- [Usage](Usage)\n", "- [Extra](Extra)\n- [Usage](Usage)\n")
+                         .replace("- [用法](Usage-zh-CN)\n", "- [额外](Extra-zh-CN)\n- [用法](Usage-zh-CN)\n"))
+        self.assertEqual((wiki / "Home.md").read_text(encoding="utf-8"),
+                         GOOD["Home.md"].replace("- [Usage](Usage)\n", "- [Extra](Extra)\n- [Usage](Usage)\n"))
+        self.assertEqual((wiki / "Home-zh-CN.md").read_text(encoding="utf-8"),
+                         GOOD["Home-zh-CN.md"].replace("- [用法](Usage-zh-CN)\n", "- [额外](Extra-zh-CN)\n- [用法](Usage-zh-CN)\n"))
+
+    def test_pages_markers_sit_once_each_in_order_outside_code_under_pages(self) -> None:
+        block = f"{BEGIN}\n- [Usage](Usage)\n{END}\n"
+        for bad in (GOOD["Home.md"].replace(block, "- [Usage](Usage)\n"),
+                    GOOD["Home.md"].replace(block, f"```\n{block}```\n"),
+                    GOOD["Home.md"].replace(f"## Pages\n\n{block}", f"{block}\n## Pages\n"),
+                    GOOD["Home.md"].replace(block, f"{END}\n- [Usage](Usage)\n{BEGIN}\n"),
+                    GOOD["Home.md"] + f"\n```\n{BEGIN}\n```\n"):
+            with self.subTest(bad=bad):
+                self.write("Home.md", bad)
+                self.assert_fails(f"wiki/Home.md: needs {BEGIN} then {END}, once each, outside code, under ## Pages")
+
+    def test_write_refuses_before_writing_anything(self) -> None:
+        self.write("Extra.md", "# Extra\n")
+        self.write("Extra-zh-CN.md", "# 额外\n")
+        self.mutate("Home.md", f"## Pages\n\n{BEGIN}", f"{BEGIN}")
+        before = self.snapshot()
+        result = run_checker(self.root, "--write")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("wiki/Home.md: needs", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_unpublishable_pages_fail(self) -> None:
+        (self.root / "wiki" / "_Sidebar.md").unlink()
+        self.write("deep/Page.md", "# Deep\n")
+        self.write(".Hidden.md", "# Hidden\n")
+        self.assert_fails("wiki/_Sidebar.md: missing")
+        self.assert_fails("wiki/deep/Page.md: nested pages are not published")
+        self.assert_fails("wiki/.Hidden.md: page names must not start with '.'")
+
+    def test_symlinked_page_fails(self) -> None:
+        (self.root / "wiki" / "Usage-zh-CN.md").unlink()
+        try:
+            os.symlink(self.root / "outside.md", self.root / "wiki" / "Usage-zh-CN.md")
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        (self.root / "outside.md").write_text(GOOD["Usage-zh-CN.md"], encoding="utf-8")
+        self.assert_fails("wiki/Usage-zh-CN.md: pages must be regular files, not symlinks")
+        (self.root / "wiki" / "_Sidebar.md").unlink()
+        os.symlink(self.root / "outside.md", self.root / "wiki" / "_Sidebar.md")
+        self.assertEqual(run_checker(self.root, "--write").returncode, 1)
+        self.assertEqual((self.root / "outside.md").read_text(encoding="utf-8"), GOOD["Usage-zh-CN.md"])
+
+if __name__ == "__main__":
+    unittest.main()
