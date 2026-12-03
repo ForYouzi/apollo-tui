@@ -26,3 +26,66 @@ bash scripts/test-publish-wiki.sh
 ```
 
 CI 会运行 `just maintenance-test`，其中包括检查器自身的测试，以及用检查器检查这个 wiki。
+
+## 发布
+
+`.github/workflows/publish-wiki.yml` 在每次推送到 `master` 以及手动触发时运行；从其他引用手动触发的运行会被跳过。每次运行都检出 `ref: master`，记录 `publishing <sha>` 并发布这个最新提交，因此之后的运行或重跑都能修复失败的那次。只有 master 上的运行共享一个并发队列，运行之间从不互相取消。
+
+```mermaid
+flowchart TD
+  merge["推送到 master，或在 master 上手动触发"] --> co["检出 ref: master；记录发布的 SHA"]
+  other["从其他引用手动触发"] --> skipped["独立的并发组；作业被 if 跳过"]
+  co --> chk["check-wiki.py"]
+  chk -->|有错误| f1["作业失败；wiki 不变"]
+  chk --> clone["git clone wiki 仓库；令牌只在单个进程的请求头里"]
+  clone -->|wiki 还没有页面| f2["错误：先在网页上创建一次 Home 页面，再重跑"]
+  clone --> pre["publish-wiki.sh 预检：普通文件；没有自带的 .git/info/attributes"]
+  pre -->|被拒绝| f5["作业在任何写入之前失败"]
+  pre --> mirror["镜像：中和属性；强制添加"]
+  mirror -->|字节、页面集合或文件类型不同| f3["作业在推送之前失败"]
+  mirror -->|changed=false| noop["成功，不推送"]
+  mirror -->|changed=true| push["推送 HEAD:master"]
+  push -->|克隆之后 wiki 有变动| f4["非快进推送失败；任何重跑都会重新同步"]
+```
+
+- 作业先运行 `python3 scripts/check-wiki.py`；失败时 wiki 保持不变。
+- 它用短期有效的 `GITHUB_TOKEN` 克隆 `ForYouzi/apollo-tui.wiki.git`。令牌只放在单个进程的 HTTP 请求头里，从不出现在网址或 `.git/config` 中；不使用任何长期凭据。
+- `scripts/publish-wiki.sh` 镜像 `wiki/*.md` 这一组平铺的页面，因此重命名和删除都会同步过去。在写入任何内容之前，它会检查每个页面都是普通文件，并拒绝带有自己的 `.git/info/attributes` 的克隆。
+- Git 属性和过滤器会被中和，每个提交的页面都必须与源文件逐字节相同，提交的页面集合也必须与源集合相同。
+- 只有内容有变化时，它才提交 `Publish wiki from <sha>`，也只有这时才推送到 wiki 的 `master`。浏览器里的修改会被下一次发布覆盖。
+
+## 首次设置
+
+GitHub wiki 在有第一个页面之前没有 Git 仓库，也没有 API 可以创建它。仓库管理员需要做一次：
+
+1. 在 Settings、General、Features 中启用 Wikis，并勾选 *Restrict editing to collaborators only*。
+2. 在 Wiki 标签页里保存一个 `Home` 页面。
+
+在此之前，克隆步骤会失败并给出这条说明。之后重跑失败的运行，或者运行 `gh workflow run publish-wiki.yml --ref master`；任何一次运行都会发布 master 当前的最新提交。
+
+## 核实一次发布
+
+每次合并后，核实 wiki 的提交指向该次运行所发布的 SHA。保存下面的脚本，并把合并提交的 SHA 传给它，这个 SHA 可以用 `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid` 取得。只有该次合并恰好有一次发布运行、它成功了、并且 wiki 与运行记录一致时，脚本才不会以 1 退出（`exit 1`）：
+
+```bash
+set -euo pipefail
+merge_sha="$1"
+runs="$(gh run list --workflow=publish-wiki.yml --branch master --commit "$merge_sha" --limit 1 \
+  --json databaseId,conclusion --jq '.[] | "\(.databaseId) \(.conclusion)"')"
+if [ "$(printf '%s' "$runs" | grep -c .)" != 1 ]; then echo "no publish run for $merge_sha"; exit 1; fi
+read -r run conclusion <<<"$runs"
+if [ "$conclusion" != success ]; then echo "run $run concluded '$conclusion'"; exit 1; fi
+log="$(gh run view "$run" --log)"
+sha="$(grep -oE 'publishing [0-9a-f]{40}' <<<"$log" | tail -1 | cut -d' ' -f2 || true)"
+if [ -z "$sha" ]; then echo "run $run logged no publishing line"; exit 1; fi
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+git clone -q https://github.com/ForYouzi/apollo-tui.wiki.git "$tmp/wiki"
+subject="$(git -C "$tmp/wiki" log -1 --format=%s)"
+if [ "$subject" = "Publish wiki from ${sha:0:7}" ] || grep -qF "wiki already matches $sha" <<<"$log"; then
+  echo "wiki publishes $sha"
+else
+  echo "check: the wiki is at '$subject', but run $run published $sha"; exit 1
+fi
+```
+
+没有任何变化的运行会记录 `wiki already matches <sha>`，不会产生 wiki 提交。最后打开线上的 wiki，点一些有代表性的英文和中文链接与锚点。
