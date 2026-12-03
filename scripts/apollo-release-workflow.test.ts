@@ -269,6 +269,7 @@ esac
     const runs = load("ci").jobs.contracts.steps.map((s: any) => s.run).filter(Boolean);
     expect(runs).toContain("bun test scripts/apollo-release-workflow.test.ts");
     expect(runs).toContain("python3 scripts/agent_detection_manifest_check.py --require-published");
+    expect(runs).toContain("bash scripts/test-publish-wiki.sh");
   });
 
   test("run scripts never interpolate expressions", () => {

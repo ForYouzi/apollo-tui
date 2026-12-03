@@ -64,6 +64,8 @@ jobs:
       # The published agent-detection catalog (formerly the distribution workflow's check).
       - name: Published agent-detection catalog
         run: python3 scripts/agent_detection_manifest_check.py --require-published
+      - name: Wiki publisher
+        run: bash scripts/test-publish-wiki.sh
 
   check:
     name: check (${{ matrix.os }})
