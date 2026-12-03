@@ -576,6 +576,56 @@ check_keyboard_reorder() {
 if runs local; then check_keyboard_reorder local apollo_env_run; fi
 if runs remote; then check_keyboard_reorder remote remote_env_run --remote demo-host; fi
 
+# Last fixture: one active remote and one disabled, uniquely named machine.
+# Write only under the test XDG state root. Dev and release clients use
+# different catalog directories, so seed both rather than infer the build.
+check_keyboard_machine_fold() {
+    local appdir catalog marker deadline actual want
+    for appdir in herdr herdr-dev; do
+        catalog="$AE_STATE_HOME/$appdir/client/endpoints.json"
+        guard_path "$catalog"
+        [ ! -e "$catalog" ] || { not_ok machine 'unexpected pre-existing fixture catalog'; return; }
+        cat >"$catalog" <<'CATALOG'
+{"version":1,"ssh":[{"id":"0123456789abcdef0123456789abcdef","label":"Demo online","target":"demo-host","session":"default","enabled":true},{"id":"fedcba9876543210fedcba9876543210","label":"Lab off","target":"offline-host","session":"default","enabled":false}]}
+CATALOG
+    done
+    if ! remote_env_run "$STOCK_REAL" workspace create --label fold-child --cwd "$T/work" --no-focus >/dev/null; then
+        not_ok machine 'could not seed remote child'; return
+    fi
+    window fold "$APOLLO" || { not_ok machine 'federated window did not start'; return; }
+    if ! wait_for fold 'fold-child' 30; then
+        not_ok machine "remote child missing: $(screen_tail fold)"; close_window fold; return
+    fi
+    # The current local pane is the last local row in this fixture. Down
+    # selects the following online machine, not any of its workspace rows.
+    for marker in '▸' '▾'; do
+        tm send-keys -t "$SESSION:fold" C-b g
+        wait_for fold ' Go to ' 5 || { not_ok machine 'navigator did not open'; close_window fold; return; }
+        tm send-keys -t "$SESSION:fold" Down Space
+        want="$marker:0"; [ "$marker" = '▾' ] && want="$marker:1"
+        deadline=$(($(date +%s)+5))
+        while :; do
+            actual=$(set -o pipefail; cap fold | awk -F '│' 'NF>1 {
+                if ($1 ~ /▸ Demo online/) header="▸"; if ($1 ~ /▾ Demo online/) header="▾";
+                if (index($1,"fold-child")) child=1;
+            } / Go to / {nav=1} END {if (!nav && header) print header ":" (child+0)}') || actual='capture failed'
+            [ "$actual" = "$want" ] && break
+            if [ "$(date +%s)" -gt "$deadline" ]; then
+                not_ok machine "expected remote header and child $want, got $actual"; close_window fold; return
+            fi
+            sleep 0.1
+        done
+    done
+    # shellcheck disable=SC2016 # The pane shell, not the harness, must expand $HOME.
+    if [ "$(round_trip fold machine-still-local '$HOME' | sed -e $'s/\e\\]8;[^\e]*\e\\\\//g' -e 's/^ *//;s/ *$//')" = "machine-still-local $AE_HOME" ]; then
+        ok machine 'keyboard folded and unfolded remote children while input stayed on Local'
+    else
+        not_ok machine 'shell input did not round-trip on the original local machine'
+    fi
+    close_window fold
+}
+if runs local && runs remote; then check_keyboard_machine_fold; fi
+
 # --- step 6: nothing escaped into the outer sentinel or launchd -------------
 if changed=$(apollo_sentinel_check); then
     ok 6 "outer sentinel config.toml sha+mtime unchanged; no herdr.sock, tmux socket or new file in it"

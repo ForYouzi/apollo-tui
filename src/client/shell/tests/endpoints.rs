@@ -2110,6 +2110,199 @@ fn reconnecting_local_selection_still_reaches_the_runtime() {
 }
 
 #[test]
+fn navigator_space_folds_and_unfolds_a_remote_sidebar_section_without_activation() {
+    for status in [
+        ClientEndpointStatus::Online,
+        ClientEndpointStatus::Reconnecting,
+    ] {
+        let (mut state, remote) = state_with_remote();
+        state.config.apollo_ui = true;
+        state.set_endpoint_status(&remote, status);
+        state.compose(106, 30).unwrap();
+        for collapsed in [true, false] {
+            state.handle_input_bytes(b"\x02g");
+            // Starts on the focused local pane; the next row is the remote machine.
+            state.handle_input_bytes(b"\x1b[B");
+            assert!(
+                matches!(&state.overlay, Some(ClientShellOverlay::Navigator(n)) if matches!(&n.selected, Some(ClientNavigatorTarget::Machine { endpoint_id }) if endpoint_id == &remote))
+            );
+            let out = state.handle_input_bytes(b" ");
+            assert!(
+                out.repaint && out.actions.is_empty() && out.requests.is_empty() && !out.resize
+            );
+            assert!(state.overlay.is_none());
+            assert_eq!(state.active_endpoint_id, ClientEndpointId::Local);
+            assert_eq!(
+                state.snapshot.as_ref().unwrap().focused_pane_id.as_deref(),
+                Some("pane_1")
+            );
+            assert_eq!(state.collapsed_endpoints.contains(&remote), collapsed);
+            assert!(!state.collapsed_endpoints.contains(&ClientEndpointId::Local));
+            state.compose(106, 30).unwrap();
+            assert_eq!(
+                state
+                    .hits
+                    .workspaces
+                    .iter()
+                    .any(|hit| hit.endpoint_id == remote),
+                !collapsed
+            );
+        }
+    }
+}
+
+#[test]
+fn navigator_fold_local_preserves_remote_and_default_selection_matches_enter() {
+    let (mut state, remote) = state_with_remote();
+    state.config.apollo_ui = true;
+    state.compose(106, 30).unwrap();
+    state.handle_input_bytes(b"\x02g\x1b[A\x1b[A");
+    let out = state.handle_input_bytes(b" ");
+    assert!(out.actions.is_empty() && out.requests.is_empty());
+    assert!(state.collapsed_endpoints.contains(&ClientEndpointId::Local));
+    assert!(!state.collapsed_endpoints.contains(&remote));
+    assert!(state.overlay.is_none());
+    // With no explicit cursor, the normal default row is a pane, not a machine.
+    state.open_navigator_overlay();
+    let Some(ClientShellOverlay::Navigator(n)) = state.overlay.as_mut() else {
+        panic!("expected navigator")
+    };
+    n.selected = None;
+    state.handle_input_bytes(b" ");
+    assert!(state.overlay.is_some());
+    // A matching saved machine with no available children is instead the
+    // default highlighted machine row. Space must not activate or retry it.
+    let mut disabled = remote_profile();
+    disabled.enabled = false;
+    state.set_endpoint_catalog(&[disabled]);
+    let Some(ClientShellOverlay::Navigator(n)) = state.overlay.as_mut() else {
+        panic!("expected navigator")
+    };
+    n.query.insert("Build");
+    let out = state.handle_input_bytes(b" ");
+    assert!(out.repaint && out.actions.is_empty() && out.requests.is_empty());
+    assert!(state.overlay.is_none());
+    assert!(state.collapsed_endpoints.contains(&remote));
+    assert!(state.collapsed_endpoints.contains(&ClientEndpointId::Local));
+    assert_eq!(state.active_endpoint_id, ClientEndpointId::Local);
+}
+
+#[test]
+fn navigator_fold_stale_selection_does_not_fall_back_to_another_machine() {
+    for remove_selected in [true, false] {
+        let (mut state, selected_id) = state_with_remote();
+        state.config.apollo_ui = true;
+        let mut spare = remote_profile();
+        spare.id = ProfileId::parse("1123456789abcdef0123456789abcdef").unwrap();
+        spare.label = "Build spare".into();
+        spare.enabled = false;
+        let spare_id = ClientEndpointId::Ssh(spare.id.clone());
+        state.set_endpoint_catalog(&[remote_profile(), spare.clone()]);
+        state.compose(106, 30).unwrap();
+        state.handle_input_bytes(b"\x02g\x1b[B");
+        let stale = ClientNavigatorTarget::Machine {
+            endpoint_id: selected_id,
+        };
+        let Some(ClientShellOverlay::Navigator(n)) = state.overlay.as_mut() else {
+            panic!("expected navigator")
+        };
+        assert_eq!(n.selected.as_ref(), Some(&stale));
+        if remove_selected {
+            n.query.insert("Build");
+            state.set_endpoint_catalog(&[spare]);
+        } else {
+            n.query.insert("spare");
+        }
+        assert!(state.multi_endpoint_active());
+        let Some(ClientShellOverlay::Navigator(n)) = state.overlay.as_ref() else {
+            panic!("expected navigator")
+        };
+        let rows = render::client_navigator_rows(&state.endpoints, &state.active_endpoint_id, n);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].target,
+            ClientNavigatorTarget::Machine {
+                endpoint_id: spare_id.clone()
+            }
+        );
+        let out = state.handle_input_bytes(b" ");
+        assert!(out.requests.is_empty() && out.actions.is_empty());
+        assert!(state.collapsed_endpoints.is_empty());
+        let Some(ClientShellOverlay::Navigator(n)) = state.overlay.as_mut() else {
+            panic!("a stale selection dismissed the navigator")
+        };
+        assert_eq!(n.selected.as_ref(), Some(&stale));
+        // Control: when there is *no* explicit selection, the very same key
+        // folds the visible spare. An invalid explicit selection must not.
+        n.selected = None;
+        state.handle_input_bytes(b" ");
+        assert!(state.overlay.is_none());
+        assert_eq!(state.collapsed_endpoints, HashSet::from([spare_id]));
+        assert_eq!(state.active_endpoint_id, ClientEndpointId::Local);
+    }
+}
+
+#[test]
+fn navigator_fold_key_respects_search_stock_and_visibility() {
+    for case in [
+        "stock",
+        "workspace",
+        "pane",
+        "search",
+        "modified",
+        "single",
+        "compact",
+        "mobile",
+    ] {
+        let (mut state, remote) = state_with_remote();
+        state.config.apollo_ui = case != "stock";
+        state.sidebar_collapsed = case == "compact";
+        if case == "single" {
+            state.set_endpoint_catalog(&[]);
+        }
+        state
+            .compose(if case == "mobile" { 36 } else { 106 }, 30)
+            .unwrap();
+        state.handle_input_bytes(b"\x02g");
+        let Some(ClientShellOverlay::Navigator(n)) = state.overlay.as_mut() else {
+            panic!("expected navigator: {case}")
+        };
+        n.selected = Some(match case {
+            "workspace" => ClientNavigatorTarget::Workspace {
+                endpoint_id: remote.clone(),
+                workspace_id: "ws_1".into(),
+            },
+            "pane" => ClientNavigatorTarget::Pane {
+                endpoint_id: remote.clone(),
+                pane_id: "pane_1".into(),
+            },
+            _ => ClientNavigatorTarget::Machine {
+                endpoint_id: remote.clone(),
+            },
+        });
+        if case == "search" {
+            state.handle_input_bytes(b"/");
+        }
+        let out = if case == "modified" {
+            state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+                KeyCode::Char(' '),
+                KeyModifiers::ALT,
+            ))])
+        } else {
+            state.handle_input_bytes(b" ")
+        };
+        assert!(out.actions.is_empty() && out.requests.is_empty());
+        assert!(state.collapsed_endpoints.is_empty(), "{case}");
+        let Some(ClientShellOverlay::Navigator(n)) = state.overlay.as_ref() else {
+            panic!("{case} unexpectedly dismissed navigator")
+        };
+        if case == "search" {
+            assert_eq!(n.query.as_str(), " ");
+        }
+    }
+}
+
+#[test]
 fn machine_arrow_toggles_inactive_machine_without_switching() {
     for sidebar_collapsed in [false, true] {
         for status in [
