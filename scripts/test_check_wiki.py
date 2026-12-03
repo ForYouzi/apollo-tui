@@ -100,6 +100,8 @@ class CheckWikiTest(unittest.TestCase):
         ("Usage.md", PLAIN, "\t```\n[x](Home)", f"wiki/Usage.md:12: {SHAPE}"),
         ("Usage.md", PLAIN, "- ## hidden", f"wiki/Usage.md:12: {SHAPE}"),
         ("Usage.md", PLAIN, "- [h]: Gone", f"wiki/Usage.md:12: {SHAPE}"),
+        ("Usage.md", PLAIN, "-\t## English only", "wiki/Usage.md:12: tabs are not allowed"),
+        ("Usage.md", PLAIN, "Plain\ttext.", "wiki/Usage.md:12: tabs are not allowed"),
         ("Usage.md", PLAIN, "```\ncode\n  ```\n[x](Home)\n```", f"wiki/Usage.md:14: {SHAPE}"),
         ("Usage.md", PLAIN, "Run ``a`` now.", "wiki/Usage.md:12: multi-backtick code spans are not allowed"),
         ("Usage.md", PLAIN, "Run \\` [x](Gone) `b`.", "wiki/Usage.md:12: unbalanced code span"),

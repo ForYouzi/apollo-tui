@@ -5,7 +5,7 @@ or [text](http(s)/mailto URL), each resolving; images: ![alt](https://...) only.
 link titles, reference-style links and definitions, escaped brackets, blockquotes, indented headings,
 any line outside a fence that is not blank, an ATX heading, a list item, a two-space continuation, a
 table row or paragraph text at column 0 (so setext headings, thematic breaks and indented code too),
-multi-backtick or unbalanced code spans, raw HTML outside code (_Sidebar may use details/summary/b; the
+multi-backtick or unbalanced code spans, tabs, raw HTML outside code (_Sidebar may use details/summary/b; the
 GENERATED keybindings and pages markers are allowed). Navigation is generated, not parsed:
 _Sidebar.md whole, and each Home between its GENERATED pages markers under ## Pages / ## 页面;
 --write regenerates it. Prose-link completeness is best effort.
@@ -153,6 +153,8 @@ def check(root: Path) -> list[str]:
     for stem, page_lines in sorted(lines.items()):
         for n, line in prose(page_lines):
             where = f"wiki/{stem}.md:{n}"
+            if "\t" in line:
+                errors.append(f"{where}: tabs are not allowed")
             if not line_shape(line):
                 errors.append(f"{where}: unsupported line shape")
             # On the raw line: a code span must not hide what these rules look for.
