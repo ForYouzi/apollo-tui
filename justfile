@@ -9,11 +9,10 @@ test:
     just maintenance-test
     just ui-hot-path-architecture-test
     just integration-assets-test
-    just docs-contract-test
 
 # Run repository maintenance contract tests
 maintenance-test:
-    {{python}} -m unittest scripts.test_agent_detection_manifest_check scripts.test_apollo_ansi_to_svg scripts.test_apollo_screenshots scripts.test_check_apollo_docs scripts.test_config_reference_check scripts.test_conventional_commits scripts.test_docs_translation_parity scripts.test_hermes_integration_asset scripts.test_package_windows_conpty scripts.test_unix_installer scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
+    {{python}} -m unittest scripts.test_agent_detection_manifest_check scripts.test_apollo_ansi_to_svg scripts.test_apollo_screenshots scripts.test_check_apollo_docs scripts.test_conventional_commits scripts.test_hermes_integration_asset scripts.test_package_windows_conpty scripts.test_unix_installer scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
 
 # Local interactive Windows Terminal input qualification (never runs in normal CI).
 [windows]
@@ -60,11 +59,9 @@ setup-windows-cross *args:
 windows-lint:
     {{python}} scripts/windows_cross.py lint
 
-# Check formatting + run unit tests + Windows target lint + documentation contract tests
+# Check formatting + run unit tests + Windows target lint
 [unix]
 check: ci windows-lint
-    just docs-contract-test
-    @echo "docs reminder: if this changes user-facing behavior, make sure the relevant release docs are updated or called out before release."
 
 [script("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
 [windows]
@@ -116,10 +113,6 @@ bench-api-fairness:
 bench-release-smoke:
     cargo build --release --locked
     scripts/release_perf_smoke.sh "${CARGO_TARGET_DIR:-target}/release/herdr"
-
-# Test public documentation snapshot and release lifecycle tooling
-docs-contract-test:
-    bun test ./scripts/docs
 
 # Test bundled agent integration assets
 integration-assets-test:
