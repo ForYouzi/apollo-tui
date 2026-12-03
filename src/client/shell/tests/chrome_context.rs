@@ -378,6 +378,108 @@ fn context_menus_capture_stable_targets_and_route_actions() {
 }
 
 #[test]
+fn global_menu_keyboard_opens_without_a_launcher_and_reaches_release_notes() {
+    let mut cfg = Config::default();
+    cfg.ui.sidebar_start_collapsed = true;
+    cfg.ui.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, true));
+    let mut snap = snapshot();
+    snap.latest_release_notes_available = true;
+    snap.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
+        version: "0.9.5".into(),
+        body: "Notes from the server".into(),
+        preview: false,
+    });
+    state.set_snapshot(Box::new(snap));
+    state.set_pane_surface(surface());
+    state.compose(106, 30).expect("initial shell");
+    assert!(state.hits.global_launcher.is_empty());
+
+    let opened = state.handle_input_bytes(b"\x02\x1b[21~");
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::GlobalMenu(_))
+    ));
+    assert!(opened.repaint && opened.requests.is_empty() && opened.actions.is_empty());
+    let menu = state.compose(106, 30).expect("keyboard-opened menu");
+    assert!(frame_rows(&menu)
+        .iter()
+        .any(|row| row.contains("what's new")));
+    state.handle_input_bytes(b"\x1b");
+    assert!(state.overlay.is_none());
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    state.handle_input_bytes(b"\x02\x1b[21~");
+    state.handle_input_bytes(b"\x1b[B\x1b[B\x1b[B\r");
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::ReleaseNotes(_))
+    ));
+}
+
+#[test]
+fn global_menu_keyboard_is_an_apollo_only_unmodified_fallback() {
+    for (apollo, keys, chord, expect_detach) in [
+        (false, "", &b"\x02\x1b[21~"[..], false),
+        (true, "", &b"\x02\x1b[21;2~"[..], false),
+        (
+            true,
+            "[keys]\nprefix = 'ctrl+q'\ndetach = 'prefix+f10'",
+            &b"\x11\x1b[21~"[..],
+            true,
+        ),
+    ] {
+        let cfg: Config = toml::from_str(keys).expect("fixture config");
+        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, apollo));
+        state.set_snapshot(Box::new(snapshot()));
+        state.set_pane_surface(surface());
+        let outcome = state.handle_input_bytes(chord);
+        assert_eq!(outcome.detach, expect_detach);
+        assert!(outcome.requests.is_empty());
+        assert!(state.overlay.is_none());
+    }
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    for bare in [&b"\x1b[21~"[..], &b"\x1b[21;2~"[..]] {
+        let forwarded = state.handle_input_bytes(bare);
+        assert!(matches!(
+            forwarded.requests.as_slice(),
+            [ClientMessage::ClientShellPaneInput { .. }]
+        ));
+        assert!(state.overlay.is_none());
+    }
+}
+
+#[test]
+fn global_menu_keyboard_requires_a_snapshot_and_preserves_copy_mode() {
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+    state.mode = ClientShellMode::Prefix;
+    let before_attach = state.handle_input_bytes(b"\x1b[21~");
+    assert!(state.overlay.is_none() && before_attach.requests.is_empty());
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    state.set_snapshot(Box::new(snapshot()));
+    let mut pane = surface();
+    pane.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        offset_from_bottom: 0,
+        max_offset_from_bottom: 20,
+        viewport_rows: 2,
+    });
+    state.set_pane_surface(pane);
+    state.compose(106, 20).expect("initial shell");
+    assert!(state.enter_copy_mode(&mut ClientShellInput::default()));
+    state.handle_input_bytes(b"\x02\x1b[21~");
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::GlobalMenu(_))
+    ));
+    state.handle_input_bytes(b"\x1b");
+    assert!(state.overlay.is_none());
+    assert_eq!(state.mode, ClientShellMode::Copy);
+}
+
+#[test]
 fn global_menu_opens_from_sidebar_and_routes_client_actions() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot()));
