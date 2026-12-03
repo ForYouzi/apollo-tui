@@ -8,7 +8,7 @@
 
 [![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-tui?include_prereleases&label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-tui/releases) [![CI](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
 
-**[下载](https://github.com/ForYouzi/apollo-tui/releases)** · **[文档](https://herdr.dev/zh-cn/docs/)**
+**[下载](https://github.com/ForYouzi/apollo-tui/releases)** · **[文档](https://github.com/ForYouzi/apollo-tui/wiki/Home-zh-CN)**
 
 <sub>macOS（Apple 芯片与 Intel）· Linux x86_64 与 arm64</sub>
 
