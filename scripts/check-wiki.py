@@ -5,7 +5,7 @@ or [text](http(s)/mailto URL), each resolving; images: ![alt](https://...) only.
 link titles, reference-style links and definitions, escaped brackets, blockquotes, indented headings,
 any line outside a fence that is not blank, an ATX heading, a list item, a two-space continuation, a
 table row or paragraph text at column 0 (so setext headings, thematic breaks and indented code too),
-multi-backtick code spans, raw HTML outside code (_Sidebar may use details/summary/b; the
+multi-backtick or unbalanced code spans, raw HTML outside code (_Sidebar may use details/summary/b; the
 GENERATED keybindings and pages markers are allowed). Navigation is generated, not parsed:
 _Sidebar.md whole, and each Home between its GENERATED pages markers under ## Pages / ## 页面;
 --write regenerates it. Prose-link completeness is best effort.
@@ -164,9 +164,9 @@ def check(root: Path) -> list[str]:
                 errors.append(f"{where}: indented headings are not allowed")
             if "``" in line:
                 errors.append(f"{where}: multi-backtick code spans are not allowed")
-            # shortcut: code spans are paired within one line, so an escaped backtick or a span that closes on
-            # the next line can hide a link from the checks below; upgrade by rejecting a line with \` or an odd
-            # number of backticks, or by parsing CommonMark, if a broken wiki link ships that way.
+            # Code spans are paired within one line, so a span must open and close on the same line.
+            if "\\`" in line or line.count("`") % 2:
+                errors.append(f"{where}: unbalanced code span")
             text = re.sub(r"`[^`]*`", "", line)
             if DEFINITION.match(text):
                 errors.append(f"{where}: reference definitions are not allowed")
