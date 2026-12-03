@@ -92,6 +92,7 @@ class CheckWikiTest(unittest.TestCase):
         ("Home.md", "[Usage](Usage#start)", "\\[Usage](Usage#start)", "wiki/Home.md:3: escaped brackets are not allowed"),
         ("Usage.md", PLAIN, "Use `\\[` here.", "wiki/Usage.md:12: escaped brackets are not allowed"),
         ("Usage.md", PLAIN, "> [ref]: Missing", "wiki/Usage.md:12: blockquotes are not allowed"),
+        ("Usage.md", PLAIN, "  ## English-only section", "wiki/Usage.md:12: indented headings are not allowed"),
         ("Usage.md", PLAIN, "Run ``a`` now.", "wiki/Usage.md:12: multi-backtick code spans are not allowed"),
         ("_Sidebar.md", "](Usage-zh-CN)", "](https://example.com)", f"wiki/_Sidebar.md: {STALE}"),
         ("Home.md", "- [Usage](Usage)\n", "- [Usage](Usage#start)\n", f"wiki/Home.md: {STALE}"),

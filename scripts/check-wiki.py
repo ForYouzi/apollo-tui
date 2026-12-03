@@ -2,7 +2,7 @@
 """Validate wiki/ as a strict Markdown subset: flat English/-zh-CN pairs of regular files
 with equal heading-depth outlines. Links: [text](Page), [text](Page#anchor), [text](#anchor)
 or [text](http(s)/mailto URL), each resolving; images: ![alt](https://...) only. Rejected:
-link titles, reference-style links and definitions, escaped brackets, blockquotes,
+link titles, reference-style links and definitions, escaped brackets, blockquotes, indented headings,
 multi-backtick code spans, raw HTML outside code (_Sidebar may use details/summary/b; the
 GENERATED keybindings and pages markers are allowed). Navigation is generated, not parsed:
 _Sidebar.md whole, and each Home between its GENERATED pages markers under ## Pages / ## 页面;
@@ -136,6 +136,8 @@ def check(root: Path) -> list[str]:
                 errors.append(f"{where}: escaped brackets are not allowed")
             if re.match(r"\s{0,3}>", line):
                 errors.append(f"{where}: blockquotes are not allowed")
+            if re.match(r" {1,3}#", line):
+                errors.append(f"{where}: indented headings are not allowed")
             if "``" in line:
                 errors.append(f"{where}: multi-backtick code spans are not allowed")
             text = re.sub(r"`[^`]*`", "", line)
