@@ -179,7 +179,7 @@ class CheckWikiTest(unittest.TestCase):
         self.assertEqual(run_checker(self.root, "--write").returncode, 1)
         self.assertEqual((self.root / "outside.md").read_text(encoding="utf-8"), GOOD["Usage-zh-CN.md"])
 
-REQUIRED_PAGES = ["Home", "Wiki-Publication", "Install", "Usage", "Remote", "Configuration"]
+REQUIRED_PAGES = ["Home", "Wiki-Publication", "Install", "Usage", "Remote", "Configuration", "Keybindings"]
 
 def snake(name: str) -> str:
     return re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name).lower()
@@ -233,6 +233,15 @@ class RepositoryWikiTest(unittest.TestCase):
             rows = [dict(re.findall(r"^\| `(\w+)` \|.*\| ([^|]*?) \|$", part, re.M)) for part in text.split("\n## ")]
             for section, expected in ((2, keys), (3, style), (4, pill)):
                 self.assertEqual({k: rows[section].get(k) for k in expected}, expected, f"{page} section {section}")
+
+    def test_keybindings_pages_share_one_generated_table(self) -> None:
+        begin, end = "<!-- BEGIN GENERATED: keybindings -->", "<!-- END GENERATED: keybindings -->"
+        tables = []
+        for page in ("Keybindings.md", "Keybindings-zh-CN.md"):
+            text = self.read(page)
+            self.assertEqual((text.count(begin), text.count(end)), (1, 1), page)
+            tables.append(text.split(begin, 1)[1].split(end, 1)[0])
+        self.assertEqual(tables[0], tables[1])
 
 if __name__ == "__main__":
     unittest.main()

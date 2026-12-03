@@ -13,6 +13,7 @@ apollo 读取 herdr 的配置文件，在 macOS 和 Linux 上默认是 `~/.confi
 <!-- BEGIN GENERATED: pages -->
 - [配置](Configuration-zh-CN)
 - [安装](Install-zh-CN)
+- [快捷键](Keybindings-zh-CN)
 - [远程](Remote-zh-CN)
 - [用法](Usage-zh-CN)
 - [Wiki 发布](Wiki-Publication-zh-CN)
