@@ -3,6 +3,8 @@
 with equal heading-depth outlines. Links: [text](Page), [text](Page#anchor), [text](#anchor)
 or [text](http(s)/mailto URL), each resolving; images: ![alt](https://...) only. Rejected:
 link titles, reference-style links and definitions, escaped brackets, blockquotes, indented headings,
+any line outside a fence that is not blank, an ATX heading, a list item, a two-space continuation, a
+table row or paragraph text at column 0 (so setext headings, thematic breaks and indented code too),
 multi-backtick code spans, raw HTML outside code (_Sidebar may use details/summary/b; the
 GENERATED keybindings and pages markers are allowed). Navigation is generated, not parsed:
 _Sidebar.md whole, and each Home between its GENERATED pages markers under ## Pages / ## 页面;
@@ -20,10 +22,11 @@ BEGIN, END = "<!-- BEGIN GENERATED: pages -->", "<!-- END GENERATED: pages -->"
 PAGES_HEADING = {"Home": "Pages", "Home" + ZH: "页面"}
 STALE = "stale navigation; run python3 scripts/check-wiki.py --write"
 HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t#]*$")
-# shortcut: prose links are best effort (spec trade-off): a tab-indented ``` line still opens a fence and a
-# [ref]: definition inside a list item is not rejected, so a link hidden either way goes unchecked; upgrade
-# to a CommonMark parser if a broken wiki link ships that way.
-FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+FENCE = re.compile(r"^(`{3,}|~{3,})")
+INDENTED_FENCE = re.compile(r"^ {1,3}(`{3,}|~{3,})")
+LIST_ITEM = re.compile(r"(- |\d+\. )")
+BLOCK_START = re.compile(r"[ \t#>]|[-+*]( |$)|\d+[.)]( |$)|`{3,}|~{3,}|\[[^\]]+\]:")
+BREAK_OR_UNDERLINE = re.compile(r"[-=*_ \t]+")
 LINK = re.compile(r"(!?)\[([^\[\]]*)\]\(([^()]*)\)")
 DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]:")
 SIDEBAR_TAGS = re.compile(r"</?(?:details(?: open)?|summary|b)>")
@@ -31,21 +34,36 @@ MARKERS = re.compile(r"<!-- (?:BEGIN|END) GENERATED: (?:keybindings|pages) -->")
 RAW_HTML = re.compile(r"<[A-Za-z/!?]")
 
 def prose(lines):
-    """(line number, line) outside fenced code blocks. A backtick fence's info string has no backtick;
-    a closing fence is a bare run of the opening character, at least as long (CommonMark)."""
+    """(line number, line) outside fenced code blocks. Fences open and close only at column 0; a
+    backtick fence's info string has no backtick; a fence closes only on a bare run of its character,
+    at least as long. An indented fence line inside a fence, which CommonMark may take as the closer,
+    is yielded too, so the line-shape whitelist rejects it."""
     fence = ""
     for number, line in enumerate(lines, 1):
         marker = FENCE.match(line)
-        if marker and marker.group(1)[0] == "`" and "`" in line[marker.end():]:
-            marker = None
-        if marker:
-            run, rest = marker.group(1), line[marker.end():]
-            if not fence:
-                fence = run
-            elif run[0] == fence[0] and len(run) >= len(fence) and not rest.strip(" \t"):
+        if fence:
+            run = marker.group(1) if marker else ""
+            if run[:1] == fence[0] and len(run) >= len(fence) and not line[marker.end():].strip(" \t"):
                 fence = ""
-        elif not fence:
+            elif INDENTED_FENCE.match(line):
+                yield number, line
+        elif marker and not (marker.group(1)[0] == "`" and "`" in line[marker.end():]):
+            fence = marker.group(1)
+        else:
             yield number, line
+
+def text_shape(text: str) -> bool:
+    """Paragraph text: opens no other block and is not a setext underline or thematic break."""
+    return bool(text) and not BLOCK_START.match(text) and not BREAK_OR_UNDERLINE.fullmatch(text)
+
+def line_shape(line: str) -> bool:
+    """The line whitelist outside fences: blank, an ATX heading, a list item, a two-space list
+    continuation, a table row, or paragraph text, each starting at column 0."""
+    if not line.strip(" \t") or re.match(r"#{1,6} \S", line) or line.startswith("|"):
+        return True
+    if item := LIST_ITEM.match(line):
+        return text_shape(line[item.end():])
+    return text_shape(line[2:] if line.startswith("  ") else line)
 
 def headings(lines):
     return [(len(m.group(1)), m.group(2)) for _, line in prose(lines) if (m := HEADING.match(line))]
@@ -135,6 +153,8 @@ def check(root: Path) -> list[str]:
     for stem, page_lines in sorted(lines.items()):
         for n, line in prose(page_lines):
             where = f"wiki/{stem}.md:{n}"
+            if not line_shape(line):
+                errors.append(f"{where}: unsupported line shape")
             # On the raw line: a code span must not hide what these rules look for.
             if "\\[" in line or "\\]" in line:
                 errors.append(f"{where}: escaped brackets are not allowed")
@@ -144,6 +164,9 @@ def check(root: Path) -> list[str]:
                 errors.append(f"{where}: indented headings are not allowed")
             if "``" in line:
                 errors.append(f"{where}: multi-backtick code spans are not allowed")
+            # shortcut: code spans are paired within one line, so an escaped backtick or a span that closes on
+            # the next line can hide a link from the checks below; upgrade by rejecting a line with \` or an odd
+            # number of backticks, or by parsing CommonMark, if a broken wiki link ships that way.
             text = re.sub(r"`[^`]*`", "", line)
             if DEFINITION.match(text):
                 errors.append(f"{where}: reference definitions are not allowed")

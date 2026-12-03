@@ -68,6 +68,7 @@ class CheckWikiTest(unittest.TestCase):
 
     TARGET = "link target must be a bare page, #anchor or URL (no title)"
     HTML = "raw HTML is not allowed outside code"
+    SHAPE = "unsupported line shape"
     CASES = (  # (page, old, new, expected message)
         ("Usage-zh-CN.md", "## 开始", "### 开始", "wiki/Usage.md: heading outline [1, 2] differs from wiki/Usage-zh-CN.md [1, 3]"),
         ("Usage.md", "](Home)", "](Gone)", "wiki/Usage.md:10: broken link Gone"),
@@ -93,6 +94,13 @@ class CheckWikiTest(unittest.TestCase):
         ("Usage.md", PLAIN, "Use `\\[` here.", "wiki/Usage.md:12: escaped brackets are not allowed"),
         ("Usage.md", PLAIN, "> [ref]: Missing", "wiki/Usage.md:12: blockquotes are not allowed"),
         ("Usage.md", PLAIN, "  ## English-only section", "wiki/Usage.md:12: indented headings are not allowed"),
+        ("Usage.md", PLAIN, "English only\n---", f"wiki/Usage.md:13: {SHAPE}"),
+        ("Usage.md", PLAIN, "***", f"wiki/Usage.md:12: {SHAPE}"),
+        ("Usage.md", PLAIN, "    [x](Home)", f"wiki/Usage.md:12: {SHAPE}"),
+        ("Usage.md", PLAIN, "\t```\n[x](Home)", f"wiki/Usage.md:12: {SHAPE}"),
+        ("Usage.md", PLAIN, "- ## hidden", f"wiki/Usage.md:12: {SHAPE}"),
+        ("Usage.md", PLAIN, "- [h]: Gone", f"wiki/Usage.md:12: {SHAPE}"),
+        ("Usage.md", PLAIN, "```\ncode\n  ```\n[x](Home)\n```", f"wiki/Usage.md:14: {SHAPE}"),
         ("Usage.md", PLAIN, "Run ``a`` now.", "wiki/Usage.md:12: multi-backtick code spans are not allowed"),
         ("_Sidebar.md", "](Usage-zh-CN)", "](https://example.com)", f"wiki/_Sidebar.md: {STALE}"),
         ("Home.md", "- [Usage](Usage)\n", "- [Usage](Usage#start)\n", f"wiki/Home.md: {STALE}"),
@@ -110,6 +118,15 @@ class CheckWikiTest(unittest.TestCase):
         self.mutate("Usage.md", PLAIN, "```x```\n[x](Gone)")
         self.assert_fails("wiki/Usage.md:12: multi-backtick code spans are not allowed")
         self.assert_fails("wiki/Usage.md:13: broken link Gone")
+
+    def test_tab_indented_closing_fence_is_code(self) -> None:
+        self.mutate("Usage.md", PLAIN, "```\ncode\n\t```\n```\n[x](Gone)")
+        self.assert_fails("wiki/Usage.md:16: broken link Gone")
+
+    def test_two_space_list_continuation_passes(self) -> None:
+        self.mutate("Usage.md", PLAIN, "- item\n  continued, see [Home](Home)")
+        result = run_checker(self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_repeated_headings_take_the_next_free_suffix(self) -> None:
         self.write("Usage.md", GOOD["Usage.md"] + "\n## Start-1\n\n## Start\n")
