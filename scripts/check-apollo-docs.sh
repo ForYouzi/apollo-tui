@@ -3,12 +3,12 @@
 #
 #   sh scripts/check-apollo-docs.sh [root=the repo]
 #
-# Fails, naming each problem, when a README (README.md, README.zh-CN.md and
-# their docs/next copies):
+# Fails, naming each problem, when README.md or README.zh-CN.md:
 # - is missing, or lacks link_detect, [apollo.ui.tab_style.active],
-#   host_hyperlinks or `apollo --remote`;
+#   host_hyperlinks, `apollo --remote` or its locale's wiki link;
+# - lacks its exact credit sentence, has it twice, or has another herdr.dev docs link;
 # - names a local image (`src="..."` or `![...](...)`) that does not exist
-#   (from the root: docs/next READMEs are promoted to the root at release);
+#   (paths resolve from the repo root);
 # - holds a video or animation: user-attachments/assets, <video, or a
 #   .mp4/.webm/.mov/.gif path.
 # Also fails when assets/logo.png is not the Apollo icon (the SHA-256 of
@@ -17,7 +17,8 @@
 set -u
 
 LOGO_SHA256=4a269394bc21a1da3e626f94727ec953f9a1a6c5f99a2c5e33f39529bf5335de
-READMES="README.md README.zh-CN.md docs/next/README.md docs/next/README.zh-CN.md"
+READMES="README.md README.zh-CN.md"
+WIKI=https://github.com/ForYouzi/apollo-tui/wiki
 
 ROOT=${1:-$(cd "$(dirname "$0")/.." && pwd -P)}
 cd "$ROOT" || { echo "docs gate: no such root: $ROOT" >&2; exit 2; }
@@ -54,8 +55,20 @@ for readme in $READMES; do
     for term in link_detect '[apollo.ui.tab_style.active]' host_hyperlinks 'apollo --remote'; do
         grep -qF -- "$term" "$readme" || problem "$readme: README lacks $term"
     done
-    # Root-relative for all four: release CI copies docs/next/README*.md
-    # over the root READMEs (scripts/docs/versions.mjs).
+    case $readme in
+        README.zh-CN.md) wiki="$WIKI/Home-zh-CN"
+            credit='apollo 没有改动的部分，请阅读 [herdr 文档](https://herdr.dev/zh-cn/docs/)。' ;;
+        *) wiki="$WIKI"
+            credit='Read the [herdr docs](https://herdr.dev/docs/) for everything apollo does not change.' ;;
+    esac
+    grep -qF "($wiki)" "$readme" || problem "$readme: README lacks the wiki link $wiki"
+    # The one herdr.dev docs link is the exact credit sentence (AGENTS.md, Apollo fork: Docs).
+    credits=$(( $(grep -oF -- "$credit" "$readme" | wc -l) ))
+    docs_links=$(( $(grep -oE 'herdr\.dev/([a-z-]+/)?docs' "$readme" | wc -l) ))
+    if [ "$credits" -ne 1 ] || [ "$docs_links" -ne 1 ]; then
+        problem "$readme: needs the exact credit sentence once and no other herdr.dev docs link"
+    fi
+    # Image paths resolve from the repo root.
     for image in $(images "$readme"); do
         [ -f "$image" ] || problem "$readme: missing image $image"
     done

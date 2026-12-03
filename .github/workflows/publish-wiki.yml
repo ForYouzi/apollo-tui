@@ -1,0 +1,55 @@
+name: Publish wiki
+# wiki/ is the only documentation source; each push to master mirrors it to the GitHub
+# wiki and overwrites browser edits. See wiki/Wiki-Publication.md.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+# Only master runs share the queue; a skipped dispatch from another ref gets its own group.
+concurrency:
+  group: publish-wiki-${{ github.ref == 'refs/heads/master' && 'master' || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    # A dispatch from any other ref is skipped, never published.
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # Reconcile: every run, including a rerun of an old one, publishes master's current tip.
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: master
+          persist-credentials: false
+      - name: Check wiki
+        run: python3 scripts/check-wiki.py
+      # The token travels only in a per-process header: never in a URL or .git/config.
+      - name: Clone wiki repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          if ! git clone "https://github.com/${GITHUB_REPOSITORY}.wiki.git" wiki-repo; then
+            echo "::error::Cannot clone ${GITHUB_REPOSITORY}.wiki.git. A GitHub wiki has no Git repository until its first page exists: create the Home page once in the web UI (Wiki tab), then rerun. See wiki/Wiki-Publication.md."
+            exit 1
+          fi
+      - name: Build wiki mirror
+        id: mirror
+        run: |
+          echo "publishing $(git rev-parse HEAD)"
+          scripts/publish-wiki.sh wiki wiki-repo "$(git rev-parse HEAD)"
+      - name: Push wiki mirror
+        if: steps.mirror.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git -C wiki-repo push origin HEAD:master
