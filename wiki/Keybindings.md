@@ -12,6 +12,10 @@ With the prefix, `F7` opens the focused workspace menu, `F8` the focused tab men
 
 To move the focused workspace one place earlier or later without switching focus, press the prefix, then `Shift+Up` or `Shift+Down`. A parent and its linked worktrees move together. A linked child cannot be moved on its own. At either end of the list the workspace stays put. Configured bindings take precedence.
 
+## Copy mode
+
+Press the prefix, then `[` (the default copy-mode binding). Move the cursor onto a web link with the arrows and press `o` to open it. This keeps copy mode active. Holding `o` opens the link only once; move the cursor before opening it again. While typing a search, `o` is just text.
+
 ## Over --remote
 
 With `apollo --remote <host>`, `--remote-keybindings local` (the default) keeps the keybindings from your local config, and `--remote-keybindings server` uses the remote server's. See [Remote](Remote#keybindings).

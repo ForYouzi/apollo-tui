@@ -255,8 +255,7 @@ impl ClientShellState {
             None,
             self.endpoint_error.as_deref(),
             false,
-            &self.config.keybinds,
-            &self.config.palette,
+            &self.config,
         );
         if let Some(notice) = &self.visible_endpoint_notice {
             self.hits.notification_toast = endpoint_notices::render_notice(
@@ -472,8 +471,7 @@ impl ClientShellState {
                 self.copy_mode.as_ref(),
                 self.endpoint_error.as_deref(),
                 snapshot.update_available.is_some(),
-                &self.config.keybinds,
-                &self.config.palette,
+                &self.config,
             )
         };
         if mode_bar == Some(layout.tab_bar) {
@@ -810,6 +808,8 @@ impl ClientShellState {
             self.hits.pane_splits.clear();
             self.hits.popup = None;
         }
+        self.hits.copy_link_surface = (self.config.apollo_ui && self.mode == ClientShellMode::Copy)
+            .then_some(surface.surface_revision);
         self.hits.link_covered = occlusion.regions_since(link_chrome_mark).to_vec();
         if self.hits.popup.is_none() {
             self.hits.link_popup = None;
@@ -819,7 +819,10 @@ impl ClientShellState {
     }
 }
 
-fn client_copy_surface_coherent(copy_mode: Option<&ClientCopyModeState>, hit: &PaneHit) -> bool {
+pub(super) fn client_copy_surface_coherent(
+    copy_mode: Option<&ClientCopyModeState>,
+    hit: &PaneHit,
+) -> bool {
     copy_mode
         .filter(|copy_mode| copy_mode.pane_id == hit.pane_id)
         .is_none_or(|copy_mode| {

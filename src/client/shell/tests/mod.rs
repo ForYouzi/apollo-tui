@@ -266,6 +266,7 @@ mod input_conformance;
 mod input_domain;
 mod keybindings_settings;
 mod keyboard_context;
+mod keyboard_link;
 mod keyboard_reorder;
 mod link_hover;
 mod mobile;

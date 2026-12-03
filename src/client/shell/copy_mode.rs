@@ -96,6 +96,7 @@ impl ClientShellState {
             search_current_global: None,
             search_generation: 0,
             copy_after_search: false,
+            link_open_latched: false,
         });
         self.mode = ClientShellMode::Copy;
         true
@@ -108,6 +109,24 @@ impl ClientShellState {
     ) {
         if self.route_copy_search_prompt_key(key, outcome) {
             return;
+        }
+        if self.config.apollo_ui {
+            if key.code == KeyCode::Char('o') && key.modifiers.is_empty() {
+                // Legacy VT sends held letters as plain presses. Only another
+                // copy-mode key (or a new copy session) rearms this action.
+                if key.kind == crossterm::event::KeyEventKind::Press
+                    && self
+                        .copy_mode
+                        .as_ref()
+                        .is_some_and(|copy| !copy.link_open_latched)
+                {
+                    self.open_copy_link(outcome);
+                }
+                return;
+            }
+            if let Some(copy) = self.copy_mode.as_mut() {
+                copy.link_open_latched = false;
+            }
         }
         match key.code {
             KeyCode::Esc => {
