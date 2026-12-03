@@ -27,7 +27,7 @@ Other server commands, such as `apollo server stop`, pass through to the running
 - `{zoom}`: `tab_zoom_text` on a zoomed tab, else nothing. A template without `{zoom}` gets it appended at the end;
 - `{status}`: `!` when the tab's agent is blocked, `*` while it works, a space otherwise.
 
-Without `tab_label`, tabs keep the stock herdr label.
+Without `tab_label`, tabs keep the stock herdr label. See [Configuration](Configuration) for every tab key.
 
 ## Links
 
@@ -51,4 +51,4 @@ Before sending, apollo asks the server which programs run in the pane. Nothing i
 
 Stock herdr reports the `[apollo]` table as an unknown section. When that is its only complaint about `config.toml` and apollo reads the table cleanly, apollo shows the same banner with the note `[apollo] is apollo's section; stock herdr ignores it`. Remote client processes do not add the note.
 
-A bad `[apollo]` value falls back to apollo's defaults on its own, with an `invalid apollo config` warning; every stock setting is kept.
+A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo config` warning: at startup apollo uses its defaults, on a live reload it keeps its current settings. Every stock setting is kept.

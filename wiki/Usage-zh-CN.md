@@ -27,7 +27,7 @@ apollo 从不运行、替换或交接服务器。它会拒绝下列命令，告�
 - `{zoom}`：标签页被放大时为 `tab_zoom_text`，否则为空。模板里没有 `{zoom}` 时，它会被追加到末尾；
 - `{status}`：标签页的智能体被阻塞时为 `!`，工作中为 `*`，其他情况为一个空格。
 
-不设置 `tab_label` 时，标签页沿用原版 herdr 的标签。
+不设置 `tab_label` 时，标签页沿用原版 herdr 的标签。所有标签页相关的键见[配置](Configuration-zh-CN)。
 
 ## 链接
 
@@ -51,4 +51,4 @@ apollo 从不运行、替换或交接服务器。它会拒绝下列命令，告�
 
 原版 herdr 会把 `[apollo]` 表报告为未知配置段。如果这是它对 `config.toml` 唯一的意见，而且 apollo 能正常读取这个表，apollo 会显示同样的提示条，并加上说明 `[apollo] is apollo's section; stock herdr ignores it`。远程客户端进程不会加这条说明。
 
-`[apollo]` 里的错误值只让 apollo 自己的设置回退为默认值，并给出 `invalid apollo config` 警告；原版的所有设置都会保留。
+`[apollo]` 里的错误值只影响 apollo 自己的设置，并给出 `invalid apollo config` 警告：启动时 apollo 使用默认值，实时重载时保留当前设置。原版的所有设置都会保留。

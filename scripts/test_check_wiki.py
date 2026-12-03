@@ -179,7 +179,10 @@ class CheckWikiTest(unittest.TestCase):
         self.assertEqual(run_checker(self.root, "--write").returncode, 1)
         self.assertEqual((self.root / "outside.md").read_text(encoding="utf-8"), GOOD["Usage-zh-CN.md"])
 
-REQUIRED_PAGES = ["Home", "Wiki-Publication", "Install", "Usage", "Remote"]
+REQUIRED_PAGES = ["Home", "Wiki-Publication", "Install", "Usage", "Remote", "Configuration"]
+
+def snake(name: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name).lower()
 
 class RepositoryWikiTest(unittest.TestCase):
     def read(self, name: str) -> str:
@@ -199,6 +202,37 @@ class RepositoryWikiTest(unittest.TestCase):
         self.assertTrue(chinese, "the Chinese section must be a folded <details>")
         self.assertEqual([t for t in re.findall(r"\]\(([^)]+)\)", english) if t.endswith(ZH)], [])
         self.assertEqual([t for t in re.findall(r"\]\(([^)]+)\)", chinese) if not t.endswith(ZH)], [])
+
+    def test_configuration_documents_every_key_value_and_default(self) -> None:
+        source = (PROJECT_ROOT / "src/config/apollo.rs").read_text(encoding="utf-8")
+        pills = (PROJECT_ROOT / "src/client/shell/pills.rs").read_text(encoding="utf-8")
+        block = lambda kind, name: re.search(rf"pub {kind} {name} \{{(.*?)\n\}}", source, re.S).group(1)
+        fields = lambda struct: dict(re.findall(r"pub (\w+): (.+),", block("struct", struct)))
+        names = {"type"}
+        for struct in ("ApolloUiConfig", "ApolloTabStyles", "ApolloTabStyle", "ApolloPillConfig"):
+            names |= set(fields(struct)) - {"kind"}
+        for enum in ("HostHyperlinksConfig", "HostCwdConfig", "LinkDetectConfig", "ApolloPillKind"):
+            names |= {snake(v) for v in re.findall(r"^\s+([A-Z]\w*),", block("enum", enum), re.M)}
+        keys = {}
+        body = re.search(r"impl Default for ApolloUiConfig \{(.*?)\n\}", source, re.S).group(1)
+        for key, expr in re.findall(r"^\s+(\w+): (.+),$", body, re.M):
+            if m := re.fullmatch(r"(\w+Config)::default\(\)", expr):
+                keys[key] = '`"%s"`' % snake(re.search(r"#\[default\]\s*(\w+)", block("enum", m.group(1))).group(1))
+            elif m := re.fullmatch(r'"(.*)"\.to_string\(\)', expr):
+                keys[key] = f'`"{m.group(1)}"`'
+            else:
+                keys[key] = f"`{expr}`" if expr in ("true", "false") else "—"
+        style = {f: "—" for f, ty in fields("ApolloTabStyle").items() if ty.startswith("Option<")}
+        pill = {f: "—" for f, ty in fields("ApolloPillConfig").items() if ty.startswith("Option<")}
+        pill["format"] = '`"%s"`' % re.search(r'DEFAULT_DATETIME_FORMAT: &str = "([^"]+)"', pills).group(1)
+        self.assertEqual(fields("ApolloPillConfig")["pad"], "i64")
+        pill["pad"] = "`0`"
+        for page in ("Configuration.md", "Configuration-zh-CN.md"):
+            text = self.read(page)
+            self.assertEqual(sorted(n for n in names if not re.search(rf'`"?{n}"?`', text)), [], page)
+            rows = [dict(re.findall(r"^\| `(\w+)` \|.*\| ([^|]*?) \|$", part, re.M)) for part in text.split("\n## ")]
+            for section, expected in ((2, keys), (3, style), (4, pill)):
+                self.assertEqual({k: rows[section].get(k) for k in expected}, expected, f"{page} section {section}")
 
 if __name__ == "__main__":
     unittest.main()

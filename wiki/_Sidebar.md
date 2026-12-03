@@ -2,6 +2,7 @@
 <summary><b>English</b></summary>
 
 - [Apollo TUI](Home)
+- [Configuration](Configuration)
 - [Install](Install)
 - [Remote](Remote)
 - [Usage](Usage)
@@ -13,6 +14,7 @@
 <summary><b>简体中文</b></summary>
 
 - [Apollo TUI](Home-zh-CN)
+- [配置](Configuration-zh-CN)
 - [安装](Install-zh-CN)
 - [远程](Remote-zh-CN)
 - [用法](Usage-zh-CN)
