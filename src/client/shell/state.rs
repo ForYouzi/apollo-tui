@@ -95,6 +95,8 @@ pub(super) enum ClientMobileTarget {
 
 #[derive(Default)]
 pub(super) struct ShellHitMap {
+    /// Surface revision used to compose the copy cursor and its chrome occlusion.
+    pub(super) copy_link_surface: Option<u64>,
     pub(super) machines: Vec<MachineHit>,
     pub(super) workspaces: Vec<WorkspaceHit>,
     pub(super) workspace_body: Rect,
@@ -673,6 +675,7 @@ pub(super) enum PendingEndpointKind {
         absolute_row: u32,
         generation: u64,
     },
+    CopyLink(super::copy_link::CopyLinkTarget),
     PaneLinkResolve {
         target: super::link_hover::LinkHoverTarget,
     },
@@ -875,6 +878,7 @@ pub(super) struct ClientCopyModeState {
     pub(super) search_current_global: Option<u64>,
     pub(super) search_generation: u64,
     pub(super) copy_after_search: bool,
+    pub(super) link_open_latched: bool,
 }
 
 pub(crate) struct ClientShellState {

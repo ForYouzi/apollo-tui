@@ -106,6 +106,21 @@ echo "onboarding = false" >"$RHOME/.config/herdr/config.toml"
 echo "PS1='\$ '" >"$AE_HOME/.profile"
 echo "PS1='\$ '" >"$RHOME/.profile"
 
+# Intercept OS URL openers on both sides of the simulated SSH connection.
+# Emit a receipt only; no fixture link reaches a browser or the network.
+for launcher in open xdg-open; do
+    guard_path "$T/fakebin/$launcher"
+    guard_path "$T/rbin/$launcher"
+    cat >"$T/fakebin/$launcher" <<EOF
+#!/bin/sh
+[ "\$#" -eq 1 ] || exit 2
+printf '%s\n' "\$1" >>'$T/keyboard-links.log'
+EOF
+    chmod +x "$T/fakebin/$launcher" || die 'cannot install test URL opener'
+    cp "$T/fakebin/$launcher" "$T/rbin/$launcher" || die 'cannot install remote test URL opener'
+done
+guard_path "$T/keyboard-links.log"
+
 # The link URL must not be typed into the pane, or plain-URL detection would
 # wrap the typed text and hide a missing OSC 8 passthrough.
 printf '%s\n' "printf '\\033]8;;https://linked.example\\033\\\\linked\\033]8;;\\033\\\\\\n'" \
@@ -304,6 +319,27 @@ check_keyboard_menu() {
     done
 }
 
+# Put a known URL immediately above the shell prompt. Split its literal so
+# that matching it proves the command output, not the echoed keystrokes.
+check_keyboard_link() {
+    local win=$1 url="https://link.example/$1" deadline
+    : >"$T/keyboard-links.log"
+    tm send-keys -t "$SESSION:$win" -l "printf '\n%s%s\n' 'https://link.' 'example/$win'"
+    tm send-keys -t "$SESSION:$win" Enter
+    wait_for "$win" "https://link\.example/$win" 5 || { not_ok link "$win: URL not painted"; return; }
+    tm send-keys -t "$SESSION:$win" C-b '['
+    wait_for "$win" ' COPY ' 5 || { not_ok link "$win: copy mode not painted"; return; }
+    tm send-keys -t "$SESSION:$win" Up Home o
+    deadline=$(($(date +%s) + 5))
+    while [ "$(date +%s)" -le "$deadline" ] && [ ! -s "$T/keyboard-links.log" ]; do sleep 0.1; done
+    if [ "$(cat "$T/keyboard-links.log")" = "$url" ]; then
+        ok link "$win: copy-cursor shortcut handed the exact URL to the fake opener"
+    else
+        not_ok link "$win: copy-cursor shortcut did not hand the exact URL to the fake opener"
+    fi
+    tm send-keys -t "$SESSION:$win" q
+}
+
 # --- step 2: apollo attaches, shows the label, round-trips -------------------
 if runs local; then
     window local "$APOLLO"
@@ -323,6 +359,7 @@ if runs local; then
         not_ok 2 "apollo drew no tab row: $(screen_tail local)"
     fi
     check_keyboard_menu local
+    check_keyboard_link local
     close_window local
 
     # --- latency: start to first tab row, same server -----------------------
@@ -377,6 +414,7 @@ if runs remote; then
         not_ok 3 "apollo --remote drew no tab row: $(screen_tail remote)"
     fi
     check_keyboard_menu remote
+    check_keyboard_link remote
     close_window remote
 fi
 

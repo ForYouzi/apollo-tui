@@ -35,9 +35,9 @@ pub(super) fn render_mode_bar(
     copy_mode: Option<&ClientCopyModeState>,
     endpoint_error: Option<&str>,
     update_available: bool,
-    keybinds: &LiveKeybindConfig,
-    palette: &Palette,
+    config: &ClientShellConfig,
 ) -> Option<Rect> {
+    let (keybinds, palette) = (&config.keybinds, &config.palette);
     if (mode == ClientShellMode::Terminal && endpoint_error.is_none()) || pane_area.is_empty() {
         return None;
     }
@@ -188,9 +188,11 @@ pub(super) fn render_mode_bar(
                         (format!(" {select}  "), base),
                         ("y/enter".to_owned(), key),
                         (" copy  ".to_owned(), base),
-                        (exit_keys.to_owned(), key),
-                        (exit_label.to_owned(), base),
                     ]);
+                    if config.apollo_ui {
+                        segments.extend([("o".to_owned(), key), (" open link  ".to_owned(), base)]);
+                    }
+                    segments.extend([(exit_keys.to_owned(), key), (exit_label.to_owned(), base)]);
                 }
             }
             ClientShellMode::Terminal => unreachable!(),
