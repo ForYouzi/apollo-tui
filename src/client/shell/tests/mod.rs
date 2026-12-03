@@ -265,6 +265,7 @@ mod input_conformance;
 #[path = "input.rs"]
 mod input_domain;
 mod keybindings_settings;
+mod keyboard_context;
 mod link_hover;
 mod mobile;
 mod mouse_selection;

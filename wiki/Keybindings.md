@@ -8,6 +8,8 @@ apollo uses herdr's keybindings: they live in the `[keys]` table of herdr's `con
 
 In apollo, press the prefix, then `F10`, to open the global menu even with the sidebar hidden. Use the arrow keys to select, `Enter` to open, or `Esc` to close. Choose `what's new` to read release notes when the server provides them (`update ready` when an update is available). If your config already binds `prefix+F10`, that binding wins. Without the prefix, `F10` keeps its normal behavior.
 
+With the prefix, `F7` opens the focused workspace menu, `F8` the focused tab menu, and `F9` the focused pane menu. They are the same menus as right-click: use `Up` or `Down` to choose, `Enter` to activate, and `Esc` to cancel. A configured binding takes precedence over any of these shortcuts.
+
 ## Over --remote
 
 With `apollo --remote <host>`, `--remote-keybindings local` (the default) keeps the keybindings from your local config, and `--remote-keybindings server` uses the remote server's. See [Remote](Remote#keybindings).

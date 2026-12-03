@@ -8,6 +8,8 @@ apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[ke
 
 在 apollo 中，先按前缀键，再按 `F10`，即可打开全局菜单，即使侧边栏已隐藏也可以。用方向键选择，按 `Enter` 打开，按 `Esc` 关闭。服务器提供发行说明时，选择 `what's new` 即可查看；有更新时该项显示为 `update ready`。如果配置已绑定 `prefix+F10`，则优先使用配置中的操作。单独按 `F10` 不受影响。
 
+按前缀键后，`F7` 打开当前工作区的菜单，`F8` 打开当前标签页的菜单，`F9` 打开当前窗格的菜单。这些菜单与右键菜单相同：用 `Up` 或 `Down` 选择，按 `Enter` 执行，按 `Esc` 取消。如果配置中已绑定这些组合键，则优先执行配置中的操作。
+
 ## 通过 --remote 连接时
 
 使用 `apollo --remote <host>` 时，`--remote-keybindings local`（默认）沿用你本地配置里的快捷键，`--remote-keybindings server` 改用远程服务器的快捷键。参见[远程](Remote-zh-CN#快捷键)。

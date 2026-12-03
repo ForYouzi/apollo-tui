@@ -84,6 +84,58 @@ impl ClientContextMenuOverlay {
 }
 
 impl ClientShellState {
+    // Use snapshot identity to choose the target; the hit map only positions the menu.
+    pub(super) fn open_focused_context_menu(&mut self, function_key: u8) {
+        if !self.endpoint_is_online(&self.active_endpoint_id) {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        match function_key {
+            7 => {
+                let Some(id) = snapshot.focused_workspace_id.as_ref() else {
+                    return;
+                };
+                let anchor = self
+                    .hits
+                    .workspaces
+                    .iter()
+                    .find(|h| h.endpoint_id == self.active_endpoint_id && &h.workspace_id == id)
+                    .map(|h| h.rect)
+                    .unwrap_or_default();
+                self.open_workspace_context_menu(id.clone(), anchor.x, anchor.y);
+            }
+            8 => {
+                let Some(id) = snapshot.focused_tab_id.as_ref() else {
+                    return;
+                };
+                let anchor = self
+                    .hits
+                    .tabs
+                    .iter()
+                    .find(|(_, tab_id)| tab_id == id)
+                    .map(|(r, _)| *r)
+                    .unwrap_or_default();
+                self.open_tab_context_menu(id.clone(), anchor.x, anchor.y);
+            }
+            9 => {
+                let Some(id) = snapshot.focused_pane_id.as_ref() else {
+                    return;
+                };
+                let anchor = self
+                    .hits
+                    .panes
+                    .iter()
+                    .find(|h| !h.popup && &h.pane_id == id)
+                    .map(|h| h.rect)
+                    .unwrap_or_default();
+                self.open_pane_context_menu(id.clone(), anchor.x, anchor.y);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn open_workspace_context_menu(&mut self, workspace_id: String, x: u16, y: u16) {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
