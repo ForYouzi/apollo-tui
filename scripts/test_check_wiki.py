@@ -267,7 +267,8 @@ class RepositoryWikiTest(unittest.TestCase):
         for page in ("Wiki-Publication.md", "Wiki-Publication-zh-CN.md"):
             for needle in ("`Home`", "Restrict editing to collaborators only", "ref: master",
                            "gh run list --workflow=publish-wiki.yml", '--event push --commit "$merge_sha"',
-                           "apollo-tui.wiki.git", 'git show "$merge_sha":wiki/', "cmp -s", "exit 1"):
+                           "apollo-tui.wiki.git", 'git show "$merge_sha":wiki/', "-maxdepth 1 -type f -name '*.md'",
+                           "cmp -s", "exit 1"):
                 self.assertIn(needle, self.read(page), page)
 
 if __name__ == "__main__":

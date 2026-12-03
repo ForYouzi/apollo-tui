@@ -65,7 +65,7 @@ GitHub wiki 在有第一个页面之前没有 Git 仓库，也没有 API 可以�
 
 ## 核实一次发布
 
-每次合并后，用这次合并核对线上的 wiki。在仓库的最新克隆里运行下面的脚本，并把合并提交的 SHA 传给它，这个 SHA 可以用 `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid` 取得。它选取这次合并的推送所触发的发布运行，而不是之后的手动触发；只有该运行成功、并且合并时 `wiki/*.md` 的每个页面都与线上 wiki 里的副本逐字节相同时，脚本才不会以 1 退出（`exit 1`）：
+每次合并后，用这次合并核对线上的 wiki。在仓库的最新克隆里运行下面的脚本，并把合并提交的 SHA 传给它，这个 SHA 可以用 `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid` 取得。它选取这次合并的推送所触发的发布运行，而不是之后的手动触发；只有该运行成功、线上 wiki 的页面恰好是合并时 `wiki/*.md` 的那些页面（没有多出或缺少的页面）、并且每个页面都与源文件逐字节相同时，脚本才不会以 1 退出（`exit 1`）：
 
 ```bash
 set -euo pipefail
@@ -79,6 +79,10 @@ pages="$(git show "$merge_sha":wiki/ | grep '\.md$' || true)"
 if [ -z "$pages" ]; then echo "no wiki pages at $merge_sha; fetch it first"; exit 1; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 git clone -q https://github.com/ForYouzi/apollo-tui.wiki.git "$tmp/wiki"
+live="$(cd "$tmp/wiki" && find . -maxdepth 1 -type f -name '*.md' | sed 's|^\./||' | LC_ALL=C sort)"
+if [ "$live" != "$(LC_ALL=C sort <<<"$pages")" ]; then
+  echo "the live wiki's pages differ from wiki/ at $merge_sha"; exit 1
+fi
 while read -r page; do
   if ! cmp -s <(git cat-file blob "$merge_sha:wiki/$page") "$tmp/wiki/$page"; then
     echo "wiki/$page differs from the live wiki"; exit 1

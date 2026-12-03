@@ -65,7 +65,7 @@ Until then the clone step fails with that instruction. Afterwards rerun the fail
 
 ## Verify a publication
 
-After each merge, check the live wiki against the merge. Run this script in an up-to-date clone of the repository and pass it the merge commit's SHA, from `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid`. It takes the publish run that the push of that merge started, not a later dispatch, and exits 1 unless that run succeeded and every `wiki/*.md` page at the merge is byte-identical to the live wiki's copy:
+After each merge, check the live wiki against the merge. Run this script in an up-to-date clone of the repository and pass it the merge commit's SHA, from `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid`. It takes the publish run that the push of that merge started, not a later dispatch, and exits 1 unless that run succeeded, the live wiki has exactly the `wiki/*.md` pages of the merge (no extra or missing page), and each is byte-identical to its source:
 
 ```bash
 set -euo pipefail
@@ -79,6 +79,10 @@ pages="$(git show "$merge_sha":wiki/ | grep '\.md$' || true)"
 if [ -z "$pages" ]; then echo "no wiki pages at $merge_sha; fetch it first"; exit 1; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 git clone -q https://github.com/ForYouzi/apollo-tui.wiki.git "$tmp/wiki"
+live="$(cd "$tmp/wiki" && find . -maxdepth 1 -type f -name '*.md' | sed 's|^\./||' | LC_ALL=C sort)"
+if [ "$live" != "$(LC_ALL=C sort <<<"$pages")" ]; then
+  echo "the live wiki's pages differ from wiki/ at $merge_sha"; exit 1
+fi
 while read -r page; do
   if ! cmp -s <(git cat-file blob "$merge_sha:wiki/$page") "$tmp/wiki/$page"; then
     echo "wiki/$page differs from the live wiki"; exit 1
