@@ -704,13 +704,13 @@ impl ClientShellState {
                     self.record_binding(binding, outcome);
                     return None;
                 }
-                // A fallback, not an override: configured prefix bindings win.
-                if self.config.apollo_ui
-                    && key.code == KeyCode::F(10)
-                    && key.modifiers.is_empty()
-                    && self.snapshot.is_some()
-                {
-                    self.toggle_global_menu();
+                // Fallbacks only: configured prefix bindings win.
+                if self.config.apollo_ui && key.modifiers.is_empty() {
+                    match key.code {
+                        KeyCode::F(n @ 7..=9) => self.open_focused_context_menu(n),
+                        KeyCode::F(10) if self.snapshot.is_some() => self.toggle_global_menu(),
+                        _ => {}
+                    }
                 }
                 self.mode = return_mode;
                 outcome.repaint = true;

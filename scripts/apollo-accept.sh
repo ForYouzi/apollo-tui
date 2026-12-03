@@ -254,22 +254,54 @@ else
     exit 1
 fi
 
-# Both isolated configs below use the stock ctrl+b prefix. The global menu is
-# local to the client: open it, select keybinds, and return to the same pane.
+# Wait for the old overlay to disappear before starting the next chord. A
+# lone Esc can otherwise still be pending in the terminal input decoder.
+dismiss_keyboard_overlay() {
+    local win=$1 marker=$2 deadline=$(($(date +%s) + 5)) screen
+    tm send-keys -t "$SESSION:$win" Escape || { not_ok menu "$win: could not send Escape"; return 1; }
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        screen=$(set -o pipefail; cap "$win") || { not_ok menu "$win: capture failed"; return 1; }
+        if ! grep -Fq -- "$marker" <<<"$screen"; then return 0; fi
+        sleep 0.1
+    done
+    not_ok menu "$win: Escape did not dismiss '$marker'"
+    return 1
+}
+
+# Both isolated configs use the stock ctrl+b prefix.
 check_keyboard_menu() {
-    local win=$1
+    local win=$1 spec marker
     tm send-keys -t "$SESSION:$win" C-b F10
     if ! wait_for "$win" 'reload config' 5; then
         not_ok menu "$win: prefix+F10 did not show global menu"
         return
     fi
     tm send-keys -t "$SESSION:$win" Down Enter
-    if wait_for "$win" 'prefix mode' 5; then
-        ok menu "$win: prefix+F10 opened menu and Down/Enter opened keybinds"
-    else
+    if ! wait_for "$win" 'prefix mode' 5; then
         not_ok menu "$win: menu did not open keybinds"
+        return
     fi
-    tm send-keys -t "$SESSION:$win" Escape
+    ok menu "$win: prefix+F10 opened menu and Down/Enter opened keybinds"
+    dismiss_keyboard_overlay "$win" 'prefix mode' || return
+    for spec in 'F7:Rename' 'F8:New tab' 'F9:Rename pane'; do
+        marker=${spec#*:}
+        tm send-keys -t "$SESSION:$win" C-b "${spec%%:*}"
+        if ! wait_for "$win" "$marker" 5; then
+            not_ok context "$win: prefix+${spec%%:*} missing $marker"
+            return
+        fi
+        ok context "$win: prefix+${spec%%:*} opened the context menu"
+        if [ "${spec%%:*}" = F9 ]; then
+            tm send-keys -t "$SESSION:$win" Enter
+            marker='esc cancel'
+            if ! wait_for "$win" "$marker" 5; then
+                not_ok context "$win: pane rename prompt did not open"
+                return
+            fi
+            ok context "$win: Enter opened the pane rename prompt"
+        fi
+        dismiss_keyboard_overlay "$win" "$marker" || return
+    done
 }
 
 # --- step 2: apollo attaches, shows the label, round-trips -------------------
