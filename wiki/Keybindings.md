@@ -12,6 +12,8 @@ With the prefix, `F7` opens the focused workspace menu, `F8` the focused tab men
 
 To move the focused workspace one place earlier or later without switching focus, press the prefix, then `Shift+Up` or `Shift+Down`. A parent and its linked worktrees move together. A linked child cannot be moved on its own. At either end of the list the workspace stays put. Configured bindings take precedence.
 
+With the desktop sidebar expanded, press the prefix, then `Ctrl+Left` or `Ctrl+Right` to make it one column narrower or wider. `prefix+Ctrl+Home` restores the configured width. `prefix+F6` switches agent ordering between grouped and priority, unless the server supplies a custom agent view. These controls also work with mouse capture off. Configured bindings take precedence.
+
 ## Copy mode
 
 Press the prefix, then `[` (the default copy-mode binding). Move the cursor onto a web link with the arrows and press `o` to open it. This keeps copy mode active. Holding `o` opens the link only once; move the cursor before opening it again. While typing a search, `o` is just text.

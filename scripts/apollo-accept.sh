@@ -340,6 +340,29 @@ check_keyboard_link() {
     tm send-keys -t "$SESSION:$win" q
 }
 
+# The fixture sidebar is on the left. Measure its ASCII agent-header cells
+# before the divider; neither pane output nor the tab bar can satisfy this.
+display_state() {
+    (set -o pipefail; cap "$1" | awk -F '│' 'NF > 1 && $1 ~ /^ agents *([a-z]+) *$/ {
+        width=length($1)+1; label=$1; sub(/^ agents */, "", label); sub(/ *$/, "", label); print width ":" label
+    }')
+}
+
+check_keyboard_display() {
+    local win=$1 initial width step want deadline
+    initial=$(display_state "$win")
+    case "$initial" in *:grouped) width=${initial%:*};; *) not_ok display "$win: expected grouped agent header, got $initial"; return;; esac
+    for step in "C-Left:$((width-1)):grouped" "C-Right:$width:grouped" "C-Right:$((width+1)):grouped" \
+        "C-Home:$width:grouped" "F6:$width:priority" "F6:$width:grouped"; do
+        want=${step#*:}
+        tm send-keys -t "$SESSION:$win" C-b "${step%%:*}" || { not_ok display "$win: could not send ${step%%:*}"; return; }
+        deadline=$(($(date +%s)+5))
+        while [ "$(date +%s)" -le "$deadline" ] && [ "$(display_state "$win")" != "$want" ]; do sleep 0.1; done
+        if [ "$(display_state "$win")" != "$want" ]; then not_ok display "$win: ${step%%:*} expected $want, got $(display_state "$win")"; return; fi
+    done
+    ok display "$win: keyboard resized and reset the sidebar and switched agent order both ways"
+}
+
 # --- step 2: apollo attaches, shows the label, round-trips -------------------
 if runs local; then
     window local "$APOLLO"
@@ -359,6 +382,7 @@ if runs local; then
         not_ok 2 "apollo drew no tab row: $(screen_tail local)"
     fi
     check_keyboard_menu local
+    check_keyboard_display local
     check_keyboard_link local
     close_window local
 
@@ -414,6 +438,7 @@ if runs remote; then
         not_ok 3 "apollo --remote drew no tab row: $(screen_tail remote)"
     fi
     check_keyboard_menu remote
+    check_keyboard_display remote
     check_keyboard_link remote
     close_window remote
 fi
