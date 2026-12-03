@@ -179,7 +179,7 @@ class CheckWikiTest(unittest.TestCase):
         self.assertEqual(run_checker(self.root, "--write").returncode, 1)
         self.assertEqual((self.root / "outside.md").read_text(encoding="utf-8"), GOOD["Usage-zh-CN.md"])
 
-REQUIRED_PAGES = ["Home", "Wiki-Publication"]
+REQUIRED_PAGES = ["Home", "Wiki-Publication", "Install", "Usage", "Remote"]
 
 class RepositoryWikiTest(unittest.TestCase):
     def read(self, name: str) -> str:

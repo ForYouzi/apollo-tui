@@ -11,6 +11,9 @@ apollo reads herdr's config file, `~/.config/herdr/config.toml` by default on ma
 ## Pages
 
 <!-- BEGIN GENERATED: pages -->
+- [Install](Install)
+- [Remote](Remote)
+- [Usage](Usage)
 - [Wiki Publication](Wiki-Publication)
 <!-- END GENERATED: pages -->
 

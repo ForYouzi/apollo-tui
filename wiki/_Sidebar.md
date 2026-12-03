@@ -2,6 +2,9 @@
 <summary><b>English</b></summary>
 
 - [Apollo TUI](Home)
+- [Install](Install)
+- [Remote](Remote)
+- [Usage](Usage)
 - [Wiki Publication](Wiki-Publication)
 
 </details>
@@ -10,6 +13,9 @@
 <summary><b>简体中文</b></summary>
 
 - [Apollo TUI](Home-zh-CN)
+- [安装](Install-zh-CN)
+- [远程](Remote-zh-CN)
+- [用法](Usage-zh-CN)
 - [Wiki 发布](Wiki-Publication-zh-CN)
 
 </details>
