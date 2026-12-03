@@ -47,8 +47,11 @@ grep -Fq 'wiki destination has its own .git/info/attributes; refusing to overwri
 outer="$tmp/outer"; mkdir -p "$outer"; printf '# page\n' > "$outer/Page.md"
 git init -q -b master "$outer/repo"; printf '# local edit\n' > "$outer/repo/Home.md"
 mkdir "$outer/repo/pages"; printf '# page\n' > "$outer/repo/pages/Page.md"; ln -s "$outer/repo" "$tmp/alias"
+pairs=("$outer/repo|$outer/repo" "$tmp/alias|$outer/repo" "$outer/repo|$tmp/alias" "$outer/repo/pages|$outer/repo" "$outer|$outer/repo")
+# On a case-insensitive filesystem (macOS by default) REPO is another name for repo.
+if [[ -d "$outer/REPO" ]]; then pairs+=("$outer/REPO|$outer/repo"); fi
 before="$(state "$outer")"
-for pair in "$outer/repo|$outer/repo" "$tmp/alias|$outer/repo" "$outer/repo|$tmp/alias" "$outer/repo/pages|$outer/repo" "$outer|$outer/repo"; do
+for pair in "${pairs[@]}"; do
   if "$publisher" "${pair%|*}" "${pair#*|}" abc 2>"$tmp/err"; then fail "published from ${pair%|*} into ${pair#*|}"; fi
   grep -Fq 'wiki source and destination must be separate directories' "$tmp/err" || fail "did not refuse overlapping ${pair%|*} and ${pair#*|}"
 done

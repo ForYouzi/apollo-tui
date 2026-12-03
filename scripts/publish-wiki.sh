@@ -10,11 +10,26 @@ source_dir="$1" wiki_repo="$2" source_sha="$3"
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 [[ -d "$source_dir" ]] || fail "wiki source directory does not exist: $source_dir"
 [[ -d "$wiki_repo/.git" ]] || fail "wiki destination is not a Git worktree: $wiki_repo"
-# The mirror deletes destination pages, so the two must not be one directory or nested (symlinks resolved).
+# The mirror deletes destination pages, so neither directory may be the other or an ancestor of it.
+# Compared by device and inode, so a symlink or a case-insensitive alias is the same directory.
 source_abs="$(cd -P -- "$source_dir" && pwd -P)"
 wiki_abs="$(cd -P -- "$wiki_repo" && pwd -P)"
-case "$source_abs/" in "$wiki_abs/"*) fail "wiki source and destination must be separate directories";; esac
-case "$wiki_abs/" in "$source_abs/"*) fail "wiki source and destination must be separate directories";; esac
+if ! python3 -I -c '
+import os, sys
+def chain(path):
+    ids = []
+    while True:
+        st = os.stat(path)
+        ids.append((st.st_dev, st.st_ino))
+        parent = os.path.dirname(path)
+        if parent == path:
+            return ids
+        path = parent
+source, wiki = chain(sys.argv[1]), chain(sys.argv[2])
+sys.exit(1 if source[0] in wiki or wiki[0] in source else 0)
+' "$source_abs" "$wiki_abs"; then
+  fail "wiki source and destination must be separate directories"
+fi
 [[ "$(git -C "$wiki_repo" branch --show-current)" == "master" ]] || fail "wiki destination must be on master"
 shopt -s nullglob
 pages=("$source_dir"/*.md)
