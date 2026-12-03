@@ -279,19 +279,17 @@ impl ClientShellState {
         }
     }
 
+    fn selected_navigator_target(&self) -> Option<ClientNavigatorTarget> {
+        let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_ref() else {
+            return None;
+        };
+        let rows =
+            render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, navigator);
+        super::aggregate_navigation::selected_navigator_target(&rows, navigator)
+    }
+
     pub(super) fn accept_navigator_selection(&mut self, outcome: &mut ClientShellInput) {
-        let target = self.overlay.as_ref().and_then(|overlay| match overlay {
-            ClientShellOverlay::Navigator(navigator) => {
-                let rows = render::client_navigator_rows(
-                    &self.endpoints,
-                    &self.active_endpoint_id,
-                    navigator,
-                );
-                super::aggregate_navigation::selected_navigator_target(&rows, navigator)
-            }
-            _ => None,
-        });
-        let Some(target) = target else {
+        let Some(target) = self.selected_navigator_target() else {
             return;
         };
         let activated = match target {
@@ -682,6 +680,22 @@ impl ClientShellState {
                     self.move_navigator_selection(1);
                     outcome.repaint = true;
                     return;
+                }
+                return;
+            }
+            if self.config.apollo_ui && code == KeyCode::Char(' ') && modifiers.is_empty() {
+                if !self.sidebar_collapsed
+                    && self.multi_endpoint_active()
+                    && self.last_composed_size.is_some_and(|(cols, rows)| {
+                        self.layout(cols, rows).sidebar.width > 1 && rows > 0
+                    })
+                {
+                    if let Some(ClientNavigatorTarget::Machine { endpoint_id }) =
+                        self.selected_navigator_target()
+                    {
+                        self.toggle_machine_section(&endpoint_id, outcome);
+                        self.overlay = None;
+                    }
                 }
                 return;
             }

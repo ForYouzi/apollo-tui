@@ -14,6 +14,8 @@ To move the focused workspace one place earlier or later without switching focus
 
 With the desktop sidebar expanded, press the prefix, then `Ctrl+Left` or `Ctrl+Right` to make it one column narrower or wider. `prefix+Ctrl+Home` restores the configured width. `prefix+F6` switches agent ordering between grouped and priority, unless the server supplies a custom agent view. These controls also work with mouse capture off. Configured bindings take precedence.
 
+To hide or show one machine’s workspaces without switching machines, open the navigator (default `prefix+g`) with the desktop sidebar expanded. Select the machine header with `Up` or `Down` and press `Space`. The navigator closes and focus stays in your original pane. In the search field, `Space` still types a space.
+
 ## Copy mode
 
 Press the prefix, then `[` (the default copy-mode binding). Move the cursor onto a web link with the arrows and press `o` to open it. This keeps copy mode active. Holding `o` opens the link only once; move the cursor before opening it again. While typing a search, `o` is just text.
