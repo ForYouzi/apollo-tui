@@ -1,0 +1,165 @@
+use super::*;
+use crate::config::AgentPanelSortConfig::{Priority, Spaces};
+
+const NARROW: &[u8] = b"\x02\x1b[1;5D";
+const WIDEN: &[u8] = b"\x02\x1b[1;5C";
+const RESET: &[u8] = b"\x02\x1b[1;5H";
+const SORT: &[u8] = b"\x02\x1b[17~";
+
+fn display(apollo: bool, config: &str, cols: u16) -> ClientShellState {
+    let cfg: Config = toml::from_str(config).unwrap();
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, apollo));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(cols, 30).unwrap();
+    state
+}
+
+#[test]
+fn keyboard_display_resizes_by_one_clamps_and_resets_the_saved_override() {
+    let path = std::env::temp_dir().join(format!(
+        "apollo-display-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut state = display(
+        true,
+        "[ui]\nsidebar_width=26\nsidebar_min_width=25\nsidebar_max_width=27",
+        106,
+    );
+    state.config.mouse_capture = false;
+    state.config.preferences_path = Some(path.clone());
+    let run = |s: &mut ClientShellState, keys: &[u8]| {
+        let r = s.handle_input_bytes(keys);
+        assert!(r.actions.is_empty() && r.requests.is_empty());
+        r.resize
+    };
+    assert!(run(&mut state, WIDEN));
+    assert_eq!(state.sidebar_width, 27);
+    assert!(state.pane_surface.is_none());
+    assert_eq!(preferences::load(&path).unwrap().sidebar_width, Some(27));
+    state.set_pane_surface(surface());
+    state.compose(106, 30).unwrap();
+    assert!(!run(&mut state, WIDEN));
+    assert!(state.pane_surface.is_some());
+    assert!(run(&mut state, NARROW));
+    assert_eq!(state.sidebar_width, 26);
+    assert!(state.sidebar_width_manual);
+    // Reset must clear the override even when the effective width already equals the default.
+    run(&mut state, RESET);
+    assert!(!state.sidebar_width_manual);
+    assert_eq!(preferences::load(&path).unwrap().sidebar_width, None);
+    assert!(run(&mut state, NARROW));
+    assert_eq!(state.sidebar_width, 25);
+    assert!(!run(&mut state, NARROW));
+    assert!(run(&mut state, RESET));
+    assert_eq!(state.sidebar_width, 26);
+    assert!(!state.sidebar_width_manual);
+    let sort = state.handle_input_bytes(SORT);
+    assert!(!sort.resize && sort.actions.is_empty() && sort.requests.is_empty());
+    assert_eq!(
+        preferences::load(&path).unwrap().agent_panel_sort,
+        Some(Priority)
+    );
+    let cfg = ClientShellConfig::from_config_for(&Config::default(), true)
+        .with_preferences_path(path.clone());
+    assert_eq!(ClientShellState::new(cfg).config.agent_panel_sort, Priority);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn keyboard_display_uses_effective_width_and_never_steals_the_last_pane_column() {
+    let mut state=display(true,"[ui]\nsidebar_width=100\nsidebar_min_width=0\nsidebar_max_width=120\nmobile_width_threshold=1",40);
+    assert_eq!(state.layout(40, 30).sidebar.width, 39);
+    assert!(!state.handle_input_bytes(WIDEN).resize);
+    assert!(state.handle_input_bytes(NARROW).resize);
+    assert_eq!(state.sidebar_width, 38);
+    state.config.sidebar_min_width = 80;
+    assert!(!state.handle_input_bytes(NARROW).resize);
+    assert!(!state.handle_input_bytes(WIDEN).resize);
+    state.config.sidebar_min_width = 0;
+    state.sidebar_width = 0;
+    assert!(state.handle_input_bytes(WIDEN).resize);
+    assert_eq!(state.sidebar_width, 1);
+}
+
+#[test]
+fn keyboard_display_respects_surface_modes_server_views_and_keybindings() {
+    for (apollo, config, cols) in [
+        (false, "", 106),
+        (
+            true,
+            "[ui]\nsidebar_start_collapsed=true\nsidebar_collapsed_mode='hidden'",
+            106,
+        ),
+        (true, "[ui]\nsidebar_start_collapsed=true", 106),
+        (true, "[ui]\nmobile_width_threshold=70", 60),
+    ] {
+        let mut s = display(apollo, config, cols);
+        for k in [NARROW, WIDEN, RESET, SORT] {
+            let r = s.handle_input_bytes(k);
+            assert!(!r.resize && r.requests.is_empty() && r.actions.is_empty());
+        }
+        assert_eq!(s.config.agent_panel_sort, Spaces);
+        assert!(!s.agent_panel_sort_manual && !s.sidebar_width_manual);
+    }
+    let mut s = display(true, "", 106);
+    s.config.mouse_capture = false;
+    s.agent_scroll = 5;
+    let sort = s.handle_input_bytes(SORT);
+    assert!(sort.repaint && !sort.resize);
+    assert_eq!(s.config.agent_panel_sort, Priority);
+    assert_eq!(s.agent_scroll, 0);
+    s.handle_input_bytes(SORT);
+    assert_eq!(s.config.agent_panel_sort, Spaces);
+    let mut snap = snapshot();
+    snap.revision += 1;
+    snap.agent_view_label = Some("custom".into());
+    s.set_snapshot(Box::new(snap));
+    s.handle_input_bytes(SORT);
+    assert_eq!(s.config.agent_panel_sort, Spaces);
+    let mut s = display(
+        true,
+        "[keys]\nprefix='ctrl+q'\ndetach='prefix+ctrl+right'",
+        106,
+    );
+    assert!(s.handle_input_bytes(b"\x11\x1b[1;5C").detach);
+    assert!(!s.sidebar_width_manual);
+    let bare = s.handle_input_bytes(b"\x1b[1;5C");
+    assert!(matches!(
+        bare.requests.as_slice(),
+        [ClientMessage::ClientShellPaneInput { .. }]
+    ));
+}
+
+#[test]
+fn keyboard_display_requires_both_a_snapshot_and_a_composed_size() {
+    for waiting_for_snapshot in [true, false] {
+        let mut state =
+            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        if waiting_for_snapshot {
+            state.compose(106, 30).expect("waiting frame");
+            assert!(state.snapshot.is_none() && state.last_composed_size == Some((106, 30)));
+        } else {
+            state.set_snapshot(Box::new(snapshot()));
+            state.set_pane_surface(surface());
+            assert!(state.snapshot.is_some() && state.last_composed_size.is_none());
+        }
+        // A saved, nondefault width makes an accidental reset observable.
+        state.sidebar_width = 28;
+        state.sidebar_width_manual = true;
+        state.agent_scroll = 5;
+        for key in [NARROW, WIDEN, RESET, SORT] {
+            let out = state.handle_input_bytes(key);
+            assert!(!out.resize && out.requests.is_empty() && out.actions.is_empty());
+            assert_eq!(state.sidebar_width, 28);
+            assert!(state.sidebar_width_manual);
+            assert_eq!(state.config.agent_panel_sort, Spaces);
+            assert!(!state.agent_panel_sort_manual);
+            assert_eq!(state.agent_scroll, 5);
+        }
+    }
+}

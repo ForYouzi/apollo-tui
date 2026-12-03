@@ -711,9 +711,16 @@ impl ClientShellState {
                         _ => {}
                     }
                 }
+                if self.config.apollo_ui
+                    && key.modifiers == KeyModifiers::CONTROL
+                    && matches!(key.code, KeyCode::Left | KeyCode::Right | KeyCode::Home)
+                {
+                    self.keyboard_display_control(key.code, outcome);
+                }
                 // Fallbacks only: configured prefix bindings win.
                 if self.config.apollo_ui && key.modifiers.is_empty() {
                     match key.code {
+                        KeyCode::F(6) => self.keyboard_display_control(key.code, outcome),
                         KeyCode::F(n @ 7..=9) => self.open_focused_context_menu(n),
                         KeyCode::F(10) if self.snapshot.is_some() => self.toggle_global_menu(),
                         _ => {}

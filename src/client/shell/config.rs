@@ -81,6 +81,95 @@ impl ClientShellState {
         })
     }
 
+    /// Shared by keyboard and drag; the caller persists on keypress or drag release.
+    pub(super) fn set_manual_sidebar_width(
+        &mut self,
+        width: u16,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        let (min, max) = crate::config::validated_sidebar_bounds(
+            self.config.sidebar_min_width,
+            self.config.sidebar_max_width,
+        )
+        .unwrap_or((18, 36));
+        let width = width.clamp(min, max);
+        if self.sidebar_width == width {
+            return false;
+        }
+        self.sidebar_width = width;
+        self.sidebar_width_manual = true;
+        self.invalidate_pane_surface();
+        outcome.repaint = true;
+        outcome.resize = true;
+        true
+    }
+
+    pub(super) fn toggle_agent_sort(&mut self, outcome: &mut ClientShellInput) {
+        let sort = match self.config.agent_panel_sort {
+            crate::config::AgentPanelSortConfig::Spaces => {
+                crate::config::AgentPanelSortConfig::Priority
+            }
+            crate::config::AgentPanelSortConfig::Priority => {
+                crate::config::AgentPanelSortConfig::Spaces
+            }
+        };
+        self.config.agent_panel_sort = sort;
+        self.agent_panel_sort_manual = true;
+        self.agent_scroll = 0;
+        self.persist_chrome_preferences(outcome);
+        outcome.repaint = true;
+    }
+
+    /// The compact and mobile layouts do not draw these controls. Do not rely
+    /// on mouse hit targets: keyboard controls also work with mouse capture off.
+    pub(super) fn keyboard_display_control(
+        &mut self,
+        code: KeyCode,
+        outcome: &mut ClientShellInput,
+    ) {
+        let (Some((cols, rows)), Some(snapshot)) =
+            (self.last_composed_size, self.snapshot.as_ref())
+        else {
+            return;
+        };
+        if self.sidebar_collapsed || cols <= self.config.mobile_width_threshold || rows == 0 {
+            return;
+        }
+        if code == KeyCode::F(6) {
+            if snapshot.agent_view_label.is_none() {
+                self.toggle_agent_sort(outcome);
+            }
+            return;
+        }
+        let drawn = self.layout(cols, rows).sidebar.width;
+        if code == KeyCode::Home {
+            if self.sidebar_width_manual {
+                self.sidebar_width = self.config.sidebar_width;
+                self.sidebar_width_manual = false;
+                if self.layout(cols, rows).sidebar.width != drawn {
+                    self.invalidate_pane_surface();
+                    outcome.resize = true;
+                    outcome.repaint = true;
+                }
+                self.persist_chrome_preferences(outcome);
+            }
+            return;
+        }
+        let (min, max) = crate::config::validated_sidebar_bounds(
+            self.config.sidebar_min_width,
+            self.config.sidebar_max_width,
+        )
+        .unwrap_or((18, 36));
+        let width = match code {
+            KeyCode::Left if drawn > min => drawn - 1,
+            KeyCode::Right if drawn < max.min(cols.saturating_sub(1)) => drawn + 1,
+            _ => return,
+        };
+        if self.set_manual_sidebar_width(width, outcome) {
+            self.persist_chrome_preferences(outcome);
+        }
+    }
+
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
         let Some(path) = self.config.preferences_path.as_deref() else {
             return;
