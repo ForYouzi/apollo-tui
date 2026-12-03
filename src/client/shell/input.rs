@@ -704,6 +704,13 @@ impl ClientShellState {
                     self.record_binding(binding, outcome);
                     return None;
                 }
+                if self.config.apollo_ui && key.modifiers == KeyModifiers::SHIFT {
+                    match key.code {
+                        KeyCode::Up => self.reorder_focused_workspace(true, outcome),
+                        KeyCode::Down => self.reorder_focused_workspace(false, outcome),
+                        _ => {}
+                    }
+                }
                 // Fallbacks only: configured prefix bindings win.
                 if self.config.apollo_ui && key.modifiers.is_empty() {
                     match key.code {

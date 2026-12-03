@@ -10,6 +10,8 @@ apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[ke
 
 按前缀键后，`F7` 打开当前工作区的菜单，`F8` 打开当前标签页的菜单，`F9` 打开当前窗格的菜单。这些菜单与右键菜单相同：用 `Up` 或 `Down` 选择，按 `Enter` 执行，按 `Esc` 取消。如果配置中已绑定这些组合键，则优先执行配置中的操作。
 
+先按前缀键，再按 `Shift+Up` 或 `Shift+Down`，可将当前工作区向前或向后移动一位，焦点不变。父工作区与关联的工作树一起移动；子工作树不能单独移动。在列表边界不会移动。已有的快捷键配置优先。
+
 ## 通过 --remote 连接时
 
 使用 `apollo --remote <host>` 时，`--remote-keybindings local`（默认）沿用你本地配置里的快捷键，`--remote-keybindings server` 改用远程服务器的快捷键。参见[远程](Remote-zh-CN#快捷键)。
