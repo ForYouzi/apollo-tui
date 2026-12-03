@@ -61,6 +61,8 @@ A GitHub wiki has no Git repository until its first page exists, and no API crea
 1. In Settings, General, Features, enable Wikis and tick *Restrict editing to collaborators only*.
 2. In the Wiki tab, save a `Home` page.
 
+For `ForYouzi/apollo-tui` this was done on 2026-12-03: the wiki's `master` exists and the publish workflow can clone it.
+
 Until then the clone step fails with that instruction. Afterwards rerun the failed run, or run `gh workflow run publish-wiki.yml --ref master`; any run publishes master's current tip.
 
 ## Verify a publication

@@ -61,6 +61,8 @@ GitHub wiki 在有第一个页面之前没有 Git 仓库，也没有 API 可以�
 1. 在 Settings、General、Features 中启用 Wikis，并勾选 *Restrict editing to collaborators only*。
 2. 在 Wiki 标签页里保存一个 `Home` 页面。
 
+`ForYouzi/apollo-tui` 已于 2026-12-03 完成这一步：wiki 的 `master` 已存在，发布工作流可以克隆它。
+
 在此之前，克隆步骤会失败并给出这条说明。之后重跑失败的运行，或者运行 `gh workflow run publish-wiki.yml --ref master`；任何一次运行都会发布 master 当前的最新提交。
 
 ## 核实一次发布
