@@ -271,11 +271,14 @@ class RepositoryWikiTest(unittest.TestCase):
 
     def test_publication_page_documents_rollout_and_verification(self) -> None:
         for page in ("Wiki-Publication.md", "Wiki-Publication-zh-CN.md"):
+            text = self.read(page)
             for needle in ("`Home`", "Restrict editing to collaborators only", "ref: master",
                            "gh run list --workflow=publish-wiki.yml", '--event push --commit "$merge_sha"',
-                           "apollo-tui.wiki.git", 'git show "$merge_sha":wiki/', "-maxdepth 1 -type f -name '*.md'",
-                           "cmp -s", "exit 1"):
-                self.assertIn(needle, self.read(page), page)
+                           "apollo-tui.wiki.git", 'ls-tree -r "$merge_sha:wiki"', "ls-tree -r HEAD",
+                           "LC_ALL=C sort", "diff <(", "exit 1"):
+                self.assertIn(needle, text, page)
+            for gone in ("cmp -s", "find ."):  # trees only: never read checked-out files
+                self.assertNotIn(gone, text, page)
 
 if __name__ == "__main__":
     unittest.main()

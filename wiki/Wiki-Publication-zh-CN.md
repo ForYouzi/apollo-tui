@@ -65,7 +65,7 @@ GitHub wiki 在有第一个页面之前没有 Git 仓库，也没有 API 可以�
 
 ## 核实一次发布
 
-每次合并后，用这次合并核对线上的 wiki。在仓库的最新克隆里运行下面的脚本，并把合并提交的 SHA 传给它，这个 SHA 可以用 `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid` 取得。它选取这次合并的推送所触发的发布运行，而不是之后的手动触发；只有该运行成功、线上 wiki 的页面恰好是合并时 `wiki/*.md` 的那些页面（没有多出或缺少的页面）、并且每个页面都与源文件逐字节相同时，脚本才不会以 1 退出（`exit 1`）：
+每次合并后，用这次合并核对线上的 wiki。在仓库的最新克隆里运行下面的脚本，并把合并提交的 SHA 传给它，这个 SHA 可以用 `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid` 取得。它选取这次合并的推送所触发的发布运行，而不是之后的手动触发；只有该运行成功、并且线上 wiki 的 Git 树恰好包含合并时 `wiki/` 里的那些 `*.md` 条目（路径、模式和 blob id 都相同）时，脚本才不会以 1 退出（`exit 1`）。它比较的是 Git 树而不是检出的文件，所以属性和换行符无法掩盖差异：
 
 ```bash
 set -euo pipefail
@@ -75,19 +75,14 @@ runs="$(gh run list --workflow=publish-wiki.yml --event push --commit "$merge_sh
 if [ -z "$runs" ]; then echo "no push run of publish-wiki.yml for $merge_sha"; exit 1; fi
 read -r run conclusion <<<"$runs"
 if [ "$conclusion" != success ]; then echo "run $run concluded '$conclusion'"; exit 1; fi
-pages="$(git show "$merge_sha":wiki/ | grep '\.md$' || true)"
-if [ -z "$pages" ]; then echo "no wiki pages at $merge_sha; fetch it first"; exit 1; fi
+want="$(git -c core.quotePath=false ls-tree -r "$merge_sha:wiki" | grep -E '\.md"?$' | LC_ALL=C sort || true)"
+if [ -z "$want" ]; then echo "no wiki pages at $merge_sha; fetch it first"; exit 1; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 git clone -q https://github.com/ForYouzi/apollo-tui.wiki.git "$tmp/wiki"
-live="$(cd "$tmp/wiki" && find . -maxdepth 1 -type f -name '*.md' | sed 's|^\./||' | LC_ALL=C sort)"
-if [ "$live" != "$(LC_ALL=C sort <<<"$pages")" ]; then
-  echo "the live wiki's pages differ from wiki/ at $merge_sha"; exit 1
+live="$(git -c core.quotePath=false -C "$tmp/wiki" ls-tree -r HEAD | grep -E '\.md"?$' | LC_ALL=C sort || true)"
+if ! diff <(printf '%s\n' "$want") <(printf '%s\n' "$live"); then
+  echo "the live wiki's pages differ from wiki/ at $merge_sha (mode, blob or path)"; exit 1
 fi
-while read -r page; do
-  if ! cmp -s <(git cat-file blob "$merge_sha:wiki/$page") "$tmp/wiki/$page"; then
-    echo "wiki/$page differs from the live wiki"; exit 1
-  fi
-done <<<"$pages"
 echo "the live wiki matches wiki/ at $merge_sha"
 ```
 

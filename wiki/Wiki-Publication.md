@@ -65,7 +65,7 @@ Until then the clone step fails with that instruction. Afterwards rerun the fail
 
 ## Verify a publication
 
-After each merge, check the live wiki against the merge. Run this script in an up-to-date clone of the repository and pass it the merge commit's SHA, from `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid`. It takes the publish run that the push of that merge started, not a later dispatch, and exits 1 unless that run succeeded, the live wiki has exactly the `wiki/*.md` pages of the merge (no extra or missing page), and each is byte-identical to its source:
+After each merge, check the live wiki against the merge. Run this script in an up-to-date clone of the repository and pass it the merge commit's SHA, from `gh pr view <number> --json mergeCommit --jq .mergeCommit.oid`. It takes the publish run that the push of that merge started, not a later dispatch, and exits 1 unless that run succeeded and the live wiki's Git tree holds exactly the `*.md` entries of `wiki/` at the merge, with the same paths, modes and blob ids. It compares Git trees, not checked-out files, so attributes and line endings cannot hide a difference:
 
 ```bash
 set -euo pipefail
@@ -75,19 +75,14 @@ runs="$(gh run list --workflow=publish-wiki.yml --event push --commit "$merge_sh
 if [ -z "$runs" ]; then echo "no push run of publish-wiki.yml for $merge_sha"; exit 1; fi
 read -r run conclusion <<<"$runs"
 if [ "$conclusion" != success ]; then echo "run $run concluded '$conclusion'"; exit 1; fi
-pages="$(git show "$merge_sha":wiki/ | grep '\.md$' || true)"
-if [ -z "$pages" ]; then echo "no wiki pages at $merge_sha; fetch it first"; exit 1; fi
+want="$(git -c core.quotePath=false ls-tree -r "$merge_sha:wiki" | grep -E '\.md"?$' | LC_ALL=C sort || true)"
+if [ -z "$want" ]; then echo "no wiki pages at $merge_sha; fetch it first"; exit 1; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 git clone -q https://github.com/ForYouzi/apollo-tui.wiki.git "$tmp/wiki"
-live="$(cd "$tmp/wiki" && find . -maxdepth 1 -type f -name '*.md' | sed 's|^\./||' | LC_ALL=C sort)"
-if [ "$live" != "$(LC_ALL=C sort <<<"$pages")" ]; then
-  echo "the live wiki's pages differ from wiki/ at $merge_sha"; exit 1
+live="$(git -c core.quotePath=false -C "$tmp/wiki" ls-tree -r HEAD | grep -E '\.md"?$' | LC_ALL=C sort || true)"
+if ! diff <(printf '%s\n' "$want") <(printf '%s\n' "$live"); then
+  echo "the live wiki's pages differ from wiki/ at $merge_sha (mode, blob or path)"; exit 1
 fi
-while read -r page; do
-  if ! cmp -s <(git cat-file blob "$merge_sha:wiki/$page") "$tmp/wiki/$page"; then
-    echo "wiki/$page differs from the live wiki"; exit 1
-  fi
-done <<<"$pages"
 echo "the live wiki matches wiki/ at $merge_sha"
 ```
 
