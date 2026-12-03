@@ -44,8 +44,12 @@ apply; this section adds the fork's rules.
 - **Releases.** Only `apollo-v*` tags release, through
   `.github/workflows/apollo-release.yml`, to GitHub Releases. Never push to
   the upstream `herdrdev/herdr` remote, and never push upstream `v*` tags.
-- **Docs.** The root and `docs/next` READMEs (EN and zh-CN) describe apollo;
-  keep the four in step and keep their image paths root-relative.
+  Upstream release, preview and website tooling is removed; the Release
+  Channels section describes upstream herdr only.
+- **Docs.** `wiki/` is the documentation (see Docs). The root READMEs (EN and
+  zh-CN) describe apollo, link their locale's wiki Home, keep image paths
+  root-relative, and each links herdr.dev docs once, only in its closing credit
+  sentence: the exact sentence, the one exception, for behaviour apollo does not change.
   `sh scripts/check-apollo-docs.sh` gates them. Screenshots in
   `assets/screenshots/` come only from `scripts/apollo-screenshots.sh <apollo>`,
   which runs real binaries in an isolated root and fails its privacy gate on
@@ -234,7 +238,7 @@ Unit-test Herdr's detection engine, not individual CLI agents' screen or title c
 
 Validate agent-specific detection behavior with live smoke tests through the manifest hot-reload loop above. Exercise the changed state and nearby transitions (idle, working, blocked, and background work where supported), including relevant optional OSC settings. Record the CLI version, observed signals, and outcomes. Passing engine tests proves the rules execute as written; it does not prove compatibility with the current CLI.
 
-`distribution/agent-detection/` is the remotely published catalog for released clients. Keep changes for already released agents aligned with their bundled manifests unless the validator records an exact compatibility exception. A newly bundled agent that current stable clients cannot identify may remain unpublished behind an exact version-and-digest exception, but it must be added to the catalog and the exception removed before the first stable release that ships it. `just release-docs-check` enforces that no unpublished exceptions remain.
+`distribution/agent-detection/` is the remotely published catalog for released clients. Keep changes for already released agents aligned with their bundled manifests unless the validator records an exact compatibility exception. A newly bundled agent that current stable clients cannot identify may remain unpublished behind an exact version-and-digest exception, but it must be added to the catalog and the exception removed before the first stable release that ships it. `python3 scripts/agent_detection_manifest_check.py --require-all-published` enforces that no unpublished exceptions remain.
 
 ## Vendored libghostty-vt
 
@@ -250,17 +254,9 @@ When updating libghostty-vt, check every active patch in `vendor/libghostty-vt.p
 
 `skills/herdr/SKILL.md` tracks the latest stable Herdr release because the unversioned `npx skills add herdrdev/herdr --skill herdr -g` command installs it from `master`. Do not update this file in feature or preview work. Review and update it only during stable release preparation, and include the change in the release commit with the `Cargo.toml` version bump. Preview builds keep the latest stable skill.
 
-Unreleased docs live in `docs/next/website/src/content/docs/`. Update those when a user-facing change needs docs before the next release. They are committed drafts but are never production website input. `docs/next/README.md` stages root README changes. `docs/next/CHANGELOG.md` is curated during stable release preparation, not maintained by normal feature and fix work.
+`wiki/` is the only documentation source: each page is an English `<Page>.md` and a Chinese `<Page>-zh-CN.md` with the same heading-depth outline, written in the strict Markdown subset `scripts/check-wiki.py` accepts; `_Sidebar.md` links every page and each Home every page of its language. Verify facts against the code and update both files together. `python3 scripts/check-wiki.py` (in `just maintenance-test`) gates it. `.github/workflows/publish-wiki.yml` mirrors `wiki/` to the GitHub wiki after each push to `master`; browser edits are overwritten by the next publish. Never hand-edit the table between the `GENERATED: keybindings` markers.
 
-The active preview release docs live in `docs/preview/website/`. Preview CI owns this mutable snapshot and commits it atomically with `distribution/preview.json`; never edit it manually. Validate it with `node scripts/docs/preview.mjs check`.
-
-Published stable-release documentation lives in `docs/versions/`. Release CI seeds each version from the tagged `docs/next` tree, and maintainers may make corrections and improvements that apply to that version afterward, without another Herdr release. Do not document unreleased behavior in a published version. Apply each change separately to `docs/next` when it also applies to future releases; never replace a published tree with the current draft. The private website renders `/docs/preview/` from the active preview snapshot, `/docs/<version>/` from the maintained version directories, and `/docs/` from the version selected by `docs/versions/manifest.json`. Herdr remains the source of truth for the public snapshots.
-
-During release review, finalize `docs/next` and run `just release-docs-check`. Do not copy draft docs into preview or published versions manually. Preview CI snapshots the selected commit. After a stable GitHub Release succeeds, release CI seeds a new version from the exact tag and updates `distribution/latest.json`. The resulting master commit triggers the private website deployment.
-
-Normal feature and fix work must not edit `docs/next/CHANGELOG.md`; this keeps long-lived branches from conflicting over one shared release file. When refreshing an older pull request, remove its changelog-only diff. Keep user-facing commit subjects descriptive and include required `refs #<issue-number>` lines so stable release preparation can inventory the full range. During the pre-release audit, use that inventory to human-write and curate the user-facing entries in `docs/next/CHANGELOG.md`; generated commit lists are source material, not final release prose. Do not add changelog entries for website-only, documentation-only, CI, build-pipeline, or repository-maintenance changes.
-
-Normal feature/fix work should not edit root `README.md`, root `CHANGELOG.md`, published version docs, or `distribution/latest.json` unless it is a focused correction to already-published documentation or explicitly requested.
+Normal feature/fix work should not edit root `README.md`, root `CHANGELOG.md`, or `distribution/latest.json` unless it is a focused correction to already-published documentation or explicitly requested.
 
 Put local PRDs, planning notes, and exploratory specs under `.local/prd/`; `.local/` is ignored and locally controlled.
 

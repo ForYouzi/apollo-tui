@@ -144,5 +144,18 @@ class DocsGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
 
 
+class GuidanceTest(unittest.TestCase):
+    def test_agents_and_contributing_make_wiki_the_docs_source(self) -> None:
+        agents = " ".join((PROJECT_ROOT / "AGENTS.md").read_text(encoding="utf-8").split())
+        for phrase in ("is the only documentation source", "overwritten by the next publish",
+                       "python3 scripts/check-wiki.py", "only in its closing credit sentence",
+                       "describes upstream herdr only", "manifest_check.py --require-all-published"):
+            self.assertIn(phrase, agents)
+        self.assertNotIn("docs/", agents.split(" ## Docs ", 1)[1].split(" ## ", 1)[0])
+        contributing = (PROJECT_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        self.assertIn("python3 scripts/check-wiki.py", contributing)
+        self.assertNotIn("docs/", contributing)
+
+
 if __name__ == "__main__":
     unittest.main()
