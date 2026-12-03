@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
@@ -95,18 +95,14 @@ const versionStep = (env: Record<string, string>, brand = "0.1.0") =>
   });
 
 describe("apollo release workflow", () => {
-  test("fires on apollo-v* tags and a dry-run dispatch; upstream release cannot fire on them", () => {
+  test("fires on apollo-v* tags and a dry-run dispatch; no other workflow fires on a tag", () => {
     expect(Object.keys(workflow.on).sort()).toEqual(["push", "workflow_dispatch"]);
     expect(workflow.on.push).toEqual({ tags: ["apollo-v*"] });
     const dryRun = workflow.on.workflow_dispatch.inputs.dry_run;
-    expect(dryRun.type).toBe("boolean");
-    expect(dryRun.default).toBe(true);
-    // Upstream's release.yml is `v*` (a prefix glob) and guarded to herdrdev/herdr.
-    const release = load("release");
-    expect(release.on).toEqual({ push: { tags: ["v*"] } });
-    expect("apollo-v0.1.0".startsWith("v")).toBe(false);
-    expect(release.jobs["validate-release-source"].if).toContain("github.repository == 'herdrdev/herdr'");
-    expect(load("preview").on).toEqual({ push: { tags: ["preview-*"] } });
+    expect([dryRun.type, dryRun.default]).toEqual(["boolean", true]);
+    const tagged = readdirSync(new URL("../.github/workflows/", import.meta.url))
+      .filter((f) => f.endsWith(".yml") && f !== "apollo-release.yml" && load(f.slice(0, -4)).on?.push?.tags);
+    expect(tagged).toEqual([]);
   });
 
   test("jobs are checks, build, dry-run-bundle, publish with least-privilege permissions", () => {
@@ -126,13 +122,13 @@ describe("apollo release workflow", () => {
   });
 
   test("the admin gate is the first step of every job", () => {
-    const upstream = load("release").jobs["validate-release-source"].steps[0];
     expect(Object.keys(jobs).length).toBe(4);
     for (const name of Object.keys(jobs)) {
       const gate = jobs[name].steps[0];
-      expect(gate, name).toEqual(upstream);
+      expect([gate.name, gate.shell, gate.run], name).toEqual(["Require repository admins for publishing and reruns", "bash", jobs.checks.steps[0].run]);
       expect(gate.env, name).toEqual({ GH_TOKEN: "${{ github.token }}" });
-      expect(gate.run, name).toContain('gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq .permission');
+      for (const line of ['for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do', 'gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq .permission', 'if [ "$permission" != "admin" ]; then'])
+        expect(gate.run, name).toContain(line);
     }
   });
 
@@ -252,13 +248,11 @@ esac
     ]);
   });
 
-  test("every job reuses ci.yml's action pins and Zig 0.16.0", () => {
+  test("every action is SHA-pinned, non-artifact pins match ci.yml, and Zig is 0.16.0", () => {
     const pins = new Set([...readFileSync(workflowPath("ci"), "utf8").matchAll(/uses: (\S+@[0-9a-f]{40})/g)].map((m) => m[1]));
-    for (const p of readFileSync(workflowPath("release"), "utf8").matchAll(/uses: (actions\/\S+-artifact@[0-9a-f]{40})/g)) {
-      pins.add(p[1]);
-    }
-    for (const [name, job] of Object.entries<any>(jobs)) {
-      for (const s of job.steps.filter((s: any) => s.uses)) expect(pins.has(s.uses), `${name}: ${s.uses}`).toBe(true);
+    for (const [name, job] of Object.entries<any>(jobs)) for (const s of job.steps.filter((s: any) => s.uses)) {
+      expect(s.uses, `${name}: ${s.uses}`).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
+      if (!/^actions\/(upload|download)-artifact@/.test(s.uses)) expect(pins.has(s.uses), `${name}: ${s.uses}`).toBe(true);
     }
     for (const name of ["checks", "build"]) {
       const zig = jobs[name].steps.find((s: any) => s.uses?.startsWith("vercel-labs/setup-zig@"));
@@ -269,6 +263,12 @@ esac
     expect(workflow.env.RUST_TOOLCHAIN_VERSION).toBe(load("ci").env.RUST_TOOLCHAIN_VERSION);
     const tools = jobs.checks.steps.find((s: any) => s.uses?.startsWith("taiki-e/install-action@"));
     expect(tools.with.tool).toBe("just,cargo-nextest");
+  });
+
+  test("ci.yml's contracts job runs this suite and the published catalog check", () => {
+    const runs = load("ci").jobs.contracts.steps.map((s: any) => s.run).filter(Boolean);
+    expect(runs).toContain("bun test scripts/apollo-release-workflow.test.ts");
+    expect(runs).toContain("python3 scripts/agent_detection_manifest_check.py --require-published");
   });
 
   test("run scripts never interpolate expressions", () => {

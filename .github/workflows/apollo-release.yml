@@ -1,7 +1,7 @@
 name: Apollo release
 
-# apollo fork: the only publishing workflow. Upstream's release.yml fires on
-# `v*` tags and only in herdrdev/herdr, so `apollo-v*` tags never reach it.
+# apollo fork: the only publishing workflow and the only one a tag triggers
+# (scripts/apollo-release-workflow.test.ts checks both).
 # A manual dispatch is a dry run: checks, builds and the dry-run-bundle job
 # (read-only). Only a tag push runs publish, the one job that can write.
 on:
@@ -37,7 +37,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       dry_run: ${{ steps.version.outputs.dry_run }}
     steps:
-      # Copied from release.yml: the pusher and any rerun actor must be admins.
+      # The pusher and any rerun actor must be admins.
       - name: Require repository admins for publishing and reruns
         shell: bash
         env:
@@ -178,7 +178,7 @@ jobs:
       PLATFORM: ${{ matrix.name }}
       TARGET: ${{ matrix.target }}
     steps:
-      # Copied from release.yml: the pusher and any rerun actor must be admins.
+      # The pusher and any rerun actor must be admins.
       - name: Require repository admins for publishing and reruns
         shell: bash
         env:
@@ -289,7 +289,7 @@ jobs:
     env:
       VERSION: ${{ needs.checks.outputs.version }}
     steps:
-      # Copied from release.yml: the pusher and any rerun actor must be admins.
+      # The pusher and any rerun actor must be admins.
       - name: Require repository admins for publishing and reruns
         shell: bash
         env:
@@ -366,7 +366,7 @@ jobs:
       VERSION: ${{ needs.checks.outputs.version }}
       TAG: ${{ needs.checks.outputs.tag }}
     steps:
-      # Copied from release.yml: the pusher and any rerun actor must be admins.
+      # The pusher and any rerun actor must be admins.
       - name: Require repository admins for publishing and reruns
         shell: bash
         env:
