@@ -17,6 +17,10 @@ apollo never runs, replaces or hands off a server. It refuses these commands, na
 
 Other server commands, such as `apollo server stop`, pass through to the running herdr server.
 
+## Agent names
+
+On a local stock herdr 0.9.5 server, use `apollo agent list` to find an agent’s pane ID. Run `apollo agent rename <pane-id> reviewer` to name it or `apollo agent rename <pane-id> --clear` to remove its name. Other clients connected to the same server see the change. Do not rely on the name surviving a cold server restart: an unmanaged agent that reports again in its restored pane can lose its name.
+
 ## Tabs
 
 `tab_label` in `[apollo.ui]` is a template for each tab's label. Its tokens:
@@ -41,7 +45,7 @@ Remote endpoints link URLs only, and so do local panes labelled or titled like `
 
 `host_hyperlinks` decides when links reach your terminal: `without_mouse_capture` (the default, as in stock herdr) sends them only while mouse capture is off; `always` sends them with mouse capture on too.
 
-To open a web link without the mouse, use [copy mode](Keybindings#copy-mode). As with Ctrl-click, the server can handle the link through an installed plugin. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
+On `master` (not in `apollo-v0.1.0-preview.1`), you can open a web link without the mouse in [copy mode](Keybindings#copy-mode). As with Ctrl-click, the server can handle the link through an installed plugin. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
 
 ## Folder reporting
 

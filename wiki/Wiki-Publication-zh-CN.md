@@ -25,6 +25,12 @@ python3 -m unittest scripts.test_check_wiki
 bash scripts/test-publish-wiki.sh
 ```
 
+如需重新生成两种语言快捷键页面中的默认 `[keys]` 表，请在仓库根目录运行以下命令。不设置 `APOLLO_WRITE_WIKI` 时，测试只检查页面，不会写入。
+
+```sh
+APOLLO_WRITE_WIKI=1 cargo test --locked --bin herdr default_keybinding_wiki_matches_config
+```
+
 CI 会运行 `just maintenance-test`，其中包括检查器自身的测试，以及用检查器检查这个 wiki。
 
 ## 发布

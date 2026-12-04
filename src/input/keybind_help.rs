@@ -160,51 +160,57 @@ pub(crate) fn keybind_help_groups(
                 entry(binding_label(&keybinds.close_tab), "close tab"),
             ],
         ),
-        (
-            "panes",
-            vec![
-                entry(binding_label(&keybinds.split_vertical), "split vertical"),
-                entry(
-                    binding_label(&keybinds.split_horizontal),
-                    "split horizontal",
-                ),
-                entry(binding_label(&keybinds.close_pane), "close pane"),
-                entry(binding_label(&keybinds.rename_pane), "rename pane"),
-                entry(binding_label(&keybinds.edit_scrollback), "edit scrollback"),
-                entry(binding_label(&keybinds.clear_pane), "clear pane"),
-                entry(binding_label(&keybinds.copy_mode), "copy mode"),
-                entry(binding_label(&keybinds.zoom), "zoom pane"),
-                entry(binding_label(&keybinds.resize_mode), "resize mode"),
-                entry(
-                    binding_label(&keybinds.resize_pane_left),
-                    "resize pane left",
-                ),
-                entry(
-                    binding_label(&keybinds.resize_pane_down),
-                    "resize pane down",
-                ),
-                entry(binding_label(&keybinds.resize_pane_up), "resize pane up"),
-                entry(
-                    binding_label(&keybinds.resize_pane_right),
-                    "resize pane right",
-                ),
-                entry(binding_label(&keybinds.toggle_sidebar), "toggle sidebar"),
-                entry(binding_label(&keybinds.focus_pane_left), "focus pane left"),
-                entry(binding_label(&keybinds.focus_pane_down), "focus pane down"),
-                entry(binding_label(&keybinds.focus_pane_up), "focus pane up"),
-                entry(
-                    binding_label(&keybinds.focus_pane_right),
-                    "focus pane right",
-                ),
-                entry(binding_label(&keybinds.cycle_pane_next), "cycle pane next"),
-                entry(
-                    binding_label(&keybinds.cycle_pane_previous),
-                    "cycle pane previous",
-                ),
-                entry(binding_label(&keybinds.last_pane), "last pane"),
-            ],
-        ),
     ];
+    let mut panes = vec![
+        entry(binding_label(&keybinds.split_vertical), "split vertical"),
+        entry(
+            binding_label(&keybinds.split_horizontal),
+            "split horizontal",
+        ),
+        entry(binding_label(&keybinds.close_pane), "close pane"),
+        entry(binding_label(&keybinds.rename_pane), "rename pane"),
+        entry(binding_label(&keybinds.edit_scrollback), "edit scrollback"),
+        entry(binding_label(&keybinds.clear_pane), "clear pane"),
+        entry(binding_label(&keybinds.copy_mode), "copy mode"),
+        entry(binding_label(&keybinds.zoom), "zoom pane"),
+        entry(binding_label(&keybinds.resize_mode), "resize mode"),
+        entry(
+            binding_label(&keybinds.resize_pane_left),
+            "resize pane left",
+        ),
+        entry(
+            binding_label(&keybinds.resize_pane_down),
+            "resize pane down",
+        ),
+        entry(binding_label(&keybinds.resize_pane_up), "resize pane up"),
+        entry(
+            binding_label(&keybinds.resize_pane_right),
+            "resize pane right",
+        ),
+        entry(binding_label(&keybinds.toggle_sidebar), "toggle sidebar"),
+        entry(binding_label(&keybinds.focus_pane_left), "focus pane left"),
+        entry(binding_label(&keybinds.focus_pane_down), "focus pane down"),
+        entry(binding_label(&keybinds.focus_pane_up), "focus pane up"),
+        entry(
+            binding_label(&keybinds.focus_pane_right),
+            "focus pane right",
+        ),
+        entry(binding_label(&keybinds.cycle_pane_next), "cycle pane next"),
+        entry(
+            binding_label(&keybinds.cycle_pane_previous),
+            "cycle pane previous",
+        ),
+        entry(binding_label(&keybinds.last_pane), "last pane"),
+    ];
+    if crate::brand::IS_APOLLO {
+        panes.extend([
+            entry(binding_label(&keybinds.swap_pane_left), "swap pane left"),
+            entry(binding_label(&keybinds.swap_pane_down), "swap pane down"),
+            entry(binding_label(&keybinds.swap_pane_up), "swap pane up"),
+            entry(binding_label(&keybinds.swap_pane_right), "swap pane right"),
+        ]);
+    }
+    groups.push(("panes", panes));
 
     if !keybinds.custom_commands.is_empty() {
         groups.push((
@@ -299,6 +305,34 @@ mod tests {
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].1[0].1, "close pane");
         assert!(filter_keybind_help_groups(groups(), "panes").is_empty());
+    }
+
+    #[test]
+    fn pane_swap_help_uses_effective_bindings_only_in_apollo() {
+        let config: crate::config::Config = toml::from_str(
+            "[keys]\nswap_pane_left = ['prefix+f2', 'ctrl+f3']\nswap_pane_right = ''",
+        )
+        .unwrap();
+        let rows = filter_keybind_help_groups(
+            keybind_help_groups(&config.keybinds(), &config.prefix_keys()),
+            "swap pane",
+        );
+        if crate::brand::IS_APOLLO {
+            assert_eq!(
+                rows,
+                vec![(
+                    "panes",
+                    vec![
+                        entry("prefix+f2 / ctrl+f3", "swap pane left"),
+                        entry("prefix+shift+j", "swap pane down"),
+                        entry("prefix+shift+k", "swap pane up"),
+                        entry("unset", "swap pane right"),
+                    ]
+                )]
+            );
+        } else {
+            assert!(rows.is_empty());
+        }
     }
 
     #[test]

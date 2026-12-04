@@ -211,6 +211,99 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_keybinding_wiki_matches_config() {
+        let config = Config::default();
+        let defaults = toml::Value::try_from(&config.keys).unwrap();
+        let profile: toml::Table = config
+            .local_keybindings_profile_toml()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let keys = profile["keys"].as_table().unwrap();
+        let mut rows = Vec::new();
+        for id in defaults.as_table().unwrap().keys() {
+            let group = match id.as_str() {
+                "command" => continue,
+                "indexed" => {
+                    for (target, modifiers) in defaults[id].as_table().unwrap() {
+                        let label = match modifiers.as_str().unwrap() {
+                            "" => "—".to_owned(),
+                            mods => format!("`{mods}+1..9`"),
+                        };
+                        rows.push(format!("| Legacy indexed | `indexed.{target}` | {label} |"));
+                    }
+                    continue;
+                }
+                "prefix"
+                | "help"
+                | "settings"
+                | "detach"
+                | "reload_config"
+                | "open_notification_target" => "Global",
+                "goto" | "workspace_picker" => "Navigation",
+                "remote_image_paste" => "Remote",
+                "toggle_sidebar" => "Sidebar",
+                id if id.starts_with("navigate_") => "Navigation",
+                id if id.contains("workspace") || id.contains("worktree") => "Workspaces",
+                id if id.contains("agent") => "Agents",
+                id if id.contains("tab") => "Tabs",
+                id if id.contains("pane")
+                    || matches!(
+                        id,
+                        "copy_mode"
+                            | "edit_scrollback"
+                            | "resize_mode"
+                            | "split_horizontal"
+                            | "split_vertical"
+                            | "zoom"
+                    ) =>
+                {
+                    "Panes"
+                }
+                id => panic!("missing wiki group for keys.{id}"),
+            };
+            let binding: BindingConfig = if id == "remote_image_paste" {
+                defaults[id].clone()
+            } else {
+                keys[id].clone()
+            }
+            .try_into()
+            .unwrap();
+            let labels: Vec<_> = binding
+                .into_values()
+                .into_iter()
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("`{v}`"))
+                .collect();
+            let label = if labels.is_empty() {
+                "—".into()
+            } else {
+                labels.join(" / ")
+            };
+            rows.push(format!("| {group} | `{id}` | {label} |"));
+        }
+        rows.sort();
+        let table = format!(
+            "| Group | Action (`[keys]`) | Default |\n| --- | --- | --- |\n{}\n",
+            rows.join("\n")
+        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wiki");
+        for filename in ["Keybindings.md", "Keybindings-zh-CN.md"] {
+            let path = root.join(filename);
+            let page = std::fs::read_to_string(&path).unwrap();
+            let begin = "<!-- BEGIN GENERATED: keybindings -->\n";
+            let end = "<!-- END GENERATED: keybindings -->";
+            let (before, rest) = page.split_once(begin).unwrap();
+            let (existing, after) = rest.split_once(end).unwrap();
+            if existing == table {
+                continue;
+            }
+            assert_eq!(std::env::var("APOLLO_WRITE_WIKI").as_deref(), Ok("1"), "{filename}: stale keybindings; regenerate with APOLLO_WRITE_WIKI=1 cargo test --locked --bin herdr default_keybinding_wiki_matches_config");
+            std::fs::write(path, format!("{before}{begin}{table}{end}{after}")).unwrap();
+        }
+    }
+
+    #[test]
     fn local_keybindings_profile_preserves_plus_prefixes() {
         let config: Config = toml::from_str(
             "[keys]\nprefix = [\"ctrl+plus\", \"alt+plus\"]\nnew_tab = \"prefix+plus\"\n",
