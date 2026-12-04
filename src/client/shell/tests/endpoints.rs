@@ -533,6 +533,51 @@ fn state_with_scrollable_agents() -> (ClientShellState, ClientEndpointId) {
     (state, remote)
 }
 
+#[test]
+fn sidebar_side_keeps_a_recovery_machine_clickable_with_no_snapshot_or_surface() {
+    for (side, stock) in [("left", true), ("left", false), ("right", false)] {
+        let config = crate::config::config_with_apollo_for_test(&format!(
+            "[apollo.ui]\nsidebar_side={side:?}"
+        ));
+        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, !stock));
+        let remote = remote_profile();
+        let id = ClientEndpointId::Ssh(remote.id.clone());
+        shell.set_endpoint_catalog(&[remote]);
+        shell.set_endpoint_status(&id, ClientEndpointStatus::Online);
+        shell.set_endpoint_snapshot_for_generation(&id, 7, Box::new(snapshot()));
+        assert!(shell.snapshot.is_none() && shell.pane_surface.is_none());
+        assert!(shell.receive_endpoint_unavailable("Local is not available".into()));
+        let frame = shell.compose(106, 30).unwrap();
+        let sidebar = shell.layout(106, 30).sidebar;
+        let hit = shell
+            .hits
+            .machines
+            .iter()
+            .find(|row| row.endpoint_id == id)
+            .unwrap()
+            .rect;
+        let result = shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.x + 4,
+            row: hit.y,
+            modifiers: KeyModifiers::NONE,
+        })]);
+        assert!(
+            matches!(result.actions.as_slice(),[ClientShellAction::ActivateEndpoint{endpoint_id,target:None,..}] if endpoint_id==&id),
+            "notice intercepted machine recovery on side={side}: {:?}",
+            result.actions
+        );
+        assert!(shell.visible_endpoint_notice.is_some());
+        assert!(
+            !shell.hits.notification_toast.is_empty()
+                && !shell.hits.notification_toast.intersects(sidebar)
+        );
+        assert!(frame_rows(&frame)
+            .iter()
+            .any(|row| row.contains("Local is not available")));
+    }
+}
+
 /// Checks that the visible toggle wins overlapping scrollbar clicks and can reopen
 /// the sidebar, for both endpoint layouts and both ends of the overflowing list.
 #[test]
@@ -550,7 +595,14 @@ fn sidebar_toggle_remains_clickable_with_overflowing_agents() {
 
             let toggle = state.hits.sidebar_toggle;
             let buffer = frame.to_ratatui_buffer().expect("sidebar buffer");
-            assert_eq!(buffer[(toggle.x, toggle.y)].symbol(), "«");
+            assert_eq!(
+                buffer[(toggle.x, toggle.y)].symbol(),
+                if state.config.sidebar_right {
+                    "»"
+                } else {
+                    "«"
+                }
+            );
             let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: toggle.x,

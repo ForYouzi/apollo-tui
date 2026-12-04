@@ -19,15 +19,26 @@ pub(in crate::client::shell) fn render_sidebar_background(
     buffer: &mut Buffer,
     area: Rect,
     palette: &Palette,
-) {
+    right: bool,
+) -> (Rect, Rect) {
+    if area.is_empty() {
+        return (Rect::default(), Rect::default());
+    }
     buffer.set_style(area, Style::default().bg(palette.sidebar_bg));
-    let separator_x = area.right().saturating_sub(1);
+    let separator_x = if right { area.x } else { area.right() - 1 };
     for y in area.y..area.bottom() {
         if let Some(cell) = buffer.cell_mut((separator_x, y)) {
             cell.set_symbol("│");
             cell.set_style(Style::default().fg(palette.surface_dim));
         }
     }
+    let content = Rect::new(
+        area.x + u16::from(right),
+        area.y,
+        area.width - 1,
+        area.height,
+    );
+    (content, Rect::new(separator_x, area.y, 1, area.height))
 }
 
 pub(super) fn render_mode_bar(
@@ -287,6 +298,7 @@ pub(super) fn render_shell(
                 super::endpoint_sidebar::render_expanded(
                     buffer,
                     layout.sidebar,
+                    config.sidebar_right,
                     Some(snapshot),
                     config,
                     &mut state,

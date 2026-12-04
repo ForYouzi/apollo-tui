@@ -6,7 +6,15 @@ const SELECTION_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::fro
 
 impl ClientShellState {
     fn set_sidebar_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
-        self.set_manual_sidebar_width(column.saturating_add(1), outcome);
+        let width = if self.config.sidebar_right {
+            let Some((cols, _)) = self.last_composed_size else {
+                return;
+            };
+            cols.saturating_sub(column)
+        } else {
+            column.saturating_add(1)
+        };
+        self.set_manual_sidebar_width(width, outcome);
     }
 
     fn set_sidebar_section_from_row(&mut self, row: u16, outcome: &mut ClientShellInput) {

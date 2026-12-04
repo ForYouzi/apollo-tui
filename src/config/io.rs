@@ -1915,6 +1915,30 @@ bolt = true
         );
     }
 
+    #[test]
+    fn invalid_sidebar_side_warns_without_discarding_other_apollo_values() {
+        for invalid in ["'top'", "true", "[1]"] {
+            let source = format!(
+                "[ui]\nsidebar_width=31\n[apollo.ui]\nsidebar_side={invalid}\ntab_separator=' :: '"
+            );
+            for loaded in [startup_load(&source), live_apollo(&source).unwrap()] {
+                assert_eq!(
+                    loaded.config.apollo.ui.tab_separator, " :: ",
+                    "invalid side {invalid} lost sibling settings"
+                );
+                assert_eq!(loaded.config.ui.sidebar_width, 31);
+                assert!(loaded.invalid_sections.is_empty());
+                assert_eq!(loaded.diagnostics.len(), 1);
+                assert!(
+                    loaded.diagnostics[0].contains("apollo.ui.sidebar_side")
+                        && loaded.diagnostics[0].contains("right"),
+                    "incorrect side diagnostic: {:?}",
+                    loaded.diagnostics
+                );
+            }
+        }
+    }
+
     /// apollo's startup read of `content`: stock's parse, then `[apollo]`.
     fn startup_load(content: &str) -> super::super::model::LoadedConfig {
         apollo_startup(load_from_str(content), content)

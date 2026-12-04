@@ -4,7 +4,7 @@
 
 ## File
 
-apollo reads the `[apollo.ui]` table in herdr's `config.toml`. Every key is optional; unset keys keep the stock herdr look. For example:
+apollo reads the `[apollo.ui]` table in herdr's `config.toml`. Every key is optional. Apollo defaults to a right-hand desktop sidebar; set `sidebar_side = "left"` for the stock placement. For example:
 
 ```toml
 [apollo.ui]
@@ -31,6 +31,7 @@ bold = true
 
 | Key | Values | Default |
 | --- | --- | --- |
+| `sidebar_side` | Desktop sidebar edge: `"right"` or `"left"`. Invalid values warn and fall back to the right; stock herdr stays on the left. | `"right"` |
 | `host_hyperlinks` | `"without_mouse_capture"` sends links to your terminal only while mouse capture is off; `"always"` sends them with it on too | `"without_mouse_capture"` |
 | `command_palette_key` | A prefix shortcut for the command palette. An empty string disables it; an invalid shortcut warns and falls back to the default. | `"prefix+p"` |
 | `link_detect` | `"off"`, `"urls"`, or `"urls_and_paths"` for URLs and file paths that exist on this machine | `"off"` |

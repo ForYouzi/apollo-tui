@@ -25,9 +25,8 @@ pub(in crate::client::shell) fn workspace_active_background(
 }
 
 pub(in crate::client::shell) fn collapsed_sidebar_sections(
-    area: Rect,
+    content: Rect,
 ) -> (Rect, Option<u16>, Rect) {
-    let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
     if content.is_empty() {
         return (Rect::default(), None, Rect::default());
     }
@@ -55,8 +54,8 @@ pub(crate) fn render_collapsed_sidebar(
     let palette = &config.palette;
     let selection_background = workspace_selection_background(palette);
     let active_background = workspace_active_background(palette, selected_workspace_id.is_some());
-    render_sidebar_background(buffer, area, palette);
-    let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(area);
+    let (content, _) = render_sidebar_background(buffer, area, palette, config.sidebar_right);
+    let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(content);
     for (index, workspace) in snapshot
         .workspaces
         .iter()
@@ -185,7 +184,7 @@ pub(crate) fn render_collapsed_sidebar(
         hits.sidebar_toggle.x,
         hits.sidebar_toggle.y,
         hits.sidebar_toggle.width,
-        "»",
+        if config.sidebar_right { "«" } else { "»" },
         if super::super::global_menu::global_menu_attention(snapshot) {
             Style::default()
                 .fg(palette.accent)
@@ -205,16 +204,12 @@ pub(crate) fn render_sidebar(
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
-    render_sidebar_background(buffer, area, palette);
-    hits.sidebar_divider = if area.is_empty() {
-        Rect::default()
-    } else {
-        Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
-    };
+    let (content, divider) = render_sidebar_background(buffer, area, palette, config.sidebar_right);
+    hits.sidebar_divider = divider;
     let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
+        crate::ui::expanded_sidebar_sections(content, state.sidebar_section_split);
     hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+        crate::ui::sidebar_section_divider_rect(content, state.sidebar_section_split);
     put_text(
         buffer,
         workspace_area.x,
@@ -440,7 +435,11 @@ pub(crate) fn render_sidebar(
     );
 
     hits.sidebar_toggle = Rect::new(
-        area.right().saturating_sub(2),
+        if config.sidebar_right {
+            content.x
+        } else {
+            content.right().saturating_sub(1)
+        },
         area.bottom().saturating_sub(1),
         u16::from(area.width > 1),
         u16::from(area.height > 0),
@@ -450,7 +449,7 @@ pub(crate) fn render_sidebar(
         hits.sidebar_toggle.x,
         hits.sidebar_toggle.y,
         hits.sidebar_toggle.width,
-        "«",
+        if config.sidebar_right { "»" } else { "«" },
         Style::default().fg(palette.overlay0),
     );
 }

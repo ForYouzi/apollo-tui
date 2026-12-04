@@ -238,7 +238,7 @@ round_trip() {
         tm send-keys -t "$SESSION:$win" "echo $word $*" Enter
         for _ in $(seq 1 50); do
             line=$(cap "$win" | grep -v echo | grep -m1 -- "$word")
-            [ -n "$line" ] && { echo "${line##*│}"; return 0; }
+            [ -n "$line" ] && { printf '%s\n' "${line%%│*}" | sed 's/ *$//'; return 0; }
             sleep 0.1
         done
     done
@@ -381,11 +381,12 @@ check_keyboard_link() {
     tm send-keys -t "$SESSION:$win" q
 }
 
-# The fixture sidebar is on the left. Measure its ASCII agent-header cells
-# before the divider; neither pane output nor the tab bar can satisfy this.
+# At the right edge, trailing padding is absent from a plain tmux capture.
 display_state() {
-    (set -o pipefail; cap "$1" | awk -F '│' 'NF > 1 && $1 ~ /^ agents *([a-z]+) *$/ {
-        width=length($1)+1; label=$1; sub(/^ agents */, "", label); sub(/ *$/, "", label); print width ":" label
+    local cols
+    cols=$(tm display-message -p -t "$SESSION:$1" '#{pane_width}') || return 1
+    (set -o pipefail; cap "$1" | awk -F '│' -v cols="$cols" 'NF == 2 && $2 ~ /^ agents *([a-z]+) *$/ {
+        label=$2; sub(/^ agents */, "", label); sub(/ *$/, "", label); print cols-length($1) ":" label
     }')
 }
 
@@ -404,6 +405,22 @@ check_keyboard_display() {
     ok display "$win: keyboard resized and reset the sidebar and switched agent order both ways"
 }
 
+check_sidebar_drag() {
+    local win=$1 initial width cols divider dest y=4 want deadline
+    initial=$(display_state "$win")
+    case "$initial" in *:grouped) width=${initial%:*};; *) not_ok drag "$win: cannot locate right sidebar"; return;; esac
+    cols=$(tm display-message -p -t "$SESSION:$win" '#{pane_width}') || { not_ok drag "$win: no screen size"; return; }
+    divider=$((cols-width+1)); dest=$((divider-4)); want="$((width+4)):grouped"
+    tm send-keys -t "$SESSION:$win" -l "$(printf '\033[<0;%s;%sM\033[<32;%s;%sM\033[<0;%s;%sm' "$divider" "$y" "$dest" "$y" "$dest" "$y")"
+    deadline=$(($(date +%s)+5))
+    while [ "$(date +%s)" -le "$deadline" ] && [ "$(display_state "$win")" != "$want" ]; do sleep 0.1; done
+    if [ "$(display_state "$win")" != "$want" ]; then not_ok drag "$win: dragging the displayed divider left did not widen the sidebar"; return; fi
+    tm send-keys -t "$SESSION:$win" -l "$(printf '\033[<0;%s;%sM\033[<0;%s;%sm\033[<0;%s;%sM\033[<0;%s;%sm' "$dest" "$y" "$dest" "$y" "$dest" "$y" "$dest" "$y")"
+    deadline=$(($(date +%s)+5))
+    while [ "$(date +%s)" -le "$deadline" ] && [ "$(display_state "$win")" != "$initial" ]; do sleep 0.1; done
+    if [ "$(display_state "$win")" = "$initial" ]; then ok drag "$win: right-divider drag widened by four cells and double-click reset the width"; else not_ok drag "$win: double-click did not reset the width"; fi
+}
+
 # --- step 2: apollo attaches, shows the label, round-trips -------------------
 if runs local; then
     window local "$APOLLO"
@@ -417,13 +434,14 @@ if runs local; then
         if [ -n "$label" ]; then
             ok 2 "label: '$label'"
         else
-            not_ok 2 "configured label ' {icon} {name}{zoom} ' (X <name> #1) missing; tab row: $(cap local | grep -E "$TAB_ROW_RE" | tail -n1 | sed 's/^.*│//')"
+            not_ok 2 "configured label ' {icon} {name}{zoom} ' (X <name> #1) missing; tab row: $(cap local | grep -E "$TAB_ROW_RE" | tail -n1 | sed 's/│.*$//')"
         fi
     else
         not_ok 2 "apollo drew no tab row: $(screen_tail local)"
     fi
     check_keyboard_menu local
     check_keyboard_display local
+    check_sidebar_drag local
     check_keyboard_link local
     check_palette_rename local apollo_env_run
     close_window local
@@ -465,7 +483,7 @@ fi
 if runs remote; then
     window remote "$APOLLO" --remote demo-host
     if wait_for remote "$TAB_ROW_RE" 40; then
-        row=$(cap remote | grep -E "$TAB_ROW_RE" | tail -n1 | sed 's/^.*│//;s/  */ /g')
+        row=$(cap remote | grep -E "$TAB_ROW_RE" | tail -n1 | sed 's/│.*$//;s/  */ /g')
         # shellcheck disable=SC2016 # $HOME expands in the remote pane
         if line=$(round_trip remote rt-ok '$HOME'); then
             case "$line" in
@@ -481,6 +499,7 @@ if runs remote; then
     fi
     check_keyboard_menu remote
     check_keyboard_display remote
+    check_sidebar_drag remote
     check_keyboard_link remote
     check_palette_rename remote remote_env_run
     close_window remote
@@ -566,11 +585,11 @@ if runs local; then
 fi
 
 # The server reply and the client frame arrive independently. Check the two
-# fixture labels in the sidebar (before its divider), not in the tab or pane.
+# fixture labels in the right sidebar, not in the tab or pane.
 reorder_frame_matches() {
     (set -o pipefail; cap reorder | awk -F '│' -v want="$1" '
-        NF > 1 && match($1, /order-[AB]/) {
-            seen = seen (seen ? "," : "") substr($1, RSTART, RLENGTH)
+        NF > 1 && match($NF, /order-[AB]/) {
+            seen = seen (seen ? "," : "") substr($NF, RSTART, RLENGTH)
         }
         END { exit seen != want }
     ')
@@ -726,8 +745,8 @@ CATALOG
         deadline=$(($(date +%s)+5))
         while :; do
             actual=$(set -o pipefail; cap fold | awk -F '│' 'NF>1 {
-                if ($1 ~ /▸ Demo online/) header="▸"; if ($1 ~ /▾ Demo online/) header="▾";
-                if (index($1,"fold-child")) child=1;
+                if ($NF ~ /▸ Demo online/) header="▸"; if ($NF ~ /▾ Demo online/) header="▾";
+                if (index($NF,"fold-child")) child=1;
             } / Go to / {nav=1} END {if (!nav && header) print header ":" (child+0)}') || actual='capture failed'
             [ "$actual" = "$want" ] && break
             if [ "$(date +%s)" -gt "$deadline" ]; then

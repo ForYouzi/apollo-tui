@@ -227,7 +227,13 @@ fn endpoint_notice_and_multiline_diagnostic_cover_the_actual_rows() {
     assert_graphics_cover(&mut state, rect, 106, 20);
     state.visible_endpoint_notice = None;
     state.config_diagnostic = Some("first\nsecond warning".into());
-    assert_graphics_cover(&mut state, Rect::new(90, 1, 16, 1), 106, 20);
+    let content = state.layout(106, 20).pane_surface;
+    assert_graphics_cover(
+        &mut state,
+        Rect::new(content.right() - 16, 1, 16, 1),
+        106,
+        20,
+    );
 }
 
 #[test]
@@ -659,4 +665,37 @@ fn palette_mouse_dismisses_at_presented_footer_or_outside_even_when_empty() {
         }
     }
     assert!(shell.overlay.is_none());
+}
+
+#[test]
+fn sidebar_side_aligns_image_and_cursor_with_the_same_pane_origin() {
+    for (side, expected_x) in [("left", 26_u16), ("right", 0_u16)] {
+        let cfg = crate::config::config_with_apollo_for_test(&format!(
+            "[apollo.ui]\nsidebar_side={side:?}"
+        ));
+        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, true));
+        shell.set_snapshot(Box::new(snapshot()));
+        let mut pane = surface();
+        let (asset, placement) = image(
+            SurfaceGraphicsTarget::Pane {
+                pane_id: "pane_1".into(),
+            },
+            1,
+            1,
+            1,
+        );
+        pane.graphics.assets.push(asset);
+        pane.graphics.placements.push(placement);
+        shell.set_pane_surface(pane);
+        let frame = shell.compose(106, 30).unwrap();
+        let pos = (expected_x + 1, 2);
+        assert_eq!(
+            (
+                frame.cursor.as_ref().unwrap().x,
+                frame.cursor.as_ref().unwrap().y
+            ),
+            pos
+        );
+        assert!(is_placed(&frame.graphics.into_inline_bytes(), pos));
+    }
 }

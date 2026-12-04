@@ -20,6 +20,14 @@ fn restore_mode_bar(
 }
 
 impl ClientShellState {
+    fn status_area(&self, layout: ClientShellLayout, cols: u16, rows: u16) -> Rect {
+        if self.config.sidebar_right && !layout.sidebar.is_empty() {
+            Rect::new(layout.pane_surface.x, 0, layout.pane_surface.width, rows)
+        } else {
+            Rect::new(0, 0, cols, rows)
+        }
+    }
+
     /// Paints the config warning, the lifecycle banner, and the endpoint notice
     /// or toast, in that order. Reports every rect it covers to `cover` and
     /// returns the notice or toast rect.
@@ -31,7 +39,7 @@ impl ClientShellState {
         rows: u16,
         mut cover: impl FnMut(Rect),
     ) -> Rect {
-        let screen = Rect::new(0, 0, cols, rows);
+        let screen = self.status_area(layout, cols, rows);
         let has_config_diagnostic = self.config_diagnostic.is_some();
         if let Some(diagnostic) = self.config_diagnostic.as_deref() {
             let diagnostic_area = if layout.mobile_header.is_empty() {
@@ -214,6 +222,7 @@ impl ClientShellState {
             super::endpoint_sidebar::render_expanded(
                 &mut buffer,
                 sidebar,
+                self.config.sidebar_right && !layout.sidebar.is_empty(),
                 self.snapshot.as_deref(),
                 &self.config,
                 &mut render_state,
@@ -248,9 +257,10 @@ impl ClientShellState {
                 Style::default().fg(self.config.palette.overlay0),
             );
         }
+        let status_area = self.status_area(layout, cols, rows);
         render::render_mode_bar(
             &mut buffer,
-            Rect::new(0, 0, cols, rows),
+            status_area,
             self.mode,
             None,
             self.endpoint_error.as_deref(),
@@ -260,7 +270,7 @@ impl ClientShellState {
         if let Some(notice) = &self.visible_endpoint_notice {
             self.hits.notification_toast = endpoint_notices::render_notice(
                 &mut buffer,
-                Rect::new(0, 0, cols, rows),
+                status_area,
                 notice,
                 1,
                 &self.config.palette,

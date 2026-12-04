@@ -20,8 +20,10 @@ pub(super) fn render_collapsed(
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
-    super::render::render_sidebar_background(buffer, area, palette);
-    let (workspace_area, divider_y, detail_area) = super::sidebar::collapsed_sidebar_sections(area);
+    let (content, _) =
+        super::render::render_sidebar_background(buffer, area, palette, config.sidebar_right);
+    let (workspace_area, divider_y, detail_area) =
+        super::sidebar::collapsed_sidebar_sections(content);
     let mut total_rows = 0usize;
     let mut selected_row = None;
     let reveal = std::mem::take(state.reveal_navigation_workspace);
@@ -229,7 +231,7 @@ pub(super) fn render_collapsed(
         hits.sidebar_toggle.x,
         hits.sidebar_toggle.y,
         hits.sidebar_toggle.width,
-        "»",
+        if config.sidebar_right { "«" } else { "»" },
         Style::default().fg(palette.overlay0),
     );
 }
@@ -237,22 +239,20 @@ pub(super) fn render_collapsed(
 pub(super) fn render_expanded(
     buffer: &mut Buffer,
     area: Rect,
+    right_edge: bool,
     active_snapshot: Option<&ClientShellSnapshot>,
     config: &ClientShellConfig,
     state: &mut ShellRenderState<'_>,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
-    super::render::render_sidebar_background(buffer, area, palette);
-    hits.sidebar_divider = if area.is_empty() {
-        Rect::default()
-    } else {
-        Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
-    };
+    let (content, divider) =
+        super::render::render_sidebar_background(buffer, area, palette, right_edge);
+    hits.sidebar_divider = divider;
     let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
+        crate::ui::expanded_sidebar_sections(content, state.sidebar_section_split);
     hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+        crate::ui::sidebar_section_divider_rect(content, state.sidebar_section_split);
     put_text(
         buffer,
         workspace_area.x,
@@ -564,7 +564,11 @@ pub(super) fn render_expanded(
         hits,
     );
     hits.sidebar_toggle = Rect::new(
-        area.right().saturating_sub(2),
+        if right_edge {
+            content.x
+        } else {
+            content.right().saturating_sub(1)
+        },
         area.bottom().saturating_sub(1),
         u16::from(area.width > 1),
         u16::from(area.height > 0),
@@ -574,7 +578,7 @@ pub(super) fn render_expanded(
         hits.sidebar_toggle.x,
         hits.sidebar_toggle.y,
         hits.sidebar_toggle.width,
-        "«",
+        if right_edge { "»" } else { "«" },
         Style::default().fg(palette.overlay0),
     );
 }

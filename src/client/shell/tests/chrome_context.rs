@@ -193,7 +193,8 @@ fn focused_workspace_change_reveals_new_workspace_in_full_sidebar() {
 
 #[test]
 fn client_owned_sidebar_dividers_resize_live() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let left = crate::config::config_with_apollo_for_test("[apollo.ui]\nsidebar_side='left'");
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&left));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.compose(106, 30).expect("expanded sidebar");
@@ -628,4 +629,180 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
         crate::api::schema::Method::WorkspaceClose(params)
             if params.workspace_id == "ws_1" && !params.close_group
     ));
+}
+
+#[test]
+fn apollo_sidebar_side_moves_both_rendered_chrome_and_input_geometry() {
+    for (apollo, setting, right) in [
+        (false, "", false),
+        (true, "left", false),
+        (false, "right", false),
+        (true, "", true),
+        (true, "right", true),
+    ] {
+        let source = if setting.is_empty() {
+            String::new()
+        } else {
+            format!("[apollo.ui]\nsidebar_side={setting:?}")
+        };
+        let config = crate::config::config_with_apollo_for_test(&source);
+        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, apollo));
+        state.set_snapshot(Box::new(snapshot()));
+        state.set_pane_surface(surface());
+        let frame = state.compose(106, 30).unwrap();
+        let layout = state.layout(106, 30);
+        let width = state.sidebar_width;
+        let sidebar_x = if right { 106 - width } else { 0 };
+        let pane_x = if right { 0 } else { width };
+        assert_eq!(
+            layout.sidebar,
+            Rect::new(sidebar_x, 0, width, 30),
+            "sidebar apollo={apollo}, setting={setting:?}"
+        );
+        assert_eq!(layout.pane_surface.x, pane_x);
+        assert_eq!(layout.tab_bar.x, pane_x);
+        let end = if right { sidebar_x } else { width - 1 };
+        assert_eq!(state.hits.sidebar_divider, Rect::new(end, 0, 1, 30));
+        assert_eq!(
+            frame.cells[usize::from(frame.width) * 5 + usize::from(end)].symbol,
+            "│"
+        );
+        let ws = state
+            .hits
+            .workspaces
+            .iter()
+            .find(|row| row.workspace_id == "ws_1")
+            .unwrap();
+        assert!(layout.sidebar.contains((ws.rect.x, ws.rect.y).into()));
+        assert!(!layout.pane_surface.intersects(ws.rect));
+        let pane = state
+            .hits
+            .panes
+            .iter()
+            .find(|row| row.pane_id == "pane_1")
+            .unwrap();
+        assert_eq!(pane.inner_rect.x, pane_x);
+        assert_eq!(frame.cursor.as_ref().unwrap().x, pane_x + 1);
+        let mouse = |kind, col| {
+            RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column: col,
+                row: 2,
+                modifiers: KeyModifiers::empty(),
+            })
+        };
+        state.handle_raw_events(vec![mouse(MouseEventKind::Down(MouseButton::Left), end)]);
+        let dragged = state.handle_raw_events(vec![mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            if right { 74 } else { 31 },
+        )]);
+        assert!(dragged.resize && dragged.repaint);
+        assert_eq!(state.sidebar_width, 32);
+        let waiting = state.compose(106, 30).unwrap();
+        assert_eq!(state.hits.sidebar_divider.x, if right { 74 } else { 31 });
+        assert!(state.hits.panes.is_empty() && waiting.cursor.is_none());
+    }
+}
+
+#[test]
+fn sidebar_side_reload_moves_the_disconnected_catalog_without_switching_endpoints() {
+    let left = crate::config::config_with_apollo_for_test("[apollo.ui]\nsidebar_side='left'");
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&left, true));
+    let before = shell.compose(106, 30).unwrap();
+    assert!(shell.snapshot.is_none() && before.cursor.is_none());
+    assert_eq!(shell.hits.sidebar_divider.x, 25);
+    for value in [Some("right"), Some("top"), None] {
+        shell.config.apply_live_config(&left, &[], &[]);
+        assert_eq!(shell.layout(106, 30).sidebar.x, 0);
+        let cfg = match value {
+            Some(v) => crate::config::config_with_apollo_for_test(&format!(
+                "[apollo.ui]\nsidebar_side={v:?}"
+            )),
+            None => Config::default(),
+        };
+        shell
+            .config
+            .apply_live_config(&cfg, &cfg.apollo.ui.diagnostics(), &[]);
+        assert_eq!(shell.layout(106, 30).sidebar.x, 80, "reload side={value:?}");
+    }
+    let right = shell.compose(106, 30).unwrap();
+    let header = cell_symbol_position(&right, Rect::new(80, 0, 26, 30), "machines");
+    assert!(header.0 > 80);
+    assert_eq!(shell.hits.sidebar_divider, Rect::new(80, 0, 1, 30));
+    assert!(shell.hits.panes.is_empty() && shell.active_endpoint_id == ClientEndpointId::Local);
+    shell.config.apply_live_config(&left, &[], &[]);
+    shell.compose(106, 30).unwrap();
+    assert_eq!(shell.hits.sidebar_divider.x, 25);
+}
+
+#[test]
+fn sidebar_side_does_not_mirror_the_full_width_recovery_catalog() {
+    for (width, hidden) in [(31, false), (106, true)] {
+        let build = |apollo| {
+            let mut s = ClientShellState::new(ClientShellConfig::from_config_for(
+                &Config::default(),
+                apollo,
+            ));
+            s.sidebar_collapsed = hidden;
+            s.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
+            assert!(s.layout(width, 20).sidebar.is_empty());
+            let f = s.compose(width, 20).unwrap();
+            (f, s.hits)
+        };
+        let (stock, stock_hits) = build(false);
+        let (apollo, hits) = build(true);
+        assert_eq!(
+            hits.sidebar_divider, stock_hits.sidebar_divider,
+            "mirrored full-width selector at {width} columns"
+        );
+        assert_eq!(hits.sidebar_divider.x, width - 1);
+        assert_eq!(
+            apollo.cells, stock.cells,
+            "full-width recovery must retain stock geometry at {width} columns"
+        );
+    }
+}
+
+#[test]
+fn sidebar_side_keeps_hidden_and_mobile_panes_at_column_zero() {
+    for (setting, right) in [("left", false), ("right", true), ("top", true)] {
+        for bottom in [false, true] {
+            let source=format!("[ui]\nsidebar_width=31\ntab_bar_position={:?}\n[apollo.ui]\nsidebar_side={setting:?}", if bottom {"bottom"} else {"top"});
+            let config = crate::config::config_with_apollo_for_test(&source);
+            let mut shell =
+                ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+            shell.set_snapshot(Box::new(snapshot()));
+            shell.set_pane_surface(surface());
+            let layout = shell.layout(106, 30);
+            assert_eq!(layout.pane_surface.x, if right { 0 } else { 31 });
+            assert_eq!(layout.tab_bar.x, if right { 0 } else { 31 });
+            assert_eq!(layout.tab_bar.y, if bottom { 29 } else { 0 });
+            shell.sidebar_collapsed = true;
+            shell.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Compact;
+            let layout = shell.layout(106, 30);
+            assert_eq!(
+                layout.sidebar,
+                Rect::new(if right { 102 } else { 0 }, 0, 4, 30)
+            );
+            let frame = shell.compose(106, 30).unwrap();
+            let arrow = shell.hits.sidebar_toggle;
+            assert_eq!(
+                frame.to_ratatui_buffer().unwrap()[(arrow.x, arrow.y)].symbol(),
+                if right { "«" } else { "»" }
+            );
+            shell.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
+            let hidden = shell.layout(106, 30);
+            assert!(hidden.sidebar.is_empty());
+            assert_eq!(hidden.pane_surface.x, 0);
+            assert_eq!(hidden.pane_surface.width, 106);
+            let frame = shell.compose(106, 30).unwrap();
+            assert!(shell.hits.workspace_body.is_empty() && shell.hits.sidebar_divider.is_empty());
+            assert_eq!(frame.cursor.as_ref().unwrap().x, 1);
+            shell.sidebar_collapsed = false;
+            let mobile = shell.layout(31, 20);
+            assert!(mobile.sidebar.is_empty() && mobile.tab_bar.is_empty());
+            assert_eq!(mobile.pane_surface.x, 0);
+            assert_eq!(mobile.pane_surface.width, 31);
+        }
+    }
 }

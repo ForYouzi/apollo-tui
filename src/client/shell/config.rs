@@ -286,6 +286,8 @@ impl ClientShellConfig {
         let apollo_ui = if apollo { &config.apollo.ui } else { &stock_ui };
         let theme_runtime = crate::app::client_theme_runtime_from_config(config);
         Self {
+            sidebar_right: apollo
+                && apollo_ui.sidebar_side != crate::config::SidebarSideConfig::Left,
             sidebar_width: config.ui.sidebar_width,
             sidebar_min_width: config.ui.sidebar_min_width,
             sidebar_max_width: config.ui.sidebar_max_width,
@@ -754,6 +756,8 @@ impl ClientShellConfig {
         }
         if self.apollo_ui && !invalid_section("apollo") {
             self.palette_combo = config.apollo.ui.effective_palette_combo();
+            self.sidebar_right =
+                config.apollo.ui.sidebar_side != crate::config::SidebarSideConfig::Left;
             self.tab_look = super::tab_look::TabLook::from_ui(&config.apollo.ui);
             self.pills = super::pills::PillBar::from_ui(&config.apollo.ui);
         }
@@ -797,7 +801,13 @@ impl ClientShellConfig {
             sidebar_width.clamp(min, max)
         }
         .min(cols.saturating_sub(1));
-        let main = Rect::new(sidebar_width, 0, cols.saturating_sub(sidebar_width), rows);
+        let main_width = cols - sidebar_width;
+        let (sidebar_x, main_x) = if self.sidebar_right {
+            (main_width, 0)
+        } else {
+            (0, sidebar_width)
+        };
+        let main = Rect::new(main_x, 0, main_width, rows);
         let show_tab_bar = rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
         let tab_height = u16::from(show_tab_bar);
         let (tab_bar, pane_surface) = match self.tab_bar_position {
@@ -822,7 +832,7 @@ impl ClientShellConfig {
         };
 
         ClientShellLayout {
-            sidebar: Rect::new(0, 0, sidebar_width, rows),
+            sidebar: Rect::new(sidebar_x, 0, sidebar_width, rows),
             tab_bar,
             mobile_header: Rect::default(),
             pane_surface,

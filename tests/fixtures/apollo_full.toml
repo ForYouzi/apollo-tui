@@ -7,6 +7,7 @@ tab_bar_position = "bottom"
 
 [apollo.ui]
 command_palette_key = "prefix+p"
+sidebar_side = "right"
 host_hyperlinks = "always"
 link_detect = "urls_and_paths"
 tab_label = " {icon} {name}{zoom} "

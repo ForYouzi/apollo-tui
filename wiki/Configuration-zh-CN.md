@@ -4,7 +4,7 @@
 
 ## 文件
 
-apollo 读取 herdr 的 `config.toml` 里的 `[apollo.ui]` 表。每个键都是可选的；不设置的键沿用原版 herdr 的外观。例如：
+apollo 读取 herdr 的 `config.toml` 里的 `[apollo.ui]` 表。每个键都是可选的。Apollo 的桌面侧边栏默认在右侧；设置 `sidebar_side = "left"` 可恢复原版的位置。例如：
 
 ```toml
 [apollo.ui]
@@ -31,6 +31,7 @@ bold = true
 
 | 键 | 取值 | 默认值 |
 | --- | --- | --- |
+| `sidebar_side` | 桌面侧边栏的位置：`"right"` 或 `"left"`。无效值会触发警告并回退到右侧；原版 herdr 仍在左侧显示侧边栏。 | `"right"` |
 | `host_hyperlinks` | `"without_mouse_capture"` 只在鼠标捕获关闭时把链接发给终端；`"always"` 在开着鼠标捕获时也发送 | `"without_mouse_capture"` |
 | `command_palette_key` | 命令面板的前缀快捷键。空字符串会禁用它；无效的快捷键会触发警告并回退到默认值。 | `"prefix+p"` |
 | `link_detect` | `"off"`、`"urls"`，或 `"urls_and_paths"`（网址以及本机上存在的文件路径） | `"off"` |

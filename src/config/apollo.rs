@@ -1,6 +1,5 @@
 //! Typed `[apollo.ui]`: apollo's client-side UX keys. Stock herdr ignores the
-//! whole `[apollo]` table, so every key here is opt-in and unset keys keep the
-//! stock look.
+//! whole `[apollo]` table.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +20,7 @@ pub struct ApolloConfig {
 #[serde(default)]
 pub struct ApolloUiConfig {
     pub command_palette_key: String,
+    pub sidebar_side: SidebarSideConfig,
     /// When pane hyperlinks reach the host terminal.
     pub host_hyperlinks: HostHyperlinksConfig,
     /// Which plain-text links apollo detects in panes.
@@ -46,10 +46,30 @@ pub struct ApolloUiConfig {
     pub tab_bar_right: Option<Vec<ApolloPillConfig>>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "toml::Value")]
+pub enum SidebarSideConfig {
+    Left,
+    #[default]
+    Right,
+    Invalid,
+}
+
+impl From<toml::Value> for SidebarSideConfig {
+    fn from(value: toml::Value) -> Self {
+        match value.as_str() {
+            Some("left") => Self::Left,
+            Some("right") => Self::Right,
+            _ => Self::Invalid,
+        }
+    }
+}
+
 impl Default for ApolloUiConfig {
     fn default() -> Self {
         Self {
             command_palette_key: "prefix+p".to_string(),
+            sidebar_side: SidebarSideConfig::default(),
             host_hyperlinks: HostHyperlinksConfig::default(),
             link_detect: LinkDetectConfig::default(),
             host_cwd: HostCwdConfig::default(),
@@ -128,6 +148,9 @@ impl ApolloUiConfig {
         style_colours
             .chain(pill_diagnostics)
             .chain(self.palette_combo().err().map(str::to_owned))
+            .chain((self.sidebar_side == SidebarSideConfig::Invalid).then(|| {
+                "invalid apollo.ui.sidebar_side; expected left or right; using right".to_owned()
+            }))
             .collect()
     }
 }
