@@ -47,8 +47,31 @@ fn test_lock() -> MutexGuard<'static, ()> {
 
 fn unique_test_dir() -> PathBuf {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    PathBuf::from(format!("/tmp/hlh-{}-{n}", std::process::id()))
+    use std::os::unix::fs::DirBuilderExt;
+
+    loop {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = PathBuf::from(format!("/tmp/hlh-{}-{n}", std::process::id()));
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return path,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => panic!("could not reserve {}: {err}", path.display()),
+        }
+    }
+}
+
+#[test]
+fn unique_test_dir_reserves_an_empty_private_root() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = unique_test_dir();
+    let mode = fs::symlink_metadata(&path)
+        .expect("reserved test root")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    fs::remove_dir(path).unwrap();
 }
 
 fn spawn_server(config_home: &Path, runtime_dir: &Path, api_socket: &Path) -> SpawnedHerdr {
