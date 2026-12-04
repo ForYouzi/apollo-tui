@@ -108,6 +108,7 @@ impl PendingEndpointActivation {
             source_available,
             target: target_lease,
             navigator_scoped: false,
+            palette_command: None,
             focus,
             host_focused: shell.host_focus_baseline(),
             resize,
@@ -951,6 +952,19 @@ impl PendingEndpointActivation {
             ..
         } = &self.phase
         {
+            if matches!(**completion, ActivationCompletion::Activated) {
+                if let (Some(command), Some(target)) =
+                    (self.palette_command.take(), self.focus.as_ref())
+                {
+                    shell.record_activation_success(
+                        command,
+                        &self.target.endpoint_id,
+                        target,
+                        &self.target.boot_id,
+                        self.target.generation,
+                    );
+                }
+            }
             return Ok((**completion).clone());
         }
 

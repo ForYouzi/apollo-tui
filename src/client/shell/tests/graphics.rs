@@ -250,6 +250,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             preview: false,
         }),
         ClientShellOverlay::Rename(ClientRenameOverlay {
+            palette: None,
             title: "rename",
             input: "name".into(),
             target: ClientRenameTarget::Pane {
@@ -257,6 +258,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             },
         }),
         ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
+            palette: None,
             workspace_id: "ws_1".into(),
             close_group: false,
             tab_target: None,
@@ -276,6 +278,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             filter: None,
         }),
         ClientShellOverlay::WorktreeCreate(ClientWorktreeCreateOverlay {
+            palette: None,
             source_workspace_id: "ws_1".into(),
             repo_name: "repo".into(),
             branch: "branch".into(),
@@ -284,6 +287,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             creating: false,
         }),
         ClientShellOverlay::WorktreeOpen(ClientWorktreeOpenOverlay {
+            palette: None,
             source_workspace_id: "ws_1".into(),
             entries: Vec::new(),
             selected: 0,
@@ -293,6 +297,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             opening: false,
         }),
         ClientShellOverlay::WorktreeRemove(ClientWorktreeRemoveOverlay {
+            palette: None,
             workspace_id: "ws_1".into(),
             path: "path".into(),
             error: None,
@@ -346,8 +351,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
                 snapshot,
                 &state.endpoints,
                 &state.active_endpoint_id,
-                &state.config.keybinds,
-                &state.config.palette,
+                &state.config,
             ),
         }
         .unwrap();
@@ -550,4 +554,109 @@ fn popup_terminal_keeps_own_graphics_and_hides_only_background_overlap() {
         inside
     ));
     assert!(!String::from_utf8_lossy(&frame.graphics.clone().into_inline_bytes()).contains("a=t"));
+}
+
+#[test]
+fn palette_narrow_rows_keep_the_reason_and_bound_key_visible() {
+    for width in [40, 64, 66, 68, 70, 80, 106] {
+        let mut shell =
+            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        shell.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            1,
+            Box::new(snapshot()),
+        );
+        shell.set_pane_surface(surface());
+        shell.handle_input_bytes(b"\x02pworktree");
+        for selected in [false, true] {
+            let frame = shell.compose(width, 22).unwrap();
+            let rows = frame_rows(&frame);
+            let line = rows
+                .iter()
+                .position(|line| line.contains("delete worktree"))
+                .unwrap();
+            let buffer = frame.to_ratatui_buffer().unwrap();
+            let (x, y) = cell_symbol_position(
+                &frame,
+                Rect::new(0, line as u16, width, 1),
+                "delete worktree",
+            );
+            assert!(
+                buffer[(x, y)].modifier.contains(Modifier::DIM),
+                "disabled action must be visually distinct at {width}, selected={selected}"
+            );
+            assert!(
+                rows.iter()
+                    .any(|line| line.contains("requires a linked worktree")),
+                "missing reason at {width}, selected={selected}"
+            );
+            let selected_row = shell
+                .hits
+                .palette_selected
+                .and_then(|i| shell.hits.palette_rows.get(i))
+                .unwrap();
+            assert_eq!(selected_row.1.disabled.is_some(), selected);
+            present_shell_test_frame(&mut shell, frame);
+            if !selected {
+                shell.handle_input_bytes(b"\x1b[B\x1b[B");
+            }
+        }
+        shell.handle_input_bytes(b"\x1b");
+        shell.handle_input_bytes(b"rename workspace");
+        let frame = shell.compose(width, 22).unwrap();
+        assert!(
+            frame_rows(&frame)
+                .iter()
+                .any(|l| l.contains("[prefix+shift+w]")),
+            "partial key chip at {width}"
+        );
+    }
+}
+
+#[test]
+fn palette_mouse_dismisses_at_presented_footer_or_outside_even_when_empty() {
+    let mut shell =
+        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
+    shell.set_pane_surface(surface());
+    let click = |x, y| {
+        RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    shell.handle_input_bytes(b"\x02pnothing-matches");
+    let frame = shell.compose(64, 22).unwrap();
+    assert!(shell.hits.palette_rows.is_empty());
+    let out = shell.handle_raw_events(vec![click(0, 0)]);
+    assert!(shell.overlay.is_some() && out.actions.is_empty() && out.requests.is_empty());
+    present_shell_test_frame(&mut shell, frame);
+    let out = shell.handle_raw_events(vec![click(0, 0)]);
+    assert!(
+        shell.overlay.is_none() && out.actions.is_empty() && out.requests.is_empty(),
+        "outside click must dismiss, not run or pass through"
+    );
+    let released = shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    assert!(released.actions.is_empty() && released.requests.is_empty());
+    shell.handle_input_bytes(b"\x02prename");
+    for button in ["Esc clear", "Esc close"] {
+        let frame = shell.compose(40, 22).unwrap();
+        let (x, y) = cell_symbol_position(&frame, Rect::new(0, 0, 40, 22), button);
+        present_shell_test_frame(&mut shell, frame);
+        let out = shell.handle_raw_events(vec![click(x, y)]);
+        assert!(out.actions.is_empty() && out.requests.is_empty());
+        if button == "Esc clear" {
+            assert!(
+                matches!(&shell.overlay, Some(ClientShellOverlay::CommandPalette(p)) if p.query.is_empty())
+            );
+        }
+    }
+    assert!(shell.overlay.is_none());
 }

@@ -1,0 +1,496 @@
+use super::*;
+
+#[path = "command_catalog.rs"]
+mod catalog;
+use crate::api::schema::Method;
+use crate::input::{ApolloCommand, KeybindAction, KeybindMatch};
+use crossterm::event::KeyModifiers;
+
+#[derive(Debug, Default)]
+pub(super) struct CommandPalette {
+    pub selected: usize,
+    pub anchor: Option<Box<PaletteRow>>,
+    pub query: TextEditor,
+    pub notice: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum PaletteAction {
+    Binding(KeybindAction),
+    Focus(ClientEndpointFocusTarget),
+    Custom {
+        id: String,
+        kind: crate::protocol::ClientShellCommandAction,
+    },
+    Apollo(ApolloCommand),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PaletteRow {
+    pub(super) submission_id: Option<String>,
+    pub recent: Option<usize>,
+    pub id: &'static str,
+    pub group: &'static str,
+    pub label: String,
+    pub keys: String,
+    pub disabled: Option<&'static str>,
+    action: PaletteAction,
+    workspace: Option<WorkspaceNavigationTarget>,
+    tab: Option<String>,
+    pane: Option<String>,
+    endpoint: ClientEndpointId,
+    stamp: Option<NavigatorStamp>,
+    projected: Option<Box<Method>>,
+    copy_link: Option<Box<copy_link::CopyLinkTarget>>,
+}
+
+impl PaletteRow {
+    pub(super) fn same_selection(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.action == other.action
+            && self.stamp == other.stamp
+            && self.endpoint == other.endpoint
+            && self.disabled == other.disabled
+            && self.copy_link == other.copy_link
+            && (matches!(self.action, PaletteAction::Focus(_))
+                || (self.workspace == other.workspace
+                    && self.tab == other.tab
+                    && self.pane == other.pane
+                    && self.projected == other.projected
+                    && self.keys == other.keys))
+    }
+
+    fn recent_target(&self) -> Option<&str> {
+        match &self.action {
+            PaletteAction::Custom { id, .. } => Some(id),
+            PaletteAction::Focus(
+                ClientEndpointFocusTarget::Pane(id)
+                | ClientEndpointFocusTarget::Tab(id)
+                | ClientEndpointFocusTarget::Workspace(id),
+            ) => Some(id),
+            _ if self.group == "Workspaces" => {
+                self.workspace.as_ref().map(|t| t.workspace_id.as_str())
+            }
+            _ if self.group == "Tabs" => self.tab.as_deref(),
+            _ if self.group == "Panes" => self.pane.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+impl ClientShellState {
+    pub(super) fn record_palette_success(&mut self, row: &PaletteRow) {
+        let Some(stamp) = row.stamp.as_ref() else {
+            return;
+        };
+        self.store_palette_success(&row.endpoint, stamp, row.id, row.recent_target());
+    }
+
+    fn store_palette_success(
+        &mut self,
+        endpoint: &ClientEndpointId,
+        stamp: &NavigatorStamp,
+        id: &str,
+        target: Option<&str>,
+    ) {
+        if self.palette_stamp(endpoint).as_ref() != Some(stamp) {
+            return;
+        }
+        if let Err(e) = self.palette_recents.record(
+            endpoint.storage_key(),
+            &stamp.boot_id,
+            id,
+            target,
+            self.config.preferences_path.as_deref(),
+        ) {
+            self.set_endpoint_error(e);
+        }
+    }
+
+    pub(crate) fn record_activation_success(
+        &mut self,
+        command: &'static str,
+        endpoint: &ClientEndpointId,
+        target: &ClientEndpointFocusTarget,
+        boot: &str,
+        generation: u64,
+    ) {
+        let Some(stamp) = self.palette_stamp(endpoint) else {
+            return;
+        };
+        if stamp.boot_id != boot || stamp.generation != generation {
+            return;
+        }
+        let target = match target {
+            ClientEndpointFocusTarget::Workspace(id)
+            | ClientEndpointFocusTarget::Tab(id)
+            | ClientEndpointFocusTarget::Pane(id) => id,
+            #[cfg(windows)]
+            ClientEndpointFocusTarget::Notification { pane_id, .. } => pane_id,
+        };
+        self.store_palette_success(endpoint, &stamp, command, Some(target));
+    }
+
+    pub(super) fn qualify_activation_request(
+        &mut self,
+        command: &'static str,
+        target: ClientEndpointFocusTarget,
+        out: &mut ClientShellInput,
+    ) {
+        let row = self.catalog_row(
+            command,
+            "",
+            "".into(),
+            String::new(),
+            PaletteAction::Focus(target),
+        );
+        self.qualify_palette_request(Box::new(row), out, 0);
+    }
+
+    pub(super) fn recover_palette(&mut self, reason: &'static str) {
+        self.navigator_frame.reset_selection();
+        self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette {
+            notice: Some(reason),
+            ..Default::default()
+        }));
+    }
+
+    pub(super) fn palette_target_current(&self, row: &PaletteRow) -> bool {
+        if row.stamp.is_none() || self.palette_stamp(&row.endpoint) != row.stamp {
+            return false;
+        }
+        if let PaletteAction::Focus(target) = &row.action {
+            return row.stamp.as_ref().is_some_and(|stamp| {
+                self.navigator_activation_current(&row.endpoint, Some(target), stamp)
+            });
+        }
+        if row.endpoint != self.active_endpoint_id
+            || row
+                .workspace
+                .as_ref()
+                .is_some_and(|t| !self.navigation_target_valid(t))
+        {
+            return false;
+        }
+        let Some(s) = self.snapshot.as_ref() else {
+            return false;
+        };
+        match &row.action {
+            PaletteAction::Binding(
+                KeybindAction::RenameWorkspace | KeybindAction::CloseWorkspace,
+            ) => row.workspace.is_some(),
+            PaletteAction::Custom { id, kind } => {
+                s.focused_tab_id == row.tab
+                    && s.focused_pane_id == row.pane
+                    && self
+                        .config
+                        .keybinds
+                        .keybinds
+                        .custom_commands
+                        .iter()
+                        .any(|b| {
+                            self.config.effective_custom_keys(b).as_deref()
+                                == Some(row.keys.as_str())
+                                && self
+                                    .resolve_manifest_command(b)
+                                    .is_some_and(|m| &m.command_id == id && &m.action == kind)
+                        })
+            }
+            PaletteAction::Apollo(ApolloCommand::CopyLink) => {
+                self.palette_copy_link_target().as_ref() == row.copy_link.as_deref()
+                    && row.copy_link.is_some()
+            }
+            PaletteAction::Apollo(ApolloCommand::Earlier | ApolloCommand::Later) => {
+                workspace_navigation::adjacent_workspace_move(
+                    s,
+                    matches!(row.action, PaletteAction::Apollo(ApolloCommand::Earlier)),
+                )
+                .map(Method::WorkspaceMoveBlock)
+                .as_ref()
+                    == row.projected.as_deref()
+            }
+            PaletteAction::Binding(action) if row.projected.is_some() => {
+                self.project_binding_method(*action).as_ref() == row.projected.as_deref()
+                    && s.focused_tab_id == row.tab
+                    && s.focused_pane_id == row.pane
+            }
+            _ => {
+                row.tab
+                    .as_ref()
+                    .is_none_or(|id| s.tabs.iter().any(|t| &t.tab_id == id))
+                    && row
+                        .pane
+                        .as_ref()
+                        .is_none_or(|id| s.panes.iter().any(|p| &p.pane_id == id))
+            }
+        }
+    }
+
+    pub(super) fn accept_palette_row(
+        &mut self,
+        row: Option<PaletteRow>,
+        outcome: &mut ClientShellInput,
+    ) {
+        let Some(ClientShellOverlay::CommandPalette(palette)) = self.overlay.as_ref() else {
+            return;
+        };
+        if !self.navigator_frame.presented() {
+            if let Some(ClientShellOverlay::CommandPalette(p)) = self.overlay.as_mut() {
+                p.notice = Some("Wait for the selected command to be displayed");
+            }
+            outcome.repaint = true;
+            return;
+        }
+        if let Some(reason) = row.as_ref().and_then(|r| r.disabled) {
+            if let Some(ClientShellOverlay::CommandPalette(p)) = self.overlay.as_mut() {
+                p.notice = Some(reason);
+            }
+            outcome.repaint = true;
+            return;
+        }
+        let current = self.palette_rows(palette);
+        let Some(shown) = row.filter(|r| {
+            r.disabled.is_none()
+                && self.palette_target_current(r)
+                && current.iter().any(|c| {
+                    c.disabled.is_none()
+                        && if matches!(r.action, PaletteAction::Focus(_)) {
+                            c.id == r.id
+                                && c.action == r.action
+                                && c.stamp == r.stamp
+                                && c.endpoint == r.endpoint
+                        } else {
+                            c == r
+                        }
+                })
+        }) else {
+            if let Some(ClientShellOverlay::CommandPalette(p)) = self.overlay.as_mut() {
+                p.notice = Some("Command unavailable; check the displayed target");
+            }
+            outcome.repaint = true;
+            return;
+        };
+        self.navigator_frame.invalidate();
+        self.overlay = None;
+        let start = outcome.actions.len();
+        match &shown.action {
+            PaletteAction::Binding(a) => self.record_binding(KeybindMatch::Action(*a), outcome),
+            PaletteAction::Custom { id, .. } => {
+                if let Some(b) = self
+                    .config
+                    .keybinds
+                    .keybinds
+                    .custom_commands
+                    .iter()
+                    .find(|b| {
+                        self.resolve_manifest_command(b)
+                            .is_some_and(|m| &m.command_id == id)
+                    })
+                    .cloned()
+                {
+                    self.record_binding(KeybindMatch::Command(b), outcome);
+                }
+            }
+            PaletteAction::Focus(t) => {
+                if shown.id == "open_notification_target" {
+                    self.focus_visible_notification(outcome);
+                } else {
+                    self.focus_catalog_target(shown.endpoint.clone(), t.clone(), outcome);
+                }
+            }
+            PaletteAction::Apollo(ApolloCommand::CopyLink) => {
+                if let Some(target) = shown.copy_link.as_deref() {
+                    self.request_copy_link(target.clone(), outcome);
+                }
+            }
+            PaletteAction::Apollo(a) => self.run_apollo_command(*a, outcome),
+        }
+        if let Some(ClientShellOverlay::Rename(prompt)) = self.overlay.as_mut() {
+            prompt.palette = Some(Box::new(shown));
+        } else if let Some(ClientShellOverlay::ConfirmClose(prompt)) = self.overlay.as_mut() {
+            prompt.palette = Some(Box::new(shown));
+        } else if let Some(ClientShellAction::ActivateEndpoint { expected, .. }) =
+            outcome.actions.get_mut(start)
+        {
+            *expected = shown.stamp.map(|mut stamp| {
+                stamp.palette_command = Some(shown.id);
+                stamp
+            });
+        } else if outcome.actions.len() > start {
+            self.qualify_palette_request(Box::new(shown), outcome, start);
+        } else if self.overlay.is_some()
+            || outcome.detach
+            || self.mode != ClientShellMode::Terminal
+            || matches!(
+                shown.action,
+                PaletteAction::Binding(KeybindAction::ToggleSidebar)
+                    | PaletteAction::Apollo(
+                        ApolloCommand::Narrower
+                            | ApolloCommand::Wider
+                            | ApolloCommand::ResetWidth
+                            | ApolloCommand::AgentOrder
+                    )
+            )
+        {
+            self.record_palette_success(&shown);
+        } else {
+            self.recover_palette("Command unavailable");
+        }
+        outcome.repaint = true;
+    }
+
+    pub(super) fn run_apollo_command(&mut self, a: ApolloCommand, out: &mut ClientShellInput) {
+        use ApolloCommand::*;
+        match a {
+            Palette => {
+                self.navigator_frame.reset_selection();
+                self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette::default()));
+            }
+            WorkspaceMenu => self.open_focused_context_menu(7),
+            TabMenu => self.open_focused_context_menu(8),
+            PaneMenu => self.open_focused_context_menu(9),
+            GlobalMenu if self.snapshot.is_some() => self.toggle_global_menu(),
+            GlobalMenu => {}
+            Earlier | Later => self.reorder_focused_workspace(a == Earlier, out),
+            Narrower => self.keyboard_display_control(KeyCode::Left, out),
+            Wider => self.keyboard_display_control(KeyCode::Right, out),
+            ResetWidth => self.keyboard_display_control(KeyCode::Home, out),
+            AgentOrder => self.keyboard_display_control(KeyCode::F(6), out),
+            WhatsNew => self.open_release_notes(),
+            CopyLink => self.open_copy_link(out),
+            FoldMachine => {
+                if let Some(ClientNavigatorTarget::Machine { endpoint_id }) =
+                    self.selected_navigator_target()
+                {
+                    self.toggle_machine_section(&endpoint_id, out);
+                    self.overlay = None;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn presented_request_current(&self, request: &crate::api::schema::Request) -> bool {
+        self.pending_requests
+            .get(&request.id)
+            .is_some_and(|pending| {
+                pending.palette.as_deref().is_none_or(|row| {
+                    self.palette_target_current(row)
+                        && self.supports_endpoint_method(&request.method)
+                })
+            })
+    }
+
+    pub(super) fn qualify_palette_request(
+        &mut self,
+        mut row: Box<PaletteRow>,
+        outcome: &mut ClientShellInput,
+        start: usize,
+    ) {
+        if let Some(ClientShellAction::Endpoint {
+            request,
+            expected_generation,
+            ..
+        }) = outcome.actions.get_mut(start)
+        {
+            *expected_generation = row.stamp.as_ref().map(|s| s.generation);
+            if let Some(pending) = self.pending_requests.get_mut(&request.id) {
+                if pending.confirmation_workspace_id.is_some()
+                    || matches!(
+                        pending.kind,
+                        PendingEndpointKind::PrepareWorktreeCreate { .. }
+                            | PendingEndpointKind::PrepareWorktreeOpen { .. }
+                            | PendingEndpointKind::PrepareWorktreeRemove { .. }
+                    )
+                {
+                    self.palette_dialog_request = Some(request.id.clone());
+                }
+                if matches!(
+                    pending.kind,
+                    PendingEndpointKind::WorktreeCreate
+                        | PendingEndpointKind::WorktreeOpen
+                        | PendingEndpointKind::WorktreeRemove { .. }
+                ) {
+                    row.submission_id = Some(request.id.clone());
+                    if let Some(origin) = self
+                        .overlay
+                        .as_mut()
+                        .and_then(ClientShellOverlay::worktree_palette_mut)
+                        .and_then(Option::as_deref_mut)
+                    {
+                        origin.submission_id = row.submission_id.clone();
+                    }
+                }
+                pending.palette = Some(row);
+            }
+        } else {
+            self.recover_palette("Endpoint action unavailable");
+            outcome.repaint = true;
+        }
+    }
+
+    pub(super) fn move_palette(&mut self, delta: isize) {
+        let Some(ClientShellOverlay::CommandPalette(p)) = self.overlay.as_ref() else {
+            return;
+        };
+        let rows = self.palette_rows(p);
+        let current = p
+            .anchor
+            .as_ref()
+            .and_then(|a| rows.iter().position(|r| r.same_selection(a)))
+            .unwrap_or(p.selected);
+        let end = rows.len().saturating_sub(1);
+        if let Some(ClientShellOverlay::CommandPalette(p)) = self.overlay.as_mut() {
+            p.selected = current.saturating_add_signed(delta).min(end);
+            p.anchor = rows.get(p.selected).cloned().map(Box::new);
+            p.notice = None;
+            self.navigator_frame.invalidate();
+        }
+    }
+
+    pub(super) fn palette_key(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        outcome: &mut ClientShellInput,
+    ) {
+        let Some(ClientShellOverlay::CommandPalette(palette)) = self.overlay.as_mut() else {
+            return;
+        };
+        match (key.code, key.modifiers) {
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                let row = self
+                    .hits
+                    .palette_selected
+                    .and_then(|idx| self.hits.palette_rows.get(idx))
+                    .map(|(_, r)| r.clone());
+                self.accept_palette_row(row, outcome);
+                return;
+            }
+            (KeyCode::Esc, _) if palette.query.is_empty() => self.overlay = None,
+            (KeyCode::Esc, _) => {
+                palette.query.clear();
+                palette.selected = 0;
+                palette.anchor = None;
+                palette.notice = None;
+            }
+            (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
+                self.move_palette(1)
+            }
+            (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
+                self.move_palette(-1)
+            }
+            _ => {
+                if let Some(changed) = palette.query.handle_key(key) {
+                    if changed {
+                        palette.selected = 0;
+                        palette.anchor = None;
+                        palette.notice = None;
+                    }
+                } else {
+                    return;
+                }
+            }
+        }
+        self.navigator_frame.invalidate();
+        outcome.repaint = true;
+    }
+}

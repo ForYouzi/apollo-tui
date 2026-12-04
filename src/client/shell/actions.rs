@@ -179,28 +179,11 @@ impl ClientShellState {
                 outcome.actions.push(ClientShellAction::Keybind(action));
             }
             crate::input::KeybindMatch::Command(command) => {
-                let action = command.action.into();
-                let resolved_labels = command.bindings.labels();
-                let command_id = self.snapshot.as_deref().and_then(|snapshot| {
-                    if let Some(candidate) = snapshot.commands.iter().find(|candidate| {
-                        candidate.command_id == command.command && candidate.action == action
-                    }) {
-                        return Some(candidate.command_id.clone());
-                    }
-                    let mut candidates = snapshot.commands.iter().filter(|candidate| {
-                        candidate.action == action
-                            && !resolved_labels.is_empty()
-                            && resolved_labels
-                                .iter()
-                                .all(|label| candidate.binding_labels.contains(label))
-                    });
-                    let candidate = candidates.next()?;
-                    candidates
-                        .next()
-                        .is_none()
-                        .then(|| candidate.command_id.clone())
-                });
-                let Some(command_id) = command_id else {
+                let action: crate::protocol::ClientShellCommandAction = command.action.into();
+                let Some(command_id) = self
+                    .resolve_manifest_command(&command)
+                    .map(|manifest| manifest.command_id.clone())
+                else {
                     self.set_endpoint_error(
                         "custom command is not available on this endpoint; reload configuration",
                     );
@@ -266,6 +249,37 @@ impl ClientShellState {
                 }
             }
         }
+    }
+
+    pub(super) fn resolve_manifest_command(
+        &self,
+        command: &crate::config::CustomCommandKeybind,
+    ) -> Option<&crate::protocol::ClientShellCommand> {
+        let manifest = &self.snapshot.as_deref()?.commands;
+        let action: crate::protocol::ClientShellCommandAction = command.action.into();
+        let candidate = manifest
+            .iter()
+            .find(|c| c.command_id == command.command && c.action == action)
+            .or_else(|| {
+                let labels = command.bindings.labels();
+                let mut candidates = manifest.iter().filter(|c| {
+                    c.action == action
+                        && !labels.is_empty()
+                        && labels.iter().all(|l| c.binding_labels.contains(l))
+                });
+                let first = candidates.next()?;
+                candidates.next().is_none().then_some(first)
+            })?;
+        // Both lookup paths eventually send only an opaque ID. Duplicate IDs cannot
+        // identify which definition Apollo displayed. Stock keeps its original rule.
+        (!self.config.apollo_ui
+            || manifest
+                .iter()
+                .filter(|c| c.command_id == candidate.command_id)
+                .take(2)
+                .count()
+                == 1)
+            .then_some(candidate)
     }
 
     pub(super) fn request_selection_copy(&mut self, outcome: &mut ClientShellInput, live: bool) {
@@ -410,6 +424,7 @@ impl ClientShellState {
         self.pending_requests.insert(
             request_id.clone(),
             PendingEndpointRequest {
+                palette: None,
                 boot_id: snapshot.boot_id.clone(),
                 method_name,
                 confirmation_workspace_id,
@@ -458,11 +473,15 @@ impl ClientShellState {
     pub(crate) fn focus_endpoint_target(
         &mut self,
         target: ClientEndpointFocusTarget,
+        expected: Option<&NavigatorStamp>,
     ) -> Vec<ClientShellAction> {
         #[cfg(windows)]
         if !self.notification_target_is_current(&self.active_endpoint_id, &target) {
             return Vec::new();
         }
+        let qualified = expected
+            .and_then(|s| s.palette_command)
+            .map(|id| (id, target.clone()));
         let method = match target {
             ClientEndpointFocusTarget::Workspace(workspace_id) => {
                 crate::api::schema::Method::WorkspaceFocus(crate::api::schema::WorkspaceTarget {
@@ -481,7 +500,11 @@ impl ClientShellState {
             }
         };
         let mut outcome = ClientShellInput::default();
-        self.push_endpoint_method(method, &mut outcome);
+        if self.push_endpoint_method_with_kind(method, PendingEndpointKind::Generic, &mut outcome) {
+            if let Some((id, t)) = qualified {
+                self.qualify_activation_request(id, t, &mut outcome);
+            }
+        }
         outcome.actions
     }
 
@@ -515,13 +538,37 @@ impl ClientShellState {
         let Some(pending) = self.pending_requests.remove(request_id) else {
             return (false, Vec::new());
         };
+        let owns_dialog = self
+            .palette_dialog_request
+            .take_if(|id| id == request_id)
+            .is_some()
+            && self.overlay.is_none()
+            && self.popup_terminal_id.is_none()
+            && !self.popup_pending;
         if pending.boot_id != boot_id
             || self
                 .snapshot
                 .as_deref()
                 .is_none_or(|snapshot| snapshot.boot_id != boot_id)
         {
-            return (false, Vec::new());
+            let repaint = pending.palette.is_some()
+                && self.receive_endpoint_unavailable(
+                    "Ignoring a response from a previous endpoint".into(),
+                );
+            return (repaint, Vec::new());
+        }
+        if let Some(row) = pending.palette.as_deref() {
+            if result.is_ok()
+                && !matches!(
+                    pending.kind,
+                    PendingEndpointKind::CopyLink(_)
+                        | PendingEndpointKind::PrepareWorktreeCreate { .. }
+                        | PendingEndpointKind::PrepareWorktreeOpen { .. }
+                        | PendingEndpointKind::PrepareWorktreeRemove { .. }
+                )
+            {
+                self.record_palette_success(row);
+            }
         }
         if let PendingEndpointKind::PaneLinkResolve { target } = pending.kind {
             return self.complete_link_hover(target, result);
@@ -543,10 +590,12 @@ impl ClientShellState {
                 self.pending_workspace_highlight = None;
             }
             let code = error.code.as_deref().unwrap_or("invalid_response");
-            if !matches!(
-                code,
-                "confirmation_required" | "stale_content" | "stale_target"
-            ) {
+            if (pending.palette.is_some() && code != "confirmation_required")
+                || !matches!(
+                    code,
+                    "confirmation_required" | "stale_content" | "stale_target"
+                )
+            {
                 let (kind, notice_code, title, body) = match code {
                     "endpoint_timeout" => (
                         ClientEndpointNoticeKind::Timeout,
@@ -644,7 +693,20 @@ impl ClientShellState {
                 return (repaint, outcome.actions);
             }
             PendingEndpointKind::CopyLink(target) => {
-                return self.complete_copy_link(target, result)
+                if let Some(row) = pending.palette {
+                    let completed = self.complete_displayed_copy_link(target, result, true);
+                    if !completed.0 && self.copy_mode.as_ref().is_some_and(|c| c.link_open_latched)
+                    {
+                        self.record_palette_success(&row);
+                    } else {
+                        self.receive_endpoint_unavailable(
+                            "No current web link at the copy cursor".into(),
+                        );
+                        return (true, Vec::new());
+                    }
+                    return completed;
+                }
+                return self.complete_copy_link(target, result);
             }
             PendingEndpointKind::SelectionCopy => {
                 return match result {
@@ -849,7 +911,46 @@ impl ClientShellState {
             }
             kind => {
                 let mut outcome = ClientShellInput::default();
+                let preparing = matches!(
+                    kind,
+                    PendingEndpointKind::PrepareWorktreeCreate { .. }
+                        | PendingEndpointKind::PrepareWorktreeOpen { .. }
+                        | PendingEndpointKind::PrepareWorktreeRemove { .. }
+                );
+                let prepared = preparing && result.is_ok();
+                if let Some(row) = pending.palette.as_deref() {
+                    if preparing && (!owns_dialog || !self.palette_target_current(row)) {
+                        if result.is_ok() {
+                            self.receive_endpoint_unavailable(
+                                "Worktree preparation is no longer current; open it again".into(),
+                            );
+                        }
+                        return (true, Vec::new());
+                    }
+                    if !preparing
+                        && self
+                            .overlay
+                            .as_mut()
+                            .and_then(ClientShellOverlay::worktree_palette_mut)
+                            .and_then(|origin| origin.as_deref())
+                            .is_none_or(|p| p.submission_id.as_deref() != Some(request_id))
+                    {
+                        // The operation may have succeeded. Its old dialog no longer owns
+                        // dismissal, inline error state, force confirmation, or follow-up focus.
+                        return (true, Vec::new());
+                    }
+                }
                 let repaint = self.handle_worktree_endpoint_result(kind, result, &mut outcome);
+                if prepared {
+                    if let (Some(row), Some(origin)) = (
+                        pending.palette,
+                        self.overlay
+                            .as_mut()
+                            .and_then(ClientShellOverlay::worktree_palette_mut),
+                    ) {
+                        *origin = Some(row);
+                    }
+                }
                 return (repaint || outcome.repaint, outcome.actions);
             }
         }
@@ -860,8 +961,21 @@ impl ClientShellState {
                     && error.code.as_deref() == Some("confirmation_required")
                     && pending.confirmation_workspace_id.is_some() =>
             {
+                if pending
+                    .palette
+                    .as_deref()
+                    .is_some_and(|r| !owns_dialog || !self.palette_target_current(r))
+                {
+                    self.receive_endpoint_unavailable(
+                        "Close confirmation is no longer current; request it again".into(),
+                    );
+                    return (true, Vec::new());
+                }
                 if let Some(workspace_id) = pending.confirmation_workspace_id {
                     self.open_confirm_close_overlay(workspace_id);
+                    if let Some(ClientShellOverlay::ConfirmClose(prompt)) = self.overlay.as_mut() {
+                        prompt.palette = pending.palette;
+                    }
                 }
                 true
             }
@@ -872,6 +986,36 @@ impl ClientShellState {
 
     pub(super) fn endpoint_method_for_action(
         &mut self,
+        action: crate::input::KeybindAction,
+    ) -> Option<crate::api::schema::Method> {
+        let method = self.project_binding_method(action)?;
+        if let crate::api::schema::Method::WorkspaceFocus(t) = &method {
+            self.reveal_workspace(&t.workspace_id);
+        }
+        if matches!(
+            action,
+            crate::input::KeybindAction::NextAgent | crate::input::KeybindAction::PreviousAgent
+        ) {
+            if let crate::api::schema::Method::PaneFocus(t) = &method {
+                if !self.hits.agents.iter().any(|(_, id)| id == &t.pane_id) {
+                    if let Some(pos) = self.snapshot.as_ref().and_then(|s| {
+                        super::agent_sidebar::ordered_agent_pane_ids(
+                            s,
+                            self.config.agent_panel_sort,
+                        )
+                        .iter()
+                        .position(|id| id == &t.pane_id)
+                    }) {
+                        self.agent_scroll = pos.min(self.hits.agent_max_scroll);
+                    }
+                }
+            }
+        }
+        Some(method)
+    }
+
+    pub(super) fn project_binding_method(
+        &self,
         action: crate::input::KeybindAction,
     ) -> Option<crate::api::schema::Method> {
         use crate::api::schema::{
@@ -932,14 +1076,6 @@ impl ClientShellState {
                     _ => unreachable!("relative agent action"),
                 };
                 let pane_id = agents[next].clone();
-                if !self
-                    .hits
-                    .agents
-                    .iter()
-                    .any(|(_, visible_pane_id)| visible_pane_id == &pane_id)
-                {
-                    self.agent_scroll = next.min(self.hits.agent_max_scroll);
-                }
                 Some(Method::PaneFocus(PaneTarget { pane_id }))
             }
             KeybindAction::SwitchWorkspace(index) => {
@@ -949,7 +1085,6 @@ impl ClientShellState {
                     .get(entries.get(index)?.index)?
                     .workspace_id
                     .clone();
-                self.reveal_workspace(&workspace_id);
                 Some(Method::WorkspaceFocus(WorkspaceTarget { workspace_id }))
             }
             KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace => {
@@ -972,7 +1107,6 @@ impl ClientShellState {
                 let workspace_id = snapshot.workspaces[entries[next].index]
                     .workspace_id
                     .clone();
-                self.reveal_workspace(&workspace_id);
                 Some(Method::WorkspaceFocus(WorkspaceTarget { workspace_id }))
             }
             KeybindAction::SwitchTab(index) => {

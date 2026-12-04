@@ -20,6 +20,12 @@ apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[ke
 
 在导航器中，`Enter` 只会打开 Apollo 已在屏幕上高亮显示的条目。如果刚移动选择就按下 `Enter`，而屏幕上的高亮尚未移动，请等高亮更新后再按一次。如果选中条目所属的机器重新连接，请用方向键或修改搜索词，重新选择窗格或工作区。等结果高亮后，再按 `Enter`。
 
+## 命令面板
+
+按 `prefix+p` 可以按命令名称、分组或快捷键搜索。搜索词不分大小写，顺序不限。用 `Up` / `Down` 或 `Ctrl+p` / `Ctrl+n` 选择，按 `Enter` 或点击已显示的行来执行。`Esc` 先清除搜索词，搜索框为空时再按一次即可关闭面板。操作沿用原有的提示框和确认流程。最近使用的命令按端点和本次服务器启动分别保存。
+
+使用默认标签页快捷键时，Apollo 用 `prefix+Left` 切换到上一个标签页，用 `prefix+Right` 或 `prefix+n` 切换到下一个。重新绑定或禁用标签页快捷键时不会添加相应的方向键快捷键，已有的方向键绑定也不会被覆盖。原版 herdr 仍使用 `prefix+p` 切换到上一个标签页。可在 `[apollo.ui]` 中设置 `command_palette_key` 来更改或禁用命令面板快捷键。
+
 ## 复制模式
 
 先按前缀键，再按 `[`（复制模式的默认快捷键）。用方向键将光标移到网页链接上，按 `o` 打开链接。打开后仍处于复制模式。按住 `o` 只会打开一次；如需再次打开，请先移动光标。输入搜索词时，`o` 只是普通字符。
@@ -35,11 +41,25 @@ apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[ke
 旧版 `[keys.indexed]` 表使用修饰键，而不是完整的快捷键。例如，`tabs = "ctrl"` 会将切换标签页的快捷键从默认的 `prefix+1..9` 改为直接按 `ctrl+1` 至 `ctrl+9`。新配置建议使用 `[keys]` 中的 `switch_tab`、`switch_workspace` 和 `focus_agent`。
 
 <!-- BEGIN GENERATED: keybindings -->
-| Group | Action (`[keys]`) | Default |
+| Group / availability | Action | Effective Apollo default |
 | --- | --- | --- |
 | Agents | `focus_agent` | — |
 | Agents | `next_agent` | — |
 | Agents | `previous_agent` | — |
+| Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
+| Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
+| Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
+| Apollo (copy mode, visible link) | `copy_link` | `o` |
+| Apollo (expanded desktop sidebar) | `sidebar_narrower` | `prefix+ctrl+left` |
+| Apollo (expanded desktop sidebar) | `sidebar_wider` | `prefix+ctrl+right` |
+| Apollo (expanded sidebar, no custom agent view) | `agent_order` | `prefix+f6` |
+| Apollo (focused pane) | `pane_menu` | `prefix+f9` |
+| Apollo (focused tab) | `tab_menu` | `prefix+f8` |
+| Apollo (focused workspace) | `workspace_menu` | `prefix+f7` |
+| Apollo (global menu, server release notes) | `whats_new` | `Enter` |
+| Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
+| Apollo (navigator machine header) | `machine_fold` | `Space` |
+| Apollo (prefix mode) | `command_palette` | `prefix+p` |
 | Global | `detach` | `prefix+q` |
 | Global | `help` | `prefix+?` |
 | Global | `open_notification_target` | `prefix+o` |
@@ -74,7 +94,7 @@ apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[ke
 | Panes | `resize_pane_left` | — |
 | Panes | `resize_pane_right` | — |
 | Panes | `resize_pane_up` | — |
-| Panes | `split_horizontal` | `prefix+minus` |
+| Panes | `split_horizontal` | `prefix+-` |
 | Panes | `split_vertical` | `prefix+v` |
 | Panes | `swap_pane_down` | `prefix+shift+j` |
 | Panes | `swap_pane_left` | `prefix+shift+h` |
@@ -87,8 +107,8 @@ apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[ke
 | Tabs | `move_tab_next` | — |
 | Tabs | `move_tab_previous` | — |
 | Tabs | `new_tab` | `prefix+c` |
-| Tabs | `next_tab` | `prefix+n` |
-| Tabs | `previous_tab` | `prefix+p` |
+| Tabs | `next_tab` | `prefix+n` / `prefix+right` |
+| Tabs | `previous_tab` | `prefix+left` |
 | Tabs | `rename_tab` | `prefix+shift+t` |
 | Tabs | `switch_tab` | `prefix+1..9` |
 | Workspaces | `close_workspace` | `prefix+shift+d` |

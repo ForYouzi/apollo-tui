@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NavigatorStamp {
     pub(crate) boot_id: String,
+    pub(crate) palette_command: Option<&'static str>,
     pub(crate) generation: u64,
 }
 
@@ -49,6 +50,10 @@ impl NavigatorFrame {
         overlay: Option<&ClientShellOverlay>,
         hits: &ShellHitMap,
     ) {
+        if matches!(overlay, Some(ClientShellOverlay::CommandPalette(_))) {
+            self.invalidate();
+            return;
+        }
         let Some(ClientShellOverlay::Navigator(nav)) = overlay else {
             return;
         };
@@ -68,7 +73,11 @@ impl NavigatorFrame {
 
 impl ClientShellState {
     pub(super) fn navigator_guard_active(&self) -> bool {
-        self.config.apollo_ui && matches!(self.overlay, Some(ClientShellOverlay::Navigator(_)))
+        self.config.apollo_ui
+            && matches!(
+                self.overlay,
+                Some(ClientShellOverlay::Navigator(_) | ClientShellOverlay::CommandPalette(_))
+            )
     }
 
     pub(super) fn begin_navigator_frame(&mut self) -> Option<u64> {
@@ -88,6 +97,17 @@ impl ClientShellState {
     pub(crate) fn commit_navigator_frame(&mut self, sequence: Option<u64>) {
         self.navigator_frame.presented =
             sequence == Some(self.navigator_frame.sequence) && self.navigator_guard_active();
+        if self.navigator_frame.presented {
+            if let Some(ClientShellOverlay::CommandPalette(p)) = self.overlay.as_mut() {
+                if let Some((_, row)) = self
+                    .hits
+                    .palette_selected
+                    .and_then(|i| self.hits.palette_rows.get(i))
+                {
+                    p.anchor = Some(Box::new(row.clone()));
+                }
+            }
+        }
     }
 
     pub(super) fn retire_navigator_endpoint(&mut self, id: &ClientEndpointId) {
@@ -106,6 +126,7 @@ impl ClientShellState {
             return None;
         }
         Some(NavigatorStamp {
+            palette_command: None,
             generation: endpoint.snapshot_generation?,
             boot_id: endpoint.snapshot.as_ref()?.boot_id.clone(),
         })
@@ -174,11 +195,15 @@ impl ClientShellState {
             Some(ClientEndpointFocusTarget::Pane(id)) => {
                 supports("pane.focus") && snapshot.panes.iter().any(|p| &p.pane_id == id)
             }
+            Some(ClientEndpointFocusTarget::Tab(id)) => {
+                supports("tab.focus") && snapshot.tabs.iter().any(|t| &t.tab_id == id)
+            }
             Some(ClientEndpointFocusTarget::Workspace(id)) => {
                 supports("workspace.focus")
                     && snapshot.workspaces.iter().any(|w| &w.workspace_id == id)
             }
             None => true,
+            #[cfg(windows)]
             _ => false,
         }
     }

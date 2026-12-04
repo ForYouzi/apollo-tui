@@ -61,12 +61,76 @@ pub(super) fn load(path: &Path) -> Option<ClientChromePreferences> {
 }
 
 pub(super) fn store(path: &Path, preferences: ClientChromePreferences) -> Result<(), String> {
+    store_json(path, &preferences)
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub(super) struct PaletteHistory {
+    boot: String,
+    entries: Vec<(String, Option<String>)>,
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub(super) struct PaletteRecents(std::collections::BTreeMap<String, PaletteHistory>);
+
+impl PaletteRecents {
+    pub fn load(preferences: &Path) -> Self {
+        std::fs::read(preferences.with_extension("apollo-recents.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn position(
+        &self,
+        endpoint: &str,
+        boot: &str,
+        command: &str,
+        target: Option<&str>,
+    ) -> Option<usize> {
+        self.0
+            .get(endpoint)
+            .filter(|h| h.boot == boot)?
+            .entries
+            .iter()
+            .take(8)
+            .position(|(id, t)| id == command && t.as_deref() == target)
+    }
+
+    pub fn record(
+        &mut self,
+        endpoint: String,
+        boot: &str,
+        command: &str,
+        target: Option<&str>,
+        preferences: Option<&Path>,
+    ) -> Result<(), String> {
+        let history = self.0.entry(endpoint).or_default();
+        if history.boot != boot {
+            history.entries.clear();
+            history.boot = boot.into();
+        }
+        history
+            .entries
+            .retain(|(id, t)| id != command || t.as_deref() != target);
+        history
+            .entries
+            .insert(0, (command.into(), target.map(str::to_owned)));
+        history.entries.truncate(8);
+        if let Some(path) = preferences {
+            store_json(&path.with_extension("apollo-recents.json"), self)?;
+        }
+        Ok(())
+    }
+}
+
+fn store_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("invalid client shell state path: {}", path.display()))?;
     std::fs::create_dir_all(parent)
         .map_err(|error| format!("failed to create client shell state directory: {error}"))?;
-    let content = serde_json::to_vec_pretty(&preferences)
+    let content = serde_json::to_vec_pretty(value)
         .map_err(|error| format!("failed to encode client shell state: {error}"))?;
     let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
     let mut temp_name = path

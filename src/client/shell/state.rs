@@ -63,6 +63,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) pills: super::pills::PillBar,
     /// Whether `[apollo.ui]` applies: only in the apollo bin.
     pub(super) apollo_ui: bool,
+    pub(super) palette_combo: Option<crate::config::KeyCombo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +141,10 @@ pub(super) struct ShellHitMap {
     pub(super) overlay_primary: Rect,
     pub(super) overlay_clear: Rect,
     pub(super) overlay_cancel: Rect,
+    pub(super) palette_link_cover: Option<usize>,
+    pub(super) palette_popup: Rect,
+    pub(super) palette_selected: Option<usize>,
+    pub(super) palette_rows: Vec<(Rect, PaletteRow)>,
     pub(super) navigator_popup: Rect,
     pub(super) navigator_search: Rect,
     pub(super) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
@@ -309,6 +314,7 @@ pub(super) enum ClientShellOverlayKind {
     Rename,
     ConfirmClose,
     Help,
+    CommandPalette,
     Navigator,
     WorktreeCreate,
     WorktreeOpen,
@@ -344,6 +350,7 @@ pub(super) enum ClientRenameTarget {
 
 #[derive(Debug)]
 pub(super) struct ClientRenameOverlay {
+    pub(super) palette: Option<Box<PaletteRow>>,
     pub(super) title: &'static str,
     pub(super) input: TextEditor,
     pub(super) target: ClientRenameTarget,
@@ -450,6 +457,7 @@ pub(super) struct ClientSettingsOverlay {
 
 #[derive(Debug)]
 pub(super) struct ClientWorktreeCreateOverlay {
+    pub(super) palette: Option<Box<PaletteRow>>,
     pub(super) source_workspace_id: String,
     pub(super) repo_name: String,
     pub(super) branch: TextEditor,
@@ -498,6 +506,7 @@ impl ClientWorktreeOpenEntry {
 
 #[derive(Debug)]
 pub(super) struct ClientWorktreeOpenOverlay {
+    pub(super) palette: Option<Box<PaletteRow>>,
     pub(super) source_workspace_id: String,
     pub(super) entries: Vec<ClientWorktreeOpenEntry>,
     pub(super) selected: usize,
@@ -527,6 +536,7 @@ impl ClientWorktreeOpenOverlay {
 
 #[derive(Debug)]
 pub(super) struct ClientWorktreeRemoveOverlay {
+    pub(super) palette: Option<Box<PaletteRow>>,
     pub(super) workspace_id: String,
     pub(super) path: String,
     pub(super) error: Option<String>,
@@ -598,6 +608,7 @@ pub(super) struct ClientTabCloseConfirmation {
 
 #[derive(Debug)]
 pub(super) struct ClientConfirmCloseOverlay {
+    pub(super) palette: Option<Box<PaletteRow>>,
     pub(super) workspace_id: String,
     pub(super) close_group: bool,
     pub(super) tab_target: Option<ClientTabCloseConfirmation>,
@@ -613,6 +624,7 @@ pub(super) enum ClientShellOverlay {
     Rename(ClientRenameOverlay),
     ConfirmClose(ClientConfirmCloseOverlay),
     Help(ClientHelpOverlay),
+    CommandPalette(CommandPalette),
     Navigator(ClientNavigatorOverlay),
     WorktreeCreate(ClientWorktreeCreateOverlay),
     WorktreeOpen(ClientWorktreeOpenOverlay),
@@ -630,6 +642,7 @@ impl ClientShellOverlay {
             Self::ReleaseNotes(_) => ClientShellOverlayKind::ReleaseNotes,
             Self::Rename(_) => ClientShellOverlayKind::Rename,
             Self::ConfirmClose(_) => ClientShellOverlayKind::ConfirmClose,
+            Self::CommandPalette(_) => ClientShellOverlayKind::CommandPalette,
             Self::Help(_) => ClientShellOverlayKind::Help,
             Self::Navigator(_) => ClientShellOverlayKind::Navigator,
             Self::WorktreeCreate(_) => ClientShellOverlayKind::WorktreeCreate,
@@ -704,6 +717,7 @@ pub(super) enum PendingEndpointKind {
 }
 
 pub(super) struct PendingEndpointRequest {
+    pub(super) palette: Option<Box<PaletteRow>>,
     pub(super) boot_id: String,
     pub(super) method_name: String,
     pub(super) confirmation_workspace_id: Option<String>,
@@ -886,6 +900,7 @@ pub(super) struct ClientCopyModeState {
 
 pub(crate) struct ClientShellState {
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
+    pub(super) palette_recents: preferences::PaletteRecents,
     pub(super) navigator_frame: super::navigator_presentation::NavigatorFrame,
     pub(super) config: ClientShellConfig,
     pub(super) snapshot: Option<Box<ClientShellSnapshot>>,
@@ -979,6 +994,8 @@ pub(crate) struct ClientShellState {
     pub(super) input_leases: ClientInputLeases,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
+    // A prepared palette dialog is offered only until the next deliberate input.
+    pub(super) palette_dialog_request: Option<String>,
     pub(super) next_request_id: u64,
     pub(super) pending_requests: HashMap<String, PendingEndpointRequest>,
     pub(super) pending_integration_installs: usize,
@@ -1071,6 +1088,15 @@ impl ClientShellState {
         Self {
             machine_diagnostics: Default::default(),
             navigator_frame: Default::default(),
+            palette_recents: if config.apollo_ui {
+                config
+                    .preferences_path
+                    .as_deref()
+                    .map(preferences::PaletteRecents::load)
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            },
             config,
             snapshot: None,
             active_snapshot_generation: None,
@@ -1152,6 +1178,7 @@ impl ClientShellState {
             input_leases: ClientInputLeases::default(),
             popup_pending: false,
             popup_pending_deadline: None,
+            palette_dialog_request: None,
             next_request_id: 1,
             pending_requests: HashMap::new(),
             pending_integration_installs: 0,
@@ -1303,6 +1330,7 @@ impl ClientShellState {
         self.last_composed_size = None;
         self.last_composed_at = None;
         self.selection_repaint_deadline = None;
+        self.palette_dialog_request = None;
         self.pending_requests.clear();
         self.pane_scroll_in_flight.clear();
         self.pane_scroll_queued.clear();
@@ -1723,6 +1751,7 @@ impl ClientShellState {
             .as_deref()
             .map(|popup| popup.terminal_id.clone());
         if previous_popup != next_popup {
+            self.palette_dialog_request = None;
             if next_popup.is_some() && matches!(self.overlay, Some(ClientShellOverlay::Settings(_)))
             {
                 self.cancel_settings_overlay();

@@ -319,6 +319,47 @@ check_keyboard_menu() {
     done
 }
 
+check_palette_rename() {
+    local win=$1 run=$2 workspace label="palette-$1"
+    workspace=$(set -o pipefail; "$run" "$STOCK_REAL" workspace list | "$PYTHON_BIN" -I -c '
+import json, sys
+(focused,) = [w["workspace_id"] for w in json.load(sys.stdin)["result"]["workspaces"] if w["focused"]]
+print(focused)
+') || { not_ok palette "$win: cannot identify the focused workspace"; return; }
+    tm send-keys -t "$SESSION:$win" C-b W
+    if ! wait_for "$win" 'esc cancel' 5 || ! wait_for "$win" 'rename workspace' 5; then
+        not_ok palette "$win: direct workspace rename did not open"; return
+    fi
+    dismiss_keyboard_overlay "$win" 'esc cancel' || return
+    tm send-keys -t "$SESSION:$win" C-b p
+    if ! wait_for "$win" '[Cc]ommand [Pp]alette' 5; then
+        not_ok palette "$win: prefix+p did not open the command palette"; return
+    fi
+    tm send-keys -t "$SESSION:$win" -l 'WoRkSpAcE ReNaMe'
+    if ! wait_for "$win" 'WoRkSpAcE ReNaMe' 5 || ! wait_for "$win" '[Rr]ename workspace' 5; then
+        not_ok palette "$win: filtered command row was not displayed"; return
+    fi
+    tm send-keys -t "$SESSION:$win" Enter
+    if ! wait_for "$win" 'esc cancel' 5 || ! wait_for "$win" 'rename workspace' 5; then
+        not_ok palette "$win: selected command did not open the workspace rename prompt"; return
+    fi
+    tm send-keys -t "$SESSION:$win" C-c
+    tm send-keys -t "$SESSION:$win" -l "$label"
+    tm send-keys -t "$SESSION:$win" Enter
+    local deadline=$(($(date +%s) + 5))
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        if (set -o pipefail; "$run" "$STOCK_REAL" workspace get "$workspace" | "$PYTHON_BIN" -I -c '
+import json, sys
+w = json.load(sys.stdin)["result"]["workspace"]
+sys.exit((w["workspace_id"], w["label"], w["focused"]) != (sys.argv[1], sys.argv[2], True))
+' "$workspace" "$label"); then
+            ok palette "$win: mixed-case search opened workspace rename and stock confirmed the exact focused target"; return
+        fi
+        sleep 0.1
+    done
+    not_ok palette "$win: stock did not confirm the requested rename of $workspace"
+}
+
 # Put a known URL immediately above the shell prompt. Split its literal so
 # that matching it proves the command output, not the echoed keystrokes.
 check_keyboard_link() {
@@ -384,6 +425,7 @@ if runs local; then
     check_keyboard_menu local
     check_keyboard_display local
     check_keyboard_link local
+    check_palette_rename local apollo_env_run
     close_window local
 
     # --- latency: start to first tab row, same server -----------------------
@@ -440,6 +482,7 @@ if runs remote; then
     check_keyboard_menu remote
     check_keyboard_display remote
     check_keyboard_link remote
+    check_palette_rename remote remote_env_run
     close_window remote
 fi
 
@@ -623,6 +666,39 @@ check_navigator_reselection() {
         apollo_env_run "$STOCK_REAL" pane wait-output "$dest" --source visible --regex '(?m)^nav-reselected[ \t]*\r?$' --timeout 5000 >/dev/null
 }
 
+check_federated_palette_recent() {
+    local dest profile=0123456789abcdef0123456789abcdef
+    dest=$(set -o pipefail; remote_env_run "$STOCK_REAL" workspace create --label recent-handoff --cwd "$T/work" --no-focus |
+        "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') || return 1
+    remote_env_run "$STOCK_REAL" pane report-agent "$dest" --source test --agent pi --state working >/dev/null || return 1
+    remote_env_run "$STOCK_REAL" agent rename "$dest" remote-reviewer >/dev/null || return 1
+    apollo_env_run "$APOLLO" machine enable "$profile" >/dev/null || return 1
+    wait_for fold 'remote-reviewer' 25 || { echo 'remote agent did not appear before opening palette' >&2; return 1; }
+    tm send-keys -t "$SESSION:fold" C-b p && wait_for fold 'Command palette' 5 || return 1
+    tm send-keys -t "$SESSION:fold" -l 'rEmOtE-rEvIeWeR fOcUs'
+    wait_for fold 'rEmOtE-rEvIeWeR fOcUs' 5 && wait_for fold 'focus agent · remote-reviewer' 5 || { echo 'filtered row was not presented' >&2; return 1; }
+    tm send-keys -t "$SESSION:fold" Enter
+    round_trip fold palette-handoff-confirmed >/dev/null && remote_env_run "$STOCK_REAL" pane wait-output "$dest" --source visible --regex '(?m)^palette-handoff-confirmed[ \t]*\r?$' --timeout 5000 >/dev/null || { echo 'input did not reach the exact remote pane' >&2; return 1; }
+    "$PYTHON_BIN" -I - "$AE_STATE_HOME" "$profile" "$dest" <<'PYRECENT' || return 1
+import json, pathlib, sys
+root, profile, target = pathlib.Path(sys.argv[1]), *sys.argv[2:]
+pair = ['focus_agent', target]
+matches = [
+    (key, history)
+    for path in root.glob('*/client-shell/*.apollo-recents.json')
+    for key, history in json.loads(path.read_text()).items()
+    if pair in history['entries']
+]
+assert len(matches) == 1, 'expected exactly one history containing the completed focus'
+key, history = matches[0]
+assert key == 'ssh:' + profile and history['boot'] and history['entries'][0] == pair, 'incorrect destination or recent order'
+PYRECENT
+    close_window fold
+    window fold "$APOLLO" || return 1
+    wait_for fold 'remote-reviewer' 30 || { echo 'new client did not see remote agent' >&2; return 1; }
+    tm send-keys -t "$SESSION:fold" C-b p && wait_for fold 'Recent · focus agent · remote-reviewer' 5 || { echo 'recent missing from newly attached client' >&2; return 1; }
+}
+
 check_keyboard_machine_fold() {
     local appdir catalog marker deadline actual want
     for appdir in herdr herdr-dev; do
@@ -670,6 +746,18 @@ CATALOG
         ok navigator 'a newly presented search result opened after the selected remote machine was disabled'
     else
         not_ok navigator "search after remote disable did not reach the local pane: $(screen_tail fold)"
+    fi
+    if check_federated_palette_recent; then
+        ok palette 'cross-machine focus reached the exact remote pane and its recent survived client restart'
+        tm send-keys -t "$SESSION:fold" -l 'rEmOtE-rEvIeWeR'
+        if wait_for fold 'rEmOtE-rEvIeWeR' 5 && wait_for fold 'focus agent · remote-reviewer' 5 &&
+            ! cap fold | grep -Fq 'Recent · focus agent · remote-reviewer'; then
+            ok palette 'empty-query history does not promote or mark filtered commands'
+        else
+            not_ok palette 'search did not display the normal filtered command row'
+        fi
+    else
+        not_ok palette "cross-machine recent: $(screen_tail fold)"
     fi
     close_window fold
 }

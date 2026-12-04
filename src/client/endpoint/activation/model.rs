@@ -162,6 +162,7 @@ pub(crate) struct PendingEndpointActivation {
     pub(super) source_available: bool,
     pub(super) target: EndpointLease,
     pub(crate) navigator_scoped: bool,
+    pub(crate) palette_command: Option<&'static str>,
     pub(super) focus: Option<crate::client::shell::ClientEndpointFocusTarget>,
     pub(super) host_focused: bool,
     pub(super) resize: crate::protocol::ClientMessage,

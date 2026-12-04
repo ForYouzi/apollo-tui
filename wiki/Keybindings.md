@@ -20,6 +20,12 @@ To hide or show one machine’s workspaces without switching machines, open the 
 
 In the navigator, `Enter` opens the highlighted row after Apollo has drawn it. If you move and press `Enter` before the highlight moves on screen, wait for the highlight, then press `Enter` again. If the selected machine reconnects, use an arrow key or change your search to choose a pane or workspace again. Press `Enter` once the result is highlighted.
 
+## Command palette
+
+Press `prefix+p` to search by command, group, or shortcut. Words can be in any order; case does not matter. Select with `Up` / `Down` or `Ctrl+p` / `Ctrl+n`, then press `Enter` or click the displayed row. `Esc` clears the query first and closes the palette when the query is empty. Actions use the usual prompts and confirmations. Recent commands belong to the endpoint and its current server boot.
+
+With the default tab bindings, Apollo uses `prefix+Left` for the previous tab and `prefix+Right` or `prefix+n` for the next. Explicit remaps, disabled tab bindings, and occupied arrow shortcuts take precedence. Stock herdr keeps `prefix+p` for the previous tab. Set `command_palette_key` in `[apollo.ui]` to move or disable the palette.
+
 ## Copy mode
 
 Press the prefix, then `[` (the default copy-mode binding). Move the cursor onto a web link with the arrows and press `o` to open it. This keeps copy mode active. Holding `o` opens the link only once; move the cursor before opening it again. While typing a search, `o` is just text.
@@ -35,11 +41,25 @@ The table lists the built-in `[keys]` settings and their defaults. A dash means 
 The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. For example, `tabs = "ctrl"` binds `ctrl+1` through `ctrl+9` directly instead of the default `prefix+1..9`. For new configs, prefer `switch_tab`, `switch_workspace`, and `focus_agent` in `[keys]`.
 
 <!-- BEGIN GENERATED: keybindings -->
-| Group | Action (`[keys]`) | Default |
+| Group / availability | Action | Effective Apollo default |
 | --- | --- | --- |
 | Agents | `focus_agent` | — |
 | Agents | `next_agent` | — |
 | Agents | `previous_agent` | — |
+| Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
+| Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
+| Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
+| Apollo (copy mode, visible link) | `copy_link` | `o` |
+| Apollo (expanded desktop sidebar) | `sidebar_narrower` | `prefix+ctrl+left` |
+| Apollo (expanded desktop sidebar) | `sidebar_wider` | `prefix+ctrl+right` |
+| Apollo (expanded sidebar, no custom agent view) | `agent_order` | `prefix+f6` |
+| Apollo (focused pane) | `pane_menu` | `prefix+f9` |
+| Apollo (focused tab) | `tab_menu` | `prefix+f8` |
+| Apollo (focused workspace) | `workspace_menu` | `prefix+f7` |
+| Apollo (global menu, server release notes) | `whats_new` | `Enter` |
+| Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
+| Apollo (navigator machine header) | `machine_fold` | `Space` |
+| Apollo (prefix mode) | `command_palette` | `prefix+p` |
 | Global | `detach` | `prefix+q` |
 | Global | `help` | `prefix+?` |
 | Global | `open_notification_target` | `prefix+o` |
@@ -74,7 +94,7 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Panes | `resize_pane_left` | — |
 | Panes | `resize_pane_right` | — |
 | Panes | `resize_pane_up` | — |
-| Panes | `split_horizontal` | `prefix+minus` |
+| Panes | `split_horizontal` | `prefix+-` |
 | Panes | `split_vertical` | `prefix+v` |
 | Panes | `swap_pane_down` | `prefix+shift+j` |
 | Panes | `swap_pane_left` | `prefix+shift+h` |
@@ -87,8 +107,8 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Tabs | `move_tab_next` | — |
 | Tabs | `move_tab_previous` | — |
 | Tabs | `new_tab` | `prefix+c` |
-| Tabs | `next_tab` | `prefix+n` |
-| Tabs | `previous_tab` | `prefix+p` |
+| Tabs | `next_tab` | `prefix+n` / `prefix+right` |
+| Tabs | `previous_tab` | `prefix+left` |
 | Tabs | `rename_tab` | `prefix+shift+t` |
 | Tabs | `switch_tab` | `prefix+1..9` |
 | Workspaces | `close_workspace` | `prefix+shift+d` |

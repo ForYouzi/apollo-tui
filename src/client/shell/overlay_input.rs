@@ -384,6 +384,7 @@ impl ClientShellState {
             .map(crate::workspace::derive_label_from_cwd)
             .unwrap_or_else(|| "workspace".to_owned());
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            palette: None,
             title: "new workspace",
             input: TextEditor::new(&suggested_name, true),
             target: ClientRenameTarget::NewWorkspace {
@@ -409,6 +410,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            palette: None,
             title: "rename workspace",
             input: TextEditor::new(&workspace.label, false),
             target: ClientRenameTarget::Workspace { workspace_id },
@@ -430,6 +432,7 @@ impl ClientShellState {
             + 1)
         .to_string();
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            palette: None,
             title: "new tab",
             input: TextEditor::new(&default_name, true),
             target: ClientRenameTarget::NewTab {
@@ -450,6 +453,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            palette: None,
             title: "rename tab",
             input: TextEditor::new(&tab.label, false),
             target: ClientRenameTarget::Tab {
@@ -471,6 +475,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            palette: None,
             title: "rename pane",
             input: TextEditor::new(
                 pane.label.as_deref().unwrap_or_default(),
@@ -487,6 +492,14 @@ impl ClientShellState {
             return true;
         }
         match self.overlay.as_mut() {
+            Some(ClientShellOverlay::CommandPalette(palette)) => {
+                if palette.query.insert(text) {
+                    palette.selected = 0;
+                    palette.anchor = None;
+                    self.navigator_frame.invalidate();
+                }
+                true
+            }
             Some(ClientShellOverlay::Rename(rename)) => {
                 rename.input.insert(text);
                 true
@@ -516,6 +529,10 @@ impl ClientShellState {
     ) {
         use crossterm::event::KeyModifiers;
 
+        if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
+            self.palette_key(key, outcome);
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
             if matches!(
                 key.code,
@@ -997,6 +1014,19 @@ impl ClientShellState {
         let Some(ClientShellOverlay::Rename(rename)) = self.overlay.take() else {
             return;
         };
+        if rename
+            .palette
+            .as_deref()
+            .is_some_and(|row| !self.palette_target_current(row))
+        {
+            self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette {
+                notice: Some("Target changed; select the command again"),
+                ..Default::default()
+            }));
+            self.navigator_frame.invalidate();
+            outcome.repaint = true;
+            return;
+        }
         let trimmed = rename.input.trim();
         let method = match rename.target {
             ClientRenameTarget::NewWorkspace {
@@ -1052,7 +1082,11 @@ impl ClientShellState {
             )),
         };
         if let Some(method) = method {
+            let start = outcome.actions.len();
             self.push_endpoint_method(method, outcome);
+            if let Some(row) = rename.palette {
+                self.qualify_palette_request(row, outcome, start);
+            }
         }
         outcome.repaint = true;
     }
@@ -1145,6 +1179,14 @@ impl ClientShellState {
             return;
         };
         outcome.repaint = true;
+        if confirm
+            .palette
+            .as_deref()
+            .is_some_and(|r| !self.palette_target_current(r))
+        {
+            self.receive_endpoint_unavailable("Close target changed".into());
+            return;
+        }
         let method = if let Some(target) = confirm.tab_target {
             if target.workspace.endpoint_id != self.active_endpoint_id
                 || !self.navigation_target_valid(&target.workspace)
@@ -1182,7 +1224,11 @@ impl ClientShellState {
                 close_group: confirm.close_group,
             })
         };
+        let start = outcome.actions.len();
         self.push_endpoint_method(method, outcome);
+        if let Some(row) = confirm.palette {
+            self.qualify_palette_request(row, outcome, start);
+        }
     }
 
     pub(super) fn open_confirm_close_overlay(&mut self, workspace_id: String) {
@@ -1268,6 +1314,7 @@ impl ClientShellState {
         };
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
+                palette: None,
                 workspace_id,
                 close_group: closes_group,
                 tab_target,

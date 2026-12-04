@@ -11,6 +11,8 @@ mod theme;
 mod window_title;
 mod write;
 
+pub(crate) use apollo::apollo_prefix_combo;
+
 pub use self::{
     apollo::{
         ApolloConfig, ApolloPillConfig, ApolloPillKind, ApolloTabStyle, ApolloUiConfig,
@@ -48,7 +50,7 @@ pub use self::{
 pub(crate) use self::io::config_with_apollo_for_test;
 #[cfg(test)]
 pub(crate) use self::io::CONFIG_READS;
-pub(crate) use self::keybinds::parse_key_combo;
+pub(crate) use self::keybinds::{format_key_combo, parse_key_combo};
 pub(crate) use self::write::{update_file_at, write_edit, ConfigEdit};
 pub(crate) use self::{
     io::upsert_top_level_bool,
@@ -220,71 +222,86 @@ mod tests {
             .parse()
             .unwrap();
         let keys = profile["keys"].as_table().unwrap();
+        let client = crate::client::ClientShellConfig::from_config_for(&config, true);
+        let effective = config.keybinds();
         let mut rows = Vec::new();
-        for id in defaults.as_table().unwrap().keys() {
+        let mut declared = std::collections::HashSet::new();
+        let mut add = |group: &str, id: &str, label: &str| {
+            let formatted = label
+                .split(" / ")
+                .filter(|s| !s.is_empty() && *s != "unset")
+                .map(|s| format!("`{s}`"))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            rows.push(format!(
+                "| {group} | `{id}` | {} |",
+                if formatted.is_empty() {
+                    "—"
+                } else {
+                    &formatted
+                }
+            ));
+        };
+        for spec in crate::input::COMMANDS {
+            assert!(declared.insert(spec.id));
+            add(
+                spec.group,
+                spec.id,
+                &client.catalog_keys(spec.action, (spec.bindings)(&effective)),
+            );
+        }
+        for spec in crate::input::INDEXED {
+            assert!(declared.insert(spec.id));
+            add(
+                spec.group,
+                spec.id,
+                &crate::input::indexed_label(&client.effective_indexed_bindings(spec)),
+            );
+        }
+        for spec in crate::input::APOLLO_COMMANDS {
+            assert!(
+                declared.insert(spec.id),
+                "duplicate command ID: {}",
+                spec.id
+            );
+            add(
+                &format!("Apollo ({})", spec.context),
+                spec.id,
+                &client.apollo_command_key(spec.action, spec.key),
+            );
+        }
+        for (id, value) in defaults.as_table().unwrap() {
+            if declared.contains(id.as_str()) {
+                continue;
+            }
             let group = match id.as_str() {
                 "command" => continue,
                 "indexed" => {
-                    for (target, modifiers) in defaults[id].as_table().unwrap() {
-                        let label = match modifiers.as_str().unwrap() {
-                            "" => "—".to_owned(),
-                            mods => format!("`{mods}+1..9`"),
-                        };
-                        rows.push(format!("| Legacy indexed | `indexed.{target}` | {label} |"));
+                    for (k, v) in value.as_table().unwrap() {
+                        let modifiers = v.as_str().unwrap();
+                        add(
+                            "Legacy indexed",
+                            &format!("indexed.{k}"),
+                            &if modifiers.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{modifiers}+1..9")
+                            },
+                        );
                     }
                     continue;
                 }
-                "prefix"
-                | "help"
-                | "settings"
-                | "detach"
-                | "reload_config"
-                | "open_notification_target" => "Global",
-                "goto" | "workspace_picker" => "Navigation",
+                "prefix" => "Global",
                 "remote_image_paste" => "Remote",
-                "toggle_sidebar" => "Sidebar",
                 id if id.starts_with("navigate_") => "Navigation",
-                id if id.contains("workspace") || id.contains("worktree") => "Workspaces",
-                id if id.contains("agent") => "Agents",
-                id if id.contains("tab") => "Tabs",
-                id if id.contains("pane")
-                    || matches!(
-                        id,
-                        "copy_mode"
-                            | "edit_scrollback"
-                            | "resize_mode"
-                            | "split_horizontal"
-                            | "split_vertical"
-                            | "zoom"
-                    ) =>
-                {
-                    "Panes"
-                }
-                id => panic!("missing wiki group for keys.{id}"),
+                unknown => panic!("missing catalog entry for {unknown}"),
             };
-            let binding: BindingConfig = if id == "remote_image_paste" {
-                defaults[id].clone()
-            } else {
-                keys[id].clone()
-            }
-            .try_into()
-            .unwrap();
-            let labels: Vec<_> = binding
-                .into_values()
-                .into_iter()
-                .filter(|v| !v.is_empty())
-                .map(|v| format!("`{v}`"))
-                .collect();
-            let label = if labels.is_empty() {
-                "—".into()
-            } else {
-                labels.join(" / ")
-            };
-            rows.push(format!("| {group} | `{id}` | {label} |"));
+            let binding: BindingConfig = keys.get(id).unwrap_or(value).clone().try_into().unwrap();
+            add(group, id, &binding.into_values().join(" / "));
         }
         rows.sort();
         let table = format!(
-            "| Group | Action (`[keys]`) | Default |\n| --- | --- | --- |\n{}\n",
+            "| Group / availability | Action | Effective Apollo default |\n| --- | --- | --- |\n{}\n",
             rows.join("\n")
         );
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wiki");

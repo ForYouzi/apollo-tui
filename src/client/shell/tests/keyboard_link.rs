@@ -260,3 +260,52 @@ fn keyboard_link_retries_after_stale_or_no_link_reply_without_moving_cursor() {
         );
     }
 }
+
+#[test]
+fn palette_copy_link_uses_original_copy_cell_and_real_link_result() {
+    for change in ["unchanged", "cursor"] {
+        let mut state = copying(true);
+        let pane = state.pane_surface.as_ref().unwrap().clone();
+        state.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            7,
+            Box::new(snapshot()),
+        );
+        state.set_pane_surface(pane);
+        let frame = state.compose(106, 20).unwrap();
+        present_shell_test_frame(&mut state, frame);
+        state.handle_input_bytes(b"\x02popen cursor link");
+        let frame = state.compose(106, 20).unwrap();
+        present_shell_test_frame(&mut state, frame);
+        if change == "cursor" {
+            state.copy_mode.as_mut().unwrap().cursor.col = 0;
+        }
+        let out = state.handle_input_bytes(b"\r");
+        if change == "cursor" {
+            assert!(out.actions.is_empty());
+            continue;
+        }
+        let [ClientShellAction::Endpoint {
+            request,
+            expected_generation: Some(7),
+            ..
+        }] = out.actions.as_slice()
+        else {
+            panic!("missing copy link request: {:?}", out.actions)
+        };
+        assert!(
+            matches!(&request.method,crate::api::schema::Method::PaneLinkActivate(p) if p.viewport_row==1 && p.col==1 && p.content_revision==Some(8))
+        );
+        assert!(matches!(
+            reply(
+                &mut state,
+                &request.id,
+                Some("https://example.test/one"),
+                false
+            )
+            .as_slice(),
+            [ClientShellAction::OpenSafeWebUrl(_)]
+        ));
+        assert_eq!(state.mode, ClientShellMode::Copy);
+    }
+}

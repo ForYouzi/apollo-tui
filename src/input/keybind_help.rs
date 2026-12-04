@@ -42,7 +42,7 @@ fn binding_label(bindings: &ActionKeybinds) -> String {
     bindings.label().unwrap_or_else(|| "unset".to_owned())
 }
 
-fn indexed_label(bindings: &[IndexedKeybind]) -> String {
+pub(crate) fn indexed_label(bindings: &[IndexedKeybind]) -> String {
     if bindings.is_empty() {
         return "unset".to_owned();
     }
@@ -72,6 +72,36 @@ fn indexed_range_prefix(bindings: &[IndexedKeybind]) -> Option<&str> {
     Some(prefix)
 }
 
+pub(crate) fn navigation_help(keybinds: &Keybinds) -> KeybindHelpGroup {
+    (
+        "navigation",
+        vec![
+            entry("esc", "back"),
+            entry(
+                format!(
+                    "{} / {}",
+                    binding_label(&keybinds.navigate.workspace_up),
+                    binding_label(&keybinds.navigate.workspace_down)
+                ),
+                "workspace list",
+            ),
+            entry(
+                format!(
+                    "{} / {} / {} / {} / left / right",
+                    binding_label(&keybinds.navigate.pane_left),
+                    binding_label(&keybinds.navigate.pane_down),
+                    binding_label(&keybinds.navigate.pane_up),
+                    binding_label(&keybinds.navigate.pane_right)
+                ),
+                "move focus",
+            ),
+            entry("tab / shift+tab", "cycle pane"),
+            entry("enter", "open workspace"),
+            entry("1..9", "switch workspace"),
+        ],
+    )
+}
+
 pub(crate) fn keybind_help_groups(
     keybinds: &Keybinds,
     prefixes: &[crate::config::KeyCombo],
@@ -91,33 +121,7 @@ pub(crate) fn keybind_help_groups(
                 ),
             ],
         ),
-        (
-            "navigation",
-            vec![
-                entry("esc", "back"),
-                entry(
-                    format!(
-                        "{} / {}",
-                        binding_label(&keybinds.navigate.workspace_up),
-                        binding_label(&keybinds.navigate.workspace_down)
-                    ),
-                    "workspace list",
-                ),
-                entry(
-                    format!(
-                        "{} / {} / {} / {} / left / right",
-                        binding_label(&keybinds.navigate.pane_left),
-                        binding_label(&keybinds.navigate.pane_down),
-                        binding_label(&keybinds.navigate.pane_up),
-                        binding_label(&keybinds.navigate.pane_right)
-                    ),
-                    "move focus",
-                ),
-                entry("tab / shift+tab", "cycle pane"),
-                entry("enter", "open workspace"),
-                entry("1..9", "switch workspace"),
-            ],
-        ),
+        navigation_help(keybinds),
         (
             "workspaces / tabs",
             vec![

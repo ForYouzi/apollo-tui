@@ -121,6 +121,46 @@ impl ClientShellState {
         if !self.multi_endpoint_active() {
             return false;
         }
+        if !matches!(
+            action,
+            KeybindAction::PreviousWorkspace
+                | KeybindAction::NextWorkspace
+                | KeybindAction::PreviousAgent
+                | KeybindAction::NextAgent
+                | KeybindAction::FocusAgent(_)
+        ) {
+            return false;
+        }
+        if let Some((id, t)) = self.relative_endpoint_target(action) {
+            self.focus_catalog_target(id, t, outcome);
+        }
+        true
+    }
+
+    pub(super) fn focus_catalog_target(
+        &mut self,
+        endpoint: ClientEndpointId,
+        target: ClientEndpointFocusTarget,
+        out: &mut ClientShellInput,
+    ) {
+        let agent = matches!(target, ClientEndpointFocusTarget::Pane(_));
+        if self.focus_or_activate(endpoint.clone(), target.clone(), out) && agent {
+            if let ClientEndpointFocusTarget::Pane(pane) = target {
+                if endpoint == self.active_endpoint_id {
+                    self.reveal_endpoint_agent(&endpoint, &pane, self.hits.agent_body.height);
+                } else {
+                    self.pending_agent_reveal = Some((endpoint, pane));
+                }
+            }
+            out.repaint = true;
+        }
+    }
+
+    pub(super) fn relative_endpoint_target(
+        &self,
+        action: crate::input::KeybindAction,
+    ) -> Option<(ClientEndpointId, ClientEndpointFocusTarget)> {
+        use crate::input::KeybindAction;
         if matches!(
             action,
             KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace
@@ -149,7 +189,7 @@ impl ClientShellState {
                 })
                 .collect::<Vec<_>>();
             if workspaces.is_empty() {
-                return true;
+                return None;
             }
             let focused = self
                 .snapshot
@@ -168,12 +208,10 @@ impl ClientShellState {
                 _ => unreachable!("endpoint workspace navigation"),
             };
             let (endpoint_id, workspace_id) = workspaces[next].clone();
-            self.focus_or_activate(
+            return Some((
                 endpoint_id,
                 ClientEndpointFocusTarget::Workspace(workspace_id),
-                outcome,
-            );
-            return true;
+            ));
         }
         if matches!(
             action,
@@ -185,12 +223,12 @@ impl ClientShellState {
                 self.config.agent_panel_sort,
             );
             if agents.is_empty() {
-                return true;
+                return None;
             }
             let next = match action {
                 KeybindAction::FocusAgent(index) => {
                     if index >= agents.len() {
-                        return true;
+                        return None;
                     }
                     index
                 }
@@ -215,26 +253,12 @@ impl ClientShellState {
                 _ => unreachable!("endpoint agent navigation"),
             };
             let target = &agents[next];
-            if self.focus_or_activate(
+            return Some((
                 target.endpoint_id.clone(),
                 ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
-                outcome,
-            ) {
-                if target.endpoint_id == self.active_endpoint_id {
-                    self.reveal_endpoint_agent(
-                        &target.endpoint_id,
-                        &target.pane_id,
-                        self.hits.agent_body.height,
-                    );
-                } else {
-                    self.pending_agent_reveal =
-                        Some((target.endpoint_id.clone(), target.pane_id.clone()));
-                }
-                outcome.repaint = true;
-            }
-            return true;
+            ));
         }
-        false
+        None
     }
 
     /// Selecting a machine that is waiting to reconnect asks for an attempt now.

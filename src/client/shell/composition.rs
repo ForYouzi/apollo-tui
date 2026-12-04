@@ -739,6 +739,22 @@ impl ClientShellState {
                 occlusion.cover(rendered.area);
                 self.hits.context_menu_rows = rendered.menu_rows;
                 None
+            } else if let ClientShellOverlay::CommandPalette(palette) = overlay {
+                if self.mode == ClientShellMode::Copy {
+                    self.hits.copy_link_surface = Some(surface.surface_revision);
+                    self.hits.link_covered = occlusion.regions_since(link_chrome_mark).to_vec();
+                    self.hits.palette_link_cover = Some(self.hits.link_covered.len());
+                }
+                let rows = self.palette_rows(palette);
+                let rendered = render::render_command_palette(
+                    &mut composed,
+                    palette,
+                    rows,
+                    &mut self.hits,
+                    &self.config.palette,
+                );
+                occlusion.cover(rendered.area);
+                rendered.cursor
             } else if let ClientShellOverlay::GlobalMenu(menu) = overlay {
                 let rendered = render::render_global_menu(
                     &mut composed,
@@ -757,8 +773,7 @@ impl ClientShellState {
                     snapshot,
                     &self.endpoints,
                     &self.active_endpoint_id,
-                    &self.config.keybinds,
-                    &self.config.palette,
+                    &self.config,
                 )?;
                 occlusion.cover(rendered.area);
                 self.hits.overlay_primary = rendered.primary;

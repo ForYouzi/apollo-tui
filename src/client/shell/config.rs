@@ -155,6 +155,20 @@ impl ClientShellState {
             }
             return;
         }
+        let Some(width) = self.adjusted_sidebar_width(code, cols, drawn) else {
+            return;
+        };
+        if self.set_manual_sidebar_width(width, outcome) {
+            self.persist_chrome_preferences(outcome);
+        }
+    }
+
+    pub(super) fn adjusted_sidebar_width(
+        &self,
+        code: KeyCode,
+        cols: u16,
+        drawn: u16,
+    ) -> Option<u16> {
         let (min, max) = crate::config::validated_sidebar_bounds(
             self.config.sidebar_min_width,
             self.config.sidebar_max_width,
@@ -163,11 +177,9 @@ impl ClientShellState {
         let width = match code {
             KeyCode::Left if drawn > min => drawn - 1,
             KeyCode::Right if drawn < max.min(cols.saturating_sub(1)) => drawn + 1,
-            _ => return,
+            _ => return None,
         };
-        if self.set_manual_sidebar_width(width, outcome) {
-            self.persist_chrome_preferences(outcome);
-        }
+        Some(width)
     }
 
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
@@ -325,6 +337,7 @@ impl ClientShellConfig {
             tab_look: super::tab_look::TabLook::from_ui(apollo_ui),
             pills: super::pills::PillBar::from_ui(apollo_ui),
             apollo_ui: apollo,
+            palette_combo: apollo_ui.effective_palette_combo(),
         }
     }
 
@@ -401,6 +414,187 @@ impl ClientShellConfig {
             }
             None => self.with_local_endpoint(socket_path),
         }
+    }
+
+    pub(crate) fn command_help(&self) -> Vec<crate::input::KeybindHelpGroup> {
+        use std::borrow::Cow;
+        let keys = &self.keybinds.keybinds;
+        let mut groups = Vec::<crate::input::KeybindHelpGroup>::new();
+        let mut add = |group, keys: String, label: Cow<'static, str>| {
+            let index = groups
+                .iter()
+                .position(|(g, _)| *g == group)
+                .unwrap_or_else(|| {
+                    groups.push((group, Vec::new()));
+                    groups.len() - 1
+                });
+            groups[index].1.push((
+                if keys.is_empty() {
+                    "unset".into()
+                } else {
+                    keys
+                },
+                label,
+            ));
+        };
+        add(
+            "Global",
+            crate::config::format_prefix_combos(&self.keybinds.prefix),
+            "prefix mode".into(),
+        );
+        for spec in crate::input::COMMANDS {
+            add(
+                spec.group,
+                self.catalog_keys(spec.action, (spec.bindings)(keys)),
+                spec.label.into(),
+            );
+        }
+        for spec in crate::input::INDEXED {
+            add(
+                spec.group,
+                crate::input::indexed_label(&self.effective_indexed_bindings(spec)),
+                format!("{} 1-9", spec.label).into(),
+            );
+        }
+        for spec in crate::input::APOLLO_COMMANDS {
+            add(
+                spec.group,
+                self.apollo_command_key(spec.action, spec.key),
+                format!("{} ({})", spec.label, spec.context).into(),
+            );
+        }
+        for command in &keys.custom_commands {
+            if let Some(label) = self.effective_custom_keys(command) {
+                add(
+                    "Custom",
+                    label,
+                    command
+                        .description
+                        .clone()
+                        .unwrap_or_else(|| "custom command".into())
+                        .into(),
+                );
+            }
+        }
+        groups.push(crate::input::navigation_help(keys));
+        groups
+    }
+
+    fn catalog_binding_match(
+        &self,
+        prefix: bool,
+        combo: crate::config::KeyCombo,
+    ) -> Option<crate::input::KeybindMatch> {
+        let key = crate::input::TerminalKey::new(combo.0, combo.1);
+        if prefix {
+            if self.palette_combo == Some(combo) {
+                return None;
+            }
+            crate::input::resolve_prefix_binding(&self.keybinds.keybinds, &key)
+        } else {
+            crate::input::resolve_direct_binding(&self.keybinds.keybinds, &key)
+        }
+    }
+
+    pub(crate) fn effective_indexed_bindings(
+        &self,
+        spec: &crate::input::IndexedSpec,
+    ) -> Vec<crate::config::IndexedKeybind> {
+        (spec.bindings)(&self.keybinds.keybinds)
+            .iter()
+            .filter(|binding| {
+                let combo = binding.trigger.combo();
+                let key = crate::input::TerminalKey::new(combo.0, combo.1);
+                let Some(index) = binding.matched_index(&key) else { return false; };
+                matches!(self.catalog_binding_match(binding.trigger.is_prefix(), combo), Some(crate::input::KeybindMatch::Action(action)) if action == (spec.action)(index))
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn effective_custom_keys(
+        &self,
+        command: &crate::config::CustomCommandKeybind,
+    ) -> Option<String> {
+        let effective = command.bindings.bindings.iter().filter(|binding| {
+            matches!(self.catalog_binding_match(binding.trigger.is_prefix(), binding.trigger.combo()), Some(crate::input::KeybindMatch::Command(c)) if c.command == command.command && c.action == command.action)
+        }).map(|binding| binding.label.as_str()).collect::<Vec<_>>();
+        (!effective.is_empty()).then(|| effective.join(" / "))
+    }
+
+    pub(crate) fn catalog_keys(
+        &self,
+        action: crate::input::KeybindAction,
+        bindings: &crate::config::ActionKeybinds,
+    ) -> String {
+        let mut labels = bindings
+            .bindings
+            .iter()
+            .filter(|b| !(b.trigger.is_prefix() && Some(b.trigger.combo()) == self.palette_combo))
+            .map(|b| b.label.clone())
+            .collect::<Vec<_>>();
+        for arrow in [KeyCode::Left, KeyCode::Right] {
+            if self.tab_arrow_fallback(arrow) == Some(action)
+                && !self.prefix_occupied(arrow, crossterm::event::KeyModifiers::NONE)
+            {
+                labels.push(
+                    if arrow == KeyCode::Left {
+                        "prefix+left"
+                    } else {
+                        "prefix+right"
+                    }
+                    .into(),
+                );
+            }
+        }
+        labels.join(" / ")
+    }
+
+    fn prefix_occupied(&self, code: KeyCode, mods: crossterm::event::KeyModifiers) -> bool {
+        self.palette_combo == Some((code, mods))
+            || crate::input::resolve_prefix_binding(
+                &self.keybinds.keybinds,
+                &crate::input::TerminalKey::new(code, mods),
+            )
+            .is_some()
+    }
+
+    pub(crate) fn apollo_command_key(
+        &self,
+        action: crate::input::ApolloCommand,
+        key: &str,
+    ) -> String {
+        if action == crate::input::ApolloCommand::Palette {
+            return self
+                .palette_combo
+                .map(|c| format!("prefix+{}", crate::config::format_key_combo(c)))
+                .unwrap_or_default();
+        }
+        if crate::config::apollo_prefix_combo(key).is_some_and(|(c, m)| self.prefix_occupied(c, m))
+        {
+            return String::new();
+        }
+        key.into()
+    }
+
+    pub(super) fn tab_arrow_fallback(&self, arrow: KeyCode) -> Option<crate::input::KeybindAction> {
+        use crate::input::KeybindAction;
+        let keys = &self.keybinds.keybinds;
+        let (bindings, original, action) = match arrow {
+            KeyCode::Left => (&keys.previous_tab, 'p', KeybindAction::PreviousTab),
+            KeyCode::Right => (&keys.next_tab, 'n', KeybindAction::NextTab),
+            _ => return None,
+        };
+        let [binding] = bindings.bindings.as_slice() else {
+            return None;
+        };
+        (binding.trigger.is_prefix()
+            && binding.trigger.combo()
+                == (
+                    KeyCode::Char(original),
+                    crossterm::event::KeyModifiers::NONE,
+                ))
+            .then_some(action)
     }
 
     pub(super) fn with_preferences_path(mut self, path: std::path::PathBuf) -> Self {
@@ -559,6 +753,7 @@ impl ClientShellConfig {
             self.palette = crate::app::client_palette_from_config(config);
         }
         if self.apollo_ui && !invalid_section("apollo") {
+            self.palette_combo = config.apollo.ui.effective_palette_combo();
             self.tab_look = super::tab_look::TabLook::from_ui(&config.apollo.ui);
             self.pills = super::pills::PillBar::from_ui(&config.apollo.ui);
         }

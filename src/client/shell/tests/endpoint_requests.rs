@@ -342,7 +342,8 @@ fn stale_queued_request_is_cancelled_without_blocking_the_current_generation() {
 
     let (mut state, actions) = pending_popup();
     let stale_id = request_id(&actions).to_owned();
-    let current = state.focus_endpoint_target(ClientEndpointFocusTarget::Workspace("ws_1".into()));
+    let current =
+        state.focus_endpoint_target(ClientEndpointFocusTarget::Workspace("ws_1".into()), None);
     let current_id = request_id(&current).to_owned();
     let mut commands = EndpointCommands::default();
     for (generation, actions) in [(1, actions), (2, current)] {

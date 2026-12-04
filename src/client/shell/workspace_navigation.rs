@@ -25,7 +25,7 @@ impl WorkspaceNavigationTarget {
 /// Adjacent sidebar groups are ordered by their first snapshot member, which
 /// can be a child even when the sidebar draws its parent first. Stock
 /// `workspace.move_block` accepts that child's ID as an insertion anchor.
-fn adjacent_workspace_move(
+pub(super) fn adjacent_workspace_move(
     snapshot: &ClientShellSnapshot,
     earlier: bool,
 ) -> Option<crate::api::schema::WorkspaceMoveBlockParams> {

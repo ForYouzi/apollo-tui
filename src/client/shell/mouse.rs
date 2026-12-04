@@ -671,6 +671,48 @@ impl ClientShellState {
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
+        if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if !self.navigator_frame.presented() {
+                        outcome.repaint = true;
+                        return;
+                    }
+                    if !super::contains(self.hits.palette_popup, point) {
+                        self.navigator_frame.invalidate();
+                        self.overlay = None;
+                        outcome.repaint = true;
+                    } else if super::contains(self.hits.overlay_clear, point)
+                        || super::contains(self.hits.overlay_cancel, point)
+                    {
+                        self.palette_key(
+                            &crate::input::TerminalKey::new(
+                                KeyCode::Esc,
+                                crossterm::event::KeyModifiers::NONE,
+                            ),
+                            outcome,
+                        );
+                    } else if let Some((_, row)) = self
+                        .hits
+                        .palette_rows
+                        .iter()
+                        .find(|(r, _)| super::contains(*r, point))
+                    {
+                        self.accept_palette_row(Some(row.clone()), outcome);
+                    }
+                }
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    self.move_palette(if mouse.kind == MouseEventKind::ScrollUp {
+                        -1
+                    } else {
+                        1
+                    });
+                    outcome.repaint = true;
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.mode == ClientShellMode::Navigate
             && self.workspace_preview_action_blocked()
             && self.overlay.is_none()

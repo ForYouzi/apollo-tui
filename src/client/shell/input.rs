@@ -228,6 +228,25 @@ impl ClientShellState {
             outcome.repaint = true;
         }
         for event in events {
+            if self.palette_dialog_request.is_some()
+                && match &event {
+                    RawInputEvent::Key(key) => {
+                        key.kind != KeyEventKind::Release
+                            && !matches!(key.code, KeyCode::Modifier(_))
+                    }
+                    RawInputEvent::Text(_)
+                    | RawInputEvent::Paste(_)
+                    | RawInputEvent::OuterFocusLost => true,
+                    RawInputEvent::Mouse(mouse) => !matches!(
+                        mouse.kind,
+                        crossterm::event::MouseEventKind::Moved
+                            | crossterm::event::MouseEventKind::Up(_)
+                    ),
+                    _ => false,
+                }
+            {
+                self.palette_dialog_request = None;
+            }
             let event = match event {
                 RawInputEvent::Key(key) => match self.host_text_commit(&key) {
                     Some(text) => RawInputEvent::Text(crate::input::TextCommit::new(text)),
@@ -561,7 +580,7 @@ impl ClientShellState {
         }
         matches!(
             self.overlay.as_ref(),
-            Some(ClientShellOverlay::Rename(_))
+            Some(ClientShellOverlay::Rename(_) | ClientShellOverlay::CommandPalette(_))
                 | Some(ClientShellOverlay::WorktreeCreate(
                     ClientWorktreeCreateOverlay {
                         creating: false,
@@ -696,6 +715,17 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return None;
                 }
+                if self.config.apollo_ui
+                    && self
+                        .config
+                        .palette_combo
+                        .is_some_and(|combo| crate::config::terminal_key_matches_combo(key, combo))
+                {
+                    self.mode = return_mode;
+                    self.run_apollo_command(crate::input::ApolloCommand::Palette, outcome);
+                    outcome.repaint = true;
+                    return None;
+                }
                 if let Some(binding) =
                     crate::input::resolve_prefix_binding(&self.config.keybinds.keybinds, key)
                 {
@@ -704,26 +734,24 @@ impl ClientShellState {
                     self.record_binding(binding, outcome);
                     return None;
                 }
-                if self.config.apollo_ui && key.modifiers == KeyModifiers::SHIFT {
-                    match key.code {
-                        KeyCode::Up => self.reorder_focused_workspace(true, outcome),
-                        KeyCode::Down => self.reorder_focused_workspace(false, outcome),
-                        _ => {}
-                    }
-                }
-                if self.config.apollo_ui
-                    && key.modifiers == KeyModifiers::CONTROL
-                    && matches!(key.code, KeyCode::Left | KeyCode::Right | KeyCode::Home)
-                {
-                    self.keyboard_display_control(key.code, outcome);
-                }
-                // Fallbacks only: configured prefix bindings win.
-                if self.config.apollo_ui && key.modifiers.is_empty() {
-                    match key.code {
-                        KeyCode::F(6) => self.keyboard_display_control(key.code, outcome),
-                        KeyCode::F(n @ 7..=9) => self.open_focused_context_menu(n),
-                        KeyCode::F(10) if self.snapshot.is_some() => self.toggle_global_menu(),
-                        _ => {}
+                if self.config.apollo_ui {
+                    if let Some(spec) = crate::input::APOLLO_COMMANDS
+                        .iter()
+                        .filter(|s| s.action != crate::input::ApolloCommand::Palette)
+                        .find(|s| {
+                            crate::config::apollo_prefix_combo(s.key).is_some_and(|combo| {
+                                crate::config::terminal_key_matches_combo(key, combo)
+                            })
+                        })
+                    {
+                        self.run_apollo_command(spec.action, outcome);
+                    } else if key.modifiers.is_empty() {
+                        if let Some(action) = self.config.tab_arrow_fallback(key.code) {
+                            self.record_binding(
+                                crate::input::KeybindMatch::Action(action),
+                                outcome,
+                            );
+                        }
                     }
                 }
                 self.mode = return_mode;

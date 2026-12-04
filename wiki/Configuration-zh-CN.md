@@ -32,6 +32,7 @@ bold = true
 | 键 | 取值 | 默认值 |
 | --- | --- | --- |
 | `host_hyperlinks` | `"without_mouse_capture"` 只在鼠标捕获关闭时把链接发给终端；`"always"` 在开着鼠标捕获时也发送 | `"without_mouse_capture"` |
+| `command_palette_key` | 命令面板的前缀快捷键。空字符串会禁用它；无效的快捷键会触发警告并回退到默认值。 | `"prefix+p"` |
 | `link_detect` | `"off"`、`"urls"`，或 `"urls_and_paths"`（网址以及本机上存在的文件路径） | `"off"` |
 | `host_cwd` | `"off"`，或 `"osc7"`：报告聚焦的本地窗格的目录（macOS 和 Linux） | `"off"` |
 | `tab_label` | 模板，可用 `{number}`、`{icon}`、`{name}`、`{zoom}` 和 `{status}`；不设置时沿用原版标签 | — |

@@ -22,8 +22,9 @@ pub(super) fn dispatch_client_shell_actions(
                     expected_generation.is_none_or(|expected| {
                         expected == connection.generation
                             && shell.as_ref().is_some_and(|s| {
-                                s.endpoint_snapshot_identity(&endpoint_id, expected)
-                                    .is_some_and(|(boot, _)| boot == boot_id)
+                                s.presented_request_current(&request)
+                                    && s.endpoint_snapshot_identity(&endpoint_id, expected)
+                                        .is_some_and(|(boot, _)| boot == boot_id)
                             })
                     }) && endpoints.active_id() == &endpoint_id
                         && (endpoints.active_surface_available()
@@ -268,7 +269,7 @@ pub(super) fn select_endpoint_for_activation(
         pending
             .is_some_and(|p| p.can_retarget(&intent.endpoint_id) && !p.accepts_target_stamp(stamp))
     }) {
-        stale_navigator_notice(state);
+        stale_navigator_notice(state, intent.expected.as_ref());
         return false;
     }
     if !catalog.select_endpoint(&intent.endpoint_id) {
@@ -280,10 +281,13 @@ pub(super) fn select_endpoint_for_activation(
     true
 }
 
-fn stale_navigator_notice(state: &mut ClientState) {
+fn stale_navigator_notice(state: &mut ClientState, expected: Option<&shell::NavigatorStamp>) {
     let (cols, rows) = state.reported_size;
     let frame = state.shell.as_mut().and_then(|shell| {
-        if shell.reject_stale_navigator_activation() {
+        if expected.is_some_and(|s| s.palette_command.is_some()) {
+            shell.receive_endpoint_unavailable("Endpoint changed; select the command again".into());
+            shell.compose(cols, rows)
+        } else if shell.reject_stale_navigator_activation() {
             shell.compose(cols, rows)
         } else {
             None
@@ -314,7 +318,7 @@ pub(super) fn begin_endpoint_activation(
         target.as_ref(),
         expected.as_ref(),
     ) {
-        stale_navigator_notice(state);
+        stale_navigator_notice(state, expected.as_ref());
         return Ok(());
     }
     #[cfg(windows)]
@@ -354,10 +358,11 @@ pub(super) fn begin_endpoint_activation(
                     .as_ref()
                     .is_some_and(|s| !activation.accepts_target_stamp(s))
                 {
-                    stale_navigator_notice(state);
+                    stale_navigator_notice(state, expected.as_ref());
                     return Ok(());
                 }
                 activation.navigator_scoped = expected.is_some();
+                activation.palette_command = expected.as_ref().and_then(|s| s.palette_command);
                 let retarget_error = activation.retarget(target, endpoints).err();
                 if let Some(error) = retarget_error {
                     rollback_endpoint_activation(state, endpoints, pending, error, false);
@@ -382,7 +387,7 @@ pub(super) fn begin_endpoint_activation(
             .is_some_and(|connection| connection.surface_active);
     if already_active {
         if let (Some(shell), Some(target)) = (state.shell.as_mut(), target) {
-            let actions = shell.focus_endpoint_target(target);
+            let actions = shell.focus_endpoint_target(target, expected.as_ref());
             let (_, repaint) = dispatch_client_shell_actions(
                 actions,
                 endpoint_commands,
@@ -421,6 +426,7 @@ pub(super) fn begin_endpoint_activation(
     )
     .and_then(|mut activation| {
         activation.navigator_scoped = expected.is_some();
+        activation.palette_command = expected.as_ref().and_then(|s| s.palette_command);
         // Preserve the old transaction if Local fails preflight. After retiring it,
         // all send failures belong to the prepared replacement's rollback path.
         if replace_pending {

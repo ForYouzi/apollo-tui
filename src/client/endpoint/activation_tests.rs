@@ -234,6 +234,7 @@ fn machine() -> PendingEndpointActivation {
         source_available: true,
         target: lease(endpoint(), 7, "remote-boot"),
         navigator_scoped: false,
+        palette_command: None,
         focus: None,
         host_focused: true,
         resize: resize(),
@@ -260,6 +261,7 @@ fn source_off_request_is_distinct_and_precedes_target_on_phase() {
         source_available: true,
         target: lease(endpoint(), 7, "remote-boot"),
         navigator_scoped: false,
+        palette_command: None,
         focus: None,
         host_focused: true,
         resize: resize(),
@@ -1886,6 +1888,7 @@ fn navigator_retarget_cannot_attach_a_new_lease_to_an_old_handoff() {
             target,
             Some(desired.clone()),
             Some(NavigatorStamp {
+                palette_command: None,
                 boot_id: boot.into(),
                 generation,
             }),

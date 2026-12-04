@@ -6,6 +6,8 @@ mod aggregate_navigation;
 mod machine_diagnostics;
 mod workspace_navigation;
 use workspace_navigation::{PendingWorkspaceHighlight, WorkspaceNavigationTarget};
+mod command_palette;
+use command_palette::{CommandPalette, PaletteRow};
 mod composition;
 mod config;
 mod context_menu;

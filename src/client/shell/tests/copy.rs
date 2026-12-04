@@ -2314,3 +2314,36 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
         );
     }
 }
+
+#[test]
+#[ignore = "manual fixed-geometry client command palette render profile"]
+fn command_palette_render_scale_profile() {
+    for panes in [1, 15] {
+        let mut state =
+            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        state.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            1,
+            Box::new(navigator_scale_snapshot(1, 1, panes)),
+        );
+        let mut pane = surface();
+        pane.panes[0].pane_id = "pane_0_0_0".into();
+        state.set_pane_surface(pane);
+        for palette in [false, true] {
+            if palette {
+                state.handle_input_bytes(b"\x02p");
+            }
+            for _ in 0..10 {
+                std::hint::black_box(state.compose(106, 30).unwrap());
+            }
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                std::hint::black_box(state.compose(106, 30).unwrap());
+            }
+            eprintln!(
+                "106x30 panes={panes} palette={palette}: {:.1} us/frame",
+                start.elapsed().as_secs_f64() * 5000.0
+            );
+        }
+    }
+}

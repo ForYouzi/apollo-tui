@@ -6,12 +6,13 @@ pub(crate) mod mouse;
 mod parse;
 
 pub(crate) use keybind_help::{
-    filter_keybind_help_groups, keybind_help_groups, keybind_help_text_char,
+    filter_keybind_help_groups, indexed_label, keybind_help_groups, keybind_help_text_char,
+    navigation_help, KeybindHelpGroup,
 };
 pub(crate) use keybindings::{
     resolve_custom_command, resolve_direct_binding, resolve_indexed_action,
-    resolve_non_indexed_action, resolve_prefix_binding, KeybindAction, KeybindDispatch,
-    KeybindMatch,
+    resolve_non_indexed_action, resolve_prefix_binding, ApolloCommand, IndexedSpec, KeybindAction,
+    KeybindDispatch, KeybindMatch, APOLLO_COMMANDS, COMMANDS, INDEXED,
 };
 pub(crate) use lease::{InputLease, InputLeaseKey, InputLeaseTable, RepeatPlan};
 #[cfg(not(windows))]

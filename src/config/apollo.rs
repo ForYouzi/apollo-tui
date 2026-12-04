@@ -20,6 +20,7 @@ pub struct ApolloConfig {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ApolloUiConfig {
+    pub command_palette_key: String,
     /// When pane hyperlinks reach the host terminal.
     pub host_hyperlinks: HostHyperlinksConfig,
     /// Which plain-text links apollo detects in panes.
@@ -48,6 +49,7 @@ pub struct ApolloUiConfig {
 impl Default for ApolloUiConfig {
     fn default() -> Self {
         Self {
+            command_palette_key: "prefix+p".to_string(),
             host_hyperlinks: HostHyperlinksConfig::default(),
             link_detect: LinkDetectConfig::default(),
             host_cwd: HostCwdConfig::default(),
@@ -64,7 +66,36 @@ impl Default for ApolloUiConfig {
     }
 }
 
+/// Stock's config grammar doesn't name Home, but Apollo's existing width-reset shortcut does.
+pub(crate) fn apollo_prefix_combo(key: &str) -> Option<super::KeyCombo> {
+    let body = key.trim().strip_prefix("prefix+")?;
+    if body.eq_ignore_ascii_case("ctrl+home") {
+        return Some((
+            crossterm::event::KeyCode::Home,
+            crossterm::event::KeyModifiers::CONTROL,
+        ));
+    }
+    super::parse_key_combo(body)
+}
+
 impl ApolloUiConfig {
+    pub(crate) fn palette_combo(&self) -> Result<Option<super::KeyCombo>, &'static str> {
+        let key = self.command_palette_key.trim();
+        if key.is_empty() {
+            return Ok(None);
+        }
+        apollo_prefix_combo(key)
+            .map(Some)
+            .ok_or("invalid apollo.ui.command_palette_key; using prefix+p")
+    }
+
+    pub(crate) fn effective_palette_combo(&self) -> Option<super::KeyCombo> {
+        self.palette_combo().unwrap_or(Some((
+            crossterm::event::KeyCode::Char('p'),
+            crossterm::event::KeyModifiers::NONE,
+        )))
+    }
+
     /// Value warnings, each naming its full `apollo.ui.*` key path. Bad
     /// colours fall back to stock and out-of-range pads are clamped.
     pub fn diagnostics(&self) -> Vec<String> {
@@ -94,7 +125,10 @@ impl ApolloUiConfig {
                 .into_iter()
                 .chain(pill.pad_diagnostic(&path))
         });
-        style_colours.chain(pill_diagnostics).collect()
+        style_colours
+            .chain(pill_diagnostics)
+            .chain(self.palette_combo().err().map(str::to_owned))
+            .collect()
     }
 }
 

@@ -65,6 +65,7 @@ blue = "#83a598"
 teal = "#8ec07c"
 
 [apollo.ui]
+command_palette_key = "prefix+p"
 host_hyperlinks = "always"
 link_detect = "urls_and_paths"
 tab_label = " {icon} {name}{zoom} "
