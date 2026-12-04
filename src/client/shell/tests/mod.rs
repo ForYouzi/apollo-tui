@@ -13,6 +13,16 @@ pub(super) const DOT_CONFIGS_HERDR: &str = include_str!(concat!(
     "/tests/fixtures/dot_configs_herdr.toml"
 ));
 
+fn present_shell_test_frame(
+    shell: &mut ClientShellState,
+    frame: crate::client::frame_output::ComposedFrame,
+) {
+    let mut client = crate::client::state::ClientState::test_new();
+    std::mem::swap(shell, client.shell.as_mut().unwrap());
+    assert!(client.try_present_frame_to(&mut Vec::new(), frame));
+    std::mem::swap(shell, client.shell.as_mut().unwrap());
+}
+
 pub(super) fn snapshot() -> ClientShellSnapshot {
     ClientShellSnapshot {
         boot_id: "boot-1".into(),

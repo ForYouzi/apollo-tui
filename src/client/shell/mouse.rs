@@ -1630,6 +1630,10 @@ impl ClientShellState {
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Navigator(_))) {
+            if self.config.apollo_ui && !self.navigator_frame.presented() {
+                outcome.repaint = true;
+                return;
+            }
             let row_hit = self
                 .hits
                 .navigator_rows
@@ -1642,6 +1646,7 @@ impl ClientShellState {
                         if let Some(ClientShellOverlay::Navigator(navigator)) =
                             self.overlay.as_mut()
                         {
+                            self.navigator_frame.reselected();
                             navigator.selected = Some(target);
                         }
                         outcome.repaint = true;
@@ -1674,6 +1679,7 @@ impl ClientShellState {
                         if let Some(ClientShellOverlay::Navigator(navigator)) =
                             self.overlay.as_mut()
                         {
+                            self.navigator_frame.invalidate();
                             navigator.search_focused = true;
                             navigator.filter = None;
                         }
@@ -1682,9 +1688,14 @@ impl ClientShellState {
                         if let Some(ClientShellOverlay::Navigator(navigator)) =
                             self.overlay.as_mut()
                         {
+                            self.navigator_frame.reselected();
                             navigator.selected = Some(target);
                         }
-                        self.accept_navigator_selection(outcome);
+                        if let Some(target) = self.selected_navigator_target() {
+                            if !self.config.apollo_ui || self.navigator_target_available(&target) {
+                                self.accept_navigator_target(target, outcome);
+                            }
+                        }
                     } else if !super::contains(self.hits.navigator_popup, point) {
                         self.overlay = None;
                         outcome.repaint = true;

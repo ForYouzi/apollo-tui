@@ -274,6 +274,7 @@ impl ClientShellState {
         cols: u16,
         rows: u16,
     ) -> Option<crate::client::frame_output::ComposedFrame> {
+        let navigator_frame = self.begin_navigator_frame();
         self.last_composed_at = Some(std::time::Instant::now());
         self.selection_repaint_deadline = None;
         self.config.tab_look.local = self.panes_are_local();
@@ -766,6 +767,7 @@ impl ClientShellState {
                 self.hits.navigator_popup = rendered.navigator_popup;
                 self.hits.navigator_search = rendered.navigator_search;
                 self.hits.navigator_rows = rendered.navigator_rows;
+                self.hits.navigator_selected_row = rendered.navigator_selected_row;
                 self.hits.navigator_scrollbar = rendered.navigator_scrollbar;
                 self.hits.navigator_scroll_metrics = rendered.navigator_scroll_metrics;
                 self.hits.worktree_search = rendered.worktree_search;
@@ -815,7 +817,11 @@ impl ClientShellState {
             self.hits.link_popup = None;
         }
         let graphics = self.compose_graphics(layout, &occlusion);
-        Some(crate::client::frame_output::ComposedFrame { frame, graphics })
+        Some(crate::client::frame_output::ComposedFrame {
+            frame,
+            graphics,
+            navigator_frame,
+        })
     }
 }
 

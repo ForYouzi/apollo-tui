@@ -27,6 +27,7 @@ pub(super) enum ClientLoopEvent {
     EndpointCatalog(Result<Vec<endpoint::SavedSshEndpoint>, String>),
     HostPower(crate::platform::HostPowerEvent),
     ActivateEndpoint {
+        expected: Option<shell::NavigatorStamp>,
         endpoint_id: endpoint::ClientEndpointId,
         target: Option<shell::ClientEndpointFocusTarget>,
         /// A superseded handoff deliberately starts a fresh target-on epoch even when source and

@@ -296,6 +296,9 @@ impl ClientState {
     }
 
     pub(super) fn freeze_presentation(&mut self) {
+        if let Some(shell) = self.shell.as_mut() {
+            shell.invalidate_navigator_presentation();
+        }
         self.presentation_frozen = true;
     }
 
@@ -361,7 +364,11 @@ impl ClientState {
         // Chrome can repaint the frozen source, but cannot retire its staged images.
         let deferred_cleanup = frozen.then(|| std::mem::take(&mut self.pending_native_cleanup));
         self.presentation_frozen = false;
-        self.present_frame(frame_data);
+        let mut frame = frame_data.into();
+        if frozen {
+            frame.navigator_frame = None;
+        }
+        self.present_frame(frame);
         self.presentation_frozen = frozen;
         if let Some(cleanup) = deferred_cleanup {
             self.pending_native_cleanup = cleanup;
@@ -715,11 +722,15 @@ impl ClientState {
         frame_data: impl Into<frame_output::ComposedFrame>,
     ) -> bool {
         if self.presentation_frozen {
+            if let Some(shell) = self.shell.as_mut() {
+                shell.invalidate_navigator_presentation();
+            }
             return false;
         }
         let frame_output::ComposedFrame {
             frame: mut frame_data,
             graphics,
+            navigator_frame,
         } = frame_data.into();
         // With capture enabled, host OSC 8 can intercept Ctrl-click before plugins.
         // Keep semantic links internally and restore native links when capture is off.
@@ -760,11 +771,17 @@ impl ClientState {
             self.blit_encoder.encode(&frame_data, self.repaint_pending)
         };
         if let Err(error) = self.write_composed_output(writer, &encoded.bytes, graphics) {
+            if let Some(shell) = self.shell.as_mut() {
+                shell.invalidate_navigator_presentation();
+            }
             tracing::warn!(%error, "failed to present client frame");
             self.repaint_pending = true;
             return false;
         }
         self.blit_encoder.commit(frame_data, encoded);
+        if let Some(shell) = self.shell.as_mut() {
+            shell.commit_navigator_frame(navigator_frame);
+        }
         self.repaint_pending = false;
         self.report_host_cwd(writer);
         true

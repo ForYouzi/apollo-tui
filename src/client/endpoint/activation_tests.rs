@@ -233,6 +233,7 @@ fn machine() -> PendingEndpointActivation {
         source: lease(ClientEndpointId::Local, 1, "local-boot"),
         source_available: true,
         target: lease(endpoint(), 7, "remote-boot"),
+        navigator_scoped: false,
         focus: None,
         host_focused: true,
         resize: resize(),
@@ -258,6 +259,7 @@ fn source_off_request_is_distinct_and_precedes_target_on_phase() {
         source: lease(ClientEndpointId::Local, 1, "local-boot"),
         source_available: true,
         target: lease(endpoint(), 7, "remote-boot"),
+        navigator_scoped: false,
         focus: None,
         host_focused: true,
         resize: resize(),
@@ -841,6 +843,7 @@ fn rapid_a_to_b_to_a_restores_source_before_a_fresh_latest_epoch() {
             Some(crate::client::shell::ClientEndpointFocusTarget::Pane(
                 "local-pane".into(),
             )),
+            None,
             &mut endpoints,
         ),
         ActivationRollback::Pending
@@ -1189,6 +1192,7 @@ fn local_selection_abandons_every_unfinished_remote_handoff_phase() {
                 &mut serial,
                 ClientEndpointId::Local,
                 None,
+                None,
                 false,
                 Instant::now(),
                 &mut scheduled,
@@ -1256,6 +1260,7 @@ fn local_selection_waits_for_fresh_metadata_without_abandoning_remote() {
             &mut serial,
             endpoint(),
             None,
+            None,
             false,
             Instant::now(),
             &mut scheduled,
@@ -1285,6 +1290,7 @@ fn local_selection_waits_for_fresh_metadata_without_abandoning_remote() {
             Some(crate::client::shell::ClientEndpointFocusTarget::Workspace(
                 "selected-local".into(),
             )),
+            None,
             false,
             Instant::now(),
             &mut scheduled,
@@ -1325,6 +1331,7 @@ fn local_selection_waits_for_fresh_metadata_without_abandoning_remote() {
             endpoint_id,
             target,
             force,
+            ..
         } = event
         else {
             panic!("expected retained Local selection");
@@ -1344,6 +1351,7 @@ fn local_selection_waits_for_fresh_metadata_without_abandoning_remote() {
             &mut serial,
             endpoint_id,
             target,
+            None,
             force,
             Instant::now(),
             &mut scheduled,
@@ -1377,6 +1385,7 @@ fn newer_remote_selection_cancels_deferred_local_selection() {
             &mut pending,
             &mut serial,
             endpoint_id.clone(),
+            None,
             None,
             false,
             Instant::now(),
@@ -1423,6 +1432,7 @@ fn notification_successor_replay_rejects_a_restarted_destination() {
                 pane_id: "pane_1".into(),
                 boot_id: "local-boot".into(),
             }),
+            None,
             &mut endpoints,
         );
         let intent = activation
@@ -1462,6 +1472,7 @@ fn notification_successor_replay_rejects_a_restarted_destination() {
             &mut 71,
             intent.endpoint_id,
             intent.target,
+            None,
             true,
             Instant::now(),
             &mut None,
@@ -1510,6 +1521,7 @@ fn rollback_keeps_the_latest_intent_even_when_it_returns_to_the_target() {
             Some(crate::client::shell::ClientEndpointFocusTarget::Pane(
                 "local-pane".into()
             )),
+            None,
             &mut endpoints,
         ),
         ActivationRollback::Pending
@@ -1521,6 +1533,7 @@ fn rollback_keeps_the_latest_intent_even_when_it_returns_to_the_target() {
             Some(crate::client::shell::ClientEndpointFocusTarget::Pane(
                 "remote-pane".into()
             )),
+            None,
             &mut endpoints,
         ),
         ActivationRollback::Pending
@@ -1528,6 +1541,7 @@ fn rollback_keeps_the_latest_intent_even_when_it_returns_to_the_target() {
     assert_eq!(
         activation.successor,
         Some(EndpointActivationIntent {
+            expected: None,
             endpoint_id: target,
             target: Some(crate::client::shell::ClientEndpointFocusTarget::Pane(
                 "remote-pane".into()
@@ -1600,6 +1614,7 @@ fn notification_click_on_remote_source_supersedes_a_handoff() {
         endpoint_id,
         target,
         force,
+        ..
     } = scheduled.expect("click must reach the handoff manager")
     else {
         panic!("activation expected");
@@ -1614,6 +1629,7 @@ fn notification_click_on_remote_source_supersedes_a_handoff() {
         &mut 81,
         endpoint_id,
         target,
+        None,
         force,
         Instant::now(),
         &mut None,
@@ -1622,6 +1638,7 @@ fn notification_click_on_remote_source_supersedes_a_handoff() {
     assert_eq!(
         pending.unwrap().successor,
         Some(EndpointActivationIntent {
+            expected: None,
             endpoint_id: remote,
             target: Some(ClientEndpointFocusTarget::Notification {
                 pane_id: "pane_1".into(),
@@ -1796,4 +1813,469 @@ fn resize_message_preserves_the_latest_surface_dimensions() {
         resize_geometry(&resize()),
         Some(crate::protocol::ClientSurfaceSize { cols: 80, rows: 24 })
     );
+}
+
+#[test]
+fn navigator_retarget_cannot_attach_a_new_lease_to_an_old_handoff() {
+    use crate::client::{
+        endpoint_commands::EndpointCommands,
+        shell::{ClientEndpointFocusTarget, NavigatorStamp},
+        shell_runtime::begin_endpoint_activation,
+        ClientState,
+    };
+    for (generation, boot, accepted) in [
+        (7, "remote-boot", true),
+        (8, "remote-boot", false),
+        (7, "another-boot", false),
+    ] {
+        let (shell, mut endpoints, local, remote) = shell_and_registry();
+        let target = endpoint();
+        let mut pending = Some(
+            PendingEndpointActivation::begin(
+                &shell,
+                &mut endpoints,
+                target.clone(),
+                None,
+                resize(),
+                31,
+                Instant::now(),
+            )
+            .unwrap(),
+        );
+        let mut state = ClientState::test_new();
+        state.shell = Some(shell);
+        let new_sink = SentMessages::default();
+        if generation != 7 {
+            endpoints.insert(
+                target.clone(),
+                FakeTransport {
+                    sent: new_sink.clone(),
+                    fail_after_write: false,
+                },
+                generation,
+                negotiation(),
+                false,
+            );
+        }
+        let requested_pane = "wanted-pane";
+        let mut current = test_snapshot(boot, 2);
+        current.panes.push(crate::protocol::ClientShellPane {
+            pane_id: requested_pane.into(),
+            workspace_id: "workspace".into(),
+            tab_id: "tab".into(),
+            label: None,
+            cwd: None,
+            foreground_cwd: None,
+            focused: false,
+            right_click_passthrough: false,
+        });
+        state
+            .shell
+            .as_mut()
+            .unwrap()
+            .set_endpoint_snapshot_for_generation(&target, generation, Box::new(current));
+        local.lock().unwrap().clear();
+        let desired = ClientEndpointFocusTarget::Pane(requested_pane.into());
+        let mut serial = 32;
+        begin_endpoint_activation(
+            &mut state,
+            &mut endpoints,
+            &mut EndpointCommands::default(),
+            &mut pending,
+            &mut serial,
+            target,
+            Some(desired.clone()),
+            Some(NavigatorStamp {
+                boot_id: boot.into(),
+                generation,
+            }),
+            false,
+            Instant::now(),
+            &mut None,
+        )
+        .unwrap();
+        let handoff = pending.unwrap();
+        assert_eq!(handoff.focus, accepted.then_some(desired));
+        assert_eq!(handoff.navigator_scoped, accepted);
+        assert_eq!(serial, 32);
+        assert_eq!(endpoints.active_id(), &ClientEndpointId::Local);
+        assert!(
+            local.lock().unwrap().is_empty()
+                && remote.lock().unwrap().is_empty()
+                && new_sink.lock().unwrap().is_empty()
+        );
+    }
+}
+
+#[test]
+fn navigator_reconnect_after_source_off_cannot_send_surface_or_focus_to_replacement() {
+    use crate::client::shell::ClientEndpointFocusTarget;
+    for reconnect_at in ["surface", "focus", "never"] {
+        let (mut shell, mut endpoints, local, old_remote) = shell_and_registry();
+        let target = endpoint();
+        let mut activation = PendingEndpointActivation::prepare(
+            &shell,
+            &endpoints,
+            target.clone(),
+            Some(ClientEndpointFocusTarget::Workspace("old".into())),
+            resize(),
+            77,
+            Instant::now(),
+        )
+        .unwrap();
+        activation.navigator_scoped = true;
+        let mut activation = activation.start(&mut endpoints).unwrap();
+        assert_eq!(
+            local
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(surface_set_active)
+                .collect::<Vec<_>>(),
+            [false]
+        );
+        assert!(old_remote.lock().unwrap().is_empty());
+        let replacement = SentMessages::default();
+        let replace = |e: &mut EndpointRegistry| {
+            e.insert(
+                target.clone(),
+                FakeTransport {
+                    sent: replacement.clone(),
+                    fail_after_write: false,
+                },
+                8,
+                negotiation(),
+                false,
+            )
+        };
+        if reconnect_at == "surface" {
+            replace(&mut endpoints);
+        }
+        let result = activation.receive_response(
+            &ClientEndpointId::Local,
+            1,
+            "client-shell-surface:77:off",
+            &surface_success("client-shell-surface:77:off", false, 1),
+            &mut endpoints,
+        );
+        let result = if reconnect_at == "surface" {
+            result
+        } else {
+            assert_eq!(result, SurfaceActivationProgress::Pending);
+            let first = old_remote.lock().unwrap().iter().find_map(|message| {
+                let crate::protocol::ClientMessage::ClientShellEndpointRequest { request, .. } = message else { return None };
+                let request: crate::api::schema::Request = serde_json::from_str(request).unwrap();
+                matches!(request.method, crate::api::schema::Method::WorkspaceFocus(t) if t.workspace_id == "old").then_some(request.id)
+            }).expect("original focus was sent");
+            activation
+                .retarget(
+                    Some(ClientEndpointFocusTarget::Workspace("next".into())),
+                    &mut endpoints,
+                )
+                .unwrap();
+            old_remote.lock().unwrap().clear();
+            if reconnect_at == "focus" {
+                replace(&mut endpoints);
+            }
+            activation.receive_response(
+                &target,
+                7,
+                &first,
+                &workspace_focus_success(&first, "old"),
+                &mut endpoints,
+            )
+        };
+        if reconnect_at == "never" {
+            assert_eq!(result, SurfaceActivationProgress::Pending);
+            let sent = old_remote.lock().unwrap();
+            let [crate::protocol::ClientMessage::ClientShellEndpointRequest { request, .. }] =
+                sent.as_slice()
+            else {
+                panic!("one follow-up focus expected")
+            };
+            assert!(
+                matches!(serde_json::from_str::<crate::api::schema::Request>(request).unwrap().method,crate::api::schema::Method::WorkspaceFocus(t) if t.workspace_id=="next")
+            );
+        } else {
+            let SurfaceActivationProgress::Rejected {
+                message,
+                source_release_rejected,
+            } = result
+            else {
+                panic!("{reconnect_at}: stale handoff was not rejected")
+            };
+            assert_eq!(
+                activation.rollback(&mut endpoints, message, source_release_rejected),
+                ActivationRollback::Pending
+            );
+            assert!(matches!(
+                activation.phase,
+                ActivationPhase::RestoringSource { .. }
+            ));
+            assert_eq!(
+                local
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(surface_set_active)
+                    .collect::<Vec<_>>(),
+                [false, true]
+            );
+            assert!(old_remote.lock().unwrap().is_empty());
+            let id = ClientEndpointId::Local;
+            for (ack, revision) in [("rollback-source-on", 2), ("presentation-sync", 3)] {
+                let req = format!("client-shell-surface:77:{ack}");
+                let snap = test_snapshot("local-boot", revision);
+                shell.set_endpoint_snapshot_for_generation(&id, 1, Box::new(snap.clone()));
+                activation.receive_response(
+                    &id,
+                    1,
+                    &req,
+                    &surface_success(&req, true, revision),
+                    &mut endpoints,
+                );
+                activation.receive_snapshot(&id, 1, &snap);
+                assert_eq!(
+                    activation.receive_surface(
+                        &id,
+                        1,
+                        surface("local-boot", revision, "local-pane")
+                    ),
+                    SurfaceActivationProgress::Ready
+                );
+                let committed = activation.complete(&mut shell, &mut endpoints).unwrap();
+                if revision == 2 {
+                    assert!(matches!(
+                        committed,
+                        ActivationCompletion::AwaitingPresentationSync {
+                            endpoint: ClientEndpointId::Local,
+                            ..
+                        }
+                    ));
+                } else {
+                    assert_eq!(committed, ActivationCompletion::AwaitingPresentationEffects);
+                }
+            }
+            assert_eq!(
+                activation.receive_presentation_effects_ready(&id, 1, "77:1:local-boot"),
+                SurfaceActivationProgress::Ready
+            );
+            assert!(matches!(
+                activation.complete(&mut shell, &mut endpoints),
+                Ok(ActivationCompletion::RestoredSource {
+                    successor: None,
+                    ..
+                })
+            ));
+        }
+        let replacement = replacement.lock().unwrap();
+        assert!(replacement.is_empty(), "{reconnect_at}: {replacement:?}");
+        assert_eq!(endpoints.active_id(), &ClientEndpointId::Local);
+    }
+}
+
+#[test]
+fn a_timed_out_source_restore_ends_after_a_navigator_target_reconnect() {
+    for phase in ["source-on", "presentation-sync", "presentation-effects"] {
+        let (mut shell, mut endpoints, local, _) = shell_and_registry();
+        let target = endpoint();
+        let mut activation = PendingEndpointActivation::prepare(
+            &shell,
+            &endpoints,
+            target.clone(),
+            None,
+            resize(),
+            84,
+            Instant::now(),
+        )
+        .unwrap();
+        activation.navigator_scoped = true;
+        let mut activation = activation.start(&mut endpoints).unwrap();
+        let replacement = SentMessages::default();
+        endpoints.insert(
+            target,
+            FakeTransport {
+                sent: replacement.clone(),
+                fail_after_write: false,
+            },
+            8,
+            negotiation(),
+            false,
+        );
+        let source = ClientEndpointId::Local;
+        let off = "client-shell-surface:84:off";
+        let SurfaceActivationProgress::Rejected {
+            message,
+            source_release_rejected,
+        } = activation.receive_response(
+            &source,
+            1,
+            off,
+            &surface_success(off, false, 1),
+            &mut endpoints,
+        )
+        else {
+            panic!("the replaced target must not take the surface")
+        };
+        assert_eq!(
+            activation.rollback(&mut endpoints, message, source_release_rejected),
+            ActivationRollback::Pending
+        );
+        assert!(matches!(
+            activation.phase,
+            ActivationPhase::RestoringSource { .. }
+        ));
+        let fences = match phase {
+            "source-on" => 0,
+            "presentation-sync" => 1,
+            _ => 2,
+        };
+        for (stage, revision) in [("rollback-source-on", 2), ("presentation-sync", 3)]
+            .into_iter()
+            .take(fences)
+        {
+            let id = format!("client-shell-surface:84:{stage}");
+            let snap = test_snapshot("local-boot", revision);
+            shell.set_endpoint_snapshot_for_generation(&source, 1, Box::new(snap.clone()));
+            activation.receive_response(
+                &source,
+                1,
+                &id,
+                &surface_success(&id, true, revision),
+                &mut endpoints,
+            );
+            activation.receive_snapshot(&source, 1, &snap);
+            assert_eq!(
+                activation.receive_surface(
+                    &source,
+                    1,
+                    surface("local-boot", revision, "local-pane")
+                ),
+                SurfaceActivationProgress::Ready
+            );
+            activation.complete(&mut shell, &mut endpoints).unwrap();
+        }
+        assert!(match phase {
+            "source-on" => matches!(&activation.phase, ActivationPhase::RestoringSource { .. }),
+            "presentation-sync" =>
+                matches!(&activation.phase, ActivationPhase::SynchronizingPresentation {lease,..} if lease.endpoint_id==source),
+            _ =>
+                matches!(&activation.phase, ActivationPhase::AwaitingPresentationEffects {lease,..} if lease.endpoint_id==source),
+        });
+        let previous_messages = local.lock().unwrap().len();
+        assert!(activation.expired(activation.deadline));
+        let result = activation.rollback(&mut endpoints, "source timed out".into(), false);
+        assert!(
+            matches!(&result,ActivationRollback::Unavailable(reason) if reason.contains("source timed out")),
+            "{phase}: terminal restore timeout required, got {result:?}"
+        );
+        assert_eq!(
+            local.lock().unwrap().len(),
+            previous_messages,
+            "{phase}: must not restart source restoration"
+        );
+        assert!(
+            replacement.lock().unwrap().is_empty(),
+            "{phase}: replacement transport must be untouched"
+        );
+    }
+}
+
+#[test]
+fn a_same_endpoint_navigator_fence_never_releases_the_replacement() {
+    for (effects, restored) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut shell, mut endpoints, _, _) = shell_and_registry();
+        let id = ClientEndpointId::Local;
+        let mut activation = PendingEndpointActivation::prepare(
+            &shell,
+            &endpoints,
+            id.clone(),
+            None,
+            resize(),
+            85,
+            Instant::now(),
+        )
+        .unwrap();
+        activation.navigator_scoped = true;
+        let mut activation = activation.start(&mut endpoints).unwrap();
+        assert_eq!(activation.source, activation.target);
+        let first = if restored {
+            assert_eq!(
+                activation.rollback(&mut endpoints, "target failed".into(), false),
+                ActivationRollback::Pending
+            );
+            let off = "client-shell-surface:85:rollback-target-off";
+            assert_eq!(
+                activation.receive_response(
+                    &id,
+                    1,
+                    off,
+                    &surface_success(off, false, 1),
+                    &mut endpoints
+                ),
+                SurfaceActivationProgress::Pending
+            );
+            "rollback-source-on"
+        } else {
+            "on"
+        };
+        let stages = if effects { 2 } else { 1 };
+        for (stage, revision) in [(first, 2), ("presentation-sync", 3)]
+            .into_iter()
+            .take(stages)
+        {
+            let request = format!("client-shell-surface:85:{stage}");
+            let snap = test_snapshot("local-boot", revision);
+            shell.set_endpoint_snapshot_for_generation(&id, 1, Box::new(snap.clone()));
+            activation.receive_response(
+                &id,
+                1,
+                &request,
+                &surface_success(&request, true, revision),
+                &mut endpoints,
+            );
+            activation.receive_snapshot(&id, 1, &snap);
+            assert_eq!(
+                activation.receive_surface(&id, 1, surface("local-boot", revision, "local-pane")),
+                SurfaceActivationProgress::Ready
+            );
+            activation.complete(&mut shell, &mut endpoints).unwrap();
+        }
+        let (lease, completion) = match &activation.phase {
+            ActivationPhase::SynchronizingPresentation {
+                lease, completion, ..
+            } if !effects => (lease, completion),
+            ActivationPhase::AwaitingPresentationEffects {
+                lease, completion, ..
+            } if effects => (lease, completion),
+            phase => panic!("expected a presentation fence: {phase:?}"),
+        };
+        assert_eq!(lease, &activation.target);
+        assert_eq!(
+            matches!(
+                completion.as_ref(),
+                ActivationCompletion::RestoredSource { .. }
+            ),
+            restored
+        );
+        let replacement = SentMessages::default();
+        endpoints.insert(
+            id.clone(),
+            FakeTransport {
+                sent: replacement.clone(),
+                fail_after_write: false,
+            },
+            2,
+            negotiation(),
+            false,
+        );
+        assert!(activation.expired(activation.deadline));
+        let outcome = activation.rollback(&mut endpoints, "fence timed out".into(), false);
+        assert!(
+            replacement.lock().unwrap().is_empty(),
+            "a replaced same-endpoint transport received a release: restored={restored}, effects={effects}"
+        );
+        assert!(matches!(outcome, ActivationRollback::Unavailable(_)));
+        assert!(endpoints.accepts(&id, 2));
+    }
 }

@@ -753,6 +753,7 @@ async fn run_client_loop(
                                 scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
                                     endpoint_id: endpoint::ClientEndpointId::Local,
                                     target: None,
+                                    expected: None,
                                     force: true,
                                 });
                             } else {
@@ -1442,13 +1443,23 @@ async fn run_client_loop(
             ClientLoopEvent::ActivateEndpoint {
                 endpoint_id,
                 target,
+                expected,
                 force,
             } => {
-                if !endpoint_catalog.select_endpoint(&endpoint_id) {
+                let intent = endpoint::EndpointActivationIntent {
+                    endpoint_id,
+                    target,
+                    expected,
+                };
+                if !shell_runtime::select_endpoint_for_activation(
+                    &mut state,
+                    &write_stream,
+                    pending_activation.as_ref(),
+                    &mut endpoint_catalog,
+                    &endpoint::selection_path(),
+                    &intent,
+                ) {
                     continue;
-                }
-                if let Err(error) = endpoint_catalog.store_selection() {
-                    warn!(%error, "failed to persist desired endpoint selection");
                 }
                 begin_endpoint_activation(
                     &mut state,
@@ -1456,8 +1467,9 @@ async fn run_client_loop(
                     &mut endpoint_commands,
                     &mut pending_activation,
                     &mut next_surface_serial,
-                    endpoint_id,
-                    target,
+                    intent.endpoint_id,
+                    intent.target,
+                    intent.expected,
                     force,
                     now,
                     &mut scheduled_activation,
@@ -2250,6 +2262,7 @@ async fn run_client_loop(
                             scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
                                 endpoint_id: selected_endpoint,
                                 target: None,
+                                expected: None,
                                 force: false,
                             });
                         }

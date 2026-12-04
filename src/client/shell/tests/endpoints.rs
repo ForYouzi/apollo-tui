@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "navigator_presentation.rs"]
+mod navigator_presentation;
+#[path = "navigator_search.rs"]
+mod navigator_search;
 #[path = "workspace_navigation.rs"]
 mod workspace_navigation;
 use crate::client::endpoint::{
@@ -214,7 +218,7 @@ fn system_notification_clicks_keep_endpoint_and_boot_identity() {
         if endpoint_id == remote {
             assert!(
                 matches!(&outcome.actions[..], [ClientShellAction::ActivateEndpoint {
-                endpoint_id: id, target: Some(ClientEndpointFocusTarget::Notification { pane_id, boot_id }),
+                endpoint_id: id, target: Some(ClientEndpointFocusTarget::Notification { pane_id, boot_id }), ..
             }] if id == &remote && pane_id == "pane_1" && boot_id == "remote-boot")
             );
         }
@@ -665,6 +669,7 @@ fn agent_navigation_reveals_target_using_destination_sort() {
         [ClientShellAction::ActivateEndpoint {
             endpoint_id,
             target: Some(ClientEndpointFocusTarget::Pane(pane_id)),
+            ..
         }] if endpoint_id == &remote && pane_id == "pane_8"
     ));
     // A superseded handoff restores its source before activating the new target.
@@ -745,6 +750,7 @@ fn switching_machines_preserves_aggregate_agent_scroll_and_visible_rows() {
             [ClientShellAction::ActivateEndpoint {
                 endpoint_id: target,
                 target: Some(ClientEndpointFocusTarget::Pane(target_pane)),
+                ..
             }] if target == &endpoint_id && target_pane == pane_id
         ));
 
@@ -791,6 +797,7 @@ fn local_agent_click_can_cancel_a_pending_remote_switch() {
             matches!(outcome.actions.as_slice(), [ClientShellAction::ActivateEndpoint {
             endpoint_id: ClientEndpointId::Local,
             target: Some(ClientEndpointFocusTarget::Pane(target)),
+            ..
         }] if target == &pane_id)
         );
     }
@@ -963,7 +970,9 @@ fn machine_navigation_does_not_require_a_local_snapshot_or_surface() {
             &mut outcome,
         );
         assert!(
-            matches!(outcome.actions.as_slice(), [ClientShellAction::ActivateEndpoint { endpoint_id, .. }] if endpoint_id == &remote)
+            matches!(outcome.actions.as_slice(), [ClientShellAction::ActivateEndpoint { endpoint_id,
+            ..
+        }] if endpoint_id == &remote)
         );
         assert!(
             state.snapshot.is_none(),
@@ -1840,6 +1849,7 @@ fn selected_custom_sort_orders_rendering_and_indexed_navigation() {
         [ClientShellAction::ActivateEndpoint {
             endpoint_id: selected,
             target: Some(ClientEndpointFocusTarget::Pane(pane_id)),
+            ..
         }] if selected == &endpoint_id && pane_id == "pane_1"
     ));
 }
@@ -1981,6 +1991,7 @@ fn aggregate_priority_uses_client_observed_recency_across_machines() {
         [ClientShellAction::ActivateEndpoint {
             endpoint_id: activated,
             target: Some(ClientEndpointFocusTarget::Pane(pane_id)),
+            ..
         }] if activated == &endpoint_id && pane_id == "pane_1"
     ));
 }
@@ -2032,6 +2043,7 @@ fn clicking_remote_machine_name_requests_activation_without_mutating_projection(
         [ClientShellAction::ActivateEndpoint {
             endpoint_id: activated,
             target: None,
+            ..
         }] if activated == &endpoint_id
     ));
     assert_eq!(state.active_endpoint_id, ClientEndpointId::Local);
@@ -2086,6 +2098,7 @@ fn clicking_local_can_cancel_a_remote_switch_while_local_is_still_displayed() {
         assert!(
             matches!(outcome.actions.as_slice(), [ClientShellAction::ActivateEndpoint {
             endpoint_id: ClientEndpointId::Local, target,
+            ..
         }] if target.is_some() == workspace)
         );
     }
@@ -2105,6 +2118,7 @@ fn reconnecting_local_selection_still_reaches_the_runtime() {
         matches!(outcome.actions.as_slice(), [ClientShellAction::ActivateEndpoint {
         endpoint_id: ClientEndpointId::Local,
         target: Some(ClientEndpointFocusTarget::Workspace(id)),
+        ..
     }] if id == "local-workspace")
     );
 }
@@ -2808,10 +2822,24 @@ fn navigator_keeps_saved_machine_visible_before_metadata_arrives() {
     }));
 }
 
+fn connected_navigator_fixture() -> (ClientShellState, ClientEndpointId) {
+    let (mut shell, id) = state_with_remote();
+    let snapshot = shell
+        .endpoints
+        .iter()
+        .find(|e| e.endpoint_id == id)
+        .unwrap()
+        .snapshot
+        .clone()
+        .unwrap();
+    shell.set_endpoint_snapshot_for_generation(&id, 7, snapshot);
+    shell.open_navigator_overlay();
+    (shell, id)
+}
+
 #[test]
 fn navigator_machine_selection_opens_its_remembered_view() {
-    let (mut state, endpoint_id) = state_with_remote();
-    state.open_navigator_overlay();
+    let (mut state, endpoint_id) = connected_navigator_fixture();
     let selected = {
         let ClientShellOverlay::Navigator(navigator) = state.overlay.as_ref().expect("navigator")
         else {
@@ -2832,6 +2860,8 @@ fn navigator_machine_selection_opens_its_remembered_view() {
         navigator.selected = Some(selected);
     }
 
+    let frame = state.compose(106, 30).unwrap();
+    present_shell_test_frame(&mut state, frame);
     let mut outcome = ClientShellInput::default();
     state.accept_navigator_selection(&mut outcome);
 
@@ -2840,6 +2870,7 @@ fn navigator_machine_selection_opens_its_remembered_view() {
         [ClientShellAction::ActivateEndpoint {
             endpoint_id: activated,
             target: None,
+            ..
         }] if activated == &endpoint_id
     ));
     assert!(state.overlay.is_none());
@@ -2847,8 +2878,7 @@ fn navigator_machine_selection_opens_its_remembered_view() {
 
 #[test]
 fn navigator_foreign_pane_selection_activates_its_endpoint() {
-    let (mut state, endpoint_id) = state_with_remote();
-    state.open_navigator_overlay();
+    let (mut state, endpoint_id) = connected_navigator_fixture();
     let selected = {
         let ClientShellOverlay::Navigator(navigator) = state.overlay.as_ref().expect("navigator")
         else {
@@ -2878,6 +2908,8 @@ fn navigator_foreign_pane_selection_activates_its_endpoint() {
     local.workspaces.push(inserted);
     state.set_snapshot(Box::new(local));
 
+    let frame = state.compose(106, 30).unwrap();
+    present_shell_test_frame(&mut state, frame);
     let mut outcome = ClientShellInput::default();
     state.accept_navigator_selection(&mut outcome);
 
@@ -2886,6 +2918,7 @@ fn navigator_foreign_pane_selection_activates_its_endpoint() {
         [ClientShellAction::ActivateEndpoint {
             endpoint_id: activated,
             target: Some(ClientEndpointFocusTarget::Pane(pane_id)),
+            ..
         }] if activated == &endpoint_id && pane_id == "pane_1"
     ));
     assert!(state.overlay.is_none());
@@ -2936,6 +2969,7 @@ fn mobile_foreign_agent_and_workspace_targets_activate_their_endpoint() {
         [ClientShellAction::ActivateEndpoint {
             endpoint_id: activated,
             target: Some(ClientEndpointFocusTarget::Pane(pane_id)),
+            ..
         }] if activated == &endpoint_id && pane_id == "pane_1"
     ));
 
@@ -2962,6 +2996,7 @@ fn mobile_foreign_agent_and_workspace_targets_activate_their_endpoint() {
         [ClientShellAction::ActivateEndpoint {
             endpoint_id: activated,
             target: Some(ClientEndpointFocusTarget::Workspace(workspace_id)),
+            ..
         }] if activated == &endpoint_id && workspace_id == "ws_1"
     ));
 }
@@ -3177,8 +3212,7 @@ fn navigator_workspace_arrows_cross_machine_headings_without_activating_them() {
 
 #[test]
 fn navigator_foreign_workspace_heading_keeps_the_workspace_target() {
-    let (mut state, endpoint_id) = state_with_remote();
-    state.open_navigator_overlay();
+    let (mut state, endpoint_id) = connected_navigator_fixture();
     let selected = {
         let ClientShellOverlay::Navigator(navigator) = state.overlay.as_ref().expect("navigator")
         else {
@@ -3202,6 +3236,8 @@ fn navigator_foreign_workspace_heading_keeps_the_workspace_target() {
         navigator.selected = Some(selected);
     }
 
+    let frame = state.compose(106, 30).unwrap();
+    present_shell_test_frame(&mut state, frame);
     let mut outcome = ClientShellInput::default();
     state.accept_navigator_selection(&mut outcome);
 
@@ -3210,6 +3246,7 @@ fn navigator_foreign_workspace_heading_keeps_the_workspace_target() {
         [ClientShellAction::ActivateEndpoint {
             endpoint_id: activated,
             target: Some(ClientEndpointFocusTarget::Workspace(workspace_id)),
+            ..
         }] if activated == &endpoint_id && workspace_id == "ws_1"
     ));
 }

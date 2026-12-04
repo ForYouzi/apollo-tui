@@ -217,6 +217,7 @@ fn navigation_highlights_only_the_preview_and_activates_on_enter() {
             assert!(
                 matches!(enter.actions.as_slice(), [ClientShellAction::ActivateEndpoint {
                 endpoint_id, target: Some(ClientEndpointFocusTarget::Workspace(id)),
+                ..
             }] if endpoint_id == &remote && id == "ws_2")
             );
             assert_eq!(state.active_endpoint_id, ClientEndpointId::Local);
@@ -497,6 +498,7 @@ fn navigation_uses_displayed_group_order_when_local_is_unavailable() {
         assert!(
             matches!(enter.actions.as_slice(), [ClientShellAction::ActivateEndpoint {
             endpoint_id, target: Some(ClientEndpointFocusTarget::Workspace(id)),
+            ..
         }] if endpoint_id == &remote && id == "ws_2")
         );
     }

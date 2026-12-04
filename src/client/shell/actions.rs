@@ -417,6 +417,7 @@ impl ClientShellState {
             },
         );
         outcome.actions.push(ClientShellAction::Endpoint {
+            expected_generation: None,
             endpoint_id: self.active_endpoint_id.clone(),
             boot_id: snapshot.boot_id.clone(),
             request: Box::new(crate::api::schema::Request {
@@ -433,6 +434,15 @@ impl ClientShellState {
             "paste_rejected",
             "Paste rejected",
             message,
+        )
+    }
+
+    pub(crate) fn reject_stale_navigator_activation(&mut self) -> bool {
+        self.push_endpoint_notice(
+            ClientEndpointNoticeKind::Rejected,
+            "stale_navigator_target",
+            "Target changed",
+            "Reopen the navigator and select the target again.",
         )
     }
 

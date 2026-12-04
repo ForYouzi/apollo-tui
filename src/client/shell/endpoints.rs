@@ -104,6 +104,22 @@ impl ClientShellState {
             next.iter()
                 .any(|endpoint| &endpoint.endpoint_id == endpoint_id)
         });
+        if self.navigator_guard_active() {
+            for previous in &self.endpoints {
+                if previous.status == ClientEndpointStatus::Online
+                    && !next.iter().any(|e| {
+                        e.endpoint_id == previous.endpoint_id
+                            && e.status == ClientEndpointStatus::Online
+                    })
+                {
+                    self.navigator_frame.retire(
+                        &previous.endpoint_id,
+                        self.overlay.as_ref(),
+                        &self.hits,
+                    );
+                }
+            }
+        }
         self.endpoints = next;
     }
 
@@ -117,6 +133,7 @@ impl ClientShellState {
     }
 
     pub(crate) fn retire_endpoint(&mut self, endpoint_id: &ClientEndpointId) {
+        self.retire_navigator_endpoint(endpoint_id);
         self.clear_machine_diagnostic(endpoint_id);
         if endpoint_id == &self.active_endpoint_id {
             self.pending_workspace_highlight = None;
@@ -149,6 +166,9 @@ impl ClientShellState {
             ClientEndpointStatus::Online | ClientEndpointStatus::Disabled
         ) {
             self.clear_machine_diagnostic(endpoint_id);
+        }
+        if self.navigator_guard_active() && self.endpoint_status(endpoint_id) != Some(status) {
+            self.retire_navigator_endpoint(endpoint_id);
         }
         if endpoint_id == &self.active_endpoint_id && status != ClientEndpointStatus::Online {
             self.pending_workspace_highlight = None;
@@ -204,6 +224,9 @@ impl ClientShellState {
             .iter_mut()
             .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
         {
+            if endpoint.methods != methods {
+                self.navigator_frame.invalidate();
+            }
             endpoint.methods = methods;
         }
     }
@@ -574,6 +597,9 @@ impl ClientShellState {
             .snapshot
             .as_deref()
             .is_some_and(|previous| previous.boot_id != snapshot.boot_id);
+        if boot_changed || self.endpoints[index].snapshot_generation != generation {
+            self.retire_navigator_endpoint(endpoint_id);
+        }
         if boot_changed {
             self.retire_endpoint_notifications(endpoint_id);
         }

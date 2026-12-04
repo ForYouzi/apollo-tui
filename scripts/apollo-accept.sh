@@ -573,12 +573,56 @@ check_keyboard_reorder() {
     done
     close_window reorder
 }
+check_presented_navigator() {
+    local kind=$1 run=$2 dest
+    shift 2
+    window nav "$APOLLO" "$@" || { not_ok navigator "$kind: attach failed"; return; }
+    wait_for nav 'spaces' 40 || { not_ok navigator "$kind: no attached frame"; close_window nav; return; }
+    dest=$(set -o pipefail; "$run" "$STOCK_REAL" tab create --label nav-destination --no-focus |
+        "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') ||
+        { not_ok navigator "$kind: destination tab creation failed"; close_window nav; return; }
+    tm send-keys -t "$SESSION:nav" C-b g
+    wait_for nav ' Go to ' 5 || { not_ok navigator "$kind: navigator did not open"; close_window nav; return; }
+    tm send-keys -t "$SESSION:nav" -l '/nav-destination'
+    # The detail row proves the highlighted target was painted, not merely that the query echoed.
+    if ! wait_for nav " / nav-destination / $dest([[:space:]│]|$)" 5; then
+        not_ok navigator "$kind: destination was not presented"; close_window nav; return
+    fi
+    tm send-keys -t "$SESSION:nav" Enter
+    if round_trip nav nav-focus-ok >/dev/null &&
+        "$run" "$STOCK_REAL" pane wait-output "$dest" --source visible --regex '(?m)^nav-focus-ok[ \t]*\r?$' --timeout 5000 >/dev/null; then
+        ok navigator "$kind: fresh Enter focused the presented pane and input reached it"
+    else
+        not_ok navigator "$kind: selected pane did not receive focus and input"
+    fi
+    close_window nav
+}
+
 if runs local; then check_keyboard_reorder local apollo_env_run; fi
 if runs remote; then check_keyboard_reorder remote remote_env_run --remote demo-host; fi
+if runs local; then check_presented_navigator local apollo_env_run; fi
+if runs remote; then check_presented_navigator remote remote_env_run --remote demo-host; fi
 
 # Last fixture: one active remote and one disabled, uniquely named machine.
 # Write only under the test XDG state root. Dev and release clients use
 # different catalog directories, so seed both rather than infer the build.
+check_navigator_reselection() {
+    local dest
+    dest=$(set -o pipefail; apollo_env_run "$STOCK_REAL" tab create --label nav-local-recover --no-focus |
+        "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') || return 1
+    tm send-keys -t "$SESSION:fold" C-b g && wait_for fold ' Go to ' 5 || return 1
+    tm send-keys -t "$SESSION:fold" -l '/fold-child'
+    wait_for fold 'fold-child / [^/]+ / [[:alnum:]_-]+' 5 || { echo 'remote pane detail not shown' >&2; return 1; }
+    apollo_env_run "$APOLLO" machine disable 0123456789abcdef0123456789abcdef >/dev/null || return 1
+    wait_for fold '0 terminals' 10 || { echo 'retired endpoint still listed' >&2; return 1; }
+    tm send-keys -t "$SESSION:fold" C-u
+    tm send-keys -t "$SESSION:fold" -l 'nav-local-recover'
+    wait_for fold " / nav-local-recover / $dest([[:space:]│]|$)" 5 || { echo 'local pane detail not shown' >&2; return 1; }
+    tm send-keys -t "$SESSION:fold" Enter
+    round_trip fold nav-reselected >/dev/null &&
+        apollo_env_run "$STOCK_REAL" pane wait-output "$dest" --source visible --regex '(?m)^nav-reselected[ \t]*\r?$' --timeout 5000 >/dev/null
+}
+
 check_keyboard_machine_fold() {
     local appdir catalog marker deadline actual want
     for appdir in herdr herdr-dev; do
@@ -621,6 +665,11 @@ CATALOG
         ok machine 'keyboard folded and unfolded remote children while input stayed on Local'
     else
         not_ok machine 'shell input did not round-trip on the original local machine'
+    fi
+    if check_navigator_reselection; then
+        ok navigator 'a newly presented search result opened after the selected remote machine was disabled'
+    else
+        not_ok navigator "search after remote disable did not reach the local pane: $(screen_tail fold)"
     fi
     close_window fold
 }

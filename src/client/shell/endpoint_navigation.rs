@@ -80,6 +80,7 @@ impl ClientShellState {
             }
         } else if endpoint_id.is_local() || self.endpoint_is_online(&endpoint_id) {
             outcome.actions.push(ClientShellAction::ActivateEndpoint {
+                expected: None,
                 endpoint_id,
                 target: None,
             });
@@ -265,6 +266,7 @@ impl ClientShellState {
             || endpoint_id != self.active_endpoint_id
         {
             outcome.actions.push(ClientShellAction::ActivateEndpoint {
+                expected: None,
                 endpoint_id,
                 target: None,
             });
@@ -318,6 +320,7 @@ impl ClientShellState {
             self.push_endpoint_method(method, outcome);
         } else {
             outcome.actions.push(ClientShellAction::ActivateEndpoint {
+                expected: None,
                 endpoint_id,
                 target: Some(target),
             });

@@ -13,6 +13,7 @@ pub(crate) struct OverlayRender {
     pub(crate) navigator_popup: Rect,
     pub(crate) navigator_search: Rect,
     pub(crate) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
+    pub(crate) navigator_selected_row: Option<usize>,
     pub(crate) navigator_scrollbar: Rect,
     pub(crate) navigator_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) worktree_search: Rect,
@@ -795,7 +796,8 @@ fn render_navigator_overlay(
         Style::default().fg(p.surface1).bg(p.panel_bg),
     );
     let body = Rect::new(i.x, i.y + 2, i.width, i.height.saturating_sub(5));
-    let selected = super::aggregate_navigation::navigator_selected_index(&rows, n).unwrap_or(0);
+    let selected_row = super::aggregate_navigation::navigator_selected_index(&rows, n);
+    let selected = selected_row.unwrap_or(0);
     let max = rows.len().saturating_sub(body.height as usize);
     let scroll = n
         .scroll
@@ -1034,6 +1036,9 @@ fn render_navigator_overlay(
         cancel: Rect::default(),
         navigator_popup: q,
         navigator_search: Rect::new(i.x, i.y, i.width, 1),
+        navigator_selected_row: selected_row
+            .and_then(|i| i.checked_sub(scroll))
+            .filter(|i| *i < row_hits.len()),
         navigator_rows: row_hits,
         navigator_scrollbar: scrollbar.unwrap_or_default(),
         navigator_scroll_metrics: Some(metrics),

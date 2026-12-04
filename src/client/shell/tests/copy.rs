@@ -1149,7 +1149,7 @@ fn navigator_searches_ancestor_context_and_keeps_split_agents_individually_actio
     second_agent.focused = false;
     projected.agents = vec![first_agent, second_agent];
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(projected));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(projected));
     state.set_pane_surface(surface());
     state.open_navigator_overlay();
     for (query, filter, expected) in [
@@ -1224,6 +1224,7 @@ fn navigator_searches_ancestor_context_and_keeps_split_agents_individually_actio
         cell_symbol_position(&frame, *rect, status);
     }
     let rect = pane_rows[1].0;
+    present_shell_test_frame(&mut state, frame);
     let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: rect.right() - 1,
@@ -1406,7 +1407,7 @@ fn navigator_horizontal_arrows_jump_sections_but_edit_the_search_cursor() {
 #[test]
 fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(snapshot()));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.open_navigator_overlay();
     state.compose(106, 24).expect("small navigator");
@@ -1420,7 +1421,7 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         pane.focused = false;
         projected.panes.push(pane);
     }
-    state.set_snapshot(Box::new(projected));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(projected));
     let frame = state.compose(106, 24).expect("overflowing navigator");
     let track = state.hits.navigator_scrollbar;
     let metrics = state.hits.navigator_scroll_metrics.expect("scroll metrics");
@@ -1439,6 +1440,7 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         buffer[(track.x, track.bottom() - 1)].fg,
         state.config.palette.overlay0
     );
+    present_shell_test_frame(&mut state, frame);
     let mouse = |state: &mut ClientShellState, kind, row| {
         let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
             kind,
@@ -1457,7 +1459,8 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         MouseEventKind::Down(MouseButton::Left),
         track.bottom() - 1,
     );
-    state.compose(106, 24).expect("track jump");
+    let frame = state.compose(106, 24).expect("track jump");
+    present_shell_test_frame(&mut state, frame);
     assert_eq!(
         state
             .hits
@@ -1468,7 +1471,8 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
     );
     assert!(state.hits.navigator_rows.iter().any(|(_, target)| matches!(target, ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_60")));
     mouse(&mut state, MouseEventKind::Down(MouseButton::Left), track.y);
-    state.compose(106, 24).expect("jump back to top");
+    let frame = state.compose(106, 24).expect("jump back to top");
+    present_shell_test_frame(&mut state, frame);
     assert_eq!(
         state
             .hits
@@ -1492,7 +1496,8 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         MouseEventKind::Drag(MouseButton::Left),
         thumb.top + grab,
     );
-    state.compose(106, 24).expect("grab does not move viewport");
+    let frame = state.compose(106, 24).expect("grab does not move viewport");
+    present_shell_test_frame(&mut state, frame);
     assert_eq!(
         state
             .hits
@@ -1506,7 +1511,8 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         MouseEventKind::Drag(MouseButton::Left),
         track.bottom() + 5,
     );
-    state.compose(106, 24).expect("drag to bottom");
+    let frame = state.compose(106, 24).expect("drag to bottom");
+    present_shell_test_frame(&mut state, frame);
     assert_eq!(
         state
             .hits
@@ -1709,7 +1715,7 @@ fn navigator_render_scale_profile() {
 #[test]
 fn navigator_owns_search_mouse_selection_and_stable_target_focus() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(snapshot()));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut open = ClientShellInput::default();
     state.record_binding(
@@ -1731,6 +1737,7 @@ fn navigator_owns_search_mouse_selection_and_stable_target_focus() {
     assert!(navigator_text.contains("terminal"));
     assert!(!navigator_text.contains("pane 1"));
 
+    present_shell_test_frame(&mut state, navigator);
     let search = state.hits.navigator_search;
     let focus_search =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
@@ -1756,7 +1763,8 @@ fn navigator_owns_search_mouse_selection_and_stable_target_focus() {
 
     state.handle_input_bytes(b"\x1b");
     state.handle_input_bytes(b"a");
-    state.compose(106, 30).expect("navigator rows");
+    let frame = state.compose(106, 30).expect("navigator rows");
+    present_shell_test_frame(&mut state, frame);
     let pane_target = {
         let ClientShellOverlay::Navigator(navigator) = state.overlay.as_ref().expect("navigator")
         else {

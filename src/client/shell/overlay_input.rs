@@ -197,6 +197,7 @@ impl ClientShellState {
     }
 
     pub(super) fn open_navigator_overlay(&mut self) {
+        self.navigator_frame.reset_selection();
         let mut navigator = ClientNavigatorOverlay {
             query: TextEditor::default(),
             search_focused: false,
@@ -227,6 +228,7 @@ impl ClientShellState {
             super::aggregate_navigation::navigator_selected_index(&rows, navigator).unwrap_or(0);
         let next =
             (selected as isize + delta).clamp(0, rows.len().saturating_sub(1) as isize) as usize;
+        self.navigator_frame.reselected();
         navigator.selected = Some(rows[next].target.clone());
     }
 
@@ -237,6 +239,7 @@ impl ClientShellState {
         let rows =
             render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, navigator);
         let viewport_rows = viewport_rows.max(1);
+        self.navigator_frame.reset_selection();
         navigator.scroll = scroll.min(rows.len().saturating_sub(viewport_rows));
         let selected =
             super::aggregate_navigation::navigator_selected_index(&rows, navigator).unwrap_or(0);
@@ -275,11 +278,12 @@ impl ClientShellState {
             destinations.next_back()
         };
         if let Some((_, pair)) = destination {
+            self.navigator_frame.reselected();
             navigator.selected = Some(pair[1].target.clone());
         }
     }
 
-    fn selected_navigator_target(&self) -> Option<ClientNavigatorTarget> {
+    pub(super) fn selected_navigator_target(&self) -> Option<ClientNavigatorTarget> {
         let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_ref() else {
             return None;
         };
@@ -292,6 +296,24 @@ impl ClientShellState {
         let Some(target) = self.selected_navigator_target() else {
             return;
         };
+        if self.config.apollo_ui && !self.navigator_enter_presented(&target) {
+            outcome.repaint = true;
+            return;
+        }
+        self.accept_navigator_target(target, outcome);
+    }
+
+    pub(super) fn accept_navigator_target(
+        &mut self,
+        target: ClientNavigatorTarget,
+        outcome: &mut ClientShellInput,
+    ) {
+        let stamp = if self.config.apollo_ui {
+            self.navigator_stamp(&target)
+        } else {
+            None
+        };
+        let first = outcome.actions.len();
         let activated = match target {
             ClientNavigatorTarget::Machine { endpoint_id } => {
                 self.activate_endpoint(endpoint_id, outcome)
@@ -314,6 +336,18 @@ impl ClientShellState {
             ),
         };
         if activated {
+            if let Some(stamp) = stamp {
+                match outcome.actions.get_mut(first) {
+                    Some(ClientShellAction::Endpoint {
+                        expected_generation,
+                        ..
+                    }) => *expected_generation = Some(stamp.generation),
+                    Some(ClientShellAction::ActivateEndpoint { expected, .. }) => {
+                        *expected = Some(stamp)
+                    }
+                    _ => {}
+                }
+            }
             self.overlay = None;
         }
         outcome.repaint = true;
@@ -465,6 +499,7 @@ impl ClientShellState {
             }
             Some(ClientShellOverlay::Navigator(navigator)) if navigator.search_focused => {
                 if navigator.query.insert(text) {
+                    self.navigator_frame.reset_selection();
                     navigator.filter = None;
                     navigator.selected = None;
                 }
@@ -644,6 +679,7 @@ impl ClientShellState {
             if code == KeyCode::Esc {
                 if search_focused {
                     if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                        self.navigator_frame.invalidate();
                         navigator.search_focused = false;
                     }
                 } else {
@@ -660,6 +696,7 @@ impl ClientShellState {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
                     if let Some(content_changed) = navigator.query.handle_key(key) {
                         if content_changed {
+                            self.navigator_frame.reset_selection();
                             navigator.filter = None;
                             navigator.selected = None;
                         }
@@ -707,6 +744,7 @@ impl ClientShellState {
             if code == KeyCode::Backspace && modifiers.is_empty() {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
                     if navigator.filter.take().is_some() {
+                        self.navigator_frame.reset_selection();
                         navigator.selected = None;
                     }
                 }
@@ -715,6 +753,7 @@ impl ClientShellState {
             }
             if code == KeyCode::Home && modifiers.is_empty() {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    self.navigator_frame.reset_selection();
                     navigator.selected = None;
                     navigator.scroll = 0;
                 }
@@ -733,6 +772,7 @@ impl ClientShellState {
                     _ => None,
                 });
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    self.navigator_frame.reselected();
                     navigator.selected = last;
                 }
                 outcome.repaint = true;
@@ -747,6 +787,7 @@ impl ClientShellState {
                 && key.shifted_codepoint.is_none();
             if !shifted_without_evidence && crate::input::keybind_help_text_char(key) == Some('/') {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    self.navigator_frame.invalidate();
                     navigator.search_focused = true;
                     navigator.filter = None;
                 }
@@ -781,6 +822,7 @@ impl ClientShellState {
                 _ => None,
             } {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    self.navigator_frame.reset_selection();
                     navigator.query.clear();
                     navigator.filter = Some(filter);
                     navigator.selected = None;
@@ -790,6 +832,7 @@ impl ClientShellState {
             }
             if code == KeyCode::Char('a') && modifiers.is_empty() {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    self.navigator_frame.reset_selection();
                     navigator.query.clear();
                     navigator.filter = None;
                     navigator.selected = None;

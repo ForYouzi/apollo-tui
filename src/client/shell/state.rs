@@ -143,6 +143,7 @@ pub(super) struct ShellHitMap {
     pub(super) navigator_popup: Rect,
     pub(super) navigator_search: Rect,
     pub(super) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
+    pub(super) navigator_selected_row: Option<usize>,
     pub(super) navigator_scrollbar: Rect,
     pub(super) navigator_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) worktree_search: Rect,
@@ -266,11 +267,13 @@ pub(crate) enum ClientShellAction {
     Endpoint {
         endpoint_id: ClientEndpointId,
         boot_id: String,
+        expected_generation: Option<u64>,
         request: Box<crate::api::schema::Request>,
     },
     ClipboardWrite(Vec<u8>),
     OpenSafeWebUrl(String),
     ActivateEndpoint {
+        expected: Option<NavigatorStamp>,
         endpoint_id: ClientEndpointId,
         target: Option<ClientEndpointFocusTarget>,
     },
@@ -883,6 +886,7 @@ pub(super) struct ClientCopyModeState {
 
 pub(crate) struct ClientShellState {
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
+    pub(super) navigator_frame: super::navigator_presentation::NavigatorFrame,
     pub(super) config: ClientShellConfig,
     pub(super) snapshot: Option<Box<ClientShellSnapshot>>,
     pub(super) active_snapshot_generation: Option<u64>,
@@ -1066,6 +1070,7 @@ impl ClientShellState {
         }
         Self {
             machine_diagnostics: Default::default(),
+            navigator_frame: Default::default(),
             config,
             snapshot: None,
             active_snapshot_generation: None,
@@ -1276,6 +1281,7 @@ impl ClientShellState {
     }
 
     pub(super) fn reset_endpoint_projection(&mut self) {
+        self.invalidate_navigator_presentation();
         self.hits = ShellHitMap::default();
         self.pane_surface = None;
         self.pending_pane_surface = None;
@@ -1989,6 +1995,7 @@ impl ClientShellState {
     }
 
     pub(crate) fn invalidate_pane_surface(&mut self) {
+        self.invalidate_navigator_presentation();
         self.pane_surface = None;
         self.pending_pane_surface = None;
         self.hits = ShellHitMap::default();
