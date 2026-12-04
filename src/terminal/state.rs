@@ -115,6 +115,41 @@ struct AgentNameOwner {
     session_ref: Option<crate::agent_resume::AgentSessionRef>,
 }
 
+/// Disk-only ownership. This is not a displayed name or a runtime session fact.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct UnmanagedAlias {
+    pub name: String,
+    pub owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_ref: Option<crate::agent_resume::AgentSessionRef>,
+}
+
+impl UnmanagedAlias {
+    pub(crate) fn validated(mut self) -> Option<Self> {
+        if !crate::app::valid_agent_name(&self.name)
+            || self.owner.is_empty()
+            || self.owner.trim() != self.owner
+            || self.owner.chars().any(char::is_control)
+        {
+            return None;
+        }
+        if let Some(agent) = crate::detect::parse_agent_label(&self.owner) {
+            self.owner = crate::detect::agent_label(agent).into();
+        }
+        if let Some(reference) = self.session_ref.take() {
+            use crate::agent_resume::{AgentSessionRef, AgentSessionRefKind};
+            self.session_ref = Some(match reference.kind {
+                AgentSessionRefKind::Id => AgentSessionRef::id(reference.value)?,
+                AgentSessionRefKind::Path if matches!(self.owner.as_str(), "pi" | "omp") => {
+                    AgentSessionRef::path(reference.value)?
+                }
+                AgentSessionRefKind::Path => return None,
+            });
+        }
+        Some(self)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RecentAgentProcessExit {
     agent: Agent,
@@ -143,6 +178,12 @@ pub struct TerminalState {
     pub manual_label: Option<String>,
     pub agent_name: Option<String>,
     agent_name_owner: Option<AgentNameOwner>,
+    // Only accepted live reports can supply the native reference for a new name.
+    live_name_owner: Option<AgentNameOwner>,
+    dormant_alias: Option<UnmanagedAlias>,
+    recovered_name: bool,
+    imported_legacy_name: bool,
+    awaiting_live_owner: bool,
     managed_agent: Option<ManagedAgent>,
     codex_prompt_ready: bool,
     managed_agent_launch_session: Option<crate::agent_resume::PersistedAgentSession>,
@@ -183,6 +224,11 @@ impl TerminalState {
             manual_label: None,
             agent_name: None,
             agent_name_owner: None,
+            live_name_owner: None,
+            dormant_alias: None,
+            recovered_name: false,
+            imported_legacy_name: false,
+            awaiting_live_owner: false,
             managed_agent: None,
             codex_prompt_ready: false,
             managed_agent_launch_session: None,
@@ -209,10 +255,24 @@ impl TerminalState {
         &mut self,
         agent: Agent,
         now: Instant,
+        foreground_proof: bool,
     ) -> TerminalStateMutation {
-        let starts_acquisition = !self
-            .should_ignore_detected_state_under_full_lifecycle_hook(Some(agent), false)
-            && !self.detected_state_observed_before_release_suppression(Some(agent), now);
+        let suppressed = self.detected_state_observed_before_release_suppression(Some(agent), now);
+        let starts_acquisition = !suppressed
+            && !self.should_ignore_detected_state_under_full_lifecycle_hook(Some(agent), false);
+        let last_observation = self.fallback_observed_at;
+        let current_observation = last_observation.is_none_or(|last| now >= last)
+            && self
+                .recent_agent_process_exit
+                .is_none_or(|exit| now > exit.observed_at)
+            && !suppressed;
+        if crate::brand::IS_APOLLO_SERVER
+            && foreground_proof
+            && current_observation
+            && (self.dormant_alias.is_some() || self.live_name_owner.is_some())
+        {
+            self.observe_alias_owner(crate::detect::agent_label(agent), None, None);
+        }
         let mutation = self.set_detected_state_with_screen_signals_at(
             Some(agent),
             AgentState::Unknown,
@@ -222,6 +282,11 @@ impl TerminalState {
             false,
             now,
         );
+        // An older queued probe must not rewind the timestamp used to check
+        // the next probe. Keep unrelated stock detection mutations intact.
+        if crate::brand::IS_APOLLO_SERVER && self.dormant_alias.is_some() {
+            self.fallback_observed_at = self.fallback_observed_at.max(last_observation);
+        }
         if starts_acquisition {
             self.codex_prompt_ready = false;
             self.agent_process_acquisition_pending = true;
@@ -426,6 +491,15 @@ impl TerminalState {
             };
         }
         self.detected_agent = agent;
+        if process_exited
+            && !newer_custom_authority
+            && self
+                .live_name_owner
+                .as_ref()
+                .is_some_and(|o| crate::detect::parse_agent_label(&o.agent_label) == agent)
+        {
+            self.live_name_owner = None;
+        }
         if process_exited || agent != Some(Agent::Codex) || fallback_state == AgentState::Blocked {
             self.codex_prompt_ready = false;
         }
@@ -636,7 +710,10 @@ impl TerminalState {
         // is the only handle its owner has on the pane. Detection uncertainty
         // already keeps the name, so free it at the point the agent actually
         // leaves the pane - a recorded exit with no agent detected any more.
-        if agent.is_none() && self.recent_agent_process_exit.is_some() {
+        if agent.is_none()
+            && self.recent_agent_process_exit.is_some()
+            && self.dormant_alias.is_none()
+        {
             self.clear_agent_name();
         }
         let effective_state_change = self.recompute_effective_state(
@@ -743,6 +820,9 @@ impl TerminalState {
         if owner_conflicts && !foreground_takeover_allowed {
             return None;
         }
+        // Keep the carried ref: an ID retained by arbitration is not fresh
+        // evidence for claiming a restored name or binding a ref-less name.
+        let offered_ref = crate::brand::IS_APOLLO_SERVER.then(|| session_ref.clone());
         let session_ref = session_ref.map(|session_ref| {
             if self.lifecycle_hook_report_replaces_persisted_session(
                 &source,
@@ -774,7 +854,14 @@ impl TerminalState {
         let previous_state = self.state;
         let previous_presentation = self.effective_presentation_for_state_at(previous_state, now);
         let previous_session = self.current_session_identity_for_persistence();
-        self.reconcile_agent_name_owner(&agent_label, session_ref.as_ref());
+        if let Some(offered) = offered_ref {
+            let affirmed = offered
+                .as_ref()
+                .filter(|r| Some(*r) == session_ref.as_ref());
+            self.observe_alias_owner(&agent_label, offered.as_ref(), affirmed);
+        } else {
+            self.reconcile_agent_name_owner(&agent_label, session_ref.as_ref());
+        }
         if foreground_takeover_allowed {
             self.suppress_current_full_lifecycle_hook_authority(
                 FullLifecycleHookSuppressionReason::HookClear,
@@ -1228,16 +1315,16 @@ impl TerminalState {
         });
         for (source, agent_label, session_ref, pending) in validated_replacement_sessions {
             self.forget_stale_full_lifecycle_hook_session(&source, &agent_label, &session_ref);
-            self.reconcile_agent_name_owner(&agent_label, Some(&session_ref));
-            self.persisted_agent_session = Some(crate::agent_resume::PersistedAgentSession {
-                source: source.clone(),
+            if let Some(pending) = pending {
+                self.hook_report_sequences
+                    .insert(source.clone(), pending.seq);
+                self.hook_authority = Some(pending.authority);
+            }
+            self.apply_reported_agent_session(crate::agent_resume::PersistedAgentSession {
+                source,
                 agent: agent_label,
                 session_ref,
             });
-            if let Some(pending) = pending {
-                self.hook_report_sequences.insert(source, pending.seq);
-                self.hook_authority = Some(pending.authority);
-            }
         }
     }
 
@@ -1667,7 +1754,6 @@ impl TerminalState {
             );
             self.hook_authority = None;
         }
-        self.reconcile_agent_name_owner(&agent_label, Some(&session_ref));
         let persisted_session = crate::agent_resume::PersistedAgentSession {
             source,
             agent: agent_label,
@@ -1676,7 +1762,7 @@ impl TerminalState {
         if self.managed_agent_launch_session.as_ref() == Some(&persisted_session) {
             self.managed_agent_launch_session = None;
         }
-        self.persisted_agent_session = Some(persisted_session);
+        self.apply_reported_agent_session(persisted_session);
         let current_session = self.current_session_identity_for_persistence();
         if previous_session.is_some() && previous_session != current_session {
             // Rebinding can expose a cached Working screen; only a fresh report ends acquisition.
@@ -1693,6 +1779,33 @@ impl TerminalState {
             session_ref_changed: previous_session != current_session,
             agent_released: false,
         })
+    }
+
+    // Called at the commit point for both direct and previously staged native
+    // reports. A lifecycle hook with a reference still takes precedence.
+    fn apply_reported_agent_session(
+        &mut self,
+        session: crate::agent_resume::PersistedAgentSession,
+    ) {
+        if crate::brand::IS_APOLLO_SERVER {
+            let authoritative = self.hook_authority.as_ref().is_none_or(|hook| {
+                hook.session_ref.as_ref().is_none_or(|r| {
+                    hook.source == session.source
+                        && hook.agent_label == session.agent
+                        && *r == session.session_ref
+                })
+            });
+            if authoritative {
+                self.observe_alias_owner(
+                    &session.agent,
+                    Some(&session.session_ref),
+                    Some(&session.session_ref),
+                );
+            }
+        } else {
+            self.reconcile_agent_name_owner(&session.agent, Some(&session.session_ref));
+        }
+        self.persisted_agent_session = Some(session);
     }
 
     fn known_agent_label_conflicts_with_detected_agent(&self, agent_label: &str) -> bool {
@@ -1795,6 +1908,7 @@ impl TerminalState {
             self.forget_reported_resume_of(&authority.source, &authority.agent_label);
         }
         self.persisted_agent_session = None;
+        self.live_name_owner = None;
         Some(TerminalStateMutation {
             effective_state_change: self.recompute_effective_state(
                 previous_agent_label,
@@ -1856,6 +1970,7 @@ impl TerminalState {
             self.clear_agent_name();
         }
         self.hook_authority = None;
+        self.live_name_owner = None;
         self.forget_reported_resume_of(source, agent_label);
         if !preserve_foreign_persisted_session {
             self.persisted_agent_session = None;
@@ -1898,6 +2013,7 @@ impl TerminalState {
         let previous_presentation = self.effective_presentation_for_state_at(previous_state, now);
         let previous_session = self.current_session_identity_for_persistence();
         self.hook_authority = None;
+        self.live_name_owner = None;
         self.set_reported_resume(None);
         self.detected_agent = None;
         self.fallback_state = AgentState::Unknown;
@@ -2037,6 +2153,9 @@ impl TerminalState {
     }
 
     pub fn effective_agent_label(&self) -> Option<&str> {
+        if self.awaiting_live_owner {
+            return None;
+        }
         self.hook_authority
             .as_ref()
             .filter(|authority| self.hook_authority_is_effective(authority))
@@ -2107,8 +2226,159 @@ impl TerminalState {
         self.manual_label = None;
     }
 
+    pub(crate) fn unmanaged_alias(&self) -> Option<UnmanagedAlias> {
+        if !crate::brand::IS_APOLLO_SERVER
+            || self.managed_agent.is_some()
+            || self.imported_legacy_name
+        {
+            return None;
+        }
+        if self.dormant_alias.is_some() {
+            return self.dormant_alias.clone();
+        }
+        let owner = self.agent_name_owner.as_ref()?;
+        UnmanagedAlias {
+            name: self.agent_name.clone()?,
+            owner: owner.agent_label.clone(),
+            session_ref: owner.session_ref.clone(),
+        }
+        .validated()
+    }
+
+    pub(crate) fn restore_imported_legacy_name(&mut self, name: String) {
+        // The same PTY can keep its live handle, but no disk record identified
+        // its owner. Only a subsequent explicit rename may make it durable.
+        self.agent_name = Some(name);
+        self.recovered_name = true;
+        self.imported_legacy_name = true;
+    }
+
+    pub(crate) fn restore_unmanaged_alias(&mut self, alias: UnmanagedAlias, active_import: bool) {
+        if active_import {
+            self.activate_alias(alias);
+        } else {
+            self.dormant_alias = Some(alias);
+            self.awaiting_live_owner = true;
+        }
+    }
+
+    fn activate_alias(&mut self, alias: UnmanagedAlias) {
+        self.agent_name = Some(alias.name);
+        self.agent_name_owner = Some(AgentNameOwner {
+            agent_label: alias.owner,
+            session_ref: alias.session_ref,
+        });
+        self.recovered_name = true;
+    }
+
+    pub(crate) fn dormant_alias_name(&self) -> Option<&str> {
+        self.dormant_alias.as_ref().map(|alias| alias.name.as_str())
+    }
+
+    pub(crate) fn discard_dormant_alias(&mut self) {
+        self.awaiting_live_owner = false;
+        self.dormant_alias = None;
+    }
+
+    pub(crate) fn named_alias_has_reference(&self) -> bool {
+        crate::brand::IS_APOLLO_SERVER
+            && self.managed_agent.is_none()
+            && !self.imported_legacy_name
+            && self
+                .agent_name_owner
+                .as_ref()
+                .is_some_and(|o| o.session_ref.is_some())
+    }
+
+    pub(crate) fn has_recovered_name(&self) -> bool {
+        self.recovered_name && self.agent_name.is_some()
+    }
+
+    /// Apply fresh owner evidence only after the report or probe is accepted.
+    fn observe_alias_owner(
+        &mut self,
+        owner: &str,
+        offered: Option<&crate::agent_resume::AgentSessionRef>,
+        affirmed: Option<&crate::agent_resume::AgentSessionRef>,
+    ) {
+        if self.restore_error.is_some() || self.pending_agent_resume_plan.is_some() {
+            return;
+        }
+        self.awaiting_live_owner = false;
+        // Only a supplied AND accepted ref is provenance for explicit names.
+        if let Some(reference) = affirmed {
+            if !self.live_name_owner.as_ref().is_some_and(|live| {
+                live.agent_label == owner && live.session_ref.as_ref() == Some(reference)
+            }) {
+                self.live_name_owner = Some(AgentNameOwner {
+                    agent_label: owner.to_owned(),
+                    session_ref: Some(reference.clone()),
+                });
+            }
+        } else if self
+            .live_name_owner
+            .as_ref()
+            .is_some_and(|o| o.agent_label != owner)
+        {
+            self.live_name_owner = None;
+        }
+        // A contradictory offer can retire a restored claim, but it cannot
+        // bind or displace an explicit name until the reference is affirmed.
+        if self.agent_name.is_some() {
+            if self.has_recovered_name()
+                && self
+                    .agent_name_owner
+                    .as_ref()
+                    .and_then(|o| o.session_ref.as_ref())
+                    .zip(offered)
+                    .is_some_and(|(saved, reported)| saved != reported)
+            {
+                self.clear_agent_name();
+            } else {
+                self.reconcile_agent_name_owner(owner, affirmed);
+            }
+            return;
+        }
+        let Some(alias) = self.dormant_alias.as_ref() else {
+            return;
+        };
+        let owner = crate::detect::parse_agent_label(owner)
+            .map(crate::detect::agent_label)
+            .unwrap_or(owner);
+        if owner != alias.owner
+            || alias
+                .session_ref
+                .as_ref()
+                .zip(offered)
+                .is_some_and(|(a, b)| a != b)
+        {
+            self.dormant_alias = None;
+        } else if alias.session_ref.is_none() || affirmed.is_some() {
+            if let Some(mut alias) = self.dormant_alias.take() {
+                if alias.session_ref.is_none() {
+                    alias.session_ref = affirmed.cloned();
+                }
+                self.activate_alias(alias);
+            }
+        }
+    }
+
     pub fn set_agent_name(&mut self, name: String) {
+        self.discard_dormant_alias();
+        self.recovered_name = false;
+        self.imported_legacy_name = false;
         self.agent_name = (!name.is_empty()).then_some(name);
+        if crate::brand::IS_APOLLO_SERVER {
+            self.agent_name_owner = self.effective_agent_label().map(|owner| AgentNameOwner {
+                agent_label: owner.into(),
+                session_ref: self
+                    .live_name_owner
+                    .as_ref()
+                    .filter(|live| live.agent_label == owner)
+                    .and_then(|live| live.session_ref.clone()),
+            });
+            return;
+        }
         self.agent_name_owner = self.agent_name.as_ref().and_then(|_| {
             self.hook_authority
                 .as_ref()
@@ -2310,6 +2580,9 @@ impl TerminalState {
     }
 
     pub fn clear_agent_name(&mut self) {
+        self.discard_dormant_alias();
+        self.recovered_name = false;
+        self.imported_legacy_name = false;
         self.codex_prompt_ready = false;
         if self
             .managed_agent_launch_session
@@ -2325,6 +2598,7 @@ impl TerminalState {
     }
 
     pub fn clear_agent_runtime_identity_after_respawn(&mut self) {
+        self.live_name_owner = None;
         self.detected_agent = None;
         self.fallback_state = AgentState::Unknown;
         self.fallback_visible_blocker = false;
@@ -5050,6 +5324,127 @@ mod tests {
     }
 
     #[test]
+    fn alias_applied_staged_start_can_bind_a_name_only_after_foreground_confirmation() {
+        let mut terminal = test_terminal();
+        let session = crate::agent_resume::AgentSessionRef::id("delayed").unwrap();
+        assert!(terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:pi".into(),
+                "pi".into(),
+                Some(session.clone()),
+                Some(1),
+                Some("new".into())
+            )
+            .is_none());
+        assert!(!terminal.session_ref_is_current(&session));
+        terminal.set_detected_agent_process_at(Agent::Pi, Instant::now(), true);
+        assert!(terminal.session_ref_is_current(&session));
+        terminal.set_agent_name("explicit".into());
+        if crate::brand::IS_APOLLO_SERVER {
+            assert_eq!(
+                terminal.unmanaged_alias().unwrap().session_ref,
+                Some(session)
+            );
+        }
+    }
+
+    #[test]
+    fn alias_native_start_shadowed_by_live_authority_cannot_retire_the_explicit_name() {
+        let mut terminal = test_terminal();
+        let a = crate::agent_resume::AgentSessionRef::id("A").unwrap();
+        terminal.set_detected_agent_process_at(Agent::Pi, Instant::now(), true);
+        terminal
+            .set_hook_authority_with_session_ref(
+                "reporter".into(),
+                "pi".into(),
+                AgentState::Working,
+                None,
+                Some(a.clone()),
+                Some(1),
+            )
+            .unwrap();
+        terminal.set_agent_name("explicit".into());
+        terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:pi".into(),
+                "pi".into(),
+                crate::agent_resume::AgentSessionRef::id("B"),
+                Some(2),
+                Some("new".into()),
+            )
+            .unwrap();
+        assert!(terminal.session_ref_is_current(&a));
+        if crate::brand::IS_APOLLO_SERVER {
+            assert_eq!(terminal.agent_name.as_deref(), Some("explicit"));
+            terminal.set_agent_name("again".into());
+            assert_eq!(terminal.unmanaged_alias().unwrap().session_ref, Some(a));
+        }
+    }
+
+    #[test]
+    fn alias_suppressed_session_start_is_not_proof_until_its_reference_is_applied() {
+        let mut terminal = test_terminal();
+        let session = |value| crate::agent_resume::AgentSessionRef::id(value);
+        terminal.set_detected_agent_process_at(Agent::Pi, Instant::now(), true);
+        terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:pi".into(),
+                "pi".into(),
+                session("A"),
+                Some(1),
+                Some("new".into()),
+            )
+            .unwrap();
+        terminal
+            .set_hook_authority_with_session_ref(
+                "herdr:pi".into(),
+                "pi".into(),
+                AgentState::Working,
+                None,
+                session("A"),
+                Some(2),
+            )
+            .unwrap();
+        terminal.set_agent_name("explicit".into());
+        terminal
+            .clear_hook_authority_with_mutation(Some("herdr:pi"), Some(3))
+            .unwrap();
+        // The HookClear fence discards this staged session instead of applying B.
+        terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:pi".into(),
+                "pi".into(),
+                session("B"),
+                Some(4),
+                Some("new".into()),
+            )
+            .unwrap();
+        assert!(!terminal.session_ref_is_current(&session("B").unwrap()));
+        assert_eq!(terminal.agent_name.as_deref(), Some("explicit"));
+        terminal.set_agent_name("again".into());
+        if crate::brand::IS_APOLLO_SERVER {
+            assert!(terminal.unmanaged_alias().unwrap().session_ref.is_none());
+        }
+        // Once the fence is released a real new session can bind the name.
+        terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:pi".into(),
+                "pi".into(),
+                session("B"),
+                Some(5),
+                Some("new".into()),
+            )
+            .unwrap();
+        assert!(terminal.session_ref_is_current(&session("B").unwrap()));
+        if crate::brand::IS_APOLLO_SERVER {
+            assert_eq!(
+                terminal.unmanaged_alias().unwrap().session_ref,
+                session("B")
+            );
+        }
+    }
+
+    #[test]
     fn opencode_tui_selection_anchors_after_process_detection() {
         let mut terminal = test_terminal();
         let startup_selection = terminal.set_agent_session_ref_for_session_start(
@@ -5887,7 +6282,7 @@ mod tests {
 
         // And the agent proving it is alive again must not leave the pane
         // permanently unreachable by the name its owner assigned.
-        terminal.set_detected_agent_process_at(Agent::Pi, now + Duration::from_secs(1));
+        terminal.set_detected_agent_process_at(Agent::Pi, now + Duration::from_secs(1), true);
         assert_eq!(
             terminal.agent_name.as_deref(),
             Some("reviewer"),
@@ -6201,7 +6596,7 @@ mod tests {
             session_ref: crate::agent_resume::AgentSessionRef::id("codex-session").unwrap(),
         });
         terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
-        terminal.set_detected_agent_process_at(Agent::Codex, Instant::now());
+        terminal.set_detected_agent_process_at(Agent::Codex, Instant::now(), true);
 
         terminal.clear_agent_runtime_identity_after_respawn();
 

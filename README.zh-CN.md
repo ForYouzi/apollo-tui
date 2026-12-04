@@ -26,7 +26,7 @@
 
 ## 为什么选择 Apollo TUI
 
-- **还是你的 herdr，换上 tmux 外观。** apollo 是原版 herdr 服务器的客户端。窗格、智能体和会话都留在 herdr 里，只有界面变了。
+- **还是你的 herdr，换上 tmux 外观。** 可继续使用原版 herdr 0.9.5，也可选择本机的 `apollo-server`，在重启后按条件恢复智能体名称。客户端兼容两者。
 - **看到什么就点什么。** URL、`ls` 列出的名字和 `git status` 里的路径都会变成链接，开着鼠标捕获也能用。
 - **智能体标签页。** 每个标签页显示智能体图标、项目名和 `#n`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
 - **tmux 的习惯。** Powerline 标签栏，前缀键等待下一个键时显示 `PREFIX` 标签，放大的标签页显示 ` ZOOM`。
@@ -52,9 +52,9 @@
 
 ## 开始使用
 
-1. 安装 herdr 0.9.5，apollo 需要它在 `PATH` 上：`brew install herdr`，或参见 [herdr.dev](https://herdr.dev)。
-2. 从 [Releases](https://github.com/ForYouzi/apollo-tui/releases) 下载适合你平台的 zip，把 `apollo` 放到 `PATH` 上。
-3. 在工作目录里运行 `apollo`。运行 `apollo --remote <host>` 连接另一台机器上的 herdr。
+1. 从同一个[发行版本](https://github.com/ForYouzi/apollo-tui/releases)下载适合本机的 zip 和 `SHA256SUMS`。在下载目录运行 `shasum -a 256 -c SHA256SUMS --ignore-missing`。**只有所选 zip 显示 `OK` 才能解压。** 解压到新的空目录，不要覆盖运行中的程序。
+2. 要安装配套程序，将此目录加入 `PATH`，让 `apollo` 和 `apollo-server` 留在同一目录。`apollo --version` 和 `apollo-server --version` 的输出应只有程序名不同。若只安装客户端，把 `apollo` 单独放到另一个目录，并在 `PATH` 中保留原版 herdr 0.9.5，用于本地自动启动。
+3. 运行 `apollo`。有兼容的监听服务时直接连接，不会替换它。没有时，优先启动配套服务器；**只有同目录下没有配套程序**才会回退到 `herdr server`。要明确为尚未运行的会话选择配套服务器，先运行 `apollo-server --session NAME server`，再到另一终端运行 `apollo --session NAME`。`apollo --remote <host>` 仍使用原版 herdr，不会上传配套服务器。
 
 然后在 `~/.config/herdr/config.toml` 里加一个 `[apollo.ui]` 表：
 
@@ -86,7 +86,8 @@ bold = true
 - **路径链接**只在 Cmd/Ctrl+点击时打开，而且只针对本机上存在的文件。远程端点（`apollo --remote`）只链接 URL。有一个缺口：原版 herdr 不报告窗格的前台命令，所以本地普通窗格里没有标题的 `ssh` 会话，仍可能把打印出的路径链接到本机的同名文件。
 - **`host_cwd = "osc7"`**（macOS 和 Linux）发送系统报告的聚焦窗格程序所在目录，从不采用程序自己声称的目录。发送前先问 herdr 窗格里在运行哪些程序：只要 `ssh`、`mosh` 或 `et` 在运行，或者 herdr 说不清，就不发送。在 SSH 登录里、远程端点上，或只用 `HERDR_CLIENT_SOCKET_PATH` 连接时（请改用 `HERDR_SOCKET_PATH` 或 `--session`），也不发送。Windows 上不发送：herdr 列不出窗格里普通的 `ssh.exe`。
 - **本 fork 的 `herdr` 程序与原版只有一处不同：**无效颜色（例如 `#一二`）会回退为青色，而不是崩溃。
-- **apollo 从不启动或更新服务器。** 没有服务器在运行时，它运行 `PATH` 上的 `herdr server`。herdr 按你安装的方式更新；新的 apollo 版本从 Releases 获取。
+- **手动切换或回滚。** 先保存工作，备份指定会话的 `session.json` 和已有的历史文件，保留旧程序。`apollo --session NAME server stop` **会终止该会话的窗格和正在运行的进程**。确认已停止后，再启动新校验的配套程序、上一对程序或 `herdr --session NAME server`。切换前请阅读[备份和回滚步骤](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN#切换或回滚)：原版能读取 v3，但再次保存时可能丢弃可选的别名匹配信息。
+- **名称不等于对话。** 冷重启后，只有同一恢复窗格中有同类型智能体重新报告活动，配套服务器才可恢复非托管智能体的别名；若保存过原生会话引用，还须与之匹配。空 shell 不会变成智能体，恢复名称也不等于恢复对话。
 
 ## 感谢 herdr
 

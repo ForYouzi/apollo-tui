@@ -5,7 +5,7 @@
 #
 # Fails, naming each problem, when README.md or README.zh-CN.md:
 # - is missing, or lacks link_detect, [apollo.ui.tab_style.active],
-#   host_hyperlinks, `apollo --remote` or its locale's wiki link;
+#   host_hyperlinks, `apollo --remote`, checksum/named companion instructions or its locale's wiki link;
 # - lacks its exact credit sentence, has it twice, or has another herdr.dev docs link;
 # - names a local image (`src="..."` or `![...](...)`) that does not exist
 #   (paths resolve from the repo root);
@@ -52,7 +52,7 @@ for readme in $READMES; do
         problem "$readme: missing"
         continue
     fi
-    for term in link_detect '[apollo.ui.tab_style.active]' host_hyperlinks 'apollo --remote'; do
+    for term in link_detect '[apollo.ui.tab_style.active]' host_hyperlinks 'apollo --remote' SHA256SUMS 'apollo-server --session NAME server'; do
         grep -qF -- "$term" "$readme" || problem "$readme: README lacks $term"
     done
     case $readme in

@@ -399,6 +399,42 @@ pub(crate) fn spawn_server_signal_monitor(
     }
 }
 
+/// Do not accept credentials cached on a closed descriptor after PID reuse.
+/// MSG_PEEK leaves the TUI reader's bytes alone and MSG_DONTWAIT doesn't change its flags.
+pub(crate) fn live_local_peer(stream: &crate::ipc::LocalStream) -> Option<super::LocalPeer> {
+    use std::os::fd::{AsFd as _, AsRawFd as _};
+    let crate::ipc::LocalStream::UdSocket(socket) = stream;
+    let fd = socket.as_fd().as_raw_fd();
+    let pid = super::socket_peer_pid(fd)?;
+    let start = super::process_start_token(pid)?;
+    // A disconnected Unix socket may still have unread data. In that case
+    // MSG_PEEK alone can return bytes from a process that no longer exists.
+    let mut status = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: status describes exactly one live, borrowed descriptor.
+    if unsafe { libc::poll(&mut status, 1, 0) } < 0
+        || status.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+    {
+        return None;
+    }
+    let mut byte = 0u8;
+    // SAFETY: fd is borrowed from the live stream; byte is writable for one byte.
+    let read = unsafe {
+        libc::recv(
+            fd,
+            (&mut byte as *mut u8).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    (read > 0
+        || (read < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock))
+        .then_some(super::LocalPeer { pid, start })
+}
+
 /// Describes the process on the other end of a local socket, for logs.
 pub(crate) fn local_stream_peer_description(stream: &crate::ipc::LocalStream) -> Option<String> {
     use std::os::fd::{AsFd as _, AsRawFd as _};
@@ -951,4 +987,31 @@ mod shared_ssh_tests {
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn a_closed_tui_with_unread_data_is_not_live_peer_proof() {
+    use interprocess::local_socket::traits::Listener as _;
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!("arn-hup-{}", std::process::id()));
+    let listener = crate::ipc::bind_private_local_listener(&path).unwrap();
+    let client = crate::ipc::connect_local_stream(&path).unwrap();
+    let mut server = listener.accept().unwrap();
+    std::fs::remove_file(path).unwrap();
+    let peer = live_local_peer(&client).expect("fresh connected descriptor");
+    assert_eq!(
+        (peer.pid, peer.start),
+        (
+            std::process::id(),
+            super::process_start_token(std::process::id()).unwrap()
+        )
+    );
+    server.write_all(b"undelivered frame").unwrap();
+    drop(server);
+    assert_eq!(
+        live_local_peer(&client),
+        None,
+        "pending reader bytes do not prove a live peer"
+    );
 }

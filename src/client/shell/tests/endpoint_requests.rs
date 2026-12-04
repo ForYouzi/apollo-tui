@@ -357,7 +357,7 @@ fn stale_queued_request_is_cancelled_without_blocking_the_current_generation() {
             else {
                 panic!("expected endpoint request");
             };
-            commands.enqueue(endpoint_id, generation, boot_id, request);
+            commands.enqueue(endpoint_id, generation, boot_id, request, false);
         }
     }
     let mut endpoints = EndpointRegistry::new(
@@ -365,7 +365,7 @@ fn stale_queued_request_is_cancelled_without_blocking_the_current_generation() {
         2,
         EndpointNegotiation::default(),
     );
-    let cancelled = commands.send_next(&ClientEndpointId::Local, &mut endpoints);
+    let cancelled = commands.send_next(&ClientEndpointId::Local, &mut endpoints, None);
     assert_eq!(cancelled, vec![stale_id.clone()]);
     state.cancel_endpoint_request(&stale_id);
     assert!(!state.popup_pending);

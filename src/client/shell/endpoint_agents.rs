@@ -94,6 +94,13 @@ impl ClientShellState {
         pane_id: &str,
         body_height: u16,
     ) {
+        if self.config.apollo_ui && !self.sidebar_collapsed && self.hits.workspace_body.height > 0 {
+            self.project_tree();
+            if let Some(i)=self.tree.rows.iter().position(|row|matches!(&row.id.target,ClientNavigatorTarget::Pane{endpoint_id:id,pane_id:p} if id==endpoint_id && p==pane_id)) {
+                self.workspace_scroll=scroll::list_scroll_start_to_reveal(&self.tree.heights,&[],self.hits.workspace_body.height,self.workspace_scroll,i);
+            }
+            return;
+        }
         if body_height == 0 {
             return;
         }

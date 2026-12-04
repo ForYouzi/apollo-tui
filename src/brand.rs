@@ -1,5 +1,8 @@
 //! Apollo brand identity: the name and version shown by `apollo --version`,
-//! and the rule that apollo is only a client of the herdr server on PATH.
+//! and non-executing file checks for Apollo companions and stock remote seeds.
+
+mod companion;
+pub(crate) use companion::sibling_server;
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -13,6 +16,8 @@ use std::time::{Duration, SystemTime};
 /// package, so the brand follows the binary being compiled: the `herdr` bin
 /// built next to apollo (`--features apollo --bins`) stays stock.
 pub const IS_APOLLO: bool = str_eq(env!("CARGO_BIN_NAME"), "apollo");
+
+pub const IS_APOLLO_SERVER: bool = str_eq(env!("CARGO_BIN_NAME"), "apollo-server");
 
 const fn str_eq(left: &str, right: &str) -> bool {
     let (left, right) = (left.as_bytes(), right.as_bytes());
@@ -30,10 +35,10 @@ const fn str_eq(left: &str, right: &str) -> bool {
 }
 
 /// Apollo's own version, separate from the herdr base it wraps.
-pub const APOLLO_VERSION: &str = "0.1.0";
+pub const APOLLO_VERSION: &str = "0.1.1";
 
 /// The apollo marker, stored XOR-masked so the plain bytes are in no build;
-/// only the apollo binary carries them, in [`APOLLO_MARKER_IN_BINARY`].
+/// only the two branded binaries carry them, in [`APOLLO_MARKER_IN_BINARY`].
 const MASKED_MARKER: [u8; 40] = [
     0xc4, 0xd5, 0xca, 0xc9, 0xc9, 0xca, 0x88, 0xc6, 0xc9, 0xcc, 0xc0, 0xcb, 0xd1, 0x88, 0xc7, 0xcc,
     0xcb, 0xc4, 0xd7, 0xdc, 0x88, 0xc8, 0xc4, 0xd7, 0xce, 0xc0, 0xd7, 0x8a, 0x97, 0xc0, 0x9c, 0xc7,
@@ -51,9 +56,9 @@ const fn unmask_marker(masked: [u8; 40]) -> [u8; 40] {
     plain
 }
 
-/// The marker bytes in the apollo binary; zeros in every other binary.
+/// The marker bytes in branded binaries; zeros in stock herdr.
 #[used]
-static APOLLO_MARKER_IN_BINARY: [u8; 40] = if IS_APOLLO {
+static APOLLO_MARKER_IN_BINARY: [u8; 40] = if IS_APOLLO || IS_APOLLO_SERVER {
     unmask_marker(MASKED_MARKER)
 } else {
     [0; 40]
@@ -77,36 +82,59 @@ pub const MAX_SCANNED_BINARY_BYTES: u64 = 512 * 1024 * 1024;
 /// True when the file holds the apollo marker anywhere. Streams the file in
 /// chunks, so a large binary is never loaded whole.
 pub fn contains_apollo_marker(path: &Path) -> io::Result<bool> {
-    let marker = apollo_marker();
-    let mut file = std::fs::File::open(path)?;
-    if file.metadata()?.len() > MAX_SCANNED_BINARY_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("larger than {MAX_SCANNED_BINARY_BYTES} bytes"),
-        ));
-    }
-    let mut buffer = vec![0_u8; SCAN_CHUNK + marker.len()];
-    let mut kept = 0;
-    loop {
-        let read = file.read(&mut buffer[kept..])?;
-        if read == 0 {
-            return Ok(false);
-        }
-        let end = kept + read;
-        if contains_bytes(&buffer[..end], &marker) {
-            return Ok(true);
-        }
-        let keep = (marker.len() - 1).min(end);
-        buffer.copy_within(end - keep..end, 0);
-        kept = keep;
-    }
+    scan_binary(path, &apollo_marker(), None)
 }
 
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.len() >= needle.len()
-        && (0..=haystack.len() - needle.len()).any(|start| {
-            haystack[start] == needle[0] && &haystack[start..start + needle.len()] == needle
-        })
+/// Find `prefix` in bounded, overlapping windows. With an expected record,
+/// require exactly one prefix, followed by the entire expected value and NUL.
+fn scan_binary(path: &Path, prefix: &[u8], record: Option<&[u8]>) -> io::Result<bool> {
+    let mut file = std::fs::File::open(path)?;
+    let too_large = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("larger than {MAX_SCANNED_BINARY_BYTES} bytes"),
+        )
+    };
+    if file.metadata()?.len() > MAX_SCANNED_BINARY_BYTES {
+        return Err(too_large());
+    }
+    let prefix = std::str::from_utf8(prefix).map_err(io::Error::other)?;
+    let pattern = regex::bytes::Regex::new(&regex::escape(prefix)).map_err(io::Error::other)?;
+    let overlap = record.map_or(prefix.len(), <[u8]>::len) - 1;
+    let mut buffer = vec![0_u8; SCAN_CHUNK + overlap];
+    let mut kept = 0;
+    let mut total = 0;
+    let mut found = false;
+    loop {
+        let read = file.read(&mut buffer[kept..])?;
+        total += read as u64;
+        if total > MAX_SCANNED_BINARY_BYTES {
+            return Err(too_large());
+        }
+        let end = kept + read;
+        let consume = if read == 0 {
+            end
+        } else {
+            end.saturating_sub(overlap)
+        };
+        for hit in pattern
+            .find_iter(&buffer[..end])
+            .take_while(|hit| hit.start() < consume)
+        {
+            let Some(record) = record else {
+                return Ok(true);
+            };
+            if found || !buffer[hit.start()..end].starts_with(record) {
+                return Ok(false);
+            }
+            found = true;
+        }
+        if read == 0 {
+            return Ok(found);
+        }
+        buffer.copy_within(consume..end, 0);
+        kept = end - consume;
+    }
 }
 
 /// True when both files hold the same bytes, compared in chunks.
@@ -145,10 +173,12 @@ fn read_full(file: &mut std::fs::File, buffer: &mut [u8]) -> io::Result<usize> {
 /// build.rs forms the herdr part from the same channel and build id as
 /// `build_info::version()`, preview builds included.
 #[used]
-static APOLLO_IDENTITY: &str = if IS_APOLLO {
+static APOLLO_IDENTITY: &str = if IS_APOLLO || IS_APOLLO_SERVER {
     concat!(
-        "\0APOLLO_IDENTITY=apollo ",
-        "0.1.0",
+        "\0APOLLO_IDENTITY=",
+        env!("CARGO_BIN_NAME"),
+        " ",
+        "0.1.1",
         " (herdr ",
         env!("APOLLO_IDENTITY_HERDR"),
         " ",
@@ -166,7 +196,8 @@ pub fn version_line() -> String {
     std::hint::black_box(&APOLLO_MARKER_IN_BINARY);
     std::hint::black_box(&APOLLO_IDENTITY);
     format!(
-        "apollo {APOLLO_VERSION} (herdr {} {})",
+        "{} {APOLLO_VERSION} (herdr {} {})",
+        env!("CARGO_BIN_NAME"),
         crate::build_info::version(),
         env!("APOLLO_BUILD_COMMIT")
     )
@@ -205,7 +236,8 @@ pub fn reports_herdr_version(program: &Path) -> bool {
 /// True when `<program> --version` prints an apollo version line. A program
 /// that cannot run here, such as a binary for another platform, is not apollo.
 pub fn reports_apollo_version(program: &Path) -> bool {
-    version_line_of(program).is_some_and(|line| line.starts_with("apollo "))
+    version_line_of(program)
+        .is_some_and(|line| line.starts_with("apollo ") || line.starts_with("apollo-server "))
 }
 
 /// The first line `<program> --version` prints, if it runs.
@@ -429,7 +461,7 @@ mod tests {
     /// its version literal must follow APOLLO_VERSION.
     #[test]
     fn embedded_identity_is_the_version_line() {
-        if !super::IS_APOLLO {
+        if !(super::IS_APOLLO || super::IS_APOLLO_SERVER) {
             assert_eq!(super::APOLLO_IDENTITY, "");
             return;
         }
@@ -440,7 +472,11 @@ mod tests {
             .expect("framed identity");
         // Every channel: the identity is the line `--version` prints.
         assert_eq!(line, super::version_line());
-        assert!(line.starts_with(&format!("apollo {} (herdr ", super::APOLLO_VERSION)));
+        assert!(line.starts_with(&format!(
+            "{} {} (herdr ",
+            env!("CARGO_BIN_NAME"),
+            super::APOLLO_VERSION
+        )));
     }
 
     use std::ffi::OsString;
@@ -664,6 +700,92 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn companion_selection_validates_file_data_not_invocation() {
+        if !super::IS_APOLLO {
+            return;
+        }
+        use std::io::Read;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = temp_root("companion-selection");
+        let real_dir = bin_dir(&root, "real");
+        let client = real_dir.join("apollo");
+        let sibling = real_dir.join("apollo-server");
+        let alias = root.join("launcher");
+        script(&client, "exit 1");
+        symlink(&client, &alias).unwrap();
+        script(&root.join("apollo-server"), "exit 1");
+        assert_eq!(super::sibling_server(&alias).unwrap(), None);
+        let mut header = vec![0; 4096];
+        std::fs::File::open(std::env::current_exe().unwrap())
+            .unwrap()
+            .read_exact(&mut header)
+            .unwrap();
+        let record = super::APOLLO_IDENTITY.replacen("=apollo ", "=apollo-server ", 1);
+        let mut body = header.clone();
+        body.resize(super::SCAN_CHUNK - 3, 0x7f);
+        body.extend_from_slice(record.as_bytes());
+        std::fs::write(&sibling, &body).unwrap();
+        std::fs::set_permissions(&sibling, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            super::sibling_server(&alias).unwrap(),
+            Some(sibling.canonicalize().unwrap())
+        );
+        std::fs::set_permissions(&sibling, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let rejected = || {
+            let err = super::sibling_server(&alias).unwrap_err();
+            assert!(
+                err.to_string().contains("invalid apollo-server companion"),
+                "{err}"
+            );
+        };
+        rejected();
+        std::fs::set_permissions(&sibling, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for invalid in [
+            super::APOLLO_IDENTITY.to_string(),
+            record.replacen(super::APOLLO_VERSION, "9.9.9", 1),
+            record.replacen(env!("APOLLO_BUILD_COMMIT"), "other-build", 1),
+            record.trim_end_matches('\0').to_string(),
+            format!("{record}{record}"),
+            format!("{record}\0APOLLO_IDENTITY=truncated"),
+        ] {
+            std::fs::write(&sibling, [header.as_slice(), invalid.as_bytes()].concat()).unwrap();
+            let error = super::sibling_server(&alias).unwrap_err().to_string();
+            let expected = super::version_line().replacen("apollo ", "apollo-server ", 1);
+            assert!(error.contains(&expected), "{error}");
+            assert!(!error.contains('\0'), "{error:?}");
+        }
+        // Valid Mach-O magic with an unsupported CPU cannot match any local target.
+        std::fs::write(
+            &sibling,
+            [&b"\xcf\xfa\xed\xfe\0\0\0\0"[..], record.as_bytes()].concat(),
+        )
+        .unwrap();
+        rejected();
+        let file = std::fs::File::create(&sibling).unwrap();
+        use std::io::Write;
+        (&file).write_all(&body).unwrap();
+        file.set_len(super::MAX_SCANNED_BINARY_BYTES + 1).unwrap();
+        drop(file);
+        rejected();
+        std::fs::remove_file(&sibling).unwrap();
+        for target in [&client, &root.join("dangling")] {
+            symlink(target, &sibling).unwrap();
+            rejected();
+            std::fs::remove_file(&sibling).unwrap();
+        }
+        std::fs::hard_link(&client, &sibling).unwrap();
+        rejected();
+        std::fs::remove_file(&sibling).unwrap();
+        std::fs::copy(&client, &sibling).unwrap();
+        rejected();
+        std::fs::remove_file(&sibling).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        rejected();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// The marker is found by a streaming scan, also across chunk edges.
     #[test]
     fn apollo_marker_is_found_by_streaming_scan() {
@@ -688,13 +810,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// Only the apollo binary carries the marker bytes.
+    /// Both branded roles are ineligible remote overrides, even when renamed.
     #[test]
-    fn only_the_apollo_binary_carries_the_marker() {
+    fn only_branded_binaries_carry_the_marker() {
         let exe = std::env::current_exe().unwrap();
         assert_eq!(
             super::contains_apollo_marker(&exe).unwrap(),
-            super::IS_APOLLO
+            super::IS_APOLLO || super::IS_APOLLO_SERVER
         );
     }
 
@@ -898,7 +1020,8 @@ mod tests {
     fn version_line_names_herdr_base() {
         let line = super::version_line();
         let base = format!(
-            "apollo {} (herdr {} ",
+            "{} {} (herdr {} ",
+            env!("CARGO_BIN_NAME"),
             super::APOLLO_VERSION,
             crate::build_info::version()
         );

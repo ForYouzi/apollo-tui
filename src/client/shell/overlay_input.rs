@@ -354,6 +354,17 @@ impl ClientShellState {
     }
 
     pub(super) fn workspace_action_id(&self) -> Option<String> {
+        if self.tree_selecting() {
+            return self.tree.selected.as_ref().and_then(|id| match &id.target {
+                ClientNavigatorTarget::Workspace {
+                    endpoint_id,
+                    workspace_id,
+                } if id.current(self) && endpoint_id == &self.active_endpoint_id => {
+                    Some(workspace_id.clone())
+                }
+                _ => None,
+            });
+        }
         self.navigate_workspace_id
             .as_ref()
             .filter(|target| {
@@ -384,7 +395,7 @@ impl ClientShellState {
             .map(crate::workspace::derive_label_from_cwd)
             .unwrap_or_else(|| "workspace".to_owned());
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            palette: None,
+            origin: None,
             title: "new workspace",
             input: TextEditor::new(&suggested_name, true),
             target: ClientRenameTarget::NewWorkspace {
@@ -410,7 +421,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            palette: None,
+            origin: None,
             title: "rename workspace",
             input: TextEditor::new(&workspace.label, false),
             target: ClientRenameTarget::Workspace { workspace_id },
@@ -421,7 +432,11 @@ impl ClientShellState {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
         };
-        let Some(workspace_id) = snapshot.focused_workspace_id.clone() else {
+        let Some(workspace_id) = (if self.tree_selecting() {
+            self.workspace_action_id()
+        } else {
+            snapshot.focused_workspace_id.clone()
+        }) else {
             return;
         };
         let default_name = (snapshot
@@ -432,7 +447,7 @@ impl ClientShellState {
             + 1)
         .to_string();
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            palette: None,
+            origin: None,
             title: "new tab",
             input: TextEditor::new(&default_name, true),
             target: ClientRenameTarget::NewTab {
@@ -453,7 +468,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            palette: None,
+            origin: None,
             title: "rename tab",
             input: TextEditor::new(&tab.label, false),
             target: ClientRenameTarget::Tab {
@@ -475,7 +490,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            palette: None,
+            origin: None,
             title: "rename pane",
             input: TextEditor::new(
                 pane.label.as_deref().unwrap_or_default(),
@@ -501,7 +516,9 @@ impl ClientShellState {
                 true
             }
             Some(ClientShellOverlay::Rename(rename)) => {
-                rename.input.insert(text);
+                if !rename.saving_agent() {
+                    rename.input.insert(text);
+                }
                 true
             }
             Some(ClientShellOverlay::Help(help)) if help.search_focused => {
@@ -966,10 +983,16 @@ impl ClientShellState {
             if key.code == KeyCode::Enter {
                 self.accept_close_confirmation(outcome);
             } else if key.code == KeyCode::Esc {
+                let from_tree = matches!(&self.overlay,Some(ClientShellOverlay::ConfirmClose(p)) if matches!(p.origin.as_ref(),Some(ActionOrigin::Tree(_))));
                 self.overlay = None;
-                self.mode = ClientShellMode::Navigate;
-                self.navigate_workspace_id = self.focused_navigation_target();
-                self.reveal_navigation_workspace = true;
+                if from_tree {
+                    self.mode = self.copy_or_terminal_mode();
+                    self.navigate_workspace_id = None;
+                } else {
+                    self.mode = ClientShellMode::Navigate;
+                    self.navigate_workspace_id = self.focused_navigation_target();
+                    self.reveal_navigation_workspace = true;
+                }
                 outcome.repaint = true;
             }
             return;
@@ -985,6 +1008,9 @@ impl ClientShellState {
         if key.code == KeyCode::Esc {
             self.overlay = None;
             outcome.repaint = true;
+            return;
+        }
+        if rename.saving_agent() {
             return;
         }
         if key
@@ -1010,25 +1036,37 @@ impl ClientShellState {
         }
     }
 
+    pub(super) fn reject_dialog_origin(
+        &mut self,
+        origin: Option<&ActionOrigin>,
+        reason: &'static str,
+    ) {
+        if matches!(origin, Some(ActionOrigin::Palette(_))) {
+            self.recover_palette(reason);
+        } else {
+            self.overlay = None;
+            self.receive_endpoint_unavailable(reason.into());
+        }
+    }
     pub(super) fn save_rename_overlay(&mut self, outcome: &mut ClientShellInput) {
         let Some(ClientShellOverlay::Rename(rename)) = self.overlay.take() else {
             return;
         };
-        if rename
-            .palette
-            .as_deref()
-            .is_some_and(|row| !self.palette_target_current(row))
-        {
-            self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette {
-                notice: Some("Target changed; select the command again"),
-                ..Default::default()
-            }));
-            self.navigator_frame.invalidate();
+        if matches!(rename.target, ClientRenameTarget::Agent(_)) {
+            self.submit_agent_rename(rename, outcome);
+            return;
+        }
+        if rename.origin.as_ref().is_some_and(|o| !o.current(self)) {
+            self.reject_dialog_origin(
+                rename.origin.as_ref(),
+                "Target changed; select the command again",
+            );
             outcome.repaint = true;
             return;
         }
         let trimmed = rename.input.trim();
         let method = match rename.target {
+            ClientRenameTarget::Agent(_) => unreachable!("handled above"),
             ClientRenameTarget::NewWorkspace {
                 source_workspace_id,
                 cwd,
@@ -1084,8 +1122,8 @@ impl ClientShellState {
         if let Some(method) = method {
             let start = outcome.actions.len();
             self.push_endpoint_method(method, outcome);
-            if let Some(row) = rename.palette {
-                self.qualify_palette_request(row, outcome, start);
+            if let Some(row) = rename.origin {
+                self.qualify_presented_request(row, outcome, start);
             }
         }
         outcome.repaint = true;
@@ -1179,11 +1217,7 @@ impl ClientShellState {
             return;
         };
         outcome.repaint = true;
-        if confirm
-            .palette
-            .as_deref()
-            .is_some_and(|r| !self.palette_target_current(r))
-        {
+        if confirm.origin.as_ref().is_some_and(|r| !r.current(self)) {
             self.receive_endpoint_unavailable("Close target changed".into());
             return;
         }
@@ -1226,8 +1260,8 @@ impl ClientShellState {
         };
         let start = outcome.actions.len();
         self.push_endpoint_method(method, outcome);
-        if let Some(row) = confirm.palette {
-            self.qualify_palette_request(row, outcome, start);
+        if let Some(row) = confirm.origin {
+            self.qualify_presented_request(row, outcome, start);
         }
     }
 
@@ -1314,7 +1348,7 @@ impl ClientShellState {
         };
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
-                palette: None,
+                origin: None,
                 workspace_id,
                 close_group: closes_group,
                 tab_target,

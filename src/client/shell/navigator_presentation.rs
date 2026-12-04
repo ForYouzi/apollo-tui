@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NavigatorStamp {
+    pub(crate) tree_target: Option<tree::TreeId>,
     pub(crate) boot_id: String,
     pub(crate) palette_command: Option<&'static str>,
     pub(crate) generation: u64,
@@ -81,7 +82,7 @@ impl ClientShellState {
     }
 
     pub(super) fn begin_navigator_frame(&mut self) -> Option<u64> {
-        if !self.navigator_guard_active() {
+        if !self.config.apollo_ui {
             return None;
         }
         self.navigator_frame.invalidate();
@@ -89,14 +90,14 @@ impl ClientShellState {
     }
 
     pub(crate) fn invalidate_navigator_presentation(&mut self) {
-        if self.navigator_guard_active() {
+        if self.config.apollo_ui {
             self.navigator_frame.invalidate();
         }
     }
 
     pub(crate) fn commit_navigator_frame(&mut self, sequence: Option<u64>) {
         self.navigator_frame.presented =
-            sequence == Some(self.navigator_frame.sequence) && self.navigator_guard_active();
+            sequence == Some(self.navigator_frame.sequence) && self.config.apollo_ui;
         if self.navigator_frame.presented {
             if let Some(ClientShellOverlay::CommandPalette(p)) = self.overlay.as_mut() {
                 if let Some((_, row)) = self
@@ -126,6 +127,7 @@ impl ClientShellState {
             return None;
         }
         Some(NavigatorStamp {
+            tree_target: None,
             palette_command: None,
             generation: endpoint.snapshot_generation?,
             boot_id: endpoint.snapshot.as_ref()?.boot_id.clone(),
@@ -190,6 +192,13 @@ impl ClientShellState {
         else {
             return false;
         };
+        if stamp
+            .tree_target
+            .as_ref()
+            .is_some_and(|id| !id.current(self) || id.target.endpoint() != endpoint_id)
+        {
+            return false;
+        }
         let supports = |name| endpoint.methods.as_ref().is_none_or(|m| m.contains(name));
         match target {
             Some(ClientEndpointFocusTarget::Pane(id)) => {

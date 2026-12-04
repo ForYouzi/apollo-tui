@@ -4,7 +4,7 @@
 
 ## apollo 是什么
 
-apollo 是原版 herdr 0.9.5 服务器的客户端。窗格、智能体、会话和服务器都还是 herdr 的；apollo 只改变你看到的东西：标签栏、可点击的链接，以及它报告给终端的目录。它从不运行自己的服务器，而是使用 `PATH` 上第一个自报为 herdr 的 `herdr`。
+apollo 是 herdr 0.9.5 的 tmux 风格客户端。可继续连接原版服务器，也可在客户端同目录安装匹配的 `apollo-server`，用于本地自动启动和在冷重启后恢复智能体名称。已有的兼容服务不会被替换。仅当同目录没有配套程序时才回退到 `PATH` 上的原版 `herdr`；SSH 仍使用原版 herdr。参见[安装](Install-zh-CN)。
 
 apollo 读取 herdr 的配置文件，在 macOS 和 Linux 上默认是 `~/.config/herdr/config.toml`（`HERDR_CONFIG_PATH` 可以覆盖它），并且只增加一个 `[apollo.ui]` 表。原版 herdr 会忽略 `[apollo]` 表，并把它报告为未知配置段。
 

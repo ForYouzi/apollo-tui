@@ -154,6 +154,9 @@ impl ClientShellState {
                     self.reveal_mobile_workspace = false;
                     self.mode = ClientShellMode::Navigate;
                     self.navigate_workspace_id = self.focused_navigation_target();
+                    if self.config.apollo_ui {
+                        self.start_tree_selector();
+                    }
                     self.reveal_navigation_workspace = true;
                     outcome.repaint = true;
                     return;
@@ -424,7 +427,7 @@ impl ClientShellState {
         self.pending_requests.insert(
             request_id.clone(),
             PendingEndpointRequest {
-                palette: None,
+                origin: None,
                 boot_id: snapshot.boot_id.clone(),
                 method_name,
                 confirmation_workspace_id,
@@ -501,6 +504,9 @@ impl ClientShellState {
         };
         let mut outcome = ClientShellInput::default();
         if self.push_endpoint_method_with_kind(method, PendingEndpointKind::Generic, &mut outcome) {
+            if let Some(id) = expected.and_then(|s| s.tree_target.clone()) {
+                self.pin_tree_request(id, &mut outcome, 0);
+            }
             if let Some((id, t)) = qualified {
                 self.qualify_activation_request(id, t, &mut outcome);
             }
@@ -539,7 +545,7 @@ impl ClientShellState {
             return (false, Vec::new());
         };
         let owns_dialog = self
-            .palette_dialog_request
+            .command_dialog_request
             .take_if(|id| id == request_id)
             .is_some()
             && self.overlay.is_none()
@@ -551,13 +557,13 @@ impl ClientShellState {
                 .as_deref()
                 .is_none_or(|snapshot| snapshot.boot_id != boot_id)
         {
-            let repaint = pending.palette.is_some()
+            let repaint = pending.origin.is_some()
                 && self.receive_endpoint_unavailable(
                     "Ignoring a response from a previous endpoint".into(),
                 );
             return (repaint, Vec::new());
         }
-        if let Some(row) = pending.palette.as_deref() {
+        if let Some(ActionOrigin::Palette(row)) = pending.origin.as_ref() {
             if result.is_ok()
                 && !matches!(
                     pending.kind,
@@ -590,7 +596,8 @@ impl ClientShellState {
                 self.pending_workspace_highlight = None;
             }
             let code = error.code.as_deref().unwrap_or("invalid_response");
-            if (pending.palette.is_some() && code != "confirmation_required")
+            if (pending.origin.is_some()
+                && (code != "confirmation_required" || pending.confirmation_workspace_id.is_none()))
                 || !matches!(
                     code,
                     "confirmation_required" | "stale_content" | "stale_target"
@@ -693,11 +700,11 @@ impl ClientShellState {
                 return (repaint, outcome.actions);
             }
             PendingEndpointKind::CopyLink(target) => {
-                if let Some(row) = pending.palette {
+                if let Some(ActionOrigin::Palette(row)) = pending.origin.as_ref() {
                     let completed = self.complete_displayed_copy_link(target, result, true);
                     if !completed.0 && self.copy_mode.as_ref().is_some_and(|c| c.link_open_latched)
                     {
-                        self.record_palette_success(&row);
+                        self.record_palette_success(row);
                     } else {
                         self.receive_endpoint_unavailable(
                             "No current web link at the copy cursor".into(),
@@ -918,8 +925,8 @@ impl ClientShellState {
                         | PendingEndpointKind::PrepareWorktreeRemove { .. }
                 );
                 let prepared = preparing && result.is_ok();
-                if let Some(row) = pending.palette.as_deref() {
-                    if preparing && (!owns_dialog || !self.palette_target_current(row)) {
+                if let Some(row) = pending.origin.as_ref() {
+                    if preparing && (!owns_dialog || !row.current(self)) {
                         if result.is_ok() {
                             self.receive_endpoint_unavailable(
                                 "Worktree preparation is no longer current; open it again".into(),
@@ -931,22 +938,48 @@ impl ClientShellState {
                         && self
                             .overlay
                             .as_mut()
-                            .and_then(ClientShellOverlay::worktree_palette_mut)
-                            .and_then(|origin| origin.as_deref())
-                            .is_none_or(|p| p.submission_id.as_deref() != Some(request_id))
+                            .and_then(ClientShellOverlay::worktree_origin_mut)
+                            .and_then(|origin| origin.as_ref())
+                            .is_none_or(|p| p.submission_id() != Some(request_id))
                     {
                         // The operation may have succeeded. Its old dialog no longer owns
                         // dismissal, inline error state, force confirmation, or follow-up focus.
                         return (true, Vec::new());
                     }
                 }
+                if !preparing {
+                    if let Some(origin @ ActionOrigin::Tree(_)) = pending.origin.as_ref() {
+                        let current = match (&kind, &result) {
+                            (
+                                PendingEndpointKind::WorktreeRemove { .. },
+                                Ok(crate::api::schema::ResponseResult::WorktreeRemoved {
+                                    workspace_id,
+                                    ..
+                                }),
+                            ) => origin.removal_result_current(self, workspace_id),
+                            _ => origin.current(self),
+                        };
+                        if !current {
+                            self.overlay = None;
+                            self.receive_endpoint_unavailable(
+                                "Worktree target changed; ignoring stale result".into(),
+                            );
+                            return (true, Vec::new());
+                        }
+                    }
+                }
                 let repaint = self.handle_worktree_endpoint_result(kind, result, &mut outcome);
+                if !preparing && !outcome.actions.is_empty() {
+                    if let Some(origin @ ActionOrigin::Tree(_)) = pending.origin.as_ref() {
+                        self.qualify_presented_request(origin.clone(), &mut outcome, 0);
+                    }
+                }
                 if prepared {
                     if let (Some(row), Some(origin)) = (
-                        pending.palette,
+                        pending.origin,
                         self.overlay
                             .as_mut()
-                            .and_then(ClientShellOverlay::worktree_palette_mut),
+                            .and_then(ClientShellOverlay::worktree_origin_mut),
                     ) {
                         *origin = Some(row);
                     }
@@ -962,9 +995,9 @@ impl ClientShellState {
                     && pending.confirmation_workspace_id.is_some() =>
             {
                 if pending
-                    .palette
-                    .as_deref()
-                    .is_some_and(|r| !owns_dialog || !self.palette_target_current(r))
+                    .origin
+                    .as_ref()
+                    .is_some_and(|r| !owns_dialog || !r.current(self))
                 {
                     self.receive_endpoint_unavailable(
                         "Close confirmation is no longer current; request it again".into(),
@@ -974,7 +1007,7 @@ impl ClientShellState {
                 if let Some(workspace_id) = pending.confirmation_workspace_id {
                     self.open_confirm_close_overlay(workspace_id);
                     if let Some(ClientShellOverlay::ConfirmClose(prompt)) = self.overlay.as_mut() {
-                        prompt.palette = pending.palette;
+                        prompt.origin = pending.origin;
                     }
                 }
                 true
@@ -1166,7 +1199,11 @@ impl ClientShellState {
             }
             KeybindAction::NewTab if !self.config.prompt_new_tab_name => {
                 Some(Method::TabCreate(TabCreateParams {
-                    workspace_id: Some(focused_workspace),
+                    workspace_id: if self.tree_selecting() {
+                        self.workspace_action_id()
+                    } else {
+                        Some(focused_workspace)
+                    },
                     cwd: None,
                     focus: true,
                     label: None,

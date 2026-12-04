@@ -102,7 +102,7 @@ fn async_palette_continuations_respect_intervening_input_and_new_dialogs() {
                 }
                 "confirm" => {
                     assert!(
-                        matches!(&shell.overlay,Some(ClientShellOverlay::ConfirmClose(p)) if p.palette.is_none() && p.workspace_id=="ws_1")
+                        matches!(&shell.overlay,Some(ClientShellOverlay::ConfirmClose(p)) if p.origin.is_none() && p.workspace_id=="ws_1")
                     );
                 }
                 _ => {
@@ -125,12 +125,6 @@ fn async_palette_continuations_respect_intervening_input_and_new_dialogs() {
 fn disabled_commands_show_the_concrete_reason_before_and_after_enter() {
     for (query, reason, setup) in [
         ("next agent", "no available target", "normal"),
-        ("next agent", "no available target", "multi"),
-        (
-            "next workspace",
-            "target unavailable",
-            "remote without focus",
-        ),
         ("switch tab · 1", "target unavailable", "unsupported"),
         ("new worktree", "requires a repository parent", "linked"),
         ("test custom", "no unique endpoint command", "ambiguous"),
@@ -152,7 +146,7 @@ fn disabled_commands_show_the_concrete_reason_before_and_after_enter() {
             "expanded sidebar, no custom agent view",
             "custom view",
         ),
-        ("machine fold", "navigator machine header", "normal"),
+        ("machine fold", "no visible active machine header", "normal"),
         ("open cursor link", "copy mode, visible link", "normal"),
         ("last pane", "no previous pane", "multi"),
         ("move tab left", "no other tab", "multi"),
@@ -226,7 +220,7 @@ fn disabled_commands_show_the_concrete_reason_before_and_after_enter() {
         if setup == "collapsed" {
             shell.sidebar_collapsed = true;
         }
-        if matches!(setup, "multi" | "remote without focus") {
+        if setup == "multi" {
             let profile = SavedSshEndpoint {
                 id: crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef")
                     .unwrap(),
@@ -239,9 +233,6 @@ fn disabled_commands_show_the_concrete_reason_before_and_after_enter() {
             shell.set_endpoint_catalog(&[profile]);
             shell.set_endpoint_status(&id, ClientEndpointStatus::Online);
             shell.cache_endpoint_snapshot_inactive_for_generation(&id, 7, Box::new(snapshot()));
-            if setup == "remote without focus" {
-                shell.set_endpoint_methods_for(&id, Some(vec!["pane.focus".into()]));
-            }
             assert!(shell.multi_endpoint_active());
         }
         if setup == "unsupported" {
@@ -351,9 +342,10 @@ fn palette_escape_restores_origin_and_navigation_stops_at_presented_edges() {
             ("ctrl+p", "rename_workspace"),
             ("down", "rename_tab"),
             ("ctrl+n", "rename_pane"),
-            ("wheel down", "rename_pane"),
-            ("down", "rename_pane"),
-            ("up", "rename_tab"),
+            ("wheel down", "rename_agent"),
+            ("down", "rename_agent"),
+            ("up", "rename_pane"),
+            ("wheel up", "rename_tab"),
             ("wheel up", "rename_workspace"),
             ("wheel up", "rename_workspace"),
             ("ctrl+n", "rename_tab"),
@@ -646,6 +638,7 @@ fn a_refused_deferred_focus_does_not_replace_the_current_prompt() {
     shell.set_endpoint_methods(Some(vec![]));
     shell.handle_input_bytes(b"\x02Wmy draft");
     let stamp = NavigatorStamp {
+        tree_target: None,
         boot_id: "boot-1".into(),
         generation: 1,
         palette_command: Some("switch_tab"),

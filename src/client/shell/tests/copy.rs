@@ -2347,3 +2347,106 @@ fn command_palette_render_scale_profile() {
         }
     }
 }
+
+#[test]
+#[ignore = "manual Apollo sidebar composition and snapshot scaling profile"]
+fn apollo_tree_render_scale_profile() {
+    use std::{hint::black_box, time::Instant};
+
+    for background in [false, true] {
+        for count in [1_u16, 15] {
+            for hidden in [false, true] {
+                let mut config = Config::default();
+                config.ui.sidebar_start_collapsed = hidden;
+                config.ui.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
+                let mut state =
+                    ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+                let mut projection = if background {
+                    navigator_scale_snapshot(usize::from(count), 1, 1)
+                } else {
+                    navigator_scale_snapshot(1, 1, usize::from(count))
+                };
+                projection.agents = projection
+                    .panes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pane)| ClientShellAgent {
+                        pane_id: pane.pane_id.clone(),
+                        workspace_id: pane.workspace_id.clone(),
+                        tab_id: pane.tab_id.clone(),
+                        name: Some(format!("worker-{i}")),
+                        display_agent: None,
+                        agent: Some("pi".into()),
+                        title: None,
+                        terminal_title: Some(format!("building target {i}")),
+                        terminal_title_stripped: None,
+                        agent_status: AgentStatus::Working,
+                        state_change_seq: 1,
+                        state_labels: vec![],
+                        tokens: vec![],
+                        focused: pane.focused,
+                    })
+                    .collect();
+                state.set_snapshot(Box::new(projection.clone()));
+                let area = state.layout(106, 30).pane_surface;
+                let mut surface = surface();
+                let mut buf = Buffer::empty(Rect::new(0, 0, area.width, area.height));
+                let visible = if background { 1 } else { count };
+                let template = surface.panes[0].clone();
+                surface.panes.clear();
+                for i in 0..visible {
+                    let y = i * area.height / visible;
+                    let rect = Rect::new(0, y, area.width, (i + 1) * area.height / visible - y);
+                    buf.set_string(0, y, format!("work item {i} output"), Style::default());
+                    let mut p = template.clone();
+                    p.pane_id = projection.panes[usize::from(i)].pane_id.clone();
+                    p.rect = rect.into();
+                    p.inner_rect = rect.into();
+                    p.focused = i == 0;
+                    surface.panes.push(p);
+                }
+                surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buf, None, &[]);
+                state.set_pane_surface(surface.clone());
+                let first = state.compose(106, 30).expect("initial frame");
+                assert_eq!(
+                    frame_rows(&first).iter().any(|r| r.contains("worker-0")),
+                    !hidden
+                );
+                for update in [false, true] {
+                    let mut elapsed = std::time::Duration::ZERO;
+                    for i in 0..120 {
+                        let event = if update {
+                            projection.revision += 1;
+                            let agent = projection.agents.last_mut().expect("populated fixture");
+                            agent.agent_status = if i % 2 == 0 {
+                                AgentStatus::Blocked
+                            } else {
+                                AgentStatus::Working
+                            };
+                            agent.state_change_seq += 1;
+                            surface.projection_revision = projection.revision;
+                            surface.surface_revision += 1;
+                            Some((Box::new(projection.clone()), surface.clone()))
+                        } else {
+                            None
+                        };
+                        let start = Instant::now();
+                        if let Some((snapshot, frame)) = event {
+                            state.set_snapshot(snapshot);
+                            state.set_pane_surface(frame);
+                        }
+                        black_box(
+                            state
+                                .compose(106, 30)
+                                .expect("matching surface and snapshot"),
+                        );
+                        if i >= 20 {
+                            elapsed += start.elapsed();
+                        }
+                    }
+                    eprintln!("apollo_sidebar location={} panes={count} hidden={hidden} snapshot_update={update} us/frame={:.1}",if background {"workspaces"}else{"active"},elapsed.as_secs_f64()*10_000.0);
+                }
+            }
+        }
+    }
+}

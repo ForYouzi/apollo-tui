@@ -2,7 +2,7 @@
 # End-to-end acceptance: an apollo client against a stock herdr server.
 #
 #   scripts/apollo-accept.sh <apollo> [stock=/opt/homebrew/bin/herdr]
-#       [--local-only | --remote-only]
+#       [--local-only | --remote-only] [--apollo-server PATH]
 #
 # Everything runs under one fresh root $T (see apollo-env.sh): the inner
 # env (HOME, XDG_*, HERDR_CONFIG_PATH, sockets), an isolated tmux server at
@@ -20,7 +20,7 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 . "$HERE/apollo-env.sh"
 
 usage() {
-    echo "usage: $(basename "$0") <apollo> [stock-herdr] [--local-only|--remote-only]" >&2
+    echo "usage: $(basename "$0") <apollo> [stock-herdr] [--local-only|--remote-only] [--apollo-server PATH]" >&2
     exit 2
 }
 die() {
@@ -30,11 +30,19 @@ die() {
 
 APOLLO=
 STOCK=
+COMPANION=
 MODE=all
-for arg in "$@"; do
+while [ "$#" -gt 0 ]; do
+    arg=$1
+    shift
     case "$arg" in
         --local-only) MODE=local ;;
         --remote-only) MODE=remote ;;
+        --apollo-server)
+            [ "$#" -gt 0 ] && [ -z "$COMPANION" ] && [ -n "$1" ] || usage
+            COMPANION=$1
+            shift
+            ;;
         -h | --help) usage ;;
         -*) usage ;;
         *)
@@ -49,7 +57,12 @@ for arg in "$@"; do
     esac
 done
 [ -n "$APOLLO" ] || usage
-STOCK=${STOCK:-/opt/homebrew/bin/herdr}
+STOCK=${STOCK:-${APOLLO_STOCK_HERDR:-/opt/homebrew/bin/herdr}}
+if [ -n "$COMPANION" ]; then
+    [ -x "$COMPANION" ] && [ -f "$COMPANION" ] || die "companion is not executable: $COMPANION"
+    COMPANION=$(cd "$(dirname "$COMPANION")" && pwd -P)/$(basename "$COMPANION")
+    [ -n "$PYTHON_BIN" ] || die 'python3 is required for the cold-restart test'
+fi
 [ -x "$APOLLO" ] || die "not executable: $APOLLO"
 [ -x "$STOCK" ] || die "not executable: $STOCK"
 APOLLO=$(cd "$(dirname "$APOLLO")" && pwd -P)/$(basename "$APOLLO")
@@ -77,6 +90,14 @@ else
     LAUNCHD_NOTE="launchd herdr jobs=$(printf '%s' "$LAUNCHD0" | grep -c . || true)"
 fi
 ok 0 "sentinel HOME=$OUTER_HOME config.toml=${SENTINEL_SHA:0:12} mtime=$SENTINEL_MTIME; $LAUNCHD_NOTE"
+
+if [ -n "$COMPANION" ]; then
+    if "$PYTHON_BIN" -I "$HERE/apollo-cold-accept.py" "$T" "$STOCK_REAL" "$APOLLO" "$COMPANION" 2> >(sanitize >&2); then
+        ok cold 'stock control and companion passed the independent restart checks'
+    else
+        not_ok cold 'stock/companion restart comparison failed'
+    fi
+fi
 
 # --- fixture world under $T ------------------------------------------------
 RHOME="$T/rhome"
@@ -385,8 +406,8 @@ check_keyboard_link() {
 display_state() {
     local cols
     cols=$(tm display-message -p -t "$SESSION:$1" '#{pane_width}') || return 1
-    (set -o pipefail; cap "$1" | awk -F '│' -v cols="$cols" 'NF == 2 && $2 ~ /^ agents *([a-z]+) *$/ {
-        label=$2; sub(/^ agents */, "", label); sub(/ *$/, "", label); print cols-length($1) ":" label
+    (set -o pipefail; cap "$1" | awk -F '│' -v cols="$cols" 'NF == 2 && $2 ~ /^ spaces +(grouped|priority) *$/ {
+        label=$2; sub(/^ spaces +/, "", label); sub(/ *$/, "", label); print cols-length($1) ":" label
     }')
 }
 
@@ -660,6 +681,127 @@ check_presented_navigator() {
     close_window nav
 }
 
+tree_agent_names() {
+    (set -o pipefail; "$1" "$STOCK_REAL" agent list | "$PYTHON_BIN" -I -c '
+import json,sys
+print(sorted((a["pane_id"],a.get("name")) for a in json.load(sys.stdin)["result"]["agents"]))')
+}
+
+check_tree_agent_rename() {
+    local kind=$1 run=$2 child=$3 name label before_local before_remote
+    if [ "$kind" = remote ]; then
+        before_local=$(tree_agent_names apollo_env_run) && before_remote=$(tree_agent_names "$run") || return 1
+        tm send-keys -t "$SESSION:tree" r && wait_for tree 'verified Local' 5 || return 1
+        ! cap tree | grep -q 'esc cancel' || return 1
+        [ "$(tree_agent_names apollo_env_run)" = "$before_local" ] && [ "$(tree_agent_names "$run")" = "$before_remote" ] || return 1
+        ok rename 'remote: tree r explained why rename was unavailable and neither server changed'
+    else
+        window tree-observer "$APOLLO" && wait_for tree-observer 'ink-agent.*blocked' 10 || return 1
+        for name in tree-name ''; do
+            tm send-keys -t "$SESSION:tree" r && wait_for tree 'rename agent' 5 && wait_for tree 'esc cancel' 5 || return 1
+            tm send-keys -t "$SESSION:tree" C-c || return 1
+            if [ -n "$name" ]; then tm send-keys -t "$SESSION:tree" -l "$name" || return 1; fi
+            tm send-keys -t "$SESSION:tree" Enter || return 1
+            label=${name:-pi}
+            wait_for tree-observer "│[^│]* $label +blocked" 8 || return 1
+            (set -o pipefail; "$run" "$STOCK_REAL" agent get "$child" | "$PYTHON_BIN" -I -c '
+import json,sys
+a=json.load(sys.stdin)["result"]["agent"]
+sys.exit((a["pane_id"],a.get("name"),a["focused"]) != (sys.argv[1],sys.argv[2] or None,False))' "$child" "$name") || return 1
+            if [ -n "$name" ]; then
+                tm send-keys -t "$SESSION:tree" C-b w && wait_for tree '│>.*tree-alpha' 5 &&
+                    tm send-keys -t "$SESSION:tree" Down && wait_for tree "│>.* $label +blocked" 5 || return 1
+            fi
+        done
+        ok rename 'local: tree r renamed and cleared the nonfocused pane; stock and a second client agreed'
+    fi
+}
+
+check_tree_close_preview() {
+    local kind=$1 run=$2 workspace=$3 other=$4 deadline
+    tm send-keys -t "$SESSION:tree" C-b w && wait_for tree '│>.*tree-alpha' 5 &&
+        tm send-keys -t "$SESSION:tree" Down Down && wait_for tree '│>.*beta-edited' 5 &&
+        tm send-keys -t "$SESSION:tree" D && wait_for tree 'Close workspace[?]' 5 || return 1
+    if ! wait_for tree 'beta-edited — 1 pane' 3; then
+        tm send-keys -t "$SESSION:tree" Escape
+        return 1
+    fi
+    tm send-keys -t "$SESSION:tree" Enter || return 1
+    deadline=$(($(date +%s)+5))
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        if (set -o pipefail; "$run" "$STOCK_REAL" workspace list | "$PYTHON_BIN" -I -c '
+import json,sys
+ws={w["workspace_id"]: (w["label"],w["focused"]) for w in json.load(sys.stdin)["result"]["workspaces"]}
+sys.exit(ws.get(sys.argv[1]) != ("tree-alpha",True) or sys.argv[2] in ws)' "$workspace" "$other"); then
+            ok tree "$kind: D confirmed and closed only the displayed disposable workspace; stock kept the original focus"
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
+check_workspace_tree() {
+    local kind=$1 run=$2 workspace child other agent_label marker="tree-input-$1" deadline
+    shift 2
+    window tree "$APOLLO" "$@" || { not_ok tree "$kind: attach failed"; return; }
+    wait_for tree "$TAB_ROW_RE" 40 || { not_ok tree "$kind: no attached terminal"; close_window tree; return; }
+    workspace=$(set -o pipefail; "$run" "$STOCK_REAL" workspace create --label tree-alpha --cwd "$T/work" --focus |
+        "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["workspace"]["workspace_id"])') || { not_ok tree "$kind: first workspace fixture failed"; close_window tree; return; }
+    child=$(set -o pipefail; "$run" "$STOCK_REAL" tab create --workspace "$workspace" --label inspect --no-focus |
+        "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') || { not_ok tree "$kind: child pane fixture failed"; close_window tree; return; }
+    if ! "$run" "$STOCK_REAL" pane report-agent "$child" --source test --agent pi --state blocked >/dev/null ||
+        ! "$run" "$STOCK_REAL" agent rename "$child" ink-agent >/dev/null; then
+        not_ok tree "$kind: agent fixture failed"; close_window tree; return
+    fi
+    other=$(set -o pipefail; "$run" "$STOCK_REAL" workspace create --label tree-beta --cwd "$T/work" --no-focus |
+        "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["workspace"]["workspace_id"])') || { not_ok tree "$kind: second workspace fixture failed"; close_window tree; return; }
+    if ! wait_for tree 'tree-beta' 10 || ! wait_for tree 'ink-agent' 10 || ! (set -o pipefail; cap tree | awk -F '│' '
+        NF>1 {s=$NF; if(!a && index(s,"tree-alpha")) a=NR; if(!b && index(s,"tree-beta")) b=NR; if(!c && index(s,"ink-agent")) c=NR}
+        END {exit !(a && a<c && c<b)}'); then
+        not_ok tree "$kind: agent not between its workspace and the next workspace"; close_window tree; return
+    fi
+    tm send-keys -t "$SESSION:tree" C-b w; wait_for tree '│>.*tree-alpha' 5 || { not_ok tree "$kind: no presented workspace preview"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" Left
+    if ! wait_for tree 'tree-alpha.*1·blocked' 5 || cap tree | grep -q 'ink-agent'; then
+        not_ok tree "$kind: folding did not hide the agent and preserve its urgency"; close_window tree; return
+    fi
+    tm send-keys -t "$SESSION:tree" Right; wait_for tree 'ink-agent.*blocked' 5 || { not_ok tree "$kind: agent not restored after unfold"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" Down; wait_for tree '│>.*ink-agent' 5 || { not_ok tree "$kind: child was not visibly selected"; close_window tree; return; }
+    if ! check_tree_agent_rename "$kind" "$run" "$child"; then
+        not_ok rename "$kind: selected agent rename did not meet the stock and client checks"; close_window tree-observer; close_window tree; return
+    fi
+    if [ "$kind" = local ]; then close_window tree-observer; agent_label=pi; else agent_label=ink-agent; fi
+    tm send-keys -t "$SESSION:tree" C-b w; wait_for tree '│>.*tree-alpha' 5 || { not_ok tree "$kind: selector did not reopen after rename"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" Down; wait_for tree "│>.* $agent_label +blocked" 5 || { not_ok tree "$kind: child was not reselected after rename"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" Enter
+    if round_trip tree "$marker" >/dev/null && "$run" "$STOCK_REAL" pane wait-output "$child" --source visible --regex "(?m)^${marker}[ \t]*\r?$" --timeout 5000 >/dev/null; then
+        ok tree "$kind: folded branch kept blocked count and Enter sent input to the exact child pane"
+    else
+        not_ok tree "$kind: input did not reach the selected child"; close_window tree; return
+    fi
+    tm send-keys -t "$SESSION:tree" C-b w; wait_for tree '│>.*tree-alpha' 5 || { not_ok tree "$kind: selector did not reopen"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" Down Down; wait_for tree '│>.*tree-beta' 5 || { not_ok tree "$kind: could not preview other workspace"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" r; wait_for tree 'esc cancel' 5 || { not_ok tree "$kind: previewed workspace rename prompt did not open"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" C-c; tm send-keys -t "$SESSION:tree" -l 'beta-edited'; tm send-keys -t "$SESSION:tree" Enter
+    deadline=$(($(date +%s)+5))
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        if (set -o pipefail; "$run" "$STOCK_REAL" workspace list | "$PYTHON_BIN" -I -c '
+import json,sys
+ws = {w["workspace_id"]: (w["label"],w["focused"]) for w in json.load(sys.stdin)["result"]["workspaces"]}
+sys.exit(ws.get(sys.argv[1]) != ("tree-alpha",True) or ws.get(sys.argv[2]) != ("beta-edited",False))
+' "$workspace" "$other"); then
+            ok tree "$kind: r renamed only the previewed workspace and left focus on its original workspace"
+            check_tree_close_preview "$kind" "$run" "$workspace" "$other" || not_ok close "$kind: wrong workspace confirmation or stock retained the wrong workspace"
+            close_window tree; return
+        fi
+        sleep 0.1
+    done
+    not_ok tree "$kind: stock did not confirm the unfocused workspace rename"; close_window tree
+}
+
+if runs local; then check_workspace_tree local apollo_env_run; fi
+if runs remote; then check_workspace_tree remote remote_env_run --remote demo-host; fi
 if runs local; then check_keyboard_reorder local apollo_env_run; fi
 if runs remote; then check_keyboard_reorder remote remote_env_run --remote demo-host; fi
 if runs local; then check_presented_navigator local apollo_env_run; fi
@@ -714,12 +856,17 @@ assert key == 'ssh:' + profile and history['boot'] and history['entries'][0] == 
 PYRECENT
     close_window fold
     window fold "$APOLLO" || return 1
-    wait_for fold 'remote-reviewer' 30 || { echo 'new client did not see remote agent' >&2; return 1; }
-    tm send-keys -t "$SESSION:fold" C-b p && wait_for fold 'Recent · focus agent · remote-reviewer' 5 || { echo 'recent missing from newly attached client' >&2; return 1; }
+    # Remote metadata is visible before the restored endpoint accepts pane input.
+    wait_for fold '│ \*.*remote-reviewer' 30 &&
+        round_trip fold palette-restart-ready >/dev/null &&
+        remote_env_run "$STOCK_REAL" pane wait-output "$dest" --source visible --regex '(?m)^palette-restart-ready[ \t]*\r?$' --timeout 5000 >/dev/null ||
+        { echo 'new client did not restore input to the original remote pane' >&2; return 1; }
+    tm send-keys -t "$SESSION:fold" C-b p && wait_for fold 'Command palette' 5 || { echo 'palette did not open on the restored endpoint' >&2; return 1; }
+    wait_for fold 'Recent · focus agent · remote-reviewer' 5 || { echo 'open palette did not show the persisted remote recent' >&2; return 1; }
 }
 
 check_keyboard_machine_fold() {
-    local appdir catalog marker deadline actual want
+    local appdir catalog marker deadline actual want fold_pane total summary
     for appdir in herdr herdr-dev; do
         catalog="$AE_STATE_HOME/$appdir/client/endpoints.json"
         guard_path "$catalog"
@@ -728,9 +875,16 @@ check_keyboard_machine_fold() {
 {"version":1,"ssh":[{"id":"0123456789abcdef0123456789abcdef","label":"Demo online","target":"demo-host","session":"default","enabled":true},{"id":"fedcba9876543210fedcba9876543210","label":"Lab off","target":"offline-host","session":"default","enabled":false}]}
 CATALOG
     done
-    if ! remote_env_run "$STOCK_REAL" workspace create --label fold-child --cwd "$T/work" --no-focus >/dev/null; then
-        not_ok machine 'could not seed remote child'; return
-    fi
+    fold_pane=$(set -o pipefail; remote_env_run "$STOCK_REAL" workspace create --label fold-child --cwd "$T/work" --no-focus |
+        "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') || { not_ok machine 'could not seed remote child'; return; }
+    remote_env_run "$STOCK_REAL" pane report-agent "$fold_pane" --source test --agent pi --state blocked >/dev/null &&
+        remote_env_run "$STOCK_REAL" agent rename "$fold_pane" fold-blocker >/dev/null || { not_ok machine 'could not seed remote blocker'; return; }
+    total=$(set -o pipefail; remote_env_run "$STOCK_REAL" agent list | "$PYTHON_BIN" -I -c '
+import json,sys
+agents=json.load(sys.stdin)["result"]["agents"]
+assert any(a["pane_id"]==sys.argv[1] and a["agent_status"]=="blocked" for a in agents)
+print(len(agents))' "$fold_pane") || { not_ok machine 'stock did not confirm the remote blocker'; return; }
+    summary="$total agents · blocked"; [ "$total" -ne 1 ] || summary='1 agent · blocked'
     window fold "$APOLLO" || { not_ok machine 'federated window did not start'; return; }
     if ! wait_for fold 'fold-child' 30; then
         not_ok machine "remote child missing: $(screen_tail fold)"; close_window fold; return
@@ -754,6 +908,15 @@ CATALOG
             fi
             sleep 0.1
         done
+        if [ "$marker" = '▸' ]; then
+            if ! (set -o pipefail; cap fold | awk -F '│' -v summary="$summary" '
+                /▸ Demo online/ { row=NR }
+                row && NR==row+1 && index($NF,summary) { found=1 }
+                END {exit !found}'); then
+                not_ok machine "folded remote header did not report stock totals and urgency: $summary"; close_window fold; return
+            fi
+            ok machine "folded remote header kept stock totals and urgency: $summary"
+        fi
     done
     # shellcheck disable=SC2016 # The pane shell, not the harness, must expand $HOME.
     if [ "$(round_trip fold machine-still-local '$HOME' | sed -e $'s/\e\\]8;[^\e]*\e\\\\//g' -e 's/^ *//;s/ *$//')" = "machine-still-local $AE_HOME" ]; then

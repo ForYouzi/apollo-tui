@@ -9,6 +9,7 @@ mod agent_resume;
 mod agent_suspend_tests;
 pub(crate) mod agent_view;
 mod agents;
+pub(crate) use agents::valid_agent_name;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 mod api;
 #[cfg(test)]
@@ -82,7 +83,7 @@ impl AppPolicy {
         restore_session: true,
         persist_session: true,
         persist_plugin_registry: true,
-        background_updates: true,
+        background_updates: !cfg!(debug_assertions),
     };
 
     #[cfg(test)]
@@ -96,9 +97,7 @@ impl AppPolicy {
     #[cfg(unix)]
     pub(crate) const HANDOFF_REPLACEMENT: Self = Self {
         restore_session: false,
-        persist_session: true,
-        persist_plugin_registry: true,
-        background_updates: true,
+        ..Self::PRODUCTION
     };
 }
 
@@ -181,31 +180,13 @@ pub struct App {
 pub(crate) const APP_EVENT_CHANNEL_CAPACITY: usize = 256;
 pub(crate) const APP_EVENT_DRAIN_LIMIT: usize = 64;
 
-fn update_check_enabled_for(release: bool, background_updates: bool, check_enabled: bool) -> bool {
-    release && background_updates && check_enabled
-}
-
 fn background_update_check_enabled(background_updates: bool, check_enabled: bool) -> bool {
-    update_check_enabled_for(!cfg!(debug_assertions), background_updates, check_enabled)
-}
-
-/// apollo never checks for or installs a new binary of itself.
-fn binary_update_check_enabled_for(
-    apollo: bool,
-    release: bool,
-    background_updates: bool,
-    check_enabled: bool,
-) -> bool {
-    !apollo && update_check_enabled_for(release, background_updates, check_enabled)
+    background_updates && check_enabled
 }
 
 fn binary_update_check_enabled(background_updates: bool, check_enabled: bool) -> bool {
-    binary_update_check_enabled_for(
-        crate::brand::IS_APOLLO,
-        !cfg!(debug_assertions),
-        background_updates,
-        check_enabled,
-    )
+    !(crate::brand::IS_APOLLO || crate::brand::IS_APOLLO_SERVER)
+        && background_update_check_enabled(background_updates, check_enabled)
 }
 
 fn load_plugin_registry(
@@ -611,9 +592,7 @@ impl App {
 
         state.terminals = restored_terminals;
 
-        // Background auto-update is disabled for non-persistent test apps
-        // and in debug/test builds so local development never mutates the
-        // running binary out from under spawned test processes.
+        // The build policy keeps background checks off in debug builds.
         let version_check_enabled =
             binary_update_check_enabled(policy.background_updates, config.update.version_check);
         let manifest_check_enabled = background_update_check_enabled(
@@ -1101,19 +1080,83 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::sync::Mutex;
 
-    /// apollo never self-updates; agent-manifest checks stay on (G9).
+    // Exercise the real enabled policy without starting updater workers. The
+    // existing thread-local failure injection prevents any downloads or writes.
+    fn update_scheduler_app(enabled: bool) -> (App, Config) {
+        crate::thread_spawn::test_hook::fail_next_spawns(2);
+        let mut config = Config::default();
+        config.update.version_check = enabled;
+        config.update.manifest_check = enabled;
+        let (_, rx) = mpsc::unbounded_channel();
+        let app = App::new(
+            &config,
+            AppPolicy {
+                background_updates: true,
+                ..AppPolicy::TEST
+            },
+            None,
+            rx,
+            Default::default(),
+        );
+        crate::thread_spawn::test_hook::fail_next_spawns(0);
+        (app, config)
+    }
+
+    fn assert_update_schedules(app: &App, stage: &str) {
+        assert_eq!(
+            app.next_auto_update_check.is_some(),
+            env!("CARGO_BIN_NAME") == "herdr",
+            "{stage}: binary deadline"
+        );
+        assert!(
+            app.next_agent_manifest_update_check.is_some(),
+            "{stage}: manifest deadline"
+        );
+    }
+
     #[test]
-    fn apollo_turns_off_binary_update_checks_only() {
-        // release build, background updates on, both checks configured on
-        assert!(binary_update_check_enabled_for(false, true, true, true));
-        assert!(!binary_update_check_enabled_for(true, true, true, true));
-        assert!(update_check_enabled_for(true, true, true));
-        // config and policy still gate both
-        assert!(!binary_update_check_enabled_for(false, true, true, false));
-        assert!(!binary_update_check_enabled_for(false, true, false, true));
-        assert!(!binary_update_check_enabled_for(false, false, true, true));
-        assert!(!update_check_enabled_for(true, true, false));
-        assert!(!update_check_enabled_for(false, true, true));
+    fn release_update_scheduler_at_startup() {
+        let (app, _) = update_scheduler_app(true);
+        assert_update_schedules(&app, "startup");
+    }
+
+    #[test]
+    fn release_update_scheduler_on_reload() {
+        let (mut app, mut config) = update_scheduler_app(false);
+        assert!(
+            app.next_auto_update_check.is_none() && app.next_agent_manifest_update_check.is_none()
+        );
+        app.state.update_available = None;
+        config.update.version_check = true;
+        config.update.manifest_check = true;
+        app.apply_live_config(&config, &[], &[], false);
+        assert_update_schedules(&app, "reload");
+    }
+
+    #[test]
+    fn release_update_scheduler_on_timer() {
+        let (mut app, _) = update_scheduler_app(true);
+        app.state.update_available = None;
+        app.next_auto_update_check = None;
+        app.next_agent_manifest_update_check = None;
+        crate::thread_spawn::test_hook::fail_next_spawns(2);
+        app.run_auto_update_check();
+        app.run_agent_manifest_update_check();
+        crate::thread_spawn::test_hook::fail_next_spawns(0);
+        assert_update_schedules(&app, "timer");
+    }
+
+    #[test]
+    fn background_updates_require_an_enabled_build_policy_and_config() {
+        assert_eq!(
+            AppPolicy::PRODUCTION.background_updates,
+            !cfg!(debug_assertions)
+        );
+        const { assert!(!AppPolicy::TEST.background_updates) };
+        assert!(!background_update_check_enabled(true, false));
+        assert!(!background_update_check_enabled(false, true));
+        assert!(!binary_update_check_enabled(true, false));
+        assert!(!binary_update_check_enabled(false, true));
     }
 
     fn test_app() -> App {

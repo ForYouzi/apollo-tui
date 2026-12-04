@@ -1550,3 +1550,50 @@ fn palette_ambiguity_checks_do_not_change_stock_manifest_id_dispatch() {
         assert_eq!(out.actions.len(), usize::from(!apollo));
     }
 }
+
+#[test]
+fn rename_agent_chip_tracks_effective_startup_and_reloaded_bindings() {
+    let configured = |key: &str, extra: &str| {
+        crate::config::config_with_apollo_for_test(&format!(
+            "[apollo.ui]\nrename_agent_key={key:?}\n{extra}"
+        ))
+    };
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
+        &configured("prefix+A", ""),
+        true,
+    ));
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
+    let chip = |s: &ClientShellState| {
+        s.palette_rows(&Default::default())
+            .into_iter()
+            .find(|r| r.id == "rename_agent")
+            .expect("rename command always present")
+            .keys
+    };
+    assert_eq!(chip(&shell), "prefix+shift+a");
+    for (key, extra, expected) in [
+        ("", "", ""),
+        ("ctrl+q", "", "prefix+a"),
+        ("prefix+a", "command_palette_key='prefix+a'", ""),
+        ("prefix+f12", "[keys]\nsettings='prefix+f12'", ""),
+        ("prefix+1", "[keys]\nswitch_tab='prefix+1..9'", ""),
+        (
+            "prefix+a",
+            "[[keys.command]]\nkey='prefix+a'\ncommand='test-command'\ntype='shell'",
+            "",
+        ),
+    ] {
+        let config = configured(key, extra);
+        assert_eq!(
+            config
+                .apollo
+                .ui
+                .diagnostics()
+                .iter()
+                .any(|d| d.contains("rename_agent_key")),
+            key == "ctrl+q"
+        );
+        shell.config.apply_live_config(&config, &[], &[]);
+        assert_eq!(chip(&shell), expected, "{key} {extra}");
+    }
+}

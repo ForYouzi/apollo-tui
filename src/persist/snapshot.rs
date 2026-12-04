@@ -103,6 +103,12 @@ pub struct PaneSnapshot {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "read_unmanaged_alias",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub unmanaged_alias: Option<crate::terminal::state::UnmanagedAlias>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_agent_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +117,27 @@ pub struct PaneSnapshot {
     pub agent_resume: Option<PaneAgentResumeSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_argv: Option<Vec<String>>,
+}
+
+// A corrupt extension must not discard the pane, nor silently turn a bad
+// native reference into a weaker kind-only claim. Stock ignores it entirely.
+fn read_unmanaged_alias<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::terminal::state::UnmanagedAlias>, D::Error> {
+    if !crate::brand::IS_APOLLO_SERVER {
+        serde::de::IgnoredAny::deserialize(d)?;
+        return Ok(None);
+    }
+    let value = serde_json::Value::deserialize(d)?;
+    if value
+        .get("session_ref")
+        .is_some_and(serde_json::Value::is_null)
+    {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value(value)
+        .ok()
+        .and_then(crate::terminal::state::UnmanagedAlias::validated))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -384,6 +411,7 @@ fn capture_tab(
                 cwd,
                 label,
                 agent_name,
+                unmanaged_alias: terminal.and_then(crate::terminal::TerminalState::unmanaged_alias),
                 managed_agent_kind,
                 agent_session,
                 agent_resume,
@@ -405,6 +433,17 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     use sha2::{Digest, Sha256};
 
     let mut value = serde_json::to_value(snapshot).ok()?;
+    // Hash only the v3 fields a stock reader sees. The companion may save
+    // private ownership alongside them, but history must still match there.
+    if crate::brand::IS_APOLLO_SERVER {
+        for workspace in value["workspaces"].as_array_mut()? {
+            for tab in workspace["tabs"].as_array_mut()? {
+                for pane in tab["panes"].as_object_mut()?.values_mut() {
+                    pane.as_object_mut()?.remove("unmanaged_alias");
+                }
+            }
+        }
+    }
     // Sets serialize as arrays; normalize their order as well as JSON object keys.
     let mut collapsed: Vec<_> = snapshot.collapsed_space_keys.iter().collect();
     collapsed.sort_unstable();
@@ -595,6 +634,41 @@ mod tests {
     }
 
     #[test]
+    fn alias_snapshot_records_actual_owner_and_exact_ref_only_on_fork_server() {
+        let mut state = state_with_workspaces(&["owner"]);
+        let root = state.workspaces[0].tabs[0].root_pane;
+        let terminal = state.terminals.values_mut().next().unwrap();
+        terminal.set_detected_agent_process_at(
+            crate::detect::Agent::Pi,
+            std::time::Instant::now(),
+            true,
+        );
+        terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:pi".into(),
+                "pi".into(),
+                crate::agent_resume::AgentSessionRef::id("Session-42"),
+                Some(1),
+                Some("new".into()),
+            )
+            .unwrap();
+        terminal.set_agent_name("reviewer".into());
+        let snapshot = capture_from_state(&state);
+        assert_eq!(snapshot.version, 3);
+        let pane =
+            serde_json::to_value(&snapshot.workspaces[0].tabs[0].panes[&root.raw()]).unwrap();
+        assert_eq!(pane["agent_name"], "reviewer");
+        if crate::brand::IS_APOLLO_SERVER {
+            assert_eq!(
+                pane["unmanaged_alias"],
+                serde_json::json!({"name":"reviewer", "owner":"pi", "session_ref":{"kind":"id", "value":"Session-42"}})
+            );
+        } else {
+            assert!(pane.get("unmanaged_alias").is_none());
+        }
+    }
+
+    #[test]
     fn managed_agent_snapshot_omits_pending_and_persists_active_ownership() {
         let mut state = state_with_workspaces(&["managed-snapshot"]);
         let root = state.workspaces[0].tabs[0].root_pane;
@@ -703,6 +777,7 @@ mod tests {
                 cwd: PathBuf::from("/home/can/Projects/herdr"),
                 label: None,
                 agent_name: None,
+                unmanaged_alias: None,
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
@@ -715,6 +790,7 @@ mod tests {
                 cwd: PathBuf::from("/home/can/Projects/website"),
                 label: Some("website".into()),
                 agent_name: None,
+                unmanaged_alias: None,
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
@@ -1401,6 +1477,7 @@ mod tests {
                 cwd: PathBuf::from("/tmp/this-directory-does-not-exist-for-herdr-test"),
                 label: None,
                 agent_name: None,
+                unmanaged_alias: None,
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
@@ -1415,6 +1492,7 @@ mod tests {
                     .unwrap_or_else(|_| PathBuf::from("/tmp")),
                 label: None,
                 agent_name: None,
+                unmanaged_alias: None,
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,

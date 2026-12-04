@@ -2,33 +2,48 @@
 
 [简体中文](Install-zh-CN)
 
-## Requirements
+## Choose a runtime
 
-apollo needs herdr 0.9.5 on your `PATH`. When no server is running, apollo starts `herdr server` from the first `herdr` on `PATH` that reports itself as herdr; it never runs a server of its own. With no herdr there, it stops with `apollo is a herdr client; install herdr (https://herdr.dev) to start a server`.
+The `apollo` client works with a stock herdr 0.9.5 server or the optional local `apollo-server`. It attaches to a compatible listener first, even if its build is older than the installed pair. Installing the pair does not migrate a running session. An incompatible listener is not taken over.
 
-apollo runs on macOS (Apple silicon and Intel) and Linux (x86_64 and arm64).
+For local autostart, install the matching `apollo-server` beside the actual client executable. Only a missing sibling falls back to `herdr server` from `PATH`; an invalid or mismatched sibling is an error. For a client-only install, put just `apollo` in a separate directory and keep stock herdr 0.9.5 on `PATH` if you want to autostart. [Remote](Remote) uses stock herdr and never deploys the companion.
 
 ## Download
 
-Download the zip for your platform from [GitHub Releases](https://github.com/ForYouzi/apollo-tui/releases), unzip it and put `apollo` on your `PATH`:
+Download `SHA256SUMS` and one zip from the same [GitHub release](https://github.com/ForYouzi/apollo-tui/releases):
 
-- `apollo-<version>-macos-aarch64.zip`
-- `apollo-<version>-macos-x86_64.zip`
-- `apollo-<version>-linux-x86_64.zip`
-- `apollo-<version>-linux-aarch64.zip`
+- `apollo-<version>-macos-aarch64.zip` for Apple silicon
+- `apollo-<version>-macos-x86_64.zip` for Intel Macs
+- `apollo-<version>-linux-x86_64.zip` for x86_64 Linux
+- `apollo-<version>-linux-aarch64.zip` for arm64 Linux
 
-Each zip holds only the `apollo` binary. There is no Windows build. Tags named `apollo-v<version>-preview.<n>` are published as pre-releases.
+There is no Windows release zip. Tags named `apollo-v<version>-preview.<n>` are pre-releases.
 
-## Verify
+## Verify and install
 
-Each release has a `SHA256SUMS` file. Check your download with:
+In the download directory, verify before extracting:
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
-`apollo --version` prints apollo's version, the herdr version it is built on and the build commit, for example `apollo 0.1.0 (herdr 0.9.5 <commit>)`.
+Continue only if the command succeeds and the zip you chose is listed as `OK`. Use a new directory, never an old installation. For example, on Apple silicon:
 
-## Updates
+```sh
+mkdir apollo-0.1.1 && unzip apollo-0.1.1-macos-aarch64.zip -d apollo-0.1.1
+./apollo-0.1.1/apollo --version
+./apollo-0.1.1/apollo-server --version
+```
 
-apollo never updates itself. `apollo update` and `apollo channel set` change nothing and print `apollo updates come from GitHub Releases`. Download a new release to update apollo; update herdr the way you installed it.
+The zip contains exactly two top-level executables. Expect `apollo 0.1.1 (herdr 0.9.5 <commit>)` and `apollo-server 0.1.1 (herdr 0.9.5 <commit>)` with the same commit. Put the verified directory on `PATH`; keep the files together and do not mix builds. Neither program self-updates. Keep the old directory for rollback.
+
+## Start a separate session
+
+Choose an unused session name in place of `NAME`. Run `apollo-server --session NAME server` in one terminal and `apollo --session NAME` in another. This starts a separate listener without disturbing a stock session. Without an explicit start, `apollo --session NAME` follows the local selection rules above.
+
+## Switch or roll back
+
+- Save work inside every pane. From a separate terminal, use `apollo session list --json` to check the exact name, `running` flag and `session_dir`. Back up `session.json` and `session-history.json` if present from that directory to a private directory outside the session. Keep a copy of the active config and the previous release. Do not copy sockets. A snapshot is not a backup of live processes or conversations.
+- When everyone using that session is ready, run `apollo --session NAME server stop`. This ends the named session’s panes and live processes, including agents. Wait for `running: false` in the session list; don’t remove sockets or overwrite running executables. Back up the final snapshot and history separately before another server opens them.
+- Switch `PATH` to the pristine, verified pair and start `apollo-server --session NAME server`. In another terminal, attach with `apollo --session NAME`. Other sessions need not be stopped.
+- To roll back, save work, stop the same named listener again and keep its final files. Use the previous matching pair or explicitly start stock 0.9.5 with `herdr --session NAME server`. Stock can read the v3 snapshot but a stock save may discard optional alias evidence. If you need the earlier state, restore the matching backed-up snapshot and history while the listener is stopped; doing so replaces changes made since the backup.

@@ -33,6 +33,7 @@ bold = true
 | --- | --- | --- |
 | `sidebar_side` | 桌面侧边栏的位置：`"right"` 或 `"left"`。无效值会触发警告并回退到右侧；原版 herdr 仍在左侧显示侧边栏。 | `"right"` |
 | `host_hyperlinks` | `"without_mouse_capture"` 只在鼠标捕获关闭时把链接发给终端；`"always"` 在开着鼠标捕获时也发送 | `"without_mouse_capture"` |
+| `rename_agent_key` | 为智能体重命名的前缀快捷键。空字符串只禁用快捷键；无效组合会触发警告并回退到默认值。已占用的快捷键和命令面板快捷键优先。 | `"prefix+a"` |
 | `command_palette_key` | 命令面板的前缀快捷键。空字符串会禁用它；无效的快捷键会触发警告并回退到默认值。 | `"prefix+p"` |
 | `link_detect` | `"off"`、`"urls"`，或 `"urls_and_paths"`（网址以及本机上存在的文件路径） | `"off"` |
 | `host_cwd` | `"off"`，或 `"osc7"`：报告聚焦的本地窗格的目录（macOS 和 Linux） | `"off"` |

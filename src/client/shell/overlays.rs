@@ -638,7 +638,7 @@ fn render_onboarding_overlay(
     })
 }
 
-fn render_rename_overlay(
+pub(in crate::client::shell) fn render_rename_overlay(
     b: &mut Buffer,
     v: &ClientRenameOverlay,
     p: &Palette,
@@ -656,6 +656,23 @@ fn render_rename_overlay(
             .bg(p.panel_bg)
             .add_modifier(Modifier::BOLD),
     );
+    if let ClientRenameTarget::Agent(e) = &v.target {
+        let msg = e.error.as_deref().unwrap_or(if e.saving() {
+            "Saving…"
+        } else {
+            "Empty name clears the label"
+        });
+        put_text(
+            b,
+            i.x,
+            i.y + 1,
+            i.width,
+            msg,
+            Style::default()
+                .fg(if e.error.is_some() { p.red } else { p.text })
+                .bg(p.panel_bg),
+        );
+    }
     let input = Rect::new(i.x, i.y + 2, i.width, 1);
     b.set_style(input, Style::default().fg(p.text).bg(p.surface0));
     let cursor = text_editor::render(

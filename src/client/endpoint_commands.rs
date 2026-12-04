@@ -13,6 +13,7 @@ const ENDPOINT_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RETIRED_REQUESTS_PER_ENDPOINT: usize = 128;
 
 struct QueuedCommand {
+    guarded: bool,
     generation: u64,
     boot_id: String,
     request: Box<Request>,
@@ -75,12 +76,14 @@ impl EndpointCommands {
         generation: u64,
         boot_id: String,
         request: Box<Request>,
+        guarded: bool,
     ) {
         self.lanes
             .entry(endpoint_id)
             .or_default()
             .queued
             .push_back(QueuedCommand {
+                guarded,
                 generation,
                 boot_id,
                 request,
@@ -91,6 +94,7 @@ impl EndpointCommands {
         &mut self,
         endpoint_id: &ClientEndpointId,
         endpoints: &mut EndpointRegistry,
+        shell: Option<&super::shell::ClientShellState>,
     ) -> Vec<String> {
         let lane = self.lanes.entry(endpoint_id.clone()).or_default();
         let mut cancelled = Vec::new();
@@ -99,7 +103,14 @@ impl EndpointCommands {
         }
         while let Some(queued) = lane.queued.pop_front() {
             let request_id = queued.request.id.clone();
-            if !endpoints.accepts(endpoint_id, queued.generation) {
+            if !endpoints.accepts(endpoint_id, queued.generation)
+                || (queued.guarded
+                    && !shell.is_some_and(|s| {
+                        s.presented_request_current(&queued.request)
+                            && s.endpoint_snapshot_identity(endpoint_id, queued.generation)
+                                .is_some_and(|(b, _)| b == queued.boot_id)
+                    }))
+            {
                 cancelled.push(request_id);
                 continue;
             }
@@ -488,6 +499,7 @@ mod tests {
             .unwrap()
             .queued
             .push_back(QueuedCommand {
+                guarded: false,
                 generation: 1,
                 boot_id: "boot-a".into(),
                 request: Box::new(Request {
@@ -501,6 +513,7 @@ mod tests {
             remote.clone(),
             EndpointCommandLane {
                 queued: VecDeque::from([QueuedCommand {
+                    guarded: false,
                     generation: 2,
                     boot_id: "boot-b".into(),
                     request: Box::new(Request {
@@ -548,6 +561,7 @@ mod tests {
             .unwrap()
             .queued
             .push_back(QueuedCommand {
+                guarded: false,
                 generation: 1,
                 boot_id: "boot-a".into(),
                 request: Box::new(Request {

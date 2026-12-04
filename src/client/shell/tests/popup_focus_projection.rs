@@ -36,7 +36,7 @@ fn modal_paste_target_requires_a_focused_editable_client_field() {
     assert!(!state.modal_paste_target_active());
 
     state.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-        palette: None,
+        origin: None,
         title: "rename pane",
         input: TextEditor::default(),
         target: ClientRenameTarget::Pane {
@@ -47,7 +47,7 @@ fn modal_paste_target_requires_a_focused_editable_client_field() {
 
     state.overlay = Some(ClientShellOverlay::WorktreeCreate(
         ClientWorktreeCreateOverlay {
-            palette: None,
+            origin: None,
             source_workspace_id: "ws_1".into(),
             repo_name: "repo".into(),
             branch: TextEditor::default(),
@@ -64,7 +64,7 @@ fn modal_paste_target_requires_a_focused_editable_client_field() {
 
     state.overlay = Some(ClientShellOverlay::WorktreeOpen(
         ClientWorktreeOpenOverlay {
-            palette: None,
+            origin: None,
             source_workspace_id: "ws_1".into(),
             entries: Vec::new(),
             selected: 0,
@@ -153,31 +153,35 @@ fn non_overlay_ctrl_v_is_forwarded_to_the_focused_pane() {
 
 #[test]
 fn desktop_composition_keeps_shell_outside_origin_relative_surface() {
-    let config = ClientShellConfig::from_config(&Config::default());
-    let mut state = ClientShellState::new(config);
-    state.set_snapshot(Box::new(snapshot()));
-    state.set_pane_surface(surface());
+    for apollo in [false, true] {
+        let config = ClientShellConfig::from_config_for(&Config::default(), apollo);
+        let mut state = ClientShellState::new(config);
+        state.set_snapshot(Box::new(snapshot()));
+        state.set_pane_surface(surface());
 
-    let frame = state.compose(106, 20).expect("composed frame");
-    let text = frame
-        .cells
-        .chunks(frame.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.contains("spaces"));
-    assert!(text.contains("client-shell"));
-    assert!(text.contains("main"));
-    assert!(text.contains("LIVE"));
-    assert!(!text.contains("1 1"));
-    assert_eq!(
-        frame.cursor.as_ref().map(|cursor| (cursor.x, cursor.y)),
-        Some((if crate::brand::IS_APOLLO { 1 } else { 27 }, 2))
-    );
+        let frame = state.compose(106, 20).expect("composed frame");
+        let text = frame
+            .cells
+            .chunks(frame.width as usize)
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.symbol.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("spaces"));
+        assert!(text.contains("client-shell"));
+        if !apollo {
+            assert!(text.contains("main"));
+        }
+        assert!(text.contains("LIVE"));
+        assert!(!text.contains("1 1"));
+        assert_eq!(
+            frame.cursor.as_ref().map(|cursor| (cursor.x, cursor.y)),
+            Some((if apollo { 1 } else { 27 }, 2))
+        );
+    }
 }
 
 #[test]
@@ -958,7 +962,10 @@ fn sidebar_scrollbars_use_proportional_shared_geometry_and_drag() {
             focused: false,
         });
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &Config::default(),
+        false,
+    ));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.compose(106, 20).expect("overflowing sidebars");

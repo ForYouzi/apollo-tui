@@ -1,9 +1,14 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod actions;
+mod agent_rename;
 mod agent_sidebar;
 mod aggregate_navigation;
 mod machine_diagnostics;
+mod tree;
+mod tree_age;
+mod tree_input;
+mod tree_render;
 mod workspace_navigation;
 use workspace_navigation::{PendingWorkspaceHighlight, WorkspaceNavigationTarget};
 mod command_palette;

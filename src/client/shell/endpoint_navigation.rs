@@ -12,7 +12,8 @@ impl ClientShellState {
     }
 
     pub(super) fn endpoint_workspace_is_draggable(&self, press: &ClientWorkspacePress) -> bool {
-        press.endpoint_id == self.active_endpoint_id
+        press.tree.as_ref().is_none_or(|id| id.current(self))
+            && press.endpoint_id == self.active_endpoint_id
             && self
                 .snapshot
                 .as_deref()
@@ -35,6 +36,10 @@ impl ClientShellState {
         press: ClientWorkspacePress,
         outcome: &mut ClientShellInput,
     ) {
+        if let Some(id) = press.tree {
+            self.accept_tree(&id, outcome);
+            return;
+        }
         self.focus_or_activate(
             press.endpoint_id,
             ClientEndpointFocusTarget::Workspace(press.workspace_id),
@@ -47,6 +52,7 @@ impl ClientShellState {
         endpoint_id: &ClientEndpointId,
         outcome: &mut ClientShellInput,
     ) {
+        self.tree.dirty = true;
         if !self.collapsed_endpoints.remove(endpoint_id) {
             self.collapsed_endpoints.insert(endpoint_id.clone());
         }
@@ -262,7 +268,7 @@ impl ClientShellState {
     }
 
     /// Selecting a machine that is waiting to reconnect asks for an attempt now.
-    fn select_unready_machine(
+    pub(super) fn select_unready_machine(
         &mut self,
         endpoint_id: &ClientEndpointId,
         outcome: &mut ClientShellInput,

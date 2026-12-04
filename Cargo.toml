@@ -22,7 +22,7 @@ include = [
 ]
 
 [features]
-# Builds the `apollo` client bin: stock herdr with client-side UX changes.
+# Builds the Apollo client and its optional local companion runtime.
 apollo = []
 
 [[bin]]
@@ -32,6 +32,11 @@ path = "src/main.rs"
 [[bin]]
 name = "apollo"
 path = "src/bin/apollo.rs"
+required-features = ["apollo"]
+
+[[bin]]
+name = "apollo-server"
+path = "src/bin/apollo-server.rs"
 required-features = ["apollo"]
 
 [workspace]

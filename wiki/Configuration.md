@@ -33,6 +33,7 @@ bold = true
 | --- | --- | --- |
 | `sidebar_side` | Desktop sidebar edge: `"right"` or `"left"`. Invalid values warn and fall back to the right; stock herdr stays on the left. | `"right"` |
 | `host_hyperlinks` | `"without_mouse_capture"` sends links to your terminal only while mouse capture is off; `"always"` sends them with it on too | `"without_mouse_capture"` |
+| `rename_agent_key` | Prefix shortcut for Rename agent. An empty string disables only the shortcut; an invalid chord warns and uses the default. Occupied bindings and the palette opener take precedence. | `"prefix+a"` |
 | `command_palette_key` | A prefix shortcut for the command palette. An empty string disables it; an invalid shortcut warns and falls back to the default. | `"prefix+p"` |
 | `link_detect` | `"off"`, `"urls"`, or `"urls_and_paths"` for URLs and file paths that exist on this machine | `"off"` |
 | `host_cwd` | `"off"`, or `"osc7"` to report the focused local pane's folder (macOS and Linux) | `"off"` |

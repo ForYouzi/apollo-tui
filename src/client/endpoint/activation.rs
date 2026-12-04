@@ -108,6 +108,7 @@ impl PendingEndpointActivation {
             source_available,
             target: target_lease,
             navigator_scoped: false,
+            tree_guard: None,
             palette_command: None,
             focus,
             host_focused: shell.host_focus_baseline(),
@@ -355,6 +356,7 @@ impl PendingEndpointActivation {
             request_id,
             data,
             endpoints,
+            None,
         )
     }
 
@@ -366,6 +368,7 @@ impl PendingEndpointActivation {
         request_id: &str,
         data: &[u8],
         endpoints: &mut EndpointRegistry,
+        shell: Option<&crate::client::shell::ClientShellState>,
     ) -> SurfaceActivationProgress {
         if !self.accepts_response(endpoint_id, generation, boot_id, request_id) {
             return SurfaceActivationProgress::Stale;
@@ -382,6 +385,19 @@ impl PendingEndpointActivation {
                 };
             }
         };
+        if matches!(
+            self.phase,
+            ActivationPhase::ReleasingSource { .. } | ActivationPhase::ActivatingTarget { .. }
+        ) && self.tree_guard.as_ref().is_some_and(|stamp| {
+            !shell.is_some_and(|s| {
+                s.navigator_activation_current(&self.target.endpoint_id, self.focus.as_ref(), stamp)
+            })
+        }) {
+            return SurfaceActivationProgress::Rejected {
+                message: "Tree target changed during activation".into(),
+                source_release_rejected: false,
+            };
+        }
         match &mut self.phase {
             ActivationPhase::ReleasingSource { .. } => {
                 if let Err(message) = surface_set_revision(&result, false) {

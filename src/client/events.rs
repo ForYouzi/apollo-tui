@@ -38,5 +38,6 @@ pub(super) enum ClientLoopEvent {
     HostLinkPaths(Vec<(std::path::PathBuf, bool)>),
     /// Whether the focused pane's folder may go to the host (`host_cwd`).
     HostCwd(super::host_cwd::HostCwdAnswer),
+    AgentRenamed(u64, Result<(), String>),
     Timer,
 }

@@ -6,7 +6,7 @@
 
 apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[keys]` 表里。`keys.prefix` 未设置或无效时，前缀键是 `ctrl+b`。参考配置 [tests/fixtures/dot_configs_herdr.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_herdr.toml) 设置了 `prefix = "ctrl+q"`。
 
-下文介绍的菜单、工作区排序、侧边栏、机器折叠和复制模式打开链接的快捷键已合入 `master`，但 `apollo-v0.1.0-preview.1` 不包含这些功能。可运行 `apollo --version` 查看构建版本；该预览版的提交号为 `db47ad04aea6`。
+以下快捷键适用于 Apollo 0.1.1；早期的 `apollo-v0.1.0-preview.1` 尚不包含这些功能。可用 `apollo --version` 查看构建版本。
 
 在 apollo 中，先按前缀键，再按 `F10`，即可打开全局菜单，即使侧边栏已隐藏也可以。用方向键选择，按 `Enter` 打开，按 `Esc` 关闭。服务器提供发行说明时，选择 `what's new` 即可查看；有更新时该项显示为 `update ready`。如果配置已绑定 `prefix+F10`，则优先使用配置中的操作。单独按 `F10` 不受影响。
 
@@ -20,11 +20,15 @@ apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[ke
 
 在导航器中，`Enter` 只会打开 Apollo 已在屏幕上高亮显示的条目。如果刚移动选择就按下 `Enter`，而屏幕上的高亮尚未移动，请等高亮更新后再按一次。如果选中条目所属的机器重新连接，请用方向键或修改搜索词，重新选择窗格或工作区。等结果高亮后，再按 `Enter`。
 
+按 `prefix+w` 选择树中的一行。`Up`、`Down` 只预览，不改变服务器焦点；`Left` 折叠分支，`Right` 展开分支，`h`、`l` 仍按配置切换窗格。`>` 标记当前预览，`*` 标记服务器焦点。等预览标记显示后，按 `Enter` 切换到该工作区或智能体。在树选择界面中，单按 `r` 可重命名当前机器上选中的工作区，不会切换焦点。在选择界面外，默认的 `prefix+r` 进入窗格大小调整模式。`W`（重命名）、`D`（关闭）、`Shift+N`（新建工作区）等工作区命令均针对屏幕上选中的工作区，确认时也不会改换目标。在经验证的 Local 连接上，选中智能体后按 `r` 可将其重命名，不会切换窗格焦点。要操作另一台机器上的工作区，请先切换机器。窗格命令需要当前焦点。选中行消失时，请按 `Up` 或 `Down` 选择附近的行，待高亮显示后再按 `Enter`。按 `Esc` 或前缀键取消。在小屏幕上或侧栏已收起、隐藏时，只会临时显示选择界面，不会改变侧栏偏好。
+
 ## 命令面板
 
 按 `prefix+p` 可以按命令名称、分组或快捷键搜索。搜索词不分大小写，顺序不限。用 `Up` / `Down` 或 `Ctrl+p` / `Ctrl+n` 选择，按 `Enter` 或点击已显示的行来执行。`Esc` 先清除搜索词，搜索框为空时再按一次即可关闭面板。操作沿用原有的提示框和确认流程。最近使用的命令按端点和本次服务器启动分别保存。
 
 使用默认标签页快捷键时，Apollo 用 `prefix+Left` 切换到上一个标签页，用 `prefix+Right` 或 `prefix+n` 切换到下一个。重新绑定或禁用标签页快捷键时不会添加相应的方向键快捷键，已有的方向键绑定也不会被覆盖。原版 herdr 仍使用 `prefix+p` 切换到上一个标签页。可在 `[apollo.ui]` 中设置 `command_palette_key` 来更改或禁用命令面板快捷键。
+
+若 `prefix+a` 未被占用，可按此组合键，或在命令面板中选择 `Rename agent`，[重命名当前本机智能体](Usage-zh-CN#智能体名称)。通过 `rename_agent_key` 更改组合键；设为空字符串则只保留命令面板入口。
 
 ## 复制模式
 
@@ -60,6 +64,9 @@ apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[ke
 | Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
 | Apollo (navigator machine header) | `machine_fold` | `Space` |
 | Apollo (prefix mode) | `command_palette` | `prefix+p` |
+| Apollo (tree selector) | `tree_expand` | `Right` |
+| Apollo (tree selector) | `tree_fold` | `Left` |
+| Apollo (verified Local agent) | `rename_agent` | `prefix+a` |
 | Global | `detach` | `prefix+q` |
 | Global | `help` | `prefix+?` |
 | Global | `open_notification_target` | `prefix+o` |

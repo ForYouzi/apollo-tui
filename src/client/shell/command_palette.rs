@@ -22,6 +22,10 @@ enum PaletteAction {
         id: String,
         kind: crate::protocol::ClientShellCommandAction,
     },
+    TreeFold {
+        target: tree::TreeId,
+        fold: bool,
+    },
     Apollo(ApolloCommand),
 }
 
@@ -40,6 +44,7 @@ pub(super) struct PaletteRow {
     pane: Option<String>,
     endpoint: ClientEndpointId,
     stamp: Option<NavigatorStamp>,
+    rename_target: Option<Box<super::agent_rename::Target>>,
     projected: Option<Box<Method>>,
     copy_link: Option<Box<copy_link::CopyLinkTarget>>,
 }
@@ -51,6 +56,7 @@ impl PaletteRow {
             && self.stamp == other.stamp
             && self.endpoint == other.endpoint
             && self.disabled == other.disabled
+            && self.rename_target == other.rename_target
             && self.copy_link == other.copy_link
             && (matches!(self.action, PaletteAction::Focus(_))
                 || (self.workspace == other.workspace
@@ -72,6 +78,7 @@ impl PaletteRow {
                 self.workspace.as_ref().map(|t| t.workspace_id.as_str())
             }
             _ if self.group == "Tabs" => self.tab.as_deref(),
+            PaletteAction::Apollo(ApolloCommand::RenameAgent) => self.pane.as_deref(),
             _ if self.group == "Panes" => self.pane.as_deref(),
             _ => None,
         }
@@ -303,12 +310,13 @@ impl ClientShellState {
                     self.request_copy_link(target.clone(), outcome);
                 }
             }
+            PaletteAction::TreeFold { target, fold } => self.fold_tree(target, *fold, outcome),
             PaletteAction::Apollo(a) => self.run_apollo_command(*a, outcome),
         }
         if let Some(ClientShellOverlay::Rename(prompt)) = self.overlay.as_mut() {
-            prompt.palette = Some(Box::new(shown));
+            prompt.origin = Some(ActionOrigin::Palette(Box::new(shown)));
         } else if let Some(ClientShellOverlay::ConfirmClose(prompt)) = self.overlay.as_mut() {
-            prompt.palette = Some(Box::new(shown));
+            prompt.origin = Some(ActionOrigin::Palette(Box::new(shown)));
         } else if let Some(ClientShellAction::ActivateEndpoint { expected, .. }) =
             outcome.actions.get_mut(start)
         {
@@ -324,6 +332,7 @@ impl ClientShellState {
             || matches!(
                 shown.action,
                 PaletteAction::Binding(KeybindAction::ToggleSidebar)
+                    | PaletteAction::TreeFold { .. }
                     | PaletteAction::Apollo(
                         ApolloCommand::Narrower
                             | ApolloCommand::Wider
@@ -346,6 +355,7 @@ impl ClientShellState {
                 self.navigator_frame.reset_selection();
                 self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette::default()));
             }
+            RenameAgent => self.open_focused_agent_rename(out),
             WorkspaceMenu => self.open_focused_context_menu(7),
             TabMenu => self.open_focused_context_menu(8),
             PaneMenu => self.open_focused_context_menu(9),
@@ -358,6 +368,11 @@ impl ClientShellState {
             AgentOrder => self.keyboard_display_control(KeyCode::F(6), out),
             WhatsNew => self.open_release_notes(),
             CopyLink => self.open_copy_link(out),
+            FoldBranch | ExpandBranch => {
+                if let Some(id) = self.selected_tree_presented() {
+                    self.fold_tree(&id, a == FoldBranch, out);
+                }
+            }
             FoldMachine => {
                 if let Some(ClientNavigatorTarget::Machine { endpoint_id }) =
                     self.selected_navigator_target()
@@ -373,16 +388,28 @@ impl ClientShellState {
         self.pending_requests
             .get(&request.id)
             .is_some_and(|pending| {
-                pending.palette.as_deref().is_none_or(|row| {
-                    self.palette_target_current(row)
-                        && self.supports_endpoint_method(&request.method)
+                pending.origin.as_ref().is_none_or(|origin| {
+                    if !origin.current(self) || !self.supports_endpoint_method(&request.method) {return false;}
+                    if let (Some(id), Method::WorkspaceRename(rename)) = (origin.tree_id(),&request.method) {
+                        return matches!(&id.target, ClientNavigatorTarget::Workspace {endpoint_id,workspace_id}
+                            if endpoint_id == &self.active_endpoint_id && workspace_id == &rename.workspace_id);
+                    }
+                    true
                 })
             })
     }
 
     pub(super) fn qualify_palette_request(
         &mut self,
-        mut row: Box<PaletteRow>,
+        row: Box<PaletteRow>,
+        outcome: &mut ClientShellInput,
+        start: usize,
+    ) {
+        self.qualify_presented_request(ActionOrigin::Palette(row), outcome, start);
+    }
+    pub(super) fn qualify_presented_request(
+        &mut self,
+        mut origin: ActionOrigin,
         outcome: &mut ClientShellInput,
         start: usize,
     ) {
@@ -392,7 +419,10 @@ impl ClientShellState {
             ..
         }) = outcome.actions.get_mut(start)
         {
-            *expected_generation = row.stamp.as_ref().map(|s| s.generation);
+            *expected_generation = match &origin {
+                ActionOrigin::Palette(row) => row.stamp.as_ref().map(|s| s.generation),
+                ActionOrigin::Tree(_) => origin.tree_id().and_then(|id| id.generation),
+            };
             if let Some(pending) = self.pending_requests.get_mut(&request.id) {
                 if pending.confirmation_workspace_id.is_some()
                     || matches!(
@@ -402,7 +432,7 @@ impl ClientShellState {
                             | PendingEndpointKind::PrepareWorktreeRemove { .. }
                     )
                 {
-                    self.palette_dialog_request = Some(request.id.clone());
+                    self.command_dialog_request = Some(request.id.clone());
                 }
                 if matches!(
                     pending.kind,
@@ -410,20 +440,24 @@ impl ClientShellState {
                         | PendingEndpointKind::WorktreeOpen
                         | PendingEndpointKind::WorktreeRemove { .. }
                 ) {
-                    row.submission_id = Some(request.id.clone());
+                    origin.set_submission_id(&request.id);
                     if let Some(origin) = self
                         .overlay
                         .as_mut()
-                        .and_then(ClientShellOverlay::worktree_palette_mut)
-                        .and_then(Option::as_deref_mut)
+                        .and_then(ClientShellOverlay::worktree_origin_mut)
+                        .and_then(Option::as_mut)
                     {
-                        origin.submission_id = row.submission_id.clone();
+                        origin.set_submission_id(&request.id);
                     }
                 }
-                pending.palette = Some(row);
+                pending.origin = Some(origin);
             }
         } else {
-            self.recover_palette("Endpoint action unavailable");
+            if matches!(origin, ActionOrigin::Palette(_)) {
+                self.recover_palette("Endpoint action unavailable");
+            } else {
+                self.receive_endpoint_unavailable("Endpoint action unavailable".into());
+            }
             outcome.repaint = true;
         }
     }

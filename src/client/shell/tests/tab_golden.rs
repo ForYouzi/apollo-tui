@@ -137,7 +137,7 @@ fn tab_row_capture(base: &Config, apollo: bool) -> String {
 /// and off: the frame through the final sync-output end as hex (64 bytes per
 /// line), then the bytes after it on an `after_sync` line.
 fn host_bytes_capture() -> String {
-    host_bytes_capture_for(&stock_geometry(), crate::brand::IS_APOLLO, None)
+    host_bytes_capture_for(&stock_geometry(), false, None)
 }
 
 /// `host_bytes_capture` with `[apollo.ui]` applied to a client that owns the
@@ -261,10 +261,14 @@ fn link_detect_without_links_matches_v095_host_bytes() {
             link_detect,
             ..Default::default()
         };
+        assert_eq!(
+            host_bytes_capture_with(&ui),
+            host_bytes_capture_for(&stock_geometry(), crate::brand::IS_APOLLO, None)
+        );
         check_with(
             "v095_host_bytes.txt",
-            host_bytes_capture_with(&ui),
-            |golden| host_bytes_for_platform(golden, cfg!(windows)),
+            host_bytes_capture_for(&stock_geometry(), false, Some(&ui)),
+            |g| host_bytes_for_platform(g, cfg!(windows)),
         );
     }
 }

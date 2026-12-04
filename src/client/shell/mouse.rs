@@ -677,6 +677,18 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+        if mouse.kind == MouseEventKind::Moved && self.config.apollo_ui {
+            let next = self
+                .hits
+                .tree_rows
+                .iter()
+                .find(|(r, _)| self.overlay.is_none() && contains(*r, (mouse.column, mouse.row)))
+                .map(|(_, id)| id.clone());
+            if self.tree.hover != next {
+                self.tree.hover = next;
+                outcome.repaint = true;
+            }
+        }
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
         if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
@@ -1295,7 +1307,7 @@ impl ClientShellState {
         }
         if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
             if let Some(drag) = self.chrome_drag.take() {
-                self.workspace_press = None;
+                let press = self.workspace_press.take();
                 self.tab_press = None;
                 match drag {
                     ClientChromeDrag::Tab {
@@ -1335,12 +1347,23 @@ impl ClientShellState {
                         source_workspace_id,
                         target,
                     } => {
+                        let id = press.and_then(|p| p.tree);
+                        if id.as_ref().is_some_and(|id| {
+                            !id.current(self) || id.target.endpoint() != &self.active_endpoint_id
+                        }) {
+                            outcome.repaint = true;
+                            return;
+                        }
                         if let Some((before_workspace_id, _)) = target {
                             if let Some(method) = self.workspace_move_method(
                                 &source_workspace_id,
                                 before_workspace_id.as_deref(),
                             ) {
+                                let start = outcome.actions.len();
                                 self.push_endpoint_method(method, outcome);
+                                if let Some(id) = id {
+                                    self.pin_tree_request(id, outcome, start);
+                                }
                             }
                         }
                         outcome.repaint = true;
@@ -1777,7 +1800,9 @@ impl ClientShellState {
                 }
             } else if super::contains(self.hits.overlay_clear, point) {
                 if let Some(ClientShellOverlay::Rename(rename)) = self.overlay.as_mut() {
-                    rename.input.clear();
+                    if !rename.saving_agent() {
+                        rename.input.clear();
+                    }
                     outcome.repaint = true;
                 }
             } else {
@@ -2075,6 +2100,51 @@ impl ClientShellState {
                     self.toggle_agent_sort(outcome);
                     return;
                 }
+                if let Some((_, id)) = self
+                    .hits
+                    .tree_rows
+                    .iter()
+                    .find(|(r, _)| contains(*r, point))
+                {
+                    let id = id.clone();
+                    if !self.config.mouse_capture || !self.navigator_frame.presented() {
+                        return;
+                    }
+                    if !id.current(self) {
+                        self.receive_endpoint_unavailable(
+                            "This tree row is unavailable; its machine, workspace or pane changed"
+                                .into(),
+                        );
+                        outcome.repaint = true;
+                        return;
+                    }
+                    if self
+                        .hits
+                        .tree_toggles
+                        .iter()
+                        .any(|(r, t)| t == &id && contains(*r, point))
+                        || self
+                            .hits
+                            .machines
+                            .iter()
+                            .any(|m| contains(m.collapse_toggle, point))
+                    {
+                        if let Some(fold) = self
+                            .tree
+                            .rows
+                            .iter()
+                            .find(|r| r.id == id)
+                            .and_then(|r| r.folded)
+                        {
+                            self.fold_tree(&id, !fold, outcome);
+                        }
+                        return;
+                    }
+                    if !matches!(id.target, ClientNavigatorTarget::Workspace { .. }) {
+                        self.accept_tree(&id, outcome);
+                        return;
+                    }
+                }
                 if self.handle_endpoint_machine_click(point, outcome) {
                     return;
                 }
@@ -2141,6 +2211,12 @@ impl ClientShellState {
                     .iter()
                     .find(|hit| super::contains(hit.rect, point))
                     .map(|hit| ClientWorkspacePress {
+                        tree: self
+                            .hits
+                            .tree_rows
+                            .iter()
+                            .find(|(r, _)| contains(*r, point))
+                            .map(|(_, id)| id.clone()),
                         endpoint_id: hit.endpoint_id.clone(),
                         workspace_id: hit.workspace_id.clone(),
                         start_column: mouse.column,

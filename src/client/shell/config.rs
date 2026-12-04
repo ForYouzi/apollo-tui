@@ -339,6 +339,7 @@ impl ClientShellConfig {
             tab_look: super::tab_look::TabLook::from_ui(apollo_ui),
             pills: super::pills::PillBar::from_ui(apollo_ui),
             apollo_ui: apollo,
+            rename_combo: apollo_ui.effective_rename_combo(),
             palette_combo: apollo_ui.effective_palette_combo(),
         }
     }
@@ -538,6 +539,7 @@ impl ClientShellConfig {
         for arrow in [KeyCode::Left, KeyCode::Right] {
             if self.tab_arrow_fallback(arrow) == Some(action)
                 && !self.prefix_occupied(arrow, crossterm::event::KeyModifiers::NONE)
+                && self.rename_combo != Some((arrow, crossterm::event::KeyModifiers::NONE))
             {
                 labels.push(
                     if arrow == KeyCode::Left {
@@ -553,12 +555,13 @@ impl ClientShellConfig {
     }
 
     fn prefix_occupied(&self, code: KeyCode, mods: crossterm::event::KeyModifiers) -> bool {
-        self.palette_combo == Some((code, mods))
-            || crate::input::resolve_prefix_binding(
-                &self.keybinds.keybinds,
-                &crate::input::TerminalKey::new(code, mods),
-            )
-            .is_some()
+        let key = crate::input::TerminalKey::new(code, mods);
+        code == KeyCode::Esc
+            || self.keybinds.matches_prefix(&key)
+            || self
+                .palette_combo
+                .is_some_and(|c| crate::config::terminal_key_matches_combo(&key, c))
+            || crate::input::resolve_prefix_binding(&self.keybinds.keybinds, &key).is_some()
     }
 
     pub(crate) fn apollo_command_key(
@@ -572,7 +575,15 @@ impl ClientShellConfig {
                 .map(|c| format!("prefix+{}", crate::config::format_key_combo(c)))
                 .unwrap_or_default();
         }
-        if crate::config::apollo_prefix_combo(key).is_some_and(|(c, m)| self.prefix_occupied(c, m))
+        if action == crate::input::ApolloCommand::RenameAgent {
+            return self
+                .rename_combo
+                .filter(|&(c, m)| !self.prefix_occupied(c, m))
+                .map(|c| format!("prefix+{}", crate::config::format_key_combo(c)))
+                .unwrap_or_default();
+        }
+        if crate::config::apollo_prefix_combo(key)
+            .is_some_and(|(c, m)| self.prefix_occupied(c, m) || Some((c, m)) == self.rename_combo)
         {
             return String::new();
         }
@@ -755,6 +766,7 @@ impl ClientShellConfig {
             self.palette = crate::app::client_palette_from_config(config);
         }
         if self.apollo_ui && !invalid_section("apollo") {
+            self.rename_combo = config.apollo.ui.effective_rename_combo();
             self.palette_combo = config.apollo.ui.effective_palette_combo();
             self.sidebar_right =
                 config.apollo.ui.sidebar_side != crate::config::SidebarSideConfig::Left;

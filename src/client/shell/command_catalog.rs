@@ -2,7 +2,10 @@
 use super::*;
 
 impl ClientShellState {
-    pub(super) fn palette_stamp(&self, id: &ClientEndpointId) -> Option<NavigatorStamp> {
+    pub(in crate::client::shell) fn palette_stamp(
+        &self,
+        id: &ClientEndpointId,
+    ) -> Option<NavigatorStamp> {
         self.navigator_stamp(&ClientNavigatorTarget::Machine {
             endpoint_id: id.clone(),
         })
@@ -33,6 +36,7 @@ impl ClientShellState {
             endpoint: self.active_endpoint_id.clone(),
             stamp: self.palette_stamp(&self.active_endpoint_id),
             disabled: None,
+            rename_target: None,
             projected: None,
             copy_link: None,
         }
@@ -265,7 +269,43 @@ impl ClientShellState {
             };
             row.disabled = match spec.action {
                 Palette => Some("already open"),
-                FoldMachine => Some(spec.context),
+                FoldBranch | ExpandBranch => {
+                    if let Some(r) = self
+                        .tree_catalog_branch(false)
+                        .filter(|r| r.folded == Some(spec.action == ExpandBranch))
+                    {
+                        row.action = PaletteAction::TreeFold {
+                            target: r.id.clone(),
+                            fold: spec.action == FoldBranch,
+                        };
+                        None
+                    } else {
+                        Some("no visible focused branch in that state")
+                    }
+                }
+                FoldMachine => {
+                    if let Some((r, fold)) = self
+                        .tree_catalog_branch(true)
+                        .and_then(|r| Some((r, !r.folded?)))
+                    {
+                        row.action = PaletteAction::TreeFold {
+                            target: r.id.clone(),
+                            fold,
+                        };
+                        None
+                    } else {
+                        Some("no visible active machine header")
+                    }
+                }
+                RenameAgent => match self
+                    .agent_rename_target(&row.endpoint, row.pane.as_deref().unwrap_or_default())
+                {
+                    Ok(target) => {
+                        row.rename_target = Some(Box::new(target));
+                        None
+                    }
+                    Err(reason) => Some(reason),
+                },
                 CopyLink
                     if self.mode == ClientShellMode::Copy
                         && !self.supports_endpoint_method_name("pane.link.activate") =>

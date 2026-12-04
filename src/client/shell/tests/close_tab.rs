@@ -103,7 +103,7 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
 
     for overlay in [
         ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
-            palette: None,
+            origin: None,
             workspace_id: "ws_1".into(),
             close_group: false,
             tab_target: None,
@@ -111,7 +111,7 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
             detail: "confirm".into(),
         }),
         ClientShellOverlay::WorktreeRemove(ClientWorktreeRemoveOverlay {
-            palette: None,
+            origin: None,
             workspace_id: "ws_1".into(),
             path: "path".into(),
             error: None,

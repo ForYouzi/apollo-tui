@@ -112,6 +112,7 @@ pub(crate) struct IndexedSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ApolloCommand {
     Palette,
+    RenameAgent,
     WorkspaceMenu,
     TabMenu,
     PaneMenu,
@@ -123,6 +124,8 @@ pub(crate) enum ApolloCommand {
     ResetWidth,
     AgentOrder,
     FoldMachine,
+    FoldBranch,
+    ExpandBranch,
     CopyLink,
     WhatsNew,
 }
@@ -202,6 +205,7 @@ commands! {
     focus_agent, FocusAgent, "Agents", "focus agent";
     @apollo
     command_palette, Palette, "Global", "command palette", "prefix+p", "prefix mode";
+    rename_agent, RenameAgent, "Agents", "Rename agent", "prefix+a", "verified Local agent";
     workspace_menu, WorkspaceMenu, "Workspaces", "workspace menu", "prefix+f7", "focused workspace";
     tab_menu, TabMenu, "Tabs", "tab menu", "prefix+f8", "focused tab";
     pane_menu, PaneMenu, "Panes", "pane menu", "prefix+f9", "focused pane";
@@ -212,6 +216,8 @@ commands! {
     sidebar_wider, Wider, "Sidebar", "widen sidebar", "prefix+ctrl+right", "expanded desktop sidebar";
     sidebar_reset, ResetWidth, "Sidebar", "restore sidebar width", "prefix+ctrl+home", "manual sidebar width";
     agent_order, AgentOrder, "Agents", "switch agent order", "prefix+f6", "expanded sidebar, no custom agent view";
+    tree_fold, FoldBranch, "Navigation", "fold branch", "Left", "tree selector";
+    tree_expand, ExpandBranch, "Navigation", "expand branch", "Right", "tree selector";
     machine_fold, FoldMachine, "Navigation", "machine fold", "Space", "navigator machine header";
     copy_link, CopyLink, "Panes", "open cursor link", "o", "copy mode, visible link";
     whats_new, WhatsNew, "Global", "what's new", "Enter", "global menu, server release notes";

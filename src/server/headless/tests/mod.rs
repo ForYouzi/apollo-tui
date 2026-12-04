@@ -142,6 +142,40 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
     }
 }
 
+#[test]
+fn companion_direct_handoff_is_rejected_without_state_changes() {
+    if !crate::brand::IS_APOLLO_SERVER {
+        return;
+    }
+    let mut server = test_headless_server();
+    // Put the dispatchers in a state where an accidental call into the inner
+    // handler would return server_unavailable. No import may run in this test.
+    server.shutting_down = true;
+    for client_local in [false, true] {
+        let (respond_to, response) = std::sync::mpsc::channel();
+        let msg = api::ApiRequestMessage {
+            request: api::schema::Request {
+                id: "direct".into(),
+                method: api::schema::Method::ServerLiveHandoff(Default::default()),
+            },
+            respond_to,
+            response_write_complete: None,
+        };
+        let changed = if client_local {
+            server.handle_client_shell_api_request(7, msg)
+        } else {
+            server.handle_api_request_with_shutdown_check(msg)
+        };
+        assert!(!changed);
+        let refusal: api::schema::ErrorResponse =
+            serde_json::from_str(&response.recv().unwrap()).unwrap();
+        assert_eq!(refusal.id, "direct");
+        assert_eq!(refusal.error.code, "handoff_disabled");
+        assert!(!server.handoff_in_progress);
+        assert!(!server.server_stop.is_requested());
+    }
+}
+
 fn shutdown_test_runtimes(server: &mut HeadlessServer) {
     for (_, runtime) in server.app.terminal_runtimes.drain() {
         runtime.shutdown();
@@ -183,7 +217,10 @@ fn completed_handoff_disables_only_old_server_session_persistence() {
     assert!(!server.app.policy.persist_session);
     assert!(server.app.policy.restore_session);
     assert!(server.app.policy.persist_plugin_registry);
-    assert!(server.app.policy.background_updates);
+    assert_eq!(
+        server.app.policy.background_updates,
+        crate::app::AppPolicy::PRODUCTION.background_updates
+    );
 }
 
 #[test]

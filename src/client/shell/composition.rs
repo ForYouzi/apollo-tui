@@ -160,7 +160,8 @@ impl ClientShellState {
         } else {
             Rect::new(0, 1, cols, rows.saturating_sub(2))
         };
-        let valid_navigation_target = self.mode == ClientShellMode::Navigate
+        let valid_navigation_target = !self.tree_selecting()
+            && self.mode == ClientShellMode::Navigate
             && self
                 .navigate_workspace_id
                 .as_ref()
@@ -180,6 +181,11 @@ impl ClientShellState {
                     == Some(ClientEndpointStatus::Online)
         });
         let mut render_state = render::ShellRenderState {
+            tree: &self.tree,
+            tree_selector: self.tree_selecting(),
+            now: self
+                .last_composed_at
+                .unwrap_or_else(std::time::Instant::now),
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
             active_endpoint_id: &self.active_endpoint_id,
@@ -209,7 +215,18 @@ impl ClientShellState {
                 zoomed: false,
             },
         };
-        if let Some(snapshot) = local_snapshot {
+        if self.config.apollo_ui
+            && (render_state.tree_selector
+                || (!self.sidebar_collapsed && !layout.sidebar.is_empty()))
+        {
+            render_state.draw_tree(
+                &mut buffer,
+                sidebar,
+                self.snapshot.as_deref(),
+                &self.config,
+                &mut self.hits,
+            );
+        } else if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
                 &mut buffer,
                 sidebar,
@@ -266,6 +283,7 @@ impl ClientShellState {
             self.endpoint_error.as_deref(),
             false,
             &self.config,
+            self.tree_selecting(),
         );
         if let Some(notice) = &self.visible_endpoint_notice {
             self.hits.notification_toast = endpoint_notices::render_notice(
@@ -276,7 +294,24 @@ impl ClientShellState {
                 &self.config.palette,
             );
         }
-        FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
+        // A retired rename still owns the draft and keyboard input. Show its reason
+        // and cancel control even before the replacement's first pane surface.
+        let cursor = match &self.overlay {
+            Some(ClientShellOverlay::Rename(prompt))
+                if matches!(prompt.target, ClientRenameTarget::Agent(_)) =>
+            {
+                render::render_rename_overlay(&mut buffer, prompt, &self.config.palette).and_then(
+                    |r| {
+                        self.hits.overlay_primary = r.primary;
+                        self.hits.overlay_clear = r.clear;
+                        self.hits.overlay_cancel = r.cancel;
+                        r.cursor
+                    },
+                )
+            }
+            _ => None,
+        };
+        FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, cursor, &[])
     }
 
     pub(crate) fn compose(
@@ -294,7 +329,16 @@ impl ClientShellState {
             self.reveal_mobile_workspace = true;
         }
         self.last_composed_size = Some((cols, rows));
-        let valid_navigation_target = self.mode == ClientShellMode::Navigate
+        let selector = self.tree_selecting();
+        self.tree.deadline = None;
+        if self.config.apollo_ui
+            && (selector
+                || (!self.sidebar_collapsed && !self.layout(cols, rows).sidebar.is_empty()))
+        {
+            self.project_tree();
+        }
+        let valid_navigation_target = !self.tree_selecting()
+            && self.mode == ClientShellMode::Navigate
             && self
                 .navigate_workspace_id
                 .as_ref()
@@ -306,7 +350,11 @@ impl ClientShellState {
                     && self.navigation_target_valid(&pending.target)
             });
         if self.snapshot.is_none() || self.pane_surface.is_none() {
-            return Some(self.compose_unavailable(cols, rows).into());
+            let mut f = crate::client::frame_output::ComposedFrame::from(
+                self.compose_unavailable(cols, rows),
+            );
+            f.navigator_frame = navigator_frame;
+            return Some(f);
         }
         let snapshot = self.snapshot.as_deref()?;
         // Do not compose a retained surface while waiting for its matching snapshot or
@@ -356,6 +404,11 @@ impl ClientShellState {
             snapshot,
             &self.config,
             render::ShellRenderState {
+                tree: &self.tree,
+                tree_selector: self.tree_selecting(),
+                now: self
+                    .last_composed_at
+                    .unwrap_or_else(std::time::Instant::now),
                 machine_diagnostics: &self.machine_diagnostics,
                 endpoints: &self.endpoints,
                 active_endpoint_id: &self.active_endpoint_id,
@@ -466,7 +519,9 @@ impl ClientShellState {
         } else {
             layout.pane_surface
         };
-        let mobile_navigate_panel = !layout.mobile_header.is_empty()
+        let temporary_tree =
+            selector && (self.sidebar_collapsed || !layout.mobile_header.is_empty());
+        let mobile_navigate_panel = (temporary_tree || !layout.mobile_header.is_empty())
             && self.mode == ClientShellMode::Navigate
             && self.endpoint_error.is_none();
         // A drawn PREFIX pill replaces the prefix mode bar, so the tab row
@@ -483,6 +538,7 @@ impl ClientShellState {
                 self.endpoint_error.as_deref(),
                 snapshot.update_available.is_some(),
                 &self.config,
+                selector,
             )
         };
         if mode_bar == Some(layout.tab_bar) {
@@ -693,26 +749,65 @@ impl ClientShellState {
                 });
             }
         }
-        if !layout.mobile_header.is_empty()
+        if (temporary_tree || !layout.mobile_header.is_empty())
             && self.mode == ClientShellMode::Navigate
             && self.overlay.is_none()
         {
             let mut composed = frame.to_ratatui_buffer()?;
             occlusion.cover(composed.area);
-            super::mobile::render_mobile_switcher(
-                &mut composed,
-                Rect::new(0, 0, cols, rows),
-                snapshot,
-                &self.endpoints,
-                &self.active_endpoint_id,
-                &self.config,
-                self.navigate_workspace_id
-                    .as_ref()
-                    .filter(|_| valid_navigation_target),
-                &mut self.mobile_switcher_scroll,
-                &mut self.reveal_mobile_workspace,
-                &mut self.hits,
-            );
+            if temporary_tree {
+                let area = if !layout.mobile_header.is_empty() {
+                    composed.area
+                } else {
+                    self.config
+                        .layout(
+                            cols,
+                            rows,
+                            false,
+                            self.focused_tab_count(),
+                            self.sidebar_width,
+                        )
+                        .sidebar
+                };
+                ratatui::widgets::Widget::render(ratatui::widgets::Clear, area, &mut composed);
+                self.hits.workspaces.clear();
+                self.hits.agents.clear();
+                self.hits.machines.clear();
+                self.hits.endpoint_agents.clear();
+                tree_render::TreeView {
+                    tree: &self.tree,
+                    endpoints: &self.endpoints,
+                    diagnostics: &self.machine_diagnostics,
+                    active: Some(snapshot),
+                    selecting: true,
+                    reveal: std::mem::take(&mut self.reveal_navigation_workspace),
+                    now: self
+                        .last_composed_at
+                        .unwrap_or_else(std::time::Instant::now),
+                }
+                .draw(
+                    &mut composed,
+                    area,
+                    &self.config,
+                    &mut self.workspace_scroll,
+                    &mut self.hits,
+                );
+            } else {
+                super::mobile::render_mobile_switcher(
+                    &mut composed,
+                    Rect::new(0, 0, cols, rows),
+                    snapshot,
+                    &self.endpoints,
+                    &self.active_endpoint_id,
+                    &self.config,
+                    self.navigate_workspace_id
+                        .as_ref()
+                        .filter(|_| valid_navigation_target),
+                    &mut self.mobile_switcher_scroll,
+                    &mut self.reveal_mobile_workspace,
+                    &mut self.hits,
+                );
+            }
             if let Some((label, status)) = active_lifecycle.as_ref() {
                 let _ = endpoint_notices::render_lifecycle_banner(
                     &mut composed,
@@ -842,6 +937,9 @@ impl ClientShellState {
             self.hits.link_popup = None;
         }
         let graphics = self.compose_graphics(layout, &occlusion);
+        if self.overlay.is_none() {
+            self.tree.deadline = self.hits.tree_age_deadline;
+        }
         Some(crate::client::frame_output::ComposedFrame {
             frame,
             graphics,

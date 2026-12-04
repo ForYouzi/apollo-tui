@@ -14,7 +14,7 @@
 
 - 链接：远程窗格只链接网址；它们的路径指向另一台机器上的文件。参见[链接](Usage-zh-CN#链接)。
 - 目录报告：对远程端点，`host_cwd = "osc7"` 不发送任何内容。参见[目录报告](Usage-zh-CN#目录报告)。
-- `HERDR_REMOTE_BINARY`：远程端必须运行 herdr，所以如果这个覆盖指向 apollo（同一个文件、内容与 apollo 相同的文件，或 `--version` 自称 apollo 的程序），apollo 会在执行任何 SSH 命令之前拒绝它。
+- `HERDR_REMOTE_BINARY`：远程辅助程序必须是原版 herdr。不能将 `apollo` 或 `apollo-server` 用作覆盖程序或安装源，即使改名也不行。安装本地配套程序不会将配套服务器部署到其他机器。
 - 配置提示条的说明只由本地的 apollo 进程添加。
 
 ## 远程 herdr

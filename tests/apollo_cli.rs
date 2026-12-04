@@ -107,9 +107,130 @@ fn apollo_version_names_herdr_base_and_commit() {
     let output = run(env!("CARGO_BIN_EXE_apollo"), &root, &["--version"]);
     let stdout = String::from_utf8(output.stdout).expect("utf-8 version");
     let pattern =
-        regex::Regex::new(r"^apollo 0\.1\.0 \(herdr 0\.9\.5 [0-9a-f]{7,12}\)\n$").unwrap();
+        regex::Regex::new(r"^apollo 0\.1\.1 \(herdr 0\.9\.5 [0-9a-f]{7,12}\)\n$").unwrap();
     assert!(pattern.is_match(&stdout), "{stdout:?}");
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn companion_reports_the_server_role_and_matching_build() {
+    let root = temp_root("companion-version");
+    let client = run(env!("CARGO_BIN_EXE_apollo"), &root, &["--version"]);
+    let server = run(env!("CARGO_BIN_EXE_apollo-server"), &root, &["--version"]);
+    assert_eq!(
+        String::from_utf8(server.stdout).unwrap(),
+        String::from_utf8(client.stdout)
+            .unwrap()
+            .replacen("apollo ", "apollo-server ", 1)
+    );
+    let prefix = regex::bytes::Regex::new(r"\x00APOLLO_IDENTITY=").unwrap();
+    for (binary, branded) in [
+        (env!("CARGO_BIN_EXE_apollo"), true),
+        (env!("CARGO_BIN_EXE_apollo-server"), true),
+        (env!("CARGO_BIN_EXE_herdr"), false),
+    ] {
+        let bytes = std::fs::read(binary).unwrap();
+        let mut records = prefix.find_iter(&bytes);
+        if branded {
+            let start = records.next().expect("missing branded identity").end();
+            let end = bytes[start..]
+                .iter()
+                .position(|byte| *byte == 0)
+                .expect("unterminated identity");
+            let version = run(binary, &root, &["--version"]).stdout;
+            assert_eq!(
+                &bytes[start..start + end],
+                version.strip_suffix(b"\n").unwrap()
+            );
+        }
+        assert!(
+            records.next().is_none(),
+            "unexpected extra identity in {binary}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn companion_cli_is_server_only() {
+    let root = temp_root("server-only");
+    let path = empty_path(&root);
+    let server = root.join(format!("apollo-server{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_apollo-server"), &server).unwrap();
+    let original_binary = sha256_of(&server);
+    let config = root.join("config.toml");
+    let original = "[update]\nchannel = \"stable\"\n";
+    std::fs::write(&config, original).unwrap();
+    let before = tree(&root);
+    for args in [
+        &[][..],
+        &["client"],
+        &["--remote", "invalid"],
+        &["machine", "list"],
+        &["update", "--handoff"],
+        &["channel", "set", "preview"],
+        &["server", "live-handoff"],
+        &[
+            "--session",
+            "local",
+            "server",
+            "--handoff-import",
+            "sock",
+            "token",
+        ],
+    ] {
+        let output = run_bounded(server.to_str().unwrap(), &root, args, |cmd| {
+            cmd.env("HERDR_CONFIG_PATH", &config).env("PATH", &path);
+        });
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("apollo-server [--session NAME] server"),
+            "{output:?}"
+        );
+        assert_eq!(tree(&root), before);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    }
+    assert_eq!(sha256_of(&server), original_binary);
+    let missing = run_with(server.to_str().unwrap(), &root, &["--session"], |_| {});
+    assert_eq!(missing.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        error.contains("missing value for --session")
+            && error.contains("usage: apollo-server [--session NAME] server")
+            && !error.contains("herdr --help"),
+        "{error}"
+    );
+    let help = run(server.to_str().unwrap(), &root, &["--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("apollo-server [--session NAME] server"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn companion_session_value_cannot_be_reparsed_as_an_import_flag() {
+    let root = temp_root("flag");
+    let session = "--handoff-import";
+    let dir = root
+        .join("config")
+        .join(config_dir_name())
+        .join("sessions")
+        .join(session);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Occupy only this fixture's API socket. Starting even a session named
+    // like a flag must take the normal (busy socket) startup path, not import.
+    let _listener = std::os::unix::net::UnixListener::bind(dir.join("herdr.sock")).unwrap();
+    let output = run_bounded(
+        env!("CARGO_BIN_EXE_apollo-server"),
+        &root,
+        &["--session", session, "server"],
+        |_| {},
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("already running"),
+        "{output:?}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Help stays herdr (R14): the text never prints argv[0], so apollo's help is
@@ -483,12 +604,41 @@ fn autostart_pins_sockets(name: &str, client_override: Option<&str>) {
 #[cfg(unix)]
 #[test]
 fn apollo_with_saved_machines_and_no_herdr_exits_with_no_herdr() {
+    saved_machine_resolver_refusal(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_companion_is_not_hidden_by_saved_machines_or_path() {
+    saved_machine_resolver_refusal(true);
+}
+
+#[cfg(unix)]
+fn saved_machine_resolver_refusal(invalid_sibling: bool) {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
 
-    let root = temp_root("federation-no-herdr");
+    let root = temp_root(if invalid_sibling {
+        "bad-companion"
+    } else {
+        "federation-no-herdr"
+    });
+    let client = root.join("apollo");
+    std::fs::copy(env!("CARGO_BIN_EXE_apollo"), &client).unwrap();
     let path = empty_path(&root);
+    let touched = root.join("ran");
+    if invalid_sibling {
+        for file in [root.join("apollo-server"), path.join("herdr")] {
+            std::fs::write(
+                &file,
+                format!("#!/bin/sh\necho ran >> '{}'\n", touched.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
     let catalog = root
         .join("state")
         .join(config_dir_name())
@@ -508,7 +658,7 @@ fn apollo_with_saved_machines_and_no_herdr_exits_with_no_herdr() {
             pixel_height: 0,
         })
         .unwrap();
-    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut command = CommandBuilder::new(&client);
     command.env("HOME", &root);
     command.env("XDG_CONFIG_HOME", root.join("config"));
     command.env("XDG_STATE_HOME", root.join("state"));
@@ -556,18 +706,35 @@ fn apollo_with_saved_machines_and_no_herdr_exits_with_no_herdr() {
     std::thread::sleep(std::time::Duration::from_millis(200));
     let text = String::from_utf8_lossy(&output.lock().unwrap()).to_string();
     drop(pair.master);
+    let ran = touched.exists();
     let _ = std::fs::remove_dir_all(&root);
 
     let status = status.expect("apollo must exit instead of opening the client");
     assert_eq!(status.exit_code(), 1, "{text}");
-    assert!(text.contains(NO_HERDR), "{text}");
+    if invalid_sibling {
+        assert!(
+            text.contains("apollo: invalid apollo-server companion at ")
+                && text.contains("/apollo-server:"),
+            "{text}"
+        );
+        assert!(
+            text.contains("native executable")
+                && text.contains("same release")
+                && text.contains("client alone")
+                && text.contains("herdr on PATH"),
+            "{text}"
+        );
+    } else {
+        assert!(text.contains(NO_HERDR), "{text}");
+    }
+    assert!(!ran, "neither sibling nor PATH herdr may run");
 }
 
 /// A HERDR_REMOTE_BINARY that is a copy of apollo, even one that cannot run
 /// (mode 0644), is refused before any SSH command: nothing is uploaded.
 #[cfg(unix)]
 #[test]
-fn apollo_refuses_an_apollo_copy_as_remote_binary_before_ssh() {
+fn apollo_refuses_either_branded_copy_as_remote_binary_before_ssh() {
     use std::os::unix::fs::PermissionsExt;
     let root = temp_root("override-copy");
     let bin = root.join("bin");
@@ -584,27 +751,32 @@ fn apollo_refuses_an_apollo_copy_as_remote_binary_before_ssh() {
     .unwrap();
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
     let copy = root.join("apollo-copy");
-    std::fs::copy(env!("CARGO_BIN_EXE_apollo"), &copy).unwrap();
-    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
-
-    for args in [
-        &["--remote", "fake-host"][..],
-        &["machine", "add", "fake-host", "--remote-session", "default"][..],
+    for branded in [
+        env!("CARGO_BIN_EXE_apollo"),
+        env!("CARGO_BIN_EXE_apollo-server"),
     ] {
-        let output = run_bounded(env!("CARGO_BIN_EXE_apollo"), &root, args, |command| {
-            command.env("PATH", &bin).env("HERDR_REMOTE_BINARY", &copy);
-        });
-        let ssh_calls = std::fs::read_to_string(&ssh_log).unwrap_or_default();
-        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr)
-                .contains("HERDR_REMOTE_BINARY points at apollo; set it to a herdr binary"),
-            "{args:?}: {output:?}"
-        );
-        assert!(
-            ssh_calls.is_empty(),
-            "{args:?}: ssh was called: {ssh_calls}"
-        );
+        std::fs::copy(branded, &copy).unwrap();
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        for args in [
+            &["--remote", "fake-host"][..],
+            &["machine", "add", "fake-host", "--remote-session", "default"][..],
+        ] {
+            let output = run_bounded(env!("CARGO_BIN_EXE_apollo"), &root, args, |command| {
+                command.env("PATH", &bin).env("HERDR_REMOTE_BINARY", &copy);
+            });
+            let ssh_calls = std::fs::read_to_string(&ssh_log).unwrap_or_default();
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("HERDR_REMOTE_BINARY points at apollo; set it to a herdr binary"),
+                "{args:?}: {output:?}"
+            );
+            assert!(
+                ssh_calls.is_empty(),
+                "{args:?}: ssh was called: {ssh_calls}"
+            );
+        }
     }
     let _ = std::fs::remove_dir_all(&root);
 }

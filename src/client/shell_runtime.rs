@@ -12,6 +12,12 @@ pub(super) fn dispatch_client_shell_actions(
     let mut repaint = false;
     for action in actions {
         match action {
+            shell::ClientShellAction::RenameAgent(seq) => {
+                if let Some(s) = shell.as_deref_mut() {
+                    s.dispatch_agent_rename(seq, endpoints);
+                    repaint = true;
+                }
+            }
             shell::ClientShellAction::Endpoint {
                 endpoint_id,
                 boot_id,
@@ -36,7 +42,13 @@ pub(super) fn dispatch_client_shell_actions(
                                     crate::api::schema::Method::WorkspaceFocus(_)
                                 )))
                 }) {
-                    endpoint_commands.enqueue(endpoint_id, connection.generation, boot_id, request);
+                    endpoint_commands.enqueue(
+                        endpoint_id,
+                        connection.generation,
+                        boot_id,
+                        request,
+                        expected_generation.is_some(),
+                    );
                 } else if let Some(shell) = shell.as_deref_mut() {
                     repaint |= shell.cancel_endpoint_request(&request.id);
                     if expected_generation.is_some() {
@@ -86,7 +98,7 @@ pub(super) fn dispatch_client_shell_actions(
     // must reject it; completion below resumes the committed owner's lane.
     if endpoints.active_surface_available() {
         let active_endpoint = endpoints.active_id().clone();
-        let cancelled = endpoint_commands.send_next(&active_endpoint, endpoints);
+        let cancelled = endpoint_commands.send_next(&active_endpoint, endpoints, shell.as_deref());
         if let Some(shell) = shell {
             for request_id in cancelled {
                 repaint |= shell.cancel_endpoint_request(&request_id);
@@ -362,6 +374,10 @@ pub(super) fn begin_endpoint_activation(
                     return Ok(());
                 }
                 activation.navigator_scoped = expected.is_some();
+                activation.tree_guard = expected
+                    .as_ref()
+                    .filter(|s| s.tree_target.is_some())
+                    .cloned();
                 activation.palette_command = expected.as_ref().and_then(|s| s.palette_command);
                 let retarget_error = activation.retarget(target, endpoints).err();
                 if let Some(error) = retarget_error {
@@ -426,6 +442,10 @@ pub(super) fn begin_endpoint_activation(
     )
     .and_then(|mut activation| {
         activation.navigator_scoped = expected.is_some();
+        activation.tree_guard = expected
+            .as_ref()
+            .filter(|s| s.tree_target.is_some())
+            .cloned();
         activation.palette_command = expected.as_ref().and_then(|s| s.palette_command);
         // Preserve the old transaction if Local fails preflight. After retiring it,
         // all send failures belong to the prepared replacement's rollback path.
@@ -556,7 +576,8 @@ pub(super) fn complete_endpoint_activation(
     state.unfreeze_presentation();
     if successor.is_none() {
         let active_endpoint = endpoints.active_id().clone();
-        let cancelled = endpoint_commands.send_next(&active_endpoint, endpoints);
+        let cancelled =
+            endpoint_commands.send_next(&active_endpoint, endpoints, state.shell.as_ref());
         if let Some(shell) = state.shell.as_mut() {
             for request_id in cancelled {
                 shell.cancel_endpoint_request(&request_id);

@@ -16,6 +16,7 @@ use std::ffi::{CString, OsString};
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -49,7 +50,7 @@ fn stock_herdr() -> Option<PathBuf> {
 /// predictable path, so nothing already there is reused or removed.
 fn make_temp_root(name: &str) -> PathBuf {
     // Short: macOS caps unix socket paths at 104 bytes.
-    let template = std::env::temp_dir().join(format!("as-{name}.XXXXXX"));
+    let template = Path::new("/tmp").join(format!("as-{name}.XXXXXX"));
     let mut bytes = CString::new(template.as_os_str().as_bytes())
         .expect("temp path has no NUL")
         .into_bytes_with_nul();
@@ -126,6 +127,21 @@ impl Root {
         redact(text, &self.path)
     }
 
+    fn install_client(&self) -> PathBuf {
+        let install = self.path.join("install");
+        fs::create_dir(&install).unwrap();
+        let client = install.join("apollo");
+        fs::copy(env!("CARGO_BIN_EXE_apollo"), &client).expect("install isolated client");
+        let decoy = self.path.join("bin/apollo-server");
+        fs::write(
+            &decoy,
+            "#!/bin/sh\ntouch \"$HOME/path-companion-ran\"\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(decoy, fs::Permissions::from_mode(0o755)).unwrap();
+        client
+    }
+
     fn env(&self) -> Vec<(&'static str, String)> {
         let at = |rel: &str| self.path.join(rel).display().to_string();
         vec![
@@ -170,20 +186,24 @@ impl Root {
     }
 
     fn start_stock_server(&mut self) {
+        self.start_server(&self.stock.clone());
+    }
+
+    fn start_server(&mut self, exe: &Path) {
         let child = self
-            .command(&self.stock.clone(), &["server"])
+            .command(exe, &["server"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("start stock server");
+            .expect("start private server");
         self.server = Some(child);
         assert!(
             wait_until(Duration::from_secs(15), || UnixStream::connect(
                 self.client_socket()
             )
             .is_ok()),
-            "stock server socket never came up"
+            "private server socket never came up"
         );
     }
 
@@ -431,6 +451,14 @@ struct ApolloPty {
 
 impl ApolloPty {
     fn spawn(root: &Root) -> Self {
+        Self::spawn_at(root, Path::new(env!("CARGO_BIN_EXE_apollo")))
+    }
+
+    fn spawn_at(root: &Root, exe: &Path) -> Self {
+        Self::spawn_command(root, exe, &[])
+    }
+
+    fn spawn_command(root: &Root, exe: &Path, args: &[&str]) -> Self {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -439,7 +467,8 @@ impl ApolloPty {
                 pixel_height: 0,
             })
             .expect("open pty");
-        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+        let mut cmd = CommandBuilder::new(exe);
+        cmd.args(args);
         cmd.env_clear();
         for (key, value) in root.env() {
             cmd.env(key, value);
@@ -594,8 +623,12 @@ fn stock_server_shares_agent_rename_and_clear_with_attached_apollo() {
     let client = ApolloPty::spawn(&root);
     let wait_label = |label: &str, timeout: Duration| {
         let (found, screen) = client.wait_for(timeout, |s| {
-            s.lines()
-                .any(|line| line.split('│').any(|field| field.trim() == label))
+            s.lines().any(|line| {
+                line.rsplit_once('│').is_some_and(|(_, sidebar)| {
+                    let mut fields = sidebar.split_whitespace().rev();
+                    fields.next() == Some(label) && fields.next() == Some("●")
+                })
+            })
         });
         assert!(
             found,
@@ -613,6 +646,38 @@ fn stock_server_shares_agent_rename_and_clear_with_attached_apollo() {
     assert_eq!(cleared["result"]["agent"]["pane_id"], pane);
     assert!(cleared["result"]["agent"]["name"].is_null());
     wait_label("pi", Duration::from_secs(10));
+
+    let mut editor = ApolloPty::spawn(&root);
+    assert!(
+        editor
+            .wait_for(Duration::from_secs(20), |s| s.contains("spaces"))
+            .0
+    );
+    for (input, label, name) in [
+        ("keyboard-agent", "keyboard-agent", Some("keyboard-agent")),
+        ("", "pi", None),
+    ] {
+        editor.writer.write_all(b"\x02a").unwrap();
+        let (opened, screen) = editor.wait_for(Duration::from_secs(5), |s| {
+            s.contains("rename agent") && s.contains("esc cancel")
+        });
+        assert!(
+            opened,
+            "no keyboard rename prompt:\n{}",
+            root.redact(&screen)
+        );
+        editor.writer.write_all(b"\x03").unwrap();
+        editor.type_line(input);
+        wait_label(label, Duration::from_secs(10));
+        let result = json(&stock, &["agent", "get", pane]);
+        assert_eq!(result["result"]["agent"]["pane_id"], pane);
+        assert_eq!(result["result"]["agent"]["name"].as_str(), name);
+        assert!(
+            editor
+                .wait_for(Duration::from_secs(5), |s| !s.contains("esc cancel"))
+                .0
+        );
+    }
 }
 
 #[test]
@@ -627,7 +692,7 @@ fn apollo_autostarts_stock_herdr() {
         return;
     }
     let launchd_before = launchd_herdr_jobs();
-    let apollo = ApolloPty::spawn(&root);
+    let apollo = ApolloPty::spawn_at(&root, &root.install_client());
 
     let started = wait_until(Duration::from_secs(20), || {
         root.listening_server_pids()
@@ -660,6 +725,7 @@ fn apollo_autostarts_stock_herdr() {
         shown(&exe),
         shown(&stock_exe)
     );
+    assert!(!root.path.join("path-companion-ran").exists());
     drop(apollo);
 }
 
@@ -691,7 +757,8 @@ fn apollo_cold_start_with_only_a_client_socket_override() {
         return;
     };
     let mut root = Root::client_only("client-only", stock);
-    let mut apollo = ApolloPty::spawn(&root);
+    let client = root.install_client();
+    let mut apollo = ApolloPty::spawn_at(&root, &client);
     let up = wait_until(Duration::from_secs(20), || {
         UnixStream::connect(root.client_socket()).is_ok()
     });
@@ -710,7 +777,7 @@ fn apollo_cold_start_with_only_a_client_socket_override() {
     drop(apollo);
 
     // Reattach to the same server: the same override, a second client.
-    let mut again = ApolloPty::spawn(&root);
+    let mut again = ApolloPty::spawn_at(&root, &client);
     let (seen, screen) = round_trips(&mut again, "apollo-reattached");
     assert!(
         seen,
@@ -747,4 +814,207 @@ fn stock_config_check_only_flags_apollo() {
             "config: issues found\nunknown config section [apollo]; ignoring section\n".to_string()
         )
     );
+}
+
+#[test]
+fn paired_cold_launch_starts_only_the_installed_companion() {
+    let Some(stock) = stock_herdr() else { return };
+    let mut root = Root::new("pair", stock);
+    let client = root.install_client();
+    let sibling = client.with_file_name("apollo-server");
+    fs::copy(env!("CARGO_BIN_EXE_apollo-server"), &sibling).unwrap();
+    let before = launchd_herdr_jobs();
+    let mut tui = ApolloPty::spawn_at(&root, &client);
+    let (typed, screen) = round_trips(&mut tui, "paired-start");
+    let pids = root
+        .listening_server_pids()
+        .expect("socket ownership inspection");
+    for &pid in &pids {
+        root.adopt_server(pid);
+    }
+    assert!(typed, "{}", root.redact(&screen));
+    assert_eq!(pids.len(), 1, "expected one daemon");
+    assert_eq!(pid_exe(pids[0]), Some(fs::canonicalize(sibling).unwrap()));
+    assert!(!root.path.join("path-companion-ran").exists());
+    assert_no_launchd_job_for(&root.path, &before);
+}
+
+#[test]
+fn running_stock_and_prior_build_keep_their_pid_beside_an_invalid_sibling() {
+    let Some(stock) = stock_herdr() else { return };
+    let Some(prior) = std::env::var_os("APOLLO_COMPAT_PRIOR_SERVER") else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI needs an independently stamped companion fixture"
+        );
+        eprintln!("skip: APOLLO_COMPAT_PRIOR_SERVER unset");
+        return;
+    };
+    let prior = PathBuf::from(prior);
+    let stamped =
+        regex::Regex::new(r"^apollo-server \d+\.\d+\.\d+ \(herdr 0\.9\.5 [0-9a-f]{7,12}\)\n$")
+            .unwrap();
+    for (name, server) in [("old", &prior), ("stock", &stock)] {
+        let mut root = Root::new(name, stock.clone());
+        let client = root.install_client();
+        let sibling = client.with_file_name("apollo-server");
+        fs::write(
+            &sibling,
+            "#!/bin/sh\ntouch \"$HOME/invalid-sibling-ran\"\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755)).unwrap();
+        if server == &prior {
+            let version = |exe: &Path| {
+                let output = root.command(exe, &["--version"]).output().unwrap();
+                assert!(output.status.success());
+                String::from_utf8(output.stdout).unwrap()
+            };
+            let old = version(server);
+            let new = version(Path::new(env!("CARGO_BIN_EXE_apollo-server")));
+            assert!(stamped.is_match(&old) && stamped.is_match(&new));
+            assert_ne!(
+                old, new,
+                "prior fixture must have an independent build identity"
+            );
+        }
+        root.start_server(server);
+        let pid = root.server.as_ref().unwrap().id();
+        let socket = fs::metadata(root.client_socket()).unwrap().ino();
+        let mut tui = ApolloPty::spawn_at(&root, &client);
+        let (typed, screen) = round_trips(&mut tui, "same-runtime");
+        assert!(typed, "{}", root.redact(&screen));
+        assert_eq!(root.listening_server_pids().unwrap(), vec![pid]);
+        assert_eq!(pid_exe(pid), Some(fs::canonicalize(server).unwrap()));
+        assert_eq!(fs::metadata(root.client_socket()).unwrap().ino(), socket);
+        assert!(!root.path.join("invalid-sibling-ran").exists());
+        assert!(!root.path.join("path-companion-ran").exists());
+    }
+}
+
+#[test]
+fn companion_rejects_stock_handoff_without_detaching_the_tui() {
+    let Some(stock) = stock_herdr() else { return };
+    let mut root = Root::new("handoff", stock.clone());
+    root.start_server(Path::new(env!("CARGO_BIN_EXE_apollo-server")));
+    let pid = root.server.as_ref().unwrap().id();
+    let sockets = [root.client_socket(), root.path.join("run/herdr.sock")];
+    let inodes = || sockets.each_ref().map(|p| fs::metadata(p).unwrap().ino());
+    let original = inodes();
+    let mut tui = ApolloPty::spawn(&root);
+    assert!(round_trips(&mut tui, "before-handoff").0);
+    let importer = root.path.join("bin/importer");
+    fs::write(&importer, "#!/bin/sh\ntouch \"$HOME/imported\"\nexit 1\n").unwrap();
+    fs::set_permissions(&importer, fs::Permissions::from_mode(0o755)).unwrap();
+    for args in [
+        vec!["server", "live-handoff"],
+        vec![
+            "server",
+            "live-handoff",
+            "--import-exe",
+            importer.to_str().unwrap(),
+        ],
+    ] {
+        let response = root.command(&stock, &args).output().unwrap();
+        assert_eq!(response.status.code(), Some(1));
+        let body: serde_json::Value = serde_json::from_slice(&response.stderr).unwrap();
+        assert_eq!(body["id"], "cli:server:live-handoff");
+        assert_eq!(body["error"]["code"], "handoff_disabled");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("apollo-server")),
+            "{body}"
+        );
+        assert!(!root.path.join("imported").exists());
+        assert_eq!(inodes(), original);
+        assert_eq!(root.listening_server_pids().unwrap(), vec![pid]);
+    }
+    assert!(round_trips(&mut tui, "after-handoff").0);
+}
+
+#[test]
+fn stock_updater_requires_a_deliberate_stop_for_the_companion() {
+    let Some(stock) = stock_herdr() else { return };
+    let mut root = Root::new("update", stock.clone());
+    let client = root.path.join("bin/direct-herdr");
+    fs::copy(&stock, &client).unwrap();
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let manifest = serde_json::json!({"version":"0.9.6", "protocol":23, "endpoint_generation":2,
+        "notes":"fixture", "assets":{(platform):{"url":"fixture-asset", "sha256":"00".repeat(32)}}});
+    fs::write(root.path.join("manifest.json"), manifest.to_string()).unwrap();
+    let transport = root.path.join("bin/curl");
+    fs::write(&transport, "#!/bin/sh\nfor last do :; done\ncase \"$last\" in */latest.json) exec /bin/cat \"$HOME/manifest.json\";; fixture-asset) touch \"$HOME/download-requested\";; esac\nexit 1\n").unwrap();
+    fs::set_permissions(&transport, fs::Permissions::from_mode(0o755)).unwrap();
+    root.start_server(Path::new(env!("CARGO_BIN_EXE_apollo-server")));
+    let pid = root.server.as_ref().unwrap().id();
+    let inode = fs::metadata(root.client_socket()).unwrap().ino();
+    let mut tui = ApolloPty::spawn(&root);
+    assert!(round_trips(&mut tui, "before-update").0);
+    let mut updater = ApolloPty::spawn_command(&root, &client, &["update", "--handoff"]);
+    let (asked, screen) = updater.wait_for(Duration::from_secs(8), |s| {
+        s.contains("stop after installing? [y/N]")
+    });
+    assert!(asked, "{}", root.redact(&screen));
+    assert!(screen.contains("Stopping exits pane processes."));
+    assert!(!root.path.join("download-requested").exists());
+    updater.type_line("n");
+    assert!(wait_until(Duration::from_secs(8), || updater
+        .child
+        .try_wait()
+        .unwrap()
+        .is_some_and(|s| !s.success())));
+    assert!(root.path.join("download-requested").is_file());
+    assert_eq!(root.listening_server_pids().unwrap(), vec![pid]);
+    assert_eq!(fs::metadata(root.client_socket()).unwrap().ino(), inode);
+    assert!(round_trips(&mut tui, "after-update").0);
+}
+
+#[test]
+fn explicitly_named_companion_accepts_stock_commands_in_that_session_only() {
+    let Some(stock) = stock_herdr() else { return };
+    let mut root = Root::client_only("named", stock.clone());
+    let name = "review";
+    let socket = root
+        .path
+        .join("config/herdr/sessions/review/herdr-client.sock");
+    root.server = Some(
+        root.command(
+            Path::new(env!("CARGO_BIN_EXE_apollo-server")),
+            &["--session", name, "server"],
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap(),
+    );
+    assert!(
+        wait_until(Duration::from_secs(15), || UnixStream::connect(&socket)
+            .is_ok()),
+        "named private session did not bind its client socket"
+    );
+    let status = root
+        .command(&stock, &["--session", name, "status", "server", "--json"])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let body: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(body["session"], name);
+    assert_eq!(body["running"], true);
+    assert_eq!(body["capabilities"]["live_handoff"], false);
+    assert!(!root.client_socket().exists());
+    assert!(!root.path.join("config/herdr/herdr.sock").exists());
+    assert!(root
+        .command(&stock, &["--session", name, "server", "stop"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(wait_until(Duration::from_secs(10), || root
+        .server
+        .as_mut()
+        .unwrap()
+        .try_wait()
+        .unwrap()
+        .is_some_and(|s| s.success())));
 }

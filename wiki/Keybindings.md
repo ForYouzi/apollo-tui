@@ -6,7 +6,7 @@
 
 apollo uses herdr's keybindings: they live in the `[keys]` table of herdr's `config.toml`. The prefix is `ctrl+b` when `keys.prefix` is unset or invalid. The reference config, [tests/fixtures/dot_configs_herdr.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_herdr.toml), sets `prefix = "ctrl+q"`.
 
-The menu, workspace reorder, sidebar, machine fold, and copy-mode link shortcuts below are available on `master`, but not in `apollo-v0.1.0-preview.1`. Run `apollo --version` to check your build; the preview reports commit `db47ad04aea6`.
+The shortcuts below are for Apollo 0.1.1. The earlier `apollo-v0.1.0-preview.1` predates them; check your build with `apollo --version`.
 
 In apollo, press the prefix, then `F10`, to open the global menu even with the sidebar hidden. Use the arrow keys to select, `Enter` to open, or `Esc` to close. Choose `what's new` to read release notes when the server provides them (`update ready` when an update is available). If your config already binds `prefix+F10`, that binding wins. Without the prefix, `F10` keeps its normal behavior.
 
@@ -20,11 +20,15 @@ To hide or show one machine’s workspaces without switching machines, open the 
 
 In the navigator, `Enter` opens the highlighted row after Apollo has drawn it. If you move and press `Enter` before the highlight moves on screen, wait for the highlight, then press `Enter` again. If the selected machine reconnects, use an arrow key or change your search to choose a pane or workspace again. Press `Enter` once the result is highlighted.
 
+Press `prefix+w` to select a tree row. `Up` and `Down` preview without changing server focus. `Left` folds a branch and `Right` expands it; `h` and `l` keep their pane-focus bindings. `>` marks the preview and `*` marks server focus. Press `Enter` after the preview is drawn to focus that workspace or agent. Inside the tree selector, bare `r` renames the selected workspace on the active machine without switching focus. Outside the selector, the default `prefix+r` opens pane resize mode. Workspace commands such as `W` (rename), `D` (close), and `Shift+N` (new workspace) use that displayed workspace, including through confirmation. On a verified Local connection, `r` on an agent renames that agent without focusing its pane. Switch machines before acting on a workspace on another machine. Pane commands require the focused context. If a selected row disappears, use `Up` or `Down` to choose a nearby row and wait for its highlight before pressing `Enter`. `Esc` or the prefix cancels. On a small screen or with a compact or hidden sidebar, selection is temporary and does not change your sidebar preference.
+
 ## Command palette
 
 Press `prefix+p` to search by command, group, or shortcut. Words can be in any order; case does not matter. Select with `Up` / `Down` or `Ctrl+p` / `Ctrl+n`, then press `Enter` or click the displayed row. `Esc` clears the query first and closes the palette when the query is empty. Actions use the usual prompts and confirmations. Recent commands belong to the endpoint and its current server boot.
 
 With the default tab bindings, Apollo uses `prefix+Left` for the previous tab and `prefix+Right` or `prefix+n` for the next. Explicit remaps, disabled tab bindings, and occupied arrow shortcuts take precedence. Stock herdr keeps `prefix+p` for the previous tab. Set `command_palette_key` in `[apollo.ui]` to move or disable the palette.
+
+Use `prefix+a` if unoccupied, or select `Rename agent` in the palette, to [rename the focused Local agent](Usage#agent-names). Set `rename_agent_key` to change the chord; an empty string leaves only the palette entry.
 
 ## Copy mode
 
@@ -60,6 +64,9 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
 | Apollo (navigator machine header) | `machine_fold` | `Space` |
 | Apollo (prefix mode) | `command_palette` | `prefix+p` |
+| Apollo (tree selector) | `tree_expand` | `Right` |
+| Apollo (tree selector) | `tree_fold` | `Left` |
+| Apollo (verified Local agent) | `rename_agent` | `prefix+a` |
 | Global | `detach` | `prefix+q` |
 | Global | `help` | `prefix+?` |
 | Global | `open_notification_target` | `prefix+o` |

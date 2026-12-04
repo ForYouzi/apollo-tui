@@ -21,6 +21,8 @@ pub struct ApolloConfig {
 pub struct ApolloUiConfig {
     pub command_palette_key: String,
     pub sidebar_side: SidebarSideConfig,
+    #[serde(deserialize_with = "rename_key_value")]
+    pub rename_agent_key: Option<String>,
     /// When pane hyperlinks reach the host terminal.
     pub host_hyperlinks: HostHyperlinksConfig,
     /// Which plain-text links apollo detects in panes.
@@ -65,11 +67,21 @@ impl From<toml::Value> for SidebarSideConfig {
     }
 }
 
+// Keep malformed input local to this shortcut; an invalid type must not discard
+// other valid client settings during startup or reload.
+fn rename_key_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match toml::Value::deserialize(d)? {
+        toml::Value::String(s) => Some(s),
+        _ => None,
+    })
+}
+
 impl Default for ApolloUiConfig {
     fn default() -> Self {
         Self {
             command_palette_key: "prefix+p".to_string(),
             sidebar_side: SidebarSideConfig::default(),
+            rename_agent_key: Some("prefix+a".into()),
             host_hyperlinks: HostHyperlinksConfig::default(),
             link_detect: LinkDetectConfig::default(),
             host_cwd: HostCwdConfig::default(),
@@ -107,6 +119,22 @@ impl ApolloUiConfig {
         apollo_prefix_combo(key)
             .map(Some)
             .ok_or("invalid apollo.ui.command_palette_key; using prefix+p")
+    }
+
+    fn rename_combo(&self) -> Result<Option<super::KeyCombo>, &'static str> {
+        const INVALID: &str = "invalid apollo.ui.rename_agent_key; using prefix+a";
+        let key = self.rename_agent_key.as_deref().ok_or(INVALID)?.trim();
+        if key.is_empty() {
+            return Ok(None);
+        }
+        apollo_prefix_combo(key).map(Some).ok_or(INVALID)
+    }
+
+    pub(crate) fn effective_rename_combo(&self) -> Option<super::KeyCombo> {
+        self.rename_combo().unwrap_or(Some((
+            crossterm::event::KeyCode::Char('a'),
+            crossterm::event::KeyModifiers::NONE,
+        )))
     }
 
     pub(crate) fn effective_palette_combo(&self) -> Option<super::KeyCombo> {
@@ -151,6 +179,7 @@ impl ApolloUiConfig {
             .chain((self.sidebar_side == SidebarSideConfig::Invalid).then(|| {
                 "invalid apollo.ui.sidebar_side; expected left or right; using right".to_owned()
             }))
+            .chain(self.rename_combo().err().map(str::to_owned))
             .collect()
     }
 }

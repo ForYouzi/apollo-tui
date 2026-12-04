@@ -315,7 +315,7 @@ fn modal_paste_shortcut_modifiers_are_platform_specific() {
 fn modal_paste_inserts_clipboard_text_through_overlay_text_path() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-        palette: None,
+        origin: None,
         title: "rename pane",
         input: TextEditor::new("replace me", true),
         target: ClientRenameTarget::Pane {
@@ -1315,7 +1315,8 @@ fn plain_text_in_navigate_mode_runs_the_navigate_binding_on_a_report_all_host() 
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);
-    let mut state = report_all_kitty_host_state(snapshot);
+    let mut state = report_all_kitty_host_state(snapshot.clone());
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot));
 
     let _ = state.handle_input_bytes(b"\x1b[98;5u");
     let _ = state.handle_input_bytes(b"\x1b[119u");

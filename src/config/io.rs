@@ -2009,6 +2009,23 @@ fg = "nope"
 "##;
 
     #[test]
+    fn malformed_rename_agent_key_falls_back_without_reverting_other_apollo_settings() {
+        let content = "[apollo.ui]\nrename_agent_key = 1\ncommand_palette_key='prefix+f12'";
+        for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+            assert!(loaded.invalid_sections.is_empty());
+            assert_eq!(loaded.config.apollo.ui.command_palette_key, "prefix+f12");
+            assert_eq!(
+                loaded.config.apollo.ui.effective_rename_combo(),
+                super::super::apollo_prefix_combo("prefix+a")
+            );
+            assert!(loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("rename_agent_key")));
+        }
+    }
+
+    #[test]
     fn apollo_value_warnings_reach_startup_diagnostics() {
         let loaded = startup_load(APOLLO_VALUE_WARNINGS);
         assert_eq!(

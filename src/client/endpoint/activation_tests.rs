@@ -234,6 +234,7 @@ fn machine() -> PendingEndpointActivation {
         source_available: true,
         target: lease(endpoint(), 7, "remote-boot"),
         navigator_scoped: false,
+        tree_guard: None,
         palette_command: None,
         focus: None,
         host_focused: true,
@@ -261,6 +262,7 @@ fn source_off_request_is_distinct_and_precedes_target_on_phase() {
         source_available: true,
         target: lease(endpoint(), 7, "remote-boot"),
         navigator_scoped: false,
+        tree_guard: None,
         palette_command: None,
         focus: None,
         host_focused: true,
@@ -527,6 +529,7 @@ fn stale_response_boot_is_not_consumed() {
             "client-shell-surface:3:on",
             &surface_success("client-shell-surface:3:on", true, 2),
             &mut endpoints,
+            None,
         ),
         SurfaceActivationProgress::Stale
     );
@@ -1181,6 +1184,7 @@ fn local_selection_abandons_every_unfinished_remote_handoff_phase() {
                     },
                 ),
             }),
+            false,
         );
         let mut pending = Some(abandoned);
         let mut serial = 31;
@@ -1207,7 +1211,7 @@ fn local_selection_abandons_every_unfinished_remote_handoff_phase() {
         assert!(!endpoints.active_surface_available());
         assert!(state.presentation_frozen);
         assert!(commands
-            .send_next(&ClientEndpointId::Local, &mut endpoints)
+            .send_next(&ClientEndpointId::Local, &mut endpoints, None)
             .is_empty());
         assert!(!local_sent.lock().unwrap().iter().any(|message| {
             matches!(message, crate::protocol::ClientMessage::ClientShellEndpointRequest { request, .. }
@@ -1888,6 +1892,7 @@ fn navigator_retarget_cannot_attach_a_new_lease_to_an_old_handoff() {
             target,
             Some(desired.clone()),
             Some(NavigatorStamp {
+                tree_target: None,
                 palette_command: None,
                 boot_id: boot.into(),
                 generation,

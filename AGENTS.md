@@ -25,24 +25,29 @@ These instructions are layered.
 
 ## Apollo fork (ForYouzi/apollo-tui)
 
-This repository is also the Apollo TUI fork. Its client binary is `apollo`:
-stock herdr 0.9.5 plus a client-side UX diff. The upstream rules below still
-apply; this section adds the fork's rules.
+This fork ships the `apollo` client and an optional local runtime,
+`apollo-server`, both based on stock herdr 0.9.5. The upstream rules below
+still apply; this section adds the fork's rules.
 
-- **Client only.** `apollo` attaches to a stock herdr server, locally and over
-  `apollo --remote <host>`. It never runs its own server (autostart runs
-  `herdr server` from `PATH`) and never self-updates. Read only stock 0.9.5
-  wire fields, so apollo keeps working against a stock server.
-- **Build.** `cargo build --release --locked --features apollo --bin apollo`
-  (`src/bin/apollo.rs` includes `src/main.rs`). `crate::brand::IS_APOLLO` is
-  true only in that bin; gate apollo-only behaviour on it, so the `herdr` bin
-  stays stock.
+- **Local selection.** Attach to an existing compatible listener, whether stock
+  or companion; never replace it to change roles or upgrade. With no listener,
+  prefer the validated `apollo-server` sibling of the real client executable.
+  Only a missing sibling falls back to `herdr server` from `PATH`; an invalid
+  sibling is an error. Neither Apollo role self-updates. Never seed or deploy
+  either role over SSH; `apollo --remote <host>` continues to use stock herdr.
+- **Build.** `cargo build --release --locked --features apollo --bin apollo --bin apollo-server`.
+  Gate client UX on `crate::brand::IS_APOLLO` and companion-only persistence on
+  `crate::brand::IS_APOLLO_SERVER`. Keep the `herdr` bin and stock 0.9.5 wire
+  contracts unchanged. Optional v3 snapshot evidence is not a live agent or a
+  resume command. Recover an unmanaged alias only for matching live evidence in
+  the same restored pane: agent kind and, when saved, native session reference.
 - **Config.** apollo shares `~/.config/herdr/config.toml` and adds only an
   `[apollo.ui]` table (`src/config/apollo.rs`). Stock `herdr config check`
   reports `[apollo]` as unknown and exits 1 but applies the rest; keep it that
   way. `tests/fixtures/dot_configs_herdr.toml` is the reference config.
 - **Releases.** Only `apollo-v*` tags release, through
-  `.github/workflows/apollo-release.yml`, to GitHub Releases. Never push to
+  `.github/workflows/apollo-release.yml`, to GitHub Releases. Each Unix zip
+  contains exactly the matching executable pair and is listed in `SHA256SUMS`. Never push to
   the upstream `herdrdev/herdr` remote, and never push upstream `v*` tags.
   Upstream release, preview and website tooling is removed; the Release
   Channels section describes upstream herdr only.

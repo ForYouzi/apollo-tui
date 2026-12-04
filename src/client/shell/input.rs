@@ -228,7 +228,7 @@ impl ClientShellState {
             outcome.repaint = true;
         }
         for event in events {
-            if self.palette_dialog_request.is_some()
+            if self.command_dialog_request.is_some()
                 && match &event {
                     RawInputEvent::Key(key) => {
                         key.kind != KeyEventKind::Release
@@ -245,7 +245,7 @@ impl ClientShellState {
                     _ => false,
                 }
             {
-                self.palette_dialog_request = None;
+                self.command_dialog_request = None;
             }
             let event = match event {
                 RawInputEvent::Key(key) => match self.host_text_commit(&key) {
@@ -345,6 +345,9 @@ impl ClientShellState {
                         .push(ClientMessage::ClientShellFocus { focused: true });
                 }
                 RawInputEvent::OuterFocusLost => {
+                    if self.tree_selecting() {
+                        self.cancel_navigate(&mut outcome);
+                    }
                     outcome.repaint |= self.clear_link_hover();
                     self.outer_focused = Some(false);
                     self.release_input_leases(&mut outcome);
@@ -379,6 +382,11 @@ impl ClientShellState {
                     host_palette_changed = true;
                 }
                 RawInputEvent::HostCellSizeReport { .. } | RawInputEvent::Unsupported => {}
+            }
+            if self.mode != ClientShellMode::Navigate && self.tree.selected.take().is_some() {
+                self.tree.retired_at = None;
+                self.navigate_workspace_id = None;
+                self.reveal_navigation_workspace = false;
             }
             self.reconcile_input_source();
         }
@@ -739,7 +747,12 @@ impl ClientShellState {
                         .iter()
                         .filter(|s| s.action != crate::input::ApolloCommand::Palette)
                         .find(|s| {
-                            crate::config::apollo_prefix_combo(s.key).is_some_and(|combo| {
+                            let combo = if s.action == crate::input::ApolloCommand::RenameAgent {
+                                self.config.rename_combo
+                            } else {
+                                crate::config::apollo_prefix_combo(s.key)
+                            };
+                            combo.is_some_and(|combo| {
                                 crate::config::terminal_key_matches_combo(key, combo)
                             })
                         })
@@ -806,25 +819,27 @@ impl ClientShellState {
             return;
         }
 
-        if self
-            .config
-            .keybinds
-            .keybinds
-            .navigate
-            .workspace_up
-            .matches_direct_key(key)
+        if (self.tree_selecting() && key.code == KeyCode::Up && key.modifiers.is_empty())
+            || self
+                .config
+                .keybinds
+                .keybinds
+                .navigate
+                .workspace_up
+                .matches_direct_key(key)
         {
             self.move_navigate_workspace(-1);
             outcome.repaint = true;
             return;
         }
-        if self
-            .config
-            .keybinds
-            .keybinds
-            .navigate
-            .workspace_down
-            .matches_direct_key(key)
+        if (self.tree_selecting() && key.code == KeyCode::Down && key.modifiers.is_empty())
+            || self
+                .config
+                .keybinds
+                .keybinds
+                .navigate
+                .workspace_down
+                .matches_direct_key(key)
         {
             self.move_navigate_workspace(1);
             outcome.repaint = true;
@@ -835,6 +850,26 @@ impl ClientShellState {
         if code == KeyCode::Enter && modifiers.is_empty() {
             self.accept_navigate_workspace(outcome);
             return;
+        }
+        if self.tree_selecting() && modifiers.is_empty() {
+            match code {
+                KeyCode::Left | KeyCode::Right => {
+                    self.run_apollo_command(
+                        if code == KeyCode::Left {
+                            crate::input::ApolloCommand::FoldBranch
+                        } else {
+                            crate::input::ApolloCommand::ExpandBranch
+                        },
+                        outcome,
+                    );
+                    return;
+                }
+                KeyCode::Char('r') => {
+                    self.rename_tree_row(outcome);
+                    return;
+                }
+                _ => {}
+            }
         }
         if self.workspace_preview_action_blocked() {
             // Bindings cannot run against a foreign preview, so Ctrl+[ has
@@ -865,6 +900,7 @@ impl ClientShellState {
                     .is_some()
             });
             if valid {
+                self.tree.selected = None;
                 self.mode = ClientShellMode::Terminal;
                 self.navigate_workspace_id = None;
                 self.record_binding(
@@ -978,6 +1014,7 @@ impl ClientShellState {
     }
 
     fn cancel_navigate(&mut self, outcome: &mut ClientShellInput) {
+        self.tree.selected = None;
         self.mode = self.copy_or_terminal_mode();
         self.navigate_workspace_id = None;
         outcome.repaint = true;
@@ -991,6 +1028,20 @@ impl ClientShellState {
     ) {
         use crate::input::{KeybindAction, KeybindMatch};
 
+        let selecting = self.tree_selecting();
+        let origin = if selecting {
+            match self.tree_binding_origin(&binding) {
+                Ok(origin) => origin,
+                Err(reason) => {
+                    self.receive_endpoint_unavailable(reason.into());
+                    outcome.repaint = true;
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let first = outcome.actions.len();
         if !self.indexed_navigation_target_exists(&binding) {
             return;
         }
@@ -999,15 +1050,30 @@ impl ClientShellState {
         } else if let KeybindMatch::Action(KeybindAction::CyclePanePrevious) = binding {
             self.cycle_pane(true, outcome);
         } else {
-            if !preserve_navigate {
+            if !preserve_navigate && !selecting {
                 self.mode = ClientShellMode::Terminal;
             }
             self.record_binding(binding, outcome);
+        }
+        if let Some(origin) = origin {
+            match self.overlay.as_mut() {
+                Some(ClientShellOverlay::Rename(p)) => p.origin = Some(origin),
+                Some(ClientShellOverlay::ConfirmClose(p)) => p.origin = Some(origin),
+                _ if matches!(
+                    outcome.actions.get(first),
+                    Some(ClientShellAction::Endpoint { .. })
+                ) =>
+                {
+                    self.qualify_presented_request(origin, outcome, first)
+                }
+                _ => {}
+            }
         }
         if !preserve_navigate {
             if self.mode == ClientShellMode::Navigate {
                 self.mode = self.copy_or_terminal_mode();
             }
+            self.tree.selected = None;
             self.navigate_workspace_id = None;
         }
         outcome.repaint = true;

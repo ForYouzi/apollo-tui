@@ -26,7 +26,7 @@ English · [简体中文](README.zh-CN.md)
 
 ## Why Apollo TUI
 
-- **Your herdr, a tmux look.** apollo is a client for a stock herdr server. Your panes, agents and sessions stay in herdr; only the screen changes.
+- **Your herdr, a tmux look.** Keep your stock herdr 0.9.5 server, or use the optional local `apollo-server` to recover agent names after a restart. The client attaches to either.
 - **Click what you see.** URLs, `ls` names and `git status` paths become links. They work even with mouse capture on.
 - **Agent tabs.** Each tab shows the agent's icon, the project name and `#n`; add `{status}` to the label for a mark (`!` blocked, `*` working).
 - **tmux habits.** A Powerline tab bar, a `PREFIX` pill while the prefix waits for a key, and ` ZOOM` on a zoomed tab.
@@ -52,9 +52,9 @@ English · [简体中文](README.zh-CN.md)
 
 ## Get started
 
-1. Install herdr 0.9.5; apollo needs it on your `PATH`: `brew install herdr`, or see [herdr.dev](https://herdr.dev).
-2. Download the zip for your platform from [Releases](https://github.com/ForYouzi/apollo-tui/releases) and put `apollo` on your `PATH`.
-3. Run `apollo` where your work lives. Run `apollo --remote <host>` to attach to herdr on another machine.
+1. Download your platform’s zip and `SHA256SUMS` from the same [release](https://github.com/ForYouzi/apollo-tui/releases). In the download directory run `shasum -a 256 -c SHA256SUMS --ignore-missing`. **Do not extract unless your chosen zip reports `OK`.** Extract into a new, empty directory, never over a running executable.
+2. For the pair, put that directory on `PATH`; keep `apollo` and `apollo-server` side by side. `apollo --version` and `apollo-server --version` should differ only in the role name. For a client-only install, put just `apollo` in a separate directory and keep stock herdr 0.9.5 on `PATH` for local autostart.
+3. Run `apollo`. It attaches to an existing compatible listener without replacing it. With none, it starts the matching sibling; **only a missing sibling** falls back to `herdr server`. To choose the companion explicitly for an unused session, run `apollo-server --session NAME server`, then `apollo --session NAME` in another terminal. `apollo --remote <host>` still uses stock herdr and never uploads the companion.
 
 Then add an `[apollo.ui]` table to `~/.config/herdr/config.toml`:
 
@@ -86,7 +86,8 @@ The screenshots use this full config: [tests/fixtures/dot_configs_herdr.toml](te
 - **Path links** open only on Cmd/Ctrl+click, and only for files that exist on this machine. Remote endpoints (`apollo --remote`) link URLs only. One gap: stock herdr does not report a pane's foreground command, so an untitled `ssh` session inside a local plain pane can still link a printed path to a same-named local file.
 - **`host_cwd = "osc7"`** (macOS and Linux) sends the folder of the focused pane's program as the OS reports it, never a folder a program claims for itself. It first asks herdr which programs run in the pane, and sends nothing while `ssh`, `mosh` or `et` runs there, or when herdr cannot tell. Nothing is sent inside an SSH login, for remote endpoints, or when apollo attaches with `HERDR_CLIENT_SOCKET_PATH` alone (use `HERDR_SOCKET_PATH` or `--session`). On Windows it sends nothing: herdr cannot list a plain `ssh.exe` in a pane.
 - **The fork's `herdr` binary differs from stock in one place:** an invalid colour such as `#一二` falls back to cyan instead of crashing.
-- **apollo never starts or updates a server.** When no server is running, it runs `herdr server` from your `PATH`. Update herdr as you installed it; get new apollo builds from Releases.
+- **Switch or roll back deliberately.** Save your work, back up the named session’s `session.json` and optional history, and keep the previous binaries. `apollo --session NAME server stop` **ends that session’s panes and live processes**. Wait for it to stop before starting a fresh verified pair, the previous pair or `herdr --session NAME server`. Follow the [backup and rollback instructions](https://github.com/ForYouzi/apollo-tui/wiki/Install#switch-or-roll-back) before changing runtimes: stock can read v3 but saving may discard optional alias evidence.
+- **Agent names aren’t conversations.** After a cold restart, the companion can recover an unmanaged alias only once a live agent of the same kind reports in the same restored pane, with a matching native session reference if one was saved. An empty shell has no agent; recovery of a name does not resume a conversation.
 
 ## Thanks, herdr
 

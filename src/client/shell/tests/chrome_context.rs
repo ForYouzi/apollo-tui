@@ -159,7 +159,10 @@ fn focused_workspace_change_reveals_new_workspace_in_full_sidebar() {
         })
         .collect();
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &Config::default(),
+        false,
+    ));
     state.set_snapshot(Box::new(initial));
     state.set_pane_surface(surface());
     state.compose(106, 20).expect("full sidebar");
@@ -194,7 +197,7 @@ fn focused_workspace_change_reveals_new_workspace_in_full_sidebar() {
 #[test]
 fn client_owned_sidebar_dividers_resize_live() {
     let left = crate::config::config_with_apollo_for_test("[apollo.ui]\nsidebar_side='left'");
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&left));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&left, false));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.compose(106, 30).expect("expanded sidebar");

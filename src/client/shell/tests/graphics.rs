@@ -256,7 +256,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             preview: false,
         }),
         ClientShellOverlay::Rename(ClientRenameOverlay {
-            palette: None,
+            origin: None,
             title: "rename",
             input: "name".into(),
             target: ClientRenameTarget::Pane {
@@ -264,7 +264,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             },
         }),
         ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
-            palette: None,
+            origin: None,
             workspace_id: "ws_1".into(),
             close_group: false,
             tab_target: None,
@@ -284,7 +284,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             filter: None,
         }),
         ClientShellOverlay::WorktreeCreate(ClientWorktreeCreateOverlay {
-            palette: None,
+            origin: None,
             source_workspace_id: "ws_1".into(),
             repo_name: "repo".into(),
             branch: "branch".into(),
@@ -293,7 +293,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             creating: false,
         }),
         ClientShellOverlay::WorktreeOpen(ClientWorktreeOpenOverlay {
-            palette: None,
+            origin: None,
             source_workspace_id: "ws_1".into(),
             entries: Vec::new(),
             selected: 0,
@@ -303,7 +303,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             opening: false,
         }),
         ClientShellOverlay::WorktreeRemove(ClientWorktreeRemoveOverlay {
-            palette: None,
+            origin: None,
             workspace_id: "ws_1".into(),
             path: "path".into(),
             error: None,

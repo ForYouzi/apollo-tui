@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
-    let config = ClientShellConfig::from_config(&Config::default());
+    let config = ClientShellConfig::from_config_for(&Config::default(), false);
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
@@ -93,7 +93,7 @@ fn collapsed_workspace_jitter_remains_a_click() {
 
 #[test]
 fn grouped_worktrees_render_parent_branch_and_indented_child() {
-    let config = ClientShellConfig::from_config(&Config::default());
+    let config = ClientShellConfig::from_config_for(&Config::default(), false);
     let mut state = ClientShellState::new(config);
     let mut snapshot = snapshot();
     snapshot.workspaces[0].worktree = Some(ClientShellWorktree {
@@ -196,7 +196,10 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
             projected.workspaces.push(child);
         }
 
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+            &Config::default(),
+            false,
+        ));
         state.set_snapshot(Box::new(projected));
         state.set_pane_surface(surface());
         for collapsed in [false, true] {
@@ -302,7 +305,10 @@ fn workspace_click_waits_for_release_and_drag_reorders_by_stable_id() {
         workspace.focused = false;
         projected.workspaces.push(workspace);
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &Config::default(),
+        false,
+    ));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.compose(106, 24).expect("three workspaces");
@@ -401,7 +407,10 @@ fn duplicate_repo_parent_drag_does_not_target_its_own_move_block() {
     duplicate.workspace_id = "ws_duplicate".into();
     duplicate.focused = false;
     projected.workspaces.extend([other, duplicate]);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &Config::default(),
+        false,
+    ));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state
@@ -464,7 +473,10 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
     other.worktree = None;
     projected.workspaces.extend([child, other]);
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &Config::default(),
+        false,
+    ));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.compose(106, 24).expect("worktree workspaces");
@@ -524,7 +536,10 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
     duplicate.workspace_id = "ws_duplicate".into();
     duplicate.focused = false;
     projected.workspaces.push(duplicate);
-    state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &Config::default(),
+        false,
+    ));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state
@@ -716,7 +731,7 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
             ],
         ],
     );
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
 
@@ -821,7 +836,10 @@ fn muted_agent_sidebar_rows_do_not_stack_terminal_faint() {
         tokens: Vec::new(),
         focused: true,
     }];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &Config::default(),
+        false,
+    ));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     let frame = state.compose(106, 30).expect("agent sidebar frame");
@@ -847,7 +865,7 @@ fn workspace_state_text_does_not_stack_terminal_faint() {
         vec![SpaceSidebarToken::StateIcon, SpaceSidebarToken::Workspace],
         vec![SpaceSidebarToken::StateText],
     ];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let frame = state.compose(106, 30).expect("workspace sidebar frame");
@@ -923,7 +941,10 @@ fn active_agent_view_controls_sidebar_order_and_focus_indices() {
     ];
     projected.agent_view_label = Some("review".into());
     projected.agent_order = vec!["pane_2".into(), "pane_3".into()];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &Config::default(),
+        false,
+    ));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.compose(106, 30).expect("filtered agent sidebar");
@@ -1099,30 +1120,33 @@ fn desktop_workspace_navigation_reveals_overflowing_selection() {
         workspace.focused = false;
         projected.workspaces.push(workspace);
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
-    state.mode = ClientShellMode::Navigate;
-    state.navigate_workspace_id = state.navigation_target(&ClientEndpointId::Local, "ws_1");
-    state.compose(106, 12).expect("overflowing sidebar");
-
-    for _ in 0..6 {
-        state.handle_input_bytes(b"\x1b[B");
-        state.compose(106, 12).expect("revealed workspace");
-        let selected = state
-            .navigate_workspace_id
-            .as_ref()
-            .expect("selection")
-            .workspace_id
-            .as_str();
-        assert!(
-            state
-                .hits
-                .workspaces
-                .iter()
-                .any(|hit| hit.workspace_id == selected),
-            "{selected} should remain visible"
+    for apollo in [false, true] {
+        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+            &Config::default(),
+            apollo,
+        ));
+        state.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            1,
+            Box::new(projected.clone()),
         );
+        state.set_pane_surface(surface());
+        let f = state.compose(106, 12).unwrap();
+        present_shell_test_frame(&mut state, f);
+        state.handle_input_bytes(b"\x02w");
+        let f = state.compose(106, 12).unwrap();
+        present_shell_test_frame(&mut state, f);
+        for n in 2..=7 {
+            state.handle_input_bytes(b"\x1b[B");
+            let f = state.compose(106, 12).unwrap();
+            present_shell_test_frame(&mut state, f);
+            let id = format!("ws_{n}");
+            assert_eq!(state.workspace_action_id().as_deref(), Some(id.as_str()));
+            assert!(
+                state.hits.workspaces.iter().any(|w| w.workspace_id == id),
+                "{id} should remain visible"
+            );
+        }
     }
 }
 
@@ -1170,7 +1194,10 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &Config::default(),
+        false,
+    ));
     state.set_snapshot(Box::new(snapshot));
     state.set_pane_surface(surface());
 

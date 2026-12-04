@@ -921,6 +921,626 @@ mod tests {
         assert_eq!(agent.agent_status, AgentStatus::Idle);
     }
 
+    // Build through the disk and public API boundaries, not private claim fields.
+    fn alias_app(native_ref: bool) -> (App, crate::layout::PaneId, crate::layout::PaneId) {
+        let mut app = app_with_agent();
+        app.state.workspaces.push(Workspace::test_new("second"));
+        app.state.ensure_test_terminals();
+        let snap = crate::persist::capture(
+            &app.state.workspaces,
+            &app.state.terminals,
+            &app.terminal_runtimes,
+            Some(0),
+            0,
+        );
+        let mut disk = serde_json::to_value(snap).unwrap();
+        let first = disk["workspaces"][0]["tabs"][0]["panes"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .next()
+            .unwrap();
+        first["unmanaged_alias"] = serde_json::json!({"name":"reviewer", "owner":"pi"});
+        if native_ref {
+            first["unmanaged_alias"]["session_ref"] =
+                serde_json::json!({"kind":"id", "value":"keep"});
+        }
+        first["label"] = "pane label".into();
+        let snapshot = serde_json::from_value(disk).unwrap();
+        let (workspaces, terminals, runtimes) = crate::persist::restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            "",
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            app.event_tx.clone(),
+            app.render_notify.clone(),
+            app.render_dirty.clone(),
+        );
+        app.state.workspaces = workspaces;
+        app.state.terminals = terminals;
+        app.terminal_runtimes = runtimes.into();
+        let a = app.state.workspaces[0].tabs[0].root_pane;
+        let b = app.state.workspaces[1].tabs[0].root_pane;
+        (app, a, b)
+    }
+
+    fn alias_report(app: &mut App, pane_id: crate::layout::PaneId, seq: u64) {
+        app.handle_internal_event(crate::events::AppEvent::HookStateReported {
+            pane_id,
+            source: "test".into(),
+            agent_label: "pi".into(),
+            state: AgentState::Working,
+            message: None,
+            seq: Some(seq),
+            session_ref: None,
+        });
+    }
+
+    #[tokio::test]
+    async fn alias_explicit_rename_wins_both_orders_and_clear_does_not_resurrect() {
+        for recover_first in [false, true] {
+            let (mut app, a, b) = alias_app(false);
+            let pa = app.public_pane_id(0, a).unwrap();
+            let pb = app.public_pane_id(1, b).unwrap();
+            assert!(app.collect_agent_infos().is_empty());
+            assert!(app.agent_info_for_target(&pa).is_err());
+            assert!(app.agent_info_for_target("reviewer").is_err());
+            if recover_first {
+                alias_report(&mut app, a, 1);
+                assert_eq!(
+                    app.agent_info_for_target(&pa).unwrap().name.is_some(),
+                    crate::brand::IS_APOLLO_SERVER
+                );
+            }
+            alias_report(&mut app, b, 1);
+            assert!(app
+                .rename_agent_target(&pb, Some("reviewer".into()))
+                .is_ok());
+            if !recover_first {
+                alias_report(&mut app, a, 1);
+            }
+            assert_eq!(app.agent_info_for_target("reviewer").unwrap().pane_id, pb);
+            assert!(app.agent_info_for_target(&pa).unwrap().name.is_none());
+            assert!(
+                app.rename_agent_target(&pa, Some("reviewer".into()))
+                    .is_err(),
+                "explicit duplicates are errors"
+            );
+            assert!(app.rename_agent_target(&pb, None).is_ok());
+            alias_report(&mut app, a, 2);
+            assert!(app.agent_info_for_target("reviewer").is_err());
+            app.state.assert_invariants_for_test();
+        }
+    }
+
+    #[tokio::test]
+    async fn alias_start_wins_both_orders_only_after_submission() {
+        for recover_first in [false, true] {
+            let (mut app, a, b) = alias_app(false);
+            if recover_first {
+                alias_report(&mut app, a, 1);
+            }
+            let id = app.state.workspaces[1].terminal_id(b).unwrap().clone();
+            let pb = app.public_pane_id(1, b).unwrap();
+            let params = || AgentStartParams {
+                pane_id: pb.clone(),
+                name: "reviewer".into(),
+                kind: "pi".into(),
+                args: vec![],
+                timeout_ms: None,
+            };
+            let (runtime, receiver) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+            app.terminal_runtimes.insert(id.clone(), runtime);
+            drop(receiver);
+            assert!(app.start_agent(params()).is_err());
+            let owner = app.state.workspaces[0].terminal_id(a).unwrap();
+            assert_eq!(
+                app.state.terminals[owner].unmanaged_alias().is_some(),
+                crate::brand::IS_APOLLO_SERVER
+            );
+            let (runtime, mut receiver) =
+                crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+            app.terminal_runtimes.insert(id, runtime);
+            assert!(app.start_agent(params()).is_ok());
+            assert!(receiver.try_recv().is_ok());
+            if !recover_first {
+                alias_report(&mut app, a, 1);
+            }
+            assert_eq!(app.agent_info_for_target("reviewer").unwrap().pane_id, pb);
+            app.state.assert_invariants_for_test();
+        }
+    }
+
+    #[tokio::test]
+    async fn alias_clear_waiting_owner_survives_save_restore_and_does_not_clear_label() {
+        let (mut app, a, _) = alias_app(true);
+        let pa = app.public_pane_id(0, a).unwrap();
+        assert!(
+            app.rename_agent_target(&pa, None).is_err(),
+            "pure shell remains untargetable"
+        );
+        alias_report(&mut app, a, 1);
+        assert!(app.agent_info_for_target(&pa).unwrap().name.is_none());
+        let id = app.state.workspaces[0].terminal_id(a).unwrap().clone();
+        assert_eq!(
+            app.state.terminals[&id].unmanaged_alias().is_some(),
+            crate::brand::IS_APOLLO_SERVER
+        );
+        assert!(app.rename_agent_target(&pa, Some("BAD".into())).is_err());
+        assert_eq!(
+            app.state.terminals[&id].unmanaged_alias().is_some(),
+            crate::brand::IS_APOLLO_SERVER
+        );
+        let last = app
+            .event_hub
+            .events_after(0)
+            .last()
+            .map_or(0, |(seq, _)| *seq);
+        app.state.session_dirty = false;
+        assert!(app.rename_agent_target(&pa, None).is_ok());
+        assert!(app.state.session_dirty);
+        if crate::brand::IS_APOLLO_SERVER {
+            assert!(!app
+                .event_hub
+                .events_after(last)
+                .iter()
+                .any(|(_, e)| matches!(e.event, crate::api::schema::EventKind::PaneUpdated)));
+        }
+        let snapshot = crate::persist::capture(
+            &app.state.workspaces,
+            &app.state.terminals,
+            &app.terminal_runtimes,
+            Some(0),
+            0,
+        );
+        let disk = serde_json::to_value(&snapshot).unwrap();
+        let pane = &disk["workspaces"][0]["tabs"][0]["panes"][a.raw().to_string()];
+        assert!(pane.get("unmanaged_alias").is_none());
+        assert_eq!(pane["label"], "pane label");
+        let (ws, terms, runtimes) = crate::persist::restore(
+            &serde_json::from_value(disk).unwrap(),
+            None,
+            24,
+            80,
+            0,
+            "",
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            app.event_tx.clone(),
+            app.render_notify.clone(),
+            app.render_dirty.clone(),
+        );
+        app.state.workspaces = ws;
+        app.state.terminals = terms;
+        app.terminal_runtimes = runtimes.into();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        app.handle_internal_event(crate::events::AppEvent::HookStateReported {
+            pane_id,
+            source: "test".into(),
+            agent_label: "pi".into(),
+            state: AgentState::Working,
+            message: None,
+            seq: Some(2),
+            session_ref: crate::agent_resume::AgentSessionRef::id("keep"),
+        });
+        assert!(app.agent_info_for_target("reviewer").is_err());
+    }
+
+    #[tokio::test]
+    async fn alias_recycled_public_pane_id_does_not_move_claim_to_another_terminal() {
+        let (mut app, a, b) = alias_app(false);
+        let old = app.public_pane_id(0, a).unwrap();
+        let (left, right) = app.state.workspaces.split_at_mut(1);
+        std::mem::swap(&mut left[0].id, &mut right[0].id);
+        assert_eq!(app.parse_current_public_pane_id(&old), Some((1, b)));
+        alias_report(&mut app, b, 1);
+        assert!(app.agent_info_for_target(&old).unwrap().name.is_none());
+        alias_report(&mut app, a, 1);
+        let name = app.agent_info_for_target("reviewer");
+        if crate::brand::IS_APOLLO_SERVER {
+            assert_eq!(
+                name.unwrap().terminal_id,
+                app.state.workspaces[0].terminal_id(a).unwrap().to_string()
+            );
+        } else {
+            assert!(name.is_err());
+        }
+        app.state.assert_invariants_for_test();
+    }
+
+    #[tokio::test]
+    async fn alias_spurious_foreground_event_on_shell_does_not_claim_or_retire() {
+        let (mut app, a, _) = alias_app(false);
+        let id = app.state.workspaces[0].terminal_id(a).unwrap().clone();
+        for agent in [Agent::Codex, Agent::Pi] {
+            app.handle_internal_event(crate::events::AppEvent::AgentProcessDetected {
+                pane_id: a,
+                agent,
+                observed_at: std::time::Instant::now(),
+            });
+            assert_eq!(
+                app.state.terminals[&id].dormant_alias_name(),
+                crate::brand::IS_APOLLO_SERVER.then_some("reviewer")
+            );
+            assert!(app.state.terminals[&id].agent_name.is_none());
+        }
+        alias_report(&mut app, a, 1);
+        assert_eq!(
+            app.state.terminals[&id].agent_name.is_some(),
+            crate::brand::IS_APOLLO_SERVER
+        );
+    }
+
+    #[tokio::test]
+    async fn alias_background_screen_alone_never_exposes_a_restored_shell() {
+        let (mut app, a, _) = alias_app(false);
+        app.handle_internal_event(crate::events::AppEvent::StateChanged {
+            pane_id: a,
+            agent: Some(Agent::Pi),
+            state: AgentState::Working,
+            visible_blocker: false,
+            visible_working: true,
+            process_exited: false,
+            observed_at: std::time::Instant::now(),
+        });
+        let target = app.public_pane_id(0, a).unwrap();
+        assert_eq!(
+            app.agent_info_for_target(&target).is_err(),
+            crate::brand::IS_APOLLO_SERVER
+        );
+        assert_eq!(
+            app.collect_agent_infos().is_empty(),
+            crate::brand::IS_APOLLO_SERVER
+        );
+        alias_report(&mut app, a, 1);
+        assert_eq!(
+            app.agent_info_for_target(&target).unwrap().name.is_some(),
+            crate::brand::IS_APOLLO_SERVER
+        );
+    }
+
+    #[tokio::test]
+    async fn alias_explicit_rename_ignores_repeated_coerced_and_missing_refs_until_affirmed() {
+        let (mut app, pane, _) = alias_app(false);
+        let id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
+        let target = app.public_pane_id(0, pane).unwrap();
+        let old = crate::agent_resume::AgentSessionRef::id("old").unwrap();
+        app.state
+            .terminals
+            .get_mut(&id)
+            .unwrap()
+            .set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+                source: "reporter".into(),
+                agent: "pi".into(),
+                session_ref: old.clone(),
+            });
+        app.state
+            .handle_app_event(crate::events::AppEvent::AgentProcessDetected {
+                pane_id: pane,
+                agent: Agent::Pi,
+                observed_at: std::time::Instant::now(),
+            });
+        assert!(app
+            .rename_agent_target(&target, Some("mine".into()))
+            .is_ok());
+        let saved = |app: &App| {
+            let snap = crate::persist::capture(
+                &app.state.workspaces,
+                &app.state.terminals,
+                &app.terminal_runtimes,
+                Some(0),
+                0,
+            );
+            serde_json::to_value(&snap.workspaces[0].tabs[0].panes[&pane.raw()]).unwrap()
+        };
+        let hook = |seq, value: Option<&str>| crate::events::AppEvent::HookStateReported {
+            pane_id: pane,
+            source: "reporter".into(),
+            agent_label: "pi".into(),
+            state: AgentState::Working,
+            message: None,
+            seq: Some(seq),
+            session_ref: value.and_then(crate::agent_resume::AgentSessionRef::id),
+        };
+        // Internal arbitration accepts the state but retains old rather than new.
+        for seq in [2, 3] {
+            app.handle_internal_event(hook(seq, Some("new")));
+            assert!(app.state.terminals[&id].session_ref_is_current(&old));
+            let disk = saved(&app);
+            assert_eq!(disk["agent_name"], "mine");
+            assert!(disk["unmanaged_alias"].get("session_ref").is_none());
+        }
+        app.handle_internal_event(hook(1, Some("old")));
+        app.handle_internal_event(hook(4, None));
+        assert!(app
+            .rename_agent_target(&target, Some("again".into()))
+            .is_ok());
+        assert!(saved(&app)["unmanaged_alias"].get("session_ref").is_none());
+        app.state.session_dirty = false;
+        app.handle_internal_event(crate::events::AppEvent::AgentSessionReported {
+            pane_id: pane,
+            source: "herdr:pi".into(),
+            agent_label: "pi".into(),
+            seq: Some(5),
+            session_ref: crate::agent_resume::AgentSessionRef::id("new"),
+            session_start_source: Some("new".into()),
+        });
+        let disk = saved(&app);
+        assert_eq!(disk["agent_session"]["value"], "new");
+        if crate::brand::IS_APOLLO_SERVER {
+            assert_eq!(disk["agent_name"], "again");
+            assert_eq!(
+                disk["unmanaged_alias"]["session_ref"],
+                serde_json::json!({"kind":"id","value":"new"})
+            );
+        } else {
+            assert!(disk.get("unmanaged_alias").is_none());
+        }
+        assert!(app.state.session_dirty);
+    }
+
+    #[tokio::test]
+    async fn alias_audit_refless_claim_enriches_then_retires_on_confirmed_session_start() {
+        let (mut app, pane, _) = alias_app(false);
+        let target = app.public_pane_id(0, pane).unwrap();
+        app.state
+            .handle_app_event(crate::events::AppEvent::AgentProcessDetected {
+                pane_id: pane,
+                agent: Agent::Pi,
+                observed_at: std::time::Instant::now(),
+            });
+        let session_start = |seq, value| crate::events::AppEvent::AgentSessionReported {
+            pane_id: pane,
+            source: "herdr:pi".into(),
+            agent_label: "pi".into(),
+            seq: Some(seq),
+            session_ref: crate::agent_resume::AgentSessionRef::id(value),
+            session_start_source: Some("new".into()),
+        };
+        let saved = |app: &App| {
+            let snap = crate::persist::capture(
+                &app.state.workspaces,
+                &app.state.terminals,
+                &app.terminal_runtimes,
+                Some(0),
+                0,
+            );
+            serde_json::to_value(&snap.workspaces[0].tabs[0].panes[&pane.raw()]).unwrap()
+        };
+        app.handle_internal_event(session_start(1, "A"));
+        if crate::brand::IS_APOLLO_SERVER {
+            assert_eq!(
+                saved(&app)["unmanaged_alias"]["session_ref"],
+                serde_json::json!({"kind":"id","value":"A"})
+            );
+        }
+        assert!(app
+            .rename_agent_target(&target, Some("explicit".into()))
+            .is_ok());
+        app.handle_internal_event(crate::events::AppEvent::HookStateReported {
+            pane_id: pane,
+            source: "herdr:pi".into(),
+            agent_label: "pi".into(),
+            state: AgentState::Working,
+            message: None,
+            seq: Some(2),
+            session_ref: crate::agent_resume::AgentSessionRef::id("B"),
+        });
+        let snapshot = saved(&app);
+        assert_eq!(snapshot["agent_name"], "explicit");
+        assert_eq!(snapshot["agent_session"]["value"], "A");
+        app.handle_internal_event(session_start(3, "B"));
+        let snapshot = saved(&app);
+        assert_eq!(snapshot["agent_session"]["value"], "B");
+        assert!(snapshot.get("agent_name").is_none());
+        assert!(snapshot.get("unmanaged_alias").is_none());
+    }
+
+    #[tokio::test]
+    async fn alias_explicit_live_owner_keeps_arbitrated_ref_through_rerename() {
+        let (mut app, pane, _) = alias_app(false);
+        let target = app.public_pane_id(0, pane).unwrap();
+        let id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
+        // Internal arbitration contract, not an external reporter fixture:
+        // full-lifecycle Pi may reject B before it even reaches coercion.
+        let hook = |seq, value, state| crate::events::AppEvent::HookStateReported {
+            pane_id: pane,
+            source: "reporter".into(),
+            agent_label: "pi".into(),
+            state,
+            message: None,
+            seq: Some(seq),
+            session_ref: crate::agent_resume::AgentSessionRef::id(value),
+        };
+        app.handle_internal_event(hook(2, "A", AgentState::Idle));
+        assert!(app
+            .rename_agent_target(&target, Some("explicit".into()))
+            .is_ok());
+        app.handle_internal_event(hook(1, "stale", AgentState::Blocked));
+        assert_eq!(app.state.terminals[&id].state, AgentState::Idle);
+        app.handle_internal_event(hook(3, "B", AgentState::Idle));
+        app.handle_internal_event(hook(4, "B", AgentState::Working));
+        assert_eq!(
+            app.state.terminals[&id].state,
+            AgentState::Working,
+            "report accepted, not rejected"
+        );
+        for name in ["explicit", "again"] {
+            if name == "again" {
+                assert!(app.rename_agent_target(&target, Some(name.into())).is_ok());
+            }
+            let snap = crate::persist::capture(
+                &app.state.workspaces,
+                &app.state.terminals,
+                &app.terminal_runtimes,
+                Some(0),
+                0,
+            );
+            let saved =
+                serde_json::to_value(&snap.workspaces[0].tabs[0].panes[&pane.raw()]).unwrap();
+            assert_eq!(saved["agent_session"]["value"], "A");
+            assert_eq!(saved["agent_name"], name);
+            if crate::brand::IS_APOLLO_SERVER {
+                assert_eq!(
+                    saved["unmanaged_alias"]["session_ref"],
+                    serde_json::json!({"kind":"id","value":"A"})
+                );
+            } else {
+                assert!(saved.get("unmanaged_alias").is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn alias_audit_failed_submission_preserves_fork_claim_and_stock_rollback() {
+        let (mut app, pane, _) = alias_app(false);
+        let id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
+        let target = app.public_pane_id(0, pane).unwrap();
+        let session = crate::agent_resume::PersistedAgentSession {
+            source: "herdr:codex".into(),
+            agent: "codex".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id("baseline").unwrap(),
+        };
+        app.state
+            .terminals
+            .get_mut(&id)
+            .unwrap()
+            .set_managed_agent_launch_session(session);
+        let (runtime, rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        app.terminal_runtimes.insert(id.clone(), runtime);
+        drop(rx);
+        assert!(app
+            .start_agent(AgentStartParams {
+                pane_id: target,
+                name: "new".into(),
+                kind: "pi".into(),
+                args: vec![],
+                timeout_ms: None
+            })
+            .is_err());
+        let terminal = &app.state.terminals[&id];
+        assert_eq!(
+            terminal.persisted_agent_session.is_some(),
+            crate::brand::IS_APOLLO_SERVER
+        );
+        assert_eq!(
+            terminal.dormant_alias_name(),
+            crate::brand::IS_APOLLO_SERVER.then_some("reviewer")
+        );
+        assert!(terminal.managed_agent_kind().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn alias_audit_real_sessionless_foreground_pi_recovers_without_hooks() {
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("pi"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "herdr-alias-pi-{}",
+            crate::terminal::TerminalId::alloc()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let fixture = Fixture(path);
+        let pi = fixture.0.join("pi");
+        std::fs::copy("/bin/sleep", &pi).unwrap();
+        let (mut app, pane, _) = alias_app(false);
+        let id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
+        let command = crate::platform::interactive_shell_command(
+            &[pi.to_string_lossy().into_owned(), "30".into()],
+            "sh",
+        )
+        .unwrap();
+        app.terminal_runtimes
+            .get(&id)
+            .unwrap()
+            .try_send_bytes(Bytes::from(format!("{command}\r")))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let event = app.event_rx.recv().await.unwrap();
+                let foreground_pi = matches!(event, crate::events::AppEvent::AgentProcessDetected {
+                    agent: Agent::Pi, pane_id, ..
+                } if pane_id == pane);
+                app.handle_internal_event(event);
+                if foreground_pi {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("detector identifies fixture's foreground process");
+        let agent = app.agent_info(0, pane).unwrap();
+        assert_eq!(agent.agent.as_deref(), Some("pi"));
+        assert_eq!(
+            agent.name.as_deref(),
+            crate::brand::IS_APOLLO_SERVER.then_some("reviewer")
+        );
+        assert!(agent.agent_session.is_none());
+    }
+
+    #[tokio::test]
+    async fn alias_audit_two_dormant_disk_saves_keep_all_agent_targets_invisible() {
+        let (mut app, mut pane, _) = alias_app(false);
+        let path = std::env::temp_dir().join(format!(
+            "herdr-alias-cycle-{}.json",
+            crate::terminal::TerminalId::alloc()
+        ));
+        for _ in 0..2 {
+            let public = app.public_pane_id(0, pane).unwrap();
+            assert!(app.collect_agent_infos().is_empty());
+            assert!(app.agent_info_for_target(&public).is_err());
+            assert!(app.agent_info_for_target("reviewer").is_err());
+            let snap = crate::persist::capture(
+                &app.state.workspaces,
+                &app.state.terminals,
+                &app.terminal_runtimes,
+                Some(0),
+                0,
+            );
+            std::fs::write(&path, serde_json::to_vec(&snap).unwrap()).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let disk: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let saved = &disk["workspaces"][0]["tabs"][0]["panes"][pane.raw().to_string()];
+            assert!(saved.get("agent_name").is_none());
+            assert_eq!(
+                saved.get("unmanaged_alias").is_some(),
+                crate::brand::IS_APOLLO_SERVER
+            );
+            let (ws, terms, rts) = crate::persist::restore(
+                &serde_json::from_slice(&bytes).unwrap(),
+                None,
+                24,
+                80,
+                0,
+                "",
+                crate::config::ShellModeConfig::NonLogin,
+                false,
+                app.event_tx.clone(),
+                app.render_notify.clone(),
+                app.render_dirty.clone(),
+            );
+            app.state.workspaces = ws;
+            app.state.terminals = terms;
+            app.terminal_runtimes = rts.into();
+            pane = app.state.workspaces[0].tabs[0].root_pane;
+        }
+        alias_report(&mut app, pane, 1);
+        assert_eq!(
+            app.agent_info_for_target("reviewer").is_ok(),
+            crate::brand::IS_APOLLO_SERVER
+        );
+    }
+
     #[test]
     fn agent_rename_does_not_replace_the_pane_label() {
         let mut app = app_with_agent();

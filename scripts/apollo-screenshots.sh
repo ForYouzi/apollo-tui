@@ -428,6 +428,9 @@ hcli pane wait-output "$P2" --match 'no changes added' --timeout 10000 >/dev/nul
 hcli tab focus "$T1" >/dev/null
 sleep 1.5
 wait_for ui 'apollo-demo #1' 10 || die "no apollo-demo #1 tab"
+prefix ui b
+wait_for ui '│ spaces +grouped *$' 5 || scene_failed ui "right-hand workspace tree did not open"
+wait_for ui '│[^│]*claude[[:space:]]*$' 5 || scene_failed ui "hero tree has no agent row"
 shoot ui hero
 prefix ui
 wait_for ui 'PREFIX' 3 || scene_failed ui "prefix mode drew no PREFIX pill"

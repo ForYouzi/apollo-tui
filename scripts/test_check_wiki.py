@@ -222,6 +222,43 @@ class RepositoryWikiTest(unittest.TestCase):
         self.assertEqual([f"{s}{z}.md" for s in REQUIRED_PAGES for z in ("", ZH)
                           if not (PROJECT_ROOT / "wiki" / f"{s}{z}.md").is_file()], [])
 
+    def test_both_install_guides_verify_pair_and_address_the_named_listener(self) -> None:
+        for page in ("Install.md", "Install-zh-CN.md"):
+            text = self.read(page)
+            for token in ("apollo-server --version", "apollo-server --session NAME server", "apollo --session NAME server stop",
+                          "herdr --session NAME server", "apollo session list --json", "session.json", "session-history.json", "v3"):
+                self.assertIn(token, text, page)
+            self.assertLess(text.index("shasum -a 256 -c SHA256SUMS"), text.index("unzip "), page)
+        for page in ("Usage.md", "Usage-zh-CN.md", "Remote.md", "Remote-zh-CN.md"):
+            self.assertIn("apollo-server", self.read(page), page)
+
+    def test_deleting_install_safety_guidance_in_either_locale_fails(self) -> None:
+        # Remove just the operative clause, leaving the commands and headings intact.
+        clauses = (
+            ("attaches to a compatible listener first", "已有服务兼容，就会优先连接"),
+            ("Only a missing sibling falls back", "只有该文件不存在时才会尝试"),
+            ("never deploys", "不会部署"),
+            ("ends the named session’s panes and live processes", "终止指定会话的窗格及其活动进程"),
+            ("don’t remove sockets or overwrite running executables", "不要删除套接字或覆盖运行中的程序"),
+            ("Back up `session.json`", "备份到会话外的私有目录"),
+            ("previous matching pair or explicitly start stock", "切回上一对匹配的程序，或用"),
+            ("restore the matching backed-up snapshot and history while the listener is stopped", "在服务停止时还原配套的快照和历史备份"),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copytree(PROJECT_ROOT / "wiki", root / "wiki")
+            for i, page in enumerate(("Install.md", "Install-zh-CN.md")):
+                path = root / "wiki" / page
+                original = self.read(page)
+                for pair in clauses:
+                    with self.subTest(page=page, clause=pair[i]):
+                        self.assertIn(pair[i], original)
+                        path.write_text(original.replace(pair[i], ""), encoding="utf-8")
+                        result = run_checker(root)
+                        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                        self.assertIn(f"wiki/{page}: missing install safety guidance", result.stderr)
+                    path.write_text(original, encoding="utf-8")
+
     def test_sidebar_english_open_chinese_folded(self) -> None:
         english, _, chinese = self.read("_Sidebar.md").partition("<details>\n<summary><b>简体中文</b></summary>")
         self.assertTrue(english.startswith("<details open>\n<summary><b>English</b></summary>"))
@@ -244,6 +281,8 @@ class RepositoryWikiTest(unittest.TestCase):
         for key, expr in re.findall(r"^\s+(\w+): (.+),$", body, re.M):
             if m := re.fullmatch(r"(\w+Config)::default\(\)", expr):
                 keys[key] = '`"%s"`' % snake(re.search(r"#\[default\]\s*(\w+)", block("enum", m.group(1))).group(1))
+            elif m := re.fullmatch(r'Some\("([^"]*)"\.into\(\)\)', expr):
+                keys[key] = f'`"{m.group(1)}"`'
             elif m := re.fullmatch(r'"(.*)"\.to_string\(\)', expr):
                 keys[key] = f'`"{m.group(1)}"`'
             else:

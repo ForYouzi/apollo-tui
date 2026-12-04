@@ -163,12 +163,21 @@ impl ClientShellState {
     }
 
     pub(super) fn workspace_preview_action_blocked(&self) -> bool {
+        if self.tree_selecting() {
+            return self.tree.selected.as_ref().is_some_and(|id| {
+                id.target.endpoint() != &self.active_endpoint_id || !id.current(self)
+            });
+        }
         self.navigate_workspace_id.as_ref().is_some_and(|target| {
             target.endpoint_id != self.active_endpoint_id || !self.navigation_target_valid(target)
         })
     }
 
     pub(super) fn move_navigate_workspace(&mut self, delta: isize) {
+        if self.config.apollo_ui && self.tree.selected.is_some() {
+            self.move_tree_selector(delta);
+            return;
+        }
         let mobile = self.mobile_layout_active();
         let surface_available = self.snapshot.is_some() && self.pane_surface.is_some();
         let empty_collapsed_groups = HashSet::new();
@@ -236,6 +245,18 @@ impl ClientShellState {
     }
 
     pub(super) fn accept_navigate_workspace(&mut self, outcome: &mut ClientShellInput) {
+        if self.config.apollo_ui {
+            if let Some(id) = self.tree.selected.clone() {
+                self.project_tree();
+                if self.tree.retired_at.is_some() {
+                    self.receive_endpoint_unavailable("Selected tree row is no longer available. Use Up or Down to select another row.".into());
+                } else if self.selected_tree_presented().as_ref() == Some(&id) {
+                    self.accept_tree(&id, outcome);
+                }
+                outcome.repaint = true;
+                return;
+            }
+        }
         let Some(target) = self.navigate_workspace_id.clone() else {
             self.mode = self.copy_or_terminal_mode();
             outcome.repaint = true;

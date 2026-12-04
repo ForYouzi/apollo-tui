@@ -13,14 +13,14 @@ use crate::client::{
     ClientLoopEvent,
 };
 use std::sync::{Arc, Mutex};
-struct Capture(Arc<Mutex<Vec<ClientMessage>>>);
+pub(super) struct Capture(pub(super) Arc<Mutex<Vec<ClientMessage>>>);
 impl EndpointTransport for Capture {
     fn send(&mut self, message: &ClientMessage) -> std::io::Result<()> {
         self.0.lock().unwrap().push(message.clone());
         Ok(())
     }
 }
-fn negotiation() -> EndpointNegotiation {
+pub(super) fn negotiation() -> EndpointNegotiation {
     EndpointNegotiation::new(
         vec!["client_shell.surface.set".into(), "pane.focus".into()],
         vec![
@@ -603,7 +603,7 @@ fn local_navigator_request_is_not_recaptured_by_a_replacement_connection() {
         )
         .unwrap();
         assert!(lane
-            .send_next(&ClientEndpointId::Local, &mut endpoints)
+            .send_next(&ClientEndpointId::Local, &mut endpoints, None)
             .is_empty());
         assert_eq!(shell.pending_requests.contains_key(&id), delivered);
         let sent = sent.lock().unwrap().clone();
@@ -1166,4 +1166,173 @@ fn palette_rename_prompt_recovers_when_method_is_revoked_before_submit() {
     assert!(
         matches!(&shell.overlay,Some(ClientShellOverlay::CommandPalette(p)) if p.notice.is_some())
     );
+}
+
+#[test]
+fn apollo_tree_queued_workspace_mutation_is_not_written_after_target_changes() {
+    for key in ["r", "D"] {
+        let mut shell = populated_tree_shell();
+        let local = ClientEndpointId::Local;
+        show_tree(&mut shell, 120, 40);
+        shell.handle_input_bytes(b"\x02w");
+        show_tree(&mut shell, 120, 40);
+        if key == "D" {
+            shell.config.confirm_close = true;
+            for _ in 0..2 {
+                shell.handle_input_bytes(b"\x1b[B");
+                show_tree(&mut shell, 120, 40);
+            }
+        }
+        shell.handle_input_bytes(key.as_bytes());
+        let mutation = shell.handle_input_bytes(b"\r");
+        assert_eq!(mutation.actions.len(), 1);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = EndpointRegistry::new(Capture(sent.clone()), 1, negotiation());
+        let mut lane = EndpointCommands::default();
+        let first = crate::api::schema::Request {
+            id: "first".into(),
+            method: crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget {
+                pane_id: "pane_1".into(),
+            }),
+        };
+        lane.enqueue(local.clone(), 1, "boot-1".into(), Box::new(first), false);
+        lane.send_next(&local, &mut registry, None);
+        dispatch_client_shell_actions(
+            mutation.actions,
+            &mut lane,
+            &mut registry,
+            Some(&mut shell),
+            &mut Vec::new(),
+            &mut None,
+        )
+        .unwrap();
+        let mut next = shell.snapshot.clone().unwrap();
+        if key == "r" {
+            next.focused_workspace_id = Some("ws_2".into());
+        } else {
+            next.workspaces.retain(|w| w.workspace_id != "ws_2");
+        }
+        next.revision += 1;
+        shell.set_endpoint_snapshot_for_generation(&local, 1, next);
+        lane.receive_chunk(
+            &local,
+            1,
+            "boot-1",
+            "first",
+            true,
+            br#"{"id":"first","result":{}}"#.to_vec(),
+        )
+        .unwrap();
+        dispatch_client_shell_actions(
+            vec![],
+            &mut lane,
+            &mut registry,
+            Some(&mut shell),
+            &mut Vec::new(),
+            &mut None,
+        )
+        .unwrap();
+        let writes = sent.lock().unwrap().len();
+        assert_eq!(writes, 1, "stale queued {key} reached the endpoint");
+    }
+}
+
+#[test]
+fn apollo_tree_source_off_ack_rechecks_target_before_first_remote_write() {
+    let mut s = populated_tree_shell();
+    let profile = remote_profile();
+    let remote = ClientEndpointId::Ssh(profile.id.clone());
+    s.set_endpoint_catalog(&[profile]);
+    s.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+    let mut snap = s.snapshot.clone().unwrap();
+    s.set_endpoint_snapshot_for_generation(&remote, 7, snap.clone());
+    show_tree(&mut s, 120, 40);
+    let r=s.hits.tree_rows.iter().find(|(_,id)|matches!(&id.target,ClientNavigatorTarget::Pane{endpoint_id,pane_id} if endpoint_id==&remote && pane_id=="alpha-child")).unwrap().0;
+    let click = s.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: r.x + 6,
+        row: r.y,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    let Some(ClientShellAction::ActivateEndpoint {
+        endpoint_id,
+        target,
+        expected,
+    }) = click.actions.into_iter().next()
+    else {
+        panic!("tree activation missing")
+    };
+    let local = Arc::new(Mutex::new(Vec::new()));
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = EndpointRegistry::new(Capture(local.clone()), 1, negotiation());
+    registry.insert(
+        remote.clone(),
+        Capture(writes.clone()),
+        7,
+        negotiation(),
+        false,
+    );
+    let mut client = ClientState::test_new();
+    client.shell = Some(s);
+    let mut pending = None;
+    begin_endpoint_activation(
+        &mut client,
+        &mut registry,
+        &mut EndpointCommands::default(),
+        &mut pending,
+        &mut 0,
+        endpoint_id,
+        target,
+        expected,
+        false,
+        std::time::Instant::now(),
+        &mut None,
+    )
+    .unwrap();
+    let request_id = local
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|m| {
+            if let ClientMessage::ClientShellEndpointRequest { request, .. } = m {
+                Some(
+                    serde_json::from_str::<crate::api::schema::Request>(request)
+                        .unwrap()
+                        .id,
+                )
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    snap.agents.clear();
+    snap.revision += 1;
+    client
+        .shell
+        .as_mut()
+        .unwrap()
+        .cache_endpoint_snapshot_inactive_for_generation(&remote, 7, snap);
+    let ack = serde_json::to_vec(&crate::api::schema::SuccessResponse {
+        id: request_id.clone(),
+        result: crate::api::schema::ResponseResult::ClientShellSurfaceSet {
+            active: false,
+            projection_revision: 1,
+        },
+    })
+    .unwrap();
+    let result = pending.as_mut().unwrap().receive_response_for_boot(
+        &ClientEndpointId::Local,
+        1,
+        "boot-1",
+        &request_id,
+        &ack,
+        &mut registry,
+        client.shell.as_ref(),
+    );
+    assert!(matches!(
+        result,
+        crate::client::endpoint::SurfaceActivationProgress::Rejected { .. }
+    ));
+    let actual = writes.lock().unwrap().len();
+    assert_eq!(actual, 0);
 }
