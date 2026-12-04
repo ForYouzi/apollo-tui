@@ -554,6 +554,68 @@ fn stock_server_accepts_apollo_client() {
 }
 
 #[test]
+fn stock_server_shares_agent_rename_and_clear_with_attached_apollo() {
+    let Some(stock) = stock_herdr() else {
+        return;
+    };
+    let mut root = Root::new("name", stock.clone());
+    root.start_stock_server();
+    let apollo = Path::new(env!("CARGO_BIN_EXE_apollo"));
+    let run = |bin: &Path, args: &[&str]| {
+        let output = root.command(bin, args).output().expect("run isolated CLI");
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            root.redact(&String::from_utf8_lossy(&output.stderr))
+        );
+        output.stdout
+    };
+    let json = |bin: &Path, args: &[&str]| -> serde_json::Value {
+        serde_json::from_slice(&run(bin, args)).expect("CLI JSON response")
+    };
+    let workspace = json(&stock, &["workspace", "create", "--focus"]);
+    let pane = workspace["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .unwrap();
+    run(
+        &stock,
+        &[
+            "pane",
+            "report-agent",
+            pane,
+            "--source",
+            "test",
+            "--agent",
+            "pi",
+            "--state",
+            "working",
+        ],
+    );
+    let client = ApolloPty::spawn(&root);
+    let wait_label = |label: &str, timeout: Duration| {
+        let (found, screen) = client.wait_for(timeout, |s| {
+            s.lines()
+                .any(|line| line.split('│').any(|field| field.trim() == label))
+        });
+        assert!(
+            found,
+            "sidebar did not show {label:?}:\n{}",
+            root.redact(&screen)
+        );
+    };
+    wait_label("pi", Duration::from_secs(20));
+    run(apollo, &["agent", "rename", pane, "reviewer"]);
+    let named = json(&stock, &["agent", "get", pane]);
+    assert_eq!(named["result"]["agent"]["name"], "reviewer");
+    wait_label("reviewer", Duration::from_secs(10));
+    run(apollo, &["agent", "rename", pane, "--clear"]);
+    let cleared = json(&stock, &["agent", "get", pane]);
+    assert_eq!(cleared["result"]["agent"]["pane_id"], pane);
+    assert!(cleared["result"]["agent"]["name"].is_null());
+    wait_label("pi", Duration::from_secs(10));
+}
+
+#[test]
 fn apollo_autostarts_stock_herdr() {
     let Some(stock) = stock_herdr() else {
         return;
