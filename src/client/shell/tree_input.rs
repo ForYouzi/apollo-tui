@@ -193,7 +193,7 @@ impl ClientShellState {
                     ..
                 }) = out.actions.get_mut(start)
                 {
-                    stamp.tree_target = Some(id.clone());
+                    stamp.tree_target = Some(Box::new(id.clone()));
                 }
             }
         } else {

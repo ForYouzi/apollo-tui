@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NavigatorStamp {
-    pub(crate) tree_target: Option<tree::TreeId>,
+    pub(crate) tree_target: Option<Box<tree::TreeId>>,
     pub(crate) boot_id: String,
     pub(crate) palette_command: Option<&'static str>,
     pub(crate) generation: u64,

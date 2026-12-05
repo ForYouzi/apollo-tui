@@ -3,7 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// A fresh temp root so neither bin can see the user's live herdr config or state.
+#[cfg(unix)]
+#[path = "support/apollo_temp.rs"]
+mod apollo_temp;
+#[cfg(unix)]
+use apollo_temp::temp_root;
+
+#[cfg(not(unix))]
 fn temp_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("apollo-cli-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -495,7 +501,7 @@ fn autostart_pins_sockets(name: &str, client_override: Option<&str>) {
     let pid_file = root.join("server.pid");
     // macOS hides the environment of Apple platform binaries; the server
     // ends as a copy of sleep, an ordinary binary like a real herdr.
-    let sleeper = root.join("sleeper");
+    let sleeper = root.join("sleep");
     std::fs::copy("/bin/sleep", &sleeper).unwrap();
     let herdr = bin.join("herdr");
     std::fs::write(

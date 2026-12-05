@@ -504,8 +504,8 @@ impl ClientShellState {
         };
         let mut outcome = ClientShellInput::default();
         if self.push_endpoint_method_with_kind(method, PendingEndpointKind::Generic, &mut outcome) {
-            if let Some(id) = expected.and_then(|s| s.tree_target.clone()) {
-                self.pin_tree_request(id, &mut outcome, 0);
+            if let Some(id) = expected.and_then(|s| s.tree_target.as_deref()) {
+                self.pin_tree_request(id.clone(), &mut outcome, 0);
             }
             if let Some((id, t)) = qualified {
                 self.qualify_activation_request(id, t, &mut outcome);

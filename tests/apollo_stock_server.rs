@@ -9,13 +9,13 @@
 //! the user's launchd domain (src/platform/macos/launchd_spawn.rs).
 #![cfg(all(unix, feature = "apollo"))]
 
+#[path = "support/apollo_temp.rs"]
+mod apollo_temp;
 #[path = "support/terminal_screen.rs"]
 mod terminal_screen;
 
-use std::ffi::{CString, OsString};
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -46,24 +46,6 @@ fn stock_herdr() -> Option<PathBuf> {
     }
 }
 
-/// A fresh private dir (mode 0700) made atomically by mkdtemp; never a
-/// predictable path, so nothing already there is reused or removed.
-fn make_temp_root(name: &str) -> PathBuf {
-    // Short: macOS caps unix socket paths at 104 bytes.
-    let template = Path::new("/tmp").join(format!("as-{name}.XXXXXX"));
-    let mut bytes = CString::new(template.as_os_str().as_bytes())
-        .expect("temp path has no NUL")
-        .into_bytes_with_nul();
-    let made = unsafe { libc::mkdtemp(bytes.as_mut_ptr().cast()) };
-    assert!(
-        !made.is_null(),
-        "mkdtemp failed: {}",
-        std::io::Error::last_os_error()
-    );
-    bytes.pop();
-    PathBuf::from(OsString::from_vec(bytes))
-}
-
 /// A server the test found on its own socket, with the start time it had
 /// then; it is signalled only while that start time still matches.
 struct FoundServer {
@@ -84,7 +66,7 @@ struct Root {
 
 impl Root {
     fn new(name: &str, stock: PathBuf) -> Self {
-        let path = make_temp_root(name);
+        let path = apollo_temp::temp_root(name);
         for dir in [
             "bin", "config", "state", "data", "cache", "run", "cfg", "stockws",
         ] {

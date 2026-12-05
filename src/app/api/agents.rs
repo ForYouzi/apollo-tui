@@ -1451,11 +1451,12 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let fixture = Fixture(path);
         let pi = fixture.0.join("pi");
-        std::fs::copy("/bin/sleep", &pi).unwrap();
+        // Some coreutils builds dispatch by argv[0], so renaming sleep to pi makes it exit.
+        std::fs::write(&pi, "#!/bin/sh\nIFS= read -r line\n").unwrap();
         let (mut app, pane, _) = alias_app(false);
         let id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
         let command = crate::platform::interactive_shell_command(
-            &[pi.to_string_lossy().into_owned(), "30".into()],
+            &["/bin/sh".into(), pi.to_string_lossy().into_owned()],
             "sh",
         )
         .unwrap();
