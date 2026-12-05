@@ -1497,6 +1497,18 @@ impl AppState {
                 })
                 .into_iter()
                 .collect(),
+            AppEvent::ProgramStatusChanged {
+                pane_id,
+                status,
+                observed_at,
+            } => self
+                .update_terminal_state_with_completion_policy(
+                    pane_id,
+                    status.is_none(),
+                    |terminal| terminal.set_program_status_at(status, observed_at),
+                )
+                .into_iter()
+                .collect(),
             AppEvent::HookStateReported {
                 pane_id,
                 source,
@@ -1539,9 +1551,11 @@ impl AppState {
                 pane_id,
                 observed_at,
             } => self
-                .update_terminal_state(pane_id, |terminal| {
-                    terminal.clear_self_reported_agent(observed_at)
-                })
+                .update_terminal_state_with_completion_policy(
+                    pane_id,
+                    crate::brand::IS_APOLLO_SERVER,
+                    |terminal| terminal.clear_self_reported_agent(observed_at),
+                )
                 .into_iter()
                 .collect(),
             AppEvent::AgentSessionReported {
@@ -1821,7 +1835,7 @@ impl AppState {
             |terminal| {
                 let agent = terminal.effective_known_agent().or(terminal.detected_agent);
                 if agent.is_none() && !terminal.full_lifecycle_hook_authority_active() {
-                    return None;
+                    return terminal.clear_program_status_on_exit(observed_at);
                 }
                 Some(terminal.set_detected_state_with_screen_signals_at(
                     agent,
@@ -4577,6 +4591,33 @@ mod tests {
             state.toast.as_ref().map(|toast| toast.kind),
             Some(ToastKind::Finished)
         ));
+    }
+
+    #[test]
+    fn pane_process_exit_publishes_release_for_unknown_program_status_agent() {
+        let mut state = app_with_workspaces(&["active"]);
+        state.ensure_test_terminals();
+        let pane_id = state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = state.terminal_id_for_pane(0, pane_id).unwrap();
+        state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .set_program_status_at(
+                Some(crate::detect::ProgramStatus {
+                    state: AgentState::Blocked,
+                    agent: None,
+                }),
+                Instant::now(),
+            );
+
+        let release = state
+            .publish_pane_process_exit_if_agent(pane_id, false)
+            .unwrap();
+        assert!(release.agent_released);
+        assert_eq!(release.agent_label.as_deref(), Some("agent"));
+        assert_eq!(release.previous_state, AgentState::Blocked);
+        assert_eq!(release.state, AgentState::Unknown);
     }
 
     #[test]

@@ -45,7 +45,7 @@ still apply; this section adds the fork's rules.
   `[apollo.ui]` table (`src/config/apollo.rs`). Stock `herdr config check`
   reports `[apollo]` as unknown and exits 1 but applies the rest; keep it that
   way. `tests/fixtures/dot_configs_herdr.toml` is the reference config.
-- **Releases.** Only `apollo-v*` tags release, through
+- **Releases.** Only `apollo-v*` and the fork-only stable tag `v0.1.2` release, through
   `.github/workflows/apollo-release.yml`, to GitHub Releases. Each Unix zip
   contains exactly the matching executable pair and is listed in `SHA256SUMS`. Never push to
   the upstream `herdrdev/herdr` remote, and never push upstream `v*` tags.

@@ -99,9 +99,9 @@ const versionStep = (env: Record<string, string>, brand = "0.1.0") =>
   });
 
 describe("apollo release workflow", () => {
-  test("fires on apollo-v* tags and a dry-run dispatch; no other workflow fires on a tag", () => {
+  test("fires on Apollo tags, the exact short v0.1.2 tag and a dry-run dispatch; no other workflow fires on a tag", () => {
     expect(Object.keys(workflow.on).sort()).toEqual(["push", "workflow_dispatch"]);
-    expect(workflow.on.push).toEqual({ tags: ["apollo-v*"] });
+    expect(workflow.on.push).toEqual({ tags: ["apollo-v*", "v0.1.2"] });
     const dryRun = workflow.on.workflow_dispatch.inputs.dry_run;
     expect([dryRun.type, dryRun.default]).toEqual(["boolean", true]);
     const tagged = readdirSync(new URL("../.github/workflows/", import.meta.url))
@@ -159,9 +159,9 @@ esac
     });
   });
 
-  test("the tag regex accepts apollo-vX.Y.Z and -preview.N only", () => {
+  test("the normalized tag regex accepts apollo-vX.Y.Z and -preview.N only", () => {
     const script = step("checks", "version").run;
-    const match = script.match(/"\$GITHUB_REF_NAME" =~ (\S+)/);
+    const match = script.match(/"\$tag" =~ (\S+)/);
     expect(match?.[1]).toBe("^apollo-v([0-9]+\\.[0-9]+\\.[0-9]+)(-preview\\.[0-9]+)?$");
     const regex = new RegExp(match![1]);
     for (const good of ["apollo-v0.1.0-preview.1", "apollo-v0.1.0", "apollo-v0.1.0-preview.12"]) {
@@ -182,6 +182,11 @@ esac
       expect(versionStep(push(bad)).ok, bad).toBe(false);
     }
     expect(versionStep(push("apollo-v0.2.0"), "0.2.0").ok).toBe(true);
+    const short = { ...push("v0.1.2"), GITHUB_REPOSITORY: "ForYouzi/apollo-tui" };
+    expect(versionStep(short, "0.1.2").output).toBe("version=0.1.2\ntag=v0.1.2\ndry_run=false\n");
+    expect(versionStep(short, "0.1.3").ok).toBe(false);
+    expect(versionStep({ ...short, GITHUB_REPOSITORY: "herdrdev/herdr" }, "0.1.2").ok).toBe(false);
+    expect(versionStep({ ...short, GITHUB_REF_NAME: "v0.1.3" }, "0.1.3").ok).toBe(false);
     const dispatch = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF_NAME: "master", DRY_RUN_INPUT: "true" };
     expect(versionStep(dispatch).output).toBe("version=0.1.0-dryrun\ntag=\ndry_run=true\n");
     // Real releases only come from a tag push.
@@ -516,8 +521,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
   test.skipIf(process.platform === "win32")("--prerelease is added only for -preview. tags", () => {
     const release = step("publish", "release");
     expect(release.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
-    for (const [version, prerelease] of [["0.1.0-preview.1", true], ["0.1.0", false]] as const) withDir((dir) => {
-        const tag = `apollo-v${version}`;
+    for (const [tag, version, prerelease] of [["apollo-v0.1.0-preview.1", "0.1.0-preview.1", true], ["apollo-v0.1.0", "0.1.0", false], ["v0.1.2", "0.1.2", false]] as const) withDir((dir) => {
         const fx = tagFixture(dir, tag, true);
         writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n`, { mode: 0o755 });
         const result = spawnSync("bash", ["-c", `set -euo pipefail\n${release.run}`], {

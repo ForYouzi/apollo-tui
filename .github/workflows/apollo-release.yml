@@ -6,7 +6,7 @@ name: Apollo release
 # (read-only). Only a tag push runs publish, the one job that can write.
 on:
   push:
-    tags: ["apollo-v*"]
+    tags: ["apollo-v*", "v0.1.2"]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -58,7 +58,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # A tag push must be apollo-v<APOLLO_VERSION>, optionally -preview.N.
+      # The fork also accepts its exact short stable tag v0.1.2.
       # A dispatch is always a dry run named <APOLLO_VERSION>-dryrun.
       - name: Check tag version
         id: version
@@ -71,7 +71,11 @@ jobs:
             exit 1
           fi
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            if ! [[ "$GITHUB_REF_NAME" =~ ^apollo-v([0-9]+\.[0-9]+\.[0-9]+)(-preview\.[0-9]+)?$ ]]; then
+            tag="$GITHUB_REF_NAME"
+            if [[ "$tag" == v0.1.2 && "$GITHUB_REPOSITORY" == ForYouzi/apollo-tui ]]; then
+              tag="apollo-$tag"
+            fi
+            if ! [[ "$tag" =~ ^apollo-v([0-9]+\.[0-9]+\.[0-9]+)(-preview\.[0-9]+)?$ ]]; then
               echo "error: tag $GITHUB_REF_NAME must be apollo-vX.Y.Z or apollo-vX.Y.Z-preview.N" >&2
               exit 1
             fi
@@ -79,12 +83,12 @@ jobs:
               echo "error: tag $GITHUB_REF_NAME does not match APOLLO_VERSION $brand" >&2
               exit 1
             fi
-            version="${GITHUB_REF_NAME#apollo-v}"
+            version="${tag#apollo-v}"
             tag="$GITHUB_REF_NAME"
             dry_run=false
           else
             if [ "$DRY_RUN_INPUT" != "true" ]; then
-              echo "error: a real release needs an apollo-v* tag push; dispatch only does dry runs" >&2
+              echo "error: a real release needs an accepted tag push; dispatch only does dry runs" >&2
               exit 1
             fi
             version="$brand-dryrun"

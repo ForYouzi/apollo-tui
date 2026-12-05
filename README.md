@@ -24,6 +24,27 @@ English · [简体中文](README.zh-CN.md)
   <sub><b>One tab row, tmux style.</b> The session pill on the left, an agent icon and <code>#n</code> on each tab, the clock on the right.</sub>
 </p>
 
+## Quick start
+
+From the [v0.1.2 release](https://github.com/ForYouzi/apollo-tui/releases/tag/v0.1.2), download `SHA256SUMS` and **one** zip into a new, empty folder. Choose `macos-aarch64` for Apple silicon, `macos-x86_64` for Intel Macs, or `linux-aarch64` / `linux-x86_64` for Linux. Open a terminal in that folder:
+
+```sh
+dest="$HOME/.local/opt/apollo-0.1.2"
+shasum -a 256 -c SHA256SUMS --ignore-missing &&
+  mkdir -p "$HOME/.local/opt" && mkdir "$dest" &&
+  unzip apollo-0.1.2-*.zip -d "$dest" &&
+  "$dest/apollo" --version && "$dest/apollo-server" --version
+```
+
+Continue only if your chosen zip reports `OK` and both programs print `0.1.2` with the same commit. On Linux without `shasum`, use `sha256sum --ignore-missing -c SHA256SUMS` instead. Then launch Apollo:
+
+```sh
+export PATH="$HOME/.local/opt/apollo-0.1.2:$PATH"
+apollo
+```
+
+Add the `export` line to your shell profile to keep it on `PATH`. An existing compatible server is left running. Otherwise Apollo starts its matching sibling. For an unused session, run `apollo-server --session NAME server`, then `apollo --session NAME` in another terminal. See [Install](https://github.com/ForYouzi/apollo-tui/wiki/Install) for client-only setup or rollback.
+
 ## Why Apollo TUI
 
 - **Your herdr, a tmux look.** Keep your stock herdr 0.9.5 server, or use the optional local `apollo-server` to recover agent names after a restart. The client attaches to either.
@@ -50,13 +71,9 @@ English · [简体中文](README.zh-CN.md)
   </tr>
 </table>
 
-## Get started
+## Configuration
 
-1. Download your platform’s zip and `SHA256SUMS` from the same [release](https://github.com/ForYouzi/apollo-tui/releases). In the download directory run `shasum -a 256 -c SHA256SUMS --ignore-missing`. **Do not extract unless your chosen zip reports `OK`.** Extract into a new, empty directory, never over a running executable.
-2. For the pair, put that directory on `PATH`; keep `apollo` and `apollo-server` side by side. `apollo --version` and `apollo-server --version` should differ only in the role name. For a client-only install, put just `apollo` in a separate directory and keep stock herdr 0.9.5 on `PATH` for local autostart.
-3. Run `apollo`. It attaches to an existing compatible listener without replacing it. With none, it starts the matching sibling; **only a missing sibling** falls back to `herdr server`. To choose the companion explicitly for an unused session, run `apollo-server --session NAME server`, then `apollo --session NAME` in another terminal. `apollo --remote <host>` still uses stock herdr and never uploads the companion.
-
-Then add an `[apollo.ui]` table to `~/.config/herdr/config.toml`:
+Optional: add an `[apollo.ui]` table to `~/.config/herdr/config.toml`:
 
 ```toml
 [apollo.ui]
