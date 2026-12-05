@@ -147,7 +147,7 @@ impl EndpointCatalog {
         self.store_selection_to_path(&selection_path())
     }
 
-    fn store_selection_to_path(&self, path: &Path) -> Result<(), String> {
+    pub(in crate::client) fn store_selection_to_path(&self, path: &Path) -> Result<(), String> {
         self.validate()?;
         let content = serde_json::to_vec_pretty(&EndpointSelection {
             version: SELECTION_VERSION,
@@ -376,7 +376,7 @@ pub(crate) fn catalog_path() -> PathBuf {
         .join("endpoints.json")
 }
 
-fn selection_path() -> PathBuf {
+pub(in crate::client) fn selection_path() -> PathBuf {
     crate::config::state_dir()
         .join("client")
         .join("endpoint-selection.json")

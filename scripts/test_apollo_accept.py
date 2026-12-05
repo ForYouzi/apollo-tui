@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -47,6 +48,41 @@ def process_gone(pid: int) -> bool:
 
 
 class AcceptScriptGrepTest(unittest.TestCase):
+    def test_explicit_companion_is_required_to_exist_before_startup(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            missing = str(Path(root) / "apollo-server")
+            result = subprocess.run(
+                [BASH, str(ACCEPT), "/usr/bin/true", "/usr/bin/true", "--apollo-server", missing],
+                env={"HOME": root, "PATH": "/usr/bin:/bin"},
+                capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("companion is not executable", result.stderr)
+            self.assertEqual(result.stdout, "")
+
+    def test_cold_proof_checks_required_roles_before_starting_a_daemon(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            result = subprocess.run(
+                [sys.executable, "-I", str(ACCEPT.with_name("apollo-cold-accept.py")),
+                 root, "/usr/bin/true", "/usr/bin/true", "/usr/bin/true"],
+                capture_output=True, text=True, timeout=5,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("expected stock herdr 0.9.5", result.stderr)
+            self.assertEqual(list(Path(root).iterdir()), [])
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "release platforms")
+    def test_cold_proof_checks_the_live_executable_not_the_supplied_path(self) -> None:
+        import runpy
+
+        helpers = runpy.run_path(str(ACCEPT.with_name("apollo-cold-accept.py")))
+        with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as child:
+            try:
+                self.assertTrue(helpers["process_executable"](child.pid).samefile("/bin/cat"))
+                self.assertFalse(helpers["process_executable"](child.pid).samefile("/usr/bin/true"))
+            finally:
+                child.communicate(input=b"", timeout=5)
+
     def test_every_tmux_call_uses_the_isolated_socket(self) -> None:
         offenders = []
         for path in (ACCEPT, ENV_HELPER):

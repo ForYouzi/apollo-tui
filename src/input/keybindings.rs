@@ -90,76 +90,148 @@ pub(crate) fn resolve_prefix_binding(
     })
 }
 
+/// Ordered exactly as keyboard dispatch: the first effective binding wins.
+#[derive(Clone, Copy)]
+pub(crate) struct CommandSpec {
+    pub id: &'static str,
+    pub group: &'static str,
+    pub label: &'static str,
+    pub action: KeybindAction,
+    pub bindings: fn(&Keybinds) -> &crate::config::ActionKeybinds,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct IndexedSpec {
+    pub id: &'static str,
+    pub group: &'static str,
+    pub label: &'static str,
+    pub action: fn(usize) -> KeybindAction,
+    pub bindings: fn(&Keybinds) -> &[crate::config::IndexedKeybind],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApolloCommand {
+    Palette,
+    RenameAgent,
+    WorkspaceMenu,
+    TabMenu,
+    PaneMenu,
+    GlobalMenu,
+    Earlier,
+    Later,
+    Narrower,
+    Wider,
+    ResetWidth,
+    AgentOrder,
+    FoldMachine,
+    FoldBranch,
+    ExpandBranch,
+    CopyLink,
+    WhatsNew,
+}
+
+pub(crate) struct ApolloSpec {
+    pub id: &'static str,
+    pub action: ApolloCommand,
+    pub group: &'static str,
+    pub label: &'static str,
+    pub key: &'static str,
+    pub context: &'static str,
+}
+
+macro_rules! commands {
+    ($( $field:ident, $action:ident, $group:literal, $label:literal; )*
+     @indexed $( $index:ident, $indexed:ident, $ig:literal, $il:literal; )*
+     @apollo $( $id:ident, $extra:ident, $eg:literal, $el:literal, $key:literal, $context:literal; )*) => {
+        pub(crate) const COMMANDS: &[CommandSpec] = &[$(CommandSpec { id: stringify!($field), group: $group, label: $label, action: KeybindAction::$action, bindings: |keys| &keys.$field },)*];
+        pub(crate) const INDEXED: &[IndexedSpec] = &[$(IndexedSpec { id: stringify!($index), group: $ig, label: $il, action: KeybindAction::$indexed, bindings: |keys| &keys.$index },)*];
+        pub(crate) const APOLLO_COMMANDS: &[ApolloSpec] = &[$(ApolloSpec { id: stringify!($id), group: $eg, label: $el, key: $key, context: $context, action: ApolloCommand::$extra },)*];
+    };
+}
+
+commands! {
+    help, Help, "Global", "keybinds";
+    settings, Settings, "Global", "settings";
+    workspace_picker, WorkspacePicker, "Navigation", "workspace navigation";
+    new_workspace, NewWorkspace, "Workspaces", "new workspace";
+    new_worktree, NewWorktree, "Workspaces", "new worktree";
+    open_worktree, OpenWorktree, "Workspaces", "open worktree";
+    remove_worktree, RemoveWorktree, "Workspaces", "delete worktree checkout";
+    rename_workspace, RenameWorkspace, "Workspaces", "rename workspace";
+    close_workspace, CloseWorkspace, "Workspaces", "close workspace";
+    previous_workspace, PreviousWorkspace, "Workspaces", "previous workspace";
+    next_workspace, NextWorkspace, "Workspaces", "next workspace";
+    previous_agent, PreviousAgent, "Agents", "previous agent";
+    next_agent, NextAgent, "Agents", "next agent";
+    new_tab, NewTab, "Tabs", "new tab";
+    rename_tab, RenameTab, "Tabs", "rename tab";
+    previous_tab, PreviousTab, "Tabs", "previous tab";
+    next_tab, NextTab, "Tabs", "next tab";
+    move_tab_previous, MoveTabPrevious, "Tabs", "move tab left";
+    move_tab_next, MoveTabNext, "Tabs", "move tab right";
+    close_tab, CloseTab, "Tabs", "close tab";
+    rename_pane, RenamePane, "Panes", "rename pane";
+    edit_scrollback, EditScrollback, "Panes", "edit scrollback";
+    clear_pane, ClearPane, "Panes", "clear pane";
+    copy_mode, CopyMode, "Panes", "copy mode";
+    focus_pane_left, FocusPaneLeft, "Panes", "focus pane left";
+    focus_pane_down, FocusPaneDown, "Panes", "focus pane down";
+    focus_pane_up, FocusPaneUp, "Panes", "focus pane up";
+    focus_pane_right, FocusPaneRight, "Panes", "focus pane right";
+    swap_pane_left, SwapPaneLeft, "Panes", "swap pane left";
+    swap_pane_down, SwapPaneDown, "Panes", "swap pane down";
+    swap_pane_up, SwapPaneUp, "Panes", "swap pane up";
+    swap_pane_right, SwapPaneRight, "Panes", "swap pane right";
+    last_pane, LastPane, "Panes", "last pane";
+    cycle_pane_next, CyclePaneNext, "Panes", "cycle pane next";
+    cycle_pane_previous, CyclePanePrevious, "Panes", "cycle pane previous";
+    split_vertical, SplitVertical, "Panes", "split vertical";
+    split_horizontal, SplitHorizontal, "Panes", "split horizontal";
+    close_pane, ClosePane, "Panes", "close pane";
+    zoom, Zoom, "Panes", "zoom pane";
+    resize_mode, EnterResizeMode, "Panes", "resize mode";
+    resize_pane_left, ResizePaneLeft, "Panes", "resize pane left";
+    resize_pane_down, ResizePaneDown, "Panes", "resize pane down";
+    resize_pane_up, ResizePaneUp, "Panes", "resize pane up";
+    resize_pane_right, ResizePaneRight, "Panes", "resize pane right";
+    toggle_sidebar, ToggleSidebar, "Sidebar", "toggle sidebar";
+    reload_config, ReloadConfig, "Global", "reload config";
+    open_notification_target, OpenNotificationTarget, "Global", "open notification target";
+    detach, Detach, "Global", "detach";
+    goto, OpenNavigator, "Navigation", "session navigator";
+    @indexed
+    switch_tab, SwitchTab, "Tabs", "switch tab";
+    switch_workspace, SwitchWorkspace, "Workspaces", "switch workspace";
+    focus_agent, FocusAgent, "Agents", "focus agent";
+    @apollo
+    command_palette, Palette, "Global", "command palette", "prefix+p", "prefix mode";
+    rename_agent, RenameAgent, "Agents", "Rename agent", "prefix+a", "verified Local agent";
+    workspace_menu, WorkspaceMenu, "Workspaces", "workspace menu", "prefix+f7", "focused workspace";
+    tab_menu, TabMenu, "Tabs", "tab menu", "prefix+f8", "focused tab";
+    pane_menu, PaneMenu, "Panes", "pane menu", "prefix+f9", "focused pane";
+    global_menu, GlobalMenu, "Global", "global menu", "prefix+f10", "connected endpoint";
+    workspace_earlier, Earlier, "Workspaces", "move workspace earlier", "prefix+shift+up", "adjacent workspace group";
+    workspace_later, Later, "Workspaces", "move workspace later", "prefix+shift+down", "adjacent workspace group";
+    sidebar_narrower, Narrower, "Sidebar", "narrow sidebar", "prefix+ctrl+left", "expanded desktop sidebar";
+    sidebar_wider, Wider, "Sidebar", "widen sidebar", "prefix+ctrl+right", "expanded desktop sidebar";
+    sidebar_reset, ResetWidth, "Sidebar", "restore sidebar width", "prefix+ctrl+home", "manual sidebar width";
+    agent_order, AgentOrder, "Agents", "switch agent order", "prefix+f6", "expanded sidebar, no custom agent view";
+    tree_fold, FoldBranch, "Navigation", "fold branch", "Left", "tree selector";
+    tree_expand, ExpandBranch, "Navigation", "expand branch", "Right", "tree selector";
+    machine_fold, FoldMachine, "Navigation", "machine fold", "Space", "navigator machine header";
+    copy_link, CopyLink, "Panes", "open cursor link", "o", "copy mode, visible link";
+    whats_new, WhatsNew, "Global", "what's new", "Enter", "global menu, server release notes";
+}
+
 pub(crate) fn resolve_non_indexed_action(
     keybinds: &Keybinds,
     key: &TerminalKey,
     dispatch: KeybindDispatch,
 ) -> Option<KeybindAction> {
-    for (bindings, action) in [
-        (&keybinds.help, KeybindAction::Help),
-        (&keybinds.settings, KeybindAction::Settings),
-        (&keybinds.workspace_picker, KeybindAction::WorkspacePicker),
-        (&keybinds.new_workspace, KeybindAction::NewWorkspace),
-        (&keybinds.new_worktree, KeybindAction::NewWorktree),
-        (&keybinds.open_worktree, KeybindAction::OpenWorktree),
-        (&keybinds.remove_worktree, KeybindAction::RemoveWorktree),
-        (&keybinds.rename_workspace, KeybindAction::RenameWorkspace),
-        (&keybinds.close_workspace, KeybindAction::CloseWorkspace),
-        (
-            &keybinds.previous_workspace,
-            KeybindAction::PreviousWorkspace,
-        ),
-        (&keybinds.next_workspace, KeybindAction::NextWorkspace),
-        (&keybinds.previous_agent, KeybindAction::PreviousAgent),
-        (&keybinds.next_agent, KeybindAction::NextAgent),
-        (&keybinds.new_tab, KeybindAction::NewTab),
-        (&keybinds.rename_tab, KeybindAction::RenameTab),
-        (&keybinds.previous_tab, KeybindAction::PreviousTab),
-        (&keybinds.next_tab, KeybindAction::NextTab),
-        (&keybinds.move_tab_previous, KeybindAction::MoveTabPrevious),
-        (&keybinds.move_tab_next, KeybindAction::MoveTabNext),
-        (&keybinds.close_tab, KeybindAction::CloseTab),
-        (&keybinds.rename_pane, KeybindAction::RenamePane),
-        (&keybinds.edit_scrollback, KeybindAction::EditScrollback),
-        (&keybinds.clear_pane, KeybindAction::ClearPane),
-        (&keybinds.copy_mode, KeybindAction::CopyMode),
-        (&keybinds.focus_pane_left, KeybindAction::FocusPaneLeft),
-        (&keybinds.focus_pane_down, KeybindAction::FocusPaneDown),
-        (&keybinds.focus_pane_up, KeybindAction::FocusPaneUp),
-        (&keybinds.focus_pane_right, KeybindAction::FocusPaneRight),
-        (&keybinds.swap_pane_left, KeybindAction::SwapPaneLeft),
-        (&keybinds.swap_pane_down, KeybindAction::SwapPaneDown),
-        (&keybinds.swap_pane_up, KeybindAction::SwapPaneUp),
-        (&keybinds.swap_pane_right, KeybindAction::SwapPaneRight),
-        (&keybinds.last_pane, KeybindAction::LastPane),
-        (&keybinds.cycle_pane_next, KeybindAction::CyclePaneNext),
-        (
-            &keybinds.cycle_pane_previous,
-            KeybindAction::CyclePanePrevious,
-        ),
-        (&keybinds.split_vertical, KeybindAction::SplitVertical),
-        (&keybinds.split_horizontal, KeybindAction::SplitHorizontal),
-        (&keybinds.close_pane, KeybindAction::ClosePane),
-        (&keybinds.zoom, KeybindAction::Zoom),
-        (&keybinds.resize_mode, KeybindAction::EnterResizeMode),
-        (&keybinds.resize_pane_left, KeybindAction::ResizePaneLeft),
-        (&keybinds.resize_pane_down, KeybindAction::ResizePaneDown),
-        (&keybinds.resize_pane_up, KeybindAction::ResizePaneUp),
-        (&keybinds.resize_pane_right, KeybindAction::ResizePaneRight),
-        (&keybinds.toggle_sidebar, KeybindAction::ToggleSidebar),
-        (&keybinds.reload_config, KeybindAction::ReloadConfig),
-        (
-            &keybinds.open_notification_target,
-            KeybindAction::OpenNotificationTarget,
-        ),
-        (&keybinds.detach, KeybindAction::Detach),
-        (&keybinds.goto, KeybindAction::OpenNavigator),
-    ] {
-        if action_matches(bindings, key, dispatch) {
-            return Some(action);
-        }
-    }
-    None
+    COMMANDS
+        .iter()
+        .find(|spec| action_matches((spec.bindings)(keybinds), key, dispatch))
+        .map(|spec| spec.action)
 }
 
 pub(crate) fn resolve_custom_command(
@@ -194,24 +266,12 @@ pub(crate) fn resolve_indexed_action(
             dispatch_matches && (actual_modifiers == expected_modifiers) == exact_modifiers
         };
 
-        for binding in &keybinds.switch_tab {
-            if trigger_matches(binding) {
-                if let Some(index) = binding.matched_index(key) {
-                    return Some(KeybindAction::SwitchTab(index));
-                }
-            }
-        }
-        for binding in &keybinds.switch_workspace {
-            if trigger_matches(binding) {
-                if let Some(index) = binding.matched_index(key) {
-                    return Some(KeybindAction::SwitchWorkspace(index));
-                }
-            }
-        }
-        for binding in &keybinds.focus_agent {
-            if trigger_matches(binding) {
-                if let Some(index) = binding.matched_index(key) {
-                    return Some(KeybindAction::FocusAgent(index));
+        for spec in INDEXED {
+            for binding in (spec.bindings)(keybinds) {
+                if trigger_matches(binding) {
+                    if let Some(index) = binding.matched_index(key) {
+                        return Some((spec.action)(index));
+                    }
                 }
             }
         }

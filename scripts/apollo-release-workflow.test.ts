@@ -18,6 +18,10 @@ const step = (job: string, id: string): any => {
 };
 
 const platforms = ["macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64"];
+const roles = ["apollo", "apollo-server"];
+const sha = "0123456789abcdef0123456789abcdef01234567";
+const line = (role: string) => `${role} 0.1.1 (herdr 0.9.5 ${sha.slice(0, 12)})`;
+const record = (role: string) => `\0APOLLO_IDENTITY=${line(role)}\0`;
 const zips = (version: string) => platforms.map((name) => `apollo-${version}-${name}.zip`);
 
 /** Runs a step's script under bash in `cwd` with extra env; PATH may be prefixed with stub tools. */
@@ -157,7 +161,7 @@ esac
 
   test("the tag regex accepts apollo-vX.Y.Z and -preview.N only", () => {
     const script = step("checks", "version").run;
-    const match = script.match(/=~ (\S+)/);
+    const match = script.match(/"\$GITHUB_REF_NAME" =~ (\S+)/);
     expect(match?.[1]).toBe("^apollo-v([0-9]+\\.[0-9]+\\.[0-9]+)(-preview\\.[0-9]+)?$");
     const regex = new RegExp(match![1]);
     for (const good of ["apollo-v0.1.0-preview.1", "apollo-v0.1.0", "apollo-v0.1.0-preview.12"]) {
@@ -182,6 +186,7 @@ esac
     expect(versionStep(dispatch).output).toBe("version=0.1.0-dryrun\ntag=\ndry_run=true\n");
     // Real releases only come from a tag push.
     expect(versionStep({ ...dispatch, DRY_RUN_INPUT: "false" }).ok).toBe(false);
+    for (const bad of ["0.1.1-dryrun", '0.1.1";\npub const APOLLO_VERSION: &str = "0.1.1', "../0.1.1", "0.1.x"]) expect(versionStep(dispatch, bad).ok, bad).toBe(false);
     expect(step("checks", "version").env).toEqual({ DRY_RUN_INPUT: "${{ inputs.dry_run }}" });
     expect(jobs.checks.outputs).toEqual({
       version: "${{ steps.version.outputs.version }}",
@@ -205,26 +210,30 @@ esac
       expect(job.steps.indexOf(checkouts[0]), name).toBe(1);
       expect(checkouts[0].with["persist-credentials"], name).toBe(false);
     }
+    const notesCheckout = jobs.publish.steps.find((s: any) => s.uses?.startsWith("actions/checkout@"));
+    expect(notesCheckout.with.ref).toBe("${{ github.sha }}");
+    expect(notesCheckout.with["sparse-checkout"]).toBe(".github/apollo-release-notes.md");
+    expect(notesCheckout.with["sparse-checkout-cone-mode"]).toBe(false);
     for (const name of Object.keys(NO_CHECKOUT)) expect(jobs[name], name).toBeDefined();
   });
 
-  test("checks runs this workflow's bun test and the docs gate when present", () => {
+  test("checks runs this workflow's bun test and the required docs gate", () => {
     const steps = jobs.checks.steps;
     const bunAt = steps.findIndex((s: any) => s.uses?.startsWith("oven-sh/setup-bun@"));
     const tests = step("checks", "workflow-tests");
     expect(tests.run.trim()).toBe("bun test scripts/apollo-release-workflow.test.ts");
     expect(steps.indexOf(tests)).toBeGreaterThan(bunAt);
     const docs = step("checks", "docs-gate");
-    expect(docs.run).toContain("if [ -f scripts/check-apollo-docs.sh ]; then");
+    expect(docs.run.trim()).toBe("sh scripts/check-apollo-docs.sh");
     expect(docs.run).toContain("sh scripts/check-apollo-docs.sh");
     expect(docs.if).toBeUndefined();
     expect(tests.if).toBeUndefined();
   });
 
-  test.skipIf(process.platform === "win32")("the docs gate runs the script only when it exists", () => {
+  test.skipIf(process.platform === "win32")("the docs gate fails when missing and propagates script failures", () => {
     const docs = step("checks", "docs-gate").run;
     withDir((dir) => {
-      expect(run(docs, dir, {}).status).toBe(0);
+      expect(run(docs, dir, {}).status).not.toBe(0);
       mkdirSync(join(dir, "scripts"));
       writeFileSync(join(dir, "scripts/check-apollo-docs.sh"), "echo docs-ran; exit 3\n");
       const result = run(docs, dir, {});
@@ -244,7 +253,7 @@ esac
       "just lint",
       "cargo nextest run --locked",
       "cargo nextest run --locked --features apollo",
-      "cargo build --release --locked --features apollo --bin apollo",
+      "cargo build --release --locked --features apollo --bin apollo --bin apollo-server",
     ]);
   });
 
@@ -272,6 +281,75 @@ esac
     expect(runs).toContain("bash scripts/test-publish-wiki.sh");
   });
 
+  test("hosted CI lints, builds and tests both roles on all three OSes, including the stock control", () => {
+    const ci = load("ci").jobs;
+    for (const job of [ci.check, ci.apollo])
+      expect(job.strategy.matrix.include.map((r: any) => r.os).sort()).toEqual(["macos-15-intel", "ubuntu-latest", "windows-2022"]);
+    const cmds = ci.apollo.steps.map((s: any) => s.run ?? "").join("\n");
+    for (const cmd of ["cargo clippy --all-targets --locked --features apollo -- -D warnings", "cargo build --locked --features apollo --bins", "cargo nextest run --locked --features apollo", 'target/debug/herdr$ext', 'apollo-server']) expect(cmds).toContain(cmd);
+    expect(ci.apollo.env.APOLLO_BUILD_COMMIT_OVERRIDE).toBe("${{ github.sha }}");
+    const compat = ci["apollo-compat"].steps;
+    expect(compat.find((s: any) => s.name === "Build stock herdr v0.9.5").run).toContain(`"$RUNNER_TEMP/stock/target/release/herdr" --version | cmp - <(printf 'herdr 0.9.5\\n')`);
+    const live = compat.find((s: any) => s.env?.APOLLO_STOCK_HERDR);
+    expect(live.env.APOLLO_STOCK_HERDR).toBe("${{ runner.temp }}/stock/target/release/herdr");
+    let last = -1;
+    for (const cmd of ['APOLLO_BUILD_COMMIT_OVERRIDE="$(git rev-parse --short=12 HEAD^)" cargo build --locked --features apollo --bin apollo-server',
+      'cp target/debug/apollo-server "$RUNNER_TEMP/apollo-server-other-build"', 'export APOLLO_COMPAT_PRIOR_SERVER="$RUNNER_TEMP/apollo-server-other-build"',
+      'cargo build --locked --features apollo --bin apollo --bin apollo-server', "cargo nextest run --locked --features apollo -E 'binary(apollo_stock_server) | binary(apollo_cli)'",
+      'scripts/apollo-accept.sh "$PWD/target/debug/apollo" "$APOLLO_STOCK_HERDR" --apollo-server "$PWD/target/debug/apollo-server"']) {
+      const at = live.run.indexOf(cmd);
+      expect(at, cmd).toBeGreaterThan(last);
+      last = at;
+    }
+    const proof = compat.find((s: any) => s.id === "cold-evidence");
+    expect(proof).toBeDefined();
+    expect(compat.indexOf(proof)).toBeGreaterThan(compat.indexOf(live));
+    expect(live.run).toContain('tee "$RUNNER_TEMP/apollo-accept.log"');
+    expect(live.run).toContain('set -euo pipefail');
+  });
+
+  test.skipIf(process.platform === "win32")("compat CI fails without one successful cold observation for each runtime", () => {
+    const verify = load("ci").jobs["apollo-compat"].steps.find((s: any) => s.id === "cold-evidence");
+    expect(verify).toBeDefined();
+    withDir((dir) => {
+      const attempt = (rows: object[], commit = sha) => {
+        writeFileSync(join(dir, "apollo-accept.log"), ["ok: other checks", ...rows.map(row => JSON.stringify(row))].join("\n"));
+        return run(verify.run, dir, { RUNNER_TEMP: dir, GITHUB_SHA: commit }).status;
+      };
+      const stock = { check: "cold-agent-name", runtime: "stock", reader: "herdr 0.9.5", server: "herdr 0.9.5", writer: line("apollo"),
+        pane: "w1:p1", server_pids: [10, 11, 12], before_stop: "reviewer", after_pi_report: null };
+      const companion = { ...stock, runtime: "companion", server: line("apollo-server"), pane: "w0Z:pA1", server_pids: [13, 12, 10, 11],
+        after_pi_report: "reviewer", after_clear_and_restart: null };
+      for (const length of [7, 8, 11, 12]) {
+        const stamp = (s: string) => s.replace(sha.slice(0, 12), sha.slice(0, length));
+        expect(attempt([{ ...stock, writer: stamp(stock.writer) }, { ...companion, writer: stamp(companion.writer), server: stamp(companion.server) }])).toBe(0);
+      }
+      const rejected = (rows: object[], why: string) => expect(attempt(rows), why).not.toBe(0);
+      rejected([{ ...stock, server: companion.server }, { ...companion, server: stock.server }], "swapped servers");
+      rejected([stock, { ...companion, writer: companion.writer.replace(sha.slice(0, 12), sha.slice(0, 8)), server: companion.server.replace(sha.slice(0, 12), sha.slice(0, 8)) }], "different matching writer");
+      for (const bad of ["unrelated", "herdr 0.9.5-extra", "apollo-server 0.1.1 (herdr 0.9.5 0123456789ab)"])
+        rejected([{ ...stock, server: bad }, companion], "invalid stock runtime");
+      for (const change of [["0.1.1", "0.1.x"], ["0.1.1", "0.1.1-preview.1"], ["0.9.5", "0.9.50"], ["apollo ", "xapollo "], [")", ")\n"],
+        [sha.slice(0, 12), ""], [sha.slice(0, 12), sha.slice(0, 6)], [sha.slice(0, 12), sha.slice(0, 13)], [sha.slice(0, 12), "deadbeef"]]) {
+        const writer = stock.writer.replace(change[0], change[1]);
+        rejected([{ ...stock, writer }, { ...companion, writer, server: writer.replace("apollo ", "apollo-server ") }], writer);
+      }
+      for (const server of [stock.server, stock.writer, companion.server.replace("0.1.1", "0.1.0"), companion.server.replace("0.9.5", "0.9.6"), companion.server.replace(sha.slice(0, 12), "deadbeef")])
+        rejected([stock, { ...companion, server }], "wrong companion identity");
+      for (const [index, row] of [stock, companion].entries()) {
+        const mutate = (fields: object) => rejected(index === 0 ? [{ ...stock, ...fields }, companion] : [stock, { ...companion, ...fields }], `${row.runtime}: ${JSON.stringify(fields)}`);
+        for (const reader of [undefined, "apollo", "herdr 0.9.50"]) mutate({ reader });
+        for (const pane of [undefined, "", "w1", "w:p1", "w1:p", "wI:pu", "w1:p1\n"]) mutate({ pane });
+        const pids = row.server_pids, tail = pids.slice(1);
+        for (const server_pids of [undefined, [], tail, [...pids, 14], [pids[1], ...tail], [-1, ...tail], [0, ...tail],
+          [true, ...tail], ["1", ...tail], [2.5, ...tail], { length: pids.length }]) mutate({ server_pids });
+      }
+      for (const bad of [[], [stock], [companion], [stock, stock], [stock, companion, companion], [stock, { ...companion, after_pi_report: null }],
+        [{ ...stock, after_pi_report: "reviewer" }, companion], [stock, { ...companion, after_clear_and_restart: "reviewer" }],
+        [stock, { ...companion, before_stop: null }], [stock, { ...companion, check: "other" }]]) expect(attempt(bad)).not.toBe(0);
+    });
+  }, 30_000);
+
   test("run scripts never interpolate expressions", () => {
     for (const [name, job] of Object.entries<any>(jobs)) {
       for (const s of job.steps.filter((s: any) => s.run)) expect(s.run, `${name}: ${s.name}`).not.toContain("${{");
@@ -294,99 +372,44 @@ esac
       PLATFORM: "${{ matrix.name }}",
       TARGET: "${{ matrix.target }}",
     });
-    expect(step("build", "build").run.trim()).toBe(
-      'cargo build --release --locked --features apollo --bin apollo --target "$TARGET"\ncp "target/$TARGET/release/apollo" apollo',
-    );
+    expect(step("build", "build").run).toContain('cargo build --release --locked --features apollo --bin apollo --bin apollo-server --target "$TARGET"');
   });
 
-  test.skipIf(process.platform === "win32")("the smoke check wants apollo 0.1.0 (herdr 0.9.5 <sha12>)", () => {
-    const smoke = step("build", "smoke").run;
-    const sha = "0123456789abcdef0123456789abcdef01234567";
-    const attempt = (line: string, tree: (dir: string) => void = (dir) => writeTree(dir)) =>
-      withDir((dir) => {
-        tree(dir);
-        writeFileSync(join(dir, "apollo"), `#!/bin/sh\necho '${line}'\n`, { mode: 0o755 });
-        return run(smoke, dir, { GITHUB_SHA: sha, TARGET: "x86_64-unknown-linux-gnu" }).status === 0;
-      });
-    expect(attempt("apollo 0.1.0 (herdr 0.9.5 0123456789ab)")).toBe(true);
-    expect(attempt("apollo 0.1.0 (herdr 0.9.5 deadbeef)")).toBe(false);
-    expect(attempt("herdr 0.9.5")).toBe(false);
-    // The real tree yields the expected prefix.
-    const real = (dir: string) => {
-      mkdirSync(join(dir, "src"));
-      writeFileSync(join(dir, "src/brand.rs"), readFileSync(join(repoRoot, "src/brand.rs")));
-      writeFileSync(join(dir, "Cargo.toml"), readFileSync(join(repoRoot, "Cargo.toml")));
-    };
-    expect(attempt("apollo 0.1.0 (herdr 0.9.5 0123456789ab)", real)).toBe(true);
-  });
-
-  test.skipIf(process.platform === "win32")("a cross-built arm64 apollo is checked by its embedded version", () => {
-    const smoke = step("build", "smoke").run;
-    const sha = "0123456789abcdef0123456789abcdef01234567";
-    // A stub uname makes every host look like the Intel builder, so this
-    // path runs even on an arm64 machine.
-    const attempt = (bytes: string) =>
-      withDir((dir) => {
-        writeTree(dir);
-        const stubs = join(dir, "stubs");
-        mkdirSync(stubs);
-        writeFileSync(join(stubs, "uname"), "#!/bin/sh\necho x86_64\n", { mode: 0o755 });
-        writeFileSync(join(dir, "apollo"), bytes);
-        return run(smoke, dir, { GITHUB_SHA: sha, TARGET: "aarch64-apple-darwin" }, stubs).status === 0;
-      });
-    const id = (line: string) => `bin\0APOLLO_IDENTITY=${line}\0bin`;
-    expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)"))).toBe(true);
-    // Each piece present but a version wrong, or only a prefix: rejected.
-    expect(attempt(id("apollo 0.1.0-preview.1 (herdr 0.9.50 0123456789ab)"))).toBe(false);
-    expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 deadbeefdead)"))).toBe(false);
-    expect(attempt("\0apollo \0" + "0.1.0\0 (herdr \0" + "0.9.5\0 0123456789ab)\0")).toBe(false);
-    // The field must end at its NUL: trailing text after a newline, or a
-    // second identity, is not the expected line.
-    expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)\nextra"))).toBe(false);
-    expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)") + id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)"))).toBe(false);
-    // A second, empty identity record makes two.
-    expect(attempt(id("apollo 0.1.0 (herdr 0.9.5 0123456789ab)") + "\0APOLLO_IDENTITY=\0")).toBe(false);
-    // A field with no closing NUL (end-of-file ends it) is incomplete.
-    expect(attempt("bin\0APOLLO_IDENTITY=apollo 0.1.0 (herdr 0.9.5 0123456789ab)")).toBe(false);
-    // A complete field as the very last bytes still counts.
-    expect(attempt("bin\0APOLLO_IDENTITY=apollo 0.1.0 (herdr 0.9.5 0123456789ab)\0")).toBe(true);
-  });
-
-  test.skipIf(process.platform === "win32")("a binary of the wrong arch fails the arch check on every target", () => {
-    const arch = step("build", "arch").run;
-    // Stub lipo/file report what the binary claims to be; its identity is always right.
-    const reports: Record<string, { lipo: string; file: string }> = {
-      "aarch64-apple-darwin": { lipo: "arm64", file: "" },
-      "x86_64-apple-darwin": { lipo: "x86_64", file: "" },
-      "x86_64-unknown-linux-gnu": { lipo: "", file: "apollo: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV)" },
-      "aarch64-unknown-linux-gnu": { lipo: "", file: "apollo: ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV)" },
-    };
-    const targets = Object.keys(reports);
-    const attempt = (target: string, claims: string) =>
-      withDir((dir) => {
-        const stubs = join(dir, "stubs");
-        mkdirSync(stubs);
-        writeFileSync(join(stubs, "lipo"), `#!/bin/sh\necho '${reports[claims].lipo || "x86_64 arm64"}'\n`, { mode: 0o755 });
-        writeFileSync(join(stubs, "file"), `#!/bin/sh\necho '${reports[claims].file || "apollo: Mach-O 64-bit executable"}'\n`, { mode: 0o755 });
-        writeFileSync(join(dir, "apollo"), "bin\0APOLLO_IDENTITY=apollo 0.1.0 (herdr 0.9.5 0123456789ab)\0bin");
-        return run(arch, dir, { TARGET: target }, stubs).status === 0;
-      });
-    for (const target of targets) {
-      for (const claims of targets) expect(attempt(target, claims), `${target} built as ${claims}`).toBe(target === claims);
-    }
-    // A universal binary is not an arm64 binary.
-    expect(attempt("aarch64-apple-darwin", "x86_64-unknown-linux-gnu")).toBe(false);
-    // A target with no arch rule fails closed.
-    expect(attempt("riscv64gc-unknown-linux-gnu", "x86_64-unknown-linux-gnu")).toBe(false);
-  });
-
-  test.skipIf(process.platform === "win32")("only the apollo binary is zipped", () => {
+  test.skipIf(process.platform === "win32")("native smoke requires both exact successful role/version lines from the real tree", () => {
     withDir((dir) => {
-      for (const bin of ["apollo", "herdr"]) writeFileSync(join(dir, bin), "bin\n", { mode: 0o755 });
-      const result = run(step("build", "package").run, dir, { VERSION: "0.1.0", PLATFORM: "linux-x86_64" });
+      mkdirSync(join(dir, "src"));
+      for (const f of ["src/brand.rs", "Cargo.toml"]) writeFileSync(join(dir, f), readFileSync(join(repoRoot, f)));
+      const attempt = (role: string, stdout: string, status = 0, commit = sha) => {
+        for (const name of roles) writeFileSync(join(dir, name),
+          `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s' '${name === role ? stdout : line(name) + "\n"}'\nexit ${name === role ? status : 0}\n`, { mode: 0o755 });
+        return run(step("build", "smoke").run, dir, { TARGET: "x86_64-unknown-linux-gnu", GITHUB_SHA: commit }).status;
+      };
+      for (const role of roles) {
+        const good = line(role) + "\n";
+        expect(attempt(role, good)).toBe(0);
+        for (const bad of [line(roles.find(r => r !== role)!) + "\n", good.replace("0.1.1", "0.1.0"), good.replace("0.9.5", "0.9.50"), good.replace(sha.slice(0, 12), "deadbeefdead"), good + "\n", "herdr 0.9.5\n"])
+          expect(attempt(role, bad), role + ": " + bad).not.toBe(0);
+        expect(attempt(role, good, 1)).not.toBe(0);
+        expect(attempt(role, good, 0, sha.slice(0, 12))).not.toBe(0);
+      }
+    });
+  });
+
+  test("build validates its package with the same checks as publish before native smoke or upload", () => {
+    const steps = jobs.build.steps;
+    const contents = step("build", "contents");
+    expect(contents.run).toBe(step("publish", "contents").run);
+    const order = [step("build", "package"), contents, step("build", "smoke"), steps.find((s: any) => s.uses?.startsWith("actions/upload-artifact@"))];
+    for (let i = 1; i < order.length; ++i) expect(steps.indexOf(order[i])).toBeGreaterThan(steps.indexOf(order[i-1]));
+  });
+
+  test.skipIf(process.platform === "win32")("only the two top-level role binaries are zipped", () => {
+    withDir((dir) => {
+      for (const bin of [...roles, "herdr"]) writeFileSync(join(dir, bin), "bin\n", { mode: 0o755 });
+      const result = run(step("build", "package").run, dir, { VERSION: "0.1.1", PLATFORM: "linux-x86_64" });
       expect(result.status, result.stderr).toBe(0);
-      const list = spawnSync("unzip", ["-Z1", join(dir, "apollo-0.1.0-linux-x86_64.zip")], { encoding: "utf8" });
-      expect(list.stdout.trim()).toBe("apollo");
+      const list = spawnSync("unzip", ["-Z1", join(dir, "apollo-0.1.1-linux-x86_64.zip")], { encoding: "utf8" });
+      expect(list.stdout.trim().split("\n").sort()).toEqual(roles);
     });
     const upload = jobs.build.steps.find((s: any) => s.uses?.startsWith("actions/upload-artifact@"));
     expect(upload.with).toEqual({
@@ -396,10 +419,79 @@ esac
     });
   });
 
+  // Construct real ZIP entries (including duplicate names and Unix modes) with
+  // identifiable thin ELF/Mach-O headers. No artifact binary is ever executed.
+  const writeZip = (dir: string, version: string, platform: string, members: ReturnType<typeof pair>) => {
+    const script = `import json, struct, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as archive:
+    for name, mode, arch, body in json.loads(sys.argv[2]):
+        if arch.startswith('linux'):
+            h = struct.pack('<16sHHIQQQIHHHHHH', b'\\x7fELF\\x02\\x01\\x01', 2, 62 if arch.endswith('x86_64') else 183, 1, 0x401000, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+            h += struct.pack('<IIQQQQQQ', 1, 5, 0, 0x400000, 0x400000, 192, 192, 0x1000)
+        elif arch.startswith('macos'):
+            h = struct.pack('<8I', 0xfeedfacf, 0x1000007 if arch.endswith('x86_64') else 0x100000c, 3 if arch.endswith('x86_64') else 0, 2, 0, 0, 0, 0)
+        elif arch == 'universal':
+            h = bytes.fromhex('cafebabe00000002')
+        else:
+            h = b'not a binary'
+        entry = zipfile.ZipInfo(name)
+        entry.create_system, entry.external_attr = 3, mode << 16
+        archive.writestr(entry, h + b'payload' + body.encode())`;
+    const result = spawnSync("python3", ["-I", "-c", script, join(dir, `apollo-${version}-${platform}.zip`), JSON.stringify(members)], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+  };
+  const pair = (platform: string): [string, number, string, string][] => roles.map(role => [role, 0o100755, platform, record(role)]);
+
+  test.skipIf(process.platform === "win32")("both download paths validate every member, architecture and framed identity without executing it", () => {
+    withDir((dir) => {
+      const dist = join(dir, "dist");
+      mkdirSync(dist);
+      const version = "0.1.1-dryrun";
+      const env = { VERSION: version, GITHUB_SHA: sha, BUNDLE_DIR: dist };
+      const contents = step("publish", "contents").run;
+      expect(contents).toBe(step("dry-run-bundle", "contents").run);
+      for (const platform of platforms) writeZip(dist, version, platform, pair(platform));
+      const check = (vars = env) => run(contents, dir, vars);
+      const ok = check();
+      expect(ok.status, ok.stderr).toBe(0);
+      const unknown = "linux-riscv64";
+      writeZip(dist, version, unknown, pair("linux-x86_64"));
+      expect(run(contents, dir, { ...env, PLATFORM: unknown }).status).not.toBe(0);
+      for (const bad of [sha.slice(0, 12), sha + "x", "g".repeat(40)])
+        expect(check({ ...env, GITHUB_SHA: bad }).status).not.toBe(0);
+      for (const platform of platforms) {
+        const reject = (members: ReturnType<typeof pair>, why: string) => {
+          writeZip(dist, version, platform, members);
+          expect(check().status, `${platform} ${why}`).not.toBe(0);
+        };
+        const good = pair(platform);
+        for (const i of [0, 1]) {
+          const role = roles[i];
+          const changed = (fields: Partial<Record<0|1|2|3, string | number>>, why: string) => {
+            const copy = pair(platform);
+            Object.assign(copy[i], fields);
+            reject(copy, `${role}: ${why}`);
+          };
+          reject([good[1-i]], `missing ${role}`);
+          reject([...good, good[i]], `duplicate ${role}`);
+          changed({0: `sub/${role}`}, "nested");
+          changed({1: 0o100644}, "not executable");
+          changed({1: 0o120777}, "symlink");
+          for (const arch of [...platforms.filter(p => p !== platform), "universal", "text"])
+            changed({2: arch}, arch);
+          for (const bad of [record(roles[1-i]), record(role).replace("0.1.1", "0.1.0"), record(role).replace("0.9.5", "0.9.50"), record(role).replace(sha.slice(0, 12), "deadbeefdead"), record(role) + record(role), record(role) + "APOLLO_IDENTITY=\0", record(role).slice(1), record(role).slice(0, -1), record(role).slice(0, -1) + "\nextra\0", line(role).split(" ").join("\0")])
+            changed({3: bad}, JSON.stringify(bad));
+        }
+        reject([...good, ["extra", 0o100755, platform, ""]], "extra");
+        writeZip(dist, version, platform, good);
+      }
+    });
+  }, 90_000);
+
   test.skipIf(process.platform === "win32")("publish checks four zips and writes a verified SHA256SUMS", () => {
     const download = jobs.publish.steps.find((s: any) => s.uses?.startsWith("actions/download-artifact@"));
     expect(download.with).toEqual({ pattern: "apollo-*", "merge-multiple": true, path: "dist" });
-    for (const id of ["names", "checksums", "contents"]) expect(step("publish", id)["working-directory"], id).toBe("dist");
+    for (const id of ["names", "checksums"]) expect(step("publish", id)["working-directory"], id).toBe("dist");
     expect(step("publish", "checksums").run.trim().split("\n").at(-1)).toBe("shasum -a 256 *.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS");
     withDir((dir) => {
       for (const zip of zips("0.1.0")) writeFileSync(join(dir, zip), zip);
@@ -408,7 +500,14 @@ esac
       expect(sums.status, sums.stderr).toBe(0);
       const lines = readFileSync(join(dir, "SHA256SUMS"), "utf8").trim().split("\n");
       expect(lines.map((line) => line.split(/\s+/)[1]).sort()).toEqual(zips("0.1.0").sort());
+      writeFileSync(join(dir, zips("0.1.0")[0]), "corrupted after checksumming");
+      expect(run("shasum -a 256 -c SHA256SUMS", dir, {}).status).not.toBe(0);
       rmSync(join(dir, "SHA256SUMS"));
+      for (const extra of [".hidden", "rogue.zip"]) {
+        writeFileSync(join(dir, extra), "");
+        expect(run(step("publish", "names").run, dir, { VERSION: "0.1.0" }).status).not.toBe(0);
+        rmSync(join(dir, extra));
+      }
       rmSync(join(dir, zips("0.1.0")[3]));
       expect(run(step("publish", "names").run, dir, { VERSION: "0.1.0" }).status).not.toBe(0);
     });
@@ -508,6 +607,10 @@ esac
         const kind = annotated ? "annotated" : "lightweight";
         const good = attempt(fx.sha);
         expect(good.ok && good.created, `${kind}: ${good.stderr}`).toBe(true);
+        const upstream = spawnSync("bash", ["-ec", release], {
+          cwd: fx.dist, env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: "0.1.0", GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "herdrdev/herdr", RUNNER_TEMP: dir },
+        });
+        expect(upstream.status).not.toBe(0);
         const moved = attempt("0".repeat(40));
         expect(moved.ok || moved.created, `${kind} moved`).toBe(false);
         expect(moved.stderr, kind).toContain("error:");
@@ -517,6 +620,11 @@ esac
     }
   });
 
+  test("release notes describe the four verified paired downloads and milestone controls", () => {
+    const notes = readFileSync(new URL("../.github/apollo-release-notes.md", import.meta.url), "utf8");
+    for (const token of [...zips("0.1.1"), "apollo-server", "SHA256SUMS", "prefix+p", "prefix+w", "prefix+a", "sidebar_side", "prefix+?", "F10", "Shift+Down", "Ctrl+Home", "copy mode"]) expect(notes).toContain(token);
+  });
+
   test.skipIf(process.platform === "win32")("notes come from .github/apollo-release-notes.md, else a short default", () => {
     const notes = step("publish", "notes").run;
     withDir((dir) => {
@@ -524,6 +632,7 @@ esac
       expect(result.status, result.stderr).toBe(0);
       const fallback = readFileSync(join(dir, "apollo-release-notes.md"), "utf8");
       expect(fallback).toContain("apollo 0.1.0");
+      expect(fallback).toContain("apollo-server");
       mkdirSync(join(dir, ".github"));
       writeFileSync(join(dir, ".github/apollo-release-notes.md"), "Custom notes.\n");
       expect(run(notes, dir, { RUNNER_TEMP: dir, VERSION: "0.1.0" }).status).toBe(0);

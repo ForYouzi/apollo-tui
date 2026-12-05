@@ -13,6 +13,7 @@ pub(crate) struct OverlayRender {
     pub(crate) navigator_popup: Rect,
     pub(crate) navigator_search: Rect,
     pub(crate) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
+    pub(crate) navigator_selected_row: Option<usize>,
     pub(crate) navigator_scrollbar: Rect,
     pub(crate) navigator_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) worktree_search: Rect,
@@ -39,9 +40,9 @@ pub(crate) fn render_client_overlay(
     s: &ClientShellSnapshot,
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
-    k: &LiveKeybindConfig,
-    p: &Palette,
+    config: &ClientShellConfig,
 ) -> Option<OverlayRender> {
+    let (k, p) = (&config.keybinds, &config.palette);
     if !matches!(
         o,
         ClientShellOverlay::Navigator(_)
@@ -63,7 +64,7 @@ pub(crate) fn render_client_overlay(
         }
         ClientShellOverlay::Rename(v) => render_rename_overlay(b, v, p),
         ClientShellOverlay::ConfirmClose(v) => render_confirm_close_overlay(b, v, p),
-        ClientShellOverlay::Help(v) => render_help_overlay(b, v, k, p),
+        ClientShellOverlay::Help(v) => render_help_overlay(b, v, config, p),
         ClientShellOverlay::Navigator(v) => {
             render_navigator_overlay(b, v, endpoints, active_endpoint_id, p)
         }
@@ -79,7 +80,9 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::WorktreeRemove(v) => {
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
-        ClientShellOverlay::ContextMenu(_) | ClientShellOverlay::GlobalMenu(_) => None,
+        ClientShellOverlay::CommandPalette(_)
+        | ClientShellOverlay::ContextMenu(_)
+        | ClientShellOverlay::GlobalMenu(_) => None,
     }
 }
 
@@ -635,7 +638,7 @@ fn render_onboarding_overlay(
     })
 }
 
-fn render_rename_overlay(
+pub(in crate::client::shell) fn render_rename_overlay(
     b: &mut Buffer,
     v: &ClientRenameOverlay,
     p: &Palette,
@@ -653,6 +656,23 @@ fn render_rename_overlay(
             .bg(p.panel_bg)
             .add_modifier(Modifier::BOLD),
     );
+    if let ClientRenameTarget::Agent(e) = &v.target {
+        let msg = e.error.as_deref().unwrap_or(if e.saving() {
+            "Saving…"
+        } else {
+            "Empty name clears the label"
+        });
+        put_text(
+            b,
+            i.x,
+            i.y + 1,
+            i.width,
+            msg,
+            Style::default()
+                .fg(if e.error.is_some() { p.red } else { p.text })
+                .bg(p.panel_bg),
+        );
+    }
     let input = Rect::new(i.x, i.y + 2, i.width, 1);
     b.set_style(input, Style::default().fg(p.text).bg(p.surface0));
     let cursor = text_editor::render(
@@ -795,7 +815,8 @@ fn render_navigator_overlay(
         Style::default().fg(p.surface1).bg(p.panel_bg),
     );
     let body = Rect::new(i.x, i.y + 2, i.width, i.height.saturating_sub(5));
-    let selected = super::aggregate_navigation::navigator_selected_index(&rows, n).unwrap_or(0);
+    let selected_row = super::aggregate_navigation::navigator_selected_index(&rows, n);
+    let selected = selected_row.unwrap_or(0);
     let max = rows.len().saturating_sub(body.height as usize);
     let scroll = n
         .scroll
@@ -1034,6 +1055,9 @@ fn render_navigator_overlay(
         cancel: Rect::default(),
         navigator_popup: q,
         navigator_search: Rect::new(i.x, i.y, i.width, 1),
+        navigator_selected_row: selected_row
+            .and_then(|i| i.checked_sub(scroll))
+            .filter(|i| *i < row_hits.len()),
         navigator_rows: row_hits,
         navigator_scrollbar: scrollbar.unwrap_or_default(),
         navigator_scroll_metrics: Some(metrics),
@@ -1045,14 +1069,18 @@ fn render_navigator_overlay(
 }
 
 fn help_lines(
-    keybinds: &LiveKeybindConfig,
+    config: &ClientShellConfig,
     query: &str,
     palette: &Palette,
 ) -> Vec<(usize, ratatui::text::Line<'static>)> {
     use ratatui::text::{Line, Span};
 
     let groups = crate::input::filter_keybind_help_groups(
-        crate::input::keybind_help_groups(&keybinds.keybinds, &keybinds.prefix),
+        if config.apollo_ui {
+            config.command_help()
+        } else {
+            crate::input::keybind_help_groups(&config.keybinds.keybinds, &config.keybinds.prefix)
+        },
         query,
     );
     let key_width = groups
@@ -1076,7 +1104,7 @@ fn help_lines(
         lines.push((
             group.len() + 1,
             Line::from(Span::styled(
-                format!(" {group}"),
+                format!(" {}", group.to_lowercase()),
                 Style::default()
                     .fg(palette.accent)
                     .bg(palette.panel_bg)
@@ -1111,7 +1139,7 @@ fn help_lines(
 fn render_help_overlay(
     b: &mut Buffer,
     h: &ClientHelpOverlay,
-    k: &LiveKeybindConfig,
+    k: &ClientShellConfig,
     p: &Palette,
 ) -> Option<OverlayRender> {
     use ratatui::widgets::{Paragraph, Widget, Wrap};
@@ -1308,4 +1336,186 @@ fn render_confirm_close_overlay(
         cursor: None,
         ..OverlayRender::default()
     })
+}
+
+pub(crate) fn render_command_palette(
+    b: &mut Buffer,
+    palette: &CommandPalette,
+    rows: Vec<PaletteRow>,
+    hits: &mut ShellHitMap,
+    p: &Palette,
+) -> OverlayRender {
+    let mut rendered = OverlayRender::default();
+    let Some(area) = popup(b.area, 76, 20) else {
+        return rendered;
+    };
+    let Some(inner) = panel(b, area, p.accent, p.panel_bg) else {
+        return rendered;
+    };
+    rendered.area = area;
+    hits.palette_popup = area;
+    let base = Style::default().fg(p.text).bg(p.panel_bg);
+    put_text(
+        b,
+        inner.x,
+        inner.y,
+        inner.width,
+        "Command palette",
+        base.add_modifier(Modifier::BOLD),
+    );
+    rendered.cursor = text_editor::render(
+        b,
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        &palette.query,
+        base,
+    );
+    let height = inner.height.saturating_sub(3);
+    let row_height = |row: &PaletteRow| -> u16 {
+        let chips: usize = row
+            .keys
+            .split(" / ")
+            .filter(|s| !s.is_empty())
+            .map(|key| usize::from(display_width(key)) + 3)
+            .sum();
+        let width = usize::from(display_width(&row.label))
+            + usize::from(display_width(row.group))
+            + 4
+            + usize::from(display_width(row.disabled.unwrap_or_default()))
+            + chips
+            + if row.recent.is_some() {
+                usize::from(display_width("Recent · "))
+            } else {
+                0
+            };
+        1 + u16::from(height >= 2 && width > usize::from(inner.width))
+    };
+    let selected = match &palette.anchor {
+        Some(anchor) => rows.iter().position(|r| r.same_selection(anchor)),
+        None => (!rows.is_empty()).then_some(palette.selected.min(rows.len().saturating_sub(1))),
+    };
+    if rows.is_empty() && height > 0 {
+        put_text(
+            b,
+            inner.x,
+            inner.y + 2,
+            inner.width,
+            "No matching commands",
+            base,
+        );
+    }
+    let mut start = selected.unwrap_or(0);
+    if let Some(row) = rows.get(start) {
+        let mut available = height.saturating_sub(row_height(row));
+        while start > 0 {
+            let needed = row_height(&rows[start - 1]);
+            if needed > available {
+                break;
+            }
+            available -= needed;
+            start -= 1;
+        }
+    }
+    let mut y = inner.y.saturating_add(2);
+    for (n, row) in rows.into_iter().skip(start).enumerate() {
+        let row_height = row_height(&row);
+        if u32::from(y) + u32::from(row_height) > u32::from(inner.bottom().saturating_sub(1)) {
+            break;
+        }
+        let rect = Rect::new(inner.x, y, inner.width, row_height);
+        y = rect.bottom();
+        let style = if Some(n + start) == selected {
+            base.fg(p.accent_foreground()).bg(p.accent)
+        } else {
+            base
+        };
+        let style = if row.disabled.is_some() {
+            style.add_modifier(Modifier::DIM)
+        } else {
+            style
+        };
+        b.set_style(rect, style);
+        let mut x = rect.x;
+        if row.recent.is_some() {
+            x = put_segment(b, x, rect.y, rect.right(), "Recent · ", style);
+        }
+        let group = format!("  {}  ", row.group);
+        if row_height == 2 {
+            let group_width = display_width(&group).min(rect.right().saturating_sub(x) / 2);
+            let group_x = rect.right() - group_width;
+            let label = crate::ui::truncate_end(&row.label, usize::from(group_x.saturating_sub(x)));
+            put_text(b, x, rect.y, group_x.saturating_sub(x), &label, style);
+            put_text(b, group_x, rect.y, group_width, &group, style);
+            x = rect.x;
+        } else {
+            x = put_segment(b, x, rect.y, rect.right(), &row.label, style);
+            x = put_segment(b, x, rect.y, rect.right(), &group, style);
+        }
+        let detail_y = rect.bottom() - 1;
+        if row_height == 2 {
+            if let Some(reason) = row.disabled {
+                x = put_segment(b, x, detail_y, rect.right(), reason, style).saturating_add(1);
+            }
+        }
+        for chip in row.keys.split(" / ").filter(|s| !s.is_empty()) {
+            x = put_segment(
+                b,
+                x,
+                detail_y,
+                rect.right(),
+                &format!("[{chip}] "),
+                style.add_modifier(Modifier::BOLD),
+            );
+        }
+        if let Some(reason) = row.disabled.filter(|_| row_height == 1) {
+            put_segment(
+                b,
+                x,
+                rect.y,
+                rect.right(),
+                reason,
+                style.add_modifier(Modifier::DIM),
+            );
+        }
+        if Some(n + start) == selected {
+            hits.palette_selected = Some(hits.palette_rows.len());
+        }
+        hits.palette_rows.push((rect, row));
+    }
+    if inner.height >= 3 {
+        let label = if palette.query.is_empty() {
+            "Esc close"
+        } else {
+            "Esc clear"
+        };
+        let width = display_width(label).min(inner.width);
+        let control = Rect::new(inner.right() - width, inner.bottom() - 1, width, 1);
+        if palette.query.is_empty() {
+            hits.overlay_cancel = control;
+        } else {
+            hits.overlay_clear = control;
+        }
+        let message = palette
+            .notice
+            .unwrap_or(if selected.is_none() && palette.anchor.is_some() {
+                "Target changed; use arrows or search again"
+            } else {
+                "Enter run"
+            });
+        let available = control.x.saturating_sub(inner.x).saturating_sub(1);
+        put_text(
+            b,
+            inner.x,
+            control.y,
+            available,
+            &crate::ui::truncate_end(message, usize::from(available)),
+            base,
+        );
+        button(
+            b,
+            control,
+            label,
+            base.bg(p.surface0).add_modifier(Modifier::BOLD),
+        );
+    }
+    rendered
 }

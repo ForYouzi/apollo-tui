@@ -53,16 +53,10 @@ pub(super) struct AggregateAgentTarget {
     pub(super) pane_id: String,
 }
 
-pub(super) fn aggregate_agent_rows<'a>(
-    endpoints: &'a [ClientShellEndpoint],
-    active_endpoint_id: &ClientEndpointId,
-    sort: crate::config::AgentPanelSortConfig,
-) -> Vec<AggregateAgentRow<'a>> {
-    let active_index = endpoints
-        .iter()
-        .position(|endpoint| &endpoint.endpoint_id == active_endpoint_id);
-    let active_view = active_index.and_then(|index| {
-        let endpoint = &endpoints[index];
+pub(super) fn active_agent_view(
+    endpoint: Option<&ClientShellEndpoint>,
+) -> Option<Result<Option<&crate::api::schema::AgentViewSetParams>, ()>> {
+    endpoint.and_then(|endpoint| {
         if !endpoint.agent_view_projection_supported {
             return None;
         }
@@ -78,8 +72,18 @@ pub(super) fn aggregate_agent_rows<'a>(
             }
             None => Some(Err(())),
         }
-    });
+    })
+}
 
+pub(super) fn aggregate_agent_rows<'a>(
+    endpoints: &'a [ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    sort: crate::config::AgentPanelSortConfig,
+) -> Vec<AggregateAgentRow<'a>> {
+    let active_index = endpoints
+        .iter()
+        .position(|endpoint| &endpoint.endpoint_id == active_endpoint_id);
+    let active_view = active_agent_view(active_index.map(|i| &endpoints[i]));
     if let Some(Ok(view)) = active_view {
         let mut rows = cached_endpoint_snapshots(endpoints)
             .flat_map(|endpoint| {

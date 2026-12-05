@@ -12,7 +12,8 @@ impl ClientShellState {
     }
 
     pub(super) fn endpoint_workspace_is_draggable(&self, press: &ClientWorkspacePress) -> bool {
-        press.endpoint_id == self.active_endpoint_id
+        press.tree.as_ref().is_none_or(|id| id.current(self))
+            && press.endpoint_id == self.active_endpoint_id
             && self
                 .snapshot
                 .as_deref()
@@ -35,6 +36,10 @@ impl ClientShellState {
         press: ClientWorkspacePress,
         outcome: &mut ClientShellInput,
     ) {
+        if let Some(id) = press.tree {
+            self.accept_tree(&id, outcome);
+            return;
+        }
         self.focus_or_activate(
             press.endpoint_id,
             ClientEndpointFocusTarget::Workspace(press.workspace_id),
@@ -47,6 +52,7 @@ impl ClientShellState {
         endpoint_id: &ClientEndpointId,
         outcome: &mut ClientShellInput,
     ) {
+        self.tree.dirty = true;
         if !self.collapsed_endpoints.remove(endpoint_id) {
             self.collapsed_endpoints.insert(endpoint_id.clone());
         }
@@ -80,6 +86,7 @@ impl ClientShellState {
             }
         } else if endpoint_id.is_local() || self.endpoint_is_online(&endpoint_id) {
             outcome.actions.push(ClientShellAction::ActivateEndpoint {
+                expected: None,
                 endpoint_id,
                 target: None,
             });
@@ -120,6 +127,46 @@ impl ClientShellState {
         if !self.multi_endpoint_active() {
             return false;
         }
+        if !matches!(
+            action,
+            KeybindAction::PreviousWorkspace
+                | KeybindAction::NextWorkspace
+                | KeybindAction::PreviousAgent
+                | KeybindAction::NextAgent
+                | KeybindAction::FocusAgent(_)
+        ) {
+            return false;
+        }
+        if let Some((id, t)) = self.relative_endpoint_target(action) {
+            self.focus_catalog_target(id, t, outcome);
+        }
+        true
+    }
+
+    pub(super) fn focus_catalog_target(
+        &mut self,
+        endpoint: ClientEndpointId,
+        target: ClientEndpointFocusTarget,
+        out: &mut ClientShellInput,
+    ) {
+        let agent = matches!(target, ClientEndpointFocusTarget::Pane(_));
+        if self.focus_or_activate(endpoint.clone(), target.clone(), out) && agent {
+            if let ClientEndpointFocusTarget::Pane(pane) = target {
+                if endpoint == self.active_endpoint_id {
+                    self.reveal_endpoint_agent(&endpoint, &pane, self.hits.agent_body.height);
+                } else {
+                    self.pending_agent_reveal = Some((endpoint, pane));
+                }
+            }
+            out.repaint = true;
+        }
+    }
+
+    pub(super) fn relative_endpoint_target(
+        &self,
+        action: crate::input::KeybindAction,
+    ) -> Option<(ClientEndpointId, ClientEndpointFocusTarget)> {
+        use crate::input::KeybindAction;
         if matches!(
             action,
             KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace
@@ -148,7 +195,7 @@ impl ClientShellState {
                 })
                 .collect::<Vec<_>>();
             if workspaces.is_empty() {
-                return true;
+                return None;
             }
             let focused = self
                 .snapshot
@@ -167,12 +214,10 @@ impl ClientShellState {
                 _ => unreachable!("endpoint workspace navigation"),
             };
             let (endpoint_id, workspace_id) = workspaces[next].clone();
-            self.focus_or_activate(
+            return Some((
                 endpoint_id,
                 ClientEndpointFocusTarget::Workspace(workspace_id),
-                outcome,
-            );
-            return true;
+            ));
         }
         if matches!(
             action,
@@ -184,12 +229,12 @@ impl ClientShellState {
                 self.config.agent_panel_sort,
             );
             if agents.is_empty() {
-                return true;
+                return None;
             }
             let next = match action {
                 KeybindAction::FocusAgent(index) => {
                     if index >= agents.len() {
-                        return true;
+                        return None;
                     }
                     index
                 }
@@ -214,30 +259,16 @@ impl ClientShellState {
                 _ => unreachable!("endpoint agent navigation"),
             };
             let target = &agents[next];
-            if self.focus_or_activate(
+            return Some((
                 target.endpoint_id.clone(),
                 ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
-                outcome,
-            ) {
-                if target.endpoint_id == self.active_endpoint_id {
-                    self.reveal_endpoint_agent(
-                        &target.endpoint_id,
-                        &target.pane_id,
-                        self.hits.agent_body.height,
-                    );
-                } else {
-                    self.pending_agent_reveal =
-                        Some((target.endpoint_id.clone(), target.pane_id.clone()));
-                }
-                outcome.repaint = true;
-            }
-            return true;
+            ));
         }
-        false
+        None
     }
 
     /// Selecting a machine that is waiting to reconnect asks for an attempt now.
-    fn select_unready_machine(
+    pub(super) fn select_unready_machine(
         &mut self,
         endpoint_id: &ClientEndpointId,
         outcome: &mut ClientShellInput,
@@ -265,6 +296,7 @@ impl ClientShellState {
             || endpoint_id != self.active_endpoint_id
         {
             outcome.actions.push(ClientShellAction::ActivateEndpoint {
+                expected: None,
                 endpoint_id,
                 target: None,
             });
@@ -318,6 +350,7 @@ impl ClientShellState {
             self.push_endpoint_method(method, outcome);
         } else {
             outcome.actions.push(ClientShellAction::ActivateEndpoint {
+                expected: None,
                 endpoint_id,
                 target: Some(target),
             });

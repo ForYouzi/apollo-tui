@@ -237,22 +237,23 @@ jobs:
           path: .zig-cache
           key: zig-build-v1-${{ runner.os }}-${{ runner.arch }}-0.16.0-${{ github.run_id }}-${{ github.run_attempt }}
 
-  # apollo on Windows and macOS: build both bins with the apollo feature,
-  # check their --version lines, lint them, and run the whole suite with the
-  # feature (apollo unit tests in both bins, plus tests/apollo_cli.rs). The
-  # `check` job above covers the stock build on every OS.
+  # Stock checks above stay independent of these three-bin feature builds.
   apollo:
     name: apollo (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-latest
+            kind: unix
           - os: windows-2022
             kind: windows
           - os: macos-15-intel
             kind: unix
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -292,8 +293,10 @@ jobs:
           cargo build --locked --features apollo --bins
           ext=""
           if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
-          "target/debug/apollo$ext" --version | grep -q '^apollo 0\.1\.0 (herdr '
-          "target/debug/herdr$ext" --version | grep -qx "herdr $(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          for role in apollo apollo-server; do
+            "target/debug/$role$ext" --version | cmp - <(printf '%s\n' "$role 0.1.1 (herdr 0.9.5 ${GITHUB_SHA:0:12})")
+          done
+          "target/debug/herdr$ext" --version | cmp - <(printf 'herdr 0.9.5\n')
 
       - name: apollo feature suite
         shell: bash
@@ -343,7 +346,7 @@ jobs:
           git fetch --no-tags origin '+refs/tags/v0.9.5:refs/tags/v0.9.5' || git fetch --no-tags https://github.com/herdrdev/herdr.git '+refs/tags/v0.9.5:refs/tags/v0.9.5'
           git worktree add --detach "$RUNNER_TEMP/stock" v0.9.5
           (cd "$RUNNER_TEMP/stock" && cargo build --release --locked --bin herdr)
-          "$RUNNER_TEMP/stock/target/release/herdr" --version | grep -qx 'herdr 0.9.5'
+          "$RUNNER_TEMP/stock/target/release/herdr" --version | cmp - <(printf 'herdr 0.9.5\n')
 
       - name: apollo lint
         run: cargo clippy --all-targets --locked --features apollo -- -D warnings
@@ -351,13 +354,63 @@ jobs:
       - name: apollo feature suite
         run: cargo nextest run --locked --features apollo --status-level fail --final-status-level slow --failure-output final --success-output never
 
-      - name: apollo against stock herdr
+      - name: Apollo against stock and companion servers
         env:
           APOLLO_STOCK_HERDR: ${{ runner.temp }}/stock/target/release/herdr
         run: |
+          set -euo pipefail
+          # Same source, different stamp: prove a compatible running listener is not replaced.
+          APOLLO_BUILD_COMMIT_OVERRIDE="$(git rev-parse --short=12 HEAD^)" cargo build --locked --features apollo --bin apollo-server
+          cp target/debug/apollo-server "$RUNNER_TEMP/apollo-server-other-build"
+          export APOLLO_COMPAT_PRIOR_SERVER="$RUNNER_TEMP/apollo-server-other-build"
+          cargo build --locked --features apollo --bin apollo --bin apollo-server
           cargo nextest run --locked --features apollo -E 'binary(apollo_stock_server) | binary(apollo_cli)'
-          cargo build --locked --features apollo --bin apollo
-          scripts/apollo-accept.sh "$PWD/target/debug/apollo" "$APOLLO_STOCK_HERDR"
+          scripts/apollo-accept.sh "$PWD/target/debug/apollo" "$APOLLO_STOCK_HERDR" --apollo-server "$PWD/target/debug/apollo-server" | tee "$RUNNER_TEMP/apollo-accept.log"
+
+      - name: Require independent stock and companion cold observations
+        id: cold-evidence
+        run: |
+          python3 -I - "$RUNNER_TEMP/apollo-accept.log" <<'PY'
+          import json, os, re, sys
+
+          seen = {}
+          stock = "herdr 0.9.5"
+          sha = os.environ.get("GITHUB_SHA")
+          if sha is not None and not re.fullmatch(r"[0-9a-f]{40}", sha):
+              sys.exit("invalid workflow SHA")
+          with open(sys.argv[1]) as log:
+              for line in log:
+                  if not line.startswith("{"):
+                      continue
+                  row = json.loads(line)
+                  if row.get("check") != "cold-agent-name":
+                      continue
+                  role, writer = row["runtime"], row["writer"]
+                  if role not in ("stock", "companion") or role in seen:
+                      sys.exit("unexpected or duplicate cold runtime")
+                  build = re.fullmatch(r"apollo [0-9]+\.[0-9]+\.[0-9]+ \(herdr 0\.9\.5 ([0-9a-f]{7,12})\)", writer)
+                  if not build or (sha is not None and not sha.startswith(build[1])):
+                      sys.exit(f"{role}: unexpected writer build")
+                  companion = role == "companion"
+                  server = writer.replace("apollo ", "apollo-server ", 1) if companion else stock
+                  if row["reader"] != stock or row["server"] != server:
+                      sys.exit(f"{role}: unexpected reader or server identity")
+                  # Public workspace and pane numbers use Herdr's 32-character alphabet.
+                  number = "[0-9A-HJKMNP-TV-Z]+"
+                  if not re.fullmatch(f"w{number}:p{number}", row["pane"]):
+                      sys.exit(f"{role}: invalid pane ID")
+                  pids = row["server_pids"]
+                  if (not isinstance(pids, list) or len(pids) != (4 if companion else 3)
+                          or not all(type(pid) is int and pid > 0 for pid in pids) or len(set(pids)) != len(pids)):
+                      sys.exit(f"{role}: expected distinct positive PIDs for every cold boot")
+                  if row["before_stop"] != "reviewer" or row["after_pi_report"] != ("reviewer" if companion else None):
+                      sys.exit(f"{role}: unexpected name across restart")
+                  if companion and row["after_clear_and_restart"] is not None:
+                      sys.exit("companion: cleared name returned")
+                  seen[role] = writer
+          if set(seen) != {"companion", "stock"} or seen["stock"] != seen["companion"]:
+              sys.exit("required one cold observation per runtime with the same writer")
+          PY
 
   windows-conpty-package:
     name: Windows ConPTY package

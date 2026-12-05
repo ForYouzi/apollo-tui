@@ -965,3 +965,635 @@ fn resize_mode_reuses_endpoint_resize_and_stays_active_until_done() {
     assert!(state.handle_input_bytes(b"\r").actions.is_empty());
     assert_eq!(state.mode, ClientShellMode::Terminal);
 }
+
+#[test]
+fn prefix_p_opens_commands_in_apollo_without_switching_the_previous_tab() {
+    for apollo in [false, true] {
+        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
+            &Config::default(),
+            apollo,
+        ));
+        let mut projected = snapshot();
+        let mut second = projected.tabs[0].clone();
+        second.tab_id = "tab_2".into();
+        second.number = 2;
+        second.focused = false;
+        projected.tabs.push(second);
+        shell.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            1,
+            Box::new(projected),
+        );
+        shell.set_pane_surface(surface());
+        let mut client = crate::client::state::ClientState::test_new();
+        client.shell = Some(shell);
+        let frame = client.shell.as_mut().unwrap().compose(106, 30).unwrap();
+        assert!(client.try_present_frame_to(&mut Vec::new(), frame));
+        let shell = client.shell.as_mut().unwrap();
+        let out = shell.handle_input_bytes(b"\x02p");
+        if !apollo {
+            assert!(
+                matches!(out.actions.as_slice(),[ClientShellAction::Endpoint {request,..}] if matches!(&request.method,crate::api::schema::Method::TabFocus(t) if t.tab_id == "tab_2"))
+            );
+            assert!(shell.overlay.is_none());
+            continue;
+        }
+        assert!(
+            out.actions.is_empty() && out.requests.is_empty(),
+            "Apollo palette opener sent a tab action: {:?}",
+            out.actions
+        );
+        assert!(shell.overlay.is_some(), "Apollo palette did not open");
+        shell.handle_input_bytes(b"rename workspace");
+        let frame = shell.compose(106, 30).unwrap();
+        assert!(frame_rows(&frame)
+            .iter()
+            .any(|row| row.to_lowercase().contains("rename workspace")));
+        assert!(client.try_present_frame_to(&mut Vec::new(), frame));
+        let shell = client.shell.as_mut().unwrap();
+        let activate = shell.handle_input_bytes(b"\r");
+        assert!(activate.actions.is_empty() && activate.requests.is_empty());
+        assert!(
+            matches!(&shell.overlay,Some(ClientShellOverlay::Rename(ClientRenameOverlay {target:ClientRenameTarget::Workspace {workspace_id},..})) if workspace_id == "ws_1")
+        );
+    }
+}
+
+#[test]
+fn palette_opener_remaps_disables_and_falls_back_on_live_reload() {
+    let configured = |key: &str| {
+        crate::config::config_with_apollo_for_test(&format!(
+            "[apollo.ui]\ncommand_palette_key = {key:?}"
+        ))
+    };
+    let config = configured("prefix+P");
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
+    shell.set_pane_surface(surface());
+    shell.handle_input_bytes(b"\x02p");
+    assert!(
+        shell.overlay.is_none(),
+        "lowercase p must no longer open the palette"
+    );
+    shell.handle_raw_events(vec![
+        RawInputEvent::Key(TerminalKey::new(KeyCode::Char('b'), KeyModifiers::CONTROL)),
+        RawInputEvent::Key(TerminalKey::new(KeyCode::Char('p'), KeyModifiers::SHIFT)),
+    ]);
+    assert!(matches!(
+        shell.overlay,
+        Some(ClientShellOverlay::CommandPalette(_))
+    ));
+    shell.handle_input_bytes(b"\x1b");
+    shell.config.apply_live_config(&configured(""), &[], &[]);
+    shell.handle_input_bytes(b"\x02p");
+    assert!(shell.overlay.is_none());
+    let invalid = configured("ctrl+p");
+    assert!(invalid
+        .apollo
+        .ui
+        .diagnostics()
+        .iter()
+        .any(|d| d.contains("apollo.ui.command_palette_key")));
+    shell.config.apply_live_config(&invalid, &[], &[]);
+    shell.handle_input_bytes(b"\x02p");
+    assert!(matches!(
+        shell.overlay,
+        Some(ClientShellOverlay::CommandPalette(_))
+    ));
+}
+
+#[test]
+fn palette_arrow_fallbacks_follow_effective_binding_source_and_never_steal_an_arrow() {
+    for (source, settings, key, expected) in [
+        (
+            ClientShellKeybindingSource::Endpoint,
+            "",
+            KeyCode::Left,
+            Some("tab_3"),
+        ),
+        (
+            ClientShellKeybindingSource::RemoteLocal,
+            "",
+            KeyCode::Right,
+            Some("tab_2"),
+        ),
+        (
+            ClientShellKeybindingSource::Local,
+            "previous_tab = ''",
+            KeyCode::Left,
+            None,
+        ),
+        (
+            ClientShellKeybindingSource::Endpoint,
+            "next_tab = 'prefix+f12'",
+            KeyCode::Right,
+            None,
+        ),
+        (
+            ClientShellKeybindingSource::Local,
+            "next_tab = 'prefix+left'",
+            KeyCode::Left,
+            Some("tab_2"),
+        ),
+    ] {
+        let config: Config = toml::from_str(&format!("[keys]\n{settings}")).unwrap();
+        let mut shell = ClientShellState::new(
+            ClientShellConfig::from_config_for(&config, true).with_keybinding_source(source),
+        );
+        let mut s = snapshot();
+        s.server_keybindings_toml = config.local_keybindings_profile_toml().ok();
+        for n in 2..=3 {
+            let mut t = s.tabs[0].clone();
+            t.tab_id = format!("tab_{n}");
+            t.focused = false;
+            s.tabs.push(t);
+        }
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(s));
+        shell.set_pane_surface(surface());
+        let out = shell.handle_raw_events(vec![
+            RawInputEvent::Key(TerminalKey::new(KeyCode::Char('b'), KeyModifiers::CONTROL)),
+            RawInputEvent::Key(TerminalKey::new(key, KeyModifiers::NONE)),
+        ]);
+        let got = match out.actions.as_slice() {
+            [ClientShellAction::Endpoint { request, .. }] => match &request.method {
+                crate::api::schema::Method::TabFocus(t) => Some(t.tab_id.as_str()),
+                m => panic!("unexpected method {m:?}"),
+            },
+            [] => None,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(got, expected, "{source:?}: {settings}");
+    }
+}
+
+#[test]
+fn palette_catalog_searches_effective_keys_and_renders_generic_help_even_without_agents() {
+    for source in [
+        ClientShellKeybindingSource::RemoteLocal,
+        ClientShellKeybindingSource::Endpoint,
+        ClientShellKeybindingSource::Local,
+    ] {
+        let local: Config = toml::from_str("[keys]\nsettings = ['prefix+f2','alt+f3']").unwrap();
+        let remote: Config = toml::from_str("[keys]\nsettings = ['prefix+f4','alt+f5']").unwrap();
+        let mut shell = ClientShellState::new(
+            ClientShellConfig::from_config_for(&local, true).with_keybinding_source(source),
+        );
+        let mut s = snapshot();
+        s.server_keybindings_toml = remote.local_keybindings_profile_toml().ok();
+        s.agents.clear();
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(s));
+        shell.set_pane_surface(surface());
+        shell.handle_input_bytes(b"\x02pGlObAl ");
+        let chip = if source == ClientShellKeybindingSource::Endpoint {
+            "alt+f5"
+        } else {
+            "alt+f3"
+        };
+        shell.handle_input_bytes(chip.as_bytes());
+        let mut client = crate::client::state::ClientState::test_new();
+        client.shell = Some(shell);
+        let frame = client.shell.as_mut().unwrap().compose(92, 23).unwrap();
+        assert!(
+            frame_rows(&frame)
+                .iter()
+                .any(|r| r.contains("settings") && r.contains(chip)),
+            "{source:?}"
+        );
+        assert!(client.try_present_frame_to(&mut Vec::new(), frame));
+        let shell = client.shell.as_mut().unwrap();
+        shell.handle_input_bytes(b"\r");
+        assert!(matches!(
+            shell.overlay,
+            Some(ClientShellOverlay::Settings(_))
+        ));
+        shell.overlay = None;
+        shell.handle_input_bytes(b"\x02?/machine fold");
+        let frame = shell.compose(100, 30).unwrap();
+        assert!(frame_rows(&frame)
+            .iter()
+            .any(|r| r.contains("navigator") && r.contains("machine")));
+        shell.overlay = None;
+        shell.handle_input_bytes(b"\x02?/focus agent");
+        let frame = shell.compose(100, 30).unwrap();
+        assert!(frame_rows(&frame).iter().any(|r| r.contains("focus agent")));
+    }
+}
+
+#[test]
+fn palette_indexed_tab_uses_a_typed_displayed_target_not_the_current_slot() {
+    for remove in [false, true] {
+        let mut shell =
+            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        let mut s = snapshot();
+        let mut other = s.tabs[0].clone();
+        other.tab_id = "tab_b".into();
+        other.label = "Orchid".into();
+        other.focused = false;
+        s.tabs.push(other);
+        shell.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            1,
+            Box::new(s.clone()),
+        );
+        shell.set_pane_surface(surface());
+        shell.handle_input_bytes(b"\x02pOrChId SwItCh");
+        let mut client = crate::client::state::ClientState::test_new();
+        client.shell = Some(shell);
+        let frame = client.shell.as_mut().unwrap().compose(100, 30).unwrap();
+        assert!(frame_rows(&frame)
+            .iter()
+            .any(|r| r.contains("Orchid") && r.contains("prefix+2")));
+        assert!(client.try_present_frame_to(&mut Vec::new(), frame));
+        let shell = client.shell.as_mut().unwrap();
+        s.tabs.swap(0, 1);
+        if remove {
+            s.tabs.remove(0);
+        }
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(s));
+        let outcome = shell.handle_input_bytes(b"\r");
+        if remove {
+            assert!(outcome.actions.is_empty());
+            assert!(matches!(
+                shell.overlay,
+                Some(ClientShellOverlay::CommandPalette(_))
+            ));
+        } else {
+            assert!(
+                matches!(outcome.actions.as_slice(),[ClientShellAction::Endpoint {request, expected_generation:Some(1),..}] if matches!(&request.method,crate::api::schema::Method::TabFocus(t) if t.tab_id == "tab_b"))
+            );
+        }
+    }
+}
+
+#[test]
+fn palette_custom_command_requires_same_unambiguous_manifest_identity_at_activation() {
+    for change in ["unchanged", "ambiguous", "replaced"] {
+        let config:Config=toml::from_str("[[keys.command]]\nkey='prefix+f12'\ncommand='never execute this text'\ntype='shell'\ndescription='inspect orchard'").unwrap();
+        let mut shell = ClientShellState::new(
+            ClientShellConfig::from_config_for(&config, true)
+                .with_keybinding_source(ClientShellKeybindingSource::Endpoint),
+        );
+        let mut s = snapshot();
+        s.server_keybindings_toml = config.local_keybindings_profile_toml().ok();
+        s.commands = vec![crate::protocol::ClientShellCommand {
+            command_id: "cmd_original".into(),
+            binding_label: "prefix+f12".into(),
+            binding_labels: vec!["prefix+f12".into()],
+            action: crate::protocol::ClientShellCommandAction::Shell,
+            description: Some("inspect orchard".into()),
+        }];
+        shell.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            1,
+            Box::new(s.clone()),
+        );
+        shell.set_pane_surface(surface());
+        shell.handle_input_bytes(b"\x02pCuStOm OrChArD");
+        let mut client = crate::client::state::ClientState::test_new();
+        client.shell = Some(shell);
+        let frame = client.shell.as_mut().unwrap().compose(100, 30).unwrap();
+        assert!(frame_rows(&frame)
+            .iter()
+            .any(|r| r.contains("inspect orchard") && r.contains("prefix+f12")));
+        assert!(client.try_present_frame_to(&mut Vec::new(), frame));
+        let shell = client.shell.as_mut().unwrap();
+        if change == "replaced" {
+            s.commands[0].command_id = "cmd_other".into();
+        }
+        if change == "ambiguous" {
+            let mut second = s.commands[0].clone();
+            second.description = Some("same opaque ID, different definition".into());
+            s.commands.push(second);
+        }
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(s));
+        let out = shell.handle_input_bytes(b"\r");
+        if change == "unchanged" {
+            assert!(
+                matches!(out.actions.as_slice(),[ClientShellAction::Endpoint {request, ..}] if matches!(&request.method,crate::api::schema::Method::CommandInvoke(p) if p.command_id=="cmd_original"))
+            );
+        } else {
+            assert!(out.actions.is_empty());
+            assert!(matches!(
+                shell.overlay,
+                Some(ClientShellOverlay::CommandPalette(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn palette_recents_persist_only_successful_submissions_with_opaque_identities() {
+    let root = std::env::temp_dir().join(format!("palette-recents-test-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let prefs = root.join("client.json");
+    let mut shell = ClientShellState::new(
+        ClientShellConfig::from_config_for(&Config::default(), true)
+            .with_preferences_path(prefs.clone()),
+    );
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
+    shell.set_pane_surface(surface());
+    shell.handle_input_bytes(b"\x02prename workspace");
+    let frame = shell.compose(100, 30).unwrap();
+    present_shell_test_frame(&mut shell, frame);
+    shell.handle_input_bytes(b"\r");
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    let out = shell.handle_input_bytes(b"private label\r");
+    let [ClientShellAction::Endpoint { request, .. }] = out.actions.as_slice() else {
+        panic!("missing rename")
+    };
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    shell.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Err(ClientShellEndpointError {
+            code: Some("denied".into()),
+            message: "no permission".into(),
+        }),
+    );
+    assert!(shell.overlay.is_none());
+    assert!(shell
+        .visible_endpoint_notice
+        .as_ref()
+        .is_some_and(|n| n.body.contains("no permission")));
+    let next = shell.handle_input_bytes(b"y");
+    assert!(
+        matches!(next.requests.as_slice(),[ClientMessage::ClientShellPaneInput {pane_id,..}] if pane_id=="pane_1")
+    );
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    shell.handle_input_bytes(b"\x02prename workspace");
+    let frame = shell.compose(100, 30).unwrap();
+    present_shell_test_frame(&mut shell, frame);
+    shell.handle_input_bytes(b"\r");
+    let out = shell.handle_input_bytes(b"private label\r");
+    let [ClientShellAction::Endpoint { request, .. }] = out.actions.as_slice() else {
+        panic!("missing rename")
+    };
+    shell.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Ok(crate::api::schema::ResponseResult::WorkspaceInfo {
+            workspace: crate::api::schema::WorkspaceInfo {
+                workspace_id: "ws_1".into(),
+                number: 1,
+                label: "private label".into(),
+                focused: true,
+                pane_count: 1,
+                tab_count: 1,
+                active_tab_id: "tab_1".into(),
+                agent_status: AgentStatus::Idle,
+                tokens: Default::default(),
+                worktree: None,
+            },
+        }),
+    );
+    let files = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 1);
+    assert_ne!(files[0], prefs);
+    let json = std::fs::read_to_string(&files[0]).unwrap();
+    assert!(
+        json.contains("rename_workspace")
+            && json.contains("ws_1")
+            && !json.contains("private label")
+            && !json.contains("prefix+")
+    );
+    for (boot, expected) in [("boot-1", true), ("boot-2", false)] {
+        let mut next = ClientShellState::new(
+            ClientShellConfig::from_config_for(&Config::default(), true)
+                .with_preferences_path(prefs.clone()),
+        );
+        let mut s = snapshot();
+        s.boot_id = boot.into();
+        next.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(s));
+        let mut frame = surface();
+        frame.boot_id = boot.into();
+        next.set_pane_surface(frame);
+        next.handle_input_bytes(b"\x02p");
+        let frame = next.compose(100, 30).unwrap();
+        assert_eq!(
+            frame_rows(&frame)
+                .iter()
+                .any(|r| r.contains("Recent") && r.contains("rename workspace")),
+            expected
+        );
+    }
+    std::fs::remove_file(&files[0]).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn a_late_palette_failure_does_not_take_the_next_key_from_the_pane() {
+    let mut shell =
+        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
+    shell.set_pane_surface(surface());
+    shell.handle_input_bytes(b"\x02psplit vertical");
+    let frame = shell.compose(106, 30).unwrap();
+    present_shell_test_frame(&mut shell, frame);
+    let accepted = shell.handle_input_bytes(b"\r");
+    let [ClientShellAction::Endpoint { request, .. }] = accepted.actions.as_slice() else {
+        panic!("split was not queued: {:?}", accepted.actions)
+    };
+    assert!(matches!(
+        request.method,
+        crate::api::schema::Method::PaneSplit(_)
+    ));
+    let first = shell.handle_input_bytes(b"x");
+    assert!(
+        matches!(first.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1")
+    );
+    let (_, followup) = shell.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Err(ClientShellEndpointError {
+            code: Some("denied".into()),
+            message: "permission denied".into(),
+        }),
+    );
+    assert!(followup.is_empty());
+    let frame = shell.compose(106, 30).unwrap();
+    present_shell_test_frame(&mut shell, frame);
+    let next = shell.handle_input_bytes(b"y");
+    assert!(
+        matches!(next.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1"),
+        "late palette error took the next key from pane_1: {:?}",
+        shell.overlay
+    );
+    assert!(next.actions.is_empty() && shell.visible_endpoint_notice.is_some());
+}
+
+#[test]
+fn palette_recents_keep_eight_unique_targets_in_success_order() {
+    let mut shell =
+        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+    let mut s = snapshot();
+    for n in 2..=10 {
+        let mut t = s.tabs[0].clone();
+        t.label = format!("unique-{n:02}");
+        t.tab_id = format!("tab_{n}");
+        t.focused = false;
+        s.tabs.push(t);
+    }
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(s));
+    shell.set_pane_surface(surface());
+    for n in (2..=10).chain([5]) {
+        shell.handle_input_bytes(format!("\x02pswitch tab unique-{n:02}").as_bytes());
+        let frame = shell.compose(100, 30).unwrap();
+        present_shell_test_frame(&mut shell, frame);
+        let out = shell.handle_input_bytes(b"\r");
+        let [ClientShellAction::Endpoint { request, .. }] = out.actions.as_slice() else {
+            panic!("missing focus")
+        };
+        shell.handle_endpoint_result(
+            "boot-1",
+            &request.id,
+            Ok(crate::api::schema::ResponseResult::Ok {}),
+        );
+    }
+    shell.handle_input_bytes(b"\x02p");
+    let rows = frame_rows(&shell.compose(100, 30).unwrap());
+    let recent = rows
+        .iter()
+        .filter(|r| r.contains("Recent"))
+        .collect::<Vec<_>>();
+    assert_eq!(recent.len(), 8);
+    assert!(recent[0].contains("unique-05"));
+    assert!(recent[1].contains("unique-10"));
+    assert!(!recent.iter().any(|r| r.contains("unique-02")));
+    shell.handle_input_bytes(b"unique-");
+    let rows = frame_rows(&shell.compose(100, 30).unwrap());
+    let matches: Vec<_> = rows
+        .iter()
+        .filter(|line| line.contains("switch tab · unique-"))
+        .collect();
+    assert_eq!(matches.len(), 9);
+    assert!(matches[0].contains("unique-02"));
+    assert!(matches.iter().all(|line| !line.contains("Recent")));
+}
+
+#[test]
+fn palette_does_not_offer_custom_keys_shadowed_by_the_opener_or_builtin_dispatch() {
+    let config =
+        crate::config::config_with_apollo_for_test("[apollo.ui]\ncommand_palette_key='prefix+f12'");
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config_for(&config, true)
+            .with_keybinding_source(ClientShellKeybindingSource::Endpoint),
+    );
+    let mut snap = snapshot();
+    snap.server_keybindings_toml = Config::default().local_keybindings_profile_toml().ok();
+    snap.commands.push(crate::protocol::ClientShellCommand {
+        command_id: "cmd_hidden".into(),
+        binding_label: "prefix+f12 / prefix+w".into(),
+        binding_labels: vec!["prefix+f12".into(), "prefix+w".into()],
+        action: crate::protocol::ClientShellCommandAction::Shell,
+        description: Some("shadowed action".into()),
+    });
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snap));
+    state.set_pane_surface(surface());
+    state.handle_input_bytes(b"\x02\x1b[24~shadowed");
+    let frame = state.compose(100, 30).unwrap();
+    assert!(frame_rows(&frame)
+        .iter()
+        .any(|r| r.contains("No matching commands")));
+    assert!(state.hits.palette_rows.is_empty());
+}
+
+#[test]
+fn palette_at_sidebar_width_limit_is_unavailable_not_recent() {
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
+        &toml::from_str("[ui]\nsidebar_width=26\nsidebar_min_width=26\nsidebar_max_width=30")
+            .unwrap(),
+        true,
+    ));
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
+    shell.set_pane_surface(surface());
+    shell.handle_input_bytes(b"\x02pnarrow sidebar");
+    let frame = shell.compose(100, 30).unwrap();
+    assert!(frame_rows(&frame)
+        .iter()
+        .any(|r| r.contains("minimum width")));
+    present_shell_test_frame(&mut shell, frame);
+    shell.handle_input_bytes(b"\r");
+    assert!(matches!(
+        shell.overlay,
+        Some(ClientShellOverlay::CommandPalette(_))
+    ));
+    assert_eq!(shell.sidebar_width, 26);
+}
+
+#[test]
+fn palette_ambiguity_checks_do_not_change_stock_manifest_id_dispatch() {
+    for apollo in [false, true] {
+        let config: Config = toml::from_str(
+            "[[keys.command]]\nkey='prefix+f12'\ncommand='cmd_duplicate'\ntype='shell'",
+        )
+        .unwrap();
+        let keymap = config.keybinds();
+        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, apollo));
+        let mut snap = snapshot();
+        let cmd = crate::protocol::ClientShellCommand {
+            command_id: "cmd_duplicate".into(),
+            binding_label: "prefix+f12".into(),
+            binding_labels: vec!["prefix+f12".into()],
+            action: crate::protocol::ClientShellCommandAction::Shell,
+            description: None,
+        };
+        snap.commands = vec![cmd.clone(), cmd];
+        state.set_snapshot(Box::new(snap));
+        let mut out = ClientShellInput::default();
+        state.record_binding(
+            crate::input::KeybindMatch::Command(keymap.custom_commands[0].clone()),
+            &mut out,
+        );
+        assert_eq!(out.actions.len(), usize::from(!apollo));
+    }
+}
+
+#[test]
+fn rename_agent_chip_tracks_effective_startup_and_reloaded_bindings() {
+    let configured = |key: &str, extra: &str| {
+        crate::config::config_with_apollo_for_test(&format!(
+            "[apollo.ui]\nrename_agent_key={key:?}\n{extra}"
+        ))
+    };
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
+        &configured("prefix+A", ""),
+        true,
+    ));
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
+    let chip = |s: &ClientShellState| {
+        s.palette_rows(&Default::default())
+            .into_iter()
+            .find(|r| r.id == "rename_agent")
+            .expect("rename command always present")
+            .keys
+    };
+    assert_eq!(chip(&shell), "prefix+shift+a");
+    for (key, extra, expected) in [
+        ("", "", ""),
+        ("ctrl+q", "", "prefix+a"),
+        ("prefix+a", "command_palette_key='prefix+a'", ""),
+        ("prefix+f12", "[keys]\nsettings='prefix+f12'", ""),
+        ("prefix+1", "[keys]\nswitch_tab='prefix+1..9'", ""),
+        (
+            "prefix+a",
+            "[[keys.command]]\nkey='prefix+a'\ncommand='test-command'\ntype='shell'",
+            "",
+        ),
+    ] {
+        let config = configured(key, extra);
+        assert_eq!(
+            config
+                .apollo
+                .ui
+                .diagnostics()
+                .iter()
+                .any(|d| d.contains("rename_agent_key")),
+            key == "ctrl+q"
+        );
+        shell.config.apply_live_config(&config, &[], &[]);
+        assert_eq!(chip(&shell), expected, "{key} {extra}");
+    }
+}

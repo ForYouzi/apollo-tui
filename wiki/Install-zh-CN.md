@@ -2,33 +2,48 @@
 
 [English](Install)
 
-## 要求
+## 选择服务器
 
-apollo 需要 `PATH` 上有 herdr 0.9.5。没有服务器在运行时，apollo 会从 `PATH` 上第一个自报为 herdr 的 `herdr` 启动 `herdr server`；它从不运行自己的服务器。如果那里没有 herdr，它会停下并提示 `apollo is a herdr client; install herdr (https://herdr.dev) to start a server`。
+`apollo` 客户端可连接原版 herdr 0.9.5，也可连接可选的本地 `apollo-server`。只要已有服务兼容，就会优先连接，即使其构建早于本机安装的配套程序。安装不会迁移正在运行的会话，也不会接管不兼容的服务。
 
-apollo 可在 macOS（Apple 芯片和 Intel）和 Linux（x86_64 和 arm64）上运行。
+要让本机自动启动配套服务器，请把匹配的 `apollo-server` 放在实际的客户端可执行文件旁。只有该文件不存在时才会尝试 `PATH` 上的 `herdr server`；如果文件无效或构建不匹配，会报错。若只安装客户端，把 `apollo` 单独放到另一个目录；需要自动启动时，在 `PATH` 上保留原版 herdr 0.9.5。[远程连接](Remote-zh-CN)仍使用原版 herdr，不会部署配套服务器。
 
 ## 下载
 
-从 [GitHub Releases](https://github.com/ForYouzi/apollo-tui/releases) 下载适合你平台的 zip，解压后把 `apollo` 放到 `PATH` 上：
+从同一个 [GitHub 发行版本](https://github.com/ForYouzi/apollo-tui/releases)下载 `SHA256SUMS` 和一个对应平台的 zip：
 
-- `apollo-<version>-macos-aarch64.zip`
-- `apollo-<version>-macos-x86_64.zip`
-- `apollo-<version>-linux-x86_64.zip`
-- `apollo-<version>-linux-aarch64.zip`
+- `apollo-<version>-macos-aarch64.zip`：Apple 芯片的 Mac
+- `apollo-<version>-macos-x86_64.zip`：Intel 芯片的 Mac
+- `apollo-<version>-linux-x86_64.zip`：x86_64 Linux
+- `apollo-<version>-linux-aarch64.zip`：arm64 Linux
 
-每个 zip 里只有 `apollo` 这一个程序。没有 Windows 版本。名为 `apollo-v<version>-preview.<n>` 的标签会作为预发布版本发布。
+不提供 Windows 发行包。名为 `apollo-v<version>-preview.<n>` 的标签对应预发布版本。
 
-## 校验
+## 校验并安装
 
-每个版本都附带 `SHA256SUMS` 文件。用下面的命令校验下载的文件：
+解压前先在下载目录中校验：
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
-`apollo --version` 会打印 apollo 的版本、它所基于的 herdr 版本和构建提交，例如 `apollo 0.1.0 (herdr 0.9.5 <commit>)`。
+只有命令成功且所选 zip 的结果为 `OK` 才继续。使用新目录，不要解压到旧安装目录。例如，在 Apple 芯片的 Mac 上：
 
-## 更新
+```sh
+mkdir apollo-0.1.1 && unzip apollo-0.1.1-macos-aarch64.zip -d apollo-0.1.1
+./apollo-0.1.1/apollo --version
+./apollo-0.1.1/apollo-server --version
+```
 
-apollo 从不自我更新。`apollo update` 和 `apollo channel set` 不会做任何改动，只打印 `apollo updates come from GitHub Releases`。要更新 apollo，请下载新的版本；herdr 则按你安装它的方式更新。
+zip 顶层只有两个可执行文件。应分别显示 `apollo 0.1.1 (herdr 0.9.5 <commit>)` 和 `apollo-server 0.1.1 (herdr 0.9.5 <commit>)`，提交号相同。将校验后的目录加入 `PATH`，保留两个文件的相对位置，不要混用不同构建。两个程序都不会自行更新；保留旧目录以便回滚。
+
+## 启动独立会话
+
+将 `NAME` 换为尚未使用的会话名。在一个终端运行 `apollo-server --session NAME server`，另开终端运行 `apollo --session NAME` 即可连接。新会话单独监听，不影响正在运行的原版会话。若不显式启动，`apollo --session NAME` 按上述本地规则选择服务器。
+
+## 切换或回滚
+
+- 在每个窗格内保存工作。在另一个终端运行 `apollo session list --json`，确认目标名称、`running` 状态和 `session_dir`。将此目录中已有的 `session.json` 和 `session-history.json` 备份到会话外的私有目录。保留当前配置和上一版本，不要复制套接字。快照不能备份活动进程或对话。
+- 等所有使用者都准备好后，运行 `apollo --session NAME server stop`。它会终止指定会话的窗格及其活动进程，包括智能体。等会话列表显示 `running: false`；不要删除套接字或覆盖运行中的程序。在其他服务器打开文件前，另存一份最终快照和历史。
+- 将 `PATH` 切到新解压并校验的整对程序，运行 `apollo-server --session NAME server`。另开终端，用 `apollo --session NAME` 连接。无需停止其他会话。
+- 回滚时，再次保存工作，停止同一会话并备份最终文件。切回上一对匹配的程序，或用 `herdr --session NAME server` 显式启动原版 0.9.5。原版能读取 v3 快照，但再次保存时可能丢弃可选的别名匹配信息。如需较早的状态，应在服务停止时还原配套的快照和历史备份；这将替换自该备份以来的变更。

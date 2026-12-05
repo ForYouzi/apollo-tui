@@ -1149,7 +1149,7 @@ fn navigator_searches_ancestor_context_and_keeps_split_agents_individually_actio
     second_agent.focused = false;
     projected.agents = vec![first_agent, second_agent];
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(projected));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(projected));
     state.set_pane_surface(surface());
     state.open_navigator_overlay();
     for (query, filter, expected) in [
@@ -1224,6 +1224,7 @@ fn navigator_searches_ancestor_context_and_keeps_split_agents_individually_actio
         cell_symbol_position(&frame, *rect, status);
     }
     let rect = pane_rows[1].0;
+    present_shell_test_frame(&mut state, frame);
     let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: rect.right() - 1,
@@ -1406,7 +1407,7 @@ fn navigator_horizontal_arrows_jump_sections_but_edit_the_search_cursor() {
 #[test]
 fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(snapshot()));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.open_navigator_overlay();
     state.compose(106, 24).expect("small navigator");
@@ -1420,7 +1421,7 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         pane.focused = false;
         projected.panes.push(pane);
     }
-    state.set_snapshot(Box::new(projected));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(projected));
     let frame = state.compose(106, 24).expect("overflowing navigator");
     let track = state.hits.navigator_scrollbar;
     let metrics = state.hits.navigator_scroll_metrics.expect("scroll metrics");
@@ -1439,6 +1440,7 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         buffer[(track.x, track.bottom() - 1)].fg,
         state.config.palette.overlay0
     );
+    present_shell_test_frame(&mut state, frame);
     let mouse = |state: &mut ClientShellState, kind, row| {
         let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
             kind,
@@ -1457,7 +1459,8 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         MouseEventKind::Down(MouseButton::Left),
         track.bottom() - 1,
     );
-    state.compose(106, 24).expect("track jump");
+    let frame = state.compose(106, 24).expect("track jump");
+    present_shell_test_frame(&mut state, frame);
     assert_eq!(
         state
             .hits
@@ -1468,7 +1471,8 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
     );
     assert!(state.hits.navigator_rows.iter().any(|(_, target)| matches!(target, ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_60")));
     mouse(&mut state, MouseEventKind::Down(MouseButton::Left), track.y);
-    state.compose(106, 24).expect("jump back to top");
+    let frame = state.compose(106, 24).expect("jump back to top");
+    present_shell_test_frame(&mut state, frame);
     assert_eq!(
         state
             .hits
@@ -1492,7 +1496,8 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         MouseEventKind::Drag(MouseButton::Left),
         thumb.top + grab,
     );
-    state.compose(106, 24).expect("grab does not move viewport");
+    let frame = state.compose(106, 24).expect("grab does not move viewport");
+    present_shell_test_frame(&mut state, frame);
     assert_eq!(
         state
             .hits
@@ -1506,7 +1511,8 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         MouseEventKind::Drag(MouseButton::Left),
         track.bottom() + 5,
     );
-    state.compose(106, 24).expect("drag to bottom");
+    let frame = state.compose(106, 24).expect("drag to bottom");
+    present_shell_test_frame(&mut state, frame);
     assert_eq!(
         state
             .hits
@@ -1709,7 +1715,7 @@ fn navigator_render_scale_profile() {
 #[test]
 fn navigator_owns_search_mouse_selection_and_stable_target_focus() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(snapshot()));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut open = ClientShellInput::default();
     state.record_binding(
@@ -1731,6 +1737,7 @@ fn navigator_owns_search_mouse_selection_and_stable_target_focus() {
     assert!(navigator_text.contains("terminal"));
     assert!(!navigator_text.contains("pane 1"));
 
+    present_shell_test_frame(&mut state, navigator);
     let search = state.hits.navigator_search;
     let focus_search =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
@@ -1756,7 +1763,8 @@ fn navigator_owns_search_mouse_selection_and_stable_target_focus() {
 
     state.handle_input_bytes(b"\x1b");
     state.handle_input_bytes(b"a");
-    state.compose(106, 30).expect("navigator rows");
+    let frame = state.compose(106, 30).expect("navigator rows");
+    present_shell_test_frame(&mut state, frame);
     let pane_target = {
         let ClientShellOverlay::Navigator(navigator) = state.overlay.as_ref().expect("navigator")
         else {
@@ -2304,5 +2312,141 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
                 .map(|copy_mode| copy_mode.cursor.row),
             Some(19)
         );
+    }
+}
+
+#[test]
+#[ignore = "manual fixed-geometry client command palette render profile"]
+fn command_palette_render_scale_profile() {
+    for panes in [1, 15] {
+        let mut state =
+            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        state.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            1,
+            Box::new(navigator_scale_snapshot(1, 1, panes)),
+        );
+        let mut pane = surface();
+        pane.panes[0].pane_id = "pane_0_0_0".into();
+        state.set_pane_surface(pane);
+        for palette in [false, true] {
+            if palette {
+                state.handle_input_bytes(b"\x02p");
+            }
+            for _ in 0..10 {
+                std::hint::black_box(state.compose(106, 30).unwrap());
+            }
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                std::hint::black_box(state.compose(106, 30).unwrap());
+            }
+            eprintln!(
+                "106x30 panes={panes} palette={palette}: {:.1} us/frame",
+                start.elapsed().as_secs_f64() * 5000.0
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "manual Apollo sidebar composition and snapshot scaling profile"]
+fn apollo_tree_render_scale_profile() {
+    use std::{hint::black_box, time::Instant};
+
+    for background in [false, true] {
+        for count in [1_u16, 15] {
+            for hidden in [false, true] {
+                let mut config = Config::default();
+                config.ui.sidebar_start_collapsed = hidden;
+                config.ui.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
+                let mut state =
+                    ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+                let mut projection = if background {
+                    navigator_scale_snapshot(usize::from(count), 1, 1)
+                } else {
+                    navigator_scale_snapshot(1, 1, usize::from(count))
+                };
+                projection.agents = projection
+                    .panes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pane)| ClientShellAgent {
+                        pane_id: pane.pane_id.clone(),
+                        workspace_id: pane.workspace_id.clone(),
+                        tab_id: pane.tab_id.clone(),
+                        name: Some(format!("worker-{i}")),
+                        display_agent: None,
+                        agent: Some("pi".into()),
+                        title: None,
+                        terminal_title: Some(format!("building target {i}")),
+                        terminal_title_stripped: None,
+                        agent_status: AgentStatus::Working,
+                        state_change_seq: 1,
+                        state_labels: vec![],
+                        tokens: vec![],
+                        focused: pane.focused,
+                    })
+                    .collect();
+                state.set_snapshot(Box::new(projection.clone()));
+                let area = state.layout(106, 30).pane_surface;
+                let mut surface = surface();
+                let mut buf = Buffer::empty(Rect::new(0, 0, area.width, area.height));
+                let visible = if background { 1 } else { count };
+                let template = surface.panes[0].clone();
+                surface.panes.clear();
+                for i in 0..visible {
+                    let y = i * area.height / visible;
+                    let rect = Rect::new(0, y, area.width, (i + 1) * area.height / visible - y);
+                    buf.set_string(0, y, format!("work item {i} output"), Style::default());
+                    let mut p = template.clone();
+                    p.pane_id = projection.panes[usize::from(i)].pane_id.clone();
+                    p.rect = rect.into();
+                    p.inner_rect = rect.into();
+                    p.focused = i == 0;
+                    surface.panes.push(p);
+                }
+                surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buf, None, &[]);
+                state.set_pane_surface(surface.clone());
+                let first = state.compose(106, 30).expect("initial frame");
+                assert_eq!(
+                    frame_rows(&first).iter().any(|r| r.contains("worker-0")),
+                    !hidden
+                );
+                for update in [false, true] {
+                    let mut elapsed = std::time::Duration::ZERO;
+                    for i in 0..120 {
+                        let event = if update {
+                            projection.revision += 1;
+                            let agent = projection.agents.last_mut().expect("populated fixture");
+                            agent.agent_status = if i % 2 == 0 {
+                                AgentStatus::Blocked
+                            } else {
+                                AgentStatus::Working
+                            };
+                            agent.state_change_seq += 1;
+                            surface.projection_revision = projection.revision;
+                            surface.surface_revision += 1;
+                            Some((Box::new(projection.clone()), surface.clone()))
+                        } else {
+                            None
+                        };
+                        let start = Instant::now();
+                        if let Some((snapshot, frame)) = event {
+                            state.set_snapshot(snapshot);
+                            state.set_pane_surface(frame);
+                        }
+                        black_box(
+                            state
+                                .compose(106, 30)
+                                .expect("matching surface and snapshot"),
+                        );
+                        if i >= 20 {
+                            elapsed += start.elapsed();
+                        }
+                    }
+                    eprintln!("apollo_sidebar location={} panes={count} hidden={hidden} snapshot_update={update} us/frame={:.1}",if background {"workspaces"}else{"active"},elapsed.as_secs_f64()*10_000.0);
+                }
+            }
+        }
     }
 }

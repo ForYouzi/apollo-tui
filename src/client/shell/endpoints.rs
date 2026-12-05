@@ -104,6 +104,27 @@ impl ClientShellState {
             next.iter()
                 .any(|endpoint| &endpoint.endpoint_id == endpoint_id)
         });
+        if self.navigator_guard_active() {
+            for previous in &self.endpoints {
+                if previous.status == ClientEndpointStatus::Online
+                    && !next.iter().any(|e| {
+                        e.endpoint_id == previous.endpoint_id
+                            && e.status == ClientEndpointStatus::Online
+                    })
+                {
+                    self.navigator_frame.retire(
+                        &previous.endpoint_id,
+                        self.overlay.as_ref(),
+                        &self.hits,
+                    );
+                }
+            }
+        }
+        self.tree.dirty = true;
+        self.tree.times.retain(|id, _| {
+            next.iter()
+                .any(|e| &e.endpoint_id == id && e.status == ClientEndpointStatus::Online)
+        });
         self.endpoints = next;
     }
 
@@ -117,6 +138,9 @@ impl ClientShellState {
     }
 
     pub(crate) fn retire_endpoint(&mut self, endpoint_id: &ClientEndpointId) {
+        self.retire_navigator_endpoint(endpoint_id);
+        self.tree.dirty = true;
+        self.tree.times.remove(endpoint_id);
         self.clear_machine_diagnostic(endpoint_id);
         if endpoint_id == &self.active_endpoint_id {
             self.pending_workspace_highlight = None;
@@ -144,11 +168,23 @@ impl ClientShellState {
         endpoint_id: &ClientEndpointId,
         status: ClientEndpointStatus,
     ) {
+        if endpoint_id.is_local() && status != ClientEndpointStatus::Online {
+            self.retire_agent_rename();
+        }
         if matches!(
             status,
             ClientEndpointStatus::Online | ClientEndpointStatus::Disabled
         ) {
             self.clear_machine_diagnostic(endpoint_id);
+        }
+        if self.endpoint_status(endpoint_id) != Some(status) {
+            self.tree.dirty = true;
+            if status != ClientEndpointStatus::Online {
+                self.tree.times.remove(endpoint_id);
+            }
+        }
+        if self.navigator_guard_active() && self.endpoint_status(endpoint_id) != Some(status) {
+            self.retire_navigator_endpoint(endpoint_id);
         }
         if endpoint_id == &self.active_endpoint_id && status != ClientEndpointStatus::Online {
             self.pending_workspace_highlight = None;
@@ -185,6 +221,7 @@ impl ClientShellState {
             .iter_mut()
             .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
         {
+            self.tree.dirty |= endpoint.agent_view_projection_supported != supported;
             endpoint.agent_view_projection_supported = supported;
             if !supported {
                 endpoint.agent_view_projection = None;
@@ -204,6 +241,9 @@ impl ClientShellState {
             .iter_mut()
             .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
         {
+            if endpoint.methods != methods {
+                self.navigator_frame.invalidate();
+            }
             endpoint.methods = methods;
         }
     }
@@ -238,6 +278,8 @@ impl ClientShellState {
         let switching_endpoint = endpoint_id != &self.active_endpoint_id;
         let agent_scroll = self.agent_scroll;
         if switching_endpoint {
+            self.tree.dirty = true;
+            self.retire_agent_rename();
             self.active_endpoint_id = endpoint_id.clone();
             self.pane_surface = None;
             self.pending_pane_surface = None;
@@ -442,6 +484,7 @@ impl ClientShellState {
         }) {
             return;
         }
+        self.tree.dirty |= matches_snapshot;
         *slot = Some(next);
     }
 
@@ -494,11 +537,15 @@ impl ClientShellState {
     }
 
     pub(super) fn supports_endpoint_method(&self, method: &crate::api::schema::Method) -> bool {
+        self.supports_endpoint_method_name(crate::api::api_method_name(method))
+    }
+
+    pub(super) fn supports_endpoint_method_name(&self, name: &str) -> bool {
         self.endpoints
             .iter()
-            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
-            .and_then(|endpoint| endpoint.methods.as_ref())
-            .is_none_or(|methods| methods.contains(crate::api::api_method_name(method)))
+            .find(|e| e.endpoint_id == self.active_endpoint_id)
+            .and_then(|e| e.methods.as_ref())
+            .is_none_or(|methods| methods.contains(name))
     }
 
     pub(super) fn focused_tab_count(&self) -> usize {
@@ -574,6 +621,9 @@ impl ClientShellState {
             .snapshot
             .as_deref()
             .is_some_and(|previous| previous.boot_id != snapshot.boot_id);
+        if boot_changed || self.endpoints[index].snapshot_generation != generation {
+            self.retire_navigator_endpoint(endpoint_id);
+        }
         if boot_changed {
             self.retire_endpoint_notifications(endpoint_id);
         }
@@ -590,7 +640,30 @@ impl ClientShellState {
                 .agent_presentation
                 .acknowledge_surface(&mut snapshot, surface, self.outer_focused);
         }
+        self.observe_tree_agents_at(
+            endpoint_id,
+            generation,
+            &snapshot,
+            std::time::Instant::now(),
+        );
+        if endpoint_id.is_local() {
+            self.check_rename_snapshot(&snapshot, generation);
+        }
         let previous = self.endpoints[index].snapshot.as_deref();
+        self.tree.dirty |= self.config.apollo_ui
+            && (boot_changed
+                || self.endpoints[index].snapshot_generation != generation
+                || previous.is_none_or(|p| {
+                    p.workspaces != snapshot.workspaces
+                        || p.tabs != snapshot.tabs
+                        || p.agents != snapshot.agents
+                        || p.agent_order != snapshot.agent_order
+                        || p.agent_view_label != snapshot.agent_view_label
+                })
+                || self.endpoints[index].agent_view_projection.is_some()
+                || self.endpoints[index]
+                    .pending_agent_view_projection
+                    .is_some());
         let mut next_recency = self
             .endpoints
             .iter()
@@ -674,6 +747,17 @@ impl ClientShellState {
                 .acknowledge_surface(snapshot, surface, self.outer_focused)
         };
         if changed {
+            if self.config.apollo_ui {
+                let e = &self.endpoints[index];
+                if let Some(s) = e.snapshot.as_ref() {
+                    self.tree
+                        .times
+                        .entry(e.endpoint_id.clone())
+                        .or_default()
+                        .observe(e.snapshot_generation, s, std::time::Instant::now());
+                }
+                self.tree.dirty = true;
+            }
             self.snapshot = self.endpoints[index].snapshot.clone();
         }
         changed

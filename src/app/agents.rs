@@ -12,7 +12,7 @@ const INVALID_AGENT_TIMEOUT_MESSAGE: &str =
     "agent start timeout must be greater than 3000ms and at most 300000ms";
 const INVALID_AGENT_NAME_MESSAGE: &str = "agent name must start with a lowercase letter and contain only lowercase letters, digits, '-' or '_' (1-32 characters)";
 
-fn valid_agent_name(name: &str) -> bool {
+pub(crate) fn valid_agent_name(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some('a'..='z'))
         && name.len() <= 32
@@ -20,6 +20,43 @@ fn valid_agent_name(name: &str) -> bool {
 }
 
 impl App {
+    pub(super) fn handle_terminal_alias_event(
+        &mut self,
+        event: crate::events::AppEvent,
+    ) -> Vec<super::actions::PaneStateUpdate> {
+        if let crate::events::AppEvent::AgentProcessDetected {
+            pane_id,
+            agent,
+            observed_at,
+        } = &event
+        {
+            // Recheck only an attached, still-waiting candidate: a probe can
+            // queue while its foreground job changes. Stock detection still
+            // receives the event even when it cannot prove alias ownership.
+            if crate::brand::IS_APOLLO_SERVER {
+                if let Some((_, pane)) = self.find_pane(*pane_id) {
+                    let id = &pane.attached_terminal_id;
+                    if self
+                        .state
+                        .terminals
+                        .get(id)
+                        .is_some_and(|t| t.dormant_alias_name().is_some())
+                    {
+                        let confirmed = self.terminal_runtimes.get(id).and_then(live_runtime_agent)
+                            == Some(*agent);
+                        return self.state.observe_agent_process(
+                            *pane_id,
+                            *agent,
+                            *observed_at,
+                            confirmed,
+                        );
+                    }
+                }
+            }
+        }
+        self.state.handle_app_event(event)
+    }
+
     pub(super) fn collect_agent_infos(&self) -> Vec<crate::api::schema::AgentInfo> {
         self.state
             .workspaces
@@ -111,12 +148,7 @@ impl App {
             }
         }
 
-        let Some(terminal) = self
-            .state
-            .terminals
-            .values_mut()
-            .find(|terminal| terminal.id.to_string() == resolved.terminal_id)
-        else {
+        let Some(terminal) = self.state.terminals.get_mut(resolved.terminal_id.as_str()) else {
             return Err(AgentRenameError::Target(TerminalTargetError::NotFound {
                 target: target.to_string(),
             }));
@@ -127,13 +159,19 @@ impl App {
         if terminal.effective_agent_label().is_none() {
             return Err(AgentRenameError::NotAgent);
         }
-        match normalized_name {
-            Some(name) => terminal.set_agent_name(name),
+        let visible_change = terminal.agent_name != normalized_name;
+        match &normalized_name {
+            Some(name) => terminal.set_agent_name(name.clone()),
             None => terminal.clear_agent_name(),
+        }
+        if let Some(name) = normalized_name.as_deref() {
+            self.retire_restored_aliases(name);
         }
         self.state.mark_session_dirty();
         self.schedule_session_save();
-        self.emit_pane_updated(resolved.ws_idx, resolved.pane_id);
+        if visible_change || !crate::brand::IS_APOLLO_SERVER {
+            self.emit_pane_updated(resolved.ws_idx, resolved.pane_id);
+        }
         self.agent_info(resolved.ws_idx, resolved.pane_id)
             .ok_or_else(|| {
                 AgentRenameError::Target(TerminalTargetError::NotFound {
@@ -218,14 +256,31 @@ impl App {
             .terminals
             .get_mut(&terminal_id)
             .ok_or_else(|| AgentStartError::TargetUnavailable(params.pane_id.clone()))?;
-        terminal.begin_managed_agent(name.clone(), kind, now, AGENT_START_SETTLE_DELAY, timeout);
+        let begin = |terminal: &mut crate::terminal::TerminalState| {
+            terminal.begin_managed_agent(
+                name.clone(),
+                kind,
+                now,
+                AGENT_START_SETTLE_DELAY,
+                timeout,
+            );
+        };
+        if !crate::brand::IS_APOLLO_SERVER {
+            begin(terminal);
+        }
         if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
-            terminal.clear_agent_name();
+            if !crate::brand::IS_APOLLO_SERVER {
+                terminal.clear_agent_name();
+            }
             return Err(AgentStartError::InputFailed(err.to_string()));
+        }
+        if crate::brand::IS_APOLLO_SERVER {
+            begin(terminal);
         }
         if let Some(session) = persisted_agent_session {
             terminal.set_managed_agent_launch_session(session);
         }
+        self.retire_restored_aliases(&name);
         self.state.mark_session_dirty();
         self.schedule_session_save();
 
@@ -411,12 +466,53 @@ impl App {
         name: &str,
         except_terminal_id: &str,
     ) -> Vec<crate::api::schema::AgentInfo> {
-        self.collect_agent_infos()
-            .into_iter()
-            .filter(|agent| {
-                agent.name.as_deref() == Some(name) && agent.terminal_id != except_terminal_id
-            })
-            .collect()
+        let mut conflicts = Vec::new();
+        for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
+            for tab in &ws.tabs {
+                for (&pane, state) in &tab.panes {
+                    let Some(term) = self.state.terminals.get(&state.attached_terminal_id) else {
+                        continue;
+                    };
+                    if term.id.as_str() != except_terminal_id
+                        && term.agent_name.as_deref() == Some(name)
+                        && !term.has_recovered_name()
+                    {
+                        if let Some(info) = self.agent_info(ws_idx, pane) {
+                            conflicts.push(info);
+                        }
+                    }
+                }
+            }
+        }
+        conflicts
+    }
+
+    /// Commit an explicit claim only after the rename or launch succeeds.
+    fn retire_restored_aliases(&mut self, name: &str) {
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+        let mut changed = Vec::new();
+        for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
+            for tab in &ws.tabs {
+                for (&pane, state) in &tab.panes {
+                    let Some(term) = self.state.terminals.get_mut(&state.attached_terminal_id)
+                    else {
+                        continue;
+                    };
+                    if term.dormant_alias_name() == Some(name) {
+                        term.discard_dormant_alias();
+                    } else if term.has_recovered_name() && term.agent_name.as_deref() == Some(name)
+                    {
+                        term.clear_agent_name();
+                        changed.push((ws_idx, pane));
+                    }
+                }
+            }
+        }
+        for (ws_idx, pane) in changed {
+            self.emit_pane_updated(ws_idx, pane);
+        }
     }
 }
 

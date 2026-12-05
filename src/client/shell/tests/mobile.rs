@@ -116,6 +116,7 @@ fn mobile_switcher_can_activate_an_online_saved_machine() {
         [ClientShellAction::ActivateEndpoint {
             endpoint_id: activated,
             target: None,
+            ..
         }] if activated == &endpoint_id
     ));
 
@@ -141,6 +142,7 @@ fn mobile_switcher_can_activate_an_online_saved_machine() {
         [ClientShellAction::ActivateEndpoint {
             endpoint_id: ClientEndpointId::Local,
             target: None,
+            ..
         }]
     ));
 

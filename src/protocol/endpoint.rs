@@ -259,6 +259,24 @@ mod tests {
     }
 
     #[test]
+    fn generation_one_accepted_welcome_reports_stock_version() {
+        let json = serde_json::to_value(EndpointServerWelcome::compatible(Vec::new())).unwrap();
+        assert_eq!(json["generation"], 1);
+        assert_eq!(json["server_version"], crate::build_info::version());
+    }
+
+    #[test]
+    fn generation_one_rejected_welcome_reports_stock_version() {
+        let json = serde_json::to_value(EndpointServerWelcome::incompatible(
+            "unsupported_generation",
+            "unavailable",
+        ))
+        .unwrap();
+        assert_eq!(json["generation"], 1);
+        assert_eq!(json["server_version"], crate::build_info::version());
+    }
+
+    #[test]
     fn frozen_generation_one_handshake_decodes() {
         let hello: EndpointClientHello = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),

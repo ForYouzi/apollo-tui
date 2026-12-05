@@ -1,6 +1,6 @@
 //! Golden captures of the untouched upstream tab bar (master e8d7d970, the
 //! base apollo forks; the `v095_` fixture names predate that base). With no
-//! `[apollo.ui]` keys set, apollo must draw the same cells and send the same
+//! other `[apollo.ui]` overrides and the stock left sidebar, apollo must draw the same cells and send the same
 //! host bytes. Regenerate only from untouched e8d7d970 with
 //! `APOLLO_WRITE_GOLDEN=1`.
 
@@ -8,6 +8,10 @@ use super::*;
 
 const COLS: u16 = 106;
 const ROWS: u16 = 24;
+
+fn stock_geometry() -> Config {
+    crate::config::config_with_apollo_for_test("[apollo.ui]\nsidebar_side='left'")
+}
 
 /// Every cell of every row as `symbol|fg|bg|modifier` (colors and modifier in hex).
 fn styled_rows(frame: &FrameData) -> Vec<Vec<String>> {
@@ -87,7 +91,7 @@ fn tab_state_for(
 /// Tab rows at 106x24 for one and twelve tabs, mouse capture on and off, bar
 /// on top and bottom. One styled cell per line, then the tab hit rects.
 fn upstream_tab_row_capture() -> String {
-    tab_row_capture(&Config::default(), crate::brand::IS_APOLLO)
+    tab_row_capture(&stock_geometry(), crate::brand::IS_APOLLO)
 }
 
 fn tab_row_capture(base: &Config, apollo: bool) -> String {
@@ -133,13 +137,13 @@ fn tab_row_capture(base: &Config, apollo: bool) -> String {
 /// and off: the frame through the final sync-output end as hex (64 bytes per
 /// line), then the bytes after it on an `after_sync` line.
 fn host_bytes_capture() -> String {
-    host_bytes_capture_for(&Config::default(), crate::brand::IS_APOLLO, None)
+    host_bytes_capture_for(&stock_geometry(), false, None)
 }
 
 /// `host_bytes_capture` with `[apollo.ui]` applied to a client that owns the
 /// composed shell, so the frame writer sees the real pane rects.
 fn host_bytes_capture_with(ui: &crate::config::ApolloUiConfig) -> String {
-    host_bytes_capture_for(&Config::default(), crate::brand::IS_APOLLO, Some(ui))
+    host_bytes_capture_for(&stock_geometry(), crate::brand::IS_APOLLO, Some(ui))
 }
 
 /// The capture with `base` config, the brand passed in, and an optional
@@ -257,10 +261,14 @@ fn link_detect_without_links_matches_v095_host_bytes() {
             link_detect,
             ..Default::default()
         };
+        assert_eq!(
+            host_bytes_capture_with(&ui),
+            host_bytes_capture_for(&stock_geometry(), crate::brand::IS_APOLLO, None)
+        );
         check_with(
             "v095_host_bytes.txt",
-            host_bytes_capture_with(&ui),
-            |golden| host_bytes_for_platform(golden, cfg!(windows)),
+            host_bytes_capture_for(&stock_geometry(), false, Some(&ui)),
+            |g| host_bytes_for_platform(g, cfg!(windows)),
         );
     }
 }
@@ -361,13 +369,11 @@ fn unset_keys_match_v095_combining_mark_labels() {
     for apollo in [false, true] {
         check(
             "v095_combining_tab.txt",
-            combining_tab_capture(|| {
-                ClientShellConfig::from_config_for(&Config::default(), apollo)
-            }),
+            combining_tab_capture(|| ClientShellConfig::from_config_for(&stock_geometry(), apollo)),
         );
     }
     // Colours alone keep the stock geometry and drawing path.
-    let mut coloured = Config::default();
+    let mut coloured = stock_geometry();
     coloured.apollo.ui.tab_style.inactive.fg = Some("#928374".into());
     let got = combining_tab_capture(|| ClientShellConfig::from_config_for(&coloured, true));
     let want = std::fs::read_to_string(fixture_path("v095_combining_tab.txt")).unwrap();

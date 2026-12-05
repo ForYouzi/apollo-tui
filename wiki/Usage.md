@@ -4,11 +4,11 @@
 
 ## Start
 
-Run `apollo` where your work lives. If no herdr server is running, apollo starts `herdr server` in the background from the herdr on your `PATH`, with the server's socket paths pinned to the ones apollo waits on, then attaches to it.
+Run `apollo` where your work lives. It attaches to the existing compatible listener. If none is running, it starts the matching `apollo-server` beside the client; only a missing sibling falls back to stock `herdr server` from `PATH`. For an explicit named start, see [Install](Install#start-a-separate-session).
 
 ## Server commands
 
-apollo never runs, replaces or hands off a server. It refuses these commands, names the herdr command to run instead, and exits with status 1:
+The `apollo` executable does not serve, replace or hand off a running session. It refuses these commands, names the herdr command to run instead, and exits with status 1:
 
 - `apollo server`, which says to run `herdr server` instead;
 - `apollo server live-handoff` when it would run a handoff;
@@ -16,6 +16,20 @@ apollo never runs, replaces or hands off a server. It refuses these commands, na
 - on Windows, `apollo server --allow-unelevated-clients`.
 
 Other server commands, such as `apollo server stop`, pass through to the running herdr server.
+
+## Workspace tree
+
+In the expanded desktop sidebar, each workspace lists its agents directly underneath it. With several machines, each machine has its own branch. Priority order affects siblings, not the order of workspaces. Workspace rows show their branch and ahead/behind counts when the server reports them. A folded machine or workspace shows the total number of agents and the most urgent state. A summary such as `2 agents · blocked` (or `2·blocked` on a workspace row) means at least one of the two needs attention, not necessarily both. An offline machine stays visible, but its workspace and agent rows are hidden. An agent whose reported workspace is missing appears under its machine with a warning and cannot receive focus.
+
+An agent row shows its name or agent kind, its terminal title or tab label, and its status. `blocked` means the agent needs attention. Elapsed minutes are measured by this client: `≥3m` means the client first saw that state three minutes ago; `3m` means it observed the transition. A reconnect starts a new observation.
+
+## Agent names
+
+Press `prefix+a` or run `Rename agent` from the palette to name the focused agent. To name a different agent without changing focus, open the tree with `prefix+w`, highlight the agent, and press `r`. Enter a name matching `[a-z][a-z0-9_-]{0,31}`, or clear the field and save to restore the agent’s usual label. On rejection the editor keeps your text. Keyboard and palette renaming require a verified active Local connection on macOS or Linux. They cannot rename over `--remote`, on a saved SSH endpoint, with client-only or conflicting socket overrides, or on Windows.
+
+On a local stock herdr 0.9.5 server, use `apollo agent list` to find an agent’s pane ID. Run `apollo agent rename <pane-id> reviewer` to name it or `apollo agent rename <pane-id> --clear` to remove its name. Other clients connected to the same server see the change. Do not rely on the name surviving a cold server restart: an unmanaged agent that reports again in its restored pane can lose its name.
+
+With `apollo-server`, a saved unmanaged alias stays hidden until a live agent of the same kind reports in the same restored pane. If the saved evidence includes a native session reference, that reference must match too. An empty shell is not an agent. This restores a name, not a process or conversation. Stock herdr can read the v3 snapshot, but saving it with stock may discard that optional evidence.
 
 ## Tabs
 
@@ -41,7 +55,7 @@ Remote endpoints link URLs only, and so do local panes labelled or titled like `
 
 `host_hyperlinks` decides when links reach your terminal: `without_mouse_capture` (the default, as in stock herdr) sends them only while mouse capture is off; `always` sends them with mouse capture on too.
 
-To open a web link without the mouse, use [copy mode](Keybindings#copy-mode). As with Ctrl-click, the server can handle the link through an installed plugin. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
+In Apollo 0.1.1, you can open a web link without the mouse in [copy mode](Keybindings#copy-mode). As with Ctrl-click, the server can handle the link through an installed plugin. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
 
 ## Folder reporting
 

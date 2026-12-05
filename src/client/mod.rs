@@ -12,6 +12,7 @@
 //! - Forwards OSC 52 clipboard writes from server to its own stdout
 //! - Displays sound/toast notifications forwarded from server
 
+mod agent_rename;
 mod attach;
 mod catalog_reload;
 mod clipboard_forwarding;
@@ -547,6 +548,11 @@ async fn run_client_loop(
     // Channel for events from the resize and server reader threads.
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<ClientLoopEvent>(256);
     state.host_link_events = Some(event_tx.clone());
+    if crate::brand::IS_APOLLO && !is_remote_client {
+        if let Some(shell) = state.shell.as_mut() {
+            shell.rename_worker = agent_rename::spawn(event_tx.clone()).ok();
+        }
+    }
     config_reload::apply_apollo_ui(&mut state, &config.apollo_ui);
     let (supervisor_tx, mut supervisor_rx) =
         tokio::sync::mpsc::channel::<endpoint::EndpointSupervisorEvent>(64);
@@ -640,6 +646,14 @@ async fn run_client_loop(
             handshake.endpoint_capabilities.unwrap_or_default(),
         );
         let surface_decoder = negotiated_surface_decoder(&negotiation);
+        if let Some(shell) = state.shell.as_mut().filter(|s| s.rename_worker.is_some()) {
+            shell.rename_session = agent_rename::Session::capture(
+                &stream,
+                1,
+                !is_remote_client,
+                agent_rename::candidate(),
+            );
+        }
         let transport = start_endpoint_transport(
             stream,
             (),
@@ -650,6 +664,7 @@ async fn run_client_loop(
             surface_decoder,
         )?;
         let mut registry = endpoint::EndpointRegistry::new(transport, 1, negotiation);
+        registry.bind_rename_session(state.shell.as_ref().and_then(|s| s.rename_session.clone()));
         if state.shell.is_some() {
             registry.send(&ClientMessage::ClientShellFocus { focused: true });
         }
@@ -753,6 +768,7 @@ async fn run_client_loop(
                                 scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
                                     endpoint_id: endpoint::ClientEndpointId::Local,
                                     target: None,
+                                    expected: None,
                                     force: true,
                                 });
                             } else {
@@ -1412,6 +1428,18 @@ async fn run_client_loop(
                         );
                         shell.compose(state.reported_size.0, state.reported_size.1)
                     });
+                    if endpoint_id.is_local() {
+                        if let Some(shell) =
+                            state.shell.as_mut().filter(|s| s.rename_worker.is_some())
+                        {
+                            shell.rename_session = agent_rename::Session::capture(
+                                &reader,
+                                generation,
+                                !is_remote_client,
+                                agent_rename::candidate(),
+                            );
+                        }
+                    }
                     let reader_quit = writer.stop_handle();
                     #[cfg(unix)]
                     state.start_endpoint_graphics_generation(&endpoint_id, generation);
@@ -1422,6 +1450,11 @@ async fn run_client_loop(
                         negotiation,
                         false,
                     );
+                    if endpoint_id.is_local() {
+                        write_stream.bind_rename_session(
+                            state.shell.as_ref().and_then(|s| s.rename_session.clone()),
+                        );
+                    }
                     if let Some(frame) = frame {
                         state.present_frame(frame);
                     }
@@ -1442,13 +1475,23 @@ async fn run_client_loop(
             ClientLoopEvent::ActivateEndpoint {
                 endpoint_id,
                 target,
+                expected,
                 force,
             } => {
-                if !endpoint_catalog.select_endpoint(&endpoint_id) {
+                let intent = endpoint::EndpointActivationIntent {
+                    endpoint_id,
+                    target,
+                    expected,
+                };
+                if !shell_runtime::select_endpoint_for_activation(
+                    &mut state,
+                    &write_stream,
+                    pending_activation.as_ref(),
+                    &mut endpoint_catalog,
+                    &endpoint::selection_path(),
+                    &intent,
+                ) {
                     continue;
-                }
-                if let Err(error) = endpoint_catalog.store_selection() {
-                    warn!(%error, "failed to persist desired endpoint selection");
                 }
                 begin_endpoint_activation(
                     &mut state,
@@ -1456,8 +1499,9 @@ async fn run_client_loop(
                     &mut endpoint_commands,
                     &mut pending_activation,
                     &mut next_surface_serial,
-                    endpoint_id,
-                    target,
+                    intent.endpoint_id,
+                    intent.target,
+                    intent.expected,
                     force,
                     now,
                     &mut scheduled_activation,
@@ -1908,6 +1952,7 @@ async fn run_client_loop(
                                     &request_id,
                                     &data,
                                     &mut write_stream,
+                                    state.shell.as_ref(),
                                 )
                             });
                             match progress {
@@ -2250,6 +2295,7 @@ async fn run_client_loop(
                             scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
                                 endpoint_id: selected_endpoint,
                                 target: None,
+                                expected: None,
                                 force: false,
                             });
                         }
@@ -2270,6 +2316,15 @@ async fn run_client_loop(
                     &endpoint_id,
                     io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
                 );
+            }
+            ClientLoopEvent::AgentRenamed(seq, result) => {
+                if let Some(frame) = state.shell.as_mut().and_then(|s| {
+                    s.finish_agent_rename(seq, result)
+                        .then(|| s.compose(state.reported_size.0, state.reported_size.1))
+                        .flatten()
+                }) {
+                    state.present_frame(frame);
+                }
             }
             ClientLoopEvent::HostCwd(answer) => {
                 if state.absorb_host_cwd(answer) {
@@ -2387,6 +2442,7 @@ async fn run_client_loop(
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
                             | shell.tick_endpoint_error(now)
+                            | shell.tick_tree_age(now)
                             | shell.tick_pill_clock(now, crate::platform::local_datetime);
                         let frame = outcome
                             .repaint

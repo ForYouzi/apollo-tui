@@ -3,7 +3,7 @@
 use super::*;
 use crate::api::schema::{Method, PaneLinkActivateParams, PaneTextPoint, ResponseResult};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CopyLinkTarget {
     params: PaneLinkActivateParams,
     cursor: PaneTextPoint,
@@ -15,11 +15,22 @@ pub(super) struct CopyLinkTarget {
 
 impl ClientShellState {
     fn copy_link_target(&self) -> Option<CopyLinkTarget> {
+        self.copy_link_target_below(None)
+    }
+
+    /// The palette may use its own covered cell, but not a cell obscured by other chrome.
+    pub(super) fn palette_copy_link_target(&self) -> Option<CopyLinkTarget> {
+        self.copy_link_target_below(self.hits.palette_link_cover)
+    }
+
+    fn copy_link_target_below(&self, palette_cover: Option<usize>) -> Option<CopyLinkTarget> {
         let copy = self.copy_mode.as_ref()?;
         let snapshot = self.snapshot.as_ref()?;
         let surface = self.pane_surface.as_ref()?;
         if self.mode != ClientShellMode::Copy
-            || self.overlay.is_some()
+            || (self.overlay.is_some()
+                && !(palette_cover.is_some()
+                    && matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_)))))
             || self.popup_pending
             || surface.popup.is_some()
             || self.outer_focused == Some(false)
@@ -79,7 +90,8 @@ impl ClientShellState {
                 .hits
                 .link_covered
                 .iter()
-                .any(|r| r.contains(point.into()))
+                .enumerate()
+                .any(|(i, r)| Some(i) != palette_cover && r.contains(point.into()))
         {
             return None;
         }
@@ -110,6 +122,10 @@ impl ClientShellState {
         let Some(target) = self.copy_link_target() else {
             return;
         };
+        self.request_copy_link(target, out);
+    }
+
+    pub(super) fn request_copy_link(&mut self, target: CopyLinkTarget, out: &mut ClientShellInput) {
         self.push_endpoint_method_with_kind(
             Method::PaneLinkActivate(target.params.clone()),
             PendingEndpointKind::CopyLink(target),
@@ -122,7 +138,21 @@ impl ClientShellState {
         target: CopyLinkTarget,
         result: Result<ResponseResult, ClientShellEndpointError>,
     ) -> (bool, Vec<ClientShellAction>) {
-        if self.copy_link_target().as_ref() != Some(&target) {
+        self.complete_displayed_copy_link(target, result, false)
+    }
+
+    pub(super) fn complete_displayed_copy_link(
+        &mut self,
+        target: CopyLinkTarget,
+        result: Result<ResponseResult, ClientShellEndpointError>,
+        palette: bool,
+    ) -> (bool, Vec<ClientShellAction>) {
+        let current = if palette {
+            self.palette_copy_link_target()
+        } else {
+            self.copy_link_target()
+        };
+        if current.as_ref() != Some(&target) {
             return (false, Vec::new());
         }
         // An in-flight request already suppresses duplicates. Latch only if

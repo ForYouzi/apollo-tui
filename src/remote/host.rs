@@ -58,5 +58,9 @@ fn ensure_remote_server_running() -> io::Result<()> {
         ));
     }
 
-    crate::server::autodetect::start_server_daemon_and_wait(&socket_path, Duration::from_secs(5))
+    crate::server::autodetect::start_server_daemon_and_wait(
+        &socket_path,
+        Duration::from_secs(5),
+        None,
+    )
 }

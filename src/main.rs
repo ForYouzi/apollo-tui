@@ -518,21 +518,46 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
-    #[cfg(windows)]
-    if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
-        return result;
+    if !brand::IS_APOLLO_SERVER {
+        #[cfg(windows)]
+        if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
+            return result;
+        }
+        if let Some(outcome) = cli::maybe_run_machine(&raw_args) {
+            return finish_cli(outcome);
+        }
     }
-    if let Some(outcome) = cli::maybe_run_machine(&raw_args) {
-        return finish_cli(outcome);
-    }
+    const SERVER_USAGE: &str = "usage: apollo-server [--session NAME] server";
     let args = match session::configure_from_args(&raw_args) {
         Ok(args) => args,
         Err(err) => {
-            eprintln!("error: {err}");
-            eprintln!("run 'herdr --help' for usage");
+            if brand::IS_APOLLO_SERVER {
+                eprintln!("apollo-server: {err}\n{SERVER_USAGE}");
+            } else {
+                eprintln!("error: {err}");
+                eprintln!("run 'herdr --help' for usage");
+            }
             std::process::exit(2);
         }
     };
+    if brand::IS_APOLLO_SERVER {
+        match &args[1..] {
+            [cmd] if cmd == "server" => return server::headless::run_server(),
+            [flag] if flag == "--version" || flag == "-V" => {
+                platform::begin_cli_output();
+                println!("{}", brand::version_line());
+            }
+            [flag] if flag == "--help" || flag == "-h" => {
+                platform::begin_cli_output();
+                println!("{SERVER_USAGE}");
+            }
+            _ => {
+                eprintln!("{SERVER_USAGE}");
+                std::process::exit(2);
+            }
+        }
+        return Ok(());
+    }
     let (args, remote_launch) = match remote::extract_remote_args(&args) {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -818,7 +843,7 @@ fn main() -> io::Result<()> {
     let saved_federation =
         client::endpoint::EndpointCatalog::load().is_ok_and(|catalog| catalog.has_enabled_ssh());
     if let Err(err) = server::autodetect::auto_detect_launch(saved_federation) {
-        eprintln!("herdr: {err}");
+        eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
         std::process::exit(1);
     }
     Ok(())

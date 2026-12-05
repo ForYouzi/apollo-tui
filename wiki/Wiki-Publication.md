@@ -25,6 +25,12 @@ python3 -m unittest scripts.test_check_wiki
 bash scripts/test-publish-wiki.sh
 ```
 
+To regenerate the default `[keys]` tables in both Keybindings pages, run the following from the repository root. Without `APOLLO_WRITE_WIKI`, the test only checks the pages.
+
+```sh
+APOLLO_WRITE_WIKI=1 cargo test --locked --bin herdr default_keybinding_wiki_matches_config
+```
+
 `just maintenance-test`, which CI runs, includes the checker's tests and a run of the checker on this wiki.
 
 ## Publishing

@@ -69,7 +69,8 @@ pub(crate) fn start_server_with_stop_control(
 
 fn default_capabilities() -> Option<ServerCapabilities> {
     Some(ServerCapabilities {
-        live_handoff: crate::platform::capabilities().live_handoff,
+        live_handoff: !crate::brand::IS_APOLLO_SERVER
+            && crate::platform::capabilities().live_handoff,
         detached_server_daemon: crate::platform::current_process_is_detached_server_daemon(),
         endpoint_protocol_generation: Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         surface_interest: true,
@@ -548,6 +549,20 @@ fn finish_wait_response(
     result
 }
 
+/// The companion never transfers a session to a replacement executable. Check
+/// both ingress and direct dispatch before any lifecycle or UI state changes.
+pub(crate) fn handoff_refusal(request: &Request) -> Option<String> {
+    (crate::brand::IS_APOLLO_SERVER && matches!(request.method, Method::ServerLiveHandoff(_))).then(
+        || {
+            error_response_json(
+                request.id.clone(),
+                "handoff_disabled",
+                "apollo-server does not support live handoff".into(),
+            )
+        },
+    )
+}
+
 fn handle_request(
     request: Request,
     api_tx: &ApiRequestSender,
@@ -556,6 +571,9 @@ fn handle_request(
     stop_caller: Option<String>,
     response_write_complete: Option<std::sync::mpsc::Receiver<()>>,
 ) -> String {
+    if let Some(response) = handoff_refusal(&request) {
+        return response;
+    }
     if matches!(&request.method, Method::Ping(_)) {
         return serde_json::to_string(&SuccessResponse {
             id: request.id,
@@ -1406,6 +1424,36 @@ mod tests {
         let parsed: SuccessResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(parsed.id, "req_1");
         assert!(matches!(parsed.result, ResponseResult::Pong { .. }));
+    }
+
+    #[test]
+    fn companion_handoff_cannot_reach_the_app_queue_or_stop_control() {
+        let caps = default_capabilities().unwrap();
+        assert_eq!(
+            caps.live_handoff,
+            !crate::brand::IS_APOLLO_SERVER && crate::platform::capabilities().live_handoff
+        );
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let stop = ServerStop::default();
+        for params in [
+            serde_json::json!({}),
+            serde_json::json!({"import_exe":"not-a-program"}),
+        ] {
+            let request = serde_json::from_value(
+                serde_json::json!({"id":"caller", "method":"server.live_handoff", "params":params}),
+            )
+            .unwrap();
+            let response =
+                handle_request(request, &tx, Some(caps.clone()), Some(&stop), None, None);
+            let refused: ErrorResponse = serde_json::from_str(&response).unwrap();
+            assert_eq!(refused.id, "caller");
+            assert_eq!(refused.error.code, "handoff_disabled");
+            assert!(!stop.is_requested());
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[test]

@@ -12,13 +12,27 @@ pub(super) fn dispatch_client_shell_actions(
     let mut repaint = false;
     for action in actions {
         match action {
+            shell::ClientShellAction::RenameAgent(seq) => {
+                if let Some(s) = shell.as_deref_mut() {
+                    s.dispatch_agent_rename(seq, endpoints);
+                    repaint = true;
+                }
+            }
             shell::ClientShellAction::Endpoint {
                 endpoint_id,
                 boot_id,
+                expected_generation,
                 request,
             } => {
                 if let Some(connection) = endpoints.connection(&endpoint_id).filter(|connection| {
-                    endpoints.active_id() == &endpoint_id
+                    expected_generation.is_none_or(|expected| {
+                        expected == connection.generation
+                            && shell.as_ref().is_some_and(|s| {
+                                s.presented_request_current(&request)
+                                    && s.endpoint_snapshot_identity(&endpoint_id, expected)
+                                        .is_some_and(|(boot, _)| boot == boot_id)
+                            })
+                    }) && endpoints.active_id() == &endpoint_id
                         && (endpoints.active_surface_available()
                             // The coherent target is visible before its input fence opens.
                             // Retain workspace navigation; sending remains gated below.
@@ -28,9 +42,18 @@ pub(super) fn dispatch_client_shell_actions(
                                     crate::api::schema::Method::WorkspaceFocus(_)
                                 )))
                 }) {
-                    endpoint_commands.enqueue(endpoint_id, connection.generation, boot_id, request);
+                    endpoint_commands.enqueue(
+                        endpoint_id,
+                        connection.generation,
+                        boot_id,
+                        request,
+                        expected_generation.is_some(),
+                    );
                 } else if let Some(shell) = shell.as_deref_mut() {
                     repaint |= shell.cancel_endpoint_request(&request.id);
+                    if expected_generation.is_some() {
+                        repaint |= shell.reject_stale_navigator_activation();
+                    }
                 }
             }
             shell::ClientShellAction::ClipboardWrite(bytes) => {
@@ -41,12 +64,14 @@ pub(super) fn dispatch_client_shell_actions(
                 }
             }
             shell::ClientShellAction::ActivateEndpoint {
+                expected,
                 endpoint_id,
                 target,
             } => {
                 *scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
                     endpoint_id,
                     target,
+                    expected,
                     force: false,
                 });
             }
@@ -73,7 +98,7 @@ pub(super) fn dispatch_client_shell_actions(
     // must reject it; completion below resumes the committed owner's lane.
     if endpoints.active_surface_available() {
         let active_endpoint = endpoints.active_id().clone();
-        let cancelled = endpoint_commands.send_next(&active_endpoint, endpoints);
+        let cancelled = endpoint_commands.send_next(&active_endpoint, endpoints, shell.as_deref());
         if let Some(shell) = shell {
             for request_id in cancelled {
                 repaint |= shell.cancel_endpoint_request(&request_id);
@@ -216,9 +241,73 @@ pub(super) fn take_ready_local_activation(
         .take()
         .map(|intent| ClientLoopEvent::ActivateEndpoint {
             endpoint_id: intent.endpoint_id,
+            expected: intent.expected,
             target: intent.target,
             force: false,
         })
+}
+
+fn navigator_activation_allowed(
+    state: &ClientState,
+    endpoints: &endpoint::EndpointRegistry,
+    endpoint_id: &endpoint::ClientEndpointId,
+    target: Option<&shell::ClientEndpointFocusTarget>,
+    expected: Option<&shell::NavigatorStamp>,
+) -> bool {
+    expected.is_none_or(|stamp| {
+        endpoints.accepts(endpoint_id, stamp.generation)
+            && state
+                .shell
+                .as_ref()
+                .is_some_and(|shell| shell.navigator_activation_current(endpoint_id, target, stamp))
+    })
+}
+
+pub(super) fn select_endpoint_for_activation(
+    state: &mut ClientState,
+    endpoints: &endpoint::EndpointRegistry,
+    pending: Option<&endpoint::PendingEndpointActivation>,
+    catalog: &mut endpoint::EndpointCatalog,
+    path: &std::path::Path,
+    intent: &endpoint::EndpointActivationIntent,
+) -> bool {
+    if !navigator_activation_allowed(
+        state,
+        endpoints,
+        &intent.endpoint_id,
+        intent.target.as_ref(),
+        intent.expected.as_ref(),
+    ) || intent.expected.as_ref().is_some_and(|stamp| {
+        pending
+            .is_some_and(|p| p.can_retarget(&intent.endpoint_id) && !p.accepts_target_stamp(stamp))
+    }) {
+        stale_navigator_notice(state, intent.expected.as_ref());
+        return false;
+    }
+    if !catalog.select_endpoint(&intent.endpoint_id) {
+        return false;
+    }
+    if let Err(error) = catalog.store_selection_to_path(path) {
+        warn!(%error, "failed to persist desired endpoint selection");
+    }
+    true
+}
+
+fn stale_navigator_notice(state: &mut ClientState, expected: Option<&shell::NavigatorStamp>) {
+    let (cols, rows) = state.reported_size;
+    let frame = state.shell.as_mut().and_then(|shell| {
+        if expected.is_some_and(|s| s.palette_command.is_some()) {
+            shell.receive_endpoint_unavailable("Endpoint changed; select the command again".into());
+            shell.compose(cols, rows)
+        } else if shell.reject_stale_navigator_activation() {
+            shell.compose(cols, rows)
+        } else {
+            None
+        }
+    });
+    if let Some(frame) = frame {
+        state.present_frozen_chrome(frame);
+    }
 }
 
 pub(super) fn begin_endpoint_activation(
@@ -229,10 +318,21 @@ pub(super) fn begin_endpoint_activation(
     next_surface_serial: &mut u64,
     endpoint_id: endpoint::ClientEndpointId,
     target: Option<shell::ClientEndpointFocusTarget>,
+    expected: Option<shell::NavigatorStamp>,
     force: bool,
     now: std::time::Instant,
     scheduled_activation: &mut Option<ClientLoopEvent>,
 ) -> Result<(), ClientError> {
+    if !navigator_activation_allowed(
+        state,
+        endpoints,
+        &endpoint_id,
+        target.as_ref(),
+        expected.as_ref(),
+    ) {
+        stale_navigator_notice(state, expected.as_ref());
+        return Ok(());
+    }
     #[cfg(windows)]
     if target.as_ref().is_some_and(|target| {
         !state
@@ -244,7 +344,11 @@ pub(super) fn begin_endpoint_activation(
     }
     state.deferred_local_activation = None;
     if endpoint_id.is_local() && !local_activation_metadata_ready(state, endpoints) {
+        if expected.is_some() {
+            return Ok(());
+        }
         state.deferred_local_activation = Some(endpoint::EndpointActivationIntent {
+            expected: None,
             endpoint_id,
             target,
         });
@@ -262,6 +366,19 @@ pub(super) fn begin_endpoint_activation(
     if !replace_pending {
         if let Some(activation) = pending.as_mut() {
             if activation.can_retarget(&endpoint_id) {
+                if expected
+                    .as_ref()
+                    .is_some_and(|s| !activation.accepts_target_stamp(s))
+                {
+                    stale_navigator_notice(state, expected.as_ref());
+                    return Ok(());
+                }
+                activation.navigator_scoped = expected.is_some();
+                activation.tree_guard = expected
+                    .as_ref()
+                    .filter(|s| s.tree_target.is_some())
+                    .cloned();
+                activation.palette_command = expected.as_ref().and_then(|s| s.palette_command);
                 let retarget_error = activation.retarget(target, endpoints).err();
                 if let Some(error) = retarget_error {
                     rollback_endpoint_activation(state, endpoints, pending, error, false);
@@ -269,7 +386,7 @@ pub(super) fn begin_endpoint_activation(
             } else {
                 // Once rollback starts, even a request for the original target is a new intent.
                 // Retain it until restoration finishes; Local can instead abandon this handoff.
-                let outcome = activation.supersede(endpoint_id, target, endpoints);
+                let outcome = activation.supersede(endpoint_id, target, expected, endpoints);
                 if let endpoint::ActivationRollback::Unavailable(message) = outcome {
                     *pending = None;
                     present_handoff_unavailable(state, message, None);
@@ -286,7 +403,7 @@ pub(super) fn begin_endpoint_activation(
             .is_some_and(|connection| connection.surface_active);
     if already_active {
         if let (Some(shell), Some(target)) = (state.shell.as_mut(), target) {
-            let actions = shell.focus_endpoint_target(target);
+            let actions = shell.focus_endpoint_target(target, expected.as_ref());
             let (_, repaint) = dispatch_client_shell_actions(
                 actions,
                 endpoint_commands,
@@ -323,7 +440,13 @@ pub(super) fn begin_endpoint_activation(
         *next_surface_serial,
         now,
     )
-    .and_then(|activation| {
+    .and_then(|mut activation| {
+        activation.navigator_scoped = expected.is_some();
+        activation.tree_guard = expected
+            .as_ref()
+            .filter(|s| s.tree_target.is_some())
+            .cloned();
+        activation.palette_command = expected.as_ref().and_then(|s| s.palette_command);
         // Preserve the old transaction if Local fails preflight. After retiring it,
         // all send failures belong to the prepared replacement's rollback path.
         if replace_pending {
@@ -453,7 +576,8 @@ pub(super) fn complete_endpoint_activation(
     state.unfreeze_presentation();
     if successor.is_none() {
         let active_endpoint = endpoints.active_id().clone();
-        let cancelled = endpoint_commands.send_next(&active_endpoint, endpoints);
+        let cancelled =
+            endpoint_commands.send_next(&active_endpoint, endpoints, state.shell.as_ref());
         if let Some(shell) = state.shell.as_mut() {
             for request_id in cancelled {
                 shell.cancel_endpoint_request(&request_id);
@@ -475,6 +599,7 @@ pub(super) fn complete_endpoint_activation(
     if let Some(intent) = successor.filter(|_| state.deferred_local_activation.is_none()) {
         return Ok(Some(ClientLoopEvent::ActivateEndpoint {
             endpoint_id: intent.endpoint_id,
+            expected: intent.expected,
             target: intent.target,
             force: true,
         }));

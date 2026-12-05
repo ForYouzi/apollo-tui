@@ -201,14 +201,16 @@ fn validate_running_server_compatibility(saved_federation: bool) -> io::Result<(
 ///   this CLI invocation explicitly selected a session.
 ///
 /// Returns the spawned server process.
-pub fn spawn_server_daemon() -> io::Result<SpawnedServer> {
-    let exe = std::env::current_exe().map_err(|err| {
-        io::Error::new(
-            err.kind(),
-            format!("failed to determine herdr executable path: {err}"),
-        )
-    })?;
-    let exe = crate::brand::server_exe_for_self(exe)?;
+fn spawn_server_daemon(companion: Option<PathBuf>) -> io::Result<SpawnedServer> {
+    let exe = match companion {
+        Some(exe) => exe,
+        None => crate::brand::server_exe_for_self(std::env::current_exe().map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("failed to determine herdr executable path: {err}"),
+            )
+        })?)?,
+    };
 
     info!(exe = %exe.display(), "spawning server daemon");
 
@@ -286,8 +288,12 @@ impl SpawnedServer {
 /// Starts a server daemon and waits for `socket_path`. When the server never
 /// becomes ready, apollo stops the server it started; stock herdr leaves it
 /// running, since it may still be starting.
-pub fn start_server_daemon_and_wait(socket_path: &Path, timeout: Duration) -> io::Result<()> {
-    let spawned = spawn_server_daemon()?;
+pub fn start_server_daemon_and_wait(
+    socket_path: &Path,
+    timeout: Duration,
+    companion: Option<PathBuf>,
+) -> io::Result<()> {
+    let spawned = spawn_server_daemon(companion)?;
     let ready = wait_for_server_socket(socket_path, timeout);
     if ready.is_err() && crate::brand::IS_APOLLO {
         spawned.stop();
@@ -406,19 +412,27 @@ pub fn auto_detect_launch(saved_federation: bool) -> io::Result<()> {
     let socket_path = client_socket_path();
     info!(path = %socket_path.display(), "auto-detect launch starting");
 
-    let startup = is_server_listening().and_then(|listening| {
-        if listening {
+    let startup = match is_server_listening() {
+        Ok(true) => {
             info!("server already running, attaching as client");
             if saved_federation {
                 Ok(())
             } else {
                 validate_running_server_compatibility(false)
             }
-        } else {
-            info!("no server running, spawning server daemon");
-            start_server_daemon_and_wait(&socket_path, SERVER_READY_TIMEOUT)
         }
-    });
+        Ok(false) => {
+            info!("no server running, spawning server daemon");
+            // An invalid installation is actionable even with saved machines.
+            let companion = if crate::brand::IS_APOLLO {
+                crate::brand::sibling_server(&std::env::current_exe()?)?
+            } else {
+                None
+            };
+            start_server_daemon_and_wait(&socket_path, SERVER_READY_TIMEOUT, companion)
+        }
+        Err(error) => Err(error),
+    };
     if let Err(error) = startup {
         // Saved machines keep the client usable without a local server, but
         // apollo still says it cannot start one with no herdr on PATH.

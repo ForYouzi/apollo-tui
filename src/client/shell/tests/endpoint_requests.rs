@@ -146,6 +146,7 @@ fn worktree_create_success_focuses_returned_tab_on_its_endpoint_after_snapshot_u
             endpoint_id: target,
             boot_id: target_boot,
             request,
+            ..
         }] = &focus[..]
         else {
             panic!("creation should request focus through normal client navigation");
@@ -276,6 +277,7 @@ fn local_selection_is_scheduled_ahead_of_a_full_event_queue() {
     let mut scheduled = None;
     crate::client::shell_runtime::dispatch_client_shell_actions(
         vec![ClientShellAction::ActivateEndpoint {
+            expected: None,
             endpoint_id: ClientEndpointId::Local,
             target: Some(ClientEndpointFocusTarget::Workspace("ws_1".into())),
         }],
@@ -340,7 +342,8 @@ fn stale_queued_request_is_cancelled_without_blocking_the_current_generation() {
 
     let (mut state, actions) = pending_popup();
     let stale_id = request_id(&actions).to_owned();
-    let current = state.focus_endpoint_target(ClientEndpointFocusTarget::Workspace("ws_1".into()));
+    let current =
+        state.focus_endpoint_target(ClientEndpointFocusTarget::Workspace("ws_1".into()), None);
     let current_id = request_id(&current).to_owned();
     let mut commands = EndpointCommands::default();
     for (generation, actions) in [(1, actions), (2, current)] {
@@ -349,11 +352,12 @@ fn stale_queued_request_is_cancelled_without_blocking_the_current_generation() {
                 endpoint_id,
                 boot_id,
                 request,
+                ..
             } = action
             else {
                 panic!("expected endpoint request");
             };
-            commands.enqueue(endpoint_id, generation, boot_id, request);
+            commands.enqueue(endpoint_id, generation, boot_id, request, false);
         }
     }
     let mut endpoints = EndpointRegistry::new(
@@ -361,7 +365,7 @@ fn stale_queued_request_is_cancelled_without_blocking_the_current_generation() {
         2,
         EndpointNegotiation::default(),
     );
-    let cancelled = commands.send_next(&ClientEndpointId::Local, &mut endpoints);
+    let cancelled = commands.send_next(&ClientEndpointId::Local, &mut endpoints, None);
     assert_eq!(cancelled, vec![stale_id.clone()]);
     state.cancel_endpoint_request(&stale_id);
     assert!(!state.popup_pending);

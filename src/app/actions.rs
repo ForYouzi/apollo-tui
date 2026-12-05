@@ -1389,6 +1389,20 @@ impl AppState {
         changed
     }
 
+    pub(super) fn observe_agent_process(
+        &mut self,
+        pane_id: PaneId,
+        agent: Agent,
+        observed_at: Instant,
+        foreground_proof: bool,
+    ) -> Vec<PaneStateUpdate> {
+        self.update_terminal_state(pane_id, |terminal| {
+            Some(terminal.set_detected_agent_process_at(agent, observed_at, foreground_proof))
+        })
+        .into_iter()
+        .collect()
+    }
+
     pub fn handle_app_event(&mut self, event: AppEvent) -> Vec<PaneStateUpdate> {
         match event {
             AppEvent::PaneDied { pane_id, .. } => {
@@ -1454,12 +1468,7 @@ impl AppState {
                 pane_id,
                 agent,
                 observed_at,
-            } => self
-                .update_terminal_state(pane_id, |terminal| {
-                    Some(terminal.set_detected_agent_process_at(agent, observed_at))
-                })
-                .into_iter()
-                .collect(),
+            } => self.observe_agent_process(pane_id, agent, observed_at, true),
             AppEvent::CodexPromptObserved { pane_id, ready } => self
                 .update_terminal_state(pane_id, |terminal| {
                     terminal.observe_codex_prompt_ready(ready)
@@ -1496,15 +1505,11 @@ impl AppState {
                 message,
                 seq,
                 session_ref,
-            } => {
-                if crate::agent_resume::is_reserved_native_state_source(&source, &agent_label) {
-                    self.update_terminal_state(pane_id, |terminal| {
+            } => self
+                .update_terminal_state(pane_id, |terminal| {
+                    if crate::agent_resume::is_reserved_native_state_source(&source, &agent_label) {
                         terminal.set_agent_session_ref(source, agent_label, session_ref, seq)
-                    })
-                    .into_iter()
-                    .collect()
-                } else {
-                    self.update_terminal_state(pane_id, |terminal| {
+                    } else {
                         terminal.set_hook_authority_with_session_ref(
                             source,
                             agent_label,
@@ -1513,11 +1518,10 @@ impl AppState {
                             session_ref,
                             seq,
                         )
-                    })
-                    .into_iter()
-                    .collect()
-                }
-            }
+                    }
+                })
+                .into_iter()
+                .collect(),
             AppEvent::AgentResumeReported {
                 pane_id,
                 source,
@@ -1710,7 +1714,14 @@ impl AppState {
             let previous_agent_name = terminal.agent_name.clone();
             let had_completion = terminal.last_agent_completion_seq.is_some() || !previous_seen;
             let resume_revision = terminal.reported_resume_revision();
+            let had_dormant = terminal.dormant_alias_name().is_some();
+            let had_alias_ref = terminal.named_alias_has_reference();
             let mutation = update(terminal);
+            if (had_dormant && terminal.dormant_alias_name().is_none())
+                || (!had_alias_ref && terminal.named_alias_has_reference())
+            {
+                self.session_dirty = true;
+            }
             terminal.reconcile_reported_resume();
             // Resume-only changes return no mutation but must still be saved.
             if terminal.reported_resume_revision() != resume_revision {

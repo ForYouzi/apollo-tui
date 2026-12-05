@@ -11,10 +11,12 @@ mod theme;
 mod window_title;
 mod write;
 
+pub(crate) use apollo::apollo_prefix_combo;
+
 pub use self::{
     apollo::{
         ApolloConfig, ApolloPillConfig, ApolloPillKind, ApolloTabStyle, ApolloUiConfig,
-        HostCwdConfig, HostHyperlinksConfig, LinkDetectConfig,
+        HostCwdConfig, HostHyperlinksConfig, LinkDetectConfig, SidebarSideConfig,
     },
     io::{
         config_diagnostic_summary, config_dir, config_path, load_live_config,
@@ -48,7 +50,7 @@ pub use self::{
 pub(crate) use self::io::config_with_apollo_for_test;
 #[cfg(test)]
 pub(crate) use self::io::CONFIG_READS;
-pub(crate) use self::keybinds::parse_key_combo;
+pub(crate) use self::keybinds::{format_key_combo, parse_key_combo};
 pub(crate) use self::write::{update_file_at, write_edit, ConfigEdit};
 pub(crate) use self::{
     io::upsert_top_level_bool,
@@ -209,6 +211,114 @@ pub(crate) fn keybindings_from_profile_toml(profile: &str) -> Result<LiveKeybind
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_keybinding_wiki_matches_config() {
+        let config = Config::default();
+        let defaults = toml::Value::try_from(&config.keys).unwrap();
+        let profile: toml::Table = config
+            .local_keybindings_profile_toml()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let keys = profile["keys"].as_table().unwrap();
+        let client = crate::client::ClientShellConfig::from_config_for(&config, true);
+        let effective = config.keybinds();
+        let mut rows = Vec::new();
+        let mut declared = std::collections::HashSet::new();
+        let mut add = |group: &str, id: &str, label: &str| {
+            let formatted = label
+                .split(" / ")
+                .filter(|s| !s.is_empty() && *s != "unset")
+                .map(|s| format!("`{s}`"))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            rows.push(format!(
+                "| {group} | `{id}` | {} |",
+                if formatted.is_empty() {
+                    "—"
+                } else {
+                    &formatted
+                }
+            ));
+        };
+        for spec in crate::input::COMMANDS {
+            assert!(declared.insert(spec.id));
+            add(
+                spec.group,
+                spec.id,
+                &client.catalog_keys(spec.action, (spec.bindings)(&effective)),
+            );
+        }
+        for spec in crate::input::INDEXED {
+            assert!(declared.insert(spec.id));
+            add(
+                spec.group,
+                spec.id,
+                &crate::input::indexed_label(&client.effective_indexed_bindings(spec)),
+            );
+        }
+        for spec in crate::input::APOLLO_COMMANDS {
+            assert!(
+                declared.insert(spec.id),
+                "duplicate command ID: {}",
+                spec.id
+            );
+            add(
+                &format!("Apollo ({})", spec.context),
+                spec.id,
+                &client.apollo_command_key(spec.action, spec.key),
+            );
+        }
+        for (id, value) in defaults.as_table().unwrap() {
+            if declared.contains(id.as_str()) {
+                continue;
+            }
+            let group = match id.as_str() {
+                "command" => continue,
+                "indexed" => {
+                    for (k, v) in value.as_table().unwrap() {
+                        let modifiers = v.as_str().unwrap();
+                        add(
+                            "Legacy indexed",
+                            &format!("indexed.{k}"),
+                            &if modifiers.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{modifiers}+1..9")
+                            },
+                        );
+                    }
+                    continue;
+                }
+                "prefix" => "Global",
+                "remote_image_paste" => "Remote",
+                id if id.starts_with("navigate_") => "Navigation",
+                unknown => panic!("missing catalog entry for {unknown}"),
+            };
+            let binding: BindingConfig = keys.get(id).unwrap_or(value).clone().try_into().unwrap();
+            add(group, id, &binding.into_values().join(" / "));
+        }
+        rows.sort();
+        let table = format!(
+            "| Group / availability | Action | Effective Apollo default |\n| --- | --- | --- |\n{}\n",
+            rows.join("\n")
+        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wiki");
+        for filename in ["Keybindings.md", "Keybindings-zh-CN.md"] {
+            let path = root.join(filename);
+            let page = std::fs::read_to_string(&path).unwrap();
+            let begin = "<!-- BEGIN GENERATED: keybindings -->\n";
+            let end = "<!-- END GENERATED: keybindings -->";
+            let (before, rest) = page.split_once(begin).unwrap();
+            let (existing, after) = rest.split_once(end).unwrap();
+            if existing == table {
+                continue;
+            }
+            assert_eq!(std::env::var("APOLLO_WRITE_WIKI").as_deref(), Ok("1"), "{filename}: stale keybindings; regenerate with APOLLO_WRITE_WIKI=1 cargo test --locked --bin herdr default_keybinding_wiki_matches_config");
+            std::fs::write(path, format!("{before}{begin}{table}{end}{after}")).unwrap();
+        }
+    }
 
     #[test]
     fn local_keybindings_profile_preserves_plus_prefixes() {

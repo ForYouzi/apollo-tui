@@ -949,7 +949,7 @@ impl ClientShellState {
         let mobile = self
             .last_composed_size
             .is_some_and(|(cols, rows)| !self.layout(cols, rows).mobile_header.is_empty());
-        if !mobile || self.overlay.is_some() {
+        if !mobile || self.overlay.is_some() || self.tree_selecting() {
             return false;
         }
         use crossterm::event::{MouseButton, MouseEventKind};

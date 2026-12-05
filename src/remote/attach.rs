@@ -2392,6 +2392,11 @@ fn read_executable_header(path: &Path) -> Option<Vec<u8>> {
     Some(header)
 }
 
+pub(crate) fn has_local_executable_header(path: &Path) -> bool {
+    read_executable_header(path)
+        .is_some_and(|header| native_header_matches(&header, &RemotePlatform::local()))
+}
+
 /// True when `header` starts a 64-bit executable that runs natively on
 /// `platform`: ELF class and machine on Linux, Mach-O cputype (or a fat slice
 /// for it) on macOS, and the PE machine on Windows.
@@ -6955,6 +6960,14 @@ function Get-Process {
                 "HERDR_REMOTE_BINARY points at apollo; set it to a herdr binary"
             );
             assert!(reject_apollo_override(false, &copy, &self_exe).is_ok());
+            let wrapper = root.join("companion-wrapper");
+            fs::write(
+                &wrapper,
+                "#!/bin/sh\necho 'apollo-server 0.1.1 (herdr 0.9.5 abc1234)'\n",
+            )
+            .unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(reject_apollo_override(true, &wrapper, &self_exe).is_err());
             // A binary for another platform cannot run here and is kept.
             let foreign = root.join("herdr-linux");
             seed_native(&foreign);

@@ -197,6 +197,7 @@ impl ClientShellState {
     }
 
     pub(super) fn open_navigator_overlay(&mut self) {
+        self.navigator_frame.reset_selection();
         let mut navigator = ClientNavigatorOverlay {
             query: TextEditor::default(),
             search_focused: false,
@@ -227,6 +228,7 @@ impl ClientShellState {
             super::aggregate_navigation::navigator_selected_index(&rows, navigator).unwrap_or(0);
         let next =
             (selected as isize + delta).clamp(0, rows.len().saturating_sub(1) as isize) as usize;
+        self.navigator_frame.reselected();
         navigator.selected = Some(rows[next].target.clone());
     }
 
@@ -237,6 +239,7 @@ impl ClientShellState {
         let rows =
             render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, navigator);
         let viewport_rows = viewport_rows.max(1);
+        self.navigator_frame.reset_selection();
         navigator.scroll = scroll.min(rows.len().saturating_sub(viewport_rows));
         let selected =
             super::aggregate_navigation::navigator_selected_index(&rows, navigator).unwrap_or(0);
@@ -275,11 +278,12 @@ impl ClientShellState {
             destinations.next_back()
         };
         if let Some((_, pair)) = destination {
+            self.navigator_frame.reselected();
             navigator.selected = Some(pair[1].target.clone());
         }
     }
 
-    fn selected_navigator_target(&self) -> Option<ClientNavigatorTarget> {
+    pub(super) fn selected_navigator_target(&self) -> Option<ClientNavigatorTarget> {
         let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_ref() else {
             return None;
         };
@@ -292,6 +296,24 @@ impl ClientShellState {
         let Some(target) = self.selected_navigator_target() else {
             return;
         };
+        if self.config.apollo_ui && !self.navigator_enter_presented(&target) {
+            outcome.repaint = true;
+            return;
+        }
+        self.accept_navigator_target(target, outcome);
+    }
+
+    pub(super) fn accept_navigator_target(
+        &mut self,
+        target: ClientNavigatorTarget,
+        outcome: &mut ClientShellInput,
+    ) {
+        let stamp = if self.config.apollo_ui {
+            self.navigator_stamp(&target)
+        } else {
+            None
+        };
+        let first = outcome.actions.len();
         let activated = match target {
             ClientNavigatorTarget::Machine { endpoint_id } => {
                 self.activate_endpoint(endpoint_id, outcome)
@@ -314,12 +336,35 @@ impl ClientShellState {
             ),
         };
         if activated {
+            if let Some(stamp) = stamp {
+                match outcome.actions.get_mut(first) {
+                    Some(ClientShellAction::Endpoint {
+                        expected_generation,
+                        ..
+                    }) => *expected_generation = Some(stamp.generation),
+                    Some(ClientShellAction::ActivateEndpoint { expected, .. }) => {
+                        *expected = Some(stamp)
+                    }
+                    _ => {}
+                }
+            }
             self.overlay = None;
         }
         outcome.repaint = true;
     }
 
     pub(super) fn workspace_action_id(&self) -> Option<String> {
+        if self.tree_selecting() {
+            return self.tree.selected.as_ref().and_then(|id| match &id.target {
+                ClientNavigatorTarget::Workspace {
+                    endpoint_id,
+                    workspace_id,
+                } if id.current(self) && endpoint_id == &self.active_endpoint_id => {
+                    Some(workspace_id.clone())
+                }
+                _ => None,
+            });
+        }
         self.navigate_workspace_id
             .as_ref()
             .filter(|target| {
@@ -350,6 +395,7 @@ impl ClientShellState {
             .map(crate::workspace::derive_label_from_cwd)
             .unwrap_or_else(|| "workspace".to_owned());
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            origin: None,
             title: "new workspace",
             input: TextEditor::new(&suggested_name, true),
             target: ClientRenameTarget::NewWorkspace {
@@ -375,6 +421,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            origin: None,
             title: "rename workspace",
             input: TextEditor::new(&workspace.label, false),
             target: ClientRenameTarget::Workspace { workspace_id },
@@ -385,7 +432,11 @@ impl ClientShellState {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
         };
-        let Some(workspace_id) = snapshot.focused_workspace_id.clone() else {
+        let Some(workspace_id) = (if self.tree_selecting() {
+            self.workspace_action_id()
+        } else {
+            snapshot.focused_workspace_id.clone()
+        }) else {
             return;
         };
         let default_name = (snapshot
@@ -396,6 +447,7 @@ impl ClientShellState {
             + 1)
         .to_string();
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            origin: None,
             title: "new tab",
             input: TextEditor::new(&default_name, true),
             target: ClientRenameTarget::NewTab {
@@ -416,6 +468,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            origin: None,
             title: "rename tab",
             input: TextEditor::new(&tab.label, false),
             target: ClientRenameTarget::Tab {
@@ -437,6 +490,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            origin: None,
             title: "rename pane",
             input: TextEditor::new(
                 pane.label.as_deref().unwrap_or_default(),
@@ -453,8 +507,18 @@ impl ClientShellState {
             return true;
         }
         match self.overlay.as_mut() {
+            Some(ClientShellOverlay::CommandPalette(palette)) => {
+                if palette.query.insert(text) {
+                    palette.selected = 0;
+                    palette.anchor = None;
+                    self.navigator_frame.invalidate();
+                }
+                true
+            }
             Some(ClientShellOverlay::Rename(rename)) => {
-                rename.input.insert(text);
+                if !rename.saving_agent() {
+                    rename.input.insert(text);
+                }
                 true
             }
             Some(ClientShellOverlay::Help(help)) if help.search_focused => {
@@ -465,6 +529,7 @@ impl ClientShellState {
             }
             Some(ClientShellOverlay::Navigator(navigator)) if navigator.search_focused => {
                 if navigator.query.insert(text) {
+                    self.navigator_frame.reset_selection();
                     navigator.filter = None;
                     navigator.selected = None;
                 }
@@ -481,6 +546,10 @@ impl ClientShellState {
     ) {
         use crossterm::event::KeyModifiers;
 
+        if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
+            self.palette_key(key, outcome);
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
             if matches!(
                 key.code,
@@ -644,6 +713,7 @@ impl ClientShellState {
             if code == KeyCode::Esc {
                 if search_focused {
                     if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                        self.navigator_frame.invalidate();
                         navigator.search_focused = false;
                     }
                 } else {
@@ -660,6 +730,7 @@ impl ClientShellState {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
                     if let Some(content_changed) = navigator.query.handle_key(key) {
                         if content_changed {
+                            self.navigator_frame.reset_selection();
                             navigator.filter = None;
                             navigator.selected = None;
                         }
@@ -707,6 +778,7 @@ impl ClientShellState {
             if code == KeyCode::Backspace && modifiers.is_empty() {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
                     if navigator.filter.take().is_some() {
+                        self.navigator_frame.reset_selection();
                         navigator.selected = None;
                     }
                 }
@@ -715,6 +787,7 @@ impl ClientShellState {
             }
             if code == KeyCode::Home && modifiers.is_empty() {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    self.navigator_frame.reset_selection();
                     navigator.selected = None;
                     navigator.scroll = 0;
                 }
@@ -733,6 +806,7 @@ impl ClientShellState {
                     _ => None,
                 });
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    self.navigator_frame.reselected();
                     navigator.selected = last;
                 }
                 outcome.repaint = true;
@@ -747,6 +821,7 @@ impl ClientShellState {
                 && key.shifted_codepoint.is_none();
             if !shifted_without_evidence && crate::input::keybind_help_text_char(key) == Some('/') {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    self.navigator_frame.invalidate();
                     navigator.search_focused = true;
                     navigator.filter = None;
                 }
@@ -781,6 +856,7 @@ impl ClientShellState {
                 _ => None,
             } {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    self.navigator_frame.reset_selection();
                     navigator.query.clear();
                     navigator.filter = Some(filter);
                     navigator.selected = None;
@@ -790,6 +866,7 @@ impl ClientShellState {
             }
             if code == KeyCode::Char('a') && modifiers.is_empty() {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                    self.navigator_frame.reset_selection();
                     navigator.query.clear();
                     navigator.filter = None;
                     navigator.selected = None;
@@ -906,10 +983,16 @@ impl ClientShellState {
             if key.code == KeyCode::Enter {
                 self.accept_close_confirmation(outcome);
             } else if key.code == KeyCode::Esc {
+                let from_tree = matches!(&self.overlay,Some(ClientShellOverlay::ConfirmClose(p)) if matches!(p.origin.as_ref(),Some(ActionOrigin::Tree(_))));
                 self.overlay = None;
-                self.mode = ClientShellMode::Navigate;
-                self.navigate_workspace_id = self.focused_navigation_target();
-                self.reveal_navigation_workspace = true;
+                if from_tree {
+                    self.mode = self.copy_or_terminal_mode();
+                    self.navigate_workspace_id = None;
+                } else {
+                    self.mode = ClientShellMode::Navigate;
+                    self.navigate_workspace_id = self.focused_navigation_target();
+                    self.reveal_navigation_workspace = true;
+                }
                 outcome.repaint = true;
             }
             return;
@@ -925,6 +1008,9 @@ impl ClientShellState {
         if key.code == KeyCode::Esc {
             self.overlay = None;
             outcome.repaint = true;
+            return;
+        }
+        if rename.saving_agent() {
             return;
         }
         if key
@@ -950,12 +1036,37 @@ impl ClientShellState {
         }
     }
 
+    pub(super) fn reject_dialog_origin(
+        &mut self,
+        origin: Option<&ActionOrigin>,
+        reason: &'static str,
+    ) {
+        if matches!(origin, Some(ActionOrigin::Palette(_))) {
+            self.recover_palette(reason);
+        } else {
+            self.overlay = None;
+            self.receive_endpoint_unavailable(reason.into());
+        }
+    }
     pub(super) fn save_rename_overlay(&mut self, outcome: &mut ClientShellInput) {
         let Some(ClientShellOverlay::Rename(rename)) = self.overlay.take() else {
             return;
         };
+        if matches!(rename.target, ClientRenameTarget::Agent(_)) {
+            self.submit_agent_rename(rename, outcome);
+            return;
+        }
+        if rename.origin.as_ref().is_some_and(|o| !o.current(self)) {
+            self.reject_dialog_origin(
+                rename.origin.as_ref(),
+                "Target changed; select the command again",
+            );
+            outcome.repaint = true;
+            return;
+        }
         let trimmed = rename.input.trim();
         let method = match rename.target {
+            ClientRenameTarget::Agent(_) => unreachable!("handled above"),
             ClientRenameTarget::NewWorkspace {
                 source_workspace_id,
                 cwd,
@@ -1009,7 +1120,11 @@ impl ClientShellState {
             )),
         };
         if let Some(method) = method {
+            let start = outcome.actions.len();
             self.push_endpoint_method(method, outcome);
+            if let Some(row) = rename.origin {
+                self.qualify_presented_request(row, outcome, start);
+            }
         }
         outcome.repaint = true;
     }
@@ -1102,6 +1217,10 @@ impl ClientShellState {
             return;
         };
         outcome.repaint = true;
+        if confirm.origin.as_ref().is_some_and(|r| !r.current(self)) {
+            self.receive_endpoint_unavailable("Close target changed".into());
+            return;
+        }
         let method = if let Some(target) = confirm.tab_target {
             if target.workspace.endpoint_id != self.active_endpoint_id
                 || !self.navigation_target_valid(&target.workspace)
@@ -1139,7 +1258,11 @@ impl ClientShellState {
                 close_group: confirm.close_group,
             })
         };
+        let start = outcome.actions.len();
         self.push_endpoint_method(method, outcome);
+        if let Some(row) = confirm.origin {
+            self.qualify_presented_request(row, outcome, start);
+        }
     }
 
     pub(super) fn open_confirm_close_overlay(&mut self, workspace_id: String) {
@@ -1225,6 +1348,7 @@ impl ClientShellState {
         };
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
+                origin: None,
                 workspace_id,
                 close_group: closes_group,
                 tab_target,

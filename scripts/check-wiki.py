@@ -131,6 +131,19 @@ def navigation(pages: dict[str, str]):
             expected[home] = head + BEGIN + "\n" + listing(group - {home}, home) + END + rest.split(END, 1)[1]
     return expected, errors
 
+# User-visible safeguards, not page snapshots. Both install guides must keep
+# the action and its consequence together; commands alone do not warn anyone.
+INSTALL_SAFETY = (
+    ("listener selection", "attaches to a compatible listener first", "已有服务兼容，就会优先连接"),
+    ("stock fallback", "Only a missing sibling falls back", "只有该文件不存在时才会尝试"),
+    ("remote deployment", "never deploys the companion", "不会部署配套服务器"),
+    ("stop loses processes", "ends the named session’s panes and live processes", "终止指定会话的窗格及其活动进程"),
+    ("executable overwrite", "don’t remove sockets or overwrite running executables", "不要删除套接字或覆盖运行中的程序"),
+    ("session backup", "Back up `session.json` and `session-history.json`", "`session-history.json` 备份到会话外"),
+    ("rollback runtime", "previous matching pair or explicitly start stock", "切回上一对匹配的程序，或用"),
+    ("offline rollback", "restore the matching backed-up snapshot and history while the listener is stopped", "在服务停止时还原配套的快照和历史备份"),
+)
+
 def check(root: Path) -> list[str]:
     pages, errors = load(root)
     expected, nav_errors = navigation(pages)
@@ -141,6 +154,12 @@ def check(root: Path) -> list[str]:
         elif pages[stem] != text:
             errors.append(f"wiki/{stem}.md: {STALE}")
     lines = {s: text.splitlines() for s, text in pages.items()}
+    for page in ("Install", "Install" + ZH):
+        if page in lines:
+            instructions = " ".join(line for _, line in prose(lines[page]))
+            for topic, en, zh in INSTALL_SAFETY:
+                if (zh if page.endswith(ZH) else en) not in instructions:
+                    errors.append(f"wiki/{page}.md: missing install safety guidance: {topic}")
     stems = set(pages) - {SIDEBAR}
     for stem in sorted(stems):
         other = stem.removesuffix(ZH) if stem.endswith(ZH) else stem + ZH

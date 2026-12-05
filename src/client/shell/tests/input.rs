@@ -315,6 +315,7 @@ fn modal_paste_shortcut_modifiers_are_platform_specific() {
 fn modal_paste_inserts_clipboard_text_through_overlay_text_path() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+        origin: None,
         title: "rename pane",
         input: TextEditor::new("replace me", true),
         target: ClientRenameTarget::Pane {
@@ -384,7 +385,8 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
     let visible = visible.graphics.clone().into_inline_bytes();
     let visible = String::from_utf8_lossy(&visible);
     assert!(visible.contains("a=t,t=d"));
-    assert!(visible.contains("\u{1b}[2;27H"));
+    let expected_column = if crate::brand::IS_APOLLO { 1 } else { 27 };
+    assert!(visible.contains(&format!("\u{1b}[2;{expected_column}H")));
 
     state.overlay = Some(ClientShellOverlay::Onboarding);
     let uncovered = state.compose(106, 20).expect("overlay frame");
@@ -1313,7 +1315,8 @@ fn plain_text_in_navigate_mode_runs_the_navigate_binding_on_a_report_all_host() 
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);
-    let mut state = report_all_kitty_host_state(snapshot);
+    let mut state = report_all_kitty_host_state(snapshot.clone());
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot));
 
     let _ = state.handle_input_bytes(b"\x1b[98;5u");
     let _ = state.handle_input_bytes(b"\x1b[119u");

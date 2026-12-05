@@ -14,7 +14,7 @@
 
 - Links: remote panes link URLs only; their paths name another machine's files. See [Links](Usage#links).
 - Folder reporting: `host_cwd = "osc7"` sends nothing for a remote endpoint. See [Folder reporting](Usage#folder-reporting).
-- `HERDR_REMOTE_BINARY`: the remote must run herdr, so apollo refuses an override that is apollo (the same file, a file with apollo's bytes, or a program whose `--version` says apollo) before any SSH command runs.
+- `HERDR_REMOTE_BINARY`: the remote helper must be stock herdr. Neither `apollo` nor `apollo-server` may be used as an override or seed, even if renamed. Installing the local pair never deploys the companion to another machine.
 - The config banner note is added only by a local apollo process.
 
 ## Remote herdr

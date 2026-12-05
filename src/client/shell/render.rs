@@ -9,7 +9,10 @@ mod tabs;
 
 pub(super) use super::agent_sidebar::{ordered_agent_pane_ids, render_agent_panel};
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
-pub(super) use overlays::{render_client_overlay, render_context_menu, render_global_menu};
+pub(super) use overlays::{
+    render_client_overlay, render_command_palette, render_context_menu, render_global_menu,
+    render_rename_overlay,
+};
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
 pub(super) use tabs::{render_tab_bar, tab_bar_status_widths};
 
@@ -17,15 +20,26 @@ pub(in crate::client::shell) fn render_sidebar_background(
     buffer: &mut Buffer,
     area: Rect,
     palette: &Palette,
-) {
+    right: bool,
+) -> (Rect, Rect) {
+    if area.is_empty() {
+        return (Rect::default(), Rect::default());
+    }
     buffer.set_style(area, Style::default().bg(palette.sidebar_bg));
-    let separator_x = area.right().saturating_sub(1);
+    let separator_x = if right { area.x } else { area.right() - 1 };
     for y in area.y..area.bottom() {
         if let Some(cell) = buffer.cell_mut((separator_x, y)) {
             cell.set_symbol("│");
             cell.set_style(Style::default().fg(palette.surface_dim));
         }
     }
+    let content = Rect::new(
+        area.x + u16::from(right),
+        area.y,
+        area.width - 1,
+        area.height,
+    );
+    (content, Rect::new(separator_x, area.y, 1, area.height))
 }
 
 pub(super) fn render_mode_bar(
@@ -36,6 +50,7 @@ pub(super) fn render_mode_bar(
     endpoint_error: Option<&str>,
     update_available: bool,
     config: &ClientShellConfig,
+    tree_selector: bool,
 ) -> Option<Rect> {
     let (keybinds, palette) = (&config.keybinds, &config.palette);
     if (mode == ClientShellMode::Terminal && endpoint_error.is_none()) || pane_area.is_empty() {
@@ -95,6 +110,17 @@ pub(super) fn render_mode_bar(
                     (" workspace nav  ".to_owned(), base),
                     (prefix_rhs(&keybinds.keybinds.help), key),
                     (" keybinds".to_owned(), base),
+                ]);
+            }
+            ClientShellMode::Navigate if tree_selector => {
+                segments.extend([
+                    (" TREE ".into(), mode_style),
+                    (" ↑/↓".into(), key),
+                    (" select  ".into(), base),
+                    ("←/→".into(), key),
+                    (" fold/expand  ".into(), base),
+                    ("enter".into(), key),
+                    (" focus  esc back".into(), base),
                 ]);
             }
             ClientShellMode::Navigate => {
@@ -232,6 +258,9 @@ pub(super) fn render_mode_bar(
 }
 
 pub(super) struct ShellRenderState<'a> {
+    pub(super) tree: &'a tree::Tree,
+    pub(super) tree_selector: bool,
+    pub(super) now: std::time::Instant,
     pub(super) machine_diagnostics: &'a super::machine_diagnostics::MachineDiagnostics,
     pub(super) endpoints: &'a [ClientShellEndpoint],
     pub(super) active_endpoint_id: &'a ClientEndpointId,
@@ -254,6 +283,44 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) pills: super::pills::PillContext<'a>,
 }
 
+impl ShellRenderState<'_> {
+    pub(super) fn draw_tree(
+        &mut self,
+        buffer: &mut Buffer,
+        area: Rect,
+        snapshot: Option<&ClientShellSnapshot>,
+        config: &ClientShellConfig,
+        hits: &mut ShellHitMap,
+    ) {
+        let reveal = area.height > 2
+            && (std::mem::take(self.reveal_navigation_workspace)
+                | std::mem::take(self.reveal_focused_workspace));
+        tree_render::TreeView {
+            tree: self.tree,
+            endpoints: self.endpoints,
+            diagnostics: self.machine_diagnostics,
+            active: snapshot,
+            selecting: self.tree_selector,
+            reveal,
+            now: self.now,
+        }
+        .draw(buffer, area, config, self.workspace_scroll, hits);
+        if let Some(y) = self
+            .workspace_drop_indicator_row
+            .filter(|y| *y >= hits.workspace_body.y && *y < hits.workspace_body.bottom())
+        {
+            let body = hits.workspace_body;
+            put_text(
+                buffer,
+                body.x,
+                y,
+                body.width,
+                &"─".repeat(usize::from(body.width)),
+                Style::default().fg(config.palette.accent),
+            );
+        }
+    }
+}
 pub(super) fn render_shell(
     buffer: &mut Buffer,
     layout: ClientShellLayout,
@@ -272,7 +339,9 @@ pub(super) fn render_shell(
         );
     }
     if layout.sidebar.width > 0 {
-        if state.endpoints.len() > 1 {
+        if config.apollo_ui && !state.sidebar_collapsed {
+            state.draw_tree(buffer, layout.sidebar, Some(snapshot), config, &mut hits);
+        } else if state.endpoints.len() > 1 {
             if state.sidebar_collapsed {
                 super::endpoint_sidebar::render_collapsed(
                     buffer,
@@ -285,6 +354,7 @@ pub(super) fn render_shell(
                 super::endpoint_sidebar::render_expanded(
                     buffer,
                     layout.sidebar,
+                    config.sidebar_right,
                     Some(snapshot),
                     config,
                     &mut state,

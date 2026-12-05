@@ -90,6 +90,7 @@ impl ClientShellState {
             );
         } else if self.endpoint_is_online(&notification.endpoint_id) {
             outcome.actions.push(ClientShellAction::ActivateEndpoint {
+                expected: None,
                 endpoint_id: notification.endpoint_id,
                 target: Some(ClientEndpointFocusTarget::Pane(pane_id)),
             });
@@ -285,6 +286,7 @@ impl ClientShellState {
         let mut outcome = ClientShellInput::default();
         if self.notification_target_is_current(&target.endpoint_id, &focus) {
             outcome.actions.push(ClientShellAction::ActivateEndpoint {
+                expected: None,
                 endpoint_id: target.endpoint_id,
                 target: Some(focus),
             });

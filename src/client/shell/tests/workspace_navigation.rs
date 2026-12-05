@@ -77,7 +77,7 @@ fn local_navigation_highlight_stays_visible_with_terminal_theme() {
 
     for compact in [false, true] {
         for selection_bg in [Color::Reset, Color::Rgb(70, 63, 93)] {
-            let mut config = ClientShellConfig::from_config(&Config::default());
+            let mut config = ClientShellConfig::from_config_for(&Config::default(), false);
             config.palette = Palette::terminal();
             config.palette.selection_bg = selection_bg;
             let expected_bg = if selection_bg == Color::Reset {
@@ -217,6 +217,7 @@ fn navigation_highlights_only_the_preview_and_activates_on_enter() {
             assert!(
                 matches!(enter.actions.as_slice(), [ClientShellAction::ActivateEndpoint {
                 endpoint_id, target: Some(ClientEndpointFocusTarget::Workspace(id)),
+                ..
             }] if endpoint_id == &remote && id == "ws_2")
             );
             assert_eq!(state.active_endpoint_id, ClientEndpointId::Local);
@@ -497,6 +498,7 @@ fn navigation_uses_displayed_group_order_when_local_is_unavailable() {
         assert!(
             matches!(enter.actions.as_slice(), [ClientShellAction::ActivateEndpoint {
             endpoint_id, target: Some(ClientEndpointFocusTarget::Workspace(id)),
+            ..
         }] if endpoint_id == &remote && id == "ws_2")
         );
     }
@@ -586,7 +588,10 @@ fn aggregate_navigation_reveals_overflow_and_preserves_order() {
 }
 
 fn local_navigation_state(compact: bool) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &Config::default(),
+        false,
+    ));
     state.config.palette = Palette::terminal();
     state.sidebar_collapsed = compact;
     state.set_snapshot(Box::new(workspaces(3)));
@@ -875,7 +880,7 @@ fn direct_agent_focus_repaints_when_releasing_a_workspace_highlight() {
 
     for pending in [false, true] {
         let mut state = local_navigation_state(false);
-        state.config.keybinds = ClientShellConfig::from_config(&config).keybinds;
+        state.config.keybinds = ClientShellConfig::from_config_for(&config, false).keybinds;
         state.set_snapshot(Box::new(projected.clone()));
         state.compose(100, 28).unwrap();
         if pending {
@@ -988,7 +993,7 @@ fn kitty_ctrl_bracket_leaves_navigation_like_esc() {
 #[test]
 fn configured_ctrl_bracket_navigate_binding_wins_over_cancel() {
     let config: Config = toml::from_str("[keys]\nnavigate_workspace_down = \"ctrl+[\"\n").unwrap();
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
     state.set_snapshot(Box::new(workspaces(3)));
     state.set_pane_surface(surface());
     state.compose(100, 28).unwrap();

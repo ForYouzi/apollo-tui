@@ -13,6 +13,7 @@ pub(crate) enum ClientShellKeybindingSource {
 }
 
 pub(crate) struct ClientShellConfig {
+    pub(super) sidebar_right: bool,
     pub(super) sidebar_width: u16,
     pub(super) sidebar_min_width: u16,
     pub(super) sidebar_max_width: u16,
@@ -63,6 +64,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) pills: super::pills::PillBar,
     /// Whether `[apollo.ui]` applies: only in the apollo bin.
     pub(super) apollo_ui: bool,
+    pub(super) rename_combo: Option<crate::config::KeyCombo>,
+    pub(super) palette_combo: Option<crate::config::KeyCombo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +98,10 @@ pub(super) enum ClientMobileTarget {
 
 #[derive(Default)]
 pub(super) struct ShellHitMap {
+    pub(super) tree_selected: Option<tree::TreeId>,
+    pub(super) tree_toggles: Vec<(Rect, tree::TreeId)>,
+    pub(super) tree_age_deadline: Option<std::time::Instant>,
+    pub(super) tree_rows: Vec<(Rect, tree::TreeId)>,
     /// Surface revision used to compose the copy cursor and its chrome occlusion.
     pub(super) copy_link_surface: Option<u64>,
     pub(super) machines: Vec<MachineHit>,
@@ -140,9 +147,14 @@ pub(super) struct ShellHitMap {
     pub(super) overlay_primary: Rect,
     pub(super) overlay_clear: Rect,
     pub(super) overlay_cancel: Rect,
+    pub(super) palette_link_cover: Option<usize>,
+    pub(super) palette_popup: Rect,
+    pub(super) palette_selected: Option<usize>,
+    pub(super) palette_rows: Vec<(Rect, PaletteRow)>,
     pub(super) navigator_popup: Rect,
     pub(super) navigator_search: Rect,
     pub(super) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
+    pub(super) navigator_selected_row: Option<usize>,
     pub(super) navigator_scrollbar: Rect,
     pub(super) navigator_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) worktree_search: Rect,
@@ -195,6 +207,7 @@ pub(super) struct ClientPaneMouseGesture {
 }
 
 pub(super) struct ClientWorkspacePress {
+    pub(super) tree: Option<tree::TreeId>,
     pub(super) endpoint_id: ClientEndpointId,
     pub(super) workspace_id: String,
     pub(super) start_column: u16,
@@ -263,14 +276,17 @@ pub(super) struct WorkspaceHit {
 
 #[derive(Debug)]
 pub(crate) enum ClientShellAction {
+    RenameAgent(u64),
     Endpoint {
         endpoint_id: ClientEndpointId,
         boot_id: String,
+        expected_generation: Option<u64>,
         request: Box<crate::api::schema::Request>,
     },
     ClipboardWrite(Vec<u8>),
     OpenSafeWebUrl(String),
     ActivateEndpoint {
+        expected: Option<NavigatorStamp>,
         endpoint_id: ClientEndpointId,
         target: Option<ClientEndpointFocusTarget>,
     },
@@ -306,6 +322,7 @@ pub(super) enum ClientShellOverlayKind {
     Rename,
     ConfirmClose,
     Help,
+    CommandPalette,
     Navigator,
     WorktreeCreate,
     WorktreeOpen,
@@ -317,6 +334,7 @@ pub(super) enum ClientShellOverlayKind {
 
 #[derive(Debug)]
 pub(super) enum ClientRenameTarget {
+    Agent(Box<agent_rename::Editor>),
     NewWorkspace {
         source_workspace_id: Option<String>,
         cwd: Option<String>,
@@ -339,8 +357,98 @@ pub(super) enum ClientRenameTarget {
     },
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum ActionOrigin {
+    Palette(Box<PaletteRow>),
+    Tree(Box<TreeCommandOrigin>),
+}
+#[derive(Clone, Debug)]
+pub(super) struct TreeCommandOrigin {
+    id: tree::TreeId,
+    workspace_focus: Option<Option<String>>,
+    pane_focus: Option<(Option<String>, Option<String>)>,
+    submission_id: Option<String>,
+}
+impl TreeCommandOrigin {
+    fn focus_current(&self, s: &ClientShellState) -> bool {
+        self.workspace_focus.as_ref().is_none_or(|w| {
+            self.id.target.endpoint() == &s.active_endpoint_id
+                && s.snapshot
+                    .as_ref()
+                    .is_some_and(|s| &s.focused_workspace_id == w)
+        }) && self.pane_focus.as_ref().is_none_or(|(tab, pane)| {
+            s.snapshot
+                .as_ref()
+                .is_some_and(|s| &s.focused_tab_id == tab && &s.focused_pane_id == pane)
+        })
+    }
+}
+impl ActionOrigin {
+    pub(super) fn tree(id: tree::TreeId) -> Self {
+        Self::Tree(Box::new(TreeCommandOrigin {
+            id,
+            workspace_focus: None,
+            pane_focus: None,
+            submission_id: None,
+        }))
+    }
+    pub(super) fn tree_command(
+        id: tree::TreeId,
+        s: &ClientShellSnapshot,
+        pane_scoped: bool,
+    ) -> Self {
+        Self::Tree(Box::new(TreeCommandOrigin {
+            id,
+            workspace_focus: Some(s.focused_workspace_id.clone()),
+            pane_focus: pane_scoped.then(|| (s.focused_tab_id.clone(), s.focused_pane_id.clone())),
+            submission_id: None,
+        }))
+    }
+    pub(super) fn current(&self, s: &ClientShellState) -> bool {
+        match self {
+            Self::Palette(row) => s.palette_target_current(row),
+            Self::Tree(t) => t.focus_current(s) && t.id.current(s),
+        }
+    }
+    pub(super) fn removal_result_current(&self, s: &ClientShellState, workspace_id: &str) -> bool {
+        let Self::Tree(t) = self else { return false };
+        if !t.id.removal_result_current(s, workspace_id) {
+            return false;
+        }
+        // Removing the focused workspace makes its original focus impossible to retain.
+        t.focus_current(s)
+            || (t.workspace_focus.as_ref().and_then(Option::as_deref) == Some(workspace_id)
+                && s.snapshot.as_deref().is_some_and(|snap| {
+                    !snap
+                        .workspaces
+                        .iter()
+                        .any(|w| w.workspace_id == workspace_id)
+                }))
+    }
+    pub(super) fn tree_id(&self) -> Option<&tree::TreeId> {
+        if let Self::Tree(t) = self {
+            Some(&t.id)
+        } else {
+            None
+        }
+    }
+    pub(super) fn submission_id(&self) -> Option<&str> {
+        match self {
+            Self::Palette(r) => r.submission_id.as_deref(),
+            Self::Tree(t) => t.submission_id.as_deref(),
+        }
+    }
+    pub(super) fn set_submission_id(&mut self, request: &str) {
+        let slot = match self {
+            Self::Palette(r) => &mut r.submission_id,
+            Self::Tree(t) => &mut t.submission_id,
+        };
+        *slot = Some(request.into());
+    }
+}
 #[derive(Debug)]
 pub(super) struct ClientRenameOverlay {
+    pub(super) origin: Option<ActionOrigin>,
     pub(super) title: &'static str,
     pub(super) input: TextEditor,
     pub(super) target: ClientRenameTarget,
@@ -354,7 +462,7 @@ pub(super) enum ClientNavigatorFilter {
     Done,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ClientNavigatorTarget {
     Machine {
         endpoint_id: ClientEndpointId,
@@ -447,6 +555,7 @@ pub(super) struct ClientSettingsOverlay {
 
 #[derive(Debug)]
 pub(super) struct ClientWorktreeCreateOverlay {
+    pub(super) origin: Option<ActionOrigin>,
     pub(super) source_workspace_id: String,
     pub(super) repo_name: String,
     pub(super) branch: TextEditor,
@@ -495,6 +604,7 @@ impl ClientWorktreeOpenEntry {
 
 #[derive(Debug)]
 pub(super) struct ClientWorktreeOpenOverlay {
+    pub(super) origin: Option<ActionOrigin>,
     pub(super) source_workspace_id: String,
     pub(super) entries: Vec<ClientWorktreeOpenEntry>,
     pub(super) selected: usize,
@@ -524,6 +634,7 @@ impl ClientWorktreeOpenOverlay {
 
 #[derive(Debug)]
 pub(super) struct ClientWorktreeRemoveOverlay {
+    pub(super) origin: Option<ActionOrigin>,
     pub(super) workspace_id: String,
     pub(super) path: String,
     pub(super) error: Option<String>,
@@ -595,6 +706,7 @@ pub(super) struct ClientTabCloseConfirmation {
 
 #[derive(Debug)]
 pub(super) struct ClientConfirmCloseOverlay {
+    pub(super) origin: Option<ActionOrigin>,
     pub(super) workspace_id: String,
     pub(super) close_group: bool,
     pub(super) tab_target: Option<ClientTabCloseConfirmation>,
@@ -610,6 +722,7 @@ pub(super) enum ClientShellOverlay {
     Rename(ClientRenameOverlay),
     ConfirmClose(ClientConfirmCloseOverlay),
     Help(ClientHelpOverlay),
+    CommandPalette(CommandPalette),
     Navigator(ClientNavigatorOverlay),
     WorktreeCreate(ClientWorktreeCreateOverlay),
     WorktreeOpen(ClientWorktreeOpenOverlay),
@@ -627,6 +740,7 @@ impl ClientShellOverlay {
             Self::ReleaseNotes(_) => ClientShellOverlayKind::ReleaseNotes,
             Self::Rename(_) => ClientShellOverlayKind::Rename,
             Self::ConfirmClose(_) => ClientShellOverlayKind::ConfirmClose,
+            Self::CommandPalette(_) => ClientShellOverlayKind::CommandPalette,
             Self::Help(_) => ClientShellOverlayKind::Help,
             Self::Navigator(_) => ClientShellOverlayKind::Navigator,
             Self::WorktreeCreate(_) => ClientShellOverlayKind::WorktreeCreate,
@@ -701,6 +815,7 @@ pub(super) enum PendingEndpointKind {
 }
 
 pub(super) struct PendingEndpointRequest {
+    pub(super) origin: Option<ActionOrigin>,
     pub(super) boot_id: String,
     pub(super) method_name: String,
     pub(super) confirmation_workspace_id: Option<String>,
@@ -882,7 +997,14 @@ pub(super) struct ClientCopyModeState {
 }
 
 pub(crate) struct ClientShellState {
+    pub(in crate::client) rename_session:
+        Option<std::sync::Arc<super::super::agent_rename::Session>>,
+    pub(in crate::client) rename_worker:
+        Option<std::sync::mpsc::SyncSender<super::super::agent_rename::Submission>>,
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
+    pub(super) palette_recents: preferences::PaletteRecents,
+    pub(super) tree: tree::Tree,
+    pub(super) navigator_frame: super::navigator_presentation::NavigatorFrame,
     pub(super) config: ClientShellConfig,
     pub(super) snapshot: Option<Box<ClientShellSnapshot>>,
     pub(super) active_snapshot_generation: Option<u64>,
@@ -975,6 +1097,8 @@ pub(crate) struct ClientShellState {
     pub(super) input_leases: ClientInputLeases,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
+    // A prepared palette dialog is offered only until the next deliberate input.
+    pub(super) command_dialog_request: Option<String>,
     pub(super) next_request_id: u64,
     pub(super) pending_requests: HashMap<String, PendingEndpointRequest>,
     pub(super) pending_integration_installs: usize,
@@ -1065,7 +1189,20 @@ impl ClientShellState {
                 .extend(saved.collapsed_groups);
         }
         Self {
+            rename_session: None,
+            rename_worker: None,
             machine_diagnostics: Default::default(),
+            tree: Default::default(),
+            navigator_frame: Default::default(),
+            palette_recents: if config.apollo_ui {
+                config
+                    .preferences_path
+                    .as_deref()
+                    .map(preferences::PaletteRecents::load)
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            },
             config,
             snapshot: None,
             active_snapshot_generation: None,
@@ -1147,6 +1284,7 @@ impl ClientShellState {
             input_leases: ClientInputLeases::default(),
             popup_pending: false,
             popup_pending_deadline: None,
+            command_dialog_request: None,
             next_request_id: 1,
             pending_requests: HashMap::new(),
             pending_integration_installs: 0,
@@ -1210,6 +1348,7 @@ impl ClientShellState {
     }
 
     pub(super) fn toggle_collapsed_group(&mut self, endpoint_id: &ClientEndpointId, key: String) {
+        self.tree.dirty = true;
         let groups = if endpoint_id.is_local() {
             &mut self.collapsed_groups
         } else {
@@ -1276,6 +1415,7 @@ impl ClientShellState {
     }
 
     pub(super) fn reset_endpoint_projection(&mut self) {
+        self.invalidate_navigator_presentation();
         self.hits = ShellHitMap::default();
         self.pane_surface = None;
         self.pending_pane_surface = None;
@@ -1297,6 +1437,7 @@ impl ClientShellState {
         self.last_composed_size = None;
         self.last_composed_at = None;
         self.selection_repaint_deadline = None;
+        self.command_dialog_request = None;
         self.pending_requests.clear();
         self.pane_scroll_in_flight.clear();
         self.pane_scroll_queued.clear();
@@ -1310,10 +1451,17 @@ impl ClientShellState {
         self.endpoint_error_deadline = None;
         self.navigate_workspace_id = None;
         self.pending_workspace_highlight = None;
-        self.overlay = self
-            .config
-            .startup_onboarding
-            .then_some(ClientShellOverlay::Onboarding);
+        // Do not leak the next keystrokes of an unfinished rename to a pane
+        // on the replacement server. Keep the draft, permanently disarmed.
+        if matches!(&self.overlay, Some(ClientShellOverlay::Rename(p)) if matches!(p.target, ClientRenameTarget::Agent(_)))
+        {
+            self.retire_agent_rename();
+        } else {
+            self.overlay = self
+                .config
+                .startup_onboarding
+                .then_some(ClientShellOverlay::Onboarding);
+        }
         self.previous_pane_id = None;
         self.pane_mouse_gesture = None;
         self.link_hover = None;
@@ -1362,6 +1510,18 @@ impl ClientShellState {
         }
         // Screen revisions restart per connection. Keep the displayed surface for selection
         // content comparisons, but retire speculative frames from the old connection.
+        if self.tree_selecting()
+            && self.snapshot.as_ref().is_some_and(|s| {
+                s.focused_workspace_id != snapshot.focused_workspace_id
+                    || s.focused_pane_id != snapshot.focused_pane_id
+                    || s.boot_id != snapshot.boot_id
+                    || generation_changed
+            })
+        {
+            self.tree.selected = None;
+            self.navigate_workspace_id = None;
+            self.mode = ClientShellMode::Terminal;
+        }
         if generation_changed {
             self.pending_pane_surface = None;
         }
@@ -1717,6 +1877,7 @@ impl ClientShellState {
             .as_deref()
             .map(|popup| popup.terminal_id.clone());
         if previous_popup != next_popup {
+            self.command_dialog_request = None;
             if next_popup.is_some() && matches!(self.overlay, Some(ClientShellOverlay::Settings(_)))
             {
                 self.cancel_settings_overlay();
@@ -1933,6 +2094,7 @@ impl ClientShellState {
             .into_iter()
             .chain(self.selection_repaint_deadline)
             .chain(self.pill_clock_deadline)
+            .chain(self.tree.deadline)
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)
@@ -1989,6 +2151,7 @@ impl ClientShellState {
     }
 
     pub(crate) fn invalidate_pane_surface(&mut self) {
+        self.invalidate_navigator_presentation();
         self.pane_surface = None;
         self.pending_pane_surface = None;
         self.hits = ShellHitMap::default();

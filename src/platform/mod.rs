@@ -187,6 +187,18 @@ pub(crate) fn spawn_server_signal_monitor(
 #[cfg(not(unix))]
 pub(crate) fn ignore_server_hangup() {}
 
+/// Kernel peer credentials plus process creation time, never a PID from a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LocalPeer {
+    pub pid: u32,
+    pub start: u64,
+}
+
+#[cfg(not(unix))]
+pub(crate) fn live_local_peer(_stream: &crate::ipc::LocalStream) -> Option<LocalPeer> {
+    None
+}
+
 #[cfg(not(unix))]
 pub(crate) fn local_stream_peer_description(_stream: &crate::ipc::LocalStream) -> Option<String> {
     None
@@ -569,7 +581,8 @@ pub(crate) mod unix_image_files;
 #[cfg(unix)]
 pub(crate) use unix_common::{
     begin_cli_output, end_cli_output, forward_remote_bridge_stdio, ignore_server_hangup,
-    local_stream_peer_description, spawn_server_signal_monitor, ChildPipe, RemoteBridgeWake,
+    live_local_peer, local_stream_peer_description, spawn_server_signal_monitor, ChildPipe,
+    RemoteBridgeWake,
 };
 
 mod client_state;

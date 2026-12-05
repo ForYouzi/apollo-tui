@@ -66,8 +66,8 @@ jobs:
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
         run: |
           brand="$(sed -n 's/^pub const APOLLO_VERSION: &str = "\(.*\)";$/\1/p' src/brand.rs)"
-          if [ -z "$brand" ]; then
-            echo "error: APOLLO_VERSION not found in src/brand.rs" >&2
+          if ! [[ "$brand" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "error: APOLLO_VERSION must be a numeric version triplet" >&2
             exit 1
           fi
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
@@ -127,15 +127,9 @@ jobs:
         id: workflow-tests
         run: bun test scripts/apollo-release-workflow.test.ts
 
-      # The docs gate lands later; run it once the script is in the tree.
       - name: Check apollo docs
         id: docs-gate
-        run: |
-          if [ -f scripts/check-apollo-docs.sh ]; then
-            sh scripts/check-apollo-docs.sh
-          else
-            echo "scripts/check-apollo-docs.sh not present; skipping the docs gate"
-          fi
+        run: sh scripts/check-apollo-docs.sh
 
       - name: Install Zig
         uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
@@ -148,7 +142,7 @@ jobs:
           just lint
           cargo nextest run --locked
           cargo nextest run --locked --features apollo
-          cargo build --release --locked --features apollo --bin apollo
+          cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 
   build:
     needs: checks
@@ -158,7 +152,7 @@ jobs:
         include:
           # GitHub's macOS arm64 runners are often not acquired at all
           # ("capacity constraints"), so the arm64 build cross-compiles on
-          # Intel; its smoke check runs it under nothing but `file`/`lipo`.
+          # Intel; check both framed identities without executing either file.
           - os: macos-15-intel
             name: macos-aarch64
             target: aarch64-apple-darwin
@@ -212,64 +206,74 @@ jobs:
       - name: Build
         id: build
         run: |
-          cargo build --release --locked --features apollo --bin apollo --target "$TARGET"
-          cp "target/$TARGET/release/apollo" apollo
-
-      # The binary must be for this platform's arch.
-      - name: Check binary arch
-        id: arch
-        run: |
-          case "$TARGET" in
-            aarch64-apple-darwin) want=arm64 ;;
-            x86_64-apple-darwin) want=x86_64 ;;
-            *) want= ;;
-          esac
-          if [ -n "$want" ]; then
-            test "$(lipo -archs apollo)" = "$want"
-          else
-            case "$TARGET" in
-              x86_64-unknown-linux-gnu) machine="x86-64" ;;
-              aarch64-unknown-linux-gnu) machine="ARM aarch64" ;;
-              *) echo "error: no arch check for $TARGET" >&2; exit 1 ;;
-            esac
-            file apollo | grep -qF "ELF 64-bit LSB pie executable, $machine" ||
-              file apollo | grep -qF "ELF 64-bit LSB executable, $machine" || {
-                echo "error: apollo is not a $machine ELF: $(file apollo)" >&2
-                exit 1
-              }
-          fi
-
-      # build.rs cuts APOLLO_BUILD_COMMIT_OVERRIDE to 12 characters.
-      - name: Smoke check apollo --version
-        id: smoke
-        run: |
-          brand="$(sed -n 's/^pub const APOLLO_VERSION: &str = "\(.*\)";$/\1/p' src/brand.rs)"
-          herdr="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
-          expected="apollo $brand (herdr $herdr ${GITHUB_SHA:0:12})"
-          if [ "$TARGET" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
-            # Cross-built: it cannot run here. The binary embeds its exact
-            # version line, NUL-framed (src/brand.rs APOLLO_IDENTITY);
-            # require exactly one record equal to that line. tr swaps NUL
-            # and newline, so a newline inside the field cannot end it
-            # early; the trailing \001 spoils a field that end-of-file
-            # closes instead of NUL. Every record keeps its prefix, so a
-            # second one, even empty, breaks the match.
-            records="$({ cat apollo; printf '\001'; } | LC_ALL=C tr '\000\n' '\n\001' | LC_ALL=C grep -a '^APOLLO_IDENTITY=' || true)"
-            if [ "$records" != "APOLLO_IDENTITY=$expected" ]; then
-              echo "error: cross-built apollo lacks '$expected'" >&2
-              exit 1
-            fi
-            exit 0
-          fi
-          actual="$(./apollo --version)"
-          if [ "$actual" != "$expected" ]; then
-            echo "error: apollo --version printed '$actual', expected '$expected'" >&2
-            exit 1
-          fi
+          cargo build --release --locked --features apollo --bin apollo --bin apollo-server --target "$TARGET"
+          cp "target/$TARGET/release/apollo" "target/$TARGET/release/apollo-server" .
 
       - name: Package
         id: package
-        run: zip -j "apollo-$VERSION-$PLATFORM.zip" apollo
+        run: zip -j "apollo-$VERSION-$PLATFORM.zip" apollo apollo-server
+
+      # This exact verifier also runs after artifact transport. Never extract
+      # or execute downloaded members, or import Python from the artifact dir.
+      - name: Verify packaged pair
+        id: contents
+        env:
+          BUNDLE_DIR: .
+        run: &verify-pair |
+          python3 -I - <<'PY'
+          import os, re, stat, struct, subprocess, sys, zipfile
+          from pathlib import Path
+
+          version, sha = os.environ["VERSION"], os.environ["GITHUB_SHA"]
+          match = re.fullmatch(r"(\d+\.\d+\.\d+)(?:-dryrun|-preview\.\d+)?", version, re.ASCII)
+          if not match or not re.fullmatch(r"[0-9a-f]{40}", sha):
+              sys.exit("error: invalid release version or commit")
+          platforms = ("macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64")
+          roles = ["apollo", "apollo-server"]
+          for platform in ([os.environ["PLATFORM"]] if "PLATFORM" in os.environ else platforms):
+              if platform not in platforms:
+                  sys.exit("error: unknown release platform")
+              path = Path(os.environ.get("BUNDLE_DIR", "dist")) / f"apollo-{version}-{platform}.zip"
+              with zipfile.ZipFile(path) as archive:
+                  if sorted(m.orig_filename for m in archive.infolist()) != roles:
+                      sys.exit(f"error: {path.name} must contain exactly apollo and apollo-server")
+                  for member in archive.infolist():
+                      role, mode = member.filename, member.external_attr >> 16
+                      where = f"{path.name}/{role}"
+                      if member.create_system != 3 or not stat.S_ISREG(mode) or not mode & stat.S_IXUSR:
+                          sys.exit(f"error: {where} is not a regular executable")
+                      if member.file_size > 512 * 1024 * 1024:
+                          sys.exit(f"error: {where} exceeds the binary scan limit")
+                      data = archive.read(member)  # includes the CRC check
+                      arm = platform.endswith("aarch64")
+                      if platform.startswith("macos-"):
+                          # Single little-endian 64-bit MH_EXECUTE, not a fat binary.
+                          cpu, subtype = (0x100000c, 0) if arm else (0x1000007, 3)
+                          arch_ok = len(data) >= 32 and struct.unpack_from("<4I", data) == (0xfeedfacf, cpu, subtype, 2)
+                      else:
+                          machine = "ARM aarch64" if arm else "x86-64"
+                          kind = subprocess.check_output(["file", "-b", "-"], input=data, env={**os.environ, "LC_ALL": "C"})
+                          arch_ok = re.match(rb"ELF 64-bit LSB (?:pie )?executable, " + machine.encode() + rb",", kind)
+                      if not arch_ok:
+                          sys.exit(f"error: {where} is not a {platform} executable")
+                      marker = b"\0APOLLO_IDENTITY="
+                      expected = f"{role} {match[1]} (herdr 0.9.5 {sha[:12]})".encode()
+                      if data.count(marker) != 1 or marker + expected + b"\0" not in data:
+                          sys.exit(f"error: {where} has the wrong build identity")
+          PY
+
+      - name: Smoke check both native version lines
+        id: smoke
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$TARGET" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
+            exit 0  # Both cross-built identities were checked inside the zip.
+          fi
+          brand="$(sed -n 's/^pub const APOLLO_VERSION: &str = "\(.*\)";$/\1/p' src/brand.rs)"
+          for role in apollo apollo-server; do
+            "./$role" --version | cmp - <(printf '%s\n' "$role $brand (herdr 0.9.5 ${GITHUB_SHA:0:12})")
+          done
 
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -316,6 +320,7 @@ jobs:
         id: names
         working-directory: dist
         run: |
+          shopt -s dotglob
           expected="$(for platform in macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64; do
             echo "apollo-$VERSION-$platform.zip"
           done | sort)"
@@ -325,16 +330,9 @@ jobs:
             exit 1
           fi
 
-      - name: Check each zip holds only the apollo binary
+      - name: Verify both members in every downloaded zip
         id: contents
-        working-directory: dist
-        run: |
-          for zip in *.zip; do
-            if [ "$(unzip -Z1 "$zip")" != "apollo" ]; then
-              echo "error: $zip must contain exactly apollo" >&2
-              exit 1
-            fi
-          done
+        run: *verify-pair
 
       - name: Write and verify checksums
         id: checksums
@@ -381,10 +379,14 @@ jobs:
             fi
           done
 
-      # For the optional release notes and the tag check against origin.
+      # Only read notes from the exact master-ancestry-checked SHA; no
+      # checked-out program runs in the write-enabled job.
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/apollo-release-notes.md
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Download artifacts
@@ -399,6 +401,7 @@ jobs:
         id: names
         working-directory: dist
         run: |
+          shopt -s dotglob
           expected="$(for platform in macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64; do
             echo "apollo-$VERSION-$platform.zip"
           done | sort)"
@@ -408,16 +411,9 @@ jobs:
             exit 1
           fi
 
-      - name: Check each zip holds only the apollo binary
+      - name: Verify both members in every downloaded zip
         id: contents
-        working-directory: dist
-        run: |
-          for zip in *.zip; do
-            if [ "$(unzip -Z1 "$zip")" != "apollo" ]; then
-              echo "error: $zip must contain exactly apollo" >&2
-              exit 1
-            fi
-          done
+        run: *verify-pair
 
       - name: Write and verify checksums
         id: checksums
@@ -434,7 +430,7 @@ jobs:
           if [ -f .github/apollo-release-notes.md ]; then
             cp .github/apollo-release-notes.md "$notes"
           else
-            printf 'apollo %s: the apollo client for herdr.\n\nVerify downloads with: shasum -a 256 -c SHA256SUMS --ignore-missing\n' "$VERSION" > "$notes"
+            printf 'apollo %s: client and optional apollo-server for herdr 0.9.5.\n\nVerify downloads with: shasum -a 256 -c SHA256SUMS --ignore-missing\n' "$VERSION" > "$notes"
           fi
 
       # origin's tag must still name the commit this run built: a tag moved
@@ -445,6 +441,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          [ "$GITHUB_REPOSITORY" = ForYouzi/apollo-tui ] || { echo "error: not the Apollo fork" >&2; exit 1; }
           tagged="$(git ls-remote origin "refs/tags/$TAG^{}" | cut -f1)"
           if [ -z "$tagged" ]; then
             tagged="$(git ls-remote origin "refs/tags/$TAG" | cut -f1)"

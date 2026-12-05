@@ -27,6 +27,7 @@ pub(super) enum ClientLoopEvent {
     EndpointCatalog(Result<Vec<endpoint::SavedSshEndpoint>, String>),
     HostPower(crate::platform::HostPowerEvent),
     ActivateEndpoint {
+        expected: Option<shell::NavigatorStamp>,
         endpoint_id: endpoint::ClientEndpointId,
         target: Option<shell::ClientEndpointFocusTarget>,
         /// A superseded handoff deliberately starts a fresh target-on epoch even when source and
@@ -37,5 +38,6 @@ pub(super) enum ClientLoopEvent {
     HostLinkPaths(Vec<(std::path::PathBuf, bool)>),
     /// Whether the focused pane's folder may go to the host (`host_cwd`).
     HostCwd(super::host_cwd::HostCwdAnswer),
+    AgentRenamed(u64, Result<(), String>),
     Timer,
 }

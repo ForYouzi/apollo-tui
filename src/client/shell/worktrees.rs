@@ -14,6 +14,17 @@ fn checkout_path_preview(root: &str, repo: &str, branch: &str) -> String {
     )
 }
 
+impl ClientShellOverlay {
+    pub(super) fn worktree_origin_mut(&mut self) -> Option<&mut Option<ActionOrigin>> {
+        match self {
+            Self::WorktreeCreate(p) => Some(&mut p.origin),
+            Self::WorktreeOpen(p) => Some(&mut p.origin),
+            Self::WorktreeRemove(p) => Some(&mut p.origin),
+            _ => None,
+        }
+    }
+}
+
 impl ClientShellState {
     fn endpoint_worktree_directory(&self) -> Option<String> {
         self.snapshot
@@ -240,7 +251,23 @@ impl ClientShellState {
         create.error = None;
     }
 
+    fn worktree_origin(&self) -> Option<ActionOrigin> {
+        match self.overlay.as_ref()? {
+            ClientShellOverlay::WorktreeCreate(p) => p.origin.clone(),
+            ClientShellOverlay::WorktreeOpen(p) => p.origin.clone(),
+            ClientShellOverlay::WorktreeRemove(p) => p.origin.clone(),
+            _ => None,
+        }
+    }
+
     pub(super) fn submit_worktree_create(&mut self, outcome: &mut ClientShellInput) {
+        let origin = self.worktree_origin();
+        if origin.as_ref().is_some_and(|row| !row.current(self)) {
+            self.reject_dialog_origin(origin.as_ref(), "Worktree target changed");
+            outcome.repaint = true;
+            return;
+        }
+        let start = outcome.actions.len();
         let Some(worktree_directory) = self.endpoint_worktree_directory() else {
             return;
         };
@@ -280,6 +307,9 @@ impl ClientShellState {
                 create.creating = false;
             }
         }
+        if let Some(row) = origin {
+            self.qualify_presented_request(row, outcome, start);
+        }
         outcome.repaint = true;
     }
 
@@ -301,6 +331,13 @@ impl ClientShellState {
     }
 
     pub(super) fn submit_worktree_open(&mut self, outcome: &mut ClientShellInput) {
+        let origin = self.worktree_origin();
+        if origin.as_ref().is_some_and(|row| !row.current(self)) {
+            self.reject_dialog_origin(origin.as_ref(), "Worktree target changed");
+            outcome.repaint = true;
+            return;
+        }
+        let start = outcome.actions.len();
         let Some(ClientShellOverlay::WorktreeOpen(open)) = self.overlay.as_mut() else {
             return;
         };
@@ -335,10 +372,20 @@ impl ClientShellState {
                 open.opening = false;
             }
         }
+        if let Some(row) = origin {
+            self.qualify_presented_request(row, outcome, start);
+        }
         outcome.repaint = true;
     }
 
     pub(super) fn submit_worktree_remove(&mut self, outcome: &mut ClientShellInput) {
+        let origin = self.worktree_origin();
+        if origin.as_ref().is_some_and(|row| !row.current(self)) {
+            self.reject_dialog_origin(origin.as_ref(), "Worktree target changed");
+            outcome.repaint = true;
+            return;
+        }
+        let start = outcome.actions.len();
         let Some(ClientShellOverlay::WorktreeRemove(remove)) = self.overlay.as_mut() else {
             return;
         };
@@ -361,6 +408,9 @@ impl ClientShellState {
             if let Some(ClientShellOverlay::WorktreeRemove(remove)) = self.overlay.as_mut() {
                 remove.removing = false;
             }
+        }
+        if let Some(row) = origin {
+            self.qualify_presented_request(row, outcome, start);
         }
         outcome.repaint = true;
     }
@@ -390,6 +440,7 @@ impl ClientShellState {
                     checkout_path_preview(&worktree_directory, &source.repo_name, &branch);
                 self.overlay = Some(ClientShellOverlay::WorktreeCreate(
                     ClientWorktreeCreateOverlay {
+                        origin: None,
                         source_workspace_id: workspace_id,
                         repo_name: source.repo_name,
                         branch: TextEditor::new(&branch, true),
@@ -424,6 +475,7 @@ impl ClientShellState {
                 } else {
                     self.overlay = Some(ClientShellOverlay::WorktreeOpen(
                         ClientWorktreeOpenOverlay {
+                            origin: None,
                             source_workspace_id: workspace_id,
                             entries,
                             selected: 0,
@@ -447,6 +499,7 @@ impl ClientShellState {
                 if let Some(path) = path {
                     self.overlay = Some(ClientShellOverlay::WorktreeRemove(
                         ClientWorktreeRemoveOverlay {
+                            origin: None,
                             workspace_id,
                             path,
                             error: None,

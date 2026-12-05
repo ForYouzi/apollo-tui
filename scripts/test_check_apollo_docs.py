@@ -32,7 +32,7 @@ host_hyperlinks = "always"
 bg = "#83a598"
 ```
 
-Run `apollo --remote <host>`.
+Verify `SHA256SUMS`. Start `apollo-server --session NAME server` or use `apollo --remote <host>`.
 """
 WIKI = "https://github.com/ForYouzi/apollo-tui/wiki"
 CREDIT = {"README.md": "Read the [herdr docs](https://herdr.dev/docs/) for everything apollo does not change.",
@@ -75,7 +75,7 @@ class DocsGateTest(unittest.TestCase):
         self.assertIn("docs gate ok", result.stdout)
 
     def test_each_required_term_is_named(self) -> None:
-        for term in ("link_detect", "[apollo.ui.tab_style.active]", "host_hyperlinks", "apollo --remote"):
+        for term in ("link_detect", "[apollo.ui.tab_style.active]", "host_hyperlinks", "apollo --remote", "SHA256SUMS", "apollo-server --session NAME server"):
             with self.subTest(term=term):
                 self.write("README.zh-CN.md", TEXT["README.zh-CN.md"].replace(term, "x"))
                 self.assert_fails(f"README.zh-CN.md: README lacks {term}")
@@ -145,6 +145,14 @@ class DocsGateTest(unittest.TestCase):
 
 
 class GuidanceTest(unittest.TestCase):
+    def test_readmes_document_the_paired_download_and_named_runtime(self) -> None:
+        for name in READMES:
+            text = (PROJECT_ROOT / name).read_text(encoding="utf-8")
+            for cmd in ("shasum -a 256 -c SHA256SUMS", "apollo-server --session NAME server", "apollo --session NAME server stop"):
+                self.assertIn(cmd, text, name)
+        fork = (PROJECT_ROOT / "AGENTS.md").read_text(encoding="utf-8").split("## Apollo fork", 1)[1].split("## Universal", 1)[0]
+        self.assertIn("--bin apollo --bin apollo-server", fork)
+
     def test_agents_and_contributing_make_wiki_the_docs_source(self) -> None:
         agents = " ".join((PROJECT_ROOT / "AGENTS.md").read_text(encoding="utf-8").split())
         for phrase in ("is the only documentation source", "overwritten by the next publish",

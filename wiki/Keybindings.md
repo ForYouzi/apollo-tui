@@ -6,6 +6,8 @@
 
 apollo uses herdr's keybindings: they live in the `[keys]` table of herdr's `config.toml`. The prefix is `ctrl+b` when `keys.prefix` is unset or invalid. The reference config, [tests/fixtures/dot_configs_herdr.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_herdr.toml), sets `prefix = "ctrl+q"`.
 
+The shortcuts below are for Apollo 0.1.1. The earlier `apollo-v0.1.0-preview.1` predates them; check your build with `apollo --version`.
+
 In apollo, press the prefix, then `F10`, to open the global menu even with the sidebar hidden. Use the arrow keys to select, `Enter` to open, or `Esc` to close. Choose `what's new` to read release notes when the server provides them (`update ready` when an update is available). If your config already binds `prefix+F10`, that binding wins. Without the prefix, `F10` keeps its normal behavior.
 
 With the prefix, `F7` opens the focused workspace menu, `F8` the focused tab menu, and `F9` the focused pane menu. They are the same menus as right-click: use `Up` or `Down` to choose, `Enter` to activate, and `Esc` to cancel. A configured binding takes precedence over any of these shortcuts.
@@ -15,6 +17,18 @@ To move the focused workspace one place earlier or later without switching focus
 With the desktop sidebar expanded, press the prefix, then `Ctrl+Left` or `Ctrl+Right` to make it one column narrower or wider. `prefix+Ctrl+Home` restores the configured width. `prefix+F6` switches agent ordering between grouped and priority, unless the server supplies a custom agent view. These controls also work with mouse capture off. Configured bindings take precedence.
 
 To hide or show one machine’s workspaces without switching machines, open the navigator (default `prefix+g`) with the desktop sidebar expanded. Select the machine header with `Up` or `Down` and press `Space`. The navigator closes and focus stays in your original pane. In the search field, `Space` still types a space.
+
+In the navigator, `Enter` opens the highlighted row after Apollo has drawn it. If you move and press `Enter` before the highlight moves on screen, wait for the highlight, then press `Enter` again. If the selected machine reconnects, use an arrow key or change your search to choose a pane or workspace again. Press `Enter` once the result is highlighted.
+
+Press `prefix+w` to select a tree row. `Up` and `Down` preview without changing server focus. `Left` folds a branch and `Right` expands it; `h` and `l` keep their pane-focus bindings. `>` marks the preview and `*` marks server focus. Press `Enter` after the preview is drawn to focus that workspace or agent. Inside the tree selector, bare `r` renames the selected workspace on the active machine without switching focus. Outside the selector, the default `prefix+r` opens pane resize mode. Workspace commands such as `W` (rename), `D` (close), and `Shift+N` (new workspace) use that displayed workspace, including through confirmation. On a verified Local connection, `r` on an agent renames that agent without focusing its pane. Switch machines before acting on a workspace on another machine. Pane commands require the focused context. If a selected row disappears, use `Up` or `Down` to choose a nearby row and wait for its highlight before pressing `Enter`. `Esc` or the prefix cancels. On a small screen or with a compact or hidden sidebar, selection is temporary and does not change your sidebar preference.
+
+## Command palette
+
+Press `prefix+p` to search by command, group, or shortcut. Words can be in any order; case does not matter. Select with `Up` / `Down` or `Ctrl+p` / `Ctrl+n`, then press `Enter` or click the displayed row. `Esc` clears the query first and closes the palette when the query is empty. Actions use the usual prompts and confirmations. Recent commands belong to the endpoint and its current server boot.
+
+With the default tab bindings, Apollo uses `prefix+Left` for the previous tab and `prefix+Right` or `prefix+n` for the next. Explicit remaps, disabled tab bindings, and occupied arrow shortcuts take precedence. Stock herdr keeps `prefix+p` for the previous tab. Set `command_palette_key` in `[apollo.ui]` to move or disable the palette.
+
+Use `prefix+a` if unoccupied, or select `Rename agent` in the palette, to [rename the focused Local agent](Usage#agent-names). Set `rename_agent_key` to change the chord; an empty string leaves only the palette entry.
 
 ## Copy mode
 
@@ -26,10 +40,91 @@ With `apollo --remote <host>`, `--remote-keybindings local` (the default) keeps 
 
 ## Binding table
 
-This table is generated from apollo's key catalog; do not edit it by hand.
+The table lists the built-in `[keys]` settings and their defaults. A dash means unbound. Your own bindings and custom commands can differ: open keybinding help (default `prefix+?`) to look them up. The Apollo-specific shortcuts described above are not `[keys]` settings.
+
+The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. For example, `tabs = "ctrl"` binds `ctrl+1` through `ctrl+9` directly instead of the default `prefix+1..9`. For new configs, prefer `switch_tab`, `switch_workspace`, and `focus_agent` in `[keys]`.
 
 <!-- BEGIN GENERATED: keybindings -->
-| Action | Keys |
-| --- | --- |
-| _generated by the keybindings test (sub-project A)_ | |
+| Group / availability | Action | Effective Apollo default |
+| --- | --- | --- |
+| Agents | `focus_agent` | — |
+| Agents | `next_agent` | — |
+| Agents | `previous_agent` | — |
+| Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
+| Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
+| Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
+| Apollo (copy mode, visible link) | `copy_link` | `o` |
+| Apollo (expanded desktop sidebar) | `sidebar_narrower` | `prefix+ctrl+left` |
+| Apollo (expanded desktop sidebar) | `sidebar_wider` | `prefix+ctrl+right` |
+| Apollo (expanded sidebar, no custom agent view) | `agent_order` | `prefix+f6` |
+| Apollo (focused pane) | `pane_menu` | `prefix+f9` |
+| Apollo (focused tab) | `tab_menu` | `prefix+f8` |
+| Apollo (focused workspace) | `workspace_menu` | `prefix+f7` |
+| Apollo (global menu, server release notes) | `whats_new` | `Enter` |
+| Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
+| Apollo (navigator machine header) | `machine_fold` | `Space` |
+| Apollo (prefix mode) | `command_palette` | `prefix+p` |
+| Apollo (tree selector) | `tree_expand` | `Right` |
+| Apollo (tree selector) | `tree_fold` | `Left` |
+| Apollo (verified Local agent) | `rename_agent` | `prefix+a` |
+| Global | `detach` | `prefix+q` |
+| Global | `help` | `prefix+?` |
+| Global | `open_notification_target` | `prefix+o` |
+| Global | `prefix` | `ctrl+b` |
+| Global | `reload_config` | `prefix+shift+r` |
+| Global | `settings` | `prefix+s` |
+| Legacy indexed | `indexed.agents` | — |
+| Legacy indexed | `indexed.tabs` | — |
+| Legacy indexed | `indexed.workspaces` | — |
+| Navigation | `goto` | `prefix+g` |
+| Navigation | `navigate_pane_down` | `j` |
+| Navigation | `navigate_pane_left` | `h` |
+| Navigation | `navigate_pane_right` | `l` |
+| Navigation | `navigate_pane_up` | `k` |
+| Navigation | `navigate_workspace_down` | `down` |
+| Navigation | `navigate_workspace_up` | `up` |
+| Navigation | `workspace_picker` | `prefix+w` |
+| Panes | `clear_pane` | — |
+| Panes | `close_pane` | `prefix+x` |
+| Panes | `copy_mode` | `prefix+[` |
+| Panes | `cycle_pane_next` | `prefix+tab` |
+| Panes | `cycle_pane_previous` | `prefix+shift+tab` |
+| Panes | `edit_scrollback` | `prefix+e` |
+| Panes | `focus_pane_down` | `prefix+j` |
+| Panes | `focus_pane_left` | `prefix+h` |
+| Panes | `focus_pane_right` | `prefix+l` |
+| Panes | `focus_pane_up` | `prefix+k` |
+| Panes | `last_pane` | — |
+| Panes | `rename_pane` | `prefix+shift+p` |
+| Panes | `resize_mode` | `prefix+r` |
+| Panes | `resize_pane_down` | — |
+| Panes | `resize_pane_left` | — |
+| Panes | `resize_pane_right` | — |
+| Panes | `resize_pane_up` | — |
+| Panes | `split_horizontal` | `prefix+-` |
+| Panes | `split_vertical` | `prefix+v` |
+| Panes | `swap_pane_down` | `prefix+shift+j` |
+| Panes | `swap_pane_left` | `prefix+shift+h` |
+| Panes | `swap_pane_right` | `prefix+shift+l` |
+| Panes | `swap_pane_up` | `prefix+shift+k` |
+| Panes | `zoom` | `prefix+z` |
+| Remote | `remote_image_paste` | `ctrl+v` |
+| Sidebar | `toggle_sidebar` | `prefix+b` |
+| Tabs | `close_tab` | `prefix+shift+x` |
+| Tabs | `move_tab_next` | — |
+| Tabs | `move_tab_previous` | — |
+| Tabs | `new_tab` | `prefix+c` |
+| Tabs | `next_tab` | `prefix+n` / `prefix+right` |
+| Tabs | `previous_tab` | `prefix+left` |
+| Tabs | `rename_tab` | `prefix+shift+t` |
+| Tabs | `switch_tab` | `prefix+1..9` |
+| Workspaces | `close_workspace` | `prefix+shift+d` |
+| Workspaces | `new_workspace` | `prefix+shift+n` |
+| Workspaces | `new_worktree` | `prefix+shift+g` |
+| Workspaces | `next_workspace` | — |
+| Workspaces | `open_worktree` | — |
+| Workspaces | `previous_workspace` | — |
+| Workspaces | `remove_worktree` | — |
+| Workspaces | `rename_workspace` | `prefix+shift+w` |
+| Workspaces | `switch_workspace` | — |
 <!-- END GENERATED: keybindings -->

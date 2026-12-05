@@ -107,6 +107,9 @@ impl PendingEndpointActivation {
             source,
             source_available,
             target: target_lease,
+            navigator_scoped: false,
+            tree_guard: None,
+            palette_command: None,
             focus,
             host_focused: shell.host_focus_baseline(),
             resize,
@@ -219,6 +222,13 @@ impl PendingEndpointActivation {
             .then_some(&self.source.endpoint_id)
     }
 
+    pub(crate) fn accepts_target_stamp(
+        &self,
+        stamp: &crate::client::shell::NavigatorStamp,
+    ) -> bool {
+        self.target.boot_id == stamp.boot_id && self.target.generation == stamp.generation
+    }
+
     pub(crate) fn can_retarget(&self, endpoint_id: &ClientEndpointId) -> bool {
         self.target.endpoint_id == *endpoint_id
             && self.successor.is_none()
@@ -235,9 +245,11 @@ impl PendingEndpointActivation {
         &mut self,
         endpoint_id: ClientEndpointId,
         target: Option<crate::client::shell::ClientEndpointFocusTarget>,
+        expected: Option<crate::client::shell::NavigatorStamp>,
         endpoints: &mut EndpointRegistry,
     ) -> ActivationRollback {
         self.successor = Some(EndpointActivationIntent {
+            expected,
             endpoint_id,
             target,
         });
@@ -344,6 +356,7 @@ impl PendingEndpointActivation {
             request_id,
             data,
             endpoints,
+            None,
         )
     }
 
@@ -355,6 +368,7 @@ impl PendingEndpointActivation {
         request_id: &str,
         data: &[u8],
         endpoints: &mut EndpointRegistry,
+        shell: Option<&crate::client::shell::ClientShellState>,
     ) -> SurfaceActivationProgress {
         if !self.accepts_response(endpoint_id, generation, boot_id, request_id) {
             return SurfaceActivationProgress::Stale;
@@ -371,6 +385,19 @@ impl PendingEndpointActivation {
                 };
             }
         };
+        if matches!(
+            self.phase,
+            ActivationPhase::ReleasingSource { .. } | ActivationPhase::ActivatingTarget { .. }
+        ) && self.tree_guard.as_ref().is_some_and(|stamp| {
+            !shell.is_some_and(|s| {
+                s.navigator_activation_current(&self.target.endpoint_id, self.focus.as_ref(), stamp)
+            })
+        }) {
+            return SurfaceActivationProgress::Rejected {
+                message: "Tree target changed during activation".into(),
+                source_release_rejected: false,
+            };
+        }
         match &mut self.phase {
             ActivationPhase::ReleasingSource { .. } => {
                 if let Err(message) = surface_set_revision(&result, false) {
@@ -812,6 +839,32 @@ impl PendingEndpointActivation {
         error: String,
         source_release_rejected: bool,
     ) -> ActivationRollback {
+        if self.navigator_scoped
+            && !endpoints.accepts(&self.target.endpoint_id, self.target.generation)
+        {
+            // Its old transport is gone; neither a target release nor its retry may touch the replacement.
+            if self.target.endpoint_id == self.source.endpoint_id
+                || !self.source_available
+                || !endpoints.accepts(&self.source.endpoint_id, self.source.generation)
+            {
+                return ActivationRollback::Unavailable(error);
+            }
+            let restoring_source = match &self.phase {
+                ActivationPhase::RestoringSource { .. } => true,
+                ActivationPhase::SynchronizingPresentation { completion, .. }
+                | ActivationPhase::AwaitingPresentationEffects { completion, .. } => {
+                    matches!(
+                        completion.as_ref(),
+                        ActivationCompletion::RestoredSource { .. }
+                    )
+                }
+                _ => false,
+            };
+            if !restoring_source {
+                let id = self.target.endpoint_id.clone();
+                return self.endpoint_disconnected(endpoints, &id, error);
+            }
+        }
         self.rollback_error = Some(error.clone());
         if matches!(self.phase, ActivationPhase::ReleasingSource { .. }) && source_release_rejected
         {
@@ -915,6 +968,19 @@ impl PendingEndpointActivation {
             ..
         } = &self.phase
         {
+            if matches!(**completion, ActivationCompletion::Activated) {
+                if let (Some(command), Some(target)) =
+                    (self.palette_command.take(), self.focus.as_ref())
+                {
+                    shell.record_activation_success(
+                        command,
+                        &self.target.endpoint_id,
+                        target,
+                        &self.target.boot_id,
+                        self.target.generation,
+                    );
+                }
+            }
             return Ok((**completion).clone());
         }
 
@@ -983,6 +1049,11 @@ impl PendingEndpointActivation {
         endpoints: &mut EndpointRegistry,
         resize: crate::protocol::ClientMessage,
     ) -> Result<(), String> {
+        if self.navigator_scoped
+            && !endpoints.accepts(&self.target.endpoint_id, self.target.generation)
+        {
+            return Err("navigator target reconnected".into());
+        }
         let request_id = format!("client-shell-surface:{}:on", self.epoch);
         self.deadline = Instant::now() + ACTIVATION_TIMEOUT;
         // A transport may fail after writing any baseline or surface message. Enter the target
@@ -1092,6 +1163,11 @@ impl PendingEndpointActivation {
     }
 
     fn send_latest_focus(&mut self, endpoints: &mut EndpointRegistry) -> Result<(), String> {
+        if self.navigator_scoped
+            && !endpoints.accepts(&self.target.endpoint_id, self.target.generation)
+        {
+            return Err("navigator target reconnected".into());
+        }
         let desired = self.focus.clone();
         let Some(desired) = desired else {
             if let ActivationPhase::ActivatingTarget {
