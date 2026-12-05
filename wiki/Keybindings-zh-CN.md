@@ -6,7 +6,7 @@
 
 apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[keys]` 表里。`keys.prefix` 未设置或无效时，前缀键是 `ctrl+b`。参考配置 [tests/fixtures/dot_configs_herdr.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_herdr.toml) 设置了 `prefix = "ctrl+q"`。
 
-以下快捷键适用于 Apollo 0.1.1；早期的 `apollo-v0.1.0-preview.1` 尚不包含这些功能。可用 `apollo --version` 查看构建版本。
+以下快捷键从 Apollo 0.1.1 起可用；早期的 `apollo-v0.1.0-preview.1` 尚不包含这些功能。可用 `apollo --version` 查看构建版本。
 
 在 apollo 中，先按前缀键，再按 `F10`，即可打开全局菜单，即使侧边栏已隐藏也可以。用方向键选择，按 `Enter` 打开，按 `Esc` 关闭。服务器提供发行说明时，选择 `what's new` 即可查看；有更新时该项显示为 `update ready`。如果配置已绑定 `prefix+F10`，则优先使用配置中的操作。单独按 `F10` 不受影响。
 

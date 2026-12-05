@@ -55,7 +55,7 @@ Remote endpoints link URLs only, and so do local panes labelled or titled like `
 
 `host_hyperlinks` decides when links reach your terminal: `without_mouse_capture` (the default, as in stock herdr) sends them only while mouse capture is off; `always` sends them with mouse capture on too.
 
-In Apollo 0.1.1, you can open a web link without the mouse in [copy mode](Keybindings#copy-mode). As with Ctrl-click, the server can handle the link through an installed plugin. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
+Starting with Apollo 0.1.1, you can open a web link without the mouse in [copy mode](Keybindings#copy-mode). As with Ctrl-click, the server can handle the link through an installed plugin. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
 
 ## Folder reporting
 

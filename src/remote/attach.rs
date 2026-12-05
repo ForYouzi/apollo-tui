@@ -5366,9 +5366,17 @@ mod tests {
             .stderr(Stdio::null());
         crate::platform::configure_background_command(&mut launcher);
         let mut launcher = launcher.spawn().expect("launch Windows bridge command");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // A loaded runner may take longer than the exit deadline to start nested
+        // PowerShell processes. Only time the bridge exit once the application
+        // has spawned its descendant; a launcher waiting for it must still fail.
+        let mut deadline = Instant::now() + Duration::from_secs(60);
+        let mut ready = false;
         let status = loop {
             let status = launcher.try_wait().expect("poll bridge launcher");
+            if !ready && pid_file.is_file() {
+                ready = true;
+                deadline = Instant::now() + Duration::from_secs(10);
+            }
             if status.is_some() || Instant::now() >= deadline {
                 break status;
             }
@@ -5385,7 +5393,9 @@ mod tests {
         // Clean up the launcher before a missing PID can fail the test.
         let descendant = fs::read_to_string(&pid_file);
         let _ = fs::remove_file(pid_file);
-        let descendant = descendant.expect("descendant PID");
+        let descendant = descendant.unwrap_or_else(|err| {
+            panic!("bridge application did not publish the descendant PID (launcher: {status:?}): {err}")
+        });
         let descendant = descendant.trim().parse::<u32>().expect("numeric PID");
         let mut cleanup = Command::new("powershell.exe");
         cleanup

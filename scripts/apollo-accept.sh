@@ -703,7 +703,7 @@ check_tree_agent_rename() {
             if [ -n "$name" ]; then tm send-keys -t "$SESSION:tree" -l "$name" || return 1; fi
             tm send-keys -t "$SESSION:tree" Enter || return 1
             label=${name:-pi}
-            wait_for tree-observer "│[^│]* $label +blocked" 8 || return 1
+            wait_for tree-observer "│.* $label +blocked[[:space:]]*$" 8 || return 1
             (set -o pipefail; "$run" "$STOCK_REAL" agent get "$child" | "$PYTHON_BIN" -I -c '
 import json,sys
 a=json.load(sys.stdin)["result"]["agent"]

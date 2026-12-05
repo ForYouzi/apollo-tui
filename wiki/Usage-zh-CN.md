@@ -55,7 +55,7 @@
 
 `host_hyperlinks` 决定链接何时交给你的终端：`without_mouse_capture`（默认，与原版 herdr 相同）只在鼠标捕获关闭时发送；`always` 在开着鼠标捕获时也发送。
 
-在 Apollo 0.1.1 中，无需鼠标即可在[复制模式](Keybindings-zh-CN#复制模式)中打开网页链接。与 Ctrl 点击相同，服务器可以通过已安装的插件处理链接；否则 Apollo 只将 HTTP 或 HTTPS 链接交给本机浏览器，不会用这种方式打开文件路径。
+从 Apollo 0.1.1 起，无需鼠标即可在[复制模式](Keybindings-zh-CN#复制模式)中打开网页链接。与 Ctrl 点击相同，服务器可以通过已安装的插件处理链接；否则 Apollo 只将 HTTP 或 HTTPS 链接交给本机浏览器，不会用这种方式打开文件路径。
 
 ## 目录报告
 
