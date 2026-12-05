@@ -113,7 +113,7 @@ fn apollo_version_names_herdr_base_and_commit() {
     let output = run(env!("CARGO_BIN_EXE_apollo"), &root, &["--version"]);
     let stdout = String::from_utf8(output.stdout).expect("utf-8 version");
     let pattern =
-        regex::Regex::new(r"^apollo 0\.1\.1 \(herdr 0\.9\.5 [0-9a-f]{7,12}\)\n$").unwrap();
+        regex::Regex::new(r"^apollo 0\.1\.2 \(herdr 0\.9\.5 [0-9a-f]{7,12}\)\n$").unwrap();
     assert!(pattern.is_match(&stdout), "{stdout:?}");
     let _ = std::fs::remove_dir_all(root);
 }

@@ -24,6 +24,27 @@
   <sub><b>一行 tmux 风格的标签栏。</b>左侧是会话标签，每个标签页带智能体图标和 <code>#n</code>，右侧是时钟。</sub>
 </p>
 
+## 快速开始
+
+从 [v0.1.2 发行页](https://github.com/ForYouzi/apollo-tui/releases/tag/v0.1.2)下载 `SHA256SUMS` 和**一个**适合本机的 zip，放进新的空目录。Apple 芯片选 `macos-aarch64`，Intel Mac 选 `macos-x86_64`，Linux 选 `linux-aarch64` 或 `linux-x86_64`。在该目录打开终端：
+
+```sh
+dest="$HOME/.local/opt/apollo-0.1.2"
+shasum -a 256 -c SHA256SUMS --ignore-missing &&
+  mkdir -p "$HOME/.local/opt" && mkdir "$dest" &&
+  unzip apollo-0.1.2-*.zip -d "$dest" &&
+  "$dest/apollo" --version && "$dest/apollo-server" --version
+```
+
+只有所选 zip 显示 `OK`，且两个程序均显示 `0.1.2` 和相同的提交号时才继续。Linux 如未安装 `shasum`，可改用 `sha256sum --ignore-missing -c SHA256SUMS`。然后启动 Apollo：
+
+```sh
+export PATH="$HOME/.local/opt/apollo-0.1.2:$PATH"
+apollo
+```
+
+将 `export` 行加入 shell 配置文件，以便新终端也能找到 Apollo。已有兼容服务器时会直接连接，不会替换它；否则启动同目录的配套服务器。要使用尚未运行的新会话，先运行 `apollo-server --session NAME server`，再在另一终端运行 `apollo --session NAME`。仅安装客户端或回滚请见[安装指南](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN)。
+
 ## 为什么选择 Apollo TUI
 
 - **还是你的 herdr，换上 tmux 外观。** 可继续使用原版 herdr 0.9.5，也可选择本机的 `apollo-server`，在重启后按条件恢复智能体名称。客户端兼容两者。
@@ -50,13 +71,9 @@
   </tr>
 </table>
 
-## 开始使用
+## 配置
 
-1. 从同一个[发行版本](https://github.com/ForYouzi/apollo-tui/releases)下载适合本机的 zip 和 `SHA256SUMS`。在下载目录运行 `shasum -a 256 -c SHA256SUMS --ignore-missing`。**只有所选 zip 显示 `OK` 才能解压。** 解压到新的空目录，不要覆盖运行中的程序。
-2. 要安装配套程序，将此目录加入 `PATH`，让 `apollo` 和 `apollo-server` 留在同一目录。`apollo --version` 和 `apollo-server --version` 的输出应只有程序名不同。若只安装客户端，把 `apollo` 单独放到另一个目录，并在 `PATH` 中保留原版 herdr 0.9.5，用于本地自动启动。
-3. 运行 `apollo`。有兼容的监听服务时直接连接，不会替换它。没有时，优先启动配套服务器；**只有同目录下没有配套程序**才会回退到 `herdr server`。要明确为尚未运行的会话选择配套服务器，先运行 `apollo-server --session NAME server`，再到另一终端运行 `apollo --session NAME`。`apollo --remote <host>` 仍使用原版 herdr，不会上传配套服务器。
-
-然后在 `~/.config/herdr/config.toml` 里加一个 `[apollo.ui]` 表：
+可选：在 `~/.config/herdr/config.toml` 里加一个 `[apollo.ui]` 表：
 
 ```toml
 [apollo.ui]

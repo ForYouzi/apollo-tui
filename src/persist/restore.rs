@@ -647,6 +647,10 @@ fn restore_tab(
         let handoff_agent_state = imported_runtime
             .as_ref()
             .and_then(|imported| imported.state.agent_state.clone());
+        #[cfg(unix)]
+        let handoff_program_status = imported_runtime
+            .as_ref()
+            .and_then(|imported| imported.state.program_status.clone());
         let pending_native_agent_restore = if was_imported {
             None
         } else {
@@ -798,6 +802,12 @@ fn restore_tab(
                 #[cfg(unix)]
                 if let Some(agent_state) = handoff_agent_state {
                     terminal.restore_handoff_agent_state(agent_state);
+                }
+                #[cfg(unix)]
+                if let Some(program_status) =
+                    handoff_program_status.filter(|_| crate::brand::IS_APOLLO_SERVER)
+                {
+                    terminal.restore_handoff_program_status(program_status);
                 }
                 panes.insert(*id, PaneState::new(terminal_id.clone()));
                 terminal_runtimes.insert(terminal_id, runtime);

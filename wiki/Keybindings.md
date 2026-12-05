@@ -6,7 +6,7 @@
 
 apollo uses herdr's keybindings: they live in the `[keys]` table of herdr's `config.toml`. The prefix is `ctrl+b` when `keys.prefix` is unset or invalid. The reference config, [tests/fixtures/dot_configs_herdr.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_herdr.toml), sets `prefix = "ctrl+q"`.
 
-The shortcuts below are for Apollo 0.1.1. The earlier `apollo-v0.1.0-preview.1` predates them; check your build with `apollo --version`.
+The shortcuts below are available starting with Apollo 0.1.1. The earlier `apollo-v0.1.0-preview.1` predates them; check your build with `apollo --version`.
 
 In apollo, press the prefix, then `F10`, to open the global menu even with the sidebar hidden. Use the arrow keys to select, `Enter` to open, or `Esc` to close. Choose `what's new` to read release notes when the server provides them (`update ready` when an update is available). If your config already binds `prefix+F10`, that binding wins. Without the prefix, `F10` keeps its normal behavior.
 

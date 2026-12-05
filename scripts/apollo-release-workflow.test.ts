@@ -20,7 +20,7 @@ const step = (job: string, id: string): any => {
 const platforms = ["macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64"];
 const roles = ["apollo", "apollo-server"];
 const sha = "0123456789abcdef0123456789abcdef01234567";
-const line = (role: string) => `${role} 0.1.1 (herdr 0.9.5 ${sha.slice(0, 12)})`;
+const line = (role: string) => `${role} 0.1.2 (herdr 0.9.5 ${sha.slice(0, 12)})`;
 const record = (role: string) => `\0APOLLO_IDENTITY=${line(role)}\0`;
 const zips = (version: string) => platforms.map((name) => `apollo-${version}-${name}.zip`);
 
@@ -99,9 +99,9 @@ const versionStep = (env: Record<string, string>, brand = "0.1.0") =>
   });
 
 describe("apollo release workflow", () => {
-  test("fires on apollo-v* tags and a dry-run dispatch; no other workflow fires on a tag", () => {
+  test("fires on Apollo tags, the exact short v0.1.2 tag and a dry-run dispatch; no other workflow fires on a tag", () => {
     expect(Object.keys(workflow.on).sort()).toEqual(["push", "workflow_dispatch"]);
-    expect(workflow.on.push).toEqual({ tags: ["apollo-v*"] });
+    expect(workflow.on.push).toEqual({ tags: ["apollo-v*", "v0.1.2"] });
     const dryRun = workflow.on.workflow_dispatch.inputs.dry_run;
     expect([dryRun.type, dryRun.default]).toEqual(["boolean", true]);
     const tagged = readdirSync(new URL("../.github/workflows/", import.meta.url))
@@ -159,9 +159,9 @@ esac
     });
   });
 
-  test("the tag regex accepts apollo-vX.Y.Z and -preview.N only", () => {
+  test("the normalized tag regex accepts apollo-vX.Y.Z and -preview.N only", () => {
     const script = step("checks", "version").run;
-    const match = script.match(/"\$GITHUB_REF_NAME" =~ (\S+)/);
+    const match = script.match(/"\$tag" =~ (\S+)/);
     expect(match?.[1]).toBe("^apollo-v([0-9]+\\.[0-9]+\\.[0-9]+)(-preview\\.[0-9]+)?$");
     const regex = new RegExp(match![1]);
     for (const good of ["apollo-v0.1.0-preview.1", "apollo-v0.1.0", "apollo-v0.1.0-preview.12"]) {
@@ -182,6 +182,11 @@ esac
       expect(versionStep(push(bad)).ok, bad).toBe(false);
     }
     expect(versionStep(push("apollo-v0.2.0"), "0.2.0").ok).toBe(true);
+    const short = { ...push("v0.1.2"), GITHUB_REPOSITORY: "ForYouzi/apollo-tui" };
+    expect(versionStep(short, "0.1.2").output).toBe("version=0.1.2\ntag=v0.1.2\ndry_run=false\n");
+    expect(versionStep(short, "0.1.3").ok).toBe(false);
+    expect(versionStep({ ...short, GITHUB_REPOSITORY: "herdrdev/herdr" }, "0.1.2").ok).toBe(false);
+    expect(versionStep({ ...short, GITHUB_REF_NAME: "v0.1.3" }, "0.1.3").ok).toBe(false);
     const dispatch = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF_NAME: "master", DRY_RUN_INPUT: "true" };
     expect(versionStep(dispatch).output).toBe("version=0.1.0-dryrun\ntag=\ndry_run=true\n");
     // Real releases only come from a tag push.
@@ -327,14 +332,14 @@ esac
       const rejected = (rows: object[], why: string) => expect(attempt(rows), why).not.toBe(0);
       rejected([{ ...stock, server: companion.server }, { ...companion, server: stock.server }], "swapped servers");
       rejected([stock, { ...companion, writer: companion.writer.replace(sha.slice(0, 12), sha.slice(0, 8)), server: companion.server.replace(sha.slice(0, 12), sha.slice(0, 8)) }], "different matching writer");
-      for (const bad of ["unrelated", "herdr 0.9.5-extra", "apollo-server 0.1.1 (herdr 0.9.5 0123456789ab)"])
+      for (const bad of ["unrelated", "herdr 0.9.5-extra", "apollo-server 0.1.2 (herdr 0.9.5 0123456789ab)"])
         rejected([{ ...stock, server: bad }, companion], "invalid stock runtime");
-      for (const change of [["0.1.1", "0.1.x"], ["0.1.1", "0.1.1-preview.1"], ["0.9.5", "0.9.50"], ["apollo ", "xapollo "], [")", ")\n"],
+      for (const change of [["0.1.2", "0.1.x"], ["0.1.2", "0.1.2-preview.1"], ["0.9.5", "0.9.50"], ["apollo ", "xapollo "], [")", ")\n"],
         [sha.slice(0, 12), ""], [sha.slice(0, 12), sha.slice(0, 6)], [sha.slice(0, 12), sha.slice(0, 13)], [sha.slice(0, 12), "deadbeef"]]) {
         const writer = stock.writer.replace(change[0], change[1]);
         rejected([{ ...stock, writer }, { ...companion, writer, server: writer.replace("apollo ", "apollo-server ") }], writer);
       }
-      for (const server of [stock.server, stock.writer, companion.server.replace("0.1.1", "0.1.0"), companion.server.replace("0.9.5", "0.9.6"), companion.server.replace(sha.slice(0, 12), "deadbeef")])
+      for (const server of [stock.server, stock.writer, companion.server.replace("0.1.2", "0.1.0"), companion.server.replace("0.9.5", "0.9.6"), companion.server.replace(sha.slice(0, 12), "deadbeef")])
         rejected([stock, { ...companion, server }], "wrong companion identity");
       for (const [index, row] of [stock, companion].entries()) {
         const mutate = (fields: object) => rejected(index === 0 ? [{ ...stock, ...fields }, companion] : [stock, { ...companion, ...fields }], `${row.runtime}: ${JSON.stringify(fields)}`);
@@ -387,7 +392,7 @@ esac
       for (const role of roles) {
         const good = line(role) + "\n";
         expect(attempt(role, good)).toBe(0);
-        for (const bad of [line(roles.find(r => r !== role)!) + "\n", good.replace("0.1.1", "0.1.0"), good.replace("0.9.5", "0.9.50"), good.replace(sha.slice(0, 12), "deadbeefdead"), good + "\n", "herdr 0.9.5\n"])
+        for (const bad of [line(roles.find(r => r !== role)!) + "\n", good.replace("0.1.2", "0.1.0"), good.replace("0.9.5", "0.9.50"), good.replace(sha.slice(0, 12), "deadbeefdead"), good + "\n", "herdr 0.9.5\n"])
           expect(attempt(role, bad), role + ": " + bad).not.toBe(0);
         expect(attempt(role, good, 1)).not.toBe(0);
         expect(attempt(role, good, 0, sha.slice(0, 12))).not.toBe(0);
@@ -406,9 +411,9 @@ esac
   test.skipIf(process.platform === "win32")("only the two top-level role binaries are zipped", () => {
     withDir((dir) => {
       for (const bin of [...roles, "herdr"]) writeFileSync(join(dir, bin), "bin\n", { mode: 0o755 });
-      const result = run(step("build", "package").run, dir, { VERSION: "0.1.1", PLATFORM: "linux-x86_64" });
+      const result = run(step("build", "package").run, dir, { VERSION: "0.1.2", PLATFORM: "linux-x86_64" });
       expect(result.status, result.stderr).toBe(0);
-      const list = spawnSync("unzip", ["-Z1", join(dir, "apollo-0.1.1-linux-x86_64.zip")], { encoding: "utf8" });
+      const list = spawnSync("unzip", ["-Z1", join(dir, "apollo-0.1.2-linux-x86_64.zip")], { encoding: "utf8" });
       expect(list.stdout.trim().split("\n").sort()).toEqual(roles);
     });
     const upload = jobs.build.steps.find((s: any) => s.uses?.startsWith("actions/upload-artifact@"));
@@ -446,7 +451,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     withDir((dir) => {
       const dist = join(dir, "dist");
       mkdirSync(dist);
-      const version = "0.1.1-dryrun";
+      const version = "0.1.2-dryrun";
       const env = { VERSION: version, GITHUB_SHA: sha, BUNDLE_DIR: dist };
       const contents = step("publish", "contents").run;
       expect(contents).toBe(step("dry-run-bundle", "contents").run);
@@ -479,7 +484,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
           changed({1: 0o120777}, "symlink");
           for (const arch of [...platforms.filter(p => p !== platform), "universal", "text"])
             changed({2: arch}, arch);
-          for (const bad of [record(roles[1-i]), record(role).replace("0.1.1", "0.1.0"), record(role).replace("0.9.5", "0.9.50"), record(role).replace(sha.slice(0, 12), "deadbeefdead"), record(role) + record(role), record(role) + "APOLLO_IDENTITY=\0", record(role).slice(1), record(role).slice(0, -1), record(role).slice(0, -1) + "\nextra\0", line(role).split(" ").join("\0")])
+          for (const bad of [record(roles[1-i]), record(role).replace("0.1.2", "0.1.0"), record(role).replace("0.9.5", "0.9.50"), record(role).replace(sha.slice(0, 12), "deadbeefdead"), record(role) + record(role), record(role) + "APOLLO_IDENTITY=\0", record(role).slice(1), record(role).slice(0, -1), record(role).slice(0, -1) + "\nextra\0", line(role).split(" ").join("\0")])
             changed({3: bad}, JSON.stringify(bad));
         }
         reject([...good, ["extra", 0o100755, platform, ""]], "extra");
@@ -516,8 +521,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
   test.skipIf(process.platform === "win32")("--prerelease is added only for -preview. tags", () => {
     const release = step("publish", "release");
     expect(release.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
-    for (const [version, prerelease] of [["0.1.0-preview.1", true], ["0.1.0", false]] as const) withDir((dir) => {
-        const tag = `apollo-v${version}`;
+    for (const [tag, version, prerelease] of [["apollo-v0.1.0-preview.1", "0.1.0-preview.1", true], ["apollo-v0.1.0", "0.1.0", false], ["v0.1.2", "0.1.2", false]] as const) withDir((dir) => {
         const fx = tagFixture(dir, tag, true);
         writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n`, { mode: 0o755 });
         const result = spawnSync("bash", ["-c", `set -euo pipefail\n${release.run}`], {
@@ -622,7 +626,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
 
   test("release notes describe the four verified paired downloads and milestone controls", () => {
     const notes = readFileSync(new URL("../.github/apollo-release-notes.md", import.meta.url), "utf8");
-    for (const token of [...zips("0.1.1"), "apollo-server", "SHA256SUMS", "prefix+p", "prefix+w", "prefix+a", "sidebar_side", "prefix+?", "F10", "Shift+Down", "Ctrl+Home", "copy mode"]) expect(notes).toContain(token);
+    for (const token of [...zips("0.1.2"), "apollo-server", "SHA256SUMS", "prefix+p", "prefix+w", "prefix+a", "sidebar_side", "prefix+?", "F10", "Shift+Down", "Ctrl+Home", "copy mode"]) expect(notes).toContain(token);
   });
 
   test.skipIf(process.platform === "win32")("notes come from .github/apollo-release-notes.md, else a short default", () => {

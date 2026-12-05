@@ -1,4 +1,8 @@
-## What's in apollo 0.1.1
+## What's in apollo 0.1.2
+
+This patch release keeps the client and companion on the herdr 0.9.5 protocol. In `apollo-server`, programs can now report working, idle or blocked status through OSC 7501; these reports do not by themselves restore saved agent names. The companion also recognizes current Copilot CLI working and permission prompts. Stock herdr installations and SSH endpoints are unchanged.
+
+This release separates PowerShell startup from the exit deadline in the Windows bridge test; the bridge itself is unchanged. The rename acceptance test now recognizes the displayed agent name under the C locale as well as UTF-8. The keyboard and sidebar features below shipped in [v0.1.1](https://github.com/ForYouzi/apollo-tui/releases/tag/apollo-v0.1.1).
 
 Use the keyboard to open menus, rearrange workspaces, adjust the sidebar, and open web links. These are client-side shortcuts; they work with stock herdr 0.9.5. The default prefix is `Ctrl+B`. Where a shortcut starts with the prefix, press and release the prefix, then press the listed key. Your configured bindings take precedence over the new prefix shortcuts.
 
@@ -25,6 +29,6 @@ The [English wiki](https://github.com/ForYouzi/apollo-tui/wiki/Home) and [简体
 
 ## Install or update
 
-Use the zip for your machine: `apollo-0.1.1-macos-aarch64.zip`, `apollo-0.1.1-macos-x86_64.zip`, `apollo-0.1.1-linux-aarch64.zip`, or `apollo-0.1.1-linux-x86_64.zip`. Download `SHA256SUMS` alongside the zip and run `shasum -a 256 -c SHA256SUMS --ignore-missing`; confirm that your chosen zip reports `OK` before extracting it. Extract into a new empty directory, not over a running executable. Each zip contains both `apollo` and `apollo-server`. Keep them side by side and run `apollo --version` and `apollo-server --version`: both should report 0.1.1, base herdr 0.9.5 and the same release commit.
+Use the zip for your machine: `apollo-0.1.2-macos-aarch64.zip`, `apollo-0.1.2-macos-x86_64.zip`, `apollo-0.1.2-linux-aarch64.zip`, or `apollo-0.1.2-linux-x86_64.zip`. Download `SHA256SUMS` alongside the zip and run `shasum -a 256 -c SHA256SUMS --ignore-missing`; confirm that your chosen zip reports `OK` before extracting it. Extract into a new empty directory, not over a running executable. Each zip contains both `apollo` and `apollo-server`. Keep them side by side and run `apollo --version` and `apollo-server --version`: both should report 0.1.2, base herdr 0.9.5 and the same release commit.
 
 A client-only install still works: install just `apollo` in a separate directory and keep stock herdr 0.9.5 on `PATH` for local autostart. Existing compatible listeners remain in place. Only a missing sibling falls back to stock; `--remote` never deploys the companion. Neither binary self-updates. To switch an existing session, follow the [backup and rollback instructions](https://github.com/ForYouzi/apollo-tui/wiki/Install#switch-or-roll-back) first: stopping the named server ends live pane processes, and a stock save may discard optional v3 alias evidence.
