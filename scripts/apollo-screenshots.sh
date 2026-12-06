@@ -1,17 +1,18 @@
 #!/bin/bash
-# Real screenshots of the apollo client attached to a stock herdr server.
+# Real screenshots of the local Apollo pair and a stock herdr SSH fixture.
 #
 #   scripts/apollo-screenshots.sh <apollo> [stock=/opt/homebrew/bin/herdr]
 #   scripts/apollo-screenshots.sh --privacy-check <dir>
 #
-# Everything runs under one fresh root $T (see apollo-env.sh): the stock
+# Everything runs under one fresh root $T (see apollo-env.sh): the local
 # server, an isolated tmux server at $T/tmux.sock with one 160x40 pane per
 # client, a demo git project in the isolated HOME ($T/home/apollo-demo), a
 # fake `claude` on PATH, a fake `ssh` and a fake remote HOME ($T/rhome). The
 # user and host on every screen are `demo` and `apollo`/`demo-host`.
 #
 # Scenes, each a `capture-pane -p -e` to $T/out/<name>.ansi: hero, prefix,
-# links, split, zoom, remote. Each is rendered to SVG by apollo-ansi-to-svg.py
+# workspace-tree, command-palette, shortcut-help, navigator, links, split, zoom,
+# remote. Each is rendered to SVG by apollo-ansi-to-svg.py
 # (links twice: `links` underlines the cells inside OSC 8 links, which the
 # capture keeps; `links-plain` does not). The privacy gate then checks every
 # .ansi and .svg; only when it passes are the SVGs turned into PNGs with
@@ -97,7 +98,13 @@ APOLLO=$1
 STOCK=${2:-/opt/homebrew/bin/herdr}
 [ -x "$APOLLO" ] || die "not executable: $APOLLO"
 [ -x "$STOCK" ] || die "not executable: $STOCK"
-APOLLO=$(cd "$(dirname "$APOLLO")" && pwd -P)/$(basename "$APOLLO")
+[ -n "$PYTHON_BIN" ] || die "python3 not found"
+APOLLO=$("$PYTHON_BIN" -I -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$APOLLO") || die "cannot resolve apollo"
+COMPANION=$(dirname "$APOLLO")/apollo-server
+[ -x "$COMPANION" ] || die "install the matching apollo-server beside apollo to capture live status"
+version=$("$APOLLO" --version) && [[ "$version" == apollo\ * ]] &&
+    [ "$("$COMPANION" --version)" = "apollo-server ${version#apollo }" ] || die "Apollo pair does not match"
+printf 'capturing %s\n' "$version"
 STOCK_REAL=$(cd "$(dirname "$STOCK")" && pwd -P)/$(basename "$STOCK")
 FIXTURE=$REPO/tests/fixtures/dot_configs_herdr.toml
 SHOTS_DIR=$REPO/assets/screenshots
@@ -105,7 +112,6 @@ RENDER=$HERE/apollo-ansi-to-svg.py
 [ -f "$FIXTURE" ] || die "missing fixture: $FIXTURE"
 grep -qx 'onboarding = false' "$FIXTURE" || die "fixture lacks onboarding = false"
 [ -n "$TMUX_BIN" ] || die "tmux not found"
-[ -n "$PYTHON_BIN" ] || die "python3 not found"
 RSVG=$(command -v rsvg-convert) || die "rsvg-convert not found"
 
 # --- isolated world under $T --------------------------------------------------
@@ -124,7 +130,7 @@ for d in "$DEMO/src" "$T/fakebin" "$T/rbin" "$T/work" "$OUT" \
 done
 chmod 700 "$RHOME/run"
 for f in "$AE_CONFIG" "$AE_HOME/.shrc" "$AE_HOME/.gitconfig" "$RHOME/.shrc" \
-    "$RHOME/.config/herdr/config.toml" "$T/bin/isolated" "$T/bin/claude" \
+    "$RHOME/.config/herdr/config.toml" "$T/bin/isolated" "$T/bin/claude" "$T/bin/review-demo" \
     "$T/fakebin/ssh" "$T/bin/herdr" "$T/rbin/herdr"; do
     guard_path "$f"
 done
@@ -214,12 +220,16 @@ printf '# web-api\n' >"$RHOME/web-api/README.md"
 printf 'fn main() {}\n' >"$RHOME/web-api/src/main.rs"
 printf '[package]\nname = "web-api"\n' >"$RHOME/web-api/Cargo.toml"
 
-# A fake agent: `claude` on PATH draws a plausible idle transcript and waits.
+# Demo programs report their status through the same OSC channel as real agents.
 cat >"$T/bin/claude" <<'EOF'
 #!/bin/sh
 o='\033[38;2;215;119;87m' g='\033[38;2;184;187;38m' d='\033[38;2;146;131;116m'
 b='\033[1m' r='\033[0m'
-printf '\033[H\033[2J'
+# Idle under its own title until a line arrives, then works on the task.
+printf '\033]0;Claude Code\007\033]7501;state=idle:app=claude-code\007'
+printf 'Demo agent fixture: idle. Waiting for input.\n'
+IFS= read -r _ || exit 1
+printf '\033]0;Checking CLI help\007\033]7501;state=working:app=claude-code\007\033[H\033[2J'
 printf "$o"' ╭──────────────────────────────────────────────────────────────╮'"$r"'\n'
 printf "$o"' │'"$r"' '"$o"'✻'"$r"' Welcome to '"$b"'Claude Code'"$r"'!                                    '"$o"'│'"$r"'\n'
 printf "$o"' │'"$r"'                                                              '"$o"'│'"$r"'\n'
@@ -237,14 +247,21 @@ printf "$d"'   ⎿  Wrote 2 lines to src/flags.rs'"$r"'\n\n'
 printf "$g"' ●'"$r"' '"$b"'Bash'"$r"'(cargo test)\n'
 printf "$d"'   ⎿  test result: ok. 1 passed; 0 failed; 0 ignored'"$r"'\n\n'
 printf ' ● Added --verbose to src/main.rs and kept the flag name in src/flags.rs.\n'
-printf '   The tests pass. Want me to document it in README.md?\n\n'
-printf "$d"' ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮'"$r"'\n'
-printf "$d"' │'"$r"' > '"$d"'                                                                                                                   │'"$r"'\n'
-printf "$d"' ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯'"$r"'\n'
+printf '   Checking the CLI help against README.md...\n\n'
+printf "$d"' ╭────────────────────────────────────────────────────────────────────────────────────────╮'"$r"'\n'
+printf "$d"' │'"$r"' > '"$d"'                                                                                     │'"$r"'\n'
+printf "$d"' ╰────────────────────────────────────────────────────────────────────────────────────────╯'"$r"'\n'
 printf "$d"'   ? for shortcuts'"$r"'\n'
 while :; do sleep 60; done
 EOF
-chmod 755 "$T/bin/claude"
+cat >"$T/bin/review-demo" <<'EOF'
+#!/bin/sh
+printf '\033]0;Review changes\007\033]7501;state=idle:app=pi\007Review is idle.\n'
+IFS= read -r _ || exit 1
+printf '\033]7501;state=blocked:app=pi\007Review ready. Waiting for approval.\n'
+exec sleep 600
+EOF
+chmod 755 "$T/bin/claude" "$T/bin/review-demo"
 
 # `isolated CMD...` runs CMD under exactly the isolated env, with the fake
 # user, the resolved HOME and the prompt file.
@@ -276,6 +293,7 @@ while [ \$# -gt 0 ]; do
         *) host=\$1; shift; break ;;
     esac
 done
+if [ "\$host" = offline-host ]; then echo 'ssh: connection refused' >&2; exit 255; fi
 [ "\$host" = demo-host ] || { echo "fake ssh: unknown host \$host" >&2; exit 255; }
 [ -z "\$query" ] || exit 0
 [ \$# -gt 0 ] || { echo "fake ssh: no remote command" >&2; exit 255; }
@@ -335,6 +353,14 @@ wait_for() {
     done
     return 1
 }
+wait_agent() {
+    local deadline=$(($(date +%s) + 10))
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        [ "$(hcli agent get "$1" 2>/dev/null | jget result.agent.agent_status 2>/dev/null)" = "$2" ] && return 0
+        sleep 0.2
+    done
+    return 1
+}
 window() {
     local name=$1 cmd="$T/bin/isolated" a pid
     shift
@@ -357,7 +383,7 @@ scene_failed() {
     die "$2: $(cap "$1" | grep -v '^ *$' | tail -n 4 | tr '\n' '|' | cut -c1-400)"
 }
 shoot() {
-    tm capture-pane -p -e -t "$SESSION:$1" >"$OUT/$2.ansi" || die "capture $2 failed"
+    tm capture-pane -p -e -N -t "$SESSION:$1" >"$OUT/$2.ansi" || die "capture $2 failed"
     echo "captured $2"
 }
 note() { printf 'note: %s\n' "$*" | sanitize; }
@@ -367,15 +393,15 @@ tm new-session -d -s "$SESSION" -n idle -x 160 -y 40 "/bin/sh -c 'while :; do sl
 apollo_record_pid "$(tm display-message -p -t "$SESSION:idle" '#{pid}' 2>/dev/null)"
 tm set-option -g status off >/dev/null 2>&1
 
-# --- stock server, apollo window ----------------------------------------------
-(cd "$T/work" && exec "$T/bin/isolated" "$STOCK_REAL" server) \
+# --- companion server, apollo window ----------------------------------------------
+(cd "$T/work" && exec "$T/bin/isolated" "$COMPANION" server) \
     </dev/null >"$T/server.out" 2>&1 &
 apollo_record_pid "$!"
 for _ in $(seq 1 100); do
     [ -S "$AE_RUNTIME_DIR/herdr-client.sock" ] && break
     sleep 0.1
 done
-[ -S "$AE_RUNTIME_DIR/herdr-client.sock" ] || die "stock server did not come up"
+[ -S "$AE_RUNTIME_DIR/herdr-client.sock" ] || die "companion server did not come up"
 window ui "$APOLLO"
 wait_for ui ' #1 ' 20 || die "apollo drew no tab row"
 
@@ -395,25 +421,28 @@ P3=$(printf '%s' "$created" | jget result.root_pane.pane_id)
 
 hcli pane wait-output "$P1" --match 'demo@apollo' --timeout 10000 >/dev/null
 hcli pane run "$P1" claude >/dev/null
+wait_agent "$P1" idle || die "first agent did not report idle"
+hcli agent rename "$P1" test >/dev/null || die "could not name idle agent"
+hcli tab focus "$T1" >/dev/null || die "could not focus idle agent"
+prefix ui b
+wait_for ui '│ Input goes to' 8 || scene_failed ui "focus pin did not open"
+wait_for ui '│.* test +○ idle *$' 8 || scene_failed ui "focused idle agent missing"
+wait_for ui '│.* / Claude Code' 5 || scene_failed ui "idle pane title missing"
+wait_for ui 'No other live agents' 5 || scene_failed ui "single agent was counted twice"
+shoot ui focus-single
+hcli pane send-keys "$P1" enter >/dev/null || die "could not start demo work"
 hcli pane wait-output "$P1" --match '? for shortcuts' --timeout 10000 >/dev/null ||
     die "fake claude drew nothing"
-AGENT=
-for _ in $(seq 1 50); do
-    AGENT=$(hcli agent list | "$PYTHON_BIN" -I -c '
-import json, sys
-pane = sys.argv[1]
-for a in json.load(sys.stdin)["result"]["agents"]:
-    if a["pane_id"] == pane:
-        print(a["agent"], a["agent_status"])
-' "$P1")
-    [ -n "$AGENT" ] && break
-    sleep 0.2
-done
-if [ -n "$AGENT" ]; then
-    note "stock detection marks the fake claude as an agent: $AGENT"
-else
-    note "stock detection did NOT mark the fake claude as an agent"
-fi
+wait_agent "$P1" working || die "demo agent did not report working"
+hcli agent rename "$P1" builder >/dev/null || die "could not name builder"
+review=$(hcli workspace create --label release-review --cwd "$DEMO_REAL" --no-focus) || die "could not create review workspace"
+REVIEW_WS=$(printf '%s' "$review" | jget result.workspace.workspace_id) || die "missing review workspace"
+review_pane=$(printf '%s' "$review" | jget result.root_pane.pane_id) || die "no review pane"
+hcli pane wait-output "$review_pane" --match 'demo@apollo' --timeout 10000 >/dev/null || die "review shell not ready"
+hcli pane run "$review_pane" review-demo >/dev/null || die "could not start review fixture"
+wait_agent "$review_pane" idle || die "review fixture did not report idle"
+hcli agent rename "$review_pane" reviewer >/dev/null || die "could not name reviewer"
+hcli tab rename "$T2" changes >/dev/null || die "could not name changes tab"
 
 hcli pane wait-output "$P2" --match 'demo@apollo' --timeout 10000 >/dev/null
 hcli pane run "$P2" "echo 'Docs: https://github.com/ForYouzi/apollo-tui'" >/dev/null
@@ -428,10 +457,23 @@ hcli pane wait-output "$P2" --match 'no changes added' --timeout 10000 >/dev/nul
 hcli tab focus "$T1" >/dev/null
 sleep 1.5
 wait_for ui 'apollo-demo #1' 10 || die "no apollo-demo #1 tab"
-prefix ui b
-wait_for ui '│ spaces +grouped *$' 5 || scene_failed ui "right-hand workspace tree did not open"
-wait_for ui '│[^│]*claude[[:space:]]*$' 5 || scene_failed ui "hero tree has no agent row"
+wait_for ui '│ Other agents +1 *$' 5 || scene_failed ui "index count does not match"
+wait_for ui '│.* builder +● working *$' 5 || scene_failed ui "working builder is not pinned"
+wait_for ui '│.* reviewer +○ idle *$' 5 || scene_failed ui "idle reviewer missing"
+shoot ui ledger-overview
+hcli pane send-keys "$review_pane" enter >/dev/null || die "could not advance reviewer"
+wait_agent "$review_pane" blocked || die "review fixture did not report blocked"
+wait_for ui '│.* reviewer +! blocked *$' 5 || scene_failed ui "missing blocked reviewer"
 shoot ui hero
+prefix ui Down
+wait_for ui '│> *reviewer +! blocked *$' 5 || scene_failed ui "reviewer not previewed in index"
+wait_for ui '│ ▎ builder +● working *$' 5 || scene_failed ui "preview moved input focus"
+shoot ui focus-preview
+hcli workspace focus "$REVIEW_WS" >/dev/null || die "cannot focus blocked reviewer"
+wait_for ui '│ ▎ reviewer +! blocked *$' 5 || scene_failed ui "blocked reviewer is not pinned"
+shoot ui focus-blocked
+hcli workspace focus "$WS" >/dev/null || die "could not return to builder"
+wait_for ui '│ ▎ builder +● working *$' 5 || scene_failed ui "builder not focused"
 prefix ui
 wait_for ui 'PREFIX' 3 || scene_failed ui "prefix mode drew no PREFIX pill"
 shoot ui prefix
@@ -445,6 +487,56 @@ shoot ui links
 links=$(grep -o $'\e]8;[^;\e]*;[^\e]' "$OUT/links.ansi" | wc -l | tr -d ' ')
 note "links capture holds $links OSC 8 link(s)"
 [ "$links" -gt 0 ] || die "links capture holds no OSC 8 link"
+
+hcli tab focus "$T1" >/dev/null || die "could not focus builder before browsing"
+wait_for ui '│ ▎ builder +● working *$' 5 || scene_failed ui "builder is not the input pane"
+prefix ui w
+wait_for ui '│>.*apollo-demo' 5 || scene_failed ui "workspace selection is not visible"
+tm send-keys -t "$SESSION:ui" Down
+wait_for ui '│>.*builder' 5 || scene_failed ui "builder is not selected"
+shoot ui workspace-tree
+tm send-keys -t "$SESSION:ui" Down
+wait_for ui '│>.*release-review' 5 || scene_failed ui "review workspace not selected"
+tm send-keys -t "$SESSION:ui" Left
+wait_for ui 'release-review.*1·blocked' 5 || scene_failed ui "folded review lost its urgency"
+prefix ui
+wait_for ui '│ Other agents +1 *$' 5 || scene_failed ui "folded index lost a live agent"
+wait_for ui 'release-review.*1·blocked' 5 || scene_failed ui "folded index lost hidden urgency"
+shoot ui ledger-folded
+prefix ui w
+wait_for ui '│>.*apollo-demo' 5 || scene_failed ui "workspace picker did not return"
+tm send-keys -t "$SESSION:ui" Down Down
+wait_for ui '│>.*release-review' 5 || scene_failed ui "folded workspace not selected"
+tm send-keys -t "$SESSION:ui" Right
+wait_for ui '│.* reviewer +blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
+prefix ui
+wait_for ui '│ Other agents +1 *$' 5 || scene_failed ui "tree selection did not close"
+
+prefix ui p
+wait_for ui 'Command palette' 5 || scene_failed ui "command palette did not open"
+tm send-keys -t "$SESSION:ui" -l rename
+wait_for ui '[Rr]ename workspace' 5 || scene_failed ui "workspace rename action not visible"
+wait_for ui '[Rr]ename tab' 5 || scene_failed ui "tab rename action not visible"
+shoot ui command-palette
+tm send-keys -t "$SESSION:ui" Escape
+sleep 0.3
+tm send-keys -t "$SESSION:ui" Escape
+sleep 0.3
+
+prefix ui '?'
+wait_for ui 'prefix mode' 5 || scene_failed ui "keybinding help did not open"
+wait_for ui 'press / to filter' 5 || scene_failed ui "keybinding search hint not visible"
+shoot ui shortcut-help
+tm send-keys -t "$SESSION:ui" Escape
+sleep 0.3
+
+prefix ui g
+wait_for ui ' Go to ' 5 || scene_failed ui "navigator did not open"
+tm send-keys -t "$SESSION:ui" -l '/changes'
+wait_for ui " / changes / $P2([[:space:]│]|$)" 5 || scene_failed ui "changes pane detail not visible"
+shoot ui navigator
+tm send-keys -t "$SESSION:ui" Enter
+wait_for ui 'no changes added' 5 || scene_failed ui "navigator did not return to the changes tab"
 
 # --- 4 split, 5 zoom ---------------------------------------------------------------
 hcli tab focus "$T3" >/dev/null
@@ -469,14 +561,50 @@ tm send-keys -t "$SESSION:remote" "cd web-api && ls && echo 'Remote panes link U
 sleep 2.5
 shoot remote remote
 
+hcli workspace rename "$WS" "Command line tooling / release validation workspace" >/dev/null || die "could not set long workspace name"
+hcli agent rename "$P1" integration-builder-release-abc >/dev/null || die "could not set long agent name"
+hcli tab focus "$T1" >/dev/null || die "could not focus long agent"
+wait_for ui '│ ▎ integration-.*… +● working *$' 5 || scene_failed ui "long label did not preserve state"
+shoot ui ledger-long-names
+hcli workspace rename "$WS" apollo-demo >/dev/null || die "could not restore workspace label"
+hcli agent rename "$P1" builder >/dev/null || die "could not restore builder name"
+
+for appdir in herdr herdr-dev; do
+    catalog="$AE_STATE_HOME/$appdir/client/endpoints.json"
+    guard_path "$catalog"
+    [ ! -e "$catalog" ] || die "unexpected fixture catalog"
+    printf '%s\n' '{"version":1,"ssh":[{"id":"0123456789abcdef0123456789abcdef","label":"Build host","target":"offline-host","session":"default","enabled":true}]}' >"$catalog"
+done
+wait_for ui 'Build host.*reconnecting' 16 || scene_failed ui "fixture did not enter reconnecting state"
+wait_for ui 'no live agent data' 5 || scene_failed ui "missing unavailable data indicator"
+shoot ui ledger-reconnecting
+
 # --- render, gate, write PNGs -------------------------------------------------------
-for name in hero prefix links split zoom remote; do
+for name in hero prefix links workspace-tree command-palette shortcut-help navigator split zoom remote ledger-overview ledger-folded ledger-long-names ledger-reconnecting focus-single focus-preview focus-blocked; do
     flag=
     [ "$name" = links ] && flag=--underline-links
     "$PYTHON_BIN" -I "$RENDER" "$OUT/$name.ansi" "$OUT/$name.svg" $flag || die "render $name failed"
 done
 "$PYTHON_BIN" -I "$RENDER" "$OUT/links.ansi" "$OUT/links-plain.svg" || die "render links-plain failed"
 privacy_check "$OUT" || exit 1
+"$PYTHON_BIN" -I - "$OUT" "$RENDER" <<'PYCOLORS' || die "focus gallery failed ANSI style verification"
+import pathlib, runpy, sys
+parse = runpy.run_path(sys.argv[2])["parse_line"]
+for scene, prefix, name, word in [("focus-single", " ▎", "test", "idle"), ("ledger-overview", " ▎", "builder", "working"), ("focus-preview", ">", "reviewer", "blocked"), ("focus-blocked", " ▎", "reviewer", "blocked"), ("ledger-long-names", " ▎", "integration-", "working")]:
+    for line in pathlib.Path(sys.argv[1], scene + ".ansi").read_text().splitlines():
+        cells = [c for c in parse(line) if c.col >= 120]
+        text = "".join(c.char for c in cells)
+        if not (text.startswith("│" + prefix) and name in text and text.rstrip().endswith(word)):
+            continue
+        identity, state = cells[text.index(name)], cells[text.rindex(word)]
+        if not (identity.fg and state.fg and identity.bg and identity.fg != state.fg and state.bold and (prefix == ">" or identity.bold)):
+            raise SystemExit(scene + ": focus name or status styling missing")
+        print(f"{scene}: {name} {identity.fg}, {word} {state.fg}, background {state.bg}")
+        break
+    else:
+        raise SystemExit(scene + ": expected styled row missing at 40 columns")
+PYCOLORS
+apollo_sentinel_check >/dev/null || die "screenshot session modified the outer sentinel"
 mkdir -p "$SHOTS_DIR"
 for svg in "$OUT"/*.svg; do
     name=$(basename "$svg" .svg)

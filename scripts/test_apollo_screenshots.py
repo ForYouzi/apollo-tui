@@ -32,6 +32,19 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
         ]
         self.assertEqual(offenders, [])
 
+    def test_gallery_keeps_prior_scenes_and_adds_focus_scenes(self) -> None:
+        loop = next(
+            line for _, line in code_lines(SHOTS) if line.startswith("for name in ")
+        )
+        rendered = set(loop.split(" in ", 1)[1].split(";", 1)[0].split())
+        expected = {
+            "hero", "prefix", "links", "workspace-tree", "command-palette",
+            "shortcut-help", "navigator", "split", "zoom", "remote",
+            "ledger-overview", "ledger-folded", "ledger-long-names",
+            "ledger-reconnecting", "focus-single", "focus-preview", "focus-blocked",
+        }
+        self.assertEqual(rendered, expected)
+
     def test_script_never_names_the_real_herdr_config(self) -> None:
         offenders = [
             f"{number}: {line.strip()}"

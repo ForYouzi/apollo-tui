@@ -654,7 +654,11 @@ impl ClientShellState {
             && (boot_changed
                 || self.endpoints[index].snapshot_generation != generation
                 || previous.is_none_or(|p| {
-                    p.workspaces != snapshot.workspaces
+                    p.focused_pane_id != snapshot.focused_pane_id
+                        || p.focused_tab_id != snapshot.focused_tab_id
+                        || p.focused_workspace_id != snapshot.focused_workspace_id
+                        || p.panes != snapshot.panes
+                        || p.workspaces != snapshot.workspaces
                         || p.tabs != snapshot.tabs
                         || p.agents != snapshot.agents
                         || p.agent_order != snapshot.agent_order

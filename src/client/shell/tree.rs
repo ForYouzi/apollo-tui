@@ -108,6 +108,13 @@ fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
     matches.next().is_none().then_some(first)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BranchGuide {
+    Sibling,
+    Last,
+    Unattached,
+}
+
 pub(super) enum RowKind {
     Machine {
         index: usize,
@@ -120,6 +127,8 @@ pub(super) enum RowKind {
         git: String,
     },
     Agent {
+        guide: BranchGuide,
+        workspace: String,
         detail: String,
         age: Option<Age>,
     },
@@ -133,11 +142,96 @@ pub(super) struct TreeRow {
     pub(super) status: AgentStatus,
     pub(super) folded: Option<bool>,
 }
+pub(super) struct FocusPane {
+    pub id: Option<TreeId>,
+    pub name: String,
+    pub context: String,
+    pub workspace: TreeId,
+    pub workspace_width: u16,
+    pub status: Option<AgentStatus>,
+    pub age: Option<Age>,
+}
+
+impl FocusPane {
+    fn from_endpoint(endpoint: &ClientShellEndpoint, tree: &Tree) -> Option<Self> {
+        if endpoint.status != ClientEndpointStatus::Online {
+            return None;
+        }
+        let s = endpoint.snapshot.as_deref()?;
+        let pane_id = s.focused_pane_id.as_deref()?;
+        let pane = unique(s.panes.iter().filter(|p| p.pane_id == pane_id))?;
+        let tab = unique(s.tabs.iter().filter(|t| t.tab_id == pane.tab_id))?;
+        let ws = unique(
+            s.workspaces
+                .iter()
+                .filter(|w| w.workspace_id == pane.workspace_id),
+        )?;
+        if tab.workspace_id != ws.workspace_id
+            || s.focused_workspace_id.as_deref() != Some(&ws.workspace_id)
+            || s.focused_tab_id.as_deref() != Some(&tab.tab_id)
+        {
+            return None;
+        }
+        let mut agents = s.agents.iter().filter(|a| a.pane_id == pane_id);
+        let agent = agents.next();
+        if agents.next().is_some()
+            || agent.is_some_and(|a| a.tab_id != tab.tab_id || a.workspace_id != ws.workspace_id)
+        {
+            return None;
+        }
+        let name = agent
+            .map(agent_label)
+            .unwrap_or_else(|| pane.label.as_deref().unwrap_or("Pane"));
+        let detail = agent
+            .and_then(|a| {
+                a.terminal_title_stripped
+                    .as_deref()
+                    .or(a.terminal_title.as_deref())
+            })
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&tab.label);
+        Some(Self {
+            id: agent.map(|a| TreeId::agent(endpoint, a)),
+            name: name.into(),
+            context: format!("{} / {detail}", ws.label),
+            workspace_width: render::display_width(&ws.label),
+            workspace: TreeId::new(
+                endpoint,
+                ClientNavigatorTarget::Workspace {
+                    endpoint_id: endpoint.endpoint_id.clone(),
+                    workspace_id: ws.workspace_id.clone(),
+                },
+            ),
+            status: agent.map(|a| a.agent_status),
+            age: agent.and_then(|_| tree.age(&endpoint.endpoint_id, pane_id)),
+        })
+    }
+}
+
+fn agent_label(a: &crate::protocol::ClientShellAgent) -> &str {
+    [
+        a.name.as_deref(),
+        a.display_agent.as_deref(),
+        a.agent.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|v| !v.trim().is_empty())
+    .unwrap_or("agent")
+}
+
 #[derive(Default)]
 pub(super) struct Tree {
     pub(super) highlights: tree_render::TreeHighlights,
     pub(super) rows: Vec<TreeRow>,
-    pub(super) heights: Vec<u16>,
+    heights: Vec<u16>,
+    compact_heights: Vec<u16>,
+    pub focus: Option<FocusPane>,
+    pub other_count: usize,
+    pub index: Vec<usize>,
+    index_heights: Vec<u16>,
+    index_compact: Vec<u16>,
+    pub(super) index_preview: Option<TreeId>,
     pub(super) selected: Option<TreeId>,
     pub(super) retired_at: Option<usize>,
     pub(super) hover: Option<TreeId>,
@@ -150,6 +244,23 @@ pub(super) struct Tree {
     pub(super) rebuilds: usize,
 }
 impl Tree {
+    pub(super) fn heights(&self, content_width: u16) -> &[u16] {
+        if content_width < 24 {
+            &self.compact_heights
+        } else {
+            &self.heights
+        }
+    }
+    pub(super) fn view_heights(&self, width: u16, index: bool) -> &[u16] {
+        if !index {
+            return self.heights(width);
+        }
+        if width < 24 {
+            &self.index_compact
+        } else {
+            &self.index_heights
+        }
+    }
     pub(super) fn age(&self, id: &ClientEndpointId, pane: &str) -> Option<Age> {
         self.times.get(id)?.get(pane)
     }
@@ -192,6 +303,8 @@ impl ClientShellState {
             .endpoints
             .iter()
             .find(|e| e.endpoint_id == self.active_endpoint_id);
+        let focus = active.and_then(|e| FocusPane::from_endpoint(e, &self.tree));
+        let mut other_count = 0;
         let view = aggregate_navigation::active_agent_view(active);
         let server_sorted = matches!(view,Some(Ok(Some(v))) if !v.sort.is_empty());
         let legacy = !matches!(view, Some(Ok(_)));
@@ -215,6 +328,13 @@ impl ClientShellState {
             &self.active_endpoint_id,
             AgentPanelSortConfig::Spaces,
         ) {
+            if row.endpoint.stale() {
+                continue;
+            }
+            let is_focus = row.endpoint.endpoint_id == &self.active_endpoint_id
+                && focus.as_ref().and_then(|p| p.id.as_ref()).is_some()
+                && row.endpoint.snapshot.focused_pane_id.as_deref() == Some(&row.agent.pane_id);
+            other_count += usize::from(!is_focus);
             let (count, highest) = &mut machine_totals[row.endpoint.endpoint_index];
             *count += 1;
             if status_priority(row.agent.agent_status) > status_priority(*highest) {
@@ -253,6 +373,7 @@ impl ClientShellState {
         let empty = HashSet::new();
         let mut rows = Vec::new();
         let mut heights = Vec::new();
+        let mut compact_heights = Vec::new();
         for (i, e) in self.endpoints.iter().enumerate() {
             let id = &e.endpoint_id;
             let active = id == &self.active_endpoint_id;
@@ -277,13 +398,16 @@ impl ClientShellState {
                     status: highest,
                     folded: (e.status == ClientEndpointStatus::Online).then_some(machine_fold),
                 });
-                heights.push(
-                    if machine_fold && e.status == ClientEndpointStatus::Online && count > 0 {
+                let lines =
+                    if (machine_fold && e.status == ClientEndpointStatus::Online && count > 0)
+                        || e.status == ClientEndpointStatus::Reconnecting
+                    {
                         2
                     } else {
                         1
-                    },
-                );
+                    };
+                heights.push(lines);
+                compact_heights.push(lines);
             }
             let Some(s) = e
                 .snapshot
@@ -308,11 +432,14 @@ impl ClientShellState {
                     status: agent.agent_status,
                     folded: None,
                     kind: RowKind::Agent {
+                        guide: BranchGuide::Unattached,
+                        workspace: "missing workspace".into(),
                         detail: "missing workspace".into(),
                         age: None,
                     },
                 });
                 heights.push(2);
+                compact_heights.push(2);
             }
             let groups = self.collapsed_groups_for_endpoint(id).unwrap_or(&empty);
             let tabs = s
@@ -399,7 +526,6 @@ impl ClientShellState {
                         let _ = write!(git, " ↓{behind}");
                     }
                 }
-                let lines = if git.trim().is_empty() { 1 } else { 2 };
                 rows.push(TreeRow {
                     id: target,
                     label: label.into(),
@@ -414,21 +540,15 @@ impl ClientShellState {
                     },
                     status,
                 });
-                heights.push(lines);
+                heights.push(1);
+                compact_heights.push(1);
                 if fold || parent_folded {
                     continue;
                 }
-                for row in agents {
+                let child_count = agents.len();
+                for (child, row) in agents.into_iter().enumerate() {
                     let a = row.agent;
-                    let label = [
-                        a.name.as_deref(),
-                        a.display_agent.as_deref(),
-                        a.agent.as_deref(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .find(|v| !v.trim().is_empty())
-                    .unwrap_or("agent");
+                    let name = agent_label(a);
                     let detail = [
                         a.terminal_title_stripped.as_deref(),
                         a.terminal_title.as_deref(),
@@ -440,17 +560,24 @@ impl ClientShellState {
                     .unwrap_or("");
                     rows.push(TreeRow {
                         id: TreeId::agent(e, a),
-                        label: label.into(),
+                        label: name.into(),
                         depth: depth + 1,
                         focused: active && a.focused,
                         status: a.agent_status,
                         folded: None,
                         kind: RowKind::Agent {
+                            guide: if child + 1 == child_count {
+                                BranchGuide::Last
+                            } else {
+                                BranchGuide::Sibling
+                            },
+                            workspace: label.into(),
                             detail: detail.into(),
                             age: self.tree.age(id, &a.pane_id),
                         },
                     });
                     heights.push(2);
+                    compact_heights.push(1);
                 }
             }
         }
@@ -463,8 +590,33 @@ impl ClientShellState {
                 }
             }
         }
+        self.tree.focus = focus;
+        self.tree.other_count = other_count;
+        self.tree.index.clear();
+        self.tree.index_heights.clear();
+        self.tree.index_compact.clear();
+        for (i, row) in rows.iter().enumerate() {
+            if self.tree.focus.as_ref().and_then(|f| f.id.as_ref()) == Some(&row.id) {
+                continue;
+            }
+            if matches!(row.kind, RowKind::Workspace { .. }) && row.folded != Some(true) {
+                continue;
+            }
+            self.tree.index.push(i);
+            self.tree.index_heights.push(heights[i]);
+            self.tree.index_compact.push(compact_heights[i]);
+        }
+        if self
+            .tree
+            .index_preview
+            .as_ref()
+            .is_some_and(|id| !self.tree.index.iter().any(|&i| &rows[i].id == id))
+        {
+            self.tree.index_preview = None;
+        }
         self.tree.rows = rows;
         self.tree.heights = heights;
+        self.tree.compact_heights = compact_heights;
         if self.tree.selected.is_some() {
             self.reveal_navigation_workspace = true;
         }

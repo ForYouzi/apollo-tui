@@ -10,7 +10,9 @@ const COLS: u16 = 106;
 const ROWS: u16 = 24;
 
 fn stock_geometry() -> Config {
-    crate::config::config_with_apollo_for_test("[apollo.ui]\nsidebar_side='left'")
+    crate::config::config_with_apollo_for_test(
+        "[ui]\nsidebar_width=26\n[apollo.ui]\nsidebar_side='left'",
+    )
 }
 
 /// Every cell of every row as `symbol|fg|bg|modifier` (colors and modifier in hex).
@@ -284,7 +286,7 @@ fn unset_keys_match_v095_host_bytes() {
 fn dot_configs_apollo_only() -> Config {
     Config {
         apollo: super::tab_look::dot_configs_config().apollo,
-        ..Config::default()
+        ..stock_geometry()
     }
 }
 

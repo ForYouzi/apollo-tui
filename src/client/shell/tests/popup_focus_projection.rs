@@ -155,6 +155,7 @@ fn non_overlay_ctrl_v_is_forwarded_to_the_focused_pane() {
 fn desktop_composition_keeps_shell_outside_origin_relative_surface() {
     for apollo in [false, true] {
         let config = ClientShellConfig::from_config_for(&Config::default(), apollo);
+        let pane_x = if apollo { 0 } else { config.sidebar_width };
         let mut state = ClientShellState::new(config);
         state.set_snapshot(Box::new(snapshot()));
         state.set_pane_surface(surface());
@@ -179,7 +180,7 @@ fn desktop_composition_keeps_shell_outside_origin_relative_surface() {
         assert!(!text.contains("1 1"));
         assert_eq!(
             frame.cursor.as_ref().map(|cursor| (cursor.x, cursor.y)),
-            Some((if apollo { 1 } else { 27 }, 2))
+            Some((pane_x + 1, 2))
         );
     }
 }

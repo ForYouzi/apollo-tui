@@ -406,8 +406,8 @@ check_keyboard_link() {
 display_state() {
     local cols
     cols=$(tm display-message -p -t "$SESSION:$1" '#{pane_width}') || return 1
-    (set -o pipefail; cap "$1" | awk -F '│' -v cols="$cols" 'NF == 2 && $2 ~ /^ spaces +(grouped|priority) *$/ {
-        label=$2; sub(/^ spaces +/, "", label); sub(/ *$/, "", label); print cols-length($1) ":" label
+    (set -o pipefail; cap "$1" | awk -F '│' -v cols="$cols" 'NF == 2 && $2 ~ /^» new +workspaces +(grouped|priority) +menu *$/ {
+        label=$2; sub(/^» new +workspaces +/, "", label); sub(/ +menu *$/, "", label); print cols-length($1) ":" label
     }')
 }
 
@@ -609,15 +609,18 @@ fi
 # fixture labels in the right sidebar, not in the tab or pane.
 reorder_frame_matches() {
     (set -o pipefail; cap reorder | awk -F '│' -v want="$1" '
-        NF > 1 && match($NF, /order-[AB]/) {
-            seen = seen (seen ? "," : "") substr($NF, RSTART, RLENGTH)
+        NF > 1 {
+            if (!body) { if ($NF ~ /^ workspaces/) body = 1; next }
+            if (match($NF, /order-[AB]/)) {
+                seen = seen (seen ? "," : "") substr($NF, RSTART, RLENGTH)
+            }
         }
         END { exit seen != want }
     ')
 }
 
 wait_reorder() {
-    local run=$1 order=$2 deadline=$(($(date +%s) + 5))
+    local run=$1 order=$2 deadline=$(($(date +%s) + 5)) ok_frame=0
     while [ "$(date +%s)" -le "$deadline" ]; do
         if "$run" "$STOCK_REAL" workspace list | "$PYTHON_BIN" -I -c '
 import json, sys
@@ -625,7 +628,17 @@ rows = json.load(sys.stdin)["result"]["workspaces"]
 labels = [w["label"] for w in rows if w["label"] in ("order-A", "order-B")]
 focus = [w["label"] for w in rows if w["focused"]]
 sys.exit(labels != sys.argv[1].split(",") or focus != ["order-B"])
-' "$order" && reorder_frame_matches "$order"; then return 0; fi
+' "$order"; then
+            tm send-keys -t "$SESSION:reorder" C-b w || return 1
+            while [ "$(date +%s)" -le "$deadline" ]; do
+                if reorder_frame_matches "$order"; then ok_frame=1; break; fi
+                sleep 0.1
+            done
+            tm send-keys -t "$SESSION:reorder" Escape
+            wait_for reorder '│ Other agents' 5 || true
+            [ "$ok_frame" -eq 1 ] && return 0
+            return 1
+        fi
         sleep 0.1
     done
     return 1
@@ -703,7 +716,7 @@ check_tree_agent_rename() {
             if [ -n "$name" ]; then tm send-keys -t "$SESSION:tree" -l "$name" || return 1; fi
             tm send-keys -t "$SESSION:tree" Enter || return 1
             label=${name:-pi}
-            wait_for tree-observer "│.* $label +blocked[[:space:]]*$" 8 || return 1
+            wait_for tree-observer "│.* $label +! blocked[[:space:]]*$" 8 || return 1
             (set -o pipefail; "$run" "$STOCK_REAL" agent get "$child" | "$PYTHON_BIN" -I -c '
 import json,sys
 a=json.load(sys.stdin)["result"]["agent"]
@@ -756,12 +769,21 @@ check_workspace_tree() {
     fi
     other=$(set -o pipefail; "$run" "$STOCK_REAL" workspace create --label tree-beta --cwd "$T/work" --no-focus |
         "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["workspace"]["workspace_id"])') || { not_ok tree "$kind: second workspace fixture failed"; close_window tree; return; }
-    if ! wait_for tree 'tree-beta' 10 || ! wait_for tree 'ink-agent' 10 || ! (set -o pipefail; cap tree | awk -F '│' '
-        NF>1 {s=$NF; if(!a && index(s,"tree-alpha")) a=NR; if(!b && index(s,"tree-beta")) b=NR; if(!c && index(s,"ink-agent")) c=NR}
+    if ! wait_for tree 'ink-agent' 10; then
+        not_ok tree "$kind: agent did not appear in sidebar index"; close_window tree; return
+    fi
+    tm send-keys -t "$SESSION:tree" C-b w; wait_for tree '│>.*tree-alpha' 5 || { not_ok tree "$kind: no presented workspace preview"; close_window tree; return; }
+    if ! wait_for tree 'tree-beta' 10 || ! (set -o pipefail; cap tree | awk -F '│' '
+        NF>1 {
+            s=$NF
+            if (!body) { if (s ~ /^ workspaces/) body=1; next }
+            if (!a && index(s,"tree-alpha")) a=NR
+            if (!b && index(s,"tree-beta")) b=NR
+            if (!c && index(s,"ink-agent")) c=NR
+        }
         END {exit !(a && a<c && c<b)}'); then
         not_ok tree "$kind: agent not between its workspace and the next workspace"; close_window tree; return
     fi
-    tm send-keys -t "$SESSION:tree" C-b w; wait_for tree '│>.*tree-alpha' 5 || { not_ok tree "$kind: no presented workspace preview"; close_window tree; return; }
     tm send-keys -t "$SESSION:tree" Left
     if ! wait_for tree 'tree-alpha.*1·blocked' 5 || cap tree | grep -q 'ink-agent'; then
         not_ok tree "$kind: folding did not hide the agent and preserve its urgency"; close_window tree; return
@@ -857,7 +879,7 @@ PYRECENT
     close_window fold
     window fold "$APOLLO" || return 1
     # Remote metadata is visible before the restored endpoint accepts pane input.
-    wait_for fold '│ \*.*remote-reviewer' 30 &&
+    wait_for fold '│ ▎.*remote-reviewer' 30 &&
         round_trip fold palette-restart-ready >/dev/null &&
         remote_env_run "$STOCK_REAL" pane wait-output "$dest" --source visible --regex '(?m)^palette-restart-ready[ \t]*\r?$' --timeout 5000 >/dev/null ||
         { echo 'new client did not restore input to the original remote pane' >&2; return 1; }

@@ -260,6 +260,7 @@ pub(super) fn render_mode_bar(
 pub(super) struct ShellRenderState<'a> {
     pub(super) tree: &'a tree::Tree,
     pub(super) tree_selector: bool,
+    pub(super) input_to_pane: bool,
     pub(super) now: std::time::Instant,
     pub(super) machine_diagnostics: &'a super::machine_diagnostics::MachineDiagnostics,
     pub(super) endpoints: &'a [ClientShellEndpoint],
@@ -301,6 +302,7 @@ impl ShellRenderState<'_> {
             diagnostics: self.machine_diagnostics,
             active: snapshot,
             selecting: self.tree_selector,
+            input_to_pane: self.input_to_pane,
             reveal,
             now: self.now,
         }

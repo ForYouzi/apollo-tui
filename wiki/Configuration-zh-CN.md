@@ -27,6 +27,8 @@ bold = true
 
 `tab_style` 包含四个表：`active` `inactive` `activity` `bell`；胶囊标签的类型有 `session` `prefix` `datetime` `text` `zoom`。
 
+Apollo 的桌面侧栏展开时默认为 40 列，可在 18–48 列之间调整。可在 `[ui]` 中用 `sidebar_width`、`sidebar_min_width` 和 `sidebar_max_width` 覆盖这些值。已保存的手动宽度优先；按 `prefix+Ctrl+Home` 可恢复配置的宽度。原版 herdr 仍默认 26 列。
+
 ## 键
 
 | 键 | 取值 | 默认值 |

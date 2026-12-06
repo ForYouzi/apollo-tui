@@ -183,6 +183,7 @@ impl ClientShellState {
         let mut render_state = render::ShellRenderState {
             tree: &self.tree,
             tree_selector: self.tree_selecting(),
+            input_to_pane: false,
             now: self
                 .last_composed_at
                 .unwrap_or_else(std::time::Instant::now),
@@ -324,7 +325,9 @@ impl ClientShellState {
         self.selection_repaint_deadline = None;
         self.config.tab_look.local = self.panes_are_local();
         let session = self.active_session().to_owned();
-        if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
+        if self.last_composed_size != Some((cols, rows))
+            && (self.mode == ClientShellMode::Navigate || self.tree.index_preview.is_some())
+        {
             self.reveal_navigation_workspace = true;
             self.reveal_mobile_workspace = true;
         }
@@ -406,6 +409,10 @@ impl ClientShellState {
             render::ShellRenderState {
                 tree: &self.tree,
                 tree_selector: self.tree_selecting(),
+                input_to_pane: self.mode == ClientShellMode::Terminal
+                    && self.overlay.is_none()
+                    && !self.popup_pending
+                    && self.popup_terminal_id.is_none(),
                 now: self
                     .last_composed_at
                     .unwrap_or_else(std::time::Instant::now),
@@ -780,6 +787,7 @@ impl ClientShellState {
                     diagnostics: &self.machine_diagnostics,
                     active: Some(snapshot),
                     selecting: true,
+                    input_to_pane: false,
                     reveal: std::mem::take(&mut self.reveal_navigation_workspace),
                     now: self
                         .last_composed_at

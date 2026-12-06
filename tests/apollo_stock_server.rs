@@ -530,7 +530,9 @@ fn stock_server_accepts_apollo_client() {
 
     // The sidebar header means the client attached and drew a frame; the pane
     // shell may not draw its prompt until the first input.
-    let (attached, screen) = apollo.wait_for(Duration::from_secs(20), |s| s.contains("spaces"));
+    let (attached, screen) = apollo.wait_for(Duration::from_secs(20), |s| {
+        s.contains("Input goes to") && s.contains("Other agents")
+    });
     assert!(
         attached,
         "apollo never drew a frame:\n{}",
@@ -607,8 +609,7 @@ fn stock_server_shares_agent_rename_and_clear_with_attached_apollo() {
         let (found, screen) = client.wait_for(timeout, |s| {
             s.lines().any(|line| {
                 line.rsplit_once('│').is_some_and(|(_, sidebar)| {
-                    let mut fields = sidebar.split_whitespace().rev();
-                    fields.next() == Some(label) && fields.next() == Some("●")
+                    sidebar.split_whitespace().eq(["▎", label, "●", "working"])
                 })
             })
         });
@@ -632,7 +633,8 @@ fn stock_server_shares_agent_rename_and_clear_with_attached_apollo() {
     let mut editor = ApolloPty::spawn(&root);
     assert!(
         editor
-            .wait_for(Duration::from_secs(20), |s| s.contains("spaces"))
+            .wait_for(Duration::from_secs(20), |s| s.contains("Input goes to")
+                && s.contains("Other agents"))
             .0
     );
     for (input, label, name) in [
@@ -715,7 +717,9 @@ fn apollo_autostarts_stock_herdr() {
 /// as the pane shell may not read input until its prompt is up) until the
 /// output line shows.
 fn round_trips(apollo: &mut ApolloPty, word: &str) -> (bool, String) {
-    let (attached, screen) = apollo.wait_for(Duration::from_secs(20), |s| s.contains("spaces"));
+    let (attached, screen) = apollo.wait_for(Duration::from_secs(20), |s| {
+        s.contains("Input goes to") && s.contains("Other agents")
+    });
     if !attached {
         return (false, screen);
     }

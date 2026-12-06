@@ -294,7 +294,7 @@ jobs:
           ext=""
           if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
           for role in apollo apollo-server; do
-            "target/debug/$role$ext" --version | cmp - <(printf '%s\n' "$role 0.1.2 (herdr 0.9.5 ${GITHUB_SHA:0:12})")
+            "target/debug/$role$ext" --version | cmp - <(printf '%s\n' "$role 0.1.3 (herdr 0.9.5 ${GITHUB_SHA:0:12})")
           done
           "target/debug/herdr$ext" --version | cmp - <(printf 'herdr 0.9.5\n')
 

@@ -945,7 +945,7 @@ pub struct UiConfig {
     pub sidebar_width: u16,
     /// Minimum sidebar width (columns) when expanded. Default: 18.
     pub sidebar_min_width: u16,
-    /// Maximum sidebar width (columns) when expanded. Default: 36.
+    /// Maximum expanded sidebar width: 48 in Apollo, 36 in herdr.
     pub sidebar_max_width: u16,
     /// Start with the sidebar collapsed. Default: false.
     pub sidebar_start_collapsed: bool,
@@ -1203,9 +1203,9 @@ impl Default for WorktreesConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            sidebar_width: 26,
+            sidebar_width: if crate::brand::IS_APOLLO { 40 } else { 26 },
             sidebar_min_width: 18,
-            sidebar_max_width: 36,
+            sidebar_max_width: if crate::brand::IS_APOLLO { 48 } else { 36 },
             sidebar_start_collapsed: false,
             sidebar_collapsed_mode: SidebarCollapsedModeConfig::Compact,
             mobile_width_threshold: DEFAULT_MOBILE_WIDTH_THRESHOLD,
@@ -1680,7 +1680,29 @@ cjk_ime_agents = ["claude", "codex"]
     fn sidebar_bounds_default_and_parse() {
         let default_config = Config::default();
         assert_eq!(default_config.ui.sidebar_min_width, 18);
-        assert_eq!(default_config.ui.sidebar_max_width, 36);
+        let (width, max) = if crate::brand::IS_APOLLO {
+            (40, 48)
+        } else {
+            (26, 36)
+        };
+        assert_eq!(
+            (
+                default_config.ui.sidebar_width,
+                default_config.ui.sidebar_max_width
+            ),
+            (width, max)
+        );
+        let defaults: Config = toml::from_str("[ui]\nconfirm_close=false").unwrap();
+        assert_eq!(
+            (defaults.ui.sidebar_width, defaults.ui.sidebar_max_width),
+            (width, max)
+        );
+        let legacy: Config =
+            toml::from_str("[ui]\nsidebar_width=26\nsidebar_max_width=36").unwrap();
+        assert_eq!(
+            (legacy.ui.sidebar_width, legacy.ui.sidebar_max_width),
+            (26, 36)
+        );
         assert_eq!(
             default_config.ui.mobile_width_threshold,
             DEFAULT_MOBILE_WIDTH_THRESHOLD

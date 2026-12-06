@@ -35,7 +35,7 @@ const fn str_eq(left: &str, right: &str) -> bool {
 }
 
 /// Apollo's own version, separate from the herdr base it wraps.
-pub const APOLLO_VERSION: &str = "0.1.2";
+pub const APOLLO_VERSION: &str = "0.1.3";
 
 /// The apollo marker, stored XOR-masked so the plain bytes are in no build;
 /// only the two branded binaries carry them, in [`APOLLO_MARKER_IN_BINARY`].
@@ -178,7 +178,7 @@ static APOLLO_IDENTITY: &str = if IS_APOLLO || IS_APOLLO_SERVER {
         "\0APOLLO_IDENTITY=",
         env!("CARGO_BIN_NAME"),
         " ",
-        "0.1.2",
+        "0.1.3",
         " (herdr ",
         env!("APOLLO_IDENTITY_HERDR"),
         " ",

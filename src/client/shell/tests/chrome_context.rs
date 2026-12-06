@@ -73,7 +73,9 @@ fn focused_last_overflow_tab_shows_its_full_label() {
             agent_status: AgentStatus::Idle,
         })
         .collect();
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut cfg = Config::default();
+    cfg.ui.sidebar_width = 26;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&cfg));
     for number in [8, 7, 8] {
         let tab_id = format!("tab_{number}");
         projected.focused_tab_id = Some(tab_id.clone());
@@ -710,10 +712,12 @@ fn apollo_sidebar_side_moves_both_rendered_chrome_and_input_geometry() {
 #[test]
 fn sidebar_side_reload_moves_the_disconnected_catalog_without_switching_endpoints() {
     let left = crate::config::config_with_apollo_for_test("[apollo.ui]\nsidebar_side='left'");
+    let width = left.ui.sidebar_width;
+    let right_x = 106 - width;
     let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&left, true));
     let before = shell.compose(106, 30).unwrap();
     assert!(shell.snapshot.is_none() && before.cursor.is_none());
-    assert_eq!(shell.hits.sidebar_divider.x, 25);
+    assert_eq!(shell.hits.sidebar_divider.x, width - 1);
     for value in [Some("right"), Some("top"), None] {
         shell.config.apply_live_config(&left, &[], &[]);
         assert_eq!(shell.layout(106, 30).sidebar.x, 0);
@@ -726,16 +730,20 @@ fn sidebar_side_reload_moves_the_disconnected_catalog_without_switching_endpoint
         shell
             .config
             .apply_live_config(&cfg, &cfg.apollo.ui.diagnostics(), &[]);
-        assert_eq!(shell.layout(106, 30).sidebar.x, 80, "reload side={value:?}");
+        assert_eq!(
+            shell.layout(106, 30).sidebar.x,
+            right_x,
+            "reload side={value:?}"
+        );
     }
     let right = shell.compose(106, 30).unwrap();
-    let header = cell_symbol_position(&right, Rect::new(80, 0, 26, 30), "machines");
-    assert!(header.0 > 80);
-    assert_eq!(shell.hits.sidebar_divider, Rect::new(80, 0, 1, 30));
+    let header = cell_symbol_position(&right, Rect::new(right_x, 0, width, 30), "No active pane");
+    assert!(header.0 > right_x);
+    assert_eq!(shell.hits.sidebar_divider, Rect::new(right_x, 0, 1, 30));
     assert!(shell.hits.panes.is_empty() && shell.active_endpoint_id == ClientEndpointId::Local);
     shell.config.apply_live_config(&left, &[], &[]);
     shell.compose(106, 30).unwrap();
-    assert_eq!(shell.hits.sidebar_divider.x, 25);
+    assert_eq!(shell.hits.sidebar_divider.x, width - 1);
 }
 
 #[test]

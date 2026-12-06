@@ -338,6 +338,8 @@ impl ClientShellState {
                             | ApolloCommand::Wider
                             | ApolloCommand::ResetWidth
                             | ApolloCommand::AgentOrder
+                            | ApolloCommand::IndexNext
+                            | ApolloCommand::IndexPrevious
                     )
             )
         {
@@ -365,6 +367,7 @@ impl ClientShellState {
             Narrower => self.keyboard_display_control(KeyCode::Left, out),
             Wider => self.keyboard_display_control(KeyCode::Right, out),
             ResetWidth => self.keyboard_display_control(KeyCode::Home, out),
+            IndexNext | IndexPrevious => self.preview_index_agent(a == IndexPrevious),
             AgentOrder => self.keyboard_display_control(KeyCode::F(6), out),
             WhatsNew => self.open_release_notes(),
             CopyLink => self.open_copy_link(out),

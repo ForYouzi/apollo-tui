@@ -19,9 +19,11 @@ Other server commands, such as `apollo server stop`, pass through to the running
 
 ## Workspace tree
 
-In the expanded desktop sidebar, each workspace lists its agents directly underneath it. With several machines, each machine has its own branch. Priority order affects siblings, not the order of workspaces. Workspace rows show their branch and ahead/behind counts when the server reports them. A folded machine or workspace shows the total number of agents and the most urgent state. A summary such as `2 agents · blocked` (or `2·blocked` on a workspace row) means at least one of the two needs attention, not necessarily both. An offline machine stays visible, but its workspace and agent rows are hidden. An agent whose reported workspace is missing appears under its machine with a warning and cannot receive focus.
+The desktop sidebar pins the pane that receives keyboard input under `Input goes to`. Its agent name is bold; the status has its own color, symbol and word. The `Other agents` count includes agents in the current view, even inside folded branches. It excludes the pinned agent and disconnected machines, but not agents with the same name on another machine. The pin stays put while you scroll. Use `prefix+Down` or `prefix+Up` to preview another agent in the index. `>` marks the preview; typing still goes to the pinned pane. In the workspace picker or an overlay, the pin reads `Focused pane` instead of claiming that typing goes there. A plain pane can be focused without being an agent.
 
-An agent row shows its name or agent kind, its terminal title or tab label, and its status. `blocked` means the agent needs attention. Elapsed minutes are measured by this client: `≥3m` means the client first saw that state three minutes ago; `3m` means it observed the transition. A reconnect starts a new observation.
+Press `prefix+w` or click `workspaces` to open the management tree. Here, `├─` joins an agent to its workspace and `└─` marks the last child. Agent states line up on the right so you can scan for `blocked` without moving focus. With several machines, each machine has its own branch. Priority order affects siblings, not the order of workspaces. Workspace rows show the reported branch and ahead/behind counts on the right when there is room. A folded machine or workspace shows the total number of agents and the most urgent state. A summary such as `2 agents · blocked` (or `2·blocked` on a workspace row) means at least one of the two needs attention, not necessarily both. An offline machine stays visible, but its workspace and agent rows are hidden. An agent whose reported workspace is missing appears under its machine with a warning and cannot receive focus.
+
+In the management tree at 25 columns or wider, a second line shows the terminal title or tab label and the observed age. At narrower widths the name and urgency take precedence; an ellipsis marks a clipped name. `blocked` means the agent needs attention. Elapsed minutes are measured by this client: `≥3m` means the client first saw that state three minutes ago; `3m` means it observed the transition. A reconnect starts a new observation.
 
 ## Agent names
 
@@ -67,6 +69,6 @@ Before sending, apollo asks the server which programs run in the pane. Nothing i
 
 ## Config banner
 
-Stock herdr reports the `[apollo]` table as an unknown section. When that is its only complaint about `config.toml` and apollo reads the table cleanly, apollo shows the same banner with the note `[apollo] is apollo's section; stock herdr ignores it`. Remote client processes do not add the note.
+Stock herdr reports the `[apollo]` table as an unknown section. A local Apollo client hides the matching endpoint banner when a stock parse of the shared config reports only `[apollo]` and Apollo’s own parse is clean. Mixed warnings, different summaries, and remote diagnostics remain visible. This does not change `herdr config check`.
 
 A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo config` warning: at startup apollo uses its defaults, on a live reload it keeps its current settings. Every stock setting is kept.
