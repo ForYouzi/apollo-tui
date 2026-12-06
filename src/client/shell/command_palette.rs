@@ -26,6 +26,7 @@ enum PaletteAction {
         target: tree::TreeId,
         fold: bool,
     },
+    WorkspaceScope(bool),
     Apollo(ApolloCommand),
 }
 
@@ -310,6 +311,11 @@ impl ClientShellState {
                     self.request_copy_link(target.clone(), outcome);
                 }
             }
+            PaletteAction::WorkspaceScope(only) => {
+                self.tree.workspace_only = *only;
+                self.tree.dirty = true;
+                self.workspace_scroll = 0;
+            }
             PaletteAction::TreeFold { target, fold } => self.fold_tree(target, *fold, outcome),
             PaletteAction::Apollo(a) => self.run_apollo_command(*a, outcome),
         }
@@ -332,6 +338,7 @@ impl ClientShellState {
             || matches!(
                 shown.action,
                 PaletteAction::Binding(KeybindAction::ToggleSidebar)
+                    | PaletteAction::WorkspaceScope(_)
                     | PaletteAction::TreeFold { .. }
                     | PaletteAction::Apollo(
                         ApolloCommand::Narrower

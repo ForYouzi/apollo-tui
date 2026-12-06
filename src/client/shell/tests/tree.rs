@@ -64,16 +64,12 @@ fn focus_index_pins_the_real_pane_once_and_keeps_color_on_the_focus_band() {
     assert_ne!(buf[name].fg, buf[idle].fg);
     assert_ne!(buf[idle].fg, shell.config.palette.text);
     assert!(buf[name].modifier.contains(Modifier::BOLD));
-    assert!(frame_rows(&frame)
-        .iter()
-        .any(|r| r.contains("Input goes to")));
-    let header = cell_symbol_position(&frame, side, "Other agents").1;
-    assert!(frame_rows(&frame)[header as usize]
-        .trim_end()
-        .ends_with('2'));
-    assert!(frame_rows(&frame)[header as usize + 1..]
-        .iter()
-        .all(|r| !r.contains(" test ")));
+    let rows = frame_rows(&frame);
+    assert!(rows[0].contains("Work notes") && rows[0].trim_end().ends_with("3 live"));
+    assert_eq!(
+        rows.iter().filter(|line| line.contains(" test ")).count(),
+        1
+    );
     present_shell_test_frame(&mut shell, frame);
     shell.handle_input_bytes(b"\x02w");
     show_tree(&mut shell, 120, 30);
@@ -106,7 +102,7 @@ fn focus_index_preview_browses_in_place_and_typing_stays_on_the_pinned_pane() {
             text.lines().any(|l| l.contains("│>") && l.contains(label)),
             "{text}"
         );
-        assert!(text.contains("Input goes to") && text.contains("Other agents"));
+        assert!(text.contains("Work notes") && text.contains("│▎"));
         let input = shell.handle_input_bytes(b"x");
         assert!(
             matches!(input.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1")
@@ -121,13 +117,14 @@ fn focus_index_single_idle_and_disconnected_states_do_not_invent_other_agents() 
     snap.agents = vec![agent("test", AgentStatus::Idle, 1)];
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
     let text = show_tree(&mut shell, 120, 24);
-    assert!(text.contains("No other live agents"), "{text}");
+    assert!(
+        text.contains("1 live") && text.lines().filter(|l| l.contains(" test ")).count() == 1,
+        "{text}"
+    );
     shell.mark_endpoint_disconnected(&ClientEndpointId::Local);
     let text = show_tree(&mut shell, 120, 24);
     assert!(
-        !text.contains("Input goes to")
-            && !text.contains(" test ")
-            && text.contains("reconnecting"),
+        !text.contains("│▎") && !text.contains(" test ") && text.contains("reconnecting"),
         "{text}"
     );
 }
@@ -143,7 +140,7 @@ fn focus_index_clips_a_long_workspace_subtitle_at_a_grapheme_boundary() {
     let rect = s.hits.tree_rows.iter().find(|(_,id)| matches!(&id.target, ClientNavigatorTarget::Pane{pane_id,..} if pane_id == "pane_2")).unwrap().0;
     let buf = frame.to_ratatui_buffer().unwrap();
     let subtitle = (rect.x..rect.right())
-        .map(|x| buf[(x, rect.y + 1)].symbol())
+        .map(|x| buf[(x, rect.y + 2)].symbol())
         .collect::<String>();
     assert!(
         subtitle.contains("👩‍💻") && subtitle.trim_end().ends_with('…'),
@@ -197,20 +194,15 @@ fn focus_index_short_resize_preserves_pin_footer_and_the_previewed_identity() {
     for h in [7, 8, 6, 7, 8] {
         let text = show_tree(&mut s, 120, h);
         assert!(text.lines().last().unwrap().contains("menu"));
-        assert_eq!(s.hits.focus_index, h >= 7);
-        assert_eq!(text.contains("Input goes to"), h >= 7);
+        assert!(s.hits.focus_index && text.contains("Work notes"));
         assert_eq!(s.tree.index_preview.as_ref(), Some(&preview));
-        if h >= 7 {
-            assert_eq!(s.hits.workspace_body.y, 5);
-            assert_eq!(s.hits.workspace_body.bottom(), h - 1);
-            assert!(
-                text.lines()
-                    .any(|line| line.contains("│>") && line.contains("review-beta")),
-                "{text}"
-            );
-        } else {
-            s.workspace_scroll = 0;
-        }
+        assert_eq!(s.hits.workspace_body.y, 4);
+        assert_eq!(s.hits.workspace_body.bottom(), h - 1);
+        assert!(
+            text.lines()
+                .any(|l| l.contains("│>") && l.contains("review-beta")),
+            "{text}"
+        );
     }
 }
 
@@ -313,13 +305,13 @@ fn focus_index_refuses_ambiguous_focus_and_keeps_popups_off_the_input_pin() {
     let mut shell = populated_tree_shell();
     shell.popup_pending = true;
     let text = show_tree(&mut shell, 120, 30);
-    assert!(text.contains("Focused pane") && !text.contains("Input goes to"));
+    assert!(text.contains("│· ") && !text.contains("│▎"));
     shell.popup_pending = false;
     let mut snap = shell.snapshot.clone().unwrap();
     snap.panes.push(snap.panes[0].clone());
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
     let text = show_tree(&mut shell, 120, 30);
-    assert!(text.contains("No active pane") && !text.contains("Input goes to"));
+    assert!(text.contains("No active pane") && !text.contains("│▎"));
 }
 
 #[test]
@@ -843,7 +835,7 @@ fn apollo_tree_palette_machine_fold_is_available_only_for_visible_online_machine
     assert!(s.collapsed_endpoints.contains(&ClientEndpointId::Local));
     assert!(!s.collapsed_endpoints.contains(&remote));
     let text = show_tree(&mut s, 120, 40);
-    assert!(text.contains("alpha-space /"));
+    assert!(text.contains("alpha-space"));
     assert!(!text.contains("alpha-agent"));
 }
 
@@ -1045,7 +1037,7 @@ fn tree_fix_workspace_commands_bind_displayed_workspace_through_submit_and_queue
         s.config.prompt_new_tab_name = prompt;
         preview_tree(&mut s, 2);
         let mut o = s.handle_input_bytes(key.as_bytes());
-        if prompt {
+        if prompt || key == "N" {
             assert!(o.actions.is_empty() && s.overlay.is_some(), "{key}");
             o = s.handle_input_bytes(b"\r");
         }
@@ -1690,6 +1682,13 @@ fn folded_machine_status_has_the_header_background_on_both_lines() {
         present_shell_test_frame(&mut shell, frame);
         shell.handle_input_bytes(b"\x02w");
         let frame = shell.compose(120, 40).unwrap();
+        let machine = shell
+            .hits
+            .machines
+            .iter()
+            .find(|h| h.endpoint_id.is_local())
+            .unwrap()
+            .rect;
         assert!(frame_rows(&frame)[machine.y as usize].contains('>'));
         let buf = frame.to_ratatui_buffer().unwrap();
         for y in machine.y..machine.bottom() {
@@ -2003,4 +2002,205 @@ fn highlighted_machine_keeps_semantic_badges_and_disabled_label_colors() {
             }
         }
     }
+}
+
+#[test]
+fn notebook_aligns_renamed_agent_task_and_colored_workspace_in_terminal_cells() {
+    for (icon, width) in [("*", 1), ("界", 2)] {
+        let mut shell = populated_tree_shell();
+        shell.config.tab_look.icons.insert("pi".into(), icon.into());
+        shell.sidebar_width = 40;
+        let mut snap = shell.snapshot.clone().unwrap();
+        let mut a = agent("builder", AgentStatus::Working, 3);
+        a.terminal_title_stripped = Some("packing crates".into());
+        snap.agents.push(a);
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        let frame = shell.compose(120, 30).unwrap();
+        let buf = frame.to_ratatui_buffer().unwrap();
+        for (pane, name, task, workspace) in [
+            ("pane_1", "builder", "packing crates", "alpha-space"),
+            (
+                "alpha-child",
+                "alpha-agent",
+                "checking tests",
+                "alpha-space",
+            ),
+        ] {
+            let rect = shell.hits.tree_rows.iter().find(|(_,id)| matches!(&id.target, ClientNavigatorTarget::Pane{pane_id,..} if pane_id == pane)).unwrap().0;
+            let y = rect.y;
+            let x = (rect.x..rect.right())
+                .find(|&x| buf[(x, y)].symbol() == icon)
+                .expect("actual CLI icon before alias");
+            let name_x = x + width + 1;
+            assert_eq!(buf[(name_x - 1, y)].symbol(), " ");
+            let starts_with = |row, text: &str| {
+                (name_x..rect.right())
+                    .map(|x| buf[(x, row)].symbol())
+                    .collect::<String>()
+                    .starts_with(text)
+            };
+            assert!(
+                starts_with(y, name) && starts_with(y + 1, task) && starts_with(y + 2, workspace)
+            );
+            assert!(buf[(name_x, y)].modifier.contains(Modifier::BOLD));
+            assert_ne!(buf[(name_x, y + 2)].fg, buf[(name_x, y + 1)].fg);
+            assert_ne!(buf[(name_x, y + 2)].fg, ratatui::style::Color::Reset);
+        }
+    }
+}
+
+#[test]
+fn notebook_palette_filters_only_the_roster_and_never_redirects_input() {
+    let mut s = populated_tree_shell();
+    show_tree(&mut s, 120, 30);
+    for (command, beta) in [
+        ("show agents in this workspace", false),
+        ("show agents in all workspaces", true),
+    ] {
+        s.handle_input_bytes(b"\x02p");
+        s.handle_input_bytes(command.as_bytes());
+        show_tree(&mut s, 120, 30);
+        assert!(s
+            .hits
+            .palette_rows
+            .iter()
+            .any(|(_, r)| r.label.eq_ignore_ascii_case(command) && r.disabled.is_none()));
+        let input = s.handle_input_bytes(b"\r");
+        assert!(input.actions.is_empty() && input.requests.is_empty());
+        let text = show_tree(&mut s, 120, 30);
+        assert!(text.contains("alpha-agent"));
+        assert_eq!(text.contains("review-beta"), beta);
+        let input = s.handle_input_bytes(b"x");
+        assert!(
+            matches!(input.requests.as_slice(), [ClientMessage::ClientShellPaneInput{pane_id,..}] if pane_id=="pane_1")
+        );
+        s.handle_input_bytes(b"\x02w");
+        assert!(show_tree(&mut s, 120, 30).contains("beta-space"));
+        s.handle_input_bytes(b"\x1b");
+        show_tree(&mut s, 120, 30);
+    }
+}
+
+#[test]
+fn notebook_workspace_creation_requires_a_confirmed_nonblank_name() {
+    let mut s = populated_tree_shell();
+    for cancel in [true, false] {
+        show_tree(&mut s, 120, 30);
+        let out = s.handle_input_bytes(b"\x02N");
+        assert!(out.actions.is_empty() && out.requests.is_empty() && s.overlay.is_some());
+        s.handle_input_bytes(b"\x03");
+        s.handle_input_bytes(b"  ");
+        let blank = s.handle_input_bytes(b"\r");
+        assert!(blank.actions.is_empty() && blank.requests.is_empty() && s.overlay.is_some());
+        if cancel {
+            let out = s.handle_input_bytes(b"\x1b");
+            assert!(out.actions.is_empty() && out.requests.is_empty() && s.overlay.is_none());
+        } else {
+            s.handle_input_bytes(b"demo");
+            let out = s.handle_input_bytes(b"\r");
+            assert!(
+                matches!(out.actions.as_slice(), [ClientShellAction::Endpoint{request,..}] if matches!(&request.method,crate::api::schema::Method::WorkspaceCreate(p) if p.label.as_deref()==Some("demo")))
+            );
+        }
+    }
+}
+
+#[test]
+fn notebook_scope_follows_the_active_endpoint_not_matching_workspace_ids() {
+    let mut s = populated_tree_shell();
+    s.sidebar_width = 40; // Compare complete labels, not a stock-width ellipsis.
+    let profile = remote_profile();
+    let remote = ClientEndpointId::Ssh(profile.id.clone());
+    s.set_endpoint_catalog(&[profile]);
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.agents[1].name = Some("remote worker".into());
+    s.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+    s.set_endpoint_snapshot_for_generation(&remote, 2, snap);
+    show_tree(&mut s, 120, 30);
+    s.handle_input_bytes(b"\x02pshow agents in this workspace");
+    show_tree(&mut s, 120, 30);
+    s.handle_input_bytes(b"\r");
+    let text = show_tree(&mut s, 120, 30);
+    assert!(
+        text.contains("1 live") && text.contains("alpha-agent") && !text.contains("remote worker")
+    );
+    assert!(s.activate_endpoint_projection(&remote));
+    let text = show_tree(&mut s, 120, 30);
+    assert!(
+        text.contains("1 live") && text.contains("remote worker") && !text.contains("alpha-agent")
+    );
+}
+
+#[test]
+fn notebook_review_scoped_machine_keeps_unfold_and_disconnect_evidence() {
+    let mut s = populated_tree_shell();
+    s.sidebar_width = 40;
+    s.set_endpoint_catalog(&[remote_profile()]);
+    s.tree.workspace_only = true;
+    s.collapsed_endpoints.insert(ClientEndpointId::Local);
+    let text = show_tree(&mut s, 120, 40);
+    assert!(text.contains("1 agent · blocked"), "{text}");
+    let hit = s
+        .hits
+        .machines
+        .iter()
+        .find(|h| h.endpoint_id.is_local())
+        .expect("active machine can unfold")
+        .collapse_toggle;
+    s.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: hit.x,
+        row: hit.y,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    let text = show_tree(&mut s, 120, 40);
+    assert!(text.contains("alpha-agent") && !text.contains("review-beta"));
+    s.mark_endpoint_disconnected(&ClientEndpointId::Local);
+    let text = show_tree(&mut s, 120, 40);
+    assert!(
+        text.contains("no live agent data") && !text.contains("alpha-agent"),
+        "{text}"
+    );
+}
+
+#[test]
+fn notebook_review_scoped_folded_parent_reports_only_linked_workspace_agents() {
+    let mut s = populated_tree_shell();
+    s.sidebar_width = 40;
+    let mut snap = s.snapshot.clone().unwrap();
+    for (i, linked) in [(0, false), (1, true)] {
+        snap.workspaces[i].worktree = Some(ClientShellWorktree {
+            key: "repo".into(),
+            label: "repo".into(),
+            is_linked_worktree: linked,
+        });
+        snap.workspaces[i].focused = linked;
+    }
+    snap.focused_workspace_id = Some("ws_2".into());
+    s.collapsed_groups.insert("repo".into());
+    s.tree.workspace_only = true;
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    let text = show_tree(&mut s, 120, 40);
+    assert!(
+        text.lines()
+            .any(|line| line.contains("alpha-space") && line.contains("1·working")),
+        "{text}"
+    );
+    assert!(!text.contains("2·blocked") && !text.contains("alpha-agent"));
+    assert!(s.hits.tree_toggles.iter().any(|(_,id)|matches!(&id.target,ClientNavigatorTarget::Workspace{workspace_id,..} if workspace_id=="ws_1")));
+}
+
+#[test]
+fn notebook_review_narrow_entries_keep_task_and_workspace_under_the_name() {
+    let mut s = populated_tree_shell();
+    s.sidebar_width = 22;
+    let f = s.compose(120, 40).unwrap();
+    let row=s.hits.tree_rows.iter().find(|(_,id)|matches!(&id.target,ClientNavigatorTarget::Pane{pane_id,..} if pane_id=="alpha-child")).unwrap().0;
+    assert_eq!(row.height, 3);
+    let buf = f.to_ratatui_buffer().unwrap();
+    let x = (row.x..row.right())
+        .find(|&x| buf[(x, row.y)].symbol() == "a")
+        .unwrap();
+    assert_eq!(buf[(x, row.y + 1)].symbol(), "c");
+    assert_eq!(buf[(x, row.y + 2)].symbol(), "a");
 }

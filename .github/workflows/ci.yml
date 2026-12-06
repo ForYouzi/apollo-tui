@@ -298,6 +298,13 @@ jobs:
           done
           "target/debug/herdr$ext" --version | cmp - <(printf 'herdr 0.9.5\n')
 
+      - name: Test local Apollo installer
+        shell: bash
+        env:
+          APOLLO_TEST_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then python -m unittest scripts.test_apollo_install; else python3 -m unittest scripts.test_apollo_install; fi
+
       - name: apollo feature suite
         shell: bash
         run: cargo nextest run --locked --features apollo --status-level fail --final-status-level slow --failure-output final --success-output never

@@ -279,6 +279,8 @@ def render_svg(lines: list[str], underline_links: bool = False) -> str:
             if run and any(c.char != " " for c in run):
                 xs = " ".join(_fmt(PAD + c.col * CELL_W) for c in run)
                 attrs = f'x="{xs}" y="{_fmt(top + BASELINE)}" fill="{run[0].fg or DEFAULT_FG}"'
+                if unicodedata.category(run[0].char) == "Co":
+                    attrs += ' font-family="Symbols Nerd Font Mono"'
                 if run[0].bold:
                     attrs += ' font-weight="bold"'
                 spans.append(f"<tspan {attrs}>{escape(''.join(c.char for c in run))}</tspan>")

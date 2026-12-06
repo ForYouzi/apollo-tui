@@ -102,6 +102,14 @@ class SvgTest(unittest.TestCase):
         starts = [float(s.get("x").split()[0]) for s in spans]
         self.assertEqual([round((x - starts[0]) / self.m.CELL_W) for x in starts], [0, 1, 2])
 
+    def test_supplemental_pi_glyph_uses_the_mono_icon_face_without_moving_name(self) -> None:
+        root = self.render("\U000f03ff reviewer")
+        spans = list(root.iter(f"{SVG_NS}tspan"))
+        self.assertEqual(spans[0].get("font-family"), "Symbols Nerd Font Mono")
+        self.assertEqual(spans[0].text, "\U000f03ff")
+        self.assertEqual(spans[1].text, " reviewer")
+        self.assertAlmostEqual(float(spans[1].get("x").split()[1]), self.m.PAD + 2*self.m.CELL_W, places=2)
+
     def test_powerline_caps_overlap_their_flat_side(self) -> None:
         # The pill rect is crisp and snapped to pixels; the cap must reach a
         # little past its cell on the flat side, or a hairline seam shows.

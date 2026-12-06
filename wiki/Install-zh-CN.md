@@ -8,6 +8,14 @@
 
 要让本机自动启动配套服务器，请把匹配的 `apollo-server` 放在实际的客户端可执行文件旁。只有该文件不存在时才会尝试 `PATH` 上的 `herdr server`；如果文件无效或构建不匹配，会报错。若只安装客户端，把 `apollo` 单独放到另一个目录；需要自动启动时，在 `PATH` 上保留原版 herdr 0.9.5。[远程连接](Remote-zh-CN)仍使用原版 herdr，不会部署配套服务器。
 
+## 本机安装脚本
+
+在可信的源码仓库中，macOS 或 Linux 用户可运行 `sh ./install.sh`。脚本需要 Python 3.7 及以上版本和 curl。它选择最新已发布的稳定版，解压前验证对应系统和架构的校验和，并将两个程序安装到 `~/.local/opt/apollo-<版本>-<构建号>`。可用 `--version 0.1.3` 指定已发布的稳定版。如已下载 zip 和可信的校验和文件，可运行 `sh ./install.sh --version 0.1.3 --from-dir /path/to/downloads`。用 `--install-root <目录>` 更改安装父目录。
+
+在 Windows x64 上，从可信的 Git 源码仓库中运行 PowerShell 命令 `.\install.ps1`。请先安装 x64 MSVC Rust 工具链（仓库指定 Rust 1.96.1）、带 Windows SDK 的 Visual Studio C++ 生成工具，以及 Zig 0.16.0。由于没有 Windows 发行包，脚本会用 Cargo 编译两个程序，安装到 `%LOCALAPPDATA%\Apollo\releases`。如已有可信的本地构建，可运行 `.\install.ps1 -BinaryDir C:\path\to\trusted-build` 跳过编译。用 `-InstallRoot <目录>` 更改安装父目录。此安装使用系统 ConPTY，不安装可选的 ConPTY 包，也不提供依赖该包的通知点击功能。
+
+运行脚本打印的命令即可启动 Apollo，也可将打印的目录加到 PATH 开头。脚本不修改 shell 配置文件或永久 PATH，不启动或停止服务。重复安装相同文件不会改动它们；遇到冲突不会覆盖已有安装。要切回原版本，启动原有的整对程序即可。
+
 ## 下载
 
 从同一个 [GitHub 发行版本](https://github.com/ForYouzi/apollo-tui/releases)下载 `SHA256SUMS` 和一个对应平台的 zip：
@@ -18,6 +26,8 @@
 - `apollo-<version>-linux-aarch64.zip`：arm64 Linux
 
 不提供 Windows 发行包。名为 `apollo-v<version>-preview.<n>` 的标签对应预发布版本。
+
+GitHub 发行说明由 CI 自动生成，不作为文件保存在仓库或下载包中。稳定版与同一历史上的上一个已发布 Apollo 稳定版比较；预览版也可与上一个预览版比较。说明列出已合入的 fork PR，以及由这些 PR 处理或归入确切版本里程碑（如 `v0.1.3`）且已完成的议题。在 PR 描述中可单独写一行 `Refs #28`，关联本次发布期间已完成的议题。未关闭或标记为不计划的议题不会列为已解决。
 
 ## 校验并安装
 

@@ -425,7 +425,13 @@ impl TabLook {
         if tab.focused {
             return self.active.over(stock);
         }
-        let style = self.inactive.over(stock);
+        // Shaped tabs are Apollo-only. Leave the unconfigured v0.9.5 style intact.
+        let inactive = if self.shaped() {
+            stock.fg(palette.teal)
+        } else {
+            stock
+        };
+        let style = self.inactive.over(inactive);
         match attention {
             Some(TabAttention::Bell) => self.bell.over(style),
             Some(TabAttention::Activity) => self.activity.over(style),

@@ -80,6 +80,12 @@ fn shell_new_controls_use_the_same_client_action_routes_as_keybinds() {
             row: new_workspace.y,
             modifiers: KeyModifiers::empty(),
         })]);
+    let create_workspace = if state.config.apollo_ui {
+        assert!(create_workspace.actions.is_empty() && state.overlay.is_some());
+        state.handle_input_bytes(b"\r")
+    } else {
+        create_workspace
+    };
     let [ClientShellAction::Endpoint { request, .. }] = &create_workspace.actions[..] else {
         panic!("new workspace click should use the endpoint API");
     };

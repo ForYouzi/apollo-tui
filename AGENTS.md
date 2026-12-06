@@ -29,6 +29,12 @@ This fork ships the `apollo` client and an optional local runtime,
 `apollo-server`, both based on stock herdr 0.9.5. The upstream rules below
 still apply; this section adds the fork's rules.
 
+- **Fork issue tracking.** When the destination is `ForYouzi/apollo-tui`, the
+  authenticated account has `ADMIN` on that fork, and the user asks to open an
+  issue, an agent may file an Apollo feature request as well as a reproducible
+  bug. Check open and closed issues for duplicates and name the fork explicitly.
+  This exception is for issue tracking only; it never authorizes filing feature
+  requests on `herdrdev/herdr`, opening a PR, pushing, or releasing.
 - **Local selection.** Attach to an existing compatible listener, whether stock
   or companion; never replace it to change roles or upgrade. With no listener,
   prefer the validated `apollo-server` sibling of the real client executable.
@@ -49,6 +55,9 @@ still apply; this section adds the fork's rules.
   `.github/workflows/apollo-release.yml`, to GitHub Releases. Each Unix zip
   contains exactly the matching executable pair and is listed in `SHA256SUMS`. Never push to
   the upstream `herdrdev/herdr` remote, and never push upstream `v*` tags.
+  CI generates every GitHub Release description from the merged fork PRs and
+  completed issues for its release range. Never check in, cache or upload a
+  release-notes document; keep install guidance in the READMEs and wiki.
   Upstream release, preview and website tooling is removed; the Release
   Channels section describes upstream herdr only.
 - **Docs.** `wiki/` is the documentation (see Docs). The root READMEs (EN and

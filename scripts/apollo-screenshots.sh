@@ -114,8 +114,27 @@ grep -qx 'onboarding = false' "$FIXTURE" || die "fixture lacks onboarding = fals
 [ -n "$TMUX_BIN" ] || die "tmux not found"
 RSVG=$(command -v rsvg-convert) || die "rsvg-convert not found"
 
+# Resolve the fonts before isolation. The rasterizer must not depend on the
+# caller's HOME or accept a missing-glyph box as an authentic CLI icon.
+FC_MATCH=$(command -v fc-match) || die "fontconfig is required for the capture fonts"
+icon_face='Symbols Nerd Font Mono'
+[ "$("$FC_MATCH" -f '%{family}' "$icon_face:charset=f03ff")" = "$icon_face" ] || die "install Symbols Nerd Font Mono with the Pi glyph"
+icon_font=$("$FC_MATCH" -f '%{file}' "$icon_face:charset=f03ff") || die "cannot resolve icon font"
+text_font=$("$FC_MATCH" -f '%{file}' 'FiraCode Nerd Font:style=Regular') || die "cannot resolve text font"
+bold_font=$("$FC_MATCH" -f '%{file}' 'FiraCode Nerd Font:style=Bold') || die "cannot resolve bold font"
+
 # --- isolated world under $T --------------------------------------------------
 apollo_env_init
+# Only these font files enter the private rasterizer environment. Do not expose
+# the caller's font paths in distributable SVGs, or write a user font cache.
+guard_dir "$T/render-fonts"
+guard_dir "$T/render-font-cache"
+cp "$icon_font" "$T/render-fonts/icons.ttf" || die "cannot stage capture icons"
+cp "$text_font" "$T/render-fonts/text.ttf" || die "cannot stage capture text face"
+cp "$bold_font" "$T/render-fonts/bold.ttf" || die "cannot stage capture bold face"
+cat >"$T/render-fonts.conf" <<FONTS
+<?xml version="1.0"?><fontconfig><dir>$T/render-fonts</dir><cachedir>$T/render-font-cache</cachedir></fontconfig>
+FONTS
 # HOME resolved (/private/tmp on macOS) so the prompt's \w shortens to ~.
 HOME_REAL=$TC/home
 DEMO=$AE_HOME/apollo-demo
@@ -425,10 +444,10 @@ wait_agent "$P1" idle || die "first agent did not report idle"
 hcli agent rename "$P1" test >/dev/null || die "could not name idle agent"
 hcli tab focus "$T1" >/dev/null || die "could not focus idle agent"
 prefix ui b
-wait_for ui '│ Input goes to' 8 || scene_failed ui "focus pin did not open"
+wait_for ui '│ Work notes +1 live *$' 8 || scene_failed ui "focus pin did not open"
 wait_for ui '│.* test +○ idle *$' 8 || scene_failed ui "focused idle agent missing"
-wait_for ui '│.* / Claude Code' 5 || scene_failed ui "idle pane title missing"
-wait_for ui 'No other live agents' 5 || scene_failed ui "single agent was counted twice"
+wait_for ui '│ +Claude Code +[^ ]* *$' 5 || scene_failed ui "idle pane title missing"
+wait_for ui '│ +apollo-demo *$' 5 || scene_failed ui "single agent workspace missing"
 shoot ui focus-single
 hcli pane send-keys "$P1" enter >/dev/null || die "could not start demo work"
 hcli pane wait-output "$P1" --match '? for shortcuts' --timeout 10000 >/dev/null ||
@@ -457,7 +476,7 @@ hcli pane wait-output "$P2" --match 'no changes added' --timeout 10000 >/dev/nul
 hcli tab focus "$T1" >/dev/null
 sleep 1.5
 wait_for ui 'apollo-demo #1' 10 || die "no apollo-demo #1 tab"
-wait_for ui '│ Other agents +1 *$' 5 || scene_failed ui "index count does not match"
+wait_for ui '│ Work notes +2 live *$' 5 || scene_failed ui "index count does not match"
 wait_for ui '│.* builder +● working *$' 5 || scene_failed ui "working builder is not pinned"
 wait_for ui '│.* reviewer +○ idle *$' 5 || scene_failed ui "idle reviewer missing"
 shoot ui ledger-overview
@@ -465,15 +484,49 @@ hcli pane send-keys "$review_pane" enter >/dev/null || die "could not advance re
 wait_agent "$review_pane" blocked || die "review fixture did not report blocked"
 wait_for ui '│.* reviewer +! blocked *$' 5 || scene_failed ui "missing blocked reviewer"
 shoot ui hero
+# Both palette actions affect presentation only. The prior focused fixture remains the input target.
+for scope in 'this workspace' 'all workspaces'; do
+    prefix ui p
+    tm send-keys -t "$SESSION:ui" -l "show agents in $scope"
+    wait_for ui "Show agents in $scope" 5 || scene_failed ui "scope action not displayed"
+    tm send-keys -t "$SESSION:ui" Enter
+    if [ "$scope" = 'this workspace' ]; then
+        wait_for ui '│ Work notes +1 live *$' 5 || scene_failed ui "current workspace filter counted other agents"
+        cap ui | grep -Eq '│.*reviewer +! blocked' && scene_failed ui "hidden reviewer still visible"
+    else
+        wait_for ui '│ Work notes +2 live *$' 5 || scene_failed ui "all-workspaces scope not restored"
+    fi
+    wait_for ui '│▎  builder +● working *$' 5 || scene_failed ui "scope action redirected input"
+done
+# Check the first-create prompt against the isolated stock API, not just its pixels.
+workspace_ids() {
+    hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys;print(sorted(w["workspace_id"] for w in json.load(sys.stdin)["result"]["workspaces"]))'
+}
+before_names=$(workspace_ids) || die "cannot read fixture workspaces"
+prefix ui N
+wait_for ui 'new workspace' 5 || scene_failed ui "create opened no name prompt"
+tm send-keys -t "$SESSION:ui" C-c Enter
+wait_for ui 'new workspace' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "blank name created a workspace"
+tm send-keys -t "$SESSION:ui" Escape
+wait_for ui '│▎  builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "cancel changed the original workspace"
+prefix ui N
+wait_for ui 'new workspace' 5 || scene_failed ui "cannot enter a workspace name"
+tm send-keys -t "$SESSION:ui" -l 'named-demo'
+tm send-keys -t "$SESSION:ui" Enter
+wait_for ui '│ +named-demo *$' 8 || scene_failed ui "named workspace did not open"
+NAMED_WS=$(hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys; w, = [w for w in json.load(sys.stdin)["result"]["workspaces"] if w["label"]=="named-demo" and w["focused"]]; print(w["workspace_id"])') || die "expected exactly one named focused workspace"
+hcli workspace focus "$WS" >/dev/null || die "cannot refocus fixture workspace"
+hcli workspace close "$NAMED_WS" >/dev/null || die "cannot close named fixture workspace"
+wait_for ui '│▎  builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "fixture workspaces did not round-trip"
 prefix ui Down
-wait_for ui '│> *reviewer +! blocked *$' 5 || scene_failed ui "reviewer not previewed in index"
-wait_for ui '│ ▎ builder +● working *$' 5 || scene_failed ui "preview moved input focus"
+wait_for ui '│> +󰏿 reviewer +! blocked *$' 5 || scene_failed ui "reviewer not previewed in index"
+wait_for ui '│▎  builder +● working *$' 5 || scene_failed ui "preview moved input focus"
 shoot ui focus-preview
 hcli workspace focus "$REVIEW_WS" >/dev/null || die "cannot focus blocked reviewer"
-wait_for ui '│ ▎ reviewer +! blocked *$' 5 || scene_failed ui "blocked reviewer is not pinned"
+wait_for ui '│▎ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "blocked reviewer is not pinned"
 shoot ui focus-blocked
 hcli workspace focus "$WS" >/dev/null || die "could not return to builder"
-wait_for ui '│ ▎ builder +● working *$' 5 || scene_failed ui "builder not focused"
+wait_for ui '│▎  builder +● working *$' 5 || scene_failed ui "builder not focused"
 prefix ui
 wait_for ui 'PREFIX' 3 || scene_failed ui "prefix mode drew no PREFIX pill"
 shoot ui prefix
@@ -489,7 +542,7 @@ note "links capture holds $links OSC 8 link(s)"
 [ "$links" -gt 0 ] || die "links capture holds no OSC 8 link"
 
 hcli tab focus "$T1" >/dev/null || die "could not focus builder before browsing"
-wait_for ui '│ ▎ builder +● working *$' 5 || scene_failed ui "builder is not the input pane"
+wait_for ui '│▎  builder +● working *$' 5 || scene_failed ui "builder is not the input pane"
 prefix ui w
 wait_for ui '│>.*apollo-demo' 5 || scene_failed ui "workspace selection is not visible"
 tm send-keys -t "$SESSION:ui" Down
@@ -500,7 +553,7 @@ wait_for ui '│>.*release-review' 5 || scene_failed ui "review workspace not se
 tm send-keys -t "$SESSION:ui" Left
 wait_for ui 'release-review.*1·blocked' 5 || scene_failed ui "folded review lost its urgency"
 prefix ui
-wait_for ui '│ Other agents +1 *$' 5 || scene_failed ui "folded index lost a live agent"
+wait_for ui '│ Work notes +2 live *$' 5 || scene_failed ui "folded index lost a live agent"
 wait_for ui 'release-review.*1·blocked' 5 || scene_failed ui "folded index lost hidden urgency"
 shoot ui ledger-folded
 prefix ui w
@@ -510,7 +563,7 @@ wait_for ui '│>.*release-review' 5 || scene_failed ui "folded workspace not se
 tm send-keys -t "$SESSION:ui" Right
 wait_for ui '│.* reviewer +blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
 prefix ui
-wait_for ui '│ Other agents +1 *$' 5 || scene_failed ui "tree selection did not close"
+wait_for ui '│ Work notes +2 live *$' 5 || scene_failed ui "tree selection did not close"
 
 prefix ui p
 wait_for ui 'Command palette' 5 || scene_failed ui "command palette did not open"
@@ -564,7 +617,7 @@ shoot remote remote
 hcli workspace rename "$WS" "Command line tooling / release validation workspace" >/dev/null || die "could not set long workspace name"
 hcli agent rename "$P1" integration-builder-release-abc >/dev/null || die "could not set long agent name"
 hcli tab focus "$T1" >/dev/null || die "could not focus long agent"
-wait_for ui '│ ▎ integration-.*… +● working *$' 5 || scene_failed ui "long label did not preserve state"
+wait_for ui '│▎  integration-.*… +● working *$' 5 || scene_failed ui "long label did not preserve state"
 shoot ui ledger-long-names
 hcli workspace rename "$WS" apollo-demo >/dev/null || die "could not restore workspace label"
 hcli agent rename "$P1" builder >/dev/null || die "could not restore builder name"
@@ -590,15 +643,25 @@ privacy_check "$OUT" || exit 1
 "$PYTHON_BIN" -I - "$OUT" "$RENDER" <<'PYCOLORS' || die "focus gallery failed ANSI style verification"
 import pathlib, runpy, sys
 parse = runpy.run_path(sys.argv[2])["parse_line"]
-for scene, prefix, name, word in [("focus-single", " ▎", "test", "idle"), ("ledger-overview", " ▎", "builder", "working"), ("focus-preview", ">", "reviewer", "blocked"), ("focus-blocked", " ▎", "reviewer", "blocked"), ("ledger-long-names", " ▎", "integration-", "working")]:
-    for line in pathlib.Path(sys.argv[1], scene + ".ansi").read_text().splitlines():
+for scene, prefix, name, word in [("focus-single", "▎", "test", "idle"), ("ledger-overview", "▎", "builder", "working"), ("focus-preview", ">", "reviewer", "blocked"), ("focus-blocked", "▎", "reviewer", "blocked"), ("ledger-long-names", "▎", "integration-", "working")]:
+    lines = pathlib.Path(sys.argv[1], scene + ".ansi").read_text().splitlines()
+    for y, line in enumerate(lines):
         cells = [c for c in parse(line) if c.col >= 120]
         text = "".join(c.char for c in cells)
         if not (text.startswith("│" + prefix) and name in text and text.rstrip().endswith(word)):
             continue
         identity, state = cells[text.index(name)], cells[text.rindex(word)]
-        if not (identity.fg and state.fg and identity.bg and identity.fg != state.fg and state.bold and (prefix == ">" or identity.bold)):
+        if not (identity.fg and state.fg and identity.bg and identity.fg != state.fg and state.bold and identity.bold):
             raise SystemExit(scene + ": focus name or status styling missing")
+        icon = "󰏿" if name == "reviewer" else ""
+        pos = text.index(name)
+        if text[pos-2:pos] != icon + " ":
+            raise SystemExit(scene + ": missing CLI icon or incorrect spacing")
+        task, workspace = ([c for c in parse(row) if c.col > 120 and c.char.strip()] for row in lines[y+1:y+3])
+        if not task or not workspace or not (task[0].col == identity.col == workspace[0].col):
+            raise SystemExit(scene + ": task/workspace do not align with name")
+        if not workspace[0].fg or workspace[0].fg == task[0].fg:
+            raise SystemExit(scene + ": workspace color is missing")
         print(f"{scene}: {name} {identity.fg}, {word} {state.fg}, background {state.bg}")
         break
     else:
@@ -608,7 +671,7 @@ apollo_sentinel_check >/dev/null || die "screenshot session modified the outer s
 mkdir -p "$SHOTS_DIR"
 for svg in "$OUT"/*.svg; do
     name=$(basename "$svg" .svg)
-    "$RSVG" -w 1600 "$svg" -o "$OUT/$name.png" || die "rsvg-convert $name failed"
+    FONTCONFIG_FILE="$T/render-fonts.conf" "$RSVG" -w 1600 "$svg" -o "$OUT/$name.png" || die "rsvg-convert $name failed"
     cp "$OUT/$name.png" "$SHOTS_DIR/$name.png"
     echo "wrote assets/screenshots/$name.png"
 done

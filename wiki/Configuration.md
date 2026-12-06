@@ -44,7 +44,7 @@ The expanded Apollo sidebar defaults to 40 columns (resize bounds: 18–48). Set
 | `tab_caps` | two strings: the left and right caps drawn around each tab | — |
 | `tab_separator` | text between tabs | `" "` |
 | `tab_bar_new_tab_button` | show the `+` new-tab button | `true` |
-| `tab_icons` | table of agent name to icon; `default` covers tabs with no known agent | — |
+| `tab_icons` | maps CLI kind to icon; overrides the notebook mark for that CLI (empty hides it). `default` covers tabs with no known agent | — |
 | `tab_style` | tables `active`, `inactive`, `activity` and `bell`; see Tab styles | — |
 | `tab_bar_left` | pills drawn left of the tabs; see Pills | — |
 | `tab_bar_right` | pills drawn right of the tabs; when set, they replace the server's right-hand segments | — |
@@ -61,7 +61,7 @@ Each of `[apollo.ui.tab_style.active]`, `inactive`, `activity` and `bell` takes 
 | `bg` | background colour | — |
 | `bold` | `true` or `false` | — |
 
-The focused tab takes `active`. Other tabs take `inactive`, then `bell` while their agent is blocked or `activity` while it works. Each unset key falls through to the layer below, ending at the stock style. The `{status}` mark uses `bell` `bg` when blocked and `activity` `fg` when working, red and yellow when unset.
+The focused tab takes `active`. Other tabs take `inactive`, then `bell` while their agent is blocked or `activity` while it works. Unset keys fall through to the layer below. Tabs with a custom label template or caps use the theme’s teal for inactive text unless its color is set explicitly; unconfigured tabs keep the stock style. The `{status}` mark uses `bell` `bg` when blocked and `activity` `fg` when working, red and yellow when unset.
 
 ## Pills
 

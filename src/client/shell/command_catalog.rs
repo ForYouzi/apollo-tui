@@ -361,6 +361,30 @@ impl ClientShellState {
             };
             rows.push(row);
         }
+        if self.config.apollo_ui {
+            for (only, id, label) in [
+                (
+                    true,
+                    "agents_this_workspace",
+                    "Show agents in this workspace",
+                ),
+                (
+                    false,
+                    "agents_all_workspaces",
+                    "Show agents in all workspaces",
+                ),
+            ] {
+                let mut row = self.catalog_row(
+                    id,
+                    "Agents",
+                    label.into(),
+                    String::new(),
+                    PaletteAction::WorkspaceScope(only),
+                );
+                row.disabled = (self.tree.workspace_only == only).then_some("already selected");
+                rows.push(row);
+            }
+        }
         if palette.query.is_empty() {
             for row in &mut rows {
                 if let Some(stamp) = &row.stamp {

@@ -635,7 +635,7 @@ sys.exit(labels != sys.argv[1].split(",") or focus != ["order-B"])
                 sleep 0.1
             done
             tm send-keys -t "$SESSION:reorder" Escape
-            wait_for reorder '│ Other agents' 5 || true
+            wait_for reorder '│ Work notes' 5 || true
             [ "$ok_frame" -eq 1 ] && return 0
             return 1
         fi
@@ -879,7 +879,7 @@ PYRECENT
     close_window fold
     window fold "$APOLLO" || return 1
     # Remote metadata is visible before the restored endpoint accepts pane input.
-    wait_for fold '│ ▎.*remote-reviewer' 30 &&
+    wait_for fold '│▎ 󰏿 remote-reviewer +● working *$' 30 &&
         round_trip fold palette-restart-ready >/dev/null &&
         remote_env_run "$STOCK_REAL" pane wait-output "$dest" --source visible --regex '(?m)^palette-restart-ready[ \t]*\r?$' --timeout 5000 >/dev/null ||
         { echo 'new client did not restore input to the original remote pane' >&2; return 1; }

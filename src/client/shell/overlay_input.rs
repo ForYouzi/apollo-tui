@@ -1065,6 +1065,14 @@ impl ClientShellState {
             return;
         }
         let trimmed = rename.input.trim();
+        if self.config.apollo_ui
+            && matches!(rename.target, ClientRenameTarget::NewWorkspace { .. })
+            && trimmed.is_empty()
+        {
+            self.overlay = Some(ClientShellOverlay::Rename(rename));
+            outcome.repaint = true;
+            return;
+        }
         let method = match rename.target {
             ClientRenameTarget::Agent(_) => unreachable!("handled above"),
             ClientRenameTarget::NewWorkspace {
@@ -1076,7 +1084,8 @@ impl ClientShellState {
                     source_workspace_id,
                     cwd,
                     focus: true,
-                    label: (!trimmed.is_empty() && trimmed != suggested_name)
+                    label: (!trimmed.is_empty()
+                        && (self.config.apollo_ui || trimmed != suggested_name))
                         .then(|| trimmed.to_owned()),
                     env: Default::default(),
                 },

@@ -297,8 +297,8 @@ fn from_ui_reads_the_dot_configs_contract() {
     assert_eq!(
         look.inactive,
         TabLookStyle {
-            fg: Some(rgb(0x928374)),
-            bg: Some(rgb(0x141617)),
+            fg: Some(rgb(0x8ec07c)),
+            bg: Some(rgb(0x1d2021)),
             bold: None,
         }
     );
@@ -372,6 +372,19 @@ fn precedence_and_field_fallback() {
         bell.sub_modifier.contains(Modifier::BOLD),
         "bold = false is Some(false): it drops the inactive bold"
     );
+}
+
+#[test]
+fn shaped_inactive_tab_is_visible_without_overriding_custom_ink() {
+    let mut look = TabLook {
+        caps: Some([String::new(), String::new()]),
+        ..TabLook::default()
+    };
+    let palette = palette();
+    let inactive = tab(2, "work");
+    assert_eq!(look.style(&inactive, None, &palette).fg, Some(palette.teal));
+    look.inactive.fg = Some(Color::Blue);
+    assert_eq!(look.style(&inactive, None, &palette).fg, Some(Color::Blue));
 }
 
 #[test]
@@ -1081,9 +1094,21 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
     put(" ", Color::Reset, chrome, false);
     pill(&mut put, " \u{f0e7} apollo-tui #1 ", chrome, blue, true);
     put(" ", Color::Reset, chrome, false);
-    pill(&mut put, " \u{f120} fix login #2 ", dim, chrome, false);
+    pill(
+        &mut put,
+        " \u{f120} fix login #2 ",
+        rgb(0x8ec07c),
+        rgb(0x1d2021),
+        false,
+    );
     put(" ", Color::Reset, chrome, false);
-    pill(&mut put, " \u{f120} apollo-tui #3 ", dim, chrome, false);
+    pill(
+        &mut put,
+        " \u{f120} apollo-tui #3 ",
+        rgb(0x8ec07c),
+        rgb(0x1d2021),
+        false,
+    );
     let used = row.len();
     let right = if prefix { 18 } else { 9 };
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
@@ -1525,9 +1550,9 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
     tab(
         &mut put,
         "\u{f120}",
-        (" ", dim),
+        (" ", rgb(0x8ec07c)),
         "fix login #2",
-        (dim, chrome, false),
+        (rgb(0x8ec07c), rgb(0x1d2021), false),
     );
     put(" ", Color::Reset, chrome, false);
     tab(

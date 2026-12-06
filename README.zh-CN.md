@@ -26,7 +26,9 @@
 
 ## 快速开始
 
-从 [v0.1.3 发行页](https://github.com/ForYouzi/apollo-tui/releases/tag/apollo-v0.1.3)下载 `SHA256SUMS` 和**一个**适合本机的 zip，放进新的空目录。Apple 芯片选 `macos-aarch64`，Intel Mac 选 `macos-x86_64`，Linux 选 `linux-aarch64` 或 `linux-x86_64`。在该目录打开终端：
+在可信的源码仓库中，**macOS 或 Linux**（x86_64 或 arm64）运行 `sh ./install.sh`，即可下载最新已发布的稳定版并校验 `SHA256SUMS`。**Windows x64** 在 PowerShell 中运行 `.\install.ps1`；由于没有 Windows 发行包，脚本会在本机编译。编译需要 Rust 1.96.1、Zig 0.16.0、MSVC C++ 生成工具和 Windows SDK。两个脚本都会打印启动命令，不会修改 PATH 或重启服务。
+
+如需手动安装，从 [v0.1.3 发行页](https://github.com/ForYouzi/apollo-tui/releases/tag/apollo-v0.1.3)下载 `SHA256SUMS` 和**一个**适合本机的 zip，放进新的空目录。Apple 芯片选 `macos-aarch64`，Intel Mac 选 `macos-x86_64`，Linux 选 `linux-aarch64` 或 `linux-x86_64`。在该目录打开终端：
 
 ```sh
 dest="$HOME/.local/opt/apollo-0.1.3"
@@ -49,7 +51,7 @@ apollo
 
 - **还是你的 herdr，换上 tmux 外观。** 可继续使用原版 herdr 0.9.5，也可选择本机的 `apollo-server`，在重启后按条件恢复智能体名称。客户端兼容两者。
 - **看到什么就点什么。** URL、`ls` 列出的名字和 `git status` 里的路径都会变成链接，开着鼠标捕获也能用。
-- **焦点与索引。** 40 列侧栏置顶显示正在接收输入的窗格。粗体名称与单独着色的状态便于辨认焦点和需要处理的智能体。其他智能体列在下方；按 `prefix+w` 可打开工作区树。
+- **任务笔记。** 40 列侧栏在每个智能体的 CLI 图标、名称和状态下方显示任务和彩色工作区。可在命令面板中仅查看当前工作区，或按 `prefix+w` 打开完整工作区树。
 - **智能体标签页。** 每个标签页显示智能体图标、项目名和 `#n`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
 - **tmux 的习惯。** Powerline 标签栏，前缀键等待下一个键时显示 `PREFIX` 标签，放大的标签页显示 ` ZOOM`。
 - **一份配置文件。** apollo 读取 `~/.config/herdr/config.toml`，只多加一个 `[apollo.ui]` 表。

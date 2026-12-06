@@ -81,7 +81,7 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::NewWorkspace {
-                    if self.config.prompt_new_workspace_name {
+                    if self.config.apollo_ui || self.config.prompt_new_workspace_name {
                         self.open_new_workspace_overlay();
                     } else {
                         self.push_endpoint_method(

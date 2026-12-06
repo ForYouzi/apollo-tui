@@ -128,6 +128,7 @@ pub(super) enum RowKind {
     },
     Agent {
         guide: BranchGuide,
+        cli: Option<crate::detect::Agent>,
         workspace: String,
         detail: String,
         age: Option<Age>,
@@ -145,9 +146,10 @@ pub(super) struct TreeRow {
 pub(super) struct FocusPane {
     pub id: Option<TreeId>,
     pub name: String,
-    pub context: String,
+    pub task: String,
+    pub workspace_label: String,
+    pub cli: Option<crate::detect::Agent>,
     pub workspace: TreeId,
-    pub workspace_width: u16,
     pub status: Option<AgentStatus>,
     pub age: Option<Age>,
 }
@@ -184,17 +186,21 @@ impl FocusPane {
             .unwrap_or_else(|| pane.label.as_deref().unwrap_or("Pane"));
         let detail = agent
             .and_then(|a| {
-                a.terminal_title_stripped
-                    .as_deref()
-                    .or(a.terminal_title.as_deref())
+                [
+                    a.terminal_title_stripped.as_deref(),
+                    a.terminal_title.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|v| !v.trim().is_empty())
             })
-            .filter(|t| !t.is_empty())
             .unwrap_or(&tab.label);
         Some(Self {
             id: agent.map(|a| TreeId::agent(endpoint, a)),
             name: name.into(),
-            context: format!("{} / {detail}", ws.label),
-            workspace_width: render::display_width(&ws.label),
+            task: detail.into(),
+            workspace_label: ws.label.clone(),
+            cli: agent.and_then(cli_kind),
             workspace: TreeId::new(
                 endpoint,
                 ClientNavigatorTarget::Workspace {
@@ -206,6 +212,12 @@ impl FocusPane {
             age: agent.and_then(|_| tree.age(&endpoint.endpoint_id, pane_id)),
         })
     }
+}
+
+fn cli_kind(a: &crate::protocol::ClientShellAgent) -> Option<crate::detect::Agent> {
+    let label = a.agent.as_deref()?;
+    crate::detect::parse_canonical_agent_label(label)
+        .or_else(|| crate::detect::parse_agent_label(label))
 }
 
 fn agent_label(a: &crate::protocol::ClientShellAgent) -> &str {
@@ -228,9 +240,10 @@ pub(super) struct Tree {
     compact_heights: Vec<u16>,
     pub focus: Option<FocusPane>,
     pub other_count: usize,
+    pub workspace_only: bool,
+    pub scoped_summary: Option<(usize, AgentStatus)>,
     pub index: Vec<usize>,
     index_heights: Vec<u16>,
-    index_compact: Vec<u16>,
     pub(super) index_preview: Option<TreeId>,
     pub(super) selected: Option<TreeId>,
     pub(super) retired_at: Option<usize>,
@@ -255,11 +268,7 @@ impl Tree {
         if !index {
             return self.heights(width);
         }
-        if width < 24 {
-            &self.index_compact
-        } else {
-            &self.index_heights
-        }
+        &self.index_heights
     }
     pub(super) fn age(&self, id: &ClientEndpointId, pane: &str) -> Option<Age> {
         self.times.get(id)?.get(pane)
@@ -304,7 +313,22 @@ impl ClientShellState {
             .iter()
             .find(|e| e.endpoint_id == self.active_endpoint_id);
         let focus = active.and_then(|e| FocusPane::from_endpoint(e, &self.tree));
+        let scope = active
+            .filter(|_| self.tree.workspace_only)
+            .filter(|e| e.status == ClientEndpointStatus::Online)
+            .and_then(|e| {
+                let s = e.snapshot.as_deref()?;
+                let id = s.focused_workspace_id.as_deref()?;
+                unique(s.workspaces.iter().filter(|w| w.workspace_id == id))
+            });
+        let workspace_only = self.tree.workspace_only;
+        let in_scope = |endpoint: &ClientEndpointId, ws: &str| {
+            !workspace_only
+                || (endpoint == &self.active_endpoint_id
+                    && scope.is_some_and(|w| w.workspace_id == ws))
+        };
         let mut other_count = 0;
+        let mut scoped_summary = (0, AgentStatus::Unknown);
         let view = aggregate_navigation::active_agent_view(active);
         let server_sorted = matches!(view,Some(Ok(Some(v))) if !v.sort.is_empty());
         let legacy = !matches!(view, Some(Ok(_)));
@@ -334,7 +358,15 @@ impl ClientShellState {
             let is_focus = row.endpoint.endpoint_id == &self.active_endpoint_id
                 && focus.as_ref().and_then(|p| p.id.as_ref()).is_some()
                 && row.endpoint.snapshot.focused_pane_id.as_deref() == Some(&row.agent.pane_id);
-            other_count += usize::from(!is_focus);
+            if in_scope(row.endpoint.endpoint_id, &row.agent.workspace_id) {
+                other_count += usize::from(!is_focus);
+                if workspace_only {
+                    scoped_summary.0 += 1;
+                    if status_priority(row.agent.agent_status) > status_priority(scoped_summary.1) {
+                        scoped_summary.1 = row.agent.agent_status;
+                    }
+                }
+            }
             let (count, highest) = &mut machine_totals[row.endpoint.endpoint_index];
             *count += 1;
             if status_priority(row.agent.agent_status) > status_priority(*highest) {
@@ -433,6 +465,7 @@ impl ClientShellState {
                     folded: None,
                     kind: RowKind::Agent {
                         guide: BranchGuide::Unattached,
+                        cli: cli_kind(agent),
                         workspace: "missing workspace".into(),
                         detail: "missing workspace".into(),
                         age: None,
@@ -566,6 +599,7 @@ impl ClientShellState {
                         status: a.agent_status,
                         folded: None,
                         kind: RowKind::Agent {
+                            cli: cli_kind(a),
                             guide: if child + 1 == child_count {
                                 BranchGuide::Last
                             } else {
@@ -581,6 +615,11 @@ impl ClientShellState {
                 }
             }
         }
+        let scoped_group = scope
+            .and_then(|w| w.worktree.as_ref())
+            .filter(|wt| wt.is_linked_worktree)
+            .map(|wt| wt.key.clone());
+        let scope = scope.map(|w| w.workspace_id.clone());
         if self.tree_selecting() && self.tree.retired_at.is_none() {
             if let Some(id) = &self.tree.selected {
                 if !rows.iter().any(|r| &r.id == id) {
@@ -594,7 +633,7 @@ impl ClientShellState {
         self.tree.other_count = other_count;
         self.tree.index.clear();
         self.tree.index_heights.clear();
-        self.tree.index_compact.clear();
+        self.tree.scoped_summary = workspace_only.then_some(scoped_summary);
         for (i, row) in rows.iter().enumerate() {
             if self.tree.focus.as_ref().and_then(|f| f.id.as_ref()) == Some(&row.id) {
                 continue;
@@ -602,9 +641,31 @@ impl ClientShellState {
             if matches!(row.kind, RowKind::Workspace { .. }) && row.folded != Some(true) {
                 continue;
             }
+            if workspace_only {
+                let relevant = match &row.id.target {
+                    ClientNavigatorTarget::Machine { .. } => row.folded != Some(false),
+                    ClientNavigatorTarget::Workspace { workspace_id, .. } => {
+                        Some(workspace_id) == scope.as_ref()
+                            || matches!(&row.kind, RowKind::Workspace { group: Some(key), .. } if Some(key) == scoped_group.as_ref())
+                    }
+                    ClientNavigatorTarget::Pane { .. } => row
+                        .id
+                        .parent
+                        .as_ref()
+                        .is_some_and(|p| Some(&p.0) == scope.as_ref()),
+                };
+                if row.id.target.endpoint() != &self.active_endpoint_id || !relevant {
+                    continue;
+                }
+            }
             self.tree.index.push(i);
-            self.tree.index_heights.push(heights[i]);
-            self.tree.index_compact.push(compact_heights[i]);
+            self.tree
+                .index_heights
+                .push(if matches!(row.kind, RowKind::Agent { .. }) {
+                    3
+                } else {
+                    heights[i]
+                });
         }
         if self
             .tree
