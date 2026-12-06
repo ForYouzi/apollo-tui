@@ -599,10 +599,12 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       withDir((dir) => {
         const tag = "apollo-v0.1.0";
         const fx = tagFixture(dir, tag, annotated);
-        writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n`, { mode: 0o755 });
+        writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\ncat > "${dir}/stdin"\n`, { mode: 0o755 });
+        const body = "resolved issue and merged PR\n".repeat(1800);
         const attempt = (sha: string, releaseTag = tag) => {
           rmSync(join(dir, "args"), { force: true });
-          const env = { ...fx.env, TAG: releaseTag, VERSION: "0.1.0", GITHUB_SHA: sha, GITHUB_REPOSITORY: "ForYouzi/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from("metadata fixture").toString("base64") };
+          rmSync(join(dir, "stdin"), { force: true });
+          const env = { ...fx.env, TAG: releaseTag, VERSION: "0.1.0", GITHUB_SHA: sha, GITHUB_REPOSITORY: "ForYouzi/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from(body).toString("base64") };
           const result = spawnSync("bash", ["-c", `set -euo pipefail\n${release}`], {
             cwd: fx.dist,
             env: { ...env, PATH: `${dir}:${process.env.PATH}` },
@@ -617,8 +619,9 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         const kind = annotated ? "annotated" : "lightweight";
         const good = attempt(fx.sha);
         expect(good.ok && good.created, `${kind}: ${good.stderr}`).toBe(true);
+        expect(readFileSync(join(dir, "stdin"), "utf8")).toBe(body);
         const upstream = spawnSync("bash", ["-ec", release], {
-          cwd: fx.dist, env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: "0.1.0", GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "herdrdev/herdr", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from("metadata fixture").toString("base64") },
+          cwd: fx.dist, env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: "0.1.0", GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "herdrdev/herdr", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from(body).toString("base64") },
         });
         expect(upstream.status).not.toBe(0);
         const moved = attempt("0".repeat(40));
