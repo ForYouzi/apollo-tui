@@ -531,7 +531,7 @@ fn stock_server_accepts_apollo_client() {
     // The sidebar header means the client attached and drew a frame; the pane
     // shell may not draw its prompt until the first input.
     let (attached, screen) = apollo.wait_for(Duration::from_secs(20), |s| {
-        s.contains("Input goes to") && s.contains("Other agents")
+        s.contains("Work notes") && s.contains(" live")
     });
     assert!(
         attached,
@@ -609,7 +609,9 @@ fn stock_server_shares_agent_rename_and_clear_with_attached_apollo() {
         let (found, screen) = client.wait_for(timeout, |s| {
             s.lines().any(|line| {
                 line.rsplit_once('│').is_some_and(|(_, sidebar)| {
-                    sidebar.split_whitespace().eq(["▎", label, "●", "working"])
+                    sidebar
+                        .split_whitespace()
+                        .eq(["▎", "\u{f03ff}", label, "●", "working"])
                 })
             })
         });
@@ -633,8 +635,8 @@ fn stock_server_shares_agent_rename_and_clear_with_attached_apollo() {
     let mut editor = ApolloPty::spawn(&root);
     assert!(
         editor
-            .wait_for(Duration::from_secs(20), |s| s.contains("Input goes to")
-                && s.contains("Other agents"))
+            .wait_for(Duration::from_secs(20), |s| s.contains("Work notes")
+                && s.contains(" live"))
             .0
     );
     for (input, label, name) in [
@@ -718,7 +720,7 @@ fn apollo_autostarts_stock_herdr() {
 /// output line shows.
 fn round_trips(apollo: &mut ApolloPty, word: &str) -> (bool, String) {
     let (attached, screen) = apollo.wait_for(Duration::from_secs(20), |s| {
-        s.contains("Input goes to") && s.contains("Other agents")
+        s.contains("Work notes") && s.contains(" live")
     });
     if !attached {
         return (false, screen);

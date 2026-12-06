@@ -51,7 +51,7 @@ Add the `export` line to your shell profile to keep it on `PATH`. An existing co
 
 - **Your herdr, a tmux look.** Keep your stock herdr 0.9.5 server, or use the optional local `apollo-server` to recover agent names after a restart. The client attaches to either.
 - **Click what you see.** URLs, `ls` names and `git status` paths become links. They work even with mouse capture on.
-- **Focus + Index.** The 40-column sidebar pins the pane receiving input. A bold name and a separately colored status show who is focused and whether they need you. Other agents appear below. Press `prefix+w` for the workspace tree.
+- **Task notebook.** The 40-column sidebar shows each agent’s CLI icon, name and status above its task and colored workspace. Filter to the current workspace from the command palette, or press `prefix+w` for the full tree.
 - **Agent tabs.** Each tab shows the agent's icon, the project name and `#n`; add `{status}` to the label for a mark (`!` blocked, `*` working).
 - **tmux habits.** A Powerline tab bar, a `PREFIX` pill while the prefix waits for a key, and ` ZOOM` on a zoomed tab.
 - **One config file.** apollo reads `~/.config/herdr/config.toml` and adds only an `[apollo.ui]` table.

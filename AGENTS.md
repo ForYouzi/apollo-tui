@@ -29,6 +29,12 @@ This fork ships the `apollo` client and an optional local runtime,
 `apollo-server`, both based on stock herdr 0.9.5. The upstream rules below
 still apply; this section adds the fork's rules.
 
+- **Fork issue tracking.** When the destination is `ForYouzi/apollo-tui`, the
+  authenticated account has `ADMIN` on that fork, and the user asks to open an
+  issue, an agent may file an Apollo feature request as well as a reproducible
+  bug. Check open and closed issues for duplicates and name the fork explicitly.
+  This exception is for issue tracking only; it never authorizes filing feature
+  requests on `herdrdev/herdr`, opening a PR, pushing, or releasing.
 - **Local selection.** Attach to an existing compatible listener, whether stock
   or companion; never replace it to change roles or upgrade. With no listener,
   prefer the validated `apollo-server` sibling of the real client executable.

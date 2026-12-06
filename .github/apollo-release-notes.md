@@ -1,6 +1,6 @@
 ## What's in apollo 0.1.3
 
-The desktop sidebar now pins the pane receiving input above an index of the other agents. The focused name is bold and the state keeps its own color, glyph and word, including on highlighted backgrounds. The sidebar defaults to 40 columns; a saved width or configured override still wins. `prefix+Down` and `prefix+Up` preview the other agents without moving input. `prefix+w` opens the workspace-management tree.
+The 40-column **Work notes** sidebar lists each agent’s CLI icon, bold name and status, with its task and colored workspace aligned underneath. `▎` marks the input pane; `prefix+Down` and `prefix+Up` preview another agent without moving input. Choose **Show agents in this workspace** in the command palette to filter the roster, or **Show agents in all workspaces** to undo it. `prefix+w` opens the full workspace tree. Apollo asks for a nonblank name before creating a workspace; `Esc` cancels.
 
 Apollo no longer shows the local stock server’s unknown-`[apollo]` banner when the shared configuration is otherwise valid. Other warnings and remote diagnostics remain visible. The wire protocol, stock herdr 0.9.5 and SSH runtime selection have not changed.
 
