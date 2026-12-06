@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
@@ -112,7 +112,7 @@ describe("apollo release workflow", () => {
   test("jobs are checks, build, dry-run-bundle, publish with least-privilege permissions", () => {
     expect(Object.keys(jobs).sort()).toEqual(["build", "checks", "dry-run-bundle", "publish"]);
     expect(workflow.permissions).toEqual({ contents: "read" });
-    expect(jobs.checks.permissions).toBeUndefined();
+    expect(jobs.checks.permissions).toEqual({ contents: "read", "pull-requests": "read", issues: "read", actions: "read" });
     expect(jobs.build.permissions).toBeUndefined();
     expect(jobs["dry-run-bundle"].permissions).toEqual({ contents: "read" });
     expect(jobs.publish.permissions).toEqual({ contents: "write" });
@@ -197,6 +197,7 @@ esac
       version: "${{ steps.version.outputs.version }}",
       tag: "${{ steps.version.outputs.tag }}",
       dry_run: "${{ steps.version.outputs.dry_run }}",
+      body_b64: "${{ steps.release_notes.outputs.body_b64 }}",
     });
   });
 
@@ -217,7 +218,7 @@ esac
     }
     const notesCheckout = jobs.publish.steps.find((s: any) => s.uses?.startsWith("actions/checkout@"));
     expect(notesCheckout.with.ref).toBe("${{ github.sha }}");
-    expect(notesCheckout.with["sparse-checkout"]).toBe(".github/apollo-release-notes.md");
+    expect(notesCheckout.with["sparse-checkout"]).toBe("/LICENSE");
     expect(notesCheckout.with["sparse-checkout-cone-mode"]).toBe(false);
     for (const name of Object.keys(NO_CHECKOUT)) expect(jobs[name], name).toBeDefined();
   });
@@ -520,21 +521,22 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
 
   test.skipIf(process.platform === "win32")("--prerelease is added only for -preview. tags", () => {
     const release = step("publish", "release");
-    expect(release.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
+    expect(release.env).toEqual({ GH_TOKEN: "${{ github.token }}", RELEASE_BODY_B64: "${{ needs.checks.outputs.body_b64 }}" });
     for (const [tag, version, prerelease] of [["apollo-v0.1.0-preview.1", "0.1.0-preview.1", true], ["apollo-v0.1.0", "0.1.0", false], ["v0.1.2", "0.1.2", false]] as const) withDir((dir) => {
         const fx = tagFixture(dir, tag, true);
-        writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n`, { mode: 0o755 });
+        writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\ncat > "${dir}/stdin"\n`, { mode: 0o755 });
         const result = spawnSync("bash", ["-c", `set -euo pipefail\n${release.run}`], {
           cwd: fx.dist,
-          env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: version, GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "ForYouzi/apollo-tui", RUNNER_TEMP: dir },
+          env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: version, GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "ForYouzi/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from("metadata fixture").toString("base64") },
           encoding: "utf8",
         });
         expect(result.status, result.stderr).toBe(0);
         const args = readFileSync(join(dir, "args"), "utf8").trim().split("\n");
         expect(args.slice(0, 3)).toEqual(["release", "create", tag]);
+        expect(readFileSync(join(dir, "stdin"), "utf8")).toBe("metadata fixture");
         expect(args).toContain("--verify-tag");
         expect(args[args.indexOf("--title") + 1]).toBe(`apollo ${version}`);
-        expect(args[args.indexOf("--notes-file") + 1]).toBe(`${dir}/apollo-release-notes.md`);
+        expect(args[args.indexOf("--notes-file") + 1]).toBe("-");
         expect(args[args.indexOf("--repo") + 1]).toBe("ForYouzi/apollo-tui");
         expect(args.includes("--prerelease"), version).toBe(prerelease);
         expect(args.filter((a) => a.endsWith(".zip") || a === "SHA256SUMS")).toEqual([...zips(version), "SHA256SUMS"]);
@@ -550,7 +552,11 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       if (name === "publish") continue;
       for (const s of job.steps.slice(1)) {
         expect(s.run ?? "", `${name}: ${s.name}`).not.toMatch(/\bgh /);
-        expect(s.env?.GH_TOKEN, `${name}: ${s.name}`).toBeUndefined();
+        if (name === "checks" && s.id === "release_notes") {
+          expect(s.env.GH_TOKEN).toBe("${{ github.token }}");
+        } else {
+          expect(s.env?.GH_TOKEN, `${name}: ${s.name}`).toBeUndefined();
+        }
       }
     }
     const creators = Object.entries<any>(jobs).flatMap(([name, job]) =>
@@ -579,7 +585,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     }
     const ids = (name: string) => jobs[name].steps.map((s: any) => s.id).filter(Boolean);
     expect(ids("dry-run-bundle")).toEqual([...SHARED_BUNDLE_STEPS, "dry-run-upload"]);
-    expect(ids("publish")).toEqual([...SHARED_BUNDLE_STEPS, "notes", "release"]);
+    expect(ids("publish")).toEqual([...SHARED_BUNDLE_STEPS, "release"]);
   });
 
   test.skipIf(process.platform === "win32")("publish creates the release only while origin's tag names GITHUB_SHA", () => {
@@ -596,7 +602,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n`, { mode: 0o755 });
         const attempt = (sha: string, releaseTag = tag) => {
           rmSync(join(dir, "args"), { force: true });
-          const env = { ...fx.env, TAG: releaseTag, VERSION: "0.1.0", GITHUB_SHA: sha, GITHUB_REPOSITORY: "ForYouzi/apollo-tui", RUNNER_TEMP: dir };
+          const env = { ...fx.env, TAG: releaseTag, VERSION: "0.1.0", GITHUB_SHA: sha, GITHUB_REPOSITORY: "ForYouzi/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from("metadata fixture").toString("base64") };
           const result = spawnSync("bash", ["-c", `set -euo pipefail\n${release}`], {
             cwd: fx.dist,
             env: { ...env, PATH: `${dir}:${process.env.PATH}` },
@@ -612,7 +618,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         const good = attempt(fx.sha);
         expect(good.ok && good.created, `${kind}: ${good.stderr}`).toBe(true);
         const upstream = spawnSync("bash", ["-ec", release], {
-          cwd: fx.dist, env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: "0.1.0", GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "herdrdev/herdr", RUNNER_TEMP: dir },
+          cwd: fx.dist, env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: "0.1.0", GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "herdrdev/herdr", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from("metadata fixture").toString("base64") },
         });
         expect(upstream.status).not.toBe(0);
         const moved = attempt("0".repeat(40));
@@ -624,23 +630,15 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     }
   });
 
-  test("release notes describe the four verified paired downloads and milestone controls", () => {
-    const notes = readFileSync(new URL("../.github/apollo-release-notes.md", import.meta.url), "utf8");
-    for (const token of [...zips("0.1.3"), "apollo-server", "SHA256SUMS", "prefix+p", "prefix+w", "prefix+a", "sidebar_side", "prefix+?", "F10", "Shift+Down", "Ctrl+Home", "copy mode"]) expect(notes).toContain(token);
+  test.skipIf(process.platform === "win32")("release metadata fixtures cover exact ancestry, previews and completed references", () => {
+    const result = spawnSync("python3", ["-I", "-B", "scripts/test_apollo_release_notes.py"], { cwd: repoRoot, encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
   });
 
-  test.skipIf(process.platform === "win32")("notes come from .github/apollo-release-notes.md, else a short default", () => {
-    const notes = step("publish", "notes").run;
-    withDir((dir) => {
-      const result = run(notes, dir, { RUNNER_TEMP: dir, VERSION: "0.1.0" });
-      expect(result.status, result.stderr).toBe(0);
-      const fallback = readFileSync(join(dir, "apollo-release-notes.md"), "utf8");
-      expect(fallback).toContain("apollo 0.1.0");
-      expect(fallback).toContain("apollo-server");
-      mkdirSync(join(dir, ".github"));
-      writeFileSync(join(dir, ".github/apollo-release-notes.md"), "Custom notes.\n");
-      expect(run(notes, dir, { RUNNER_TEMP: dir, VERSION: "0.1.0" }).status).toBe(0);
-      expect(readFileSync(join(dir, "apollo-release-notes.md"), "utf8")).toBe("Custom notes.\n");
-    });
+  test("no release-note document or generated asset is stored", () => {
+    expect(existsSync(new URL("../.github/apollo-release-notes.md", import.meta.url))).toBe(false);
+    expect(step("publish", "release").run).toContain('--notes-file -');
+    expect(step("checks", "release_notes").run).toContain('scripts/apollo_release_notes.py');
+    expect(step("dry-run-bundle", "dry-run-upload").with.path.trim().split("\n")).toEqual(["dist/*.zip", "dist/SHA256SUMS"]);
   });
 });

@@ -32,10 +32,16 @@ env:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       dry_run: ${{ steps.version.outputs.dry_run }}
+      body_b64: ${{ steps.release_notes.outputs.body_b64 }}
     steps:
       # The pusher and any rerun actor must be admins.
       - name: Require repository admins for publishing and reruns
@@ -110,6 +116,14 @@ jobs:
             echo "error: $GITHUB_REF_NAME ($GITHUB_SHA) is not on origin/master" >&2
             exit 1
           fi
+
+      - name: Collect merged pull requests and resolved issues
+        id: release_notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 -I scripts/apollo_release_notes.py
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
@@ -383,13 +397,13 @@ jobs:
             fi
           done
 
-      # Only read notes from the exact master-ancestry-checked SHA; no
-      # checked-out program runs in the write-enabled job.
+      # Only git metadata is needed for the final remote-tag check. No source
+      # from the checkout is run in this write-enabled job.
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           ref: ${{ github.sha }}
-          sparse-checkout: .github/apollo-release-notes.md
+          sparse-checkout: /LICENSE
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -427,16 +441,6 @@ jobs:
           # shellcheck disable=SC2035
           shasum -a 256 *.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS
 
-      - name: Write release notes
-        id: notes
-        run: |
-          notes="$RUNNER_TEMP/apollo-release-notes.md"
-          if [ -f .github/apollo-release-notes.md ]; then
-            cp .github/apollo-release-notes.md "$notes"
-          else
-            printf 'apollo %s: client and optional apollo-server for herdr 0.9.5.\n\nVerify downloads with: shasum -a 256 -c SHA256SUMS --ignore-missing\n' "$VERSION" > "$notes"
-          fi
-
       # origin's tag must still name the commit this run built: a tag moved
       # or deleted after the push fails here, right before the release.
       - name: Create GitHub release
@@ -444,6 +448,7 @@ jobs:
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_BODY_B64: ${{ needs.checks.outputs.body_b64 }}
         run: |
           [ "$GITHUB_REPOSITORY" = ForYouzi/apollo-tui ] || { echo "error: not the Apollo fork" >&2; exit 1; }
           tagged="$(git ls-remote origin "refs/tags/$TAG^{}" | cut -f1)"
@@ -458,8 +463,9 @@ jobs:
           case "$TAG" in
             *-preview.*) prerelease=(--prerelease) ;;
           esac
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "apollo $VERSION" \
-            --notes-file "$RUNNER_TEMP/apollo-release-notes.md" --verify-tag "${prerelease[@]}" \
+          test -n "$RELEASE_BODY_B64" || { echo "error: missing generated release description" >&2; exit 1; }
+          printf '%s' "$RELEASE_BODY_B64" | base64 --decode | gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "apollo $VERSION" \
+            --notes-file - --verify-tag "${prerelease[@]}" \
             "apollo-$VERSION-macos-aarch64.zip" \
             "apollo-$VERSION-macos-x86_64.zip" \
             "apollo-$VERSION-linux-x86_64.zip" \

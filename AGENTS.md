@@ -55,6 +55,9 @@ still apply; this section adds the fork's rules.
   `.github/workflows/apollo-release.yml`, to GitHub Releases. Each Unix zip
   contains exactly the matching executable pair and is listed in `SHA256SUMS`. Never push to
   the upstream `herdrdev/herdr` remote, and never push upstream `v*` tags.
+  CI generates every GitHub Release description from the merged fork PRs and
+  completed issues for its release range. Never check in, cache or upload a
+  release-notes document; keep install guidance in the READMEs and wiki.
   Upstream release, preview and website tooling is removed; the Release
   Channels section describes upstream herdr only.
 - **Docs.** `wiki/` is the documentation (see Docs). The root READMEs (EN and

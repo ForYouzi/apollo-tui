@@ -27,6 +27,8 @@ Download `SHA256SUMS` and one zip from the same [GitHub release](https://github.
 
 There is no Windows release zip. Tags named `apollo-v<version>-preview.<n>` are pre-releases.
 
+CI generates the GitHub Release description; there is no release-notes file in the repository or downloads. Stable releases compare against the previous published Apollo stable release on the same history; previews can also compare against a previous preview. The description links merged fork PRs and completed issues attributed to those PRs or to the exact version milestone (for example, `v0.1.3`). In a PR description, use a line such as `Refs #28` for a completed issue in this release window. Open and not-planned issues are not listed as resolved.
+
 ## Verify and install
 
 In the download directory, verify before extracting:
