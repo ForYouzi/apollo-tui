@@ -29,6 +29,8 @@ The [English wiki](https://github.com/ForYouzi/apollo-tui/wiki/Home) and [简体
 
 ## Install or update
 
+From a trusted checkout, run `sh ./install.sh` on macOS or Linux to install the latest published stable pair. On Windows x64, `.\install.ps1` builds from source (Rust 1.96.1, MSVC C++ Build Tools, Windows SDK and Zig 0.16.0); there is no Windows download. Neither installer changes PATH or replaces a running server. Manual download instructions follow.
+
 Use the zip for your machine: `apollo-0.1.3-macos-aarch64.zip`, `apollo-0.1.3-macos-x86_64.zip`, `apollo-0.1.3-linux-aarch64.zip`, or `apollo-0.1.3-linux-x86_64.zip`. Download `SHA256SUMS` alongside the zip and run `shasum -a 256 -c SHA256SUMS --ignore-missing`; confirm that your chosen zip reports `OK` before extracting it. Extract into a new empty directory, not over a running executable. Each zip contains both `apollo` and `apollo-server`. Keep them side by side and run `apollo --version` and `apollo-server --version`: both should report 0.1.3, base herdr 0.9.5 and the same release commit.
 
 A client-only install still works: install just `apollo` in a separate directory and keep stock herdr 0.9.5 on `PATH` for local autostart. Existing compatible listeners remain in place. Only a missing sibling falls back to stock; `--remote` never deploys the companion. Neither binary self-updates. To switch an existing session, follow the [backup and rollback instructions](https://github.com/ForYouzi/apollo-tui/wiki/Install#switch-or-roll-back) first: stopping the named server ends live pane processes, and a stock save may discard optional v3 alias evidence.

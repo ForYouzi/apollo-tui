@@ -26,7 +26,9 @@ English · [简体中文](README.zh-CN.md)
 
 ## Quick start
 
-From the [v0.1.3 release](https://github.com/ForYouzi/apollo-tui/releases/tag/apollo-v0.1.3), download `SHA256SUMS` and **one** zip into a new, empty folder. Choose `macos-aarch64` for Apple silicon, `macos-x86_64` for Intel Macs, or `linux-aarch64` / `linux-x86_64` for Linux. Open a terminal in that folder:
+From a trusted checkout, run `sh ./install.sh` on **macOS or Linux** (Intel/x86_64 or arm64). It downloads the latest published stable Apollo pair and verifies `SHA256SUMS`. On **Windows x64**, run `.\install.ps1` in PowerShell: it builds the pair locally because there is no Windows release zip. The Windows build requires Rust 1.96.1, Zig 0.16.0, MSVC C++ Build Tools and the Windows SDK. Both scripts print the exact launch command; neither changes your PATH or restarts a server.
+
+For a manual install, use the [v0.1.3 release](https://github.com/ForYouzi/apollo-tui/releases/tag/apollo-v0.1.3) to download `SHA256SUMS` and **one** zip into a new, empty folder. Choose `macos-aarch64` for Apple silicon, `macos-x86_64` for Intel Macs, or `linux-aarch64` / `linux-x86_64` for Linux. Open a terminal in that folder:
 
 ```sh
 dest="$HOME/.local/opt/apollo-0.1.3"

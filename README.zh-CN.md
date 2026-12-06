@@ -26,7 +26,9 @@
 
 ## 快速开始
 
-从 [v0.1.3 发行页](https://github.com/ForYouzi/apollo-tui/releases/tag/apollo-v0.1.3)下载 `SHA256SUMS` 和**一个**适合本机的 zip，放进新的空目录。Apple 芯片选 `macos-aarch64`，Intel Mac 选 `macos-x86_64`，Linux 选 `linux-aarch64` 或 `linux-x86_64`。在该目录打开终端：
+在可信的源码仓库中，**macOS 或 Linux**（x86_64 或 arm64）运行 `sh ./install.sh`，即可下载最新已发布的稳定版并校验 `SHA256SUMS`。**Windows x64** 在 PowerShell 中运行 `.\install.ps1`；由于没有 Windows 发行包，脚本会在本机编译。编译需要 Rust 1.96.1、Zig 0.16.0、MSVC C++ 生成工具和 Windows SDK。两个脚本都会打印启动命令，不会修改 PATH 或重启服务。
+
+如需手动安装，从 [v0.1.3 发行页](https://github.com/ForYouzi/apollo-tui/releases/tag/apollo-v0.1.3)下载 `SHA256SUMS` 和**一个**适合本机的 zip，放进新的空目录。Apple 芯片选 `macos-aarch64`，Intel Mac 选 `macos-x86_64`，Linux 选 `linux-aarch64` 或 `linux-x86_64`。在该目录打开终端：
 
 ```sh
 dest="$HOME/.local/opt/apollo-0.1.3"

@@ -8,6 +8,14 @@ The `apollo` client works with a stock herdr 0.9.5 server or the optional local 
 
 For local autostart, install the matching `apollo-server` beside the actual client executable. Only a missing sibling falls back to `herdr server` from `PATH`; an invalid or mismatched sibling is an error. For a client-only install, put just `apollo` in a separate directory and keep stock herdr 0.9.5 on `PATH` if you want to autostart. [Remote](Remote) uses stock herdr and never deploys the companion.
 
+## Local installers
+
+From a trusted checkout on macOS or Linux, run `sh ./install.sh`. It requires Python 3.7 or newer and curl. It selects the latest published stable release, verifies the checksum for this OS and architecture before extraction, and installs both binaries under `~/.local/opt/apollo-<version>-<build>`. Use `--version 0.1.3` to select a published stable version. With an already downloaded zip and its trusted checksums, run `sh ./install.sh --version 0.1.3 --from-dir /path/to/downloads`. Use `--install-root <directory>` to change the parent directory.
+
+On Windows x64, run `.\install.ps1` in PowerShell from a trusted Git checkout. Install the x64 MSVC Rust toolchain (the repository pins Rust 1.96.1), Visual Studio C++ Build Tools with the Windows SDK, and Zig 0.16.0 first. There is no Windows release archive: the script builds both executables with Cargo and installs them under `%LOCALAPPDATA%\Apollo\releases`. To skip compilation, use `.\install.ps1 -BinaryDir C:\path\to\trusted-build` with a matching local pair. Use `-InstallRoot <directory>` to change the parent. This installation uses Windows system ConPTY; it does not install an optional ConPTY bundle or its toast-click integration.
+
+Run the printed command to launch Apollo, or prepend the printed directory to PATH. Neither script edits shell profiles, modifies the persistent PATH, or starts or stops a service. Reinstalling identical files leaves them untouched; a conflicting installation is never overwritten. Switch back by launching the old pair.
+
 ## Download
 
 Download `SHA256SUMS` and one zip from the same [GitHub release](https://github.com/ForYouzi/apollo-tui/releases):
