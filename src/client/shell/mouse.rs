@@ -2096,6 +2096,15 @@ impl ClientShellState {
                     }
                     return;
                 }
+                if super::contains(self.hits.open_workspace_tree, point) {
+                    self.record_binding(
+                        crate::input::KeybindMatch::Action(
+                            crate::input::KeybindAction::WorkspacePicker,
+                        ),
+                        outcome,
+                    );
+                    return;
+                }
                 if super::contains(self.hits.agent_sort_toggle, point) {
                     self.toggle_agent_sort(outcome);
                     return;

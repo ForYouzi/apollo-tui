@@ -669,10 +669,15 @@ fn palette_mouse_dismisses_at_presented_footer_or_outside_even_when_empty() {
 
 #[test]
 fn sidebar_side_aligns_image_and_cursor_with_the_same_pane_origin() {
-    for (side, expected_x) in [("left", 26_u16), ("right", 0_u16)] {
+    for side in ["left", "right"] {
         let cfg = crate::config::config_with_apollo_for_test(&format!(
             "[apollo.ui]\nsidebar_side={side:?}"
         ));
+        let expected_x = if side == "left" {
+            cfg.ui.sidebar_width
+        } else {
+            0
+        };
         let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, true));
         shell.set_snapshot(Box::new(snapshot()));
         let mut pane = surface();

@@ -30,12 +30,12 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 Continue only if the command succeeds and the zip you chose is listed as `OK`. Use a new directory, never an old installation. For example, on Apple silicon:
 
 ```sh
-mkdir apollo-0.1.2 && unzip apollo-0.1.2-macos-aarch64.zip -d apollo-0.1.2
-./apollo-0.1.2/apollo --version
-./apollo-0.1.2/apollo-server --version
+mkdir apollo-0.1.3 && unzip apollo-0.1.3-macos-aarch64.zip -d apollo-0.1.3
+./apollo-0.1.3/apollo --version
+./apollo-0.1.3/apollo-server --version
 ```
 
-The zip contains exactly two top-level executables. Expect `apollo 0.1.2 (herdr 0.9.5 <commit>)` and `apollo-server 0.1.2 (herdr 0.9.5 <commit>)` with the same commit. Put the verified directory on `PATH`; keep the files together and do not mix builds. Neither program self-updates. Keep the old directory for rollback.
+The zip contains exactly two top-level executables. Expect `apollo 0.1.3 (herdr 0.9.5 <commit>)` and `apollo-server 0.1.3 (herdr 0.9.5 <commit>)` with the same commit. Put the verified directory on `PATH`; keep the files together and do not mix builds. Neither program self-updates. Keep the old directory for rollback.
 
 ## Start a separate session
 

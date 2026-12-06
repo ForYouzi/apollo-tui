@@ -30,12 +30,12 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 只有命令成功且所选 zip 的结果为 `OK` 才继续。使用新目录，不要解压到旧安装目录。例如，在 Apple 芯片的 Mac 上：
 
 ```sh
-mkdir apollo-0.1.2 && unzip apollo-0.1.2-macos-aarch64.zip -d apollo-0.1.2
-./apollo-0.1.2/apollo --version
-./apollo-0.1.2/apollo-server --version
+mkdir apollo-0.1.3 && unzip apollo-0.1.3-macos-aarch64.zip -d apollo-0.1.3
+./apollo-0.1.3/apollo --version
+./apollo-0.1.3/apollo-server --version
 ```
 
-zip 顶层只有两个可执行文件。应分别显示 `apollo 0.1.2 (herdr 0.9.5 <commit>)` 和 `apollo-server 0.1.2 (herdr 0.9.5 <commit>)`，提交号相同。将校验后的目录加入 `PATH`，保留两个文件的相对位置，不要混用不同构建。两个程序都不会自行更新；保留旧目录以便回滚。
+zip 顶层只有两个可执行文件。应分别显示 `apollo 0.1.3 (herdr 0.9.5 <commit>)` 和 `apollo-server 0.1.3 (herdr 0.9.5 <commit>)`，提交号相同。将校验后的目录加入 `PATH`，保留两个文件的相对位置，不要混用不同构建。两个程序都不会自行更新；保留旧目录以便回滚。
 
 ## 启动独立会话
 

@@ -84,7 +84,39 @@ impl ClientShellState {
             !workspace_scoped,
         )))
     }
+    pub(super) fn preview_index_agent(&mut self, backwards: bool) {
+        if self.sidebar_collapsed || !self.hits.focus_index || self.tree_selecting() {
+            return;
+        }
+        self.project_tree();
+        let tree = &self.tree;
+        let n = tree.index.len();
+        let last = tree
+            .index
+            .iter()
+            .position(|&i| Some(&tree.rows[i].id) == tree.index_preview.as_ref());
+        for step in 0..n {
+            let pos = if backwards {
+                (last.unwrap_or(n) + n - 1 - step) % n
+            } else {
+                (last.map_or(0, |i| i + 1) + step) % n
+            };
+            let row = &tree.rows[tree.index[pos]];
+            if matches!(row.kind, RowKind::Agent { .. }) {
+                self.workspace_scroll = scroll::list_scroll_start_to_reveal(
+                    tree.view_heights(self.hits.workspace_body.width, true),
+                    &[],
+                    self.hits.workspace_body.height,
+                    self.workspace_scroll,
+                    pos,
+                );
+                self.tree.index_preview = Some(row.id.clone());
+                break;
+            }
+        }
+    }
     pub(super) fn start_tree_selector(&mut self) {
+        self.tree.index_preview = None;
         self.tree.retired_at = None;
         self.project_tree();
         self.tree.selected = self

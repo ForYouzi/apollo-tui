@@ -773,7 +773,23 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--default-config") {
         platform::begin_cli_output();
-        print!("{DEFAULT_CONFIG}");
+        if brand::IS_APOLLO {
+            let ui = config::Config::default().ui;
+            print!(
+                "{}",
+                DEFAULT_CONFIG
+                    .replace(
+                        "# sidebar_width = 26",
+                        &format!("# sidebar_width = {}", ui.sidebar_width)
+                    )
+                    .replace(
+                        "# sidebar_max_width = 36",
+                        &format!("# sidebar_max_width = {}", ui.sidebar_max_width)
+                    )
+            );
+        } else {
+            print!("{DEFAULT_CONFIG}");
+        }
         return Ok(());
     }
 

@@ -46,7 +46,10 @@ fn tree_qa_folded_machine_reports_all_projected_agents_and_highest_state() {
             lines.contains("2 agents") && lines.contains("blocked") && !lines.contains("2 blocked"),
             "{lines}"
         );
-        assert!(s.hits.workspaces.is_empty() && s.tree.deadline.is_none());
+        assert_eq!(s.hits.workspaces.len(), 1);
+        let pinned = &s.hits.workspaces[0];
+        assert_eq!(pinned.workspace_id, "ws_1");
+        assert!(pinned.rect.bottom() <= s.hits.workspace_body.y && s.tree.deadline.is_none());
         assert!(!s.tick_tree_age(std::time::Instant::now() + std::time::Duration::from_secs(120)));
         assert!(!s
             .hits

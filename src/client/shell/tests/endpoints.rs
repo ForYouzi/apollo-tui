@@ -2212,6 +2212,7 @@ fn navigator_space_folds_and_unfolds_a_remote_sidebar_section_without_activation
             );
             assert_eq!(state.collapsed_endpoints.contains(&remote), collapsed);
             assert!(!state.collapsed_endpoints.contains(&ClientEndpointId::Local));
+            state.handle_input_bytes(b"\x02w");
             state.compose(106, 30).unwrap();
             assert_eq!(
                 state
@@ -2221,6 +2222,7 @@ fn navigator_space_folds_and_unfolds_a_remote_sidebar_section_without_activation
                     .any(|hit| hit.endpoint_id == remote),
                 !collapsed && status == ClientEndpointStatus::Online
             );
+            state.handle_input_bytes(b"\x1b");
         }
     }
 }
@@ -3987,6 +3989,7 @@ fn tree_rename_dispatches_only_the_displayed_nonfocused_local_agent() {
     }
     let mut shell =
         ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+    shell.sidebar_width = 32;
     let (_peer, mut snap) = rename_fixture(&mut shell);
     let mut second_pane = snap.panes[0].clone();
     second_pane.pane_id = "w1:p2".into();

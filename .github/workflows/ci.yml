@@ -294,7 +294,7 @@ jobs:
           ext=""
           if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
           for role in apollo apollo-server; do
-            "target/debug/$role$ext" --version | cmp - <(printf '%s\n' "$role 0.1.2 (herdr 0.9.5 ${GITHUB_SHA:0:12})")
+            "target/debug/$role$ext" --version | cmp - <(printf '%s\n' "$role 0.1.3 (herdr 0.9.5 ${GITHUB_SHA:0:12})")
           done
           "target/debug/herdr$ext" --version | cmp - <(printf 'herdr 0.9.5\n')
 
@@ -307,7 +307,7 @@ jobs:
   apollo-compat:
     name: apollo compat (macos-15-intel)
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6

@@ -328,6 +328,15 @@ impl ClientShellState {
                 {
                     Some("no release notes available")
                 }
+                IndexNext | IndexPrevious
+                    if !desktop
+                        || !self.hits.focus_index
+                        || !self.tree.index.iter().any(|&i| {
+                            matches!(self.tree.rows[i].kind, tree::RowKind::Agent { .. })
+                        }) =>
+                {
+                    Some("no other agent in the index")
+                }
                 Narrower | Wider | ResetWidth | AgentOrder if !desktop => Some(spec.context),
                 Narrower if width_change(KeyCode::Left).is_none() => Some("minimum width"),
                 Wider if width_change(KeyCode::Right).is_none() => Some("maximum width"),

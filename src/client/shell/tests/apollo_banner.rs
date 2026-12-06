@@ -1,15 +1,10 @@
-//! apollo never hides the local endpoint's config banner. When a stock
-//! server's sole complaint about the shared config is `[apollo]` and apollo's
-//! own parse is clean, apollo annotates the banner so it explains itself; a
-//! stock summary cannot tell `[apollo]` alone from `[apollo]` plus a real
-//! warning, so the banner always stays. The stock herdr bin never annotates.
+//! Local Apollo-only config noise is hidden; other client and endpoint warnings remain visible.
 
 use super::*;
 
 const APOLLO_ONLY: &str = "[ui]\nconfirm_close = false\n[apollo.ui]\nlink_detect = \"urls\"\n";
 const APOLLO_AND_TYPO: &str =
     "[ui]\nconfirm_close = false\ntpyo = 1\n[apollo.ui]\nlink_detect = \"urls\"\n";
-const ANNOTATION: &str = " ([apollo] is apollo's section; stock herdr ignores it)";
 
 /// A temp `HERDR_CONFIG_PATH`, held under the config env lock until dropped.
 struct TempConfig {
@@ -80,7 +75,7 @@ fn set_endpoint_diagnostic(state: &mut ClientShellState, diagnostic: &str) {
     state.set_snapshot(Box::new(projected));
 }
 
-/// The banner as stock herdr would show it, with no apollo annotation.
+/// The diagnostic without client-side filtering.
 fn unchanged(state: &ClientShellState, endpoint: &str) -> Option<String> {
     crate::client::shell::config::merged_config_diagnostic(
         state.local_config_diagnostic.as_deref(),
@@ -88,33 +83,28 @@ fn unchanged(state: &ClientShellState, endpoint: &str) -> Option<String> {
     )
 }
 
-/// The banner stays visible, keeps the stock summary, and in apollo carries
-/// the annotation.
-fn assert_annotated_in_apollo(state: &ClientShellState, summary: &str) {
+fn assert_hidden_in_apollo(state: &ClientShellState, summary: &str) {
     if crate::brand::IS_APOLLO {
-        let shown = state.config_diagnostic.as_deref().expect("banner shown");
-        assert!(shown.contains(summary), "{shown}");
-        assert_eq!(shown, format!("{summary}{ANNOTATION}"));
+        assert_eq!(state.config_diagnostic, None);
     } else {
         assert_eq!(state.config_diagnostic, unchanged(state, summary));
     }
 }
 
 fn assert_unchanged(state: &ClientShellState, endpoint: &str) {
-    let shown = state.config_diagnostic.as_deref().expect("banner shown");
-    assert!(!shown.contains(ANNOTATION), "{shown}");
+    assert!(state.config_diagnostic.is_some());
     assert_eq!(state.config_diagnostic, unchanged(state, endpoint));
 }
 
 #[test]
-fn local_only_apollo_banner_is_shown_annotated() {
+fn local_only_apollo_banner_is_hidden() {
     let _config = TempConfig::new("only", APOLLO_ONLY);
     let mut state = shell(true);
     let summary = stock_summary();
 
     set_endpoint_diagnostic(&mut state, &summary);
 
-    assert_annotated_in_apollo(&state, &summary);
+    assert_hidden_in_apollo(&state, &summary);
 }
 
 #[test]
@@ -155,7 +145,7 @@ fn ssh_endpoint_banner_is_shown_unchanged() {
     state.set_endpoint_catalog(&[profile]);
     state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
     set_endpoint_diagnostic(&mut state, &summary);
-    assert_annotated_in_apollo(&state, &summary);
+    assert_hidden_in_apollo(&state, &summary);
 
     let mut remote = snapshot();
     remote.boot_id = "remote-boot".into();
@@ -180,12 +170,12 @@ fn endpoint_banner_that_differs_from_the_computed_summary_is_shown_unchanged() {
 }
 
 #[test]
-fn reload_that_adds_a_typo_drops_the_annotation() {
+fn reload_that_adds_a_typo_restores_the_banner() {
     let config = TempConfig::new("reload-typo", APOLLO_ONLY);
     let mut state = shell(true);
     let summary = stock_summary();
     set_endpoint_diagnostic(&mut state, &summary);
-    assert_annotated_in_apollo(&state, &summary);
+    assert_hidden_in_apollo(&state, &summary);
 
     config.write(APOLLO_AND_TYPO);
     state.reload_client_config();
@@ -195,13 +185,13 @@ fn reload_that_adds_a_typo_drops_the_annotation() {
     config.write(APOLLO_ONLY);
     state.reload_client_config();
 
-    assert_annotated_in_apollo(&state, &summary);
+    assert_hidden_in_apollo(&state, &summary);
 }
 
-/// The annotation follows the content the reload parsed (A), not a later
+/// Suppression follows the content the reload parsed (A), not a later
 /// read of the file (B).
 #[test]
-fn reload_annotation_follows_the_parsed_content_not_a_later_file() {
+fn reload_suppression_follows_the_parsed_content_not_a_later_file() {
     let config = TempConfig::new("toctou-reload", APOLLO_AND_TYPO);
     let mut state = shell(true);
     let summary = stock_summary();
@@ -212,7 +202,7 @@ fn reload_annotation_follows_the_parsed_content_not_a_later_file() {
     let loaded = crate::config::load_live_config_with_apollo_banner();
     config.write(APOLLO_AND_TYPO);
     state.apply_reloaded_client_config(loaded);
-    assert_annotated_in_apollo(&state, &summary);
+    assert_hidden_in_apollo(&state, &summary);
 
     let loaded = crate::config::load_live_config_with_apollo_banner();
     config.write(APOLLO_ONLY);
@@ -221,7 +211,7 @@ fn reload_annotation_follows_the_parsed_content_not_a_later_file() {
 }
 
 #[test]
-fn startup_annotation_follows_the_parsed_content_not_a_later_file() {
+fn startup_suppression_follows_the_parsed_content_not_a_later_file() {
     let config = TempConfig::new("toctou-startup", APOLLO_ONLY);
     let loaded = crate::config::load_with_apollo_banner();
     config.write(APOLLO_AND_TYPO);
@@ -230,5 +220,5 @@ fn startup_annotation_follows_the_parsed_content_not_a_later_file() {
 
     set_endpoint_diagnostic(&mut state, &summary);
 
-    assert_annotated_in_apollo(&state, &summary);
+    assert_hidden_in_apollo(&state, &summary);
 }

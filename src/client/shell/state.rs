@@ -54,10 +54,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) startup_onboarding: bool,
     /// apollo only: this process is a local client, not a remote client or bridge.
     pub(super) apollo_banner_local_process: bool,
-    /// apollo only: the endpoint banner a stock local server shows when its sole
-    /// complaint about the shared config is `[apollo]`; apollo annotates it.
-    /// Recomputed on reload.
-    pub(super) apollo_annotated_endpoint_diagnostic: Option<String>,
+    /// Suppress this local summary only when the shared config parsed cleanly for Apollo.
+    pub(super) apollo_only_endpoint_diagnostic: Option<String>,
     /// apollo tab look from `[apollo.ui]`, set at startup and on reload.
     pub(super) tab_look: super::tab_look::TabLook,
     /// apollo pills from `[apollo.ui]` `tab_bar_left` and `tab_bar_right`.
@@ -98,6 +96,8 @@ pub(super) enum ClientMobileTarget {
 
 #[derive(Default)]
 pub(super) struct ShellHitMap {
+    pub(super) open_workspace_tree: Rect,
+    pub(super) focus_index: bool,
     pub(super) tree_selected: Option<tree::TreeId>,
     pub(super) tree_toggles: Vec<(Rect, tree::TreeId)>,
     pub(super) tree_age_deadline: Option<std::time::Instant>,
@@ -1563,8 +1563,7 @@ impl ClientShellState {
         };
         self.config_diagnostic = super::config::merged_config_diagnostic(
             self.local_config_diagnostic.as_deref(),
-            self.visible_endpoint_config_diagnostic(snapshot.config_diagnostic.as_deref())
-                .as_deref(),
+            self.visible_endpoint_config_diagnostic(snapshot.config_diagnostic.as_deref()),
         );
         let boot_changed = endpoint_boot_changed
             || self
