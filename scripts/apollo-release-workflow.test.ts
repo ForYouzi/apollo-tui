@@ -94,14 +94,14 @@ const versionStep = (env: Record<string, string>, brand = "0.1.0") =>
     writeTree(dir, brand);
     const out = join(dir, "out");
     writeFileSync(out, "");
-    const result = run(step("checks", "version").run, dir, { GITHUB_OUTPUT: out, DRY_RUN_INPUT: "", ...env });
+    const result = run(step("checks", "version").run, dir, { GITHUB_REPOSITORY: "ForYouzi/apollo-tui", GITHUB_OUTPUT: out, DRY_RUN_INPUT: "", REF_CREATED: "true", REF_DELETED: "false", ...env });
     return { ok: result.status === 0, output: readFileSync(out, "utf8"), stderr: result.stderr };
   });
 
 describe("apollo release workflow", () => {
-  test("fires on Apollo tags, the exact short v0.1.2 tag and a dry-run dispatch; no other workflow fires on a tag", () => {
+  test("fires on version-tag candidates and a dry-run dispatch; no other workflow fires on a tag", () => {
     expect(Object.keys(workflow.on).sort()).toEqual(["push", "workflow_dispatch"]);
-    expect(workflow.on.push).toEqual({ tags: ["apollo-v*", "v0.1.2"] });
+    expect(workflow.on.push).toEqual({ tags: ["v*.*.*"] });
     const dryRun = workflow.on.workflow_dispatch.inputs.dry_run;
     expect([dryRun.type, dryRun.default]).toEqual(["boolean", true]);
     const tagged = readdirSync(new URL("../.github/workflows/", import.meta.url))
@@ -159,40 +159,24 @@ esac
     });
   });
 
-  test("the normalized tag regex accepts apollo-vX.Y.Z and -preview.N only", () => {
-    const script = step("checks", "version").run;
-    const match = script.match(/"\$tag" =~ (\S+)/);
-    expect(match?.[1]).toBe("^apollo-v([0-9]+\\.[0-9]+\\.[0-9]+)(-preview\\.[0-9]+)?$");
-    const regex = new RegExp(match![1]);
-    for (const good of ["apollo-v0.1.0-preview.1", "apollo-v0.1.0", "apollo-v0.1.0-preview.12"]) {
-      expect(regex.test(good), good).toBe(true);
+  test.skipIf(process.platform === "win32")("only a matching plain tag ref in the Apollo repository can publish", () => {
+    const push = (tag: string) => ({ GITHUB_EVENT_NAME: "push", GITHUB_REF_TYPE: "tag", GITHUB_REF_NAME: tag });
+    for (const version of ["0.2.0", "0.0.0", "12.30.45"]) {
+      expect(versionStep(push(`v${version}`), version).output).toBe(`version=${version}\ntag=v${version}\ndry_run=false\n`);
     }
-    for (const bad of ["apollo-v0.1", "v0.1.0", "apollo-v0.1.0-rc.1", "apollo-v0.1.0-preview", "apollo-v0.1.0-preview.1.2"]) {
-      expect(regex.test(bad), bad).toBe(false);
+    for (const tag of ["apollo-v0.2.0", "v00.2.0", "v0.02.0", "v0.2.00", "v0.2.0-preview.1", "v0.2.0+build", "V0.2.0", "v0.2", "0.2.0", "v0.2.1", "v0.9.5"]) {
+      expect(versionStep(push(tag), "0.2.0").ok, tag).toBe(false);
     }
-  });
-
-  test.skipIf(process.platform === "win32")("the version step ties the tag core to APOLLO_VERSION and makes dispatch a dry run", () => {
-    const push = (tag: string) => ({ GITHUB_EVENT_NAME: "push", GITHUB_REF_NAME: tag });
-    expect(versionStep(push("apollo-v0.1.0")).output).toBe("version=0.1.0\ntag=apollo-v0.1.0\ndry_run=false\n");
-    expect(versionStep(push("apollo-v0.1.0-preview.1")).output).toBe(
-      "version=0.1.0-preview.1\ntag=apollo-v0.1.0-preview.1\ndry_run=false\n",
-    );
-    for (const bad of ["apollo-v0.1", "v0.1.0", "apollo-v0.1.0-rc.1", "apollo-v0.1.1", "apollo-v0.2.0-preview.1"]) {
-      expect(versionStep(push(bad)).ok, bad).toBe(false);
-    }
-    expect(versionStep(push("apollo-v0.2.0"), "0.2.0").ok).toBe(true);
-    const short = { ...push("v0.1.2"), GITHUB_REPOSITORY: "ForYouzi/apollo-tui" };
-    expect(versionStep(short, "0.1.2").output).toBe("version=0.1.2\ntag=v0.1.2\ndry_run=false\n");
-    expect(versionStep(short, "0.1.3").ok).toBe(false);
-    expect(versionStep({ ...short, GITHUB_REPOSITORY: "herdrdev/herdr" }, "0.1.2").ok).toBe(false);
-    expect(versionStep({ ...short, GITHUB_REF_NAME: "v0.1.3" }, "0.1.3").ok).toBe(false);
+    for (const version of ["0.1.1", "0.1.2", "0.1.3"]) expect(versionStep(push(`v${version}`), version).ok).toBe(false);
+    for (const change of [{ REF_CREATED: "false" }, { REF_DELETED: "true" }, { GITHUB_REF_TYPE: "branch" }, { GITHUB_REPOSITORY: "herdrdev/herdr" }])
+      expect(versionStep({ ...push("v0.2.0"), ...change }, "0.2.0").ok).toBe(false);
     const dispatch = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF_NAME: "master", DRY_RUN_INPUT: "true" };
     expect(versionStep(dispatch).output).toBe("version=0.1.0-dryrun\ntag=\ndry_run=true\n");
+    expect(versionStep({ ...dispatch, GITHUB_REPOSITORY: "herdrdev/herdr" }).ok).toBe(false);
     // Real releases only come from a tag push.
     expect(versionStep({ ...dispatch, DRY_RUN_INPUT: "false" }).ok).toBe(false);
-    for (const bad of ["0.1.1-dryrun", '0.1.1";\npub const APOLLO_VERSION: &str = "0.1.1', "../0.1.1", "0.1.x"]) expect(versionStep(dispatch, bad).ok, bad).toBe(false);
-    expect(step("checks", "version").env).toEqual({ DRY_RUN_INPUT: "${{ inputs.dry_run }}" });
+    for (const bad of ["0.1.1-dryrun", '0.1.1";\npub const APOLLO_VERSION: &str = "0.1.1', "../0.1.1", "0.1.x", "0.01.0"]) expect(versionStep(dispatch, bad).ok, bad).toBe(false);
+    expect(step("checks", "version").env).toEqual({ DRY_RUN_INPUT: "${{ inputs.dry_run }}", REF_CREATED: "${{ github.event.created }}", REF_DELETED: "${{ github.event.deleted }}" });
     expect(jobs.checks.outputs).toEqual({
       version: "${{ steps.version.outputs.version }}",
       tag: "${{ steps.version.outputs.tag }}",
@@ -519,10 +503,11 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     });
   });
 
-  test.skipIf(process.platform === "win32")("--prerelease is added only for -preview. tags", () => {
+  test.skipIf(process.platform === "win32")("publish emits a stable release for the exact tag and archive version", () => {
     const release = step("publish", "release");
     expect(release.env).toEqual({ GH_TOKEN: "${{ github.token }}", RELEASE_BODY_B64: "${{ needs.checks.outputs.body_b64 }}" });
-    for (const [tag, version, prerelease] of [["apollo-v0.1.0-preview.1", "0.1.0-preview.1", true], ["apollo-v0.1.0", "0.1.0", false], ["v0.1.2", "0.1.2", false]] as const) withDir((dir) => {
+    const tag = "v0.2.0", version = "0.2.0";
+    withDir((dir) => {
         const fx = tagFixture(dir, tag, true);
         writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\ncat > "${dir}/stdin"\n`, { mode: 0o755 });
         const result = spawnSync("bash", ["-c", `set -euo pipefail\n${release.run}`], {
@@ -538,7 +523,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         expect(args[args.indexOf("--title") + 1]).toBe(`apollo ${version}`);
         expect(args[args.indexOf("--notes-file") + 1]).toBe("-");
         expect(args[args.indexOf("--repo") + 1]).toBe("ForYouzi/apollo-tui");
-        expect(args.includes("--prerelease"), version).toBe(prerelease);
+        expect(args).not.toContain("--prerelease");
         expect(args.filter((a) => a.endsWith(".zip") || a === "SHA256SUMS")).toEqual([...zips(version), "SHA256SUMS"]);
     });
   });
@@ -597,7 +582,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     expect(create).toBeGreaterThan(check);
     for (const annotated of [true, false]) {
       withDir((dir) => {
-        const tag = "apollo-v0.1.0";
+        const tag = "v0.1.0";
         const fx = tagFixture(dir, tag, annotated);
         writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\ncat > "${dir}/stdin"\n`, { mode: 0o755 });
         const body = "resolved issue and merged PR\n".repeat(1800);
@@ -624,16 +609,23 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
           cwd: fx.dist, env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: "0.1.0", GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "herdrdev/herdr", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from(body).toString("base64") },
         });
         expect(upstream.status).not.toBe(0);
-        const moved = attempt("0".repeat(40));
+        for (const invalid of ["apollo-v0.1.0", "v0.1.0-preview.1", "v0.1.0+build", "v0.1.1"]) {
+          fx.git(fx.work, "push", "-q", "origin", `${fx.sha}:refs/tags/${invalid}`);
+          expect(attempt(fx.sha, invalid).created, invalid).toBe(false);
+        }
+        fx.git(fx.work, "commit", "-q", "--allow-empty", "-m", "different commit");
+        fx.git(fx.work, "push", "-q", "--force", "origin", `HEAD:refs/tags/${tag}`); // local bare fixture only
+        const moved = attempt(fx.sha);
         expect(moved.ok || moved.created, `${kind} moved`).toBe(false);
         expect(moved.stderr, kind).toContain("error:");
-        const missing = attempt(fx.sha, "apollo-v9.9.9");
+        fx.git(fx.work, "push", "-q", "origin", `:refs/tags/${tag}`);
+        const missing = attempt(fx.sha);
         expect(missing.ok || missing.created, `${kind} missing`).toBe(false);
       });
     }
   });
 
-  test.skipIf(process.platform === "win32")("release metadata fixtures cover exact ancestry, previews and completed references", () => {
+  test.skipIf(process.platform === "win32")("release metadata fixtures cover exact ancestry, historical releases and completed references", () => {
     const result = spawnSync("python3", ["-I", "-B", "scripts/test_apollo_release_notes.py"], { cwd: repoRoot, encoding: "utf8" });
     expect(result.status, result.stderr).toBe(0);
   });
