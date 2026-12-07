@@ -117,9 +117,19 @@ def navigation(pages: dict[str, str]):
     english = {s for s in stems if not s.endswith(ZH)}
     title = lambda s: next((text for depth, text in headings(lines[s]) if depth == 1), s)
     listing = lambda group, home: "".join(f"- [{title(s)}]({s})\n" for s in sorted(group, key=lambda s: (s != home, s)))
-    expected = {SIDEBAR: "<details open>\n<summary><b>English</b></summary>\n\n" + listing(english, "Home")
-                + "\n</details>\n\n<details>\n<summary><b>简体中文</b></summary>\n\n" + listing(stems - english, "Home" + ZH)
-                + "\n</details>\n"}
+    def sidebar_section(group, suffix, language, user_heading, contributor_heading):
+        build_order = ["Development" + suffix, "Wiki-Publication" + suffix]
+        reader_order = [p + suffix for p in ("Home", "Install", "Usage", "Configuration", "Keybindings", "Remote")]
+        reader = [p for p in reader_order if p in group] + sorted(group - set(reader_order + build_order))
+        build = [p for p in build_order if p in group]
+        parts = ["<details open>" if not suffix else "<details>", f"<summary><b>{language}</b></summary>"]
+        for heading, items in ((user_heading, reader), (contributor_heading, build)):
+            if items:
+                parts.extend(["", f"**{heading}**", "", *(f"- [{title(p)}]({p})" for p in items)])
+        return "\n".join([*parts, "", "</details>", ""])
+
+    expected = {SIDEBAR: sidebar_section(english, "", "English", "User guide", "Build and contribute") + "\n"
+                + sidebar_section(stems - english, ZH, "简体中文", "用户手册", "构建与贡献")}
     errors = []
     for home, group in (("Home", english), ("Home" + ZH, stems - english)):
         if home not in pages:

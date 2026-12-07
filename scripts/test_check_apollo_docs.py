@@ -150,19 +150,32 @@ class GuidanceTest(unittest.TestCase):
             text = (PROJECT_ROOT / name).read_text(encoding="utf-8")
             for cmd in ("shasum -a 256 -c SHA256SUMS", "apollo-server --session NAME server", "apollo --session NAME server stop"):
                 self.assertIn(cmd, text, name)
-        fork = (PROJECT_ROOT / "AGENTS.md").read_text(encoding="utf-8").split("## Apollo fork", 1)[1].split("## Universal", 1)[0]
-        self.assertIn("--bin apollo --bin apollo-server", fork)
+        agents = (PROJECT_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("--bin apollo --bin apollo-server", agents)
 
-    def test_agents_and_contributing_make_wiki_the_docs_source(self) -> None:
-        agents = " ".join((PROJECT_ROOT / "AGENTS.md").read_text(encoding="utf-8").split())
-        for phrase in ("is the only documentation source", "overwritten by the next publish",
-                       "python3 scripts/check-wiki.py", "only in its closing credit sentence",
-                       "describes upstream herdr only", "manifest_check.py --require-all-published"):
-            self.assertIn(phrase, agents)
-        self.assertNotIn("docs/", agents.split(" ## Docs ", 1)[1].split(" ## ", 1)[0])
+    def test_issue_forms_match_apollo_contributor_policy(self) -> None:
+        forms = PROJECT_ROOT / '.github' / 'ISSUE_TEMPLATE'
+        self.assertTrue((forms / 'feature.yml').is_file(), 'Apollo feature requests need a local issue form')
+        for path in forms.glob('*.yml'):
+            text = path.read_text(encoding='utf-8')
+            self.assertNotIn('github.com/herdrdev/herdr', text, path.name)
+            self.assertNotIn('APPROVED_CONTRIBUTORS', text, path.name)
+
+    def test_instruction_entry_points_resolve_to_one_apollo_guide(self) -> None:
+        guide = (PROJECT_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        claude = (PROJECT_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertEqual(claude.splitlines().count("@AGENTS.md"), 1)
+        self.assertIn("[AGENTS.md](AGENTS.md)", claude)
+        self.assertIn("[CLAUDE.md](CLAUDE.md)", guide)
         contributing = (PROJECT_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
-        self.assertIn("python3 scripts/check-wiki.py", contributing)
-        self.assertNotIn("docs/", contributing)
+        for text in (guide, contributing):
+            self.assertIn("ForYouzi/apollo-tui", text)
+            self.assertIn("python3 scripts/check-wiki.py", text)
+        self.assertIn("`wiki/` is the only documentation source", guide)
+        self.assertIn("generation-1", guide)
+        self.assertIn("scripts/apollo-env.sh", guide)
+        self.assertIn("Never retag an existing version", guide)
+        self.assertNotIn("does not accept unsolicited", contributing.lower())
 
 
 if __name__ == "__main__":
