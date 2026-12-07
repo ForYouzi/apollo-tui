@@ -6,6 +6,8 @@
 
 The `wiki/` folder in the repository is the only documentation source for apollo. Each page is an English `<Page>.md` and a Simplified Chinese `<Page>-zh-CN.md` with the same heading-depth outline. Update both files together and check every fact against the code. Browser edits to the GitHub wiki are overwritten by the next publish.
 
+Keep the English sidebar section expanded and the Simplified Chinese section collapsed. Both have a user guide and a contributor section. Each page appears once under its own language. Every page links to its translation; other wiki links stay in the current language and omit `.md`. Read the English source for routine work and compare both languages before publishing.
+
 Navigation is generated, not written by hand: all of `_Sidebar.md`, and the list between the `GENERATED: pages` markers on each Home page. After adding, renaming or retitling a page, run `python3 scripts/check-wiki.py --write`.
 
 Pages use the strict Markdown subset that `scripts/check-wiki.py` accepts:

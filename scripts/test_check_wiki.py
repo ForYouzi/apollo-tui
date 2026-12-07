@@ -14,8 +14,8 @@ CHECKER = PROJECT_ROOT / "scripts" / "check-wiki.py"
 ZH = "-zh-CN"
 BEGIN, END = "<!-- BEGIN GENERATED: pages -->", "<!-- END GENERATED: pages -->"
 GOOD = {
-    "_Sidebar.md": "<details open>\n<summary><b>English</b></summary>\n\n- [Home](Home)\n- [Usage](Usage)\n\n</details>\n\n"
-                   "<details>\n<summary><b>简体中文</b></summary>\n\n- [首页](Home-zh-CN)\n- [用法](Usage-zh-CN)\n\n</details>\n",
+    "_Sidebar.md": "<details open>\n<summary><b>English</b></summary>\n\n**User guide**\n\n- [Home](Home)\n- [Usage](Usage)\n\n</details>\n\n"
+                   "<details>\n<summary><b>简体中文</b></summary>\n\n**用户手册**\n\n- [首页](Home-zh-CN)\n- [用法](Usage-zh-CN)\n\n</details>\n",
     "Home.md": "# Home\n\n[简体中文](Home-zh-CN) · [Usage](Usage#start) · ![b](https://example.com/b.svg) · "
                f"[web](https://example.com) · [mail](mailto:a@example.com)\n\n## Pages\n\n{BEGIN}\n- [Usage](Usage)\n{END}\n",
     "Home-zh-CN.md": f"# 首页\n\n[English](Home) · [用法](Usage-zh-CN#开始)\n\n## 页面\n\n{BEGIN}\n- [用法](Usage-zh-CN)\n{END}\n",
@@ -89,7 +89,7 @@ class CheckWikiTest(unittest.TestCase):
         ("Usage.md", PLAIN, "<https://example.com>", f"wiki/Usage.md:12: {HTML}"),
         ("Usage.md", PLAIN, "<!-- x -->", f"wiki/Usage.md:12: {HTML}"),
         ("Home.md", "[简体中文]", "<details> [简体中文]", f"wiki/Home.md:3: {HTML}"),
-        ("_Sidebar.md", "- [Home](Home)", "- <i>x</i> [Home](Home)", f"wiki/_Sidebar.md:4: {HTML}"),
+        ("_Sidebar.md", "- [Home](Home)", "- <i>x</i> [Home](Home)", f"wiki/_Sidebar.md:6: {HTML}"),
         ("Home.md", "[Usage](Usage#start)", "\\[Usage](Usage#start)", "wiki/Home.md:3: escaped brackets are not allowed"),
         ("Usage.md", PLAIN, "Use `\\[` here.", "wiki/Usage.md:12: escaped brackets are not allowed"),
         ("Usage.md", PLAIN, "> [ref]: Missing", "wiki/Usage.md:12: blockquotes are not allowed"),
@@ -154,8 +154,8 @@ class CheckWikiTest(unittest.TestCase):
         self.assertEqual(run_checker(self.root).returncode, 0)
         wiki = self.root / "wiki"
         self.assertEqual((wiki / "_Sidebar.md").read_text(encoding="utf-8"), GOOD["_Sidebar.md"]
-                         .replace("- [Usage](Usage)\n", "- [Extra](Extra)\n- [Usage](Usage)\n")
-                         .replace("- [用法](Usage-zh-CN)\n", "- [额外](Extra-zh-CN)\n- [用法](Usage-zh-CN)\n"))
+                         .replace("- [Usage](Usage)\n", "- [Usage](Usage)\n- [Extra](Extra)\n")
+                         .replace("- [用法](Usage-zh-CN)\n", "- [用法](Usage-zh-CN)\n- [额外](Extra-zh-CN)\n"))
         self.assertEqual((wiki / "Home.md").read_text(encoding="utf-8"),
                          GOOD["Home.md"].replace("- [Usage](Usage)\n", "- [Extra](Extra)\n- [Usage](Usage)\n"))
         self.assertEqual((wiki / "Home-zh-CN.md").read_text(encoding="utf-8"),
@@ -265,6 +265,18 @@ class RepositoryWikiTest(unittest.TestCase):
         self.assertTrue(chinese, "the Chinese section must be a folded <details>")
         self.assertEqual([t for t in re.findall(r"\]\(([^)]+)\)", english) if t.endswith(ZH)], [])
         self.assertEqual([t for t in re.findall(r"\]\(([^)]+)\)", chinese) if not t.endswith(ZH)], [])
+
+    def test_sidebar_groups_every_page_once_in_its_own_language(self) -> None:
+        en, zh = self.read("_Sidebar.md").split("<details>\n<summary><b>简体中文</b></summary>")
+        for content, suffix, headings in [(en, "", ("User guide", "Build and contribute")),
+                                          (zh, ZH, ("用户手册", "构建与贡献"))]:
+            for heading in headings:
+                self.assertIn(f"**{heading}**", content)
+            links = re.findall(r"\]\(([^)]+)\)", content)
+            expected = {p.stem for p in (PROJECT_ROOT / "wiki").glob("*.md")
+                        if p.stem != "_Sidebar" and p.stem.endswith(ZH) == bool(suffix)}
+            self.assertCountEqual(links, expected)
+            self.assertIn("Development" + suffix, links)
 
     def test_configuration_documents_every_key_value_and_default(self) -> None:
         source = (PROJECT_ROOT / "src/config/apollo.rs").read_text(encoding="utf-8")

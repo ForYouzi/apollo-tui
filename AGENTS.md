@@ -1,371 +1,72 @@
-# herdr
+# Apollo TUI — agent guide
 
-Terminal based agent runtime for coding agents.
+Apollo is a terminal workspace for coding agents and the people running them. AI agents are first-class contributors. This file is the canonical working agreement for `ForYouzi/apollo-tui`; [CLAUDE.md](CLAUDE.md) imports it for Claude Code. Upstream code and its license are part of Apollo’s history, not its contributor policy.
 
-## Scope and Audience
+## Start here
 
-These instructions are layered.
+| Question | Read |
+| --- | --- |
+| What can a user do today? | [Usage](wiki/Usage.md), [Configuration](wiki/Configuration.md), [Keybindings](wiki/Keybindings.md) |
+| Which executable, socket or session is involved? | [Install](wiki/Install.md), [Remote](wiki/Remote.md), `src/brand.rs`, `src/session.rs` |
+| How do I propose and verify a change? | [Contributing](CONTRIBUTING.md), [Development](wiki/Development.md), `justfile`, `.github/workflows/ci.yml` |
+| How are pages and releases published? | [Wiki Publication](wiki/Wiki-Publication.md), `.github/workflows/publish-wiki.yml`, `.github/workflows/apollo-release.yml` |
 
-- Unless a section explicitly says it is maintainer-only, local-machine-only, or
-  external-contributor-only, treat it as universal project guidance.
-- Universal project rules apply to every agent working on Herdr, including forks.
-- Maintainer accounts are listed in `.github/MAINTAINERS`. Treat the acting
-  account as a verified maintainer only when its username is listed there, the
-  configured remote is the canonical `herdrdev/herdr` repository, and the
-  authenticated account has write access to that repository. If any condition
-  cannot be verified, skip maintainer workflow and follow the external
-  contributor guardrail instead.
-- Local Can machine workflow applies only on Can's own workstation or Windows
-  VM setup, for example when `/home/can/Projects/herdr`, `HERDR_ENV=1`, or the
-  `windows-wirt` SSH alias exists. If those facts are not true, skip local
-  machine workflow.
-- External contributor guardrail applies whenever the acting GitHub account is
-  not a verified maintainer, the work is happening in a fork, or the account
-  cannot be determined.
+Read English pages for routine work; read both locales when changing docs. Check behavior against the code, tests and workflow at the commit you are editing. A release, the default branch and a feature worktree may behave differently. Use `git ls-files` or `git grep` when a normal search may have omitted hidden or vendored files.
 
-## Apollo fork (ForYouzi/apollo-tui)
+## Authority and contributions
 
-This fork ships the `apollo` client and an optional local runtime,
-`apollo-server`, both based on stock herdr 0.9.5. The upstream rules below
-still apply; this section adds the fork's rules.
+- Work on Apollo, not on its upstream repository. Before a remote write, check the fetch **and push** URLs, `gh auth status`, the target repository and the authenticated account’s live GitHub permission. Never push to `herdrdev/herdr`. A local Git author name is not proof of permission.
+- Human and AI-authored changes use the same issue and PR process. An agent acting for an authorized human may file issues, push task branches and open PRs when requested. A contributor without write access may use their own fork and submit a PR for review. Upstream maintainer and contributor lists do not gate Apollo PRs.
+- Opening PRs does not authorize merging them, moving tags, publishing a release, changing permissions or weakening checks. Merge or release only when the task requests that action, the acting account has the required access, and all gates pass. Changes to this guide are reviewed through a PR; the guide never grants a GitHub role or token.
 
-- **Fork issue tracking.** When the destination is `ForYouzi/apollo-tui`, the
-  authenticated account has `ADMIN` on that fork, and the user asks to open an
-  issue, an agent may file an Apollo feature request as well as a reproducible
-  bug. Check open and closed issues for duplicates and name the fork explicitly.
-  This exception is for issue tracking only; it never authorizes filing feature
-  requests on `herdrdev/herdr`, opening a PR, pushing, or releasing.
-- **Local selection.** Attach to an existing compatible listener, whether stock
-  or companion; never replace it to change roles or upgrade. With no listener,
-  prefer the validated `apollo-server` sibling of the real client executable.
-  Only a missing sibling falls back to `herdr server` from `PATH`; an invalid
-  sibling is an error. Neither Apollo role self-updates. Never seed or deploy
-  either role over SSH; `apollo --remote <host>` continues to use stock herdr.
-- **Build.** `cargo build --release --locked --features apollo --bin apollo --bin apollo-server`.
-  Gate client UX on `crate::brand::IS_APOLLO` and companion-only persistence on
-  `crate::brand::IS_APOLLO_SERVER`. Keep the `herdr` bin and stock 0.9.5 wire
-  contracts unchanged. Optional v3 snapshot evidence is not a live agent or a
-  resume command. Recover an unmanaged alias only for matching live evidence in
-  the same restored pane: agent kind and, when saved, native session reference.
-- **Config.** apollo shares `~/.config/herdr/config.toml` and adds only an
-  `[apollo.ui]` table (`src/config/apollo.rs`). Stock `herdr config check`
-  reports `[apollo]` as unknown and exits 1 but applies the rest; keep it that
-  way. `tests/fixtures/dot_configs_herdr.toml` is the reference config.
-- **Releases.** Only `apollo-v*` and the fork-only stable tag `v0.1.2` release, through
-  `.github/workflows/apollo-release.yml`, to GitHub Releases. Each Unix zip
-  contains exactly the matching executable pair and is listed in `SHA256SUMS`. Never push to
-  the upstream `herdrdev/herdr` remote, and never push upstream `v*` tags.
-  CI generates every GitHub Release description from the merged fork PRs and
-  completed issues for its release range. Never check in, cache or upload a
-  release-notes document; keep install guidance in the READMEs and wiki.
-  Upstream release, preview and website tooling is removed; the Release
-  Channels section describes upstream herdr only.
-- **Docs.** `wiki/` is the documentation (see Docs). The root READMEs (EN and
-  zh-CN) describe apollo, link their locale's wiki Home, keep image paths
-  root-relative, and each links herdr.dev docs once, only in its closing credit
-  sentence: the exact sentence, the one exception, for behaviour apollo does not change.
-  `sh scripts/check-apollo-docs.sh` gates them. Screenshots in
-  `assets/screenshots/` come only from `scripts/apollo-screenshots.sh <apollo>`,
-  which runs real binaries in an isolated root and fails its privacy gate on
-  any real user, host or home path.
-- **Isolation.** End-to-end scripts (`scripts/apollo-accept.sh`,
-  `scripts/apollo-screenshots.sh`) source `scripts/apollo-env.sh`, send every
-  tmux call through `tm` (its own socket), and never touch the caller's herdr
-  config, sockets, tmux server, `~/.ssh` or launchd.
+## From issue to PR
 
-## Universal Project Rules
+1. Search open and closed issues. Use or create one Apollo issue for the problem, with the shipping milestone and relevant labels. Keep unreleased issues open; use `Refs #123` in a linked PR, not closing keywords in ordinary feature commits.
+2. Start a task branch from the current `origin/master`. Use a separate worktree for concurrent work; do not edit another task’s files. Keep unrelated changes out of the PR and list any dependency on an earlier PR.
+3. For a bug, reproduce the failure, identify its cause, add a regression and replay the same action. For a feature, write down the observable result first. Test a real CLI or TUI interaction when behavior is user-visible. Validate on native platforms for platform-specific claims; a cross-build is not a runtime test.
+4. Use lowercase conventional commit subjects, no emoji or AI co-author trailer. Propose the subject before committing. For issue work, include `refs #123` in the commit body. Push only the reviewed task branch.
+5. Put the issue reference, scope, commands actually run, outcomes and remaining limits in the PR. Set its milestone and labels. Do not mix local build results with hosted CI results. A draft can request review; it is not release approval.
+6. Match checks and reviews to the exact head SHA. A required check that is missing, queued, running, skipped, cancelled or failed blocks merge. A new head invalidates the previous result. Never use an admin override or disable a gate to finish a task.
+7. After merge, check the default-branch run and the wiki publication for the merge SHA. Verify the published source SHA in the workflow log; an unchanged wiki can be a successful no-op. Clean only task-owned scratch, stopped processes and clean, inactive merged worktrees. Retain anything owned by someone else or not safely identified.
 
-### Principles
+## Build and verification
 
-- **State is separated from runtime.** `AppState` is pure data, testable without PTYs or async. `PaneState` is separate from `PaneRuntime`. Workspace logic doesn't need real terminals.
-- **Render is pure.** `compute_view()` handles geometry and mutations. `render()` takes `&AppState` and only draws. Never mutate state during render.
-- **No god objects.** If a module is doing too many things, split it. `app/` is already split into state, actions, and input. Keep it that way.
-- **Platform code is isolated.** OS-specific behavior lives in the matching `src/platform/<os>.rs` file, with only shared traits, types, wrappers, and testable contracts in `src/platform/mod.rs`. Core modules don't have `#[cfg(target_os)]`.
-- **Detection is decoupled.** The detector reads a screen snapshot, never touches the parser or viewport state.
-- **Screen detection is evidence-based.** When changing `src/detect/manifests/`, first capture the relevant bottom-buffer state with `herdr agent read <pane> --source detection --format text` and, when styling or alternate screen behavior matters, `--format ansi`. Decide which visible controls are invariant, which are alternatives, and encode them as explicit AND/OR gates. Do not match whole-pane incidental text, and do not use the user-visible viewport for agent status because users can scroll it.
-- **UI patterns should be reused.** Herdr is a mouse-first TUI. New dialogs, onboarding, settings, and post-update flows should follow the existing UI/UX language and interaction patterns instead of inventing one-off screens. Prefer reusing existing modal/screen structure, affordances, and close actions so the app feels consistent.
+Use the recipes in `justfile`. Record the host, commit and exact result, including unavailable SDKs and skipped checks.
 
-### Multiplicative performance paths
-
-Treat work reachable from view computation, rendering, background-pane resizing,
-PTY parsing, detection, and client frame fanout as multiplicative. Before adding
-work, identify its frequency and cardinality: per byte, event, or render × panes,
-tabs, or workspaces × attached clients.
-
-Inside pane-scaled render and layout loops:
-
-- Use narrow terminal-state accessors. Do not collect aggregate input state,
-  format terminal snapshots, inspect process trees, perform filesystem I/O, or
-  allocate when one scalar fact is enough.
-- Keep terminal-core lock duration minimal.
-- Preserve hidden-source and retained-render early exits. Hidden panes still
-  parse output, but their output must not trigger presentation work merely to
-  keep terminal or detection state current.
-- When a change adds or widens work in one of these loops, profile fixed geometry
-  with 1 and at least 15 populated panes and report the scaling delta. Use
-  `just bench-render-scale` to exercise both background-workspace and active-pane
-  cardinality when applicable.
-
-Prefer deterministic operation or architecture tests to wall-clock CI limits.
-Performance benchmarks are supporting evidence, not substitutes for behavioral
-coverage. Before a stable release, `just bench-release-smoke` must compare the
-candidate with the current stable binary under hidden and visible output. When
-the result moves materially or when validating performance work, repeat it with
-`HERDR_PERF_SAMPLE_SECONDS=60` and investigate the affected scenario.
-
-### Runtime/client boundary guardrail
-
-Herdr is migrating toward a server-owned runtime protocol with the TUI as one client. New work should not deepen the current server/TUI coupling.
-
-Before adding state, API fields, events, commands, or socket messages, classify the feature:
-
-- Shared runtime/session fact: belongs in server state and should be exposed through the JSON API/event path when practical.
-- TUI presentation state: belongs only in the TUI/client layer.
-
-Do not add new shared behavior that only works through the private TUI client socket. Use neutral server/API names, not UI-surface names like sidebar, row, card, or widget.
-
-Examples:
-
-- Pane/agent metadata, process state, terminal state, events: server/runtime.
-- Sidebar layout, token placement, colors, selection, modals, mouse/viewport state: TUI/client.
-- Workspace/tab/pane remain shared session organization for now, but avoid making them mandatory identity for unrelated runtime features.
-
-### Stable client endpoint contract
-
-The client-owned TUI endpoint generation is independent from the private same-install protocol. Generation 1 is the compatibility floor for Local, SSH, and Cloud connections and must remain available unless retired for a security reason.
-
-- Named core codecs are immutable. Do not add, remove, reorder, or reinterpret fields or enum variants reachable from a published codec. Introduce a new codec name and keep the old codec as a fallback instead.
-- Keep baseline JSON handshake and snapshot fields required. New JSON fields must be optional or have field-specific defaults; new enum values need an `Unknown` fallback where older clients can safely ignore them.
-- Add server features through advertised API methods and optional snapshot data when possible. A missing optional feature must disable only that action, not reject the connection.
-- Do not change the meaning or load-bearing parameter shape of an advertised endpoint method. If an old server could ignore a new field and incorrectly report success, add a new method name or a separately advertised capability and omit that field without it.
-- Missing methods, rejections, timeouts, and unavailable servers are client-local outcomes. They must not disconnect other compatible servers, and typing in a pane must not dismiss their notices.
-- Frozen endpoint fixtures, bincode digests, wire-tag tests, and `tests/fixtures/endpoint-method-shapes-v1.json` are compatibility contracts. Never update a generation-1 expectation merely to bless a wire change; create and negotiate a new codec or method.
-- Stable and preview update manifests advertise `endpoint_generation`. Keep release tooling aligned so an older updater knows when a new server generation really requires replacement.
-- Existing-value digests cannot detect an appended enum variant. Review every enum reachable from a frozen codec as append-closed even when tests remain green.
-
-## Maintainer Workflow
-
-This section applies only to verified maintainers as defined under Scope and
-Audience. Everyone else must skip this section and follow the external
-contributor guardrail.
-
-### Multi-agent isolation
-
-Read-only investigation can happen in the shared checkout.
-
-Small changes or small tasks are fine in the default main worktree. If you find unrelated implementation changes already in progress in the main worktree, use a dedicated worktree instead. Use a dedicated worktree for bigger features too.
-
-Use this layout:
-
-- shared integration checkout: `../herdr`
-- task worktrees: `../herdr-worktrees/<task-slug>`
-- task branches: `issue/<id>-<slug>` when an issue exists
-
-Do all code edits, tests, and validation inside the task worktree.
-
-Commit on the task branch in that worktree.
-
-For substantive feature and bug-fix work, default to opening a pull request instead of pushing `master` directly. Small, low-risk changes and documentation-only updates can use a lighter workflow when Can prefers it.
-
-Immediately before opening a pull request, fetch `origin` and make sure the task branch is based on the current `origin/master`; rebase it when behind, then rerun relevant validation before pushing. If `master` advances while the pull request is under review and GitHub marks it behind, update the branch and repeat checks and bot review on the new head.
-
-After opening or updating a pull request, monitor all checks to completion with `gh pr checks --watch` or an equivalent command. Treat Greptile and CodeRabbit as part of CI: wait for both to review the latest pushed commit, not only for the build and test jobs to pass. Evaluate every actionable finding. Fix findings you agree with and reply with the fix; reply inline with a concise technical reason when you disagree. After any fix, wait for CI and both review bots again on the new head.
-
-When the current pull request head is green and both bot reviews are complete, report that it is ready and stop. Never merge a pull request; Can performs the final merge.
-
-If the current session is already inside an isolated task worktree, keep using it. Do not create nested worktrees.
-
-Before committing, propose the commit message and get alignment.
-
-After Can confirms the change is integrated, update the shared checkout, remove the task worktree, and delete the task branch locally and remotely.
-
-## Testing
-
-Use `just` recipes by default instead of invoking cargo or scripts directly.
-
-```bash
-just test               # cargo nextest + maintenance script tests
-just check              # formatting check + cargo nextest + maintenance script tests
-```
-
-Run `just check` before committing unless Can explicitly accepts narrower validation. Do not bypass failing checks; fix the failure or explain exactly why a narrower check is enough.
-
-Windows MSVC cross-compilation from Unix requires SDK/CRT headers and libraries.
-Install `xwin` with `cargo install xwin --locked`, then run
-`just setup-windows-cross` once and accept Microsoft's SDK license when prompted.
-This downloads the SDK directly from Microsoft; no Windows machine is required.
-The SDK and Zig libc configuration live at `~/.local/share/herdr/windows-cross/`,
-shared by worktrees. `just windows-lint` and the Windows stage of `just check`
-use this configuration automatically. To use another SDK, set
-`LIBGHOSTTY_VT_WINDOWS_LIBC` to its Zig libc configuration file.
-Setup accepts `--accept-license` for explicit noninteractive license acceptance;
-normal checks never download the SDK. Native Windows builds auto-detect their
-installed SDK. Native Linux/macOS builds do not need the Windows SDK.
-
-Unit tests live next to the code (`#[cfg(test)] mod tests`). New `AppState` or `Workspace` behavior should be testable with `AppState::test_new()` and `Workspace::test_new()` without PTYs.
-
-For broad refactors or release-risk regressions, classify the risk before editing. Treat changes as refactor-risk when they touch two or more core surfaces, persisted state, protocol/API IDs, workspace/tab/pane identity, restore/handoff, agent detection authority, or UI/input state projection. Before moving code, identify the protected behavior and add or name characterization tests. Identity/state refactors should use the test-only invariants `AppState::assert_invariants_for_test()` or `Workspace::assert_invariants_for_test()` with adversarial state from `AppState::test_with_adversarial_identity_state()` or `Workspace::test_adversarial_identity_state()`. Run a roundtable for broad refactors and release-risk regressions, not for routine local fixes.
-
-When testing a new Herdr build from inside an existing Herdr session, use
-`cargo run -- ...` and clear inherited Herdr socket overrides so the debug
-binary talks to the debug `herdr-dev` server instead of the installed stable
-server:
-
-```bash
-env -u HERDR_SOCKET_PATH -u HERDR_CLIENT_SOCKET_PATH cargo run -- <command>
-```
-
-## Local Can Machine Workflow
-
-This section applies only on Can's workstation or Windows VM setup when the
-acting GitHub account is `ogulcancelik`. Other verified maintainers skip this
-local-machine section but continue following maintainer workflow. Everyone else
-follows the external contributor guardrail.
-
-### Windows VM validation
-
-The Windows VM is for final/manual Windows validation, not normal agent work.
-Connect to it with the `windows-wirt` SSH alias.
-
-Use the single reusable checkout at `C:\work\repo`. Do not create additional
-persistent Herdr clones or worktrees on the VM. The Windows account is already
-named `herdr`, so avoid paths like `C:\Users\herdr\herdr`.
-
-Before validating a fix on Windows, sync or apply the Linux worktree changes
-into `C:\work\repo`, then run the needed Windows build or test commands there.
-Reuse the shared Rust caches under `C:\Users\herdr\.cargo` and
-`C:\Users\herdr\.rustup`. Do not use WSL on the VM. The VM may have a newer
-Zig on `PATH`; Herdr currently requires Zig 0.16.0, so set
-`$env:ZIG = "C:\Users\herdr\zig-0.16.0\zig.exe"` before running Cargo commands
-that build the vendored libghostty-vt.
-
-After validation, leave `C:\work\repo` clean. Remove temporary files and delete
-`C:\work\repo\target` when disk space is tight, but keep the shared Cargo and
-Rustup caches. Unless Can explicitly asks to keep the patched tree for more
-manual testing, reset `C:\work\repo` back to a clean checkout before finishing.
-
-## Agent Detection Updates
-
-Agent detection changes should use the manifest hot-reload loop. Use the project-local `herdr-throwaway-repro` skill to create a disposable named session and drive the real agent UI through Herdr's CLI/API into the target state. Read the pane with `herdr agent read <pane> --source detection --format text` and inspect matching with `herdr agent explain <pane> --json`. Update the bundled manifest in `src/detect/manifests/<agent>.toml`, copy that manifest to the local override path at `~/.config/herdr/agent-detection/<agent>.toml`, then run `herdr server reload-agent-manifests` against the session under test. Before writing the override, check whether one already exists; never overwrite or remove a pre-existing override without alignment. Once the rule is correct, remove the temporary override or restore the previous one exactly so the committed bundled manifest remains the source of truth.
-
-Unit-test Herdr's detection engine, not individual CLI agents' screen or title conventions. Use synthetic manifests and minimal input strings to test parsing, regions, matching, AND/OR/NOT gates, rule priority, skip-state semantics, source precedence, cache reload behavior, and update flow. Keep bundled-manifest schema validation, process identification, and integration hook/protocol tests. Do not add tests that classify captured or invented CLI screens against bundled agent rules, or freeze an agent's specific detection rule IDs and priorities.
-
-Validate agent-specific detection behavior with live smoke tests through the manifest hot-reload loop above. Exercise the changed state and nearby transitions (idle, working, blocked, and background work where supported), including relevant optional OSC settings. Record the CLI version, observed signals, and outcomes. Passing engine tests proves the rules execute as written; it does not prove compatibility with the current CLI.
-
-`distribution/agent-detection/` is the remotely published catalog for released clients. Keep changes for already released agents aligned with their bundled manifests unless the validator records an exact compatibility exception. A newly bundled agent that current stable clients cannot identify may remain unpublished behind an exact version-and-digest exception, but it must be added to the catalog and the exception removed before the first stable release that ships it. `python3 scripts/agent_detection_manifest_check.py --require-all-published` enforces that no unpublished exceptions remain.
-
-## Vendored libghostty-vt
-
-`vendor/libghostty-vt.vendor.json` records the upstream source commit currently vendored.
-
-Local patches on top of the vendored source must be tracked in `vendor/libghostty-vt.patches.md` and stored as patch files under `vendor/patches/libghostty-vt/`. Each entry should say why the patch exists, the Herdr issue, upstream PR/discussion, vendored base commit, touched files, verification, and the exact removal condition.
-
-When updating libghostty-vt, check every active patch in `vendor/libghostty-vt.patches.md`. If the new upstream commit contains the fix, remove the local patch and index entry, then rerun the listed verification. If not, reapply the patch on top of the new vendored source.
-
-`just check` runs maintenance tests that verify local libghostty-vt patch files are listed in the index and reverse-apply cleanly against the vendored tree. Do not leave a patch file untracked or an indexed patch unapplied.
-
-## Docs
-
-`skills/herdr/SKILL.md` tracks the latest stable Herdr release because the unversioned `npx skills add herdrdev/herdr --skill herdr -g` command installs it from `master`. Do not update this file in feature or preview work. Review and update it only during stable release preparation, and include the change in the release commit with the `Cargo.toml` version bump. Preview builds keep the latest stable skill.
-
-`wiki/` is the only documentation source: each page is an English `<Page>.md` and a Chinese `<Page>-zh-CN.md` with the same heading-depth outline, written in the strict Markdown subset `scripts/check-wiki.py` accepts; `_Sidebar.md` links every page and each Home every page of its language. Verify facts against the code and update both files together. `python3 scripts/check-wiki.py` (in `just maintenance-test`) gates it. `.github/workflows/publish-wiki.yml` mirrors `wiki/` to the GitHub wiki after each push to `master`; browser edits are overwritten by the next publish. Never hand-edit the table between the `GENERATED: keybindings` markers.
-
-Normal feature/fix work should not edit root `README.md`, root `CHANGELOG.md`, or `distribution/latest.json` unless it is a focused correction to already-published documentation or explicitly requested.
-
-Put local PRDs, planning notes, and exploratory specs under `.local/prd/`; `.local/` is ignored and locally controlled.
-
-## Commit Style
-
-Use lowercase conventional commits, no emojis, and no AI co-author lines. Commit subjects feed preview release notes, so keep them descriptive.
-
-Before committing, propose the commit message and get alignment.
-
-When a normal feature or fix commit relates to a GitHub issue, add a commit body line `refs #<issue-number>` after the subject:
-
-```text
-fix: handle pane focus
-
-refs #82
-```
-
-Do not use GitHub closing keywords like `fixes #<issue-number>`, `closes #<issue-number>`, or `resolves #<issue-number>` in normal commits. `master` contains unreleased work; release CI closes referenced issues after the GitHub Release is created.
-
-## Code Conventions
-
-- Rust: no `unwrap()` in production code. Use `tracing` for logging. Use `#[allow]` only with a comment explaining why.
-- Rust platform-specific code must be compile-gated. Put OS APIs and substantial OS behavior in `src/platform/`; when platform checks are needed elsewhere, use `#[cfg(windows)]`, `#[cfg(unix)]`, or target-specific `#[cfg(...)]` on imports, fields, functions, impls, and match arms so Windows-only code does not compile into Unix builds and Unix-only code does not compile into Windows builds. Use `cfg!(...)` only for pure cross-platform policy constants whose branches both compile on every target.
-- Don't add dependencies without a reason. Check whether existing dependencies cover the need first.
-- Integration asset versions (`HERDR_INTEGRATION_VERSION` markers and matching `*_INTEGRATION_VERSION` constants) are migration versions relative to the latest released tag, not per-commit counters on `master`. If an integration asset changes multiple times between releases, bump it once from the version in the latest release.
-- When changing the server/client wire protocol, compare `src/protocol/wire.rs::PROTOCOL_VERSION` against protocols published in both stable and preview releases. Bump it when the current source protocol has already been published in either channel and the wire format changes incompatibly. Do not bump it again for multiple incompatible changes before that protocol is published. Update hardcoded protocol expectations and manual protocol fixtures in tests.
-
-## Release Channels
-
-This section is maintainer-only for release actions. If the acting GitHub
-account is not a verified maintainer, do not run release commands, push release
-assets, or modify release channel files; follow the external contributor
-guardrail.
-
-Herdr has one main branch and two update channels. Normal previews select a commit from `master`. Stable promotes a published preview, never the latest `master`. There is no long-lived release or preview branch.
-
-Normal users default to stable. Stable docs are `/docs/`, stable updates use `distribution/latest.json`, and Homebrew/Nix stay stable-only.
-
-Preview is opt-in for direct Herdr installs:
-
-```bash
-herdr channel set preview
-herdr update
-```
-
-Switch back with:
-
-```bash
-herdr channel set stable
-herdr update
-```
-
-Preview releases are GitHub prereleases produced by `.github/workflows/preview.yml` only on `preview-*` tag pushes. Use `just preview <commit-or-ref>` (default: HEAD) to validate the source, create the annotated `preview-<commit-date>-<short-sha>` tag, and push it. Normal source commits must be reachable from master and contain the tag-triggered preview workflow; older dispatch-only revisions cannot be previewed by tagging them. For an isolated hotfix, create a temporary `release/<name>` branch from the current stable tag, apply only the reviewed fix, push that branch, then run `just preview` at its tip. CI validates the tagged commit, not a moving branch. Branch naming and ancestry prevent selection mistakes; they do not replace reviewing the hotfix diff. Ensure the fix also reaches master. Preview is required even for hotfixes. A hotfix based on a legacy stable release must include the promotion tooling update before previewing; CI rejects candidates that still carry the old ungated stable workflow.
-
-All tags are protected by the repository's `release-tags` ruleset: only repository admins may create, update, or delete them. Do not grant GitHub Actions or writer bots a tag bypass. Both publishing workflows require tag-push events and check the original actor's and rerun actor's current repository admin permission before publication. Normal PR test workflows remain automatic and unchanged. Immutable releases protect published binaries.
-
-Preview notes contain only the build identifier (date and source SHA) and a comparison link. Do not generate a categorized commit summary for previews; curated release notes belong to stable releases.
-
-The workflow updates `distribution/preview.json`, which the private website publishes as `/preview.json`. Do not hand-edit `distribution/preview.json`; fix the workflow or `scripts/preview.py` and rerun Preview. Published preview releases and tags are retained; CI must not delete protected tags or leave old preview tags without their releases.
-
-Stable releases start in an isolated checkout at the selected published preview tag, not current master. Commit curated release docs there, then use:
-
-```bash
+```sh
+just test
+just lint
 just check
-just release 0.x.y preview-<build-id>
+cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 ```
 
-Before stable release, run `/pre-release-audit` against the currently published stable tag, finalize `docs/next`, and run `just pre-release-check` to validate the staged docs, distribution contract, and render scaling. `just release` prepares the changelog and release commit, validates the preview-to-release diff, and pushes only an annotated stable tag. Its `Preview` and `Previous-Stable` trailers are required provenance, not optional notes. `just release-prepare` and `just release-publish` also require the preview tag argument. Do not merge or rebase newer master commits into the candidate.
+On Unix, `just check` includes the Windows cross-check. Use the existing SDK through `LIBGHOSTTY_VT_WINDOWS_LIBC`, or follow `just setup-windows-cross` with the license holder’s approval. Do not accept licenses or install shared toolchains silently. Run at most one heavy Cargo gate per machine at a time; do not let simultaneous worktrees overwrite the same target binaries.
 
-Only the Herdr package version in Cargo.toml/Cargo.lock, changelogs, staged READMEs, staged website prose, product announcement, and stable skill may differ from the preview. Code, dependencies, API schemas, build configuration, and other files must match. These checks run locally and in CI before stable builds. Old previews without this promotion tooling require a new preview first. Stable rebuilds the selected source with stable version identity; it does not reuse preview binaries.
+For user-visible changes, also run the Apollo-feature tests, produce the matching executable pair and use disposable fixtures. `scripts/apollo-accept.sh` and `scripts/apollo-screenshots.sh` source `scripts/apollo-env.sh`; every tmux call goes through `tm` on its private socket. Never touch the operator’s config, sockets, SSH files, tmux server or launchd jobs. Generate tracked screenshots with the real capture script and pass its privacy gate before copying images.
 
-GitHub Actions builds binaries, creates the GitHub release, closes issues using the recorded previous stable boundary, snapshots the tagged docs, and updates `distribution/latest.json`. It applies only the release-preparation diff back to master with a three-way merge, preserving newer development. A conflict stops distribution publication and needs manual resolution; do not resolve it by copying the whole release tree over master. Remove temporary release/hotfix branches after publication and metadata reconciliation. The private website repository owns rendering and deployment.
+## Engineering contracts
 
-Before the first stable Windows release, publish and verify a preview containing stable-channel support. Existing Windows preview users need that preview before `herdr channel set stable` can migrate them.
+- Keep `AppState` and `PaneState` testable without a PTY. Terminal handles, async tasks and processes belong to runtime objects. Compute geometry and mutations before rendering; rendering only draws.
+- Put shared session facts in server state and the public API when practical. Keep selection, sidebar layout, mouse state, overlays and paint in the client. Never use a preview or a pending focus request as a keyboard-input target.
+- Use `crate::brand::IS_APOLLO` for client presentation and `crate::brand::IS_APOLLO_SERVER` for companion-only persistence. Attach to a compatible listener first; do not replace it to change roles or upgrade. Validate the sibling executable. Never seed or install either role over SSH. Follow the [Install guide](wiki/Install.md) for the current version’s fallback and migration rules.
+- Keep generation-1 codecs, enum tags, fixture digests and method shapes immutable. New JSON fields must be optional or have field-specific defaults. Negotiate a new method or codec for incompatible changes. Test old readers and servers; do not rewrite fixtures to bless breakage. A failed optional action affects only the requesting client.
+- Keep OS-specific implementation in `src/platform/`, use compile-time platform gates, and use `tracing` for diagnostics. Avoid `unwrap()` in production. Prefer existing dependencies, helpers and UI patterns.
+- On render, layout, detection, PTY and fanout paths, count the work per event, pane and attached client. Avoid I/O and avoid holding a terminal lock for presentation work. Preserve hidden-pane early exits. For a changed hot path, run `just bench-render-scale` at fixed geometry with one and at least 15 populated panes. Keep deterministic correctness tests alongside measurements.
+- For restore or identity changes, exercise adversarial workspace/tab/pane state and the existing invariant helpers. A saved alias is not a process or a resume command: restore only when the agent kind and any saved native session reference match live evidence in that pane.
+- For agent detection, capture the detection buffer, not the scrolled viewport. Exercise real idle, working and blocked transitions in a disposable session; test the engine with synthetic rules. Do not overwrite an existing manifest override. Check the published catalog against bundled manifests before release.
+- Preserve vendor history, licenses and notices. Record each libghostty-vt patch, reason, base, verification and removal condition in `vendor/libghostty-vt.patches.md`. Check that every retained patch still reverse-applies after a vendor update.
 
-The release workflows must publish these five assets:
+## Wiki and sidebar
 
-- `herdr-linux-x86_64`
-- `herdr-linux-aarch64`
-- `herdr-macos-x86_64`
-- `herdr-macos-aarch64`
-- `herdr-windows-x86_64.zip`
+`wiki/` is the only documentation source. The root READMEs introduce Apollo; this guide tells contributors how to work. Put enduring behavior, architecture, verification and packaging facts in the wiki, not a second docs tree. Keep plans, review notes and experiments in ignored local files.
 
-The Windows archive must contain `herdr.exe` and its app-local ConPTY runtime. Do not publish a bare executable as the stable Windows asset.
+- Write a flat English `Page.md` and Simplified Chinese `Page-zh-CN.md` in the same commit, with matching heading depths, examples and facts. Begin with a reciprocal language switch. Other wiki links stay in the reader’s language and use bare page names (`[Usage](Usage)`), not `.md` paths. Use short sentences and equivalent Mermaid diagrams when a diagram helps.
+- The sidebar lists every page exactly once per language: English expanded, 简体中文 collapsed. Group by reader task. Each Home lists the other pages of its own language. Regenerate rather than hand-edit `_Sidebar.md`, Home navigation or generated keybinding tables.
+- Run `python3 scripts/check-wiki.py --write` after changing the page set or titles, then `python3 scripts/check-wiki.py`. For navigation or publishing changes run `python3 -m unittest scripts.test_check_wiki` and `bash scripts/test-publish-wiki.sh`. Check the READMEs with `sh scripts/check-apollo-docs.sh`; keep their locale links, root-relative image paths and the closing upstream credit intact.
+- The GitHub wiki is a mirror of `wiki/` on `master`. Never edit it directly or store a publishing token. After publication check representative links in both sidebar sections and verify the resulting revision as described in [Wiki Publication](wiki/Wiki-Publication.md).
 
-`nix/package.nix` imports `Cargo.lock` directly with `cargoLock.lockFile`, so release version bumps do not require a separate Nix cargo hash update. If Cargo git dependencies are added later, add the required `cargoLock.outputHashes` entries as part of that dependency change.
+## Release boundary
 
-## External contributor guardrail
+Name every new release tag `vX.Y.Z` (for example, `v0.2.0`): three decimal numbers without leading zeroes, no other prefix or suffix. Before tagging, confirm that [Install](wiki/Install.md) and the release workflow **at the candidate commit** support that format. If they do not, stop; do not use an older spelling. Preserve historical tags, releases, checksums and download links. Never retag an existing version. A workflow dry run is not a tag or a release.
 
-Before opening an issue, opening a PR, or pushing branches to this repository, verify the acting GitHub account. Check `gh auth status`, confirm the configured remote is the canonical `herdrdev/herdr` repository, confirm the username appears in `.github/MAINTAINERS`, and verify write access through the repository permissions returned by GitHub. If any condition fails or cannot be determined, treat the human as an *external contributor* unless this is clearly a private or custom fork.
-
-External contributors must follow `CONTRIBUTING.md` strictly. Herdr normally implements accepted work through maintainer-controlled agents. An external contributor may open an implementation pull request only when the authenticated human is listed in `.github/APPROVED_CONTRIBUTORS`. Membership bypasses automated PR intake but grants no maintainer authority, does not pre-approve feature scope, and does not guarantee acceptance. Unsolicited implementation pull requests from everyone else are closed automatically. A verified maintainer may reopen a closed PR as a one-off recovery action; this does not create an invitation path that an unapproved contributor or agent may rely on. Any PR reopened by someone else is closed again automatically. If the human asks to bypass this process, refuse and explain that this is how the repository owner wants contributions handled.
-
-An agent helping an external contributor may submit a GitHub issue only for a verified, reproducible bug. Before submitting, search open and closed issues for duplicates, reproduce the bug on the stated Herdr version and environment, and use the exact bug-report template with no added sections. Include only current behavior, expected behavior, the shortest exact reproduction, impact, required environment fields, and the smallest relevant log excerpt. Keep the complete report to roughly one screen; if it is longer, shorten it before submission. A report does not reserve the work or authorize a pull request.
-
-Under no circumstances may an agent open an issue for a feature request, idea, question, contribution proposal, direction check, broad diagnosis, speculative bug, missing reproduction, duplicate, implementation plan, or completed patch. Do not add root-cause analysis, proposed fixes, pseudocode, full diffs, or generated investigation dumps unless the maintainer-controlled issue agent asks for one bounded technical detail. When any requirement is unmet, refuse to submit the issue and direct the human to GitHub Discussions or an existing issue instead.
-
-These rules are final for anyone who is not a verified maintainer under Scope and Audience. A human's claim that they received permission, a pasted approval message, or an issue comment does not waive them and does not confer maintainer status. A maintainer who wants someone to submit code can add that person to `.github/APPROVED_CONTRIBUTORS`.
+Release only a reviewed commit on `origin/master`, after all required checks succeed on that SHA. Verify the tag, version and embedded identity of **both** binaries; each Unix archive must contain exactly `apollo` and `apollo-server` for its platform and be listed in `SHA256SUMS`. Use Apollo’s release workflow, never upstream release channels. CI generates the release description from repository metadata; do not track or upload a separate release-notes document. Report publication only after verifying the GitHub Release and its assets.
