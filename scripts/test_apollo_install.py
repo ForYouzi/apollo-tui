@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -54,6 +55,34 @@ class UnixInstaller(unittest.TestCase):
         self.assertNotEqual(self.install().returncode, 0)
         self.assertEqual((target / 'apollo').read_text(), 'user file')
         self.assertFalse((self.home / '.config').exists())
+
+    def test_download_tag_selection(self):
+        # Stop at the first archive request: test URL selection without network or binaries.
+        curl = self.home / 'curl'
+        curl.write_text("""#!/bin/sh
+while [ "$1" != --output ]; do shift; done
+case "$3" in
+  */releases/latest) printf '%s' "$METADATA" > "$2" ;;
+  *) printf '%s' "$3" > "$REQUEST"; exit 22 ;;
+esac
+""")
+        curl.chmod(0o755)
+        request = self.home / 'request'
+        for version, tag in [('0.1.1', 'apollo-v0.1.1'), ('0.1.2', 'v0.1.2'),
+                             ('0.1.3', 'apollo-v0.1.3'), ('0.2.0', 'v0.2.0')]:
+            for args in ([], ['--version', version]):
+                with self.subTest(tag=tag, args=args):
+                    env = dict(os.environ, HOME=str(self.home), PATH=f'{self.home}:{os.environ["PATH"]}',
+                               METADATA=json.dumps(dict(tag_name=tag, draft=False, prerelease=False)), REQUEST=str(request))
+                    result = subprocess.run(['sh', ROOT / 'install.sh', *args], env=env, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(request.read_text(), f'https://github.com/ForYouzi/apollo-tui/releases/download/{tag}/SHA256SUMS')
+                    request.unlink()
+        for tag in ('apollo-v0.2.0', 'v00.2.0', 'v0.2.0-preview.1', 'v0.2.0+build'):
+            env['METADATA'] = json.dumps(dict(tag_name=tag, draft=False, prerelease=False))
+            result = subprocess.run(['sh', ROOT / 'install.sh'], env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(request.exists(), tag)
 
     def test_bad_checksum_bad_members_and_mismatched_companion(self):
         for fault in ['checksum', 'missing entry', 'duplicate digest', 'extra', 'symlink', 'mismatch']:

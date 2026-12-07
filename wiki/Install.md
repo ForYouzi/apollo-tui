@@ -25,9 +25,9 @@ Download `SHA256SUMS` and one zip from the same [GitHub release](https://github.
 - `apollo-<version>-linux-x86_64.zip` for x86_64 Linux
 - `apollo-<version>-linux-aarch64.zip` for arm64 Linux
 
-There is no Windows release zip. Tags named `apollo-v<version>-preview.<n>` are pre-releases.
+There is no Windows release zip. New Apollo releases use only `vX.Y.Z`, for example `v0.2.0`. Each number is zero or starts with a nonzero digit. Do not add a prefix, a preview suffix or build metadata. Historical releases keep their original tags and download URLs. A manual workflow run only builds and checks the files; it does not publish.
 
-CI generates the GitHub Release description; there is no release-notes file in the repository or downloads. Stable releases compare against the previous published Apollo stable release on the same history; previews can also compare against a previous preview. The description links merged fork PRs and completed issues attributed to those PRs or to the exact version milestone (for example, `v0.1.3`). In a PR description, use a line such as `Refs #28` for a completed issue in this release window. Open and not-planned issues are not listed as resolved.
+CI generates the GitHub Release description; there is no release-notes file in the repository or downloads. The comparison starts at the nearest published Apollo stable release on the first-parent history with matching Apollo archives and checksums. Upstream tags and historical previews do not set the boundary. The description links merged fork PRs and completed issues attributed to those PRs or to the exact version milestone (for example, `apollo v0.2.0` or `v0.2.0`). In a PR description, use a line such as `Refs #28` for a completed issue in this release window. Open and not-planned issues are not listed as resolved.
 
 ## Verify and install
 

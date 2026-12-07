@@ -16,8 +16,12 @@ def when(day):
     return f'2026-01-{day:02d}T12:00:00Z'
 
 
-def release(tag, day, preview=False, draft=False):
-    return dict(tag_name=tag, published_at=when(day), prerelease=preview, draft=draft)
+def release(tag, day, preview=False, draft=False, apollo=True):
+    version = tag.removeprefix('apollo-')[1:]
+    names = ['SHA256SUMS'] + [f'apollo-{version}-{platform}.zip' for platform in
+                              ('macos-aarch64', 'macos-x86_64', 'linux-aarch64', 'linux-x86_64')]
+    return dict(tag_name=tag, published_at=when(day), prerelease=preview, draft=draft,
+                assets=[{'name': name} for name in (names if apollo else ['SHA256SUMS', 'herdr-linux-x86_64'])])
 
 
 def issue(number, day=4, reason='completed', milestone=None):
@@ -31,10 +35,10 @@ class NotesTest(unittest.TestCase):
         previous=os.getcwd(); os.chdir(tmp.name); self.addCleanup(os.chdir, previous)
         self.git('init','-q','-b','master'); self.git('config','user.name','fixture'); self.git('config','user.email','fixture@example.invalid')
         self.base=self.commit('base'); self.git('tag','v0.1.2'); self.a=self.commit('a'); self.git('tag','apollo-v0.1.3-preview.1')
-        self.b=self.commit('b'); self.git('checkout','-qb','other',self.base); self.foreign=self.commit('other history'); self.git('tag','apollo-v0.0.9'); self.git('checkout','-q','master')
-        self.releases=[release('v0.1.2',1),release('apollo-v0.1.3-preview.1',3,True), release('v99.0.0',4),release('apollo-v0.0.9',4)]
+        self.b=self.commit('b'); self.git('checkout','-qb','other',self.base); self.foreign=self.commit('other history'); self.git('tag','v0.1.9'); self.git('checkout','-q','master')
+        self.releases=[release('v0.1.2',1),release('apollo-v0.1.3-preview.1',3,True), release('v99.0.0',4,apollo=False),release('v0.1.9',4)]
         self.prs=[self.pr(10,self.a,2), self.pr(11,self.b,4),self.pr(9,self.base,1),self.pr(16,self.foreign,3),self.pr(17,self.b,4,base='elsewhere')]
-        self.issues=[issue(20),issue(21),issue(22,reason='not_planned'),issue(23,day=1),issue(24,day=6),issue(25,reason='duplicate'),issue(26,reason=None),dict(issue(27),state='open'), dict(issue(28),pull_request={}),issue(29),issue(30,day=1,milestone='v0.1.3'),issue(31,day=1),issue(32,milestone='v0.1.3-preview.2')]
+        self.issues=[issue(20),issue(21),issue(22,reason='not_planned'),issue(23,day=1),issue(24,day=6),issue(25,reason='duplicate'),issue(26,reason=None),dict(issue(27),state='open'), dict(issue(28),pull_request={}),issue(29),issue(30,day=1,milestone='apollo v0.2.0'),issue(31,day=1),issue(32,milestone='v0.1.3-preview.2')]
         self.seen=[]
 
     def git(self,*args):
@@ -46,7 +50,7 @@ class NotesTest(unittest.TestCase):
     def pr(self,n,sha,day,base='master'):
         return dict(number=n,title=f'pr {n}',merged_at=when(day),base={'ref':base,'repo':{'full_name':notes.REPO}},merge_commit_sha=sha,body='Refs #20, #22, #23, #24, #25, #26, #27, #28.\nRefs other/repo#29')
 
-    def collect(self,tag='apollo-v0.1.3',sha=None):
+    def collect(self,tag='v0.2.0',sha=None):
         def api(path):
             return {'releases':self.releases,'pulls':self.prs,'issues':self.issues}[path.split('?')[0]]
         def closing(n):
@@ -61,15 +65,45 @@ class NotesTest(unittest.TestCase):
         for n in (9,16,17): self.assertNotIn(f'/pull/{n})',body)
         self.assertIn(r'A \[link\]',body); self.assertNotIn('<x>',body); self.assertNotIn('@somebody',body)
 
-    def test_preview_uses_nearest_earlier_published_preview(self):
-        body=self.collect('apollo-v0.1.3-preview.2'); self.assertEqual(self.seen,[11]); self.assertIn('compare/apollo-v0.1.3-preview.1...',body); self.assertIn('/issues/32)',body); self.assertNotIn('/issues/30)',body)
+    def test_historical_and_new_stable_boundaries(self):
+        for previous in ('apollo-v0.1.1', 'apollo-v0.1.3', 'v0.1.4'):
+            with self.subTest(previous=previous):
+                self.git('tag', previous, self.a)
+                self.releases.append(release(previous, 3))
+                self.seen.clear()
+                body = self.collect()
+                self.assertIn(f'compare/{previous}...', body)
+                self.assertEqual(self.seen, [11])
+                self.releases.pop()
+
+    def test_plain_tag_marked_prerelease_does_not_hide_unshipped_prs(self):
+        tag = 'v0.1.4'
+        self.git('tag', tag, self.a)
+        self.releases.append(release(tag, 3, preview=True))
+        body = self.collect()
+        self.assertIn('compare/v0.1.2...', body)
+        self.assertIn('/pull/10)', body)
+        self.assertIn('/pull/11)', body)
+
+    def test_ignores_foreign_assets_drafts_and_unpublished_tags_at_same_commit(self):
+        for tag in ('v9.0.0', 'v9.0.1', 'v9.0.2', 'v9.0.3'):
+            self.git('tag', tag, self.b)
+        partial = release('v9.0.3', 4)
+        partial['assets'].pop()
+        self.releases += [release('v9.0.0', 4, apollo=False), release('v9.0.1', 4, draft=True), partial]
+        self.assertIn('compare/v0.1.2...', self.collect())
+
+    def test_rejects_noncanonical_current_tags(self):
+        for tag in ('apollo-v0.1.3', 'v00.2.0', 'v0.2.0+build', 'v0.2.0-preview.1'):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                self.collect(tag)
 
     def test_same_sha_and_first_release_are_explicit(self):
-        self.assertIn('## Merged pull requests\n\nNone.',self.collect('apollo-v0.1.3-preview.2',self.a)); self.assertEqual(self.seen,[])
+        self.assertIn('## Merged pull requests\n\nNone.',self.collect(sha=self.base)); self.assertEqual(self.seen,[])
         self.releases=[]; body=self.collect(); self.assertIn('/pull/9)',body); self.assertNotIn('Compare changes',body)
 
     def test_missing_tag_fails_instead_of_publishing_partial_notes(self):
-        self.releases=[release('apollo-v0.0.7',2)]
+        self.releases=[release('v0.1.7',2)]
         with self.assertRaises(subprocess.CalledProcessError): self.collect()
 
     def test_only_explicit_local_refs_are_accepted(self):
@@ -79,7 +113,7 @@ class NotesTest(unittest.TestCase):
         import base64
         import json
         fields = {'GITHUB_REPOSITORY': notes.REPO, 'GITHUB_SHA': self.b,
-                  'GITHUB_RUN_ID': '1', 'TAG': 'apollo-v0.1.3', 'VERSION': '0.1.3',
+                  'GITHUB_RUN_ID': '1', 'TAG': 'v0.1.3', 'VERSION': '0.1.3',
                   'GITHUB_EVENT_NAME': 'push', 'GITHUB_OUTPUT': 'step-output'}
         text = '## Merged pull requests\n\n- PR title: `$(example)`\nextra=value'
         run = {'head_sha': self.b, 'created_at': when(5)}
@@ -96,7 +130,7 @@ class NotesTest(unittest.TestCase):
 
     def test_dry_run_checks_metadata_but_does_not_emit_body(self):
         with patch.dict(os.environ,{'GITHUB_REPOSITORY':notes.REPO,'GITHUB_SHA':self.b,'GITHUB_RUN_ID':'1','TAG':'','VERSION':'0.1.3-dryrun','GITHUB_EVENT_NAME':'workflow_dispatch','GITHUB_OUTPUT':'out'}), patch.object(notes,'generate',return_value='sample') as generator, patch.object(notes,'output',return_value='{"head_sha":"'+self.b+'","created_at":"'+when(5)+'"}'):
-            notes.main(); self.assertFalse(Path('out').exists()); generator.assert_called_once_with(self.b,'apollo-v0.1.3',notes.timestamp(when(5)))
+            notes.main(); self.assertFalse(Path('out').exists()); generator.assert_called_once_with(self.b,'v0.1.3',notes.timestamp(when(5)))
 
 
 if __name__=='__main__':

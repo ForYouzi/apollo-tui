@@ -29,6 +29,11 @@ def download(url, path):
     subprocess.run(['curl', '-q', '--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '15', '--max-time', '300', '--output', str(path), url], check=True)
 
 
+# Only these two stable releases were published with the old prefix.
+LEGACY_VERSIONS = {'0.1.1', '0.1.3'}
+VERSION = re.compile(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}')
+
+
 def install():
     roles = ('apollo', 'apollo-server')
     version = args.version
@@ -47,14 +52,16 @@ def install():
             metadata = tmp / 'release.json'
             download(f'https://api.github.com/repos/{repo}/releases/latest', metadata)
             release = json.loads(metadata.read_bytes())
-            match = re.fullmatch(r'(?:apollo-)?v([0-9]+\.[0-9]+\.[0-9]+)', release['tag_name'])
-            if release['draft'] or release['prerelease'] or not match:
+            tag = release['tag_name']
+            match = re.fullmatch(r'(apollo-v|v)(' + VERSION.pattern + ')', tag)
+            if (release['draft'] or release['prerelease'] or not match
+                    or (match[1] == 'apollo-v' and match[2] not in LEGACY_VERSIONS)):
                 sys.exit('No supported stable Apollo release found.')
-            tag, version = release['tag_name'], match[1]
+            version = match[2]
         else:
-            if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+            if not VERSION.fullmatch(version):
                 parser.error('--version must be a stable numeric triplet, e.g. 0.1.3')
-            tag = ('v' if version == '0.1.2' else 'apollo-v') + version
+            tag = ('apollo-v' if version in LEGACY_VERSIONS else 'v') + version
         archive = f'apollo-{version}-{system}-{arch}.zip'
         source = args.from_dir or tmp
         if not args.from_dir:

@@ -8,7 +8,9 @@ import subprocess
 from datetime import datetime
 
 REPO = 'ForYouzi/apollo-tui'
-TAG = re.compile(r'(?:apollo-v\d+\.\d+\.\d+(?:-preview\.\d+)?|v0\.1\.2)\Z')
+TAG = re.compile(r'v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}')
+LEGACY_STABLE = {'apollo-v0.1.1', 'apollo-v0.1.3'}
+PLATFORMS = ('macos-aarch64', 'macos-x86_64', 'linux-aarch64', 'linux-x86_64')
 LOCAL = rf'(?:#(\d+)|(?:{REPO}#|https://github\.com/{REPO}/issues/)(\d+))'
 REFS = re.compile(rf'(?im)^\s*(?:refs?|fix(?:es|ed)?|clos(?:e[sd]?)|resolv(?:e[sd]?))\s*:?\s+({LOCAL}(?:(?:\s*[,;]\s*|\s+and\s+|[ \t]+){LOCAL})*)(?![\w/])')
 CLOSING = '''query($number:Int!,$endCursor:String) { repository(owner:"ForYouzi",name:"apollo-tui") {
@@ -55,13 +57,14 @@ def generate(sha, tag, cutoff, get_pages=pages, get_closing=closing):
     candidates = []
     for release in get_pages('releases?per_page=100'):
         prev = release['tag_name']
-        if (prev == tag or not TAG.fullmatch(prev) or release['draft'] or not release['published_at']
+        if (prev == tag or not (TAG.fullmatch(prev) or prev in LEGACY_STABLE)
+                or release['draft'] or release['prerelease'] or not release['published_at']
                 or timestamp(release['published_at']) >= cutoff):
             continue
-        preview = '-preview.' in prev
-        if release['prerelease'] != preview:
-            raise ValueError(f'inconsistent release classification: {prev}')
-        if preview and '-preview.' not in tag:
+        # An inherited upstream v-tag is not an Apollo release boundary.
+        version = prev.removeprefix('apollo-')[1:]
+        expected = {'SHA256SUMS', *(f'apollo-{version}-{platform}.zip' for platform in PLATFORMS)}
+        if not expected.issubset(asset['name'] for asset in release['assets']):
             continue
         commit = output('git','rev-parse','--verify',f'refs/tags/{prev}^{{commit}}')
         if commit in position:
@@ -79,7 +82,7 @@ def generate(sha, tag, cutoff, get_pages=pages, get_closing=closing):
     # was closed while the preceding release was still building. A plain Refs
     # line can describe a historical follow-up, so also bound it by publication.
     issues = []
-    milestone = tag.removeprefix('apollo-')  # vX.Y.Z or vX.Y.Z-preview.N
+    milestones = {tag, f'apollo {tag}'}
     for issue in get_pages('issues?state=closed&per_page=100'):
         if ('pull_request' in issue or issue['state'] != 'closed'
                 or issue['state_reason'] != 'completed' or not issue['closed_at']):
@@ -88,7 +91,7 @@ def generate(sha, tag, cutoff, get_pages=pages, get_closing=closing):
         if closed > cutoff:
             continue
         n = issue['number']
-        belongs = n in closed_by_pr or (issue['milestone'] or {}).get('title') == milestone
+        belongs = n in closed_by_pr or (issue['milestone'] or {}).get('title') in milestones
         if belongs or (n in referenced and (not published or closed > timestamp(published))):
             issues.append(issue)
     def section(title, rows, kind):
@@ -108,7 +111,7 @@ def main():
     run = json.loads(output('gh', 'api', f'repos/{REPO}/actions/runs/{run_id}'))
     if run['head_sha'] != sha:
         raise ValueError('workflow run SHA differs from the requested revision')
-    tag = os.environ.get('TAG') or 'apollo-v' + os.environ['VERSION'].removesuffix('-dryrun')
+    tag = os.environ.get('TAG') or 'v' + os.environ['VERSION'].removesuffix('-dryrun')
     body = generate(sha, tag, timestamp(run['created_at'])).encode()
     if len(body) > 60000:
         raise ValueError('generated notes too large; refusing a partial release description')
