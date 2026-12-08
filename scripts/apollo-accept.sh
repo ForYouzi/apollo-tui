@@ -398,12 +398,24 @@ check_keyboard_link() {
 }
 
 # At the right edge, trailing padding is absent from a plain tmux capture.
+# Measure the left side in display columns so UTF-8 ellipsis in long hostnames
+# never skews the divider coordinate on BSD awk.
 display_state() {
     local cols
     cols=$(tm display-message -p -t "$SESSION:$1" '#{pane_width}') || return 1
-    (set -o pipefail; cap "$1" | awk -F '│' -v cols="$cols" 'NF == 2 && $2 ~ /^» new +workspaces +(grouped|priority) +menu *$/ {
-        label=$2; sub(/^» new +workspaces +/, "", label); sub(/ +menu *$/, "", label); print cols-length($1) ":" label
-    }')
+    (set -o pipefail; cap "$1" | "$PYTHON_BIN" -I -c '
+import re, sys, unicodedata
+cols = int(sys.argv[1])
+pat = re.compile(r"^» new +workspaces +(grouped|priority) +menu *$")
+def width(s):
+    return sum(0 if unicodedata.combining(c) else (2 if unicodedata.east_asian_width(c) in ("W", "F") else 1) for c in s)
+for line in sys.stdin:
+    parts = line.rstrip("\r\n").split("│")
+    if len(parts) == 2:
+        m = pat.match(parts[1])
+        if m:
+            print(f"{cols - width(parts[0])}:{m.group(1)}")
+' "$cols")
 }
 
 check_keyboard_display() {

@@ -682,6 +682,11 @@ impl Drop for DownloadedWindowsUpdate {
 }
 
 #[cfg(windows)]
+fn windows_update_installer_script() -> Result<&'static str, String> {
+    Err(apollo_does_not_self_update())
+}
+
+#[cfg(windows)]
 fn download_windows_update(release: &ReleaseInfo) -> Result<DownloadedWindowsUpdate, String> {
     let expected_sha256 = release
         .sha256
@@ -692,7 +697,8 @@ fn download_windows_update(release: &ReleaseInfo) -> Result<DownloadedWindowsUpd
         package_path: env::temp_dir().join(format!("{stem}.{}", release.package_format)),
         installer_path: env::temp_dir().join(format!("{stem}.ps1")),
     };
-    fs::write(&update.installer_path, WINDOWS_INSTALLER)
+    let installer_script = windows_update_installer_script()?;
+    fs::write(&update.installer_path, installer_script)
         .map_err(|err| format!("failed to prepare Windows installer: {err}"))?;
 
     let status = crate::noninteractive_process::curl_command()

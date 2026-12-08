@@ -1291,13 +1291,25 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         "printf 'LOCAL_RECOVERED_SURFACE\\n'",
     );
     // Select the fresh workspace below Local's restored workspace.
-    // A fast shutdown may leave no saved workspace, so locate the actual row.
-    input
-        .write_all(&sidebar_row_click(&screen_text(), "local-returned"))
-        .unwrap();
+    // The stopped remote transitions between reconnecting (2 rows) and online (1 row)
+    // as its bridge restarts, shifting terminal rows below it; retry the click if
+    // the row moves while the frame settles.
+    let mut last_click = std::time::Instant::now() - Duration::from_secs(1);
     assert!(
         wait_until(Duration::from_secs(10), Duration::from_millis(20), || {
-            screen_text().contains("LOCAL_RECOVERED_SURFACE")
+            let screen = screen_text();
+            if screen.contains("LOCAL_RECOVERED_SURFACE") {
+                return true;
+            }
+            if last_click.elapsed() >= Duration::from_millis(250)
+                && screen.contains("local-returned")
+            {
+                input
+                    .write_all(&sidebar_row_click(&screen, "local-returned"))
+                    .unwrap();
+                last_click = std::time::Instant::now();
+            }
+            false
         }),
         "recovered Local must be selectable: {}",
         screen_text()

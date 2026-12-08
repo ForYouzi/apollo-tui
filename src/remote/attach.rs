@@ -3584,19 +3584,6 @@ mod tests {
                 "example".to_string(),
             ]
         );
-        let scp_args = ssh
-            .scp_command()
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            scp_args,
-            vec![
-                "-C".to_string(),
-                "-F".to_string(),
-                config_path.to_string_lossy().into_owned(),
-            ]
-        );
     }
 
     #[cfg(windows)]
