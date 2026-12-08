@@ -402,11 +402,19 @@ const SELF_REPORTED_AGENT_SHELL_RECHECK: std::time::Duration = std::time::Durati
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SelfReportedShellProbe {
     TrackForeground(Agent, u32, u64),
+    RebindBackground(u32, u64),
     Foreground,
     Background,
     TrackedDead,
     BusyUnowned,
     ShellIdle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DetectionWaitOutcome {
+    Continue,
+    Reset,
+    ProgramJobUnbound,
 }
 
 fn foreground_matching_agent_process(
@@ -433,6 +441,7 @@ fn probe_self_reported_agent_shell_return(
     shell_pid: u32,
     expected_agent: Option<Agent>,
     tracked: Option<(u32, u64)>,
+    retained_tracked: Option<(u32, u64)>,
 ) -> SelfReportedShellProbe {
     if let Some((proc_pid, start_token)) = tracked {
         match crate::platform::live_pane_process_group(shell_pid, proc_pid, start_token) {
@@ -464,16 +473,29 @@ fn probe_self_reported_agent_shell_return(
         }
     }
 
-    if crate::detect::pane_shell_is_idle(shell_pid) {
-        return SelfReportedShellProbe::ShellIdle;
-    }
-
     let foreground_pgid = crate::detect::foreground_process_group_id(shell_pid);
     if let Some((agent, proc_pid, start_token)) =
         foreground_matching_agent_process(shell_pid, expected_agent, foreground_pgid)
     {
         return SelfReportedShellProbe::TrackForeground(agent, proc_pid, start_token);
     }
+
+    // Re-entering Program authority while a previously tracked same-kind agent
+    // is actively running in the background (e.g. `bg %1` re-emitting OSC 7501
+    // after `state=clear`) rebinds that job. Ctrl-Z stopped jobs are excluded by
+    // `running_pane_process_group`, so foreground helpers cannot adopt them.
+    if let Some((proc_pid, start_token)) = retained_tracked {
+        if crate::platform::running_pane_process_group(shell_pid, proc_pid, start_token)
+            .is_some_and(|group| group != shell_pid && Some(group) != foreground_pgid)
+        {
+            return SelfReportedShellProbe::RebindBackground(proc_pid, start_token);
+        }
+    }
+
+    if crate::detect::pane_shell_is_idle(shell_pid) {
+        return SelfReportedShellProbe::ShellIdle;
+    }
+
     SelfReportedShellProbe::BusyUnowned
 }
 
@@ -551,6 +573,7 @@ async fn report_self_reported_agent_shell_return(
     expected_known_agent: &Mutex<Option<Agent>>,
     agent_job: &mut AgentJobTracker,
     program_job_bound: &mut bool,
+    terminal: &PaneTerminal,
     pid: u32,
     now: std::time::Instant,
     last_check: &mut Option<std::time::Instant>,
@@ -559,11 +582,16 @@ async fn report_self_reported_agent_shell_return(
     state_events: &mpsc::Sender<AppEvent>,
     pane_id: PaneId,
 ) {
+    let unbound_by_takeover = terminal.take_bound_program_job_unbound();
+    if unbound_by_takeover {
+        *program_job_bound = false;
+    }
     if pid == 0 || !active.load(Ordering::Acquire) {
         *last_check = None;
         *last_fg_pgid = None;
         *last_expected_agent = None;
         *program_job_bound = false;
+        terminal.set_bound_program_job(None);
         return;
     }
     let expected_agent = (authority == DetectionAuthority::Program as u8)
@@ -572,6 +600,7 @@ async fn report_self_reported_agent_shell_return(
     let expected_changed = expected_agent != *last_expected_agent;
     if expected_changed || authority != DetectionAuthority::Program as u8 {
         *program_job_bound = false;
+        terminal.set_bound_program_job(None);
     }
     *last_expected_agent = expected_agent;
     #[cfg(unix)]
@@ -588,6 +617,7 @@ async fn report_self_reported_agent_shell_return(
     };
     if !fg_changed
         && !expected_changed
+        && !unbound_by_takeover
         && last_check.is_some_and(|last| now.duration_since(last) < SELF_REPORTED_AGENT_SHELL_RECHECK)
     {
         return;
@@ -596,19 +626,28 @@ async fn report_self_reported_agent_shell_return(
     let tracked = (*program_job_bound)
         .then(|| expected_agent.and_then(|agent| agent_job.tracked_process_for(agent)))
         .flatten();
+    let retained_tracked = (!*program_job_bound)
+        .then(|| expected_agent.and_then(|agent| agent_job.tracked_process_for(agent)))
+        .flatten();
     let outcome = if crate::brand::IS_APOLLO_SERVER {
         tokio::task::spawn_blocking(move || {
-            probe_self_reported_agent_shell_return(pid, expected_agent, tracked)
+            probe_self_reported_agent_shell_return(pid, expected_agent, tracked, retained_tracked)
         })
         .await
         .unwrap_or(SelfReportedShellProbe::BusyUnowned)
     } else {
-        probe_self_reported_agent_shell_return(pid, expected_agent, tracked)
+        probe_self_reported_agent_shell_return(pid, expected_agent, tracked, retained_tracked)
     };
     match outcome {
         SelfReportedShellProbe::TrackForeground(agent, proc_pid, start_token) => {
             agent_job.track_foreground_process(agent, proc_pid, start_token);
             *program_job_bound = true;
+            terminal.set_bound_program_job(Some((proc_pid, start_token)));
+        }
+        SelfReportedShellProbe::RebindBackground(proc_pid, start_token) => {
+            agent_job.mark_in_background();
+            *program_job_bound = true;
+            terminal.set_bound_program_job(Some((proc_pid, start_token)));
         }
         SelfReportedShellProbe::Foreground => {
             agent_job.mark_in_foreground();
@@ -619,6 +658,7 @@ async fn report_self_reported_agent_shell_return(
         SelfReportedShellProbe::TrackedDead => {
             *agent_job = AgentJobTracker::default();
             *program_job_bound = false;
+            terminal.set_bound_program_job(None);
             let _ = state_events
                 .send(AppEvent::ReportedAgentShellReturned {
                     pane_id,
@@ -629,6 +669,7 @@ async fn report_self_reported_agent_shell_return(
         SelfReportedShellProbe::BusyUnowned => {}
         SelfReportedShellProbe::ShellIdle => {
             *program_job_bound = false;
+            terminal.set_bound_program_job(None);
             let _ = state_events
                 .send(AppEvent::ReportedAgentShellReturned {
                     pane_id,
@@ -651,24 +692,28 @@ async fn wait_for_detection_reset(
     terminal: &PaneTerminal,
     state_events: &mpsc::Sender<AppEvent>,
     pane_id: PaneId,
-) -> bool {
+) -> DetectionWaitOutcome {
     if !crate::brand::IS_APOLLO_SERVER {
         return tokio::select! {
-            _ = tokio::time::sleep(delay) => false,
-            _ = detect_reset.notified() => true,
-            _ = self_reported_wake.notified() => false,
+            _ = tokio::time::sleep(delay) => DetectionWaitOutcome::Continue,
+            _ = detect_reset.notified() => DetectionWaitOutcome::Reset,
+            _ = self_reported_wake.notified() => DetectionWaitOutcome::Continue,
         };
     }
     let tick = tokio::time::sleep(delay);
     tokio::pin!(tick);
     loop {
         tokio::select! {
-            _ = &mut tick => return false,
-            _ = detect_reset.notified() => return true,
-            _ = self_reported_wake.notified() => return false,
+            _ = &mut tick => return DetectionWaitOutcome::Continue,
+            _ = detect_reset.notified() => return DetectionWaitOutcome::Reset,
+            _ = self_reported_wake.notified() => return DetectionWaitOutcome::Continue,
             _ = terminal.program_status_ready.notified() => {}
         }
         let mut forwarded_status = false;
+        let mut unbound_by_takeover = terminal.take_bound_program_job_unbound();
+        if unbound_by_takeover {
+            *program_job_bound = false;
+        }
         let shell_pid = child_pid.load(Ordering::Acquire);
         for (observed_at, status) in terminal.take_program_status_reports() {
             forwarded_status = true;
@@ -679,6 +724,8 @@ async fn wait_for_detection_reset(
                 // A stopped or dead bound agent cannot emit new OSC 7501 reports,
                 // so a new status report belongs to a different process.
                 *program_job_bound = false;
+                terminal.set_bound_program_job(None);
+                unbound_by_takeover = true;
             }
             let live_background_agent = if status.is_none() {
                 live_background_agent_for_program_status_clear(
@@ -700,13 +747,18 @@ async fn wait_for_detection_reset(
                 .await
                 .is_err()
             {
-                return false;
+                return DetectionWaitOutcome::Continue;
             }
+        }
+        if unbound_by_takeover
+            && detection_authority.load(Ordering::Acquire) == DetectionAuthority::Program as u8
+        {
+            return DetectionWaitOutcome::ProgramJobUnbound;
         }
         if forwarded_status
             && detection_authority.load(Ordering::Acquire) == DetectionAuthority::Program as u8
         {
-            return false;
+            return DetectionWaitOutcome::Continue;
         }
     }
 }
@@ -1310,7 +1362,7 @@ fn spawn_basic_detection_task(
             } else {
                 std::time::Duration::from_millis(300)
             };
-            if wait_for_detection_reset(
+            match wait_for_detection_reset(
                 sleep_duration,
                 &detect_reset,
                 &self_reported_wake,
@@ -1324,57 +1376,66 @@ fn spawn_basic_detection_task(
             )
             .await
             {
-                publish_codex_prompt_observation(
-                    &state_events,
-                    pane_id,
-                    Some(Agent::Codex),
-                    "",
-                    None,
-                    false,
-                    &mut last_codex_prompt_ready,
-                )
-                .await;
-                let reset_now = std::time::Instant::now();
-                let seeded_agent = seeded_agent_for_detection_reset(
-                    &detection_authority,
-                    &expected_known_agent,
-                    &pending_release_for_task,
-                    reset_now,
-                );
-                agent_presence = AgentDetectionPresence::from_agent(seeded_agent);
-                state = AgentState::Unknown;
-                last_visible_idle = false;
-                last_visible_blocker = false;
-                last_visible_working = false;
-                last_visible_signal_refresh = None;
-                last_process_check = reset_now;
-                last_foreground_pgid = None;
-                has_process_probe = false;
-                acquisition_started_at = None;
-                last_content_change_at = None;
-                pending_foreground_shell_clear = false;
-                foreground_shell_exit_reported = false;
-                release_was_active = false;
-                pending_restore_probe = seeded_agent.is_some();
-                last_detection_text.clear();
-                last_screen_scan_detection_content_seq = None;
-                agent_startup_grace_until = None;
-                pending_idle.clear();
-                let in_program_authority =
-                    detection_authority.load(Ordering::Acquire) == DetectionAuthority::Program as u8;
-                let preserved_agent = seeded_agent.or_else(|| {
-                    in_program_authority
-                        .then(|| read_expected_known_agent(&expected_known_agent))
-                        .flatten()
-                });
-                if !in_program_authority {
-                    program_job_bound = false;
+                DetectionWaitOutcome::ProgramJobUnbound => {
+                    last_self_reported_shell_check = None;
                 }
-                if preserved_agent.is_none_or(|agent| agent_job.tracked_process_for(agent).is_none())
-                {
-                    agent_job = AgentJobTracker::default();
-                    program_job_bound = false;
+                DetectionWaitOutcome::Reset => {
+                    publish_codex_prompt_observation(
+                        &state_events,
+                        pane_id,
+                        Some(Agent::Codex),
+                        "",
+                        None,
+                        false,
+                        &mut last_codex_prompt_ready,
+                    )
+                    .await;
+                    let reset_now = std::time::Instant::now();
+                    let seeded_agent = seeded_agent_for_detection_reset(
+                        &detection_authority,
+                        &expected_known_agent,
+                        &pending_release_for_task,
+                        reset_now,
+                    );
+                    agent_presence = AgentDetectionPresence::from_agent(seeded_agent);
+                    state = AgentState::Unknown;
+                    last_visible_idle = false;
+                    last_visible_blocker = false;
+                    last_visible_working = false;
+                    last_visible_signal_refresh = None;
+                    last_process_check = reset_now;
+                    last_foreground_pgid = None;
+                    has_process_probe = false;
+                    acquisition_started_at = None;
+                    last_content_change_at = None;
+                    pending_foreground_shell_clear = false;
+                    foreground_shell_exit_reported = false;
+                    release_was_active = false;
+                    pending_restore_probe = seeded_agent.is_some();
+                    last_detection_text.clear();
+                    last_screen_scan_detection_content_seq = None;
+                    agent_startup_grace_until = None;
+                    pending_idle.clear();
+                    let in_program_authority = detection_authority.load(Ordering::Acquire)
+                        == DetectionAuthority::Program as u8;
+                    let preserved_agent = seeded_agent.or_else(|| {
+                        in_program_authority
+                            .then(|| read_expected_known_agent(&expected_known_agent))
+                            .flatten()
+                    });
+                    if !in_program_authority {
+                        program_job_bound = false;
+                        terminal.set_bound_program_job(None);
+                    }
+                    if preserved_agent
+                        .is_none_or(|agent| agent_job.tracked_process_for(agent).is_none())
+                    {
+                        agent_job = AgentJobTracker::default();
+                        program_job_bound = false;
+                        terminal.set_bound_program_job(None);
+                    }
                 }
+                DetectionWaitOutcome::Continue => {}
             }
 
             let now = std::time::Instant::now();
@@ -1395,6 +1456,7 @@ fn spawn_basic_detection_task(
                 &expected_known_agent,
                 &mut agent_job,
                 &mut program_job_bound,
+                &terminal,
                 pid,
                 now,
                 &mut last_self_reported_shell_check,
@@ -2983,7 +3045,7 @@ impl PaneRuntime {
                 content_seq.fetch_add(1, Ordering::Release);
                 drop(_content_write_guard);
                 compression_wake.wake();
-                terminal.queue_program_status_reports(result.program_status_reports);
+                terminal.queue_program_status_reports(shell_pid, result.program_status_reports);
                 publish_terminal_bells(pane_id, result.terminal_bells, &read_events);
                 observe_detection_content_change(bytes, &detection_content_seq);
                 let title_requested =
@@ -3217,7 +3279,7 @@ impl PaneRuntime {
                 compression_wake.wake();
                 publish_terminal_bells(pane_id, result.terminal_bells, &events);
                 if agent_detection == AgentDetection::Enabled {
-                    terminal.queue_program_status_reports(result.program_status_reports);
+                    terminal.queue_program_status_reports(shell_pid, result.program_status_reports);
                     observe_detection_content_change(bytes, &detection_content_seq);
                 }
                 let title_requested =
@@ -3340,7 +3402,7 @@ impl PaneRuntime {
                     } else {
                         TICK_IDENTIFIED
                     };
-                    if wait_for_detection_reset(
+                    match wait_for_detection_reset(
                         tick,
                         &detect_reset,
                         &self_reported_wake_for_task,
@@ -3354,59 +3416,69 @@ impl PaneRuntime {
                     )
                     .await
                     {
-                        publish_codex_prompt_observation(
-                            &state_events,
-                            pane_id,
-                            Some(Agent::Codex),
-                            "",
-                            None,
-                            false,
-                            &mut last_codex_prompt_ready,
-                        )
-                        .await;
-                        let reset_now = Instant::now();
-                        let seeded_agent = seeded_agent_for_detection_reset(
-                            &detection_authority_for_task,
-                            &expected_known_agent_for_task,
-                            &pending_release_for_task,
-                            reset_now,
-                        );
-                        agent_presence = AgentDetectionPresence::from_agent(seeded_agent);
-                        state = AgentState::Unknown;
-                        last_visible_idle = false;
-                        last_process_check = reset_now;
-                        last_foreground_pgid = None;
-                        has_process_probe = false;
-                        acquisition_started_at = None;
-                        last_content_change_at = None;
-                        pending_foreground_shell_clear = false;
-                        foreground_shell_exit_reported = false;
-                        release_was_active = false;
-                        pending_restore_probe = seeded_agent.is_some();
-                        last_visible_blocker = false;
-                        last_visible_working = false;
-                        last_visible_signal_refresh = None;
-                        last_detection_text.clear();
-                        last_screen_scan_detection_content_seq = None;
-                        agent_startup_grace_until = None;
-                        pending_idle.clear();
-                        let in_program_authority = detection_authority_for_task
-                            .load(Ordering::Acquire)
-                            == DetectionAuthority::Program as u8;
-                        let preserved_agent = seeded_agent.or_else(|| {
-                            in_program_authority
-                                .then(|| read_expected_known_agent(&expected_known_agent_for_task))
-                                .flatten()
-                        });
-                        if !in_program_authority {
-                            program_job_bound = false;
+                        DetectionWaitOutcome::ProgramJobUnbound => {
+                            last_self_reported_shell_check = None;
                         }
-                        if preserved_agent
-                            .is_none_or(|agent| agent_job.tracked_process_for(agent).is_none())
-                        {
-                            agent_job = AgentJobTracker::default();
-                            program_job_bound = false;
+                        DetectionWaitOutcome::Reset => {
+                            publish_codex_prompt_observation(
+                                &state_events,
+                                pane_id,
+                                Some(Agent::Codex),
+                                "",
+                                None,
+                                false,
+                                &mut last_codex_prompt_ready,
+                            )
+                            .await;
+                            let reset_now = Instant::now();
+                            let seeded_agent = seeded_agent_for_detection_reset(
+                                &detection_authority_for_task,
+                                &expected_known_agent_for_task,
+                                &pending_release_for_task,
+                                reset_now,
+                            );
+                            agent_presence = AgentDetectionPresence::from_agent(seeded_agent);
+                            state = AgentState::Unknown;
+                            last_visible_idle = false;
+                            last_process_check = reset_now;
+                            last_foreground_pgid = None;
+                            has_process_probe = false;
+                            acquisition_started_at = None;
+                            last_content_change_at = None;
+                            pending_foreground_shell_clear = false;
+                            foreground_shell_exit_reported = false;
+                            release_was_active = false;
+                            pending_restore_probe = seeded_agent.is_some();
+                            last_visible_blocker = false;
+                            last_visible_working = false;
+                            last_visible_signal_refresh = None;
+                            last_detection_text.clear();
+                            last_screen_scan_detection_content_seq = None;
+                            agent_startup_grace_until = None;
+                            pending_idle.clear();
+                            let in_program_authority = detection_authority_for_task
+                                .load(Ordering::Acquire)
+                                == DetectionAuthority::Program as u8;
+                            let preserved_agent = seeded_agent.or_else(|| {
+                                in_program_authority
+                                    .then(|| {
+                                        read_expected_known_agent(&expected_known_agent_for_task)
+                                    })
+                                    .flatten()
+                            });
+                            if !in_program_authority {
+                                program_job_bound = false;
+                                terminal.set_bound_program_job(None);
+                            }
+                            if preserved_agent
+                                .is_none_or(|agent| agent_job.tracked_process_for(agent).is_none())
+                            {
+                                agent_job = AgentJobTracker::default();
+                                program_job_bound = false;
+                                terminal.set_bound_program_job(None);
+                            }
                         }
+                        DetectionWaitOutcome::Continue => {}
                     }
 
                     let now = Instant::now();
@@ -3426,6 +3498,7 @@ impl PaneRuntime {
                         &expected_known_agent_for_task,
                         &mut agent_job,
                         &mut program_job_bound,
+                        &terminal,
                         pid,
                         now,
                         &mut last_self_reported_shell_check,
@@ -9214,9 +9287,13 @@ mod tests {
             return;
         }
 
-        for (case_idx, osc_payload) in ["state=blocked:app=pi", "state=blocked"]
-            .into_iter()
-            .enumerate()
+        for (case_idx, osc_payload) in [
+            "state=blocked:app=pi",
+            "state=blocked",
+            "state=working:app=pi",
+        ]
+        .into_iter()
+        .enumerate()
         {
             let dir = std::env::temp_dir().join(format!(
                 "apollo-helper-over-suspended-osc-test-{case_idx}-{}-{}",
@@ -9315,28 +9392,31 @@ mod tests {
             .await
             .expect("shell should return after Ctrl-Z");
 
-            // Run an unrecognized helper that takes over with the same label and exits without clearing.
+            // Run an unrecognized helper that takes over with a different or identical status and exits without clearing.
+            let expect_status_change = osc_payload != "state=working:app=pi";
             runtime
                 .try_send_bytes(Bytes::from_static(b"./helper\r"))
                 .unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    if let Some(AppEvent::ProgramStatusChanged {
-                        status: Some(status),
-                        observed_at,
-                        ..
-                    }) = event_rx.recv().await
-                    {
-                        terminal.set_program_status_at(Some(status), observed_at);
-                        sync_authority(&terminal);
-                        if terminal.state == AgentState::Blocked {
-                            break;
+            if expect_status_change {
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        if let Some(AppEvent::ProgramStatusChanged {
+                            status: Some(status),
+                            observed_at,
+                            ..
+                        }) = event_rx.recv().await
+                        {
+                            terminal.set_program_status_at(Some(status), observed_at);
+                            sync_authority(&terminal);
+                            if terminal.state == AgentState::Blocked {
+                                break;
+                            }
                         }
                     }
-                }
-            })
-            .await
-            .expect("helper should establish Blocked status");
+                })
+                .await
+                .expect("helper should establish Blocked status");
+            }
 
             // After helper exits and the shell returns, Program authority must release rather than
             // staying pinned to the suspended pi.
@@ -9365,6 +9445,220 @@ mod tests {
             runtime.shutdown();
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_program_status_agent_reentering_after_clear_stays_pinned_until_exit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "apollo-bg-reenter-osc-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let clear_trigger = dir.join("emit-clear");
+        let blocked_trigger = dir.join("emit-blocked");
+        let fake_pi = dir.join("pi");
+        std::fs::write(
+            &fake_pi,
+            format!(
+                "#!/bin/sh\n\
+                 printf '\\033]7501;state=working:app=pi\\007'\n\
+                 while [ ! -f '{clear}' ]; do sleep 0.05; done\n\
+                 printf '\\033]7501;state=clear\\007'\n\
+                 while [ ! -f '{blocked}' ]; do sleep 0.05; done\n\
+                 printf '\\033]7501;state=blocked:app=pi\\007'\n\
+                 while true; do sleep 0.2; done\n",
+                clear = clear_trigger.display(),
+                blocked = blocked_trigger.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pane_id = PaneId::from_raw(59);
+        let (events, mut event_rx) = mpsc::channel(64);
+        let runtime = PaneRuntime::spawn_shell_command(
+            pane_id,
+            24,
+            80,
+            dir.clone(),
+            "exec /bin/sh -i",
+            &PaneLaunchEnv::default(),
+            AgentDetection::Enabled,
+            0,
+            crate::terminal_theme::TerminalTheme::default(),
+            None,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        )
+        .unwrap();
+        let shell_pid = runtime.child_pid().expect("spawned shell should have pid");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("interactive shell should reach idle prompt");
+
+        let mut terminal =
+            crate::terminal::TerminalState::new(crate::terminal::TerminalId::alloc(), dir.clone());
+        let sync_authority = |terminal: &crate::terminal::TerminalState| {
+            runtime.sync_detection_authority(terminal);
+        };
+
+        runtime
+            .try_send_bytes(Bytes::from_static(b"./pi\r"))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::ProgramStatusChanged {
+                    status: Some(status),
+                    live_background_agent,
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_program_status_with_background_at(
+                        Some(status),
+                        live_background_agent,
+                        observed_at,
+                    );
+                    sync_authority(&terminal);
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("pi should establish Program authority");
+
+        // Wait for program_job_bound to bind to pi's PID before suspending and backgrounding.
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+
+        runtime.try_send_bytes(Bytes::from_static(b"\x1a")).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while crate::detect::foreground_process_group_id(shell_pid) != Some(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("shell should return after Ctrl-Z");
+
+        runtime
+            .try_send_bytes(Bytes::from_static(b"bg %1\r"))
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        // Background pi emits state=clear and settles in Process authority with retained agent_job.
+        std::fs::write(&clear_trigger, b"1").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::ProgramStatusChanged {
+                    status: None,
+                    live_background_agent,
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_program_status_with_background_at(
+                        None,
+                        live_background_agent,
+                        observed_at,
+                    );
+                    sync_authority(&terminal);
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("background pi should emit state=clear");
+        assert!(!terminal.program_status_active());
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+
+        // Let the detection task process the reset and settle in Process authority.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        // Background pi re-enters Program authority while the foreground shell stays idle.
+        std::fs::write(&blocked_trigger, b"1").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::ProgramStatusChanged {
+                    status: Some(status),
+                    live_background_agent,
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_program_status_with_background_at(
+                        Some(status),
+                        live_background_agent,
+                        observed_at,
+                    );
+                    sync_authority(&terminal);
+                    if terminal.state == AgentState::Blocked {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("background pi should re-enter Program authority with Blocked");
+
+        // Must stay pinned to Blocked + Pi behind the idle shell across shell-return rechecks.
+        let hold_until = std::time::Instant::now() + std::time::Duration::from_millis(1400);
+        while std::time::Instant::now() < hold_until {
+            let remaining = hold_until.saturating_duration_since(std::time::Instant::now());
+            if let Ok(Some(AppEvent::ReportedAgentShellReturned { observed_at, .. })) =
+                tokio::time::timeout(remaining, event_rx.recv()).await
+            {
+                if runtime.accept_reported_shell_return(observed_at) {
+                    terminal.clear_self_reported_agent(observed_at);
+                    sync_authority(&terminal);
+                }
+            }
+        }
+        assert!(
+            terminal.program_status_active(),
+            "live background pi re-entering Program authority must not be cleared by idle shell"
+        );
+        assert_eq!(terminal.state, AgentState::Blocked);
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+
+        // Once the background pi actually exits, Program authority releases.
+        runtime
+            .try_send_bytes(Bytes::from_static(b"kill -9 %1\r"))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while terminal.program_status_active() {
+                if let Some(AppEvent::ReportedAgentShellReturned { observed_at, .. }) =
+                    event_rx.recv().await
+                {
+                    if runtime.accept_reported_shell_return(observed_at) {
+                        terminal.clear_self_reported_agent(observed_at);
+                        sync_authority(&terminal);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("killed background pi should release Program authority");
+
+        assert!(!terminal.program_status_active());
+        assert_eq!(terminal.state, AgentState::Unknown);
+
+        runtime.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

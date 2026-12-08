@@ -231,6 +231,8 @@ pub(crate) type ProgramStatusReport = (Instant, Option<ProgramStatus>);
 struct ProgramStatusInbox {
     reports: VecDeque<ProgramStatusReport>,
     latest: Option<ProgramStatusReport>,
+    bound_program_job: Option<(u32, u64)>,
+    bound_program_job_unbound: bool,
 }
 
 pub(crate) struct PaneTerminal {
@@ -248,14 +250,56 @@ impl PaneTerminal {
         }
     }
 
-    pub(super) fn queue_program_status_reports(&self, reports: Vec<Option<ProgramStatus>>) {
-        if reports.is_empty() {
-            return;
-        }
+    pub(super) fn set_bound_program_job(&self, job: Option<(u32, u64)>) {
         let mut inbox = self
             .program_status
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        inbox.bound_program_job = job;
+        if job.is_some() {
+            inbox.bound_program_job_unbound = false;
+        }
+    }
+
+    pub(super) fn take_bound_program_job_unbound(&self) -> bool {
+        let mut inbox = self
+            .program_status
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        std::mem::replace(&mut inbox.bound_program_job_unbound, false)
+    }
+
+    pub(super) fn queue_program_status_reports(
+        &self,
+        shell_pid: u32,
+        reports: Vec<Option<ProgramStatus>>,
+    ) {
+        if reports.is_empty() {
+            return;
+        }
+        let bound_job = if shell_pid != 0 && reports.iter().any(Option::is_some) {
+            self.program_status
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .bound_program_job
+        } else {
+            None
+        };
+        let bound_job_stopped = bound_job.is_some_and(|(proc_pid, start_token)| {
+            crate::platform::running_pane_process_group(shell_pid, proc_pid, start_token).is_none()
+        });
+        let mut inbox = self
+            .program_status
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let mut unbound_now = false;
+        if bound_job_stopped && inbox.bound_program_job == bound_job {
+            // A stopped or dead bound agent cannot emit new OSC 7501 reports,
+            // so even a duplicate status payload belongs to a different process.
+            inbox.bound_program_job = None;
+            inbox.bound_program_job_unbound = true;
+            unbound_now = true;
+        }
         let was_empty = inbox.reports.is_empty();
         for status in reports {
             let report = (Instant::now(), status);
@@ -273,7 +317,7 @@ impl PaneTerminal {
             }
             inbox.reports.push_back(report);
         }
-        let needs_wake = was_empty && !inbox.reports.is_empty();
+        let needs_wake = (was_empty && !inbox.reports.is_empty()) || unbound_now;
         drop(inbox);
         if needs_wake {
             self.program_status_ready.notify_one();
@@ -7344,7 +7388,7 @@ mod tests {
             state: crate::detect::AgentState::Blocked,
             agent: None,
         });
-        pane.queue_program_status_reports(vec![working, working, blocked, blocked]);
+        pane.queue_program_status_reports(0, vec![working, working, blocked, blocked]);
         pane.program_status_ready.notified().await;
         let statuses: Vec<_> = pane
             .take_program_status_reports()
@@ -7354,7 +7398,7 @@ mod tests {
         assert_eq!(statuses, vec![working, blocked]);
 
         let shell_return = Instant::now() - std::time::Duration::from_millis(1);
-        pane.queue_program_status_reports(vec![blocked]);
+        pane.queue_program_status_reports(0, vec![blocked]);
         tokio::select! {
             biased;
             _ = pane.program_status_ready.notified() => panic!("duplicate report woke detection"),
@@ -7363,7 +7407,7 @@ mod tests {
         assert!(pane.take_program_status_reports().is_empty());
         assert!(!pane.accept_reported_shell_return(shell_return));
         assert!(pane.accept_reported_shell_return(Instant::now()));
-        pane.queue_program_status_reports(vec![blocked]);
+        pane.queue_program_status_reports(0, vec![blocked]);
         pane.program_status_ready.notified().await;
         assert_eq!(
             pane.take_program_status_reports().pop_front().unwrap().1,
