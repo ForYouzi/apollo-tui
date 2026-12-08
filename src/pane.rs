@@ -495,7 +495,7 @@ async fn live_background_agent_for_program_status_clear(
 async fn report_self_reported_agent_shell_return(
     active: &AtomicBool,
     authority: u8,
-    expected_known_agent: &Mutex<Option<Agent>>,
+    expected_known_agent: &Mutex<SyncedExpectedAgents>,
     agent_job: &mut AgentJobTracker,
     pid: u32,
     now: std::time::Instant,
@@ -570,7 +570,7 @@ async fn wait_for_detection_reset(
     delay: std::time::Duration,
     detect_reset: &Notify,
     detection_authority: &AtomicU8,
-    expected_known_agent: &Mutex<Option<Agent>>,
+    expected_known_agent: &Mutex<SyncedExpectedAgents>,
     child_pid: &AtomicU32,
     agent_job: &mut AgentJobTracker,
     terminal: &PaneTerminal,
@@ -592,26 +592,41 @@ async fn wait_for_detection_reset(
             _ = terminal.program_status_ready.notified() => {}
         }
         let shell_pid = child_pid.load(Ordering::Acquire);
-        let in_program_authority =
+        let synced = read_synced_expected_agents(expected_known_agent);
+        let mut batch_program_active =
             detection_authority.load(Ordering::Acquire) == DetectionAuthority::Program as u8;
-        let initial_expected_agent = read_expected_known_agent(expected_known_agent);
-        let mut batch_fallback_agent = (!in_program_authority).then_some(initial_expected_agent).flatten();
-        let mut batch_expected_agent = initial_expected_agent;
+        let mut batch_fallback_agent = synced.program_status_fallback;
+        let mut batch_expected_agent = synced.expected;
+        let mut batch_hook_agent = synced.hook_agent;
         for (observed_at, status) in terminal.take_program_status_reports() {
             let live_background_agent = match status {
                 Some(reported) => {
+                    batch_program_active = true;
                     batch_expected_agent = reported.agent.or(batch_fallback_agent);
                     None
                 }
                 None => {
+                    let cleared_known_agent = batch_expected_agent;
                     let live_bg = live_background_agent_for_program_status_clear(
                         shell_pid,
-                        batch_expected_agent,
+                        cleared_known_agent,
                         agent_job,
                     )
                     .await;
-                    batch_fallback_agent = live_bg;
-                    batch_expected_agent = live_bg;
+                    if batch_program_active {
+                        if let Some(bg_agent) = live_bg {
+                            if batch_hook_agent.is_some_and(|(hook, _)| hook != bg_agent) {
+                                batch_hook_agent = None;
+                            }
+                        }
+                        let surviving_hook = batch_hook_agent.and_then(|(hook, full_lifecycle)| {
+                            (!full_lifecycle || cleared_known_agent == Some(hook)).then_some(hook)
+                        });
+                        let next_fallback = surviving_hook.or(live_bg);
+                        batch_program_active = false;
+                        batch_fallback_agent = next_fallback;
+                        batch_expected_agent = next_fallback;
+                    }
                     live_bg
                 }
             };
@@ -1152,16 +1167,29 @@ fn probe_foreground_process(pid: u32, foreground_pgid: Option<u32>) -> ProcessPr
     )
 }
 
-fn read_expected_known_agent(expected_known_agent: &Mutex<Option<Agent>>) -> Option<Agent> {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SyncedExpectedAgents {
+    expected: Option<Agent>,
+    program_status_fallback: Option<Agent>,
+    hook_agent: Option<(Agent, bool)>,
+}
+
+fn read_synced_expected_agents(
+    expected_known_agent: &Mutex<SyncedExpectedAgents>,
+) -> SyncedExpectedAgents {
     match expected_known_agent.lock() {
         Ok(guard) => *guard,
         Err(poisoned) => *poisoned.into_inner(),
     }
 }
 
+fn read_expected_known_agent(expected_known_agent: &Mutex<SyncedExpectedAgents>) -> Option<Agent> {
+    read_synced_expected_agents(expected_known_agent).expected
+}
+
 fn seeded_agent_for_detection_reset(
     detection_authority: &AtomicU8,
-    expected_known_agent: &Mutex<Option<Agent>>,
+    expected_known_agent: &Mutex<SyncedExpectedAgents>,
     pending_release: &Mutex<Option<PendingAgentRelease>>,
     now: std::time::Instant,
 ) -> Option<Agent> {
@@ -1183,7 +1211,7 @@ fn spawn_basic_detection_task(
     content_seq: Arc<AtomicU64>,
     detection_content_seq: Arc<AtomicU64>,
     detection_authority: Arc<AtomicU8>,
-    expected_known_agent: Arc<Mutex<Option<Agent>>>,
+    expected_known_agent: Arc<Mutex<SyncedExpectedAgents>>,
     self_reported_agent_active: Arc<AtomicBool>,
     state_events: mpsc::Sender<AppEvent>,
 ) -> (
@@ -1798,7 +1826,7 @@ pub struct PaneRuntime {
     content_write_lock: Arc<Mutex<()>>,
     detection_content_seq: Arc<AtomicU64>,
     detection_authority: Arc<AtomicU8>,
-    expected_known_agent: Arc<Mutex<Option<Agent>>>,
+    expected_known_agent: Arc<Mutex<SyncedExpectedAgents>>,
     self_reported_agent_active: Arc<AtomicBool>,
     detect_reset_notify: Arc<Notify>,
     pending_release: Arc<Mutex<Option<PendingAgentRelease>>>,
@@ -2946,19 +2974,32 @@ impl PaneRuntime {
             DetectionAuthority::Process
         };
         let detection_authority = Arc::new(AtomicU8::new(authority as u8));
-        let expected_known_agent = Arc::new(Mutex::new(
-            crate::brand::IS_APOLLO_SERVER
-                .then(|| {
-                    program_status.as_ref().and_then(|status| {
-                        status
-                            .agent
-                            .as_deref()
-                            .or(status.fallback_agent_label.as_deref())
-                            .and_then(crate::detect::parse_agent_label)
-                    })
+        let handoff_fallback = crate::brand::IS_APOLLO_SERVER
+            .then(|| {
+                program_status.as_ref().and_then(|status| {
+                    status
+                        .fallback_agent_label
+                        .as_deref()
+                        .and_then(crate::detect::parse_agent_label)
                 })
-                .flatten(),
-        ));
+            })
+            .flatten();
+        let handoff_expected = crate::brand::IS_APOLLO_SERVER
+            .then(|| {
+                program_status.as_ref().and_then(|status| {
+                    status
+                        .agent
+                        .as_deref()
+                        .or(status.fallback_agent_label.as_deref())
+                        .and_then(crate::detect::parse_agent_label)
+                })
+            })
+            .flatten();
+        let expected_known_agent = Arc::new(Mutex::new(SyncedExpectedAgents {
+            expected: handoff_expected,
+            program_status_fallback: handoff_fallback,
+            hook_agent: None,
+        }));
         let self_reported_agent_active = Arc::new(AtomicBool::new(
             crate::brand::IS_APOLLO_SERVER && program_status.is_some(),
         ));
@@ -3050,7 +3091,11 @@ impl PaneRuntime {
         let content_seq = Arc::new(AtomicU64::new(0));
         let detection_content_seq = Arc::new(AtomicU64::new(0));
         let detection_authority = Arc::new(AtomicU8::new(DetectionAuthority::Process as u8));
-        let expected_known_agent = Arc::new(Mutex::new(initial_state.detected_agent));
+        let expected_known_agent = Arc::new(Mutex::new(SyncedExpectedAgents {
+            expected: initial_state.detected_agent,
+            program_status_fallback: initial_state.detected_agent,
+            hook_agent: None,
+        }));
         let self_reported_agent_active = Arc::new(AtomicBool::new(false));
         {
             let child_pid = child_pid.clone();
@@ -3684,12 +3729,17 @@ impl PaneRuntime {
             terminal.live_detected_agent()
         };
         let self_reported_active = terminal.self_reported_agent_active();
+        let synced_agents = SyncedExpectedAgents {
+            expected: expected_agent,
+            program_status_fallback: terminal.program_status_fallback_known_agent(),
+            hook_agent: terminal.hook_authority_known_agent(),
+        };
         {
             let mut expected = match self.expected_known_agent.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            *expected = expected_agent;
+            *expected = synced_agents;
         }
         let previous = self
             .detection_authority
@@ -3731,7 +3781,11 @@ impl PaneRuntime {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            *expected = expected_agent;
+            *expected = SyncedExpectedAgents {
+                expected: expected_agent,
+                program_status_fallback: expected_agent,
+                hook_agent: None,
+            };
         }
         let previous = self
             .detection_authority
@@ -4501,7 +4555,7 @@ impl PaneRuntime {
                 content_write_lock: Arc::new(Mutex::new(())),
                 detection_content_seq: Arc::new(AtomicU64::new(0)),
                 detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
-                expected_known_agent: Arc::new(Mutex::new(None)),
+                expected_known_agent: Arc::new(Mutex::new(SyncedExpectedAgents::default())),
                 self_reported_agent_active: Arc::new(AtomicBool::new(false)),
                 detect_reset_notify: Arc::new(Notify::new()),
                 pending_release: Arc::new(Mutex::new(None)),
@@ -5876,7 +5930,7 @@ mod tests {
             content_write_lock: Arc::new(Mutex::new(())),
             detection_content_seq: Arc::new(AtomicU64::new(0)),
             detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
-            expected_known_agent: Arc::new(Mutex::new(None)),
+            expected_known_agent: Arc::new(Mutex::new(SyncedExpectedAgents::default())),
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
@@ -5917,7 +5971,7 @@ mod tests {
             content_write_lock: Arc::new(Mutex::new(())),
             detection_content_seq: Arc::new(AtomicU64::new(0)),
             detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
-            expected_known_agent: Arc::new(Mutex::new(None)),
+            expected_known_agent: Arc::new(Mutex::new(SyncedExpectedAgents::default())),
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
@@ -8438,6 +8492,187 @@ mod tests {
 
         assert!(!terminal.program_status_active());
         assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+
+        runtime.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn batched_anonymous_update_then_clear_preserves_inherited_fallback_background_agent() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "apollo-batched-inherited-fallback-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let fake_amp = dir.join("amp");
+        std::fs::write(&fake_amp, "#!/bin/sh\nwhile true; do sleep 0.2; done\n").unwrap();
+        std::fs::set_permissions(&fake_amp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fake_pi = dir.join("pi");
+        std::fs::write(&fake_pi, "#!/bin/sh\nwhile true; do sleep 0.2; done\n").unwrap();
+        std::fs::set_permissions(&fake_pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pane_id = PaneId::from_raw(59);
+        let (events, mut event_rx) = mpsc::channel(64);
+        let runtime = PaneRuntime::spawn_shell_command(
+            pane_id,
+            24,
+            80,
+            dir.clone(),
+            "exec /bin/sh -i",
+            &PaneLaunchEnv::default(),
+            AgentDetection::Enabled,
+            0,
+            crate::terminal_theme::TerminalTheme::default(),
+            None,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        )
+        .unwrap();
+        let shell_pid = runtime.child_pid().expect("spawned shell should have pid");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("interactive shell should reach idle prompt");
+
+        // Launch amp first so background_jobs ordering would pick amp if fallback identity were lost,
+        // then launch pi in the background.
+        runtime
+            .try_send_bytes(Bytes::from_static(b"./amp &\r./pi &\r"))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while crate::platform::background_jobs(shell_pid).len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("both background jobs should appear");
+
+        // Establish custom:pi hook and alias before entering Program authority via anonymous Blocked.
+        let mut terminal =
+            crate::terminal::TerminalState::new(crate::terminal::TerminalId::alloc(), dir.clone());
+        terminal.set_hook_authority(
+            "custom:pi".into(),
+            "pi".into(),
+            AgentState::Working,
+            None,
+            None,
+        );
+        terminal.set_agent_name("reviewer".into());
+        runtime.sync_detection_authority(&terminal);
+
+        runtime
+            .try_send_bytes(Bytes::from_static(
+                b"printf '\\033]7501;state=blocked\\007'\r",
+            ))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::ProgramStatusChanged {
+                    status: Some(status),
+                    live_background_agent,
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_program_status_with_background_at(
+                        Some(status),
+                        live_background_agent,
+                        observed_at,
+                    );
+                    runtime.sync_detection_authority(&terminal);
+                    if terminal.state == AgentState::Blocked {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("anonymous blocked status should enter Program authority inheriting pi fallback");
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
+
+        // Emit anonymous Working followed immediately by Clear in one write while under Program authority.
+        runtime
+            .try_send_bytes(Bytes::from_static(
+                b"printf '\\033]7501;state=working\\007\\033]7501;state=clear\\007'\r",
+            ))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::ProgramStatusChanged {
+                    status,
+                    live_background_agent,
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_program_status_with_background_at(
+                        status,
+                        live_background_agent,
+                        observed_at,
+                    );
+                    runtime.sync_detection_authority(&terminal);
+                    if status.is_none() {
+                        assert_eq!(
+                            live_background_agent,
+                            Some(Agent::Pi),
+                            "batched anonymous update + clear must preserve inherited Pi fallback rather than picking amp"
+                        );
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("batched anonymous working + clear should preserve Pi");
+
+        // Drain detection ticks; Pi, its hook, and its alias must stay alive while ./pi lives.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1000);
+        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, event_rx.recv()).await {
+            if let AppEvent::StateChanged {
+                agent,
+                state,
+                visible_blocker,
+                visible_working,
+                process_exited,
+                observed_at,
+                ..
+            } = event
+            {
+                assert!(
+                    !process_exited,
+                    "live background pi must not report process_exited"
+                );
+                terminal.set_detected_state_with_screen_signals_at(
+                    agent,
+                    state,
+                    visible_blocker,
+                    false,
+                    visible_working,
+                    process_exited,
+                    observed_at,
+                );
+                runtime.sync_detection_authority(&terminal);
+            }
+        }
+        assert!(!terminal.program_status_active());
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
 
         runtime.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

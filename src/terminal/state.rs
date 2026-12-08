@@ -528,11 +528,13 @@ impl TerminalState {
             self.program_status = Some(status);
             self.program_status_observed_at = Some(observed_at);
         } else {
+            let had_program_status = self.program_status_active();
             let cleared_known_agent = self.program_status_known_agent();
             self.reset_program_status_at(observed_at);
             if self.recent_agent_process_exit.is_none() {
-                let live_bg_agent = live_background_agent
-                    .filter(|&agent| cleared_known_agent.is_none_or(|cleared| cleared == agent));
+                let live_bg_agent = live_background_agent.filter(|&agent| {
+                    had_program_status && cleared_known_agent.is_none_or(|cleared| cleared == agent)
+                });
                 if let Some(bg_agent) = live_bg_agent {
                     let conflicting_non_newer_hook =
                         self.hook_authority.as_ref().is_some_and(|authority| {
@@ -2267,6 +2269,25 @@ impl TerminalState {
                 .as_deref()
                 .and_then(crate::detect::parse_agent_label)
         })
+    }
+
+    pub(crate) fn program_status_fallback_known_agent(&self) -> Option<Agent> {
+        if self.program_status_active() {
+            self.program_status_fallback_agent_label
+                .as_deref()
+                .and_then(crate::detect::parse_agent_label)
+        } else {
+            self.fallback_agent_label()
+                .and_then(crate::detect::parse_agent_label)
+        }
+    }
+
+    pub(crate) fn hook_authority_known_agent(&self) -> Option<(Agent, bool)> {
+        let authority = self.hook_authority.as_ref()?;
+        let agent = crate::detect::parse_agent_label(&authority.agent_label)?;
+        let full_lifecycle =
+            crate::detect::full_lifecycle_hook_authority(&authority.source, &authority.agent_label);
+        Some((agent, full_lifecycle))
     }
 
     pub(crate) fn live_detected_agent(&self) -> Option<Agent> {
