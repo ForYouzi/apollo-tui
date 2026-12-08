@@ -105,6 +105,7 @@ pub enum AppEvent {
     ProgramStatusChanged {
         pane_id: PaneId,
         status: Option<ProgramStatus>,
+        live_background_agent: Option<Agent>,
         observed_at: Instant,
     },
     /// Hook-authoritative agent state was reported for a pane.

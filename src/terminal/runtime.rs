@@ -251,27 +251,18 @@ impl TerminalRuntime {
     }
 
     pub(crate) fn sync_detection_authority(&self, terminal: &super::TerminalState) {
-        use crate::pane::DetectionAuthority;
-        let authority = if terminal.program_status_active() {
-            DetectionAuthority::Program
-        } else if terminal.full_lifecycle_hook_authority_active() {
-            DetectionAuthority::Hook
-        } else {
-            DetectionAuthority::Process
-        };
-        let expected_agent = if authority == DetectionAuthority::Program {
-            terminal.effective_known_agent()
-        } else {
-            terminal.live_detected_agent()
-        };
-        let self_reported_active = terminal.self_reported_agent_active();
-        if self_reported_active {
-            self.0.set_detection_authority(authority, expected_agent);
-            self.0.set_self_reported_agent_active(true);
-        } else {
-            self.0.set_self_reported_agent_active(false);
-            self.0.set_detection_authority(authority, expected_agent);
-        }
+        self.0.sync_detection_authority(terminal);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detection_authority_for_test(
+        &self,
+    ) -> (
+        crate::pane::DetectionAuthority,
+        Option<crate::detect::Agent>,
+        bool,
+    ) {
+        self.0.detection_authority_for_test()
     }
 
     pub(crate) fn accept_reported_shell_return(&self, observed_at: std::time::Instant) -> bool {

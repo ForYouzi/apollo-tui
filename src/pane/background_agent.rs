@@ -43,6 +43,12 @@ impl AgentJobTracker {
         self.in_background
     }
 
+    #[cfg(unix)]
+    pub(super) fn tracked_process(&self) -> Option<(Agent, u32, u64)> {
+        self.process
+            .map(|process| (process.agent, process.pid, process.start_token))
+    }
+
     pub(super) fn tracked_process_for(&self, agent: Agent) -> Option<(u32, u64)> {
         self.process
             .filter(|process| process.agent == agent)

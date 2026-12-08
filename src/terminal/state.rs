@@ -361,7 +361,7 @@ impl TerminalState {
         &mut self,
         status: crate::handoff_runtime::HandoffProgramStatus,
     ) {
-        self.set_program_status_with_fallback_at(
+        self.set_program_status_with_context_at(
             Some(ProgramStatus {
                 state: status.state,
                 agent: status
@@ -370,6 +370,7 @@ impl TerminalState {
                     .and_then(crate::detect::parse_agent_label),
             }),
             status.fallback_agent_label,
+            None,
             Instant::now(),
         );
     }
@@ -481,13 +482,23 @@ impl TerminalState {
         status: Option<ProgramStatus>,
         observed_at: Instant,
     ) -> Option<TerminalStateMutation> {
-        self.set_program_status_with_fallback_at(status, None, observed_at)
+        self.set_program_status_with_context_at(status, None, None, observed_at)
     }
 
-    fn set_program_status_with_fallback_at(
+    pub(crate) fn set_program_status_with_background_at(
+        &mut self,
+        status: Option<ProgramStatus>,
+        live_background_agent: Option<Agent>,
+        observed_at: Instant,
+    ) -> Option<TerminalStateMutation> {
+        self.set_program_status_with_context_at(status, None, live_background_agent, observed_at)
+    }
+
+    fn set_program_status_with_context_at(
         &mut self,
         status: Option<ProgramStatus>,
         fallback_override: Option<String>,
+        live_background_agent: Option<Agent>,
         observed_at: Instant,
     ) -> Option<TerminalStateMutation> {
         if self
@@ -520,7 +531,7 @@ impl TerminalState {
             let cleared_known_agent = self.program_status_known_agent();
             self.reset_program_status_at(observed_at);
             if self.recent_agent_process_exit.is_none() {
-                if let Some(agent) = self.hook_authority.as_ref().and_then(|authority| {
+                let hook_agent = self.hook_authority.as_ref().and_then(|authority| {
                     let hook_agent = crate::detect::parse_agent_label(&authority.agent_label)?;
                     let full_lifecycle = crate::detect::full_lifecycle_hook_authority(
                         &authority.source,
@@ -528,7 +539,10 @@ impl TerminalState {
                     );
                     (!full_lifecycle || cleared_known_agent == Some(hook_agent))
                         .then_some(hook_agent)
-                }) {
+                });
+                let live_bg_agent = live_background_agent
+                    .filter(|&agent| cleared_known_agent.is_none_or(|cleared| cleared == agent));
+                if let Some(agent) = live_bg_agent.or(hook_agent) {
                     self.detected_agent = Some(agent);
                 }
             }

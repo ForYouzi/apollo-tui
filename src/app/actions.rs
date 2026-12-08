@@ -1575,12 +1575,19 @@ impl AppState {
             AppEvent::ProgramStatusChanged {
                 pane_id,
                 status,
+                live_background_agent,
                 observed_at,
             } => self
                 .update_terminal_state_with_completion_policy(
                     pane_id,
                     status.is_none(),
-                    |terminal| terminal.set_program_status_at(status, observed_at),
+                    |terminal| {
+                        terminal.set_program_status_with_background_at(
+                            status,
+                            live_background_agent,
+                            observed_at,
+                        )
+                    },
                 )
                 .map(|mut update| {
                     if update.agent_released && update.previous_state == AgentState::Idle {
