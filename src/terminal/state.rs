@@ -2306,6 +2306,7 @@ impl TerminalState {
         let previous_state = self.state;
         let previous_presentation = self.effective_presentation_for_state_at(previous_state, now);
         let previous_session = self.current_session_identity_for_persistence();
+        let cleared_known_agent = self.program_status_known_agent();
         if self
             .program_status_observed_at
             .is_none_or(|at| at <= observed_at)
@@ -2316,7 +2317,20 @@ impl TerminalState {
         self.live_name_owner = None;
         self.set_reported_resume(None);
         self.reset_process_detection();
-        self.clear_agent_name();
+        if !self.program_status_active() {
+            if let Some(bg_agent) = live_background_agent
+                .filter(|&agent| cleared_known_agent.is_none_or(|k| k == agent))
+            {
+                self.detected_agent = Some(bg_agent);
+            }
+        }
+        if self.effective_agent_label().is_none() {
+            self.clear_agent_name();
+        } else if crate::brand::IS_APOLLO_SERVER {
+            self.reconcile_program_status_name();
+        } else if let Some(label) = self.effective_agent_label().map(str::to_string) {
+            self.reconcile_agent_name_owner(&label, None);
+        }
         let current_session = self.current_session_identity_for_persistence();
         Some(TerminalStateMutation {
             effective_state_change: self.recompute_effective_state(
@@ -2327,7 +2341,7 @@ impl TerminalState {
                 now,
             ),
             session_ref_changed: previous_session != current_session,
-            agent_released: self.program_status.is_none(),
+            agent_released: self.effective_agent_label().is_none(),
         })
     }
 
@@ -3508,6 +3522,61 @@ mod tests {
                 .map(|hook| hook.source.as_str()),
             Some("custom:pi")
         );
+    }
+
+    #[test]
+    fn shell_return_with_custom_agent_hook_preserves_live_background_known_agent_and_alias() {
+        let mut terminal = test_terminal();
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(10);
+
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Working,
+                agent: Some(Agent::Pi),
+            }),
+            t0,
+        );
+        terminal.set_hook_authority_at(
+            "custom:audit".into(),
+            "custom-bot".into(),
+            AgentState::Working,
+            None,
+            None,
+            Some(1),
+            t0,
+        );
+        terminal.set_agent_name("reviewer".into());
+
+        let mutation = terminal
+            .clear_self_reported_agent_with_background(Some(Agent::Pi), t1)
+            .unwrap();
+        assert!(!mutation.agent_released);
+        assert!(!terminal.program_status_active());
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert!(terminal.hook_authority.is_none());
+        if crate::brand::IS_APOLLO_SERVER {
+            assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
+        }
+
+        // A name owned by the exited custom-bot (no ProgramStatus) must not transfer to Pi.
+        let mut custom_only = test_terminal();
+        custom_only.set_hook_authority_at(
+            "custom:audit".into(),
+            "custom-bot".into(),
+            AgentState::Working,
+            None,
+            None,
+            Some(1),
+            t0,
+        );
+        custom_only.set_agent_name("bot-alias".into());
+        let custom_mutation = custom_only
+            .clear_self_reported_agent_with_background(Some(Agent::Pi), t1)
+            .unwrap();
+        assert!(!custom_mutation.agent_released);
+        assert_eq!(custom_only.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(custom_only.agent_name, None);
     }
 
     #[test]
