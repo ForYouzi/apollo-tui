@@ -1939,11 +1939,6 @@ fn preview_channel_rejection_for_exe_path(path: &Path) -> Option<&'static str> {
     }
 }
 
-#[cfg(not(unix))]
-pub(crate) fn is_package_manager_managed_exe_path(_path: &Path) -> bool {
-    false
-}
-
 fn is_homebrew_managed_exe_path_following_links(path: &Path) -> bool {
     if is_homebrew_managed_exe_path(path) {
         return true;
