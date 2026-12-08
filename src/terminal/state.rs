@@ -361,7 +361,7 @@ impl TerminalState {
         &mut self,
         status: crate::handoff_runtime::HandoffProgramStatus,
     ) {
-        self.set_program_status_at(
+        self.set_program_status_with_fallback_at(
             Some(ProgramStatus {
                 state: status.state,
                 agent: status
@@ -369,9 +369,9 @@ impl TerminalState {
                     .as_deref()
                     .and_then(crate::detect::parse_agent_label),
             }),
+            status.fallback_agent_label,
             Instant::now(),
         );
-        self.program_status_fallback_agent_label = status.fallback_agent_label;
     }
 
     pub(crate) fn finish_agent_process_acquisition(&mut self) -> bool {
@@ -481,13 +481,22 @@ impl TerminalState {
         status: Option<ProgramStatus>,
         observed_at: Instant,
     ) -> Option<TerminalStateMutation> {
+        self.set_program_status_with_fallback_at(status, None, observed_at)
+    }
+
+    fn set_program_status_with_fallback_at(
+        &mut self,
+        status: Option<ProgramStatus>,
+        fallback_override: Option<String>,
+        observed_at: Instant,
+    ) -> Option<TerminalStateMutation> {
         if self
             .program_status_observed_at
             .is_some_and(|last| last > observed_at)
         {
             return None;
         }
-        if self.program_status == status {
+        if self.program_status == status && fallback_override.is_none() {
             self.program_status_observed_at = Some(observed_at);
             return None;
         }
@@ -499,9 +508,11 @@ impl TerminalState {
         let previous_session = self.current_session_identity_for_persistence();
         if let Some(status) = status {
             if !self.program_status_active() {
-                self.program_status_fallback_agent_label =
-                    self.fallback_agent_label().map(str::to_owned);
+                self.program_status_fallback_agent_label = fallback_override
+                    .or_else(|| self.fallback_agent_label().map(str::to_owned));
                 self.reset_process_detection();
+            } else if fallback_override.is_some() {
+                self.program_status_fallback_agent_label = fallback_override;
             }
             self.program_status = Some(status);
             self.program_status_observed_at = Some(observed_at);
@@ -1983,11 +1994,15 @@ impl TerminalState {
     }
 
     fn known_agent_label_conflicts_with_detected_agent(&self, agent_label: &str) -> bool {
-        let Some(detected_agent) = self.detected_agent else {
+        let Some(active_agent) = self.detected_agent.or_else(|| {
+            self.program_status_active()
+                .then(|| self.effective_known_agent())
+                .flatten()
+        }) else {
             return false;
         };
         crate::detect::parse_agent_label(agent_label)
-            .is_some_and(|hook_agent| hook_agent != detected_agent)
+            .is_some_and(|hook_agent| hook_agent != active_agent)
     }
 
     fn foreground_agent_confirms_different_owner_takeover(
@@ -2496,12 +2511,13 @@ impl TerminalState {
         offered: Option<&crate::agent_resume::AgentSessionRef>,
         affirmed: Option<&crate::agent_resume::AgentSessionRef>,
     ) {
+        let canonical_owner = crate::detect::parse_agent_label(owner)
+            .map(crate::detect::agent_label)
+            .unwrap_or(owner);
         if self.restore_error.is_some()
             || self.pending_agent_resume_plan.is_some()
-            || self
-                .program_status
-                .and_then(|status| status.agent)
-                .is_some_and(|agent| Some(agent) != crate::detect::parse_agent_label(owner))
+            || (self.program_status_active()
+                && self.effective_agent_label() != Some(canonical_owner))
         {
             return;
         }
@@ -2829,6 +2845,12 @@ impl TerminalState {
         if self.agent_name.is_none() {
             return;
         }
+        let canonical_owner = crate::detect::parse_agent_label(agent_label)
+            .map(crate::detect::agent_label)
+            .unwrap_or(agent_label);
+        if self.program_status_active() && self.effective_agent_label() != Some(canonical_owner) {
+            return;
+        }
         if self.managed_agent.is_some_and(|managed| {
             crate::detect::parse_agent_label(agent_label) == Some(managed.kind)
         }) {
@@ -3146,6 +3168,70 @@ mod tests {
 
         imported.set_detected_state(Some(Agent::Codex), AgentState::Working);
         assert_eq!(imported.effective_known_agent(), Some(Agent::Codex));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_handoff_program_status_preserves_inferred_fallback_identity() {
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
+        let legacy: crate::handoff_runtime::HandoffProgramStatus =
+            serde_json::from_str(r#"{"state":"Blocked","agent":null}"#).unwrap();
+        terminal.restore_handoff_program_status(legacy);
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(terminal.state, AgentState::Blocked);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handoff_program_status_with_fallback_keeps_restored_alias() {
+        let mut terminal = test_terminal();
+        terminal.restore_unmanaged_alias(
+            UnmanagedAlias {
+                name: "reviewer".into(),
+                owner: "pi".into(),
+                session_ref: None,
+            },
+            true,
+        );
+        terminal.restore_handoff_program_status(crate::handoff_runtime::HandoffProgramStatus {
+            state: AgentState::Blocked,
+            agent: None,
+            fallback_agent_label: Some("pi".into()),
+        });
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
+    }
+
+    #[test]
+    fn conflicting_hook_cannot_clear_program_status_reporter_alias() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Working,
+                agent: None,
+            }),
+            now,
+        );
+        terminal.set_agent_name("reviewer".into());
+        assert!(terminal
+            .set_hook_authority("custom".into(), "codex".into(), AgentState::Working, None, None)
+            .is_none());
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
+
+        // Non-canonical custom hooks also must not clear a live reporter's alias.
+        terminal.set_hook_authority(
+            "custom".into(),
+            "custom-bot".into(),
+            AgentState::Working,
+            None,
+            None,
+        );
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
     }
 
     #[test]
