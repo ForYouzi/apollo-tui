@@ -28,6 +28,7 @@ struct AgentProcess {
     agent: Agent,
     pid: u32,
     start_token: u64,
+    program_status_cleared_in_background: bool,
 }
 
 #[derive(Debug, Default)]
@@ -55,11 +56,20 @@ impl AgentJobTracker {
             .map(|process| (process.pid, process.start_token))
     }
 
+    pub(super) fn cleared_background_program_process_for(&self, agent: Agent) -> Option<(u32, u64)> {
+        self.process
+            .filter(|process| {
+                process.agent == agent && process.program_status_cleared_in_background
+            })
+            .map(|process| (process.pid, process.start_token))
+    }
+
     pub(super) fn track_foreground_process(&mut self, agent: Agent, pid: u32, start_token: u64) {
         self.process = Some(AgentProcess {
             agent,
             pid,
             start_token,
+            program_status_cleared_in_background: false,
         });
         self.in_background = false;
     }
@@ -70,8 +80,25 @@ impl AgentJobTracker {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) fn mark_cleared_program_status_in_background(&mut self) {
+        if let Some(process) = self.process.as_mut() {
+            process.program_status_cleared_in_background = true;
+            self.in_background = true;
+        }
+    }
+
+    pub(super) fn clear_cleared_program_status_in_background(&mut self) {
+        if let Some(process) = self.process.as_mut() {
+            process.program_status_cleared_in_background = false;
+        }
+    }
+
     pub(super) fn mark_in_foreground(&mut self) {
         self.in_background = false;
+        if let Some(process) = self.process.as_mut() {
+            process.program_status_cleared_in_background = false;
+        }
     }
 
     /// `agent_missing` means the probe lost a current agent whose exit has not
@@ -138,6 +165,7 @@ impl AgentJobTracker {
                     agent,
                     pid,
                     start_token,
+                    program_status_cleared_in_background: false,
                 })
             });
         } else if status == AgentJobStatus::Background {

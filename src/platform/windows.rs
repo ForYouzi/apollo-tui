@@ -1984,6 +1984,19 @@ pub fn running_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) ->
     live_pane_process_group(shell_pid, pid, start_token)
 }
 
+/// Windows has no POSIX job-control stopped state.
+pub fn pane_process_execution(
+    shell_pid: u32,
+    pid: u32,
+    start_token: u64,
+) -> super::BoundProcessExecution {
+    if live_pane_process_group(shell_pid, pid, start_token).is_some() {
+        super::BoundProcessExecution::Running
+    } else {
+        super::BoundProcessExecution::Gone
+    }
+}
+
 fn process_entry_identifies_agent(entry: &WindowsProcessEntry) -> bool {
     crate::detect::identify_agent(&entry.name).is_some()
         || crate::detect::identify_agent_in_job(&foreground_job_from_entry(entry)).is_some()

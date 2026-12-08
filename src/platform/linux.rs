@@ -698,11 +698,57 @@ pub fn running_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) ->
         .then_some(stat.pgrp as u32)
 }
 
+/// Inspects whether `pid` is running, stopped (with a stable activity counter
+/// snapshot), or gone in `shell_pid`'s terminal session.
+pub fn pane_process_execution(
+    shell_pid: u32,
+    pid: u32,
+    start_token: u64,
+) -> super::BoundProcessExecution {
+    let Some(stat) = process_job_stat(pid) else {
+        return super::BoundProcessExecution::Gone;
+    };
+    let Some(shell_session) = process_job_stat(shell_pid).map(|s| s.session) else {
+        return super::BoundProcessExecution::Gone;
+    };
+    if matches!(stat.state, 'Z' | 'X')
+        || stat.start_time != start_token
+        || stat.session != shell_session
+        || stat.pgrp <= 0
+    {
+        return super::BoundProcessExecution::Gone;
+    }
+    if !matches!(stat.state, 'T' | 't') {
+        return super::BoundProcessExecution::Running;
+    }
+    let Some(token) = process_activity_token(pid, stat) else {
+        return super::BoundProcessExecution::Running;
+    };
+    // Re-check that the process remained stopped across the counter read so we
+    // never latch a mid-execution snapshot.
+    let Some(after) = process_job_stat(pid) else {
+        return super::BoundProcessExecution::Gone;
+    };
+    if matches!(after.state, 'Z' | 'X')
+        || after.start_time != start_token
+        || after.session != shell_session
+        || after.pgrp <= 0
+    {
+        return super::BoundProcessExecution::Gone;
+    }
+    if !matches!(after.state, 'T' | 't') {
+        return super::BoundProcessExecution::Running;
+    }
+    super::BoundProcessExecution::Stopped(token)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ProcessJobStat {
     state: char,
     pgrp: i32,
     session: i32,
+    utime: u64,
+    stime: u64,
     start_time: u64,
 }
 
@@ -714,13 +760,50 @@ fn process_job_stat(pid: u32) -> Option<ProcessJobStat> {
 fn process_job_stat_from_stat(stat: &str) -> Option<ProcessJobStat> {
     let rest = stat.get(stat.rfind(')')? + 2..)?;
     let fields: Vec<&str> = rest.split_whitespace().collect();
-    // After (comm): state(0) ppid(1) pgrp(2) session(3) ... starttime(19)
+    // After (comm): state(0) ppid(1) pgrp(2) session(3) ... utime(11) stime(12) ... starttime(19)
     Some(ProcessJobStat {
         state: fields.first()?.chars().next()?,
         pgrp: fields.get(2)?.parse().ok()?,
         session: fields.get(3)?.parse().ok()?,
+        utime: fields.get(11)?.parse().ok()?,
+        stime: fields.get(12)?.parse().ok()?,
         start_time: fields.get(19)?.parse().ok()?,
     })
+}
+
+fn process_activity_token(pid: u32, stat: ProcessJobStat) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let mut voluntary = None;
+    let mut nonvoluntary = None;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("voluntary_ctxt_switches:") {
+            voluntary = rest.trim().parse::<u64>().ok();
+        } else if let Some(rest) = line.strip_prefix("nonvoluntary_ctxt_switches:") {
+            nonvoluntary = rest.trim().parse::<u64>().ok();
+        }
+    }
+    let (voluntary, nonvoluntary) = (voluntary?, nonvoluntary?);
+    let mut syscw = 0u64;
+    let mut wchar = 0u64;
+    if let Ok(io) = std::fs::read_to_string(format!("/proc/{pid}/io")) {
+        for line in io.lines() {
+            if let Some(rest) = line.strip_prefix("syscw:") {
+                if let Ok(v) = rest.trim().parse::<u64>() {
+                    syscw = v;
+                }
+            } else if let Some(rest) = line.strip_prefix("wchar:") {
+                if let Ok(v) = rest.trim().parse::<u64>() {
+                    wchar = v;
+                }
+            }
+        }
+    }
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for value in [voluntary, nonvoluntary, syscw, wchar, stat.utime, stat.stime] {
+        hash ^= value;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    Some(hash)
 }
 
 pub(super) fn socket_peer_pid(fd: RawFd) -> Option<u32> {

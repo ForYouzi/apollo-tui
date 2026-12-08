@@ -1,6 +1,9 @@
 use std::collections::{hash_map::DefaultHasher, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -227,17 +230,28 @@ pub(crate) struct GhosttyPaneCore {
 
 pub(crate) type ProgramStatusReport = (Instant, Option<ProgramStatus>);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BoundProgramJob {
+    pid: u32,
+    start_token: u64,
+    #[cfg(unix)]
+    pgid: u32,
+    stopped_activity_after_drain: Option<u64>,
+}
+
 #[derive(Default)]
 struct ProgramStatusInbox {
     reports: VecDeque<ProgramStatusReport>,
     latest: Option<ProgramStatusReport>,
-    bound_program_job: Option<(u32, u64)>,
+    bound_program_job: Option<BoundProgramJob>,
     bound_program_job_unbound: bool,
 }
 
 pub(crate) struct PaneTerminal {
     pub(crate) ghostty: GhosttyPaneTerminal,
     program_status: Mutex<ProgramStatusInbox>,
+    has_bound_program_job: AtomicBool,
+    has_unlatched_bound_job: AtomicBool,
     pub(super) program_status_ready: Notify,
 }
 
@@ -246,18 +260,137 @@ impl PaneTerminal {
         Self {
             ghostty,
             program_status: Mutex::default(),
+            has_bound_program_job: AtomicBool::new(false),
+            has_unlatched_bound_job: AtomicBool::new(false),
             program_status_ready: Notify::new(),
         }
     }
 
-    pub(super) fn set_bound_program_job(&self, job: Option<(u32, u64)>) {
+    pub(super) fn set_bound_program_job(&self, job: Option<(u32, u64, u32)>) {
         let mut inbox = self
             .program_status
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        inbox.bound_program_job = job;
-        if job.is_some() {
-            inbox.bound_program_job_unbound = false;
+        match job {
+            Some((pid, start_token, pgid)) => {
+                #[cfg(not(unix))]
+                let _ = pgid;
+                let same_job = inbox
+                    .bound_program_job
+                    .is_some_and(|current| current.pid == pid && current.start_token == start_token);
+                if !same_job {
+                    inbox.bound_program_job = Some(BoundProgramJob {
+                        pid,
+                        start_token,
+                        #[cfg(unix)]
+                        pgid,
+                        stopped_activity_after_drain: None,
+                    });
+                    self.has_unlatched_bound_job.store(true, Ordering::Release);
+                }
+                self.has_bound_program_job.store(true, Ordering::Release);
+                inbox.bound_program_job_unbound = false;
+            }
+            None => {
+                inbox.bound_program_job = None;
+                self.has_bound_program_job.store(false, Ordering::Release);
+                self.has_unlatched_bound_job.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    pub(super) fn clear_bound_job_stopped_latch(&self) {
+        if !self.has_bound_program_job.load(Ordering::Acquire) {
+            return;
+        }
+        let mut inbox = self
+            .program_status
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some(job) = inbox.bound_program_job.as_mut() {
+            if job.stopped_activity_after_drain.take().is_some() {
+                self.has_unlatched_bound_job.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn observe_bound_job_after_drain(
+        &self,
+        shell_pid: u32,
+        master_fd: std::os::fd::RawFd,
+        force: bool,
+    ) {
+        if shell_pid == 0 || !self.has_bound_program_job.load(Ordering::Acquire) {
+            return;
+        }
+        let job = {
+            let inbox = self
+                .program_status
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            inbox.bound_program_job
+        };
+        let Some(job) = job else {
+            self.has_bound_program_job.store(false, Ordering::Release);
+            self.has_unlatched_bound_job.store(false, Ordering::Release);
+            return;
+        };
+        if !force {
+            let fg_pgid = crate::platform::foreground_process_group_id_for_tty_fd(master_fd);
+            // Fast skip on steady-state PTY reads while the bound job still owns
+            // the foreground terminal, or while an unrelated foreground command
+            // is streaming output after we already latched the background job.
+            if fg_pgid == Some(job.pgid)
+                || (fg_pgid != Some(shell_pid)
+                    && !self.has_unlatched_bound_job.load(Ordering::Acquire))
+            {
+                return;
+            }
+        }
+        if crate::pty::fd::fd_has_unread_bytes(master_fd) {
+            return;
+        }
+        let crate::platform::BoundProcessExecution::Stopped(token) =
+            crate::platform::pane_process_execution(shell_pid, job.pid, job.start_token)
+        else {
+            if job.stopped_activity_after_drain.is_some() {
+                let mut inbox = self
+                    .program_status
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                if let Some(current) = inbox.bound_program_job.as_mut() {
+                    if current.pid == job.pid && current.start_token == job.start_token {
+                        current.stopped_activity_after_drain = None;
+                        self.has_unlatched_bound_job.store(true, Ordering::Release);
+                    }
+                }
+            }
+            return;
+        };
+        if job.stopped_activity_after_drain == Some(token) {
+            self.has_unlatched_bound_job.store(false, Ordering::Release);
+            return;
+        }
+        // Re-verify that the PTY remained drained and the bound process stayed
+        // at the same stopped activity snapshot before latching.
+        if crate::pty::fd::fd_has_unread_bytes(master_fd) {
+            return;
+        }
+        if crate::platform::pane_process_execution(shell_pid, job.pid, job.start_token)
+            != crate::platform::BoundProcessExecution::Stopped(token)
+        {
+            return;
+        }
+        let mut inbox = self
+            .program_status
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some(current) = inbox.bound_program_job.as_mut() {
+            if current.pid == job.pid && current.start_token == job.start_token {
+                current.stopped_activity_after_drain = Some(token);
+                self.has_unlatched_bound_job.store(false, Ordering::Release);
+            }
         }
     }
 
@@ -285,20 +418,41 @@ impl PaneTerminal {
         } else {
             None
         };
-        let bound_job_stopped = bound_job.is_some_and(|(proc_pid, start_token)| {
-            crate::platform::running_pane_process_group(shell_pid, proc_pid, start_token).is_none()
+        let execution = bound_job.map(|job| {
+            crate::platform::pane_process_execution(shell_pid, job.pid, job.start_token)
         });
         let mut inbox = self
             .program_status
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let mut unbound_now = false;
-        if bound_job_stopped && inbox.bound_program_job == bound_job {
-            // A stopped or dead bound agent cannot emit new OSC 7501 reports,
-            // so even a duplicate status payload belongs to a different process.
-            inbox.bound_program_job = None;
-            inbox.bound_program_job_unbound = true;
-            unbound_now = true;
+        if let (Some(job), Some(execution)) = (bound_job, execution) {
+            let same_bound = inbox
+                .bound_program_job
+                .is_some_and(|current| current.pid == job.pid && current.start_token == job.start_token);
+            if same_bound {
+                let proven_takeover = match execution {
+                    crate::platform::BoundProcessExecution::Gone => true,
+                    crate::platform::BoundProcessExecution::Stopped(token) => {
+                        job.stopped_activity_after_drain == Some(token)
+                    }
+                    crate::platform::BoundProcessExecution::Running => false,
+                };
+                if proven_takeover {
+                    // The bound agent is gone or remained continuously stopped
+                    // since the PTY was drained, so even a duplicate report
+                    // must come from another process.
+                    inbox.bound_program_job = None;
+                    inbox.bound_program_job_unbound = true;
+                    self.has_bound_program_job.store(false, Ordering::Release);
+                    self.has_unlatched_bound_job.store(false, Ordering::Release);
+                    unbound_now = true;
+                } else if let Some(current) = inbox.bound_program_job.as_mut() {
+                    if current.stopped_activity_after_drain.take().is_some() {
+                        self.has_unlatched_bound_job.store(true, Ordering::Release);
+                    }
+                }
+            }
         }
         let was_empty = inbox.reports.is_empty();
         for status in reports {
@@ -324,6 +478,17 @@ impl PaneTerminal {
         }
     }
 
+    pub(super) fn take_program_status_batch(&self) -> (VecDeque<ProgramStatusReport>, bool) {
+        let mut inbox = self
+            .program_status
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let reports = std::mem::take(&mut inbox.reports);
+        let unbound = std::mem::replace(&mut inbox.bound_program_job_unbound, false);
+        (reports, unbound)
+    }
+
+    #[cfg(test)]
     pub(super) fn take_program_status_reports(&self) -> VecDeque<ProgramStatusReport> {
         let mut inbox = self
             .program_status

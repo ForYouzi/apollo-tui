@@ -3268,6 +3268,18 @@ mod tests {
         });
         assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
         assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
+
+        #[derive(serde::Deserialize)]
+        struct OlderHandoffProgramStatus {
+            state: AgentState,
+            agent: Option<String>,
+        }
+        let encoded = serde_json::to_string(&terminal.handoff_program_status(None).unwrap())
+            .expect("serialize HandoffProgramStatus");
+        let older: OlderHandoffProgramStatus =
+            serde_json::from_str(&encoded).expect("older reader must ignore fallback_agent_label");
+        assert_eq!(older.state, AgentState::Blocked);
+        assert_eq!(older.agent, None);
     }
 
     #[test]

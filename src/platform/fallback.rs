@@ -246,6 +246,15 @@ pub fn running_pane_process_group(_shell_pid: u32, _pid: u32, _start_token: u64)
 }
 
 /// Unsupported platform stub.
+pub fn pane_process_execution(
+    _shell_pid: u32,
+    _pid: u32,
+    _start_token: u64,
+) -> super::BoundProcessExecution {
+    super::BoundProcessExecution::Gone
+}
+
+/// Unsupported platform stub.
 pub fn process_exists(_pid: u32) -> bool {
     false
 }
