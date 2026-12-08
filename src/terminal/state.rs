@@ -531,6 +531,21 @@ impl TerminalState {
             let cleared_known_agent = self.program_status_known_agent();
             self.reset_program_status_at(observed_at);
             if self.recent_agent_process_exit.is_none() {
+                let live_bg_agent = live_background_agent
+                    .filter(|&agent| cleared_known_agent.is_none_or(|cleared| cleared == agent));
+                if let Some(bg_agent) = live_bg_agent {
+                    let conflicting_non_newer_hook =
+                        self.hook_authority.as_ref().is_some_and(|authority| {
+                            authority.reported_at <= observed_at
+                                && crate::detect::parse_agent_label(&authority.agent_label)
+                                    != Some(bg_agent)
+                        });
+                    if conflicting_non_newer_hook {
+                        self.hook_authority = None;
+                        self.live_name_owner = None;
+                        self.set_reported_resume(None);
+                    }
+                }
                 let hook_agent = self.hook_authority.as_ref().and_then(|authority| {
                     let hook_agent = crate::detect::parse_agent_label(&authority.agent_label)?;
                     let full_lifecycle = crate::detect::full_lifecycle_hook_authority(
@@ -540,16 +555,6 @@ impl TerminalState {
                     (!full_lifecycle || cleared_known_agent == Some(hook_agent))
                         .then_some(hook_agent)
                 });
-                let live_bg_agent = live_background_agent
-                    .filter(|&agent| cleared_known_agent.is_none_or(|cleared| cleared == agent));
-                if live_bg_agent.is_some()
-                    && self.custom_hook_agent_active()
-                    && self.hook_authority_not_newer_than(observed_at)
-                {
-                    self.hook_authority = None;
-                    self.live_name_owner = None;
-                    self.set_reported_resume(None);
-                }
                 if let Some(agent) = live_bg_agent.or(hook_agent) {
                     self.detected_agent = Some(agent);
                 }
@@ -3622,6 +3627,40 @@ mod tests {
         if crate::brand::IS_APOLLO_SERVER {
             assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
         }
+    }
+
+    #[test]
+    fn osc_clear_with_live_background_agent_clears_conflicting_known_agent_hook() {
+        let mut terminal = test_terminal();
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(10);
+
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Working,
+                agent: None,
+            }),
+            t0,
+        );
+        terminal.set_hook_authority_at(
+            "custom:amp".into(),
+            "amp".into(),
+            AgentState::Working,
+            None,
+            None,
+            Some(1),
+            t0,
+        );
+
+        let mutation = terminal
+            .set_program_status_with_background_at(None, Some(Agent::Pi), t1)
+            .unwrap();
+        assert!(!mutation.agent_released);
+        assert!(!terminal.program_status_active());
+        assert_eq!(terminal.effective_agent_label(), Some("pi"));
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(terminal.state, AgentState::Unknown);
+        assert!(terminal.hook_authority.is_none());
     }
 
     #[test]

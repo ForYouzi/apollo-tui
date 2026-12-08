@@ -569,6 +569,7 @@ async fn report_self_reported_agent_shell_return(
 async fn wait_for_detection_reset(
     delay: std::time::Duration,
     detect_reset: &Notify,
+    detection_authority: &AtomicU8,
     expected_known_agent: &Mutex<Option<Agent>>,
     child_pid: &AtomicU32,
     agent_job: &mut AgentJobTracker,
@@ -591,22 +592,28 @@ async fn wait_for_detection_reset(
             _ = terminal.program_status_ready.notified() => {}
         }
         let shell_pid = child_pid.load(Ordering::Acquire);
-        let mut batch_expected_agent = read_expected_known_agent(expected_known_agent);
+        let in_program_authority =
+            detection_authority.load(Ordering::Acquire) == DetectionAuthority::Program as u8;
+        let initial_expected_agent = read_expected_known_agent(expected_known_agent);
+        let mut batch_fallback_agent = (!in_program_authority).then_some(initial_expected_agent).flatten();
+        let mut batch_expected_agent = initial_expected_agent;
         for (observed_at, status) in terminal.take_program_status_reports() {
-            if let Some(reported) = status {
-                if reported.agent.is_some() {
-                    batch_expected_agent = reported.agent;
+            let live_background_agent = match status {
+                Some(reported) => {
+                    batch_expected_agent = reported.agent.or(batch_fallback_agent);
+                    None
                 }
-            }
-            let live_background_agent = if status.is_none() {
-                live_background_agent_for_program_status_clear(
-                    shell_pid,
-                    batch_expected_agent,
-                    agent_job,
-                )
-                .await
-            } else {
-                None
+                None => {
+                    let live_bg = live_background_agent_for_program_status_clear(
+                        shell_pid,
+                        batch_expected_agent,
+                        agent_job,
+                    )
+                    .await;
+                    batch_fallback_agent = live_bg;
+                    batch_expected_agent = live_bg;
+                    live_bg
+                }
             };
             if state_events
                 .send(AppEvent::ProgramStatusChanged {
@@ -1222,6 +1229,7 @@ fn spawn_basic_detection_task(
             if wait_for_detection_reset(
                 sleep_duration,
                 &detect_reset,
+                &detection_authority,
                 &expected_known_agent,
                 &child_pid,
                 &mut agent_job,
@@ -3228,6 +3236,7 @@ impl PaneRuntime {
                     if wait_for_detection_reset(
                         tick,
                         &detect_reset,
+                        &detection_authority_for_task,
                         &expected_known_agent_for_task,
                         &child_pid,
                         &mut agent_job,
@@ -8329,6 +8338,106 @@ mod tests {
         .expect("killing background pi after custom-hook handoff must release identity");
 
         assert_eq!(terminal.effective_agent_label(), None);
+
+        runtime.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn batched_named_then_anonymous_osc_clear_discovers_live_background_known_agent() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "apollo-batched-anon-clear-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let fake_pi = dir.join("pi");
+        std::fs::write(&fake_pi, "#!/bin/sh\nwhile true; do sleep 0.2; done\n").unwrap();
+        std::fs::set_permissions(&fake_pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pane_id = PaneId::from_raw(58);
+        let (events, mut event_rx) = mpsc::channel(64);
+        let runtime = PaneRuntime::spawn_shell_command(
+            pane_id,
+            24,
+            80,
+            dir.clone(),
+            "exec /bin/sh -i",
+            &PaneLaunchEnv::default(),
+            AgentDetection::Enabled,
+            0,
+            crate::terminal_theme::TerminalTheme::default(),
+            None,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        )
+        .unwrap();
+        let shell_pid = runtime.child_pid().expect("spawned shell should have pid");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("interactive shell should reach idle prompt");
+
+        runtime
+            .try_send_bytes(Bytes::from_static(b"./pi &\r"))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while crate::platform::background_jobs(shell_pid).is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("background pi job should appear");
+
+        let mut terminal =
+            crate::terminal::TerminalState::new(crate::terminal::TerminalId::alloc(), dir.clone());
+        runtime
+            .try_send_bytes(Bytes::from_static(
+                b"printf '\\033]7501;state=working:app=amp\\007\\033]7501;state=working\\007\\033]7501;state=clear\\007'\r",
+            ))
+            .unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::ProgramStatusChanged {
+                    status,
+                    live_background_agent,
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_program_status_with_background_at(
+                        status,
+                        live_background_agent,
+                        observed_at,
+                    );
+                    runtime.sync_detection_authority(&terminal);
+                    if status.is_none() {
+                        assert_eq!(live_background_agent, Some(Agent::Pi));
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("batched named -> anonymous -> clear should discover live background Pi");
+
+        assert!(!terminal.program_status_active());
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
 
         runtime.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
