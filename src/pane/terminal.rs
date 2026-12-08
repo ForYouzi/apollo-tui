@@ -227,67 +227,10 @@ pub(crate) struct GhosttyPaneCore {
 
 pub(crate) type ProgramStatusReport = (Instant, Option<ProgramStatus>);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum ProgramStatusOwner {
-    #[default]
-    None,
-    Active(Option<(u32, u64)>),
-    Cleared(Option<(u32, u64)>),
-}
-
 #[derive(Default)]
 struct ProgramStatusInbox {
     reports: VecDeque<ProgramStatusReport>,
     latest: Option<ProgramStatusReport>,
-    owner: ProgramStatusOwner,
-    owner_generation: u64,
-}
-
-#[cfg(unix)]
-fn capture_program_status_owner(shell_pid: u32) -> Option<(u32, u64)> {
-    if shell_pid == 0 {
-        return None;
-    }
-    let fg_pgid = crate::detect::foreground_process_group_id(shell_pid)?;
-    if fg_pgid == shell_pid {
-        return None;
-    }
-    if let Some(start_token) = crate::platform::process_start_token(fg_pgid) {
-        return Some((fg_pgid, start_token));
-    }
-    let job = crate::detect::foreground_job(shell_pid)?;
-    job.processes
-        .into_iter()
-        .filter(|process| process.pid != shell_pid)
-        .find_map(|process| {
-            crate::platform::process_start_token(process.pid)
-                .map(|start_token| (process.pid, start_token))
-        })
-}
-
-#[cfg(not(unix))]
-fn capture_program_status_owner(_shell_pid: u32) -> Option<(u32, u64)> {
-    None
-}
-
-#[cfg(unix)]
-fn program_status_owner_running_group(
-    shell_pid: u32,
-    (pid, start_token): (u32, u64),
-) -> Option<u32> {
-    if shell_pid == 0 {
-        return None;
-    }
-    crate::platform::running_pane_process_group(shell_pid, pid, start_token)
-        .filter(|&group| group != shell_pid)
-}
-
-#[cfg(not(unix))]
-fn program_status_owner_running_group(
-    _shell_pid: u32,
-    _owner: (u32, u64),
-) -> Option<u32> {
-    None
 }
 
 pub(crate) struct PaneTerminal {
@@ -305,72 +248,10 @@ impl PaneTerminal {
         }
     }
 
-    pub(super) fn queue_program_status_reports(
-        &self,
-        shell_pid: u32,
-        reports: Vec<Option<ProgramStatus>>,
-    ) {
+    pub(super) fn queue_program_status_reports(&self, reports: Vec<Option<ProgramStatus>>) {
         if reports.is_empty() {
             return;
         }
-        let clear_owner = reports.last().is_some_and(Option::is_none);
-        let saw_clear = reports.iter().any(Option::is_none);
-        let has_non_clear = reports.iter().any(Option::is_some);
-        let starts_with_clear = reports.first().is_some_and(Option::is_none);
-        let (existing_active_owner, existing_cleared_owner, previous_status) = {
-            let inbox = self
-                .program_status
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
-            let (active, cleared) = match inbox.owner {
-                ProgramStatusOwner::Active(owner) => (owner, None),
-                ProgramStatusOwner::Cleared(owner) => (None, owner),
-                ProgramStatusOwner::None => (None, None),
-            };
-            (active, cleared, inbox.latest.and_then(|(_, status)| status))
-        };
-        let agent_changed = reports
-            .iter()
-            .flatten()
-            .any(|status| previous_status.is_some_and(|prev| prev.agent != status.agent));
-        let status_changed = reports
-            .iter()
-            .flatten()
-            .any(|status| previous_status != Some(*status));
-        let owner_running_group = existing_active_owner
-            .and_then(|owner| program_status_owner_running_group(shell_pid, owner));
-        let keep_existing_active = !starts_with_clear
-            && !agent_changed
-            && owner_running_group.is_some_and(|group| {
-                !status_changed
-                    || crate::detect::foreground_process_group_id(shell_pid)
-                        .is_none_or(|fg| fg == shell_pid || fg == group)
-            });
-        let (next_owner, bump_generation) = if clear_owner {
-            if !has_non_clear {
-                let preserved = existing_active_owner
-                    .or(existing_cleared_owner)
-                    .or_else(|| capture_program_status_owner(shell_pid));
-                let unchanged = existing_active_owner.is_none()
-                    && existing_cleared_owner == preserved
-                    && preserved.is_some();
-                (ProgramStatusOwner::Cleared(preserved), !unchanged)
-            } else {
-                let cleared = if keep_existing_active {
-                    existing_active_owner
-                } else {
-                    capture_program_status_owner(shell_pid)
-                };
-                (ProgramStatusOwner::Cleared(cleared), true)
-            }
-        } else if !saw_clear && keep_existing_active {
-            (ProgramStatusOwner::Active(existing_active_owner), false)
-        } else {
-            (
-                ProgramStatusOwner::Active(capture_program_status_owner(shell_pid)),
-                true,
-            )
-        };
         let mut inbox = self
             .program_status
             .lock()
@@ -392,54 +273,10 @@ impl PaneTerminal {
             }
             inbox.reports.push_back(report);
         }
-        inbox.owner = next_owner;
-        if bump_generation {
-            inbox.owner_generation = inbox.owner_generation.wrapping_add(1);
-        }
         let needs_wake = was_empty && !inbox.reports.is_empty();
         drop(inbox);
         if needs_wake {
             self.program_status_ready.notify_one();
-        }
-    }
-
-    pub(super) fn program_status_owner_state(&self) -> (ProgramStatusOwner, u64) {
-        let inbox = self
-            .program_status
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        (inbox.owner, inbox.owner_generation)
-    }
-
-    pub(super) fn take_cleared_program_status_owner(&self) -> Option<(u32, u64)> {
-        let mut inbox = self
-            .program_status
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        match inbox.owner {
-            ProgramStatusOwner::Cleared(owner) => {
-                inbox.owner = ProgramStatusOwner::None;
-                owner
-            }
-            ProgramStatusOwner::Active(_) | ProgramStatusOwner::None => None,
-        }
-    }
-
-    pub(super) fn set_program_status_owner_if_absent(
-        &self,
-        owner: (u32, u64),
-    ) -> Option<(u32, u64)> {
-        let mut inbox = self
-            .program_status
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        match inbox.owner {
-            ProgramStatusOwner::Active(None) => {
-                inbox.owner = ProgramStatusOwner::Active(Some(owner));
-                Some(owner)
-            }
-            ProgramStatusOwner::Active(existing) => existing,
-            ProgramStatusOwner::Cleared(_) | ProgramStatusOwner::None => None,
         }
     }
 
@@ -466,8 +303,6 @@ impl PaneTerminal {
         }
         // Let the next program report the same state as the one that just exited.
         inbox.latest = None;
-        inbox.owner = ProgramStatusOwner::None;
-        inbox.owner_generation = inbox.owner_generation.wrapping_add(1);
         true
     }
 
@@ -7509,7 +7344,7 @@ mod tests {
             state: crate::detect::AgentState::Blocked,
             agent: None,
         });
-        pane.queue_program_status_reports(0, vec![working, working, blocked, blocked]);
+        pane.queue_program_status_reports(vec![working, working, blocked, blocked]);
         pane.program_status_ready.notified().await;
         let statuses: Vec<_> = pane
             .take_program_status_reports()
@@ -7519,7 +7354,7 @@ mod tests {
         assert_eq!(statuses, vec![working, blocked]);
 
         let shell_return = Instant::now() - std::time::Duration::from_millis(1);
-        pane.queue_program_status_reports(0, vec![blocked]);
+        pane.queue_program_status_reports(vec![blocked]);
         tokio::select! {
             biased;
             _ = pane.program_status_ready.notified() => panic!("duplicate report woke detection"),
@@ -7528,33 +7363,12 @@ mod tests {
         assert!(pane.take_program_status_reports().is_empty());
         assert!(!pane.accept_reported_shell_return(shell_return));
         assert!(pane.accept_reported_shell_return(Instant::now()));
-        pane.queue_program_status_reports(0, vec![blocked]);
+        pane.queue_program_status_reports(vec![blocked]);
         pane.program_status_ready.notified().await;
         assert_eq!(
             pane.take_program_status_reports().pop_front().unwrap().1,
             blocked
         );
-    }
-
-    #[test]
-    fn repeated_clear_reports_preserve_unconsumed_cleared_owner() {
-        let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-        let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal, tx).unwrap());
-        let working = Some(ProgramStatus {
-            state: crate::detect::AgentState::Working,
-            agent: Some(crate::detect::Agent::Pi),
-        });
-        pane.queue_program_status_reports(0, vec![working]);
-        assert_eq!(
-            pane.set_program_status_owner_if_absent((4242, 99)),
-            Some((4242, 99))
-        );
-
-        pane.queue_program_status_reports(0, vec![None]);
-        pane.queue_program_status_reports(0, vec![None]);
-        assert_eq!(pane.take_cleared_program_status_owner(), Some((4242, 99)));
-        assert_eq!(pane.take_cleared_program_status_owner(), None);
     }
 
     #[test]

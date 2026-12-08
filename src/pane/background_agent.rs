@@ -25,11 +25,12 @@ pub(super) enum AgentJobStatus {
 /// process that reuses its pid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AgentProcess {
+    agent: Agent,
     pid: u32,
     start_token: u64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(super) struct AgentJobTracker {
     process: Option<AgentProcess>,
     in_background: bool,
@@ -42,16 +43,18 @@ impl AgentJobTracker {
         self.in_background
     }
 
-    pub(super) fn has_process(&self) -> bool {
-        self.process.is_some()
+    pub(super) fn tracked_process_for(&self, agent: Agent) -> Option<(u32, u64)> {
+        self.process
+            .filter(|process| process.agent == agent)
+            .map(|process| (process.pid, process.start_token))
     }
 
-    pub(super) fn tracked_process(&self) -> Option<(u32, u64)> {
-        self.process.map(|process| (process.pid, process.start_token))
-    }
-
-    pub(super) fn track_foreground_process(&mut self, pid: u32, start_token: u64) {
-        self.process = Some(AgentProcess { pid, start_token });
+    pub(super) fn track_foreground_process(&mut self, agent: Agent, pid: u32, start_token: u64) {
+        self.process = Some(AgentProcess {
+            agent,
+            pid,
+            start_token,
+        });
         self.in_background = false;
     }
 
@@ -124,8 +127,12 @@ impl AgentJobTracker {
         } else if identified_agent == current_agent {
             self.in_background = false;
             // Reread every time: a new process may have reused the pid.
-            self.process = identified_pid.and_then(|pid| {
-                start_token(pid).map(|start_token| AgentProcess { pid, start_token })
+            self.process = current_agent.zip(identified_pid).and_then(|(agent, pid)| {
+                start_token(pid).map(|start_token| AgentProcess {
+                    agent,
+                    pid,
+                    start_token,
+                })
             });
         } else if status == AgentJobStatus::Background {
             self.in_background = true;

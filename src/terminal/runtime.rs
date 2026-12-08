@@ -259,12 +259,19 @@ impl TerminalRuntime {
         } else {
             DetectionAuthority::Process
         };
-        let expected_agent = (authority != DetectionAuthority::Program)
-            .then(|| terminal.live_detected_agent())
-            .flatten();
-        self.0
-            .set_self_reported_agent_active(terminal.self_reported_agent_active());
-        self.0.set_detection_authority(authority, expected_agent);
+        let expected_agent = if authority == DetectionAuthority::Program {
+            terminal.effective_known_agent()
+        } else {
+            terminal.live_detected_agent()
+        };
+        let self_reported_active = terminal.self_reported_agent_active();
+        if self_reported_active {
+            self.0.set_detection_authority(authority, expected_agent);
+            self.0.set_self_reported_agent_active(true);
+        } else {
+            self.0.set_self_reported_agent_active(false);
+            self.0.set_detection_authority(authority, expected_agent);
+        }
     }
 
     pub(crate) fn accept_reported_shell_return(&self, observed_at: std::time::Instant) -> bool {
