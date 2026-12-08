@@ -2742,9 +2742,12 @@ mod tests {
             .expect("leaving program authority should notify detection reset");
 
             // Full-lifecycle hook authority transitions runtime to Hook and notifies reset.
-            let session =
-                crate::agent_resume::AgentSessionRef::path("/tmp/pi-authority-sync.jsonl")
-                    .unwrap();
+            let session_path = std::env::current_dir()
+                .unwrap()
+                .join("pi-authority-sync.jsonl")
+                .display()
+                .to_string();
+            let session = crate::agent_resume::AgentSessionRef::path(session_path).unwrap();
             app.handle_internal_event(AppEvent::AgentSessionReported {
                 pane_id,
                 source: "apollo:pi".into(),

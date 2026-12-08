@@ -686,6 +686,18 @@ pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Op
         .then_some(stat.pgrp as u32)
 }
 
+/// Like [`live_pane_process_group`], but excludes stopped (e.g. Ctrl-Z) jobs
+/// that cannot produce terminal output.
+pub fn running_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
+    let stat = process_job_stat(pid)?;
+    let shell_session = process_job_stat(shell_pid)?.session;
+    (!matches!(stat.state, 'Z' | 'X' | 'T' | 't')
+        && stat.start_time == start_token
+        && stat.session == shell_session
+        && stat.pgrp > 0)
+        .then_some(stat.pgrp as u32)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ProcessJobStat {
     state: char,
