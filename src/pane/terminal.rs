@@ -271,15 +271,23 @@ fn capture_program_status_owner(_shell_pid: u32) -> Option<(u32, u64)> {
 }
 
 #[cfg(unix)]
-fn program_status_owner_can_emit(shell_pid: u32, (pid, start_token): (u32, u64)) -> bool {
-    shell_pid != 0
-        && crate::platform::running_pane_process_group(shell_pid, pid, start_token)
-            .is_some_and(|group| group != shell_pid)
+fn program_status_owner_running_group(
+    shell_pid: u32,
+    (pid, start_token): (u32, u64),
+) -> Option<u32> {
+    if shell_pid == 0 {
+        return None;
+    }
+    crate::platform::running_pane_process_group(shell_pid, pid, start_token)
+        .filter(|&group| group != shell_pid)
 }
 
 #[cfg(not(unix))]
-fn program_status_owner_can_emit(_shell_pid: u32, _owner: (u32, u64)) -> bool {
-    false
+fn program_status_owner_running_group(
+    _shell_pid: u32,
+    _owner: (u32, u64),
+) -> Option<u32> {
+    None
 }
 
 pub(crate) struct PaneTerminal {
@@ -325,10 +333,19 @@ impl PaneTerminal {
             .iter()
             .flatten()
             .any(|status| previous_status.is_some_and(|prev| prev.agent != status.agent));
+        let status_changed = reports
+            .iter()
+            .flatten()
+            .any(|status| previous_status != Some(*status));
+        let owner_running_group = existing_active_owner
+            .and_then(|owner| program_status_owner_running_group(shell_pid, owner));
         let keep_existing_active = !starts_with_clear
             && !agent_changed
-            && existing_active_owner
-                .is_some_and(|owner| program_status_owner_can_emit(shell_pid, owner));
+            && owner_running_group.is_some_and(|group| {
+                !status_changed
+                    || crate::detect::foreground_process_group_id(shell_pid)
+                        .is_none_or(|fg| fg == shell_pid || fg == group)
+            });
         let (next_owner, bump_generation) = if clear_owner {
             if !has_non_clear {
                 let preserved = existing_active_owner

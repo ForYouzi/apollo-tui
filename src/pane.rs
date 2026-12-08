@@ -8026,6 +8026,175 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn foreground_same_agent_reporter_takeover_over_background_reporter_releases_on_exit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "apollo-same-agent-takeover-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let first = dir.join("first");
+        std::fs::write(
+            &first,
+            "#!/bin/sh\n\
+             printf '\\033]7501;state=working:app=pi\\007'\n\
+             while true; do sleep 0.2; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let second = dir.join("second");
+        std::fs::write(
+            &second,
+            "#!/bin/sh\n\
+             printf '\\033]7501;state=blocked:app=pi\\007'\n\
+             sleep 0.2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pane_id = PaneId::from_raw(51);
+        let (events, mut event_rx) = mpsc::channel(64);
+        let runtime = PaneRuntime::spawn_shell_command(
+            pane_id,
+            24,
+            80,
+            dir.clone(),
+            "exec /bin/sh -i",
+            &PaneLaunchEnv::default(),
+            AgentDetection::Enabled,
+            0,
+            crate::terminal_theme::TerminalTheme::default(),
+            None,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        )
+        .unwrap();
+        let shell_pid = runtime.child_pid().expect("spawned shell should have pid");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("interactive shell should reach idle prompt");
+
+        let mut terminal =
+            crate::terminal::TerminalState::new(crate::terminal::TerminalId::alloc(), dir.clone());
+        let sync_authority = |terminal: &crate::terminal::TerminalState| {
+            let authority = if terminal.program_status_active() {
+                DetectionAuthority::Program
+            } else if terminal.full_lifecycle_hook_authority_active() {
+                DetectionAuthority::Hook
+            } else {
+                DetectionAuthority::Process
+            };
+            let expected = (authority != DetectionAuthority::Program)
+                .then(|| terminal.live_detected_agent())
+                .flatten();
+            runtime.set_self_reported_agent_active(terminal.self_reported_agent_active());
+            runtime.set_detection_authority(authority, expected);
+        };
+
+        runtime
+            .try_send_bytes(Bytes::from_static(b"./first\r"))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::ProgramStatusChanged {
+                    status: Some(status),
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_program_status_at(Some(status), observed_at);
+                    sync_authority(&terminal);
+                    if terminal.state == AgentState::Working
+                        && terminal.effective_known_agent() == Some(Agent::Pi)
+                    {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("first reporter should establish Pi working status");
+
+        // Suspend first reporter and resume it in the background.
+        runtime.try_send_bytes(Bytes::from_static(b"\x1a")).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while crate::detect::foreground_process_group_id(shell_pid) != Some(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("shell should return after Ctrl-Z");
+        runtime
+            .try_send_bytes(Bytes::from_static(b"bg %1\r"))
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        // Run a second foreground reporter using the same app label (`pi`) that exits without clearing.
+        runtime
+            .try_send_bytes(Bytes::from_static(b"./second\r"))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::ProgramStatusChanged {
+                    status: Some(status),
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_program_status_at(Some(status), observed_at);
+                    sync_authority(&terminal);
+                    if terminal.state == AgentState::Blocked
+                        && terminal.effective_known_agent() == Some(Agent::Pi)
+                    {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("second reporter should establish Pi blocked status");
+
+        // After second exits, ReportedAgentShellReturned must release the blocked status
+        // even though the first reporter is still running in the background.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while terminal.effective_agent_label().is_some() || terminal.state != AgentState::Unknown
+            {
+                if let Some(AppEvent::ReportedAgentShellReturned { observed_at, .. }) =
+                    event_rx.recv().await
+                {
+                    if runtime.accept_reported_shell_return(observed_at) {
+                        terminal.clear_self_reported_agent(observed_at);
+                        sync_authority(&terminal);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("exited foreground reporter with same app label must release blocked status");
+
+        assert_eq!(terminal.effective_agent_label(), None);
+        assert_eq!(terminal.state, AgentState::Unknown);
+
+        runtime.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn background_reporter_clear_transfers_owner_to_agent_job_and_keeps_hook() {
         use std::os::unix::fs::PermissionsExt;
 
