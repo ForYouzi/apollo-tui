@@ -307,33 +307,47 @@ impl PaneTerminal {
         }
         let clear_owner = reports.last().is_some_and(Option::is_none);
         let saw_clear = reports.iter().any(Option::is_none);
-        let (existing_owner, previous_status) = {
+        let has_non_clear = reports.iter().any(Option::is_some);
+        let starts_with_clear = reports.first().is_some_and(Option::is_none);
+        let (existing_active_owner, existing_cleared_owner, previous_status) = {
             let inbox = self
                 .program_status
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
-            let active_owner = match inbox.owner {
-                ProgramStatusOwner::Active(owner) => owner,
-                ProgramStatusOwner::Cleared(_) | ProgramStatusOwner::None => None,
+            let (active, cleared) = match inbox.owner {
+                ProgramStatusOwner::Active(owner) => (owner, None),
+                ProgramStatusOwner::Cleared(owner) => (None, owner),
+                ProgramStatusOwner::None => (None, None),
             };
-            (active_owner, inbox.latest.and_then(|(_, status)| status))
+            (active, cleared, inbox.latest.and_then(|(_, status)| status))
         };
         let agent_changed = reports
             .iter()
             .flatten()
             .any(|status| previous_status.is_some_and(|prev| prev.agent != status.agent));
-        let (next_owner, bump_generation) = if clear_owner {
-            (
-                ProgramStatusOwner::Cleared(
-                    existing_owner.or_else(|| capture_program_status_owner(shell_pid)),
-                ),
-                true,
-            )
-        } else if !saw_clear
+        let keep_existing_active = !starts_with_clear
             && !agent_changed
-            && existing_owner.is_some_and(|owner| program_status_owner_can_emit(shell_pid, owner))
-        {
-            (ProgramStatusOwner::Active(existing_owner), false)
+            && existing_active_owner
+                .is_some_and(|owner| program_status_owner_can_emit(shell_pid, owner));
+        let (next_owner, bump_generation) = if clear_owner {
+            if !has_non_clear {
+                let preserved = existing_active_owner
+                    .or(existing_cleared_owner)
+                    .or_else(|| capture_program_status_owner(shell_pid));
+                let unchanged = existing_active_owner.is_none()
+                    && existing_cleared_owner == preserved
+                    && preserved.is_some();
+                (ProgramStatusOwner::Cleared(preserved), !unchanged)
+            } else {
+                let cleared = if keep_existing_active {
+                    existing_active_owner
+                } else {
+                    capture_program_status_owner(shell_pid)
+                };
+                (ProgramStatusOwner::Cleared(cleared), true)
+            }
+        } else if !saw_clear && keep_existing_active {
+            (ProgramStatusOwner::Active(existing_active_owner), false)
         } else {
             (
                 ProgramStatusOwner::Active(capture_program_status_owner(shell_pid)),
@@ -7503,6 +7517,27 @@ mod tests {
             pane.take_program_status_reports().pop_front().unwrap().1,
             blocked
         );
+    }
+
+    #[test]
+    fn repeated_clear_reports_preserve_unconsumed_cleared_owner() {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+        let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal, tx).unwrap());
+        let working = Some(ProgramStatus {
+            state: crate::detect::AgentState::Working,
+            agent: Some(crate::detect::Agent::Pi),
+        });
+        pane.queue_program_status_reports(0, vec![working]);
+        assert_eq!(
+            pane.set_program_status_owner_if_absent((4242, 99)),
+            Some((4242, 99))
+        );
+
+        pane.queue_program_status_reports(0, vec![None]);
+        pane.queue_program_status_reports(0, vec![None]);
+        assert_eq!(pane.take_cleared_program_status_owner(), Some((4242, 99)));
+        assert_eq!(pane.take_cleared_program_status_owner(), None);
     }
 
     #[test]

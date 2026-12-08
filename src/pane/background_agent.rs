@@ -50,16 +50,6 @@ impl AgentJobTracker {
         self.process.map(|process| (process.pid, process.start_token))
     }
 
-    /// Snapshot a foreground-tracked process when a self-reported agent takes
-    /// over. A previously backgrounded agent is not inherited by a newer
-    /// foreground reporter.
-    pub(super) fn foreground_snapshot(&self) -> Self {
-        Self {
-            process: (!self.in_background).then_some(self.process).flatten(),
-            in_background: false,
-        }
-    }
-
     pub(super) fn track_foreground_process(&mut self, pid: u32, start_token: u64) {
         self.process = Some(AgentProcess { pid, start_token });
         self.in_background = false;

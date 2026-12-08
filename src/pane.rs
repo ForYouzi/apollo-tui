@@ -469,7 +469,6 @@ async fn report_self_reported_agent_shell_return(
     was_active: &mut bool,
     self_reported_job: &mut SelfReportedJobState,
     last_program_owner_gen: &mut u64,
-    agent_job: &AgentJobTracker,
     terminal: &PaneTerminal,
     state_events: &mpsc::Sender<AppEvent>,
     pane_id: PaneId,
@@ -493,12 +492,6 @@ async fn report_self_reported_agent_shell_return(
             let mut job = AgentJobTracker::default();
             job.track_foreground_process(proc_pid, start_token);
             *self_reported_job = SelfReportedJobState::Tracked(job);
-        } else if agent_job.has_process() && !agent_job.in_background() {
-            let snapshot = agent_job.foreground_snapshot();
-            if let Some(owner) = snapshot.tracked_process() {
-                let _ = terminal.set_program_status_owner_if_absent(owner);
-            }
-            *self_reported_job = SelfReportedJobState::Tracked(snapshot);
         }
     } else if owner_gen != *last_program_owner_gen {
         *last_program_owner_gen = owner_gen;
@@ -518,8 +511,9 @@ async fn report_self_reported_agent_shell_return(
         return;
     }
     *last_check = Some(now);
+    let can_adopt_foreground = !cfg!(unix) || program_owner.is_none();
     let (tracked, was_in_background, adopt_foreground) = match self_reported_job {
-        SelfReportedJobState::Untracked => (None, false, true),
+        SelfReportedJobState::Untracked => (None, false, can_adopt_foreground),
         SelfReportedJobState::Tracked(job) => (job.tracked_process(), job.in_background(), false),
         SelfReportedJobState::TrackedExited => (None, false, false),
     };
@@ -1295,7 +1289,6 @@ fn spawn_basic_detection_task(
                 &mut self_reported_was_active,
                 &mut self_reported_job,
                 &mut last_program_owner_gen,
-                &agent_job,
                 &terminal,
                 &state_events,
                 pane_id,
@@ -3302,7 +3295,6 @@ impl PaneRuntime {
                         &mut self_reported_was_active,
                         &mut self_reported_job,
                         &mut last_program_owner_gen,
-                        &agent_job,
                         &terminal,
                         &state_events,
                         pane_id,
@@ -8058,6 +8050,8 @@ mod tests {
              printf '\\033]7501;state=working:app=pi\\007'\n\
              while [ ! -f \"$1\" ]; do sleep 0.05; done\n\
              printf '\\033]7501;state=clear\\007'\n\
+             sleep 0.02\n\
+             printf '\\033]7501;state=clear\\007'\n\
              while true; do sleep 0.2; done\n",
         )
         .unwrap();
@@ -8150,9 +8144,10 @@ mod tests {
             .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
-        // Trigger OSC 7501 state=clear while helper stays alive in background.
+        // Trigger two back-to-back OSC 7501 clears while helper stays alive in background,
+        // and delay applying the first clear so the second arrives before reset consumes it.
         std::fs::write(&clear_flag, b"go").unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let clear_observed_at = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 if let Some(AppEvent::ProgramStatusChanged {
                     status: None,
@@ -8160,14 +8155,15 @@ mod tests {
                     ..
                 }) = event_rx.recv().await
                 {
-                    terminal.set_program_status_at(None, observed_at);
-                    sync_authority(&terminal);
-                    break;
+                    break observed_at;
                 }
             }
         })
         .await
         .expect("background helper should emit OSC 7501 clear");
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        terminal.set_program_status_at(None, clear_observed_at);
+        sync_authority(&terminal);
 
         // Drain events across multiple detection ticks; live background helper must keep hook and alias.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(900);
@@ -8243,6 +8239,150 @@ mod tests {
 
         assert_eq!(terminal.effective_agent_label(), None);
         assert_eq!(terminal.agent_name, None);
+
+        runtime.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_builtin_program_status_after_suspending_agent_does_not_adopt_suspended_pid() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "apollo-builtin-over-suspended-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let fake_pi = dir.join("pi");
+        std::fs::write(&fake_pi, "#!/bin/sh\nwhile true; do sleep 0.2; done\n").unwrap();
+        std::fs::set_permissions(&fake_pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pane_id = PaneId::from_raw(50);
+        let (events, mut event_rx) = mpsc::channel(64);
+        let runtime = PaneRuntime::spawn_shell_command(
+            pane_id,
+            24,
+            80,
+            dir.clone(),
+            "exec /bin/sh -i",
+            &PaneLaunchEnv::default(),
+            AgentDetection::Enabled,
+            0,
+            crate::terminal_theme::TerminalTheme::default(),
+            None,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        )
+        .unwrap();
+        let shell_pid = runtime.child_pid().expect("spawned shell should have pid");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("interactive shell should reach idle prompt");
+
+        let mut terminal =
+            crate::terminal::TerminalState::new(crate::terminal::TerminalId::alloc(), dir.clone());
+        let sync_authority = |terminal: &crate::terminal::TerminalState| {
+            let authority = if terminal.program_status_active() {
+                DetectionAuthority::Program
+            } else if terminal.full_lifecycle_hook_authority_active() {
+                DetectionAuthority::Hook
+            } else {
+                DetectionAuthority::Process
+            };
+            let expected = (authority != DetectionAuthority::Program)
+                .then(|| terminal.live_detected_agent())
+                .flatten();
+            runtime.set_self_reported_agent_active(terminal.self_reported_agent_active());
+            runtime.set_detection_authority(authority, expected);
+        };
+
+        runtime
+            .try_send_bytes(Bytes::from_static(b"./pi\r"))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::AgentProcessDetected {
+                    agent: Agent::Pi,
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_detected_agent_process_at(Agent::Pi, observed_at, true);
+                    sync_authority(&terminal);
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("fake pi should be detected by process probe");
+
+        // Suspend pi with Ctrl-Z and immediately run a shell builtin OSC 7501 report
+        // before the next detection tick can mark agent_job as in_background.
+        runtime.try_send_bytes(Bytes::from_static(b"\x1a")).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while crate::detect::foreground_process_group_id(shell_pid) != Some(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("shell should return after Ctrl-Z");
+
+        runtime
+            .try_send_bytes(Bytes::from_static(
+                b"printf '\\033]7501;state=blocked:app=amp\\007'\r",
+            ))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::ProgramStatusChanged {
+                    status: Some(status),
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_program_status_at(Some(status), observed_at);
+                    sync_authority(&terminal);
+                    if terminal.effective_known_agent() == Some(Agent::Amp) {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("shell builtin should report Amp blocked");
+
+        // The shell is idle immediately; Amp must be released rather than pinned to suspended pi.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while terminal.program_status_active() {
+                if let Some(AppEvent::ReportedAgentShellReturned { observed_at, .. }) =
+                    event_rx.recv().await
+                {
+                    if runtime.accept_reported_shell_return(observed_at) {
+                        terminal.clear_self_reported_agent(observed_at);
+                        sync_authority(&terminal);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("shell builtin program status must clear at idle shell even with suspended pi");
+
+        assert!(!terminal.program_status_active());
+        assert_ne!(terminal.effective_known_agent(), Some(Agent::Amp));
 
         runtime.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
