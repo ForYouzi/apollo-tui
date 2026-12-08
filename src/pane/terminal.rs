@@ -227,11 +227,20 @@ pub(crate) struct GhosttyPaneCore {
 
 pub(crate) type ProgramStatusReport = (Instant, Option<ProgramStatus>);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ProgramStatusOwner {
+    #[default]
+    None,
+    Active(Option<(u32, u64)>),
+    Cleared(Option<(u32, u64)>),
+}
+
 #[derive(Default)]
 struct ProgramStatusInbox {
     reports: VecDeque<ProgramStatusReport>,
     latest: Option<ProgramStatusReport>,
-    owner: Option<(u32, u64)>,
+    owner: ProgramStatusOwner,
+    owner_generation: u64,
 }
 
 #[cfg(unix)]
@@ -262,14 +271,14 @@ fn capture_program_status_owner(_shell_pid: u32) -> Option<(u32, u64)> {
 }
 
 #[cfg(unix)]
-fn program_status_owner_is_alive(shell_pid: u32, (pid, start_token): (u32, u64)) -> bool {
+fn program_status_owner_can_emit(shell_pid: u32, (pid, start_token): (u32, u64)) -> bool {
     shell_pid != 0
-        && crate::platform::live_pane_process_group(shell_pid, pid, start_token)
+        && crate::platform::running_pane_process_group(shell_pid, pid, start_token)
             .is_some_and(|group| group != shell_pid)
 }
 
 #[cfg(not(unix))]
-fn program_status_owner_is_alive(_shell_pid: u32, _owner: (u32, u64)) -> bool {
+fn program_status_owner_can_emit(_shell_pid: u32, _owner: (u32, u64)) -> bool {
     false
 }
 
@@ -298,15 +307,38 @@ impl PaneTerminal {
         }
         let clear_owner = reports.last().is_some_and(Option::is_none);
         let saw_clear = reports.iter().any(Option::is_none);
-        let existing_owner = self.program_status_owner();
-        let next_owner = if clear_owner {
-            None
+        let (existing_owner, previous_status) = {
+            let inbox = self
+                .program_status
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let active_owner = match inbox.owner {
+                ProgramStatusOwner::Active(owner) => owner,
+                ProgramStatusOwner::Cleared(_) | ProgramStatusOwner::None => None,
+            };
+            (active_owner, inbox.latest.and_then(|(_, status)| status))
+        };
+        let agent_changed = reports
+            .iter()
+            .flatten()
+            .any(|status| previous_status.is_some_and(|prev| prev.agent != status.agent));
+        let (next_owner, bump_generation) = if clear_owner {
+            (
+                ProgramStatusOwner::Cleared(
+                    existing_owner.or_else(|| capture_program_status_owner(shell_pid)),
+                ),
+                true,
+            )
         } else if !saw_clear
-            && existing_owner.is_some_and(|owner| program_status_owner_is_alive(shell_pid, owner))
+            && !agent_changed
+            && existing_owner.is_some_and(|owner| program_status_owner_can_emit(shell_pid, owner))
         {
-            existing_owner
+            (ProgramStatusOwner::Active(existing_owner), false)
         } else {
-            capture_program_status_owner(shell_pid)
+            (
+                ProgramStatusOwner::Active(capture_program_status_owner(shell_pid)),
+                true,
+            )
         };
         let mut inbox = self
             .program_status
@@ -330,6 +362,9 @@ impl PaneTerminal {
             inbox.reports.push_back(report);
         }
         inbox.owner = next_owner;
+        if bump_generation {
+            inbox.owner_generation = inbox.owner_generation.wrapping_add(1);
+        }
         let needs_wake = was_empty && !inbox.reports.is_empty();
         drop(inbox);
         if needs_wake {
@@ -337,20 +372,43 @@ impl PaneTerminal {
         }
     }
 
-    pub(super) fn program_status_owner(&self) -> Option<(u32, u64)> {
-        self.program_status
+    pub(super) fn program_status_owner_state(&self) -> (ProgramStatusOwner, u64) {
+        let inbox = self
+            .program_status
             .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .owner
+            .unwrap_or_else(|err| err.into_inner());
+        (inbox.owner, inbox.owner_generation)
     }
 
-    pub(super) fn set_program_status_owner_if_absent(&self, owner: (u32, u64)) {
+    pub(super) fn take_cleared_program_status_owner(&self) -> Option<(u32, u64)> {
         let mut inbox = self
             .program_status
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        if inbox.owner.is_none() {
-            inbox.owner = Some(owner);
+        match inbox.owner {
+            ProgramStatusOwner::Cleared(owner) => {
+                inbox.owner = ProgramStatusOwner::None;
+                owner
+            }
+            ProgramStatusOwner::Active(_) | ProgramStatusOwner::None => None,
+        }
+    }
+
+    pub(super) fn set_program_status_owner_if_absent(
+        &self,
+        owner: (u32, u64),
+    ) -> Option<(u32, u64)> {
+        let mut inbox = self
+            .program_status
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        match inbox.owner {
+            ProgramStatusOwner::Active(None) => {
+                inbox.owner = ProgramStatusOwner::Active(Some(owner));
+                Some(owner)
+            }
+            ProgramStatusOwner::Active(existing) => existing,
+            ProgramStatusOwner::Cleared(_) | ProgramStatusOwner::None => None,
         }
     }
 
@@ -377,7 +435,8 @@ impl PaneTerminal {
         }
         // Let the next program report the same state as the one that just exited.
         inbox.latest = None;
-        inbox.owner = None;
+        inbox.owner = ProgramStatusOwner::None;
+        inbox.owner_generation = inbox.owner_generation.wrapping_add(1);
         true
     }
 

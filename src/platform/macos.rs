@@ -944,6 +944,18 @@ pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Op
         .then_some(process.pbi_pgid)
 }
 
+/// Like [`live_pane_process_group`], but excludes stopped (e.g. Ctrl-Z) jobs
+/// that cannot produce terminal output.
+pub fn running_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
+    let process = process_bsdinfo(pid)?;
+    let shell = process_bsdinfo(shell_pid)?;
+    (process.pbi_status != libc::SZOMB
+        && process.pbi_status != libc::SSTOP
+        && bsdinfo_start_token(&process) == start_token
+        && process.e_tdev == shell.e_tdev)
+        .then_some(process.pbi_pgid)
+}
+
 fn bsdinfo_start_token(info: &libc::proc_bsdinfo) -> u64 {
     info.pbi_start_tvsec
         .saturating_mul(1_000_000)
