@@ -27,7 +27,7 @@ pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
         }
         return Ok(2);
     };
-    let request = match leaf.request(&args[1..]) {
+    let (request, json) = match leaf.request(&args[1..]) {
         Ok(request) => request,
         Err(ParseError::Io(error)) => return Err(error),
         Err(ParseError::Usage(message)) => {
@@ -41,7 +41,7 @@ pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
     }
     let response = super::send_request(&request)?;
     match leaf.output {
-        bindings::Output::Json => super::print_response(&response),
+        bindings::Output::Json => super::list_output::print(&request.method, json, &response),
         bindings::Output::Read => super::print_read_response(&response),
         bindings::Output::Quiet => {
             if response.get("error").is_some() {
@@ -83,7 +83,9 @@ fn caller_target(
     if current.is_some() && current > explicit {
         let caller = caller.map(super::normalize_pane_id);
         if require_current_caller && caller.is_none() {
-            return Err(ParseError::Usage("--current requires HERDR_PANE_ID".into()));
+            return Err(ParseError::Usage(
+                "--current requires APOLLO_PANE_ID".into(),
+            ));
         }
         return Ok(caller);
     }
@@ -215,6 +217,7 @@ mod tests {
             .find(|leaf| leaf.name == name)
             .unwrap()
             .request(&args(values))
+            .map(|(r, _)| r)
     }
 
     fn parse_pane_split_args(
@@ -321,17 +324,25 @@ mod tests {
             ),
             (
                 "input",
-                vec!["pane", "--right-click", "herdr"],
+                vec!["pane", "--right-click", "apollo"],
                 "cli:pane:input:set",
                 "pane.input.set",
-                json!({"pane_id": "pane", "right_click": "herdr"}),
+                json!({
+                    "pane_id": "pane",
+                    "right_click": serde_json::to_value(PaneRightClickTarget::Apollo).unwrap()
+                }),
             ),
             (
                 "split",
                 vec!["pane", "--direction", "down"],
                 "cli:pane:split",
                 "pane.split",
-                json!({"target_pane_id": "pane", "direction": "down", "focus": false, "right_click": "herdr"}),
+                json!({
+                    "target_pane_id": "pane",
+                    "direction": "down",
+                    "focus": false,
+                    "right_click": serde_json::to_value(PaneRightClickTarget::Apollo).unwrap()
+                }),
             ),
             (
                 "swap",
@@ -498,7 +509,7 @@ mod tests {
         assert_eq!(params.target_pane_id, Some("issue-1".into()));
         assert_eq!(params.direction, SplitDirection::Right);
         assert_eq!(params.ratio, Some(0.333));
-        assert_eq!(params.right_click, PaneRightClickTarget::Herdr);
+        assert_eq!(params.right_click, PaneRightClickTarget::Apollo);
     }
 
     #[test]

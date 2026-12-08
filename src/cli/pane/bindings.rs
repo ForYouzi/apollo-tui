@@ -21,7 +21,7 @@ pub(crate) const SPLITS: &[Choice<SplitDirection>] = &[
     Choice::new("down", SplitDirection::Down),
 ];
 const RIGHT_CLICK: &[Choice<PaneRightClickTarget>] = &[
-    Choice::new("herdr", PaneRightClickTarget::Herdr),
+    Choice::new("apollo", PaneRightClickTarget::Apollo),
     Choice::new("pane", PaneRightClickTarget::Pane),
 ];
 const STATES: &[Choice<PaneAgentState>] = &[
@@ -289,7 +289,7 @@ pub(crate) fn resume() -> Input<Option<Vec<String>>> {
     .value_name("RESUME_ARG")
     .configure(|arg| arg.required(false).num_args(0..).last(true))
     .help(
-        "Command that resumes this session after a Herdr restart; starts with a plain command name",
+        "Command that resumes this session after a Apollo restart; starts with a plain command name",
     )
 }
 
@@ -404,18 +404,24 @@ impl Leaf {
         match self.name {
             "input" => command.group(clap::ArgGroup::new("selector").args(["pane_id", "pane", "current"]).required(true)),
             "move" => command.group(clap::ArgGroup::new("destination").args(["tab", "new-tab", "new-workspace"]).required(true)),
-            "send-text" => command.after_help("next: herdr pane run <PANE_ID> <COMMAND> sends text and Enter in one call"),
+            "send-text" => command.after_help("next: apollo pane run <PANE_ID> <COMMAND> sends text and Enter in one call"),
             "send-keys" => command.after_help("Use esc as the canonical Escape key name; escape is also accepted."),
             "wait-output" => command.after_help("The selected snapshot is searched immediately, including existing output, then polled. Without --timeout, this waits indefinitely."),
             _ => command,
         }
     }
 
-    pub(super) fn request(&self, args: &[String]) -> Result<Request, ParseError> {
-        let mut method = projection::parse(
-            self.command().bin_name(format!("herdr pane {}", self.name)),
+    pub(super) fn request(&self, args: &[String]) -> Result<(Request, bool), ParseError> {
+        let (mut method, json) = projection::parse(
+            self.command()
+                .bin_name(format!("apollo pane {}", self.name)),
             args,
-            self.method,
+            |m| {
+                Ok((
+                    (self.method)(m)?,
+                    crate::cli::list_output::json_requested(m),
+                ))
+            },
         )?;
         // Clap cannot distinguish an absent zero-arity last positional from an
         // explicit empty separator. This is presence metadata, not another parser.
@@ -430,10 +436,13 @@ impl Leaf {
                 _ => {}
             }
         }
-        Ok(Request {
-            id: self.id.into(),
-            method,
-        })
+        Ok((
+            Request {
+                id: self.id.into(),
+                method,
+            },
+            json,
+        ))
     }
 }
 
@@ -451,14 +460,14 @@ macro_rules! leaf {
 }
 
 pub(super) const LEAVES: &[Leaf] = &[
-    leaf!(
-        "list",
-        "List panes",
-        "cli:pane:list",
-        Json,
-        PaneListProjection,
-        PaneList
-    ),
+    Leaf {
+        name: "list",
+        about: "List panes",
+        id: "cli:pane:list",
+        output: Output::Json,
+        arguments: || crate::cli::list_output::arguments(PaneListProjection::arguments()),
+        method: |m| PaneListProjection::from_matches(m).map(Method::PaneList),
+    },
     Leaf {
         name: "current",
         about: "Show the current pane",
@@ -606,7 +615,7 @@ pub(super) const LEAVES: &[Leaf] = &[
             if matches.get_flag("current") {
                 params.pane_id = crate::cli::target::caller_pane_id()
                     .map(|value| crate::cli::normalize_pane_id(&value))
-                    .ok_or_else(|| ParseError::Usage("--current requires HERDR_PANE_ID".into()))?;
+                    .ok_or_else(|| ParseError::Usage("--current requires APOLLO_PANE_ID".into()))?;
             }
             Ok(Method::PaneInputSet(params))
         },

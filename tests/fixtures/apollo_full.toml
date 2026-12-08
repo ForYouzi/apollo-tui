@@ -1,6 +1,6 @@
 # Every [apollo.ui] key once, on the dot-configs contract. `apollo config check`
 # must print `config: ok` for this file (tests/apollo_cli.rs). The `[ui]` table
-# and the ASCII default icon serve tests/apollo_stock_server.rs.
+# and the ASCII default icon serve scripts/apollo-accept.sh.
 
 [ui]
 tab_bar_position = "bottom"

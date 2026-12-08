@@ -10,6 +10,7 @@ mod tree_age;
 mod tree_input;
 mod tree_render;
 mod workspace_navigation;
+mod workspace_pin;
 use workspace_navigation::{PendingWorkspaceHighlight, WorkspaceNavigationTarget};
 mod command_palette;
 use command_palette::{CommandPalette, PaletteRow};

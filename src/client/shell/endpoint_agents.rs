@@ -96,10 +96,26 @@ impl ClientShellState {
     ) {
         if self.config.apollo_ui && !self.sidebar_collapsed && self.hits.workspace_body.height > 0 {
             self.project_tree();
-            if let Some(i)=self.tree.rows.iter().position(|row|matches!(&row.id.target,ClientNavigatorTarget::Pane{endpoint_id:id,pane_id:p} if id==endpoint_id && p==pane_id)) {
-                let index = self.hits.focus_index;
-                let target = if index { self.tree.index.iter().position(|row| *row == i) } else { Some(i) };
-                if let Some(target) = target { self.workspace_scroll=scroll::list_scroll_start_to_reveal(self.tree.view_heights(self.hits.workspace_body.width, index),&[],self.hits.workspace_body.height,self.workspace_scroll,target); }
+            let matches_id = |id: &tree::TreeId| matches!(&id.target, ClientNavigatorTarget::Pane {endpoint_id:id, pane_id:p} if id==endpoint_id && p==pane_id);
+            let index = self.hits.focus_index;
+            let target = if index {
+                self.tree
+                    .roster
+                    .rows
+                    .iter()
+                    .position(|r| r.pane().is_some_and(|p| matches_id(&p.id)))
+            } else {
+                self.tree.rows.iter().position(|r| matches_id(&r.id))
+            };
+            if let Some(target) = target {
+                self.workspace_scroll = scroll::list_scroll_start_to_reveal(
+                    self.tree
+                        .view_heights(self.hits.workspace_body.width, index),
+                    &[],
+                    self.hits.workspace_body.height,
+                    self.workspace_scroll,
+                    target,
+                );
             }
             return;
         }

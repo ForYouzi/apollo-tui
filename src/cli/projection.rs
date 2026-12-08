@@ -147,7 +147,7 @@ fn push_synopses(path: &str, command: &Command, lines: &mut Vec<String>) {
 
 /// The command list a bare group prints, derived from the group's declarations.
 pub(crate) fn group_commands(group: &Command) -> String {
-    let path = format!("herdr {}", group.get_name());
+    let path = format!("apollo {}", group.get_name());
     let mut lines = vec![format!("{path} commands:")];
     let mut synopses = Vec::new();
     push_synopses(&path, group, &mut synopses);
@@ -161,9 +161,17 @@ pub(crate) fn group_request(
     leaves: &[Leaf],
     args: &[String],
 ) -> Result<Request, ParseError> {
+    group_request_options(group, leaves, args).map(|(request, _)| request)
+}
+
+pub(crate) fn group_request_options(
+    group: Command,
+    leaves: &[Leaf],
+    args: &[String],
+) -> Result<(Request, bool), ParseError> {
     let group_name = group.get_name().to_owned();
     parse(
-        group.bin_name(format!("herdr {group_name}")),
+        group.bin_name(format!("apollo {group_name}")),
         args,
         |matches| {
             let (name, matches) = matches
@@ -175,10 +183,13 @@ pub(crate) fn group_request(
                 .ok_or_else(|| {
                     ParseError::Usage(format!("unknown {group_name} command: {name}"))
                 })?;
-            Ok(Request {
-                id: leaf.id.into(),
-                method: (leaf.method)(matches)?,
-            })
+            Ok((
+                Request {
+                    id: leaf.id.into(),
+                    method: (leaf.method)(matches)?,
+                },
+                super::list_output::json_requested(matches),
+            ))
         },
     )
 }
@@ -243,6 +254,13 @@ pub(crate) fn operands<'a>(command: &Command, args: &'a [String]) -> Vec<&'a str
 /// Clap from treating them as options and is removed by `Input::verbatim`.
 fn protect_verbatim_slots(command: &Command, args: &[String]) -> Vec<String> {
     let (leaf, start) = select_leaf(command, args);
+    // Before a normal first positional, `--` is Clap's end-of-options marker,
+    // not the target. A `--` in a verbatim slot is still literal text.
+    let leading_separator = args.get(start).is_some_and(|s| s == "--")
+        && leaf
+            .get_positionals()
+            .any(|arg| arg.get_index() == Some(1) && !is_verbatim(arg));
+    let start = start + usize::from(leading_separator);
     let operands = &args[start..];
     let mut protected = args.to_vec();
     for argument in leaf
@@ -254,9 +272,10 @@ fn protect_verbatim_slots(command: &Command, args: &[String]) -> Vec<String> {
         };
         // Positions are only fixed while no declared option precedes the slot.
         if slot >= operands.len()
-            || operands[..slot]
-                .iter()
-                .any(|arg| declared_option(leaf, arg).is_some())
+            || (!leading_separator
+                && operands[..slot]
+                    .iter()
+                    .any(|arg| declared_option(leaf, arg).is_some()))
         {
             continue;
         }
@@ -825,6 +844,20 @@ mod tests {
     }
 
     #[test]
+    fn separator_before_target_does_not_escape_the_target() {
+        for (target, text) in [
+            ("--wait", "hello"),
+            ("-x", "--wait"),
+            ("--", "\u{1}literal"),
+        ] {
+            let parsed = parse_text(&["leaf", "--", target, text]).unwrap();
+            assert_eq!(parsed.target, target);
+            assert_eq!(parsed.text, text);
+            assert!(!parsed.wait);
+        }
+    }
+
+    #[test]
     fn group_commands_are_derived_from_declarations() {
         let group = Command::new("group")
             .subcommand(command("label", LabelProjection::arguments()))
@@ -841,7 +874,7 @@ mod tests {
             );
         assert_eq!(
             group_commands(&group),
-            "herdr group commands:\n  herdr group label <id> [<LABEL>...] [--clear]\n  herdr group nested numbers [--seq N] [--pattern TEXT]\n  herdr group pick (--seq N | --pattern TEXT)"
+            "apollo group commands:\n  apollo group label <id> [<LABEL>...] [--clear]\n  apollo group nested numbers [--seq N] [--pattern TEXT]\n  apollo group pick (--seq N | --pattern TEXT)"
         );
     }
 

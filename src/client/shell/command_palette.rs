@@ -27,6 +27,7 @@ enum PaletteAction {
         fold: bool,
     },
     WorkspaceScope(bool),
+    TabDetachClose,
     Apollo(ApolloCommand),
 }
 
@@ -312,9 +313,18 @@ impl ClientShellState {
                 }
             }
             PaletteAction::WorkspaceScope(only) => {
-                self.tree.workspace_only = *only;
-                self.tree.dirty = true;
-                self.workspace_scroll = 0;
+                if *only {
+                    if let Some(target) = shown.workspace.clone() {
+                        self.request_workspace_pin(target, outcome);
+                    }
+                } else {
+                    self.clear_workspace_pin();
+                }
+            }
+            PaletteAction::TabDetachClose => {
+                if let Some(tab_id) = shown.tab.clone() {
+                    self.request_tab_detach_close(tab_id, outcome);
+                }
             }
             PaletteAction::TreeFold { target, fold } => self.fold_tree(target, *fold, outcome),
             PaletteAction::Apollo(a) => self.run_apollo_command(*a, outcome),
@@ -398,6 +408,13 @@ impl ClientShellState {
         self.pending_requests
             .get(&request.id)
             .is_some_and(|pending| {
+                if matches!(pending.kind, PendingEndpointKind::PinWorkspace)
+                    && !self.tree.pending_pin.as_ref().is_some_and(|pin| {
+                        pin.request_id == request.id && pin.target.endpoint_id == self.active_endpoint_id
+                            && self.navigation_target_valid(&pin.target) && self.supports_endpoint_method(&request.method)
+                    }) {
+                    return false;
+                }
                 pending.origin.as_ref().is_none_or(|origin| {
                     if !origin.current(self) || !self.supports_endpoint_method(&request.method) {return false;}
                     if let (Some(id), Method::WorkspaceRename(rename)) = (origin.tree_id(),&request.method) {

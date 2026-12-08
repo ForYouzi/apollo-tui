@@ -3,13 +3,31 @@ use clap::Command;
 use crate::api::schema::tabs::{
     tab_id, TabCreateProjection, TabListProjection, TabRenameProjection,
 };
-use crate::api::schema::{Method, Request, TabTarget};
+use crate::api::schema::{Method, Request, TabDetachCloseParams, TabTarget};
 
-use super::super::projection::{self, cli_projection, Field, Leaf, ParseError};
+use super::super::projection::{self, cli_projection, Field, Input, Leaf, ParseError};
 
 cli_projection! {
     pub(crate) TabTargetProjection for TabTarget {
         tab_id => Field::new(String::new()).input(tab_id()),
+    }
+}
+
+struct TabCloseCli {
+    tab_id: String,
+    keep_agents: bool,
+}
+
+cli_projection! {
+    TabCloseProjection for TabCloseCli {
+        tab_id => Field::new(String::new()).input(tab_id()),
+        keep_agents => Field::new(false).input(
+            Input::flag("keep-agents", |slot, _| {
+                *slot = true;
+                Ok(())
+            })
+            .help("Keep running agents in this tab alive in the background"),
+        ),
     }
 }
 
@@ -18,7 +36,7 @@ const LEAVES: [Leaf; 6] = [
         name: "list",
         about: "List tabs",
         id: "cli:tab:list",
-        arguments: TabListProjection::arguments,
+        arguments: || crate::cli::list_output::arguments(TabListProjection::arguments()),
         method: |matches| TabListProjection::from_matches(matches).map(Method::TabList),
     },
     Leaf {
@@ -53,8 +71,21 @@ const LEAVES: [Leaf; 6] = [
         name: "close",
         about: "Close a tab",
         id: "cli:tab:close",
-        arguments: TabTargetProjection::arguments,
-        method: |matches| TabTargetProjection::from_matches(matches).map(Method::TabClose),
+        arguments: TabCloseProjection::arguments,
+        method: |matches| {
+            let parsed = TabCloseProjection::from_matches(matches)?;
+            Ok(if parsed.keep_agents {
+                Method::TabDetachClose(TabDetachCloseParams {
+                    tab_id: parsed.tab_id,
+                    all_panes: false,
+                    close_group: false,
+                })
+            } else {
+                Method::TabClose(TabTarget {
+                    tab_id: parsed.tab_id,
+                })
+            })
+        },
     },
 ];
 
@@ -65,6 +96,11 @@ pub(crate) fn command() -> Command {
         .subcommands(LEAVES.iter().map(Leaf::command))
 }
 
+pub(super) fn request_options(args: &[String]) -> Result<(Request, bool), ParseError> {
+    projection::group_request_options(command(), &LEAVES, args)
+}
+
+#[cfg(test)]
 pub(crate) fn request(args: &[String]) -> Result<Request, ParseError> {
     projection::group_request(command(), &LEAVES, args)
 }
@@ -125,6 +161,10 @@ mod tests {
             (
                 vec!["close", "tab-2"],
                 serde_json::json!({"id":"cli:tab:close","method":"tab.close","params":{"tab_id":"tab-2"}}),
+            ),
+            (
+                vec!["close", "tab-2", "--keep-agents"],
+                serde_json::json!({"id":"cli:tab:close","method":"tab.detach_close","params":{"tab_id":"tab-2","all_panes":false}}),
             ),
         ] {
             assert_eq!(

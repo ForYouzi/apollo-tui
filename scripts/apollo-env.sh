@@ -5,12 +5,12 @@
 # apollo_env_init makes one fresh root $T (`mktemp -d /tmp/apollo-accept.*`)
 # and two environments under it:
 # - outer: this shell's own env. HOME=$T/outer-home holds a sentinel
-#   .config/herdr/config.toml, TMUX_TMPDIR points into it, and no XDG_*,
-#   HERDR_*, APOLLO_* or GIT_* var is left. Anything that escapes isolation
+#   .config/apollo/config.toml, TMUX_TMPDIR points into it, and no XDG_*,
+#   APOLLO_* or GIT_* var is left. Anything that escapes isolation
 #   lands there, and apollo_sentinel_check reports it.
 # - inner: what apollo_env_run, `isolated` and tmux panes get through
-#   `env -i`: HOME, XDG_*, TMPDIR, HERDR_CONFIG_PATH and HERDR_SOCKET_PATH
-#   in $T. SSH_CONNECTION is set in both, so a herdr autostart spawns the
+#   `env -i`: HOME, XDG_*, TMPDIR, APOLLO_CONFIG_PATH and APOLLO_SOCKET_PATH
+#   in $T. SSH_CONNECTION is set in both, so a apollo autostart spawns the
 #   daemon directly and never submits a job to the user's launchd domain
 #   (src/platform/macos/launchd_spawn.rs).
 # Every path is checked by guard_dir/guard_path: `..` or `.` parts, links,
@@ -134,7 +134,7 @@ apollo_env_init() {
     AE_RUNTIME_DIR=$T/run
     AE_TMPDIR=$T/tmp
     AE_CONFIG=$T/cfg/config.toml
-    AE_SOCKET=$T/run/herdr.sock
+    AE_SOCKET=$T/run/apollo.sock
     for v in "$AE_HOME" "$AE_CONFIG_HOME" "$AE_STATE_HOME" "$AE_DATA_HOME" \
         "$AE_CACHE_HOME" "$AE_RUNTIME_DIR" "$AE_TMPDIR" "$T/bin" "$T/outer-tmp"; do
         guard_dir "$v"
@@ -144,8 +144,8 @@ apollo_env_init() {
     chmod 700 "$AE_RUNTIME_DIR"
 
     OUTER_HOME=$T/outer-home
-    SENTINEL_CONFIG=$OUTER_HOME/.config/herdr/config.toml
-    SENTINEL_SOCKET=$OUTER_HOME/.config/herdr/herdr.sock
+    SENTINEL_CONFIG=$OUTER_HOME/.config/apollo/config.toml
+    SENTINEL_SOCKET=$OUTER_HOME/.config/apollo/apollo.sock
     SENTINEL_TMUX_DIR=$OUTER_HOME/tmux
     guard_dir "$SENTINEL_TMUX_DIR"
     chmod 700 "$SENTINEL_TMUX_DIR"
@@ -162,7 +162,7 @@ apollo_env_init() {
     unset TMUX TMUX_PANE XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME \
         XDG_CACHE_HOME XDG_RUNTIME_DIR
     for v in $(compgen -e); do
-        case "$v" in HERDR_* | APOLLO_* | GIT_*) unset "$v" ;; esac
+        case "$v" in APOLLO_* | GIT_*) unset "$v" ;; esac
     done
 }
 
@@ -173,8 +173,8 @@ apollo_env_vars() {
         "XDG_CONFIG_HOME=$AE_CONFIG_HOME" "XDG_STATE_HOME=$AE_STATE_HOME" \
         "XDG_DATA_HOME=$AE_DATA_HOME" "XDG_CACHE_HOME=$AE_CACHE_HOME" \
         "XDG_RUNTIME_DIR=$AE_RUNTIME_DIR" "TMPDIR=$AE_TMPDIR" \
-        "HERDR_CONFIG_PATH=$AE_CONFIG" "HERDR_SOCKET_PATH=$AE_SOCKET" \
-        "HERDR_DISABLE_SOUND=1" "SSH_CONNECTION=$FAKE_SSH_CONNECTION" \
+        "APOLLO_CONFIG_PATH=$AE_CONFIG" "APOLLO_SOCKET_PATH=$AE_SOCKET" \
+        "APOLLO_DISABLE_SOUND=1" "SSH_CONNECTION=$FAKE_SSH_CONNECTION" \
         "PATH=$PATH" "SHELL=/bin/sh" "TERM=xterm-256color" \
         "COLORTERM=truecolor" "LANG=en_US.UTF-8"
 }
@@ -224,11 +224,11 @@ socket_holders() {
     return 3
 }
 
-# Labels of herdr launchd jobs in the user's domain (read only). Returns 3
+# Labels of apollo launchd jobs in the user's domain (read only). Returns 3
 # without launchctl.
-launchd_herdr_jobs() {
+launchd_apollo_jobs() {
     [ -x /bin/launchctl ] || return 3
-    /bin/launchctl list 2>/dev/null | awk '$3 ~ /^dev\.herdr\.server/ { print $3 }' | sort
+    /bin/launchctl list 2>/dev/null | awk '$3 ~ /^dev\.apollo\.server/ { print $3 }' | sort
 }
 
 # True when file $1 holds an OSC 8 open for exactly URI $2:
@@ -265,11 +265,11 @@ apollo_sentinel_check() {
         problems="$problems config.toml-sha"
     [ "$(_mtime "$SENTINEL_CONFIG" 2>/dev/null)" = "$SENTINEL_MTIME" ] ||
         problems="$problems config.toml-mtime"
-    [ -e "$SENTINEL_SOCKET" ] && problems="$problems herdr.sock"
+    [ -e "$SENTINEL_SOCKET" ] && problems="$problems apollo.sock"
     [ -z "$(ls -A "$SENTINEL_TMUX_DIR" 2>/dev/null)" ] ||
         problems="$problems tmux-socket"
     extra=$(cd "$OUTER_HOME" && find . -mindepth 1 \
-        ! -path ./.config ! -path ./.config/herdr ! -path ./.config/herdr/config.toml \
+        ! -path ./.config ! -path ./.config/apollo ! -path ./.config/apollo/config.toml \
         ! -path ./tmux | head -n 5 | tr '\n' ' ')
     [ -z "$extra" ] || problems="$problems new:$extra"
     printf '%s\n' "$problems"

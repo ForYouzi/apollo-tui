@@ -1,0 +1,103 @@
+# The apollo TUI config dot-configs install.sh generates (apollo_tui_generate)
+# from its Apollo theme, byte for byte below this header. apollo tab tests use it.
+onboarding = false
+
+[ui]
+status_indicators = "dots"
+tab_bar_position = "bottom"
+pane_outer_borders = false
+pane_gaps = false
+tab_bar_right = [{ type = "zoom" }, { type = "datetime", format = "%H:%M" }]
+sidebar_start_collapsed = true
+sidebar_collapsed_mode = "hidden"
+prompt_new_tab_name = false
+
+[keys]
+prefix = "ctrl+q"
+reload_config = "prefix+r"
+resize_mode = "prefix+shift+r"
+split_vertical = "prefix+|"
+split_horizontal = "prefix+minus"
+copy_mode = ["prefix+v", "prefix+["]
+rename_tab = ["prefix+n", "prefix+,"]
+next_tab = "prefix+right"
+previous_tab = ["prefix+left", "prefix+p"]
+last_pane = ["prefix+tab", "prefix+;"]
+cycle_pane_next = "prefix+o"
+open_notification_target = "prefix+shift+o"
+resize_pane_left = "prefix+H"
+resize_pane_down = "prefix+J"
+resize_pane_up = "prefix+K"
+resize_pane_right = "prefix+L"
+swap_pane_left = "prefix+alt+h"
+swap_pane_down = "prefix+alt+j"
+swap_pane_up = "prefix+alt+k"
+swap_pane_right = "prefix+alt+l"
+detach = "prefix+d"
+close_tab = ["prefix+&", "prefix+shift+x"]
+rename_workspace = ["prefix+$", "prefix+shift+w"]
+workspace_picker = ["prefix+w", "prefix+s"]
+settings = "prefix+shift+s"
+
+[theme]
+name = "gruvbox"
+auto_switch = false
+
+[theme.custom]
+accent = "#fabd2f"
+panel_bg = "#141617"
+sidebar_bg = "#141617"
+active_row_bg = "#1d2021"
+selection_bg = "#3c3836"
+surface0 = "#3c3836"
+surface1 = "#32302f"
+surface_dim = "#1d2021"
+overlay0 = "#928374"
+overlay1 = "#d5c4a1"
+text = "#cfbc97"
+subtext0 = "#d5c4a1"
+mauve = "#d3869b"
+green = "#b8bb26"
+yellow = "#fabd2f"
+peach = "#fabd2f"
+red = "#fb4934"
+blue = "#83a598"
+teal = "#8ec07c"
+
+[apollo.ui]
+command_palette_key = "prefix+p"
+sidebar_side = "right"
+rename_agent_key = "prefix+a"
+host_hyperlinks = "always"
+link_detect = "urls_and_paths"
+tab_label = " {icon} {name}{zoom} "
+tab_zoom_text = " ZOOM"
+tab_caps = ["\ue0ba", "\ue0bc"]
+tab_separator = " "
+tab_bar_new_tab_button = false
+tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
+tab_bar_right = [{ type = "prefix", text = "PREFIX", fg = "#d5c4a1", bg = "#141617" }, { type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
+
+[apollo.ui.tab_icons]
+claude = ""
+copilot = ""
+default = ""
+
+[apollo.ui.tab_style.active]
+fg = "#141617"
+bg = "#83a598"
+bold = true
+
+[apollo.ui.tab_style.inactive]
+fg = "#8ec07c"
+bg = "#1d2021"
+
+[apollo.ui.tab_style.activity]
+fg = "#fb4934"
+bg = "#141617"
+bold = true
+
+[apollo.ui.tab_style.bell]
+fg = "#141617"
+bg = "#fb4934"
+bold = true

@@ -107,6 +107,7 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
             workspace_id: "ws_1".into(),
             close_group: false,
             tab_target: None,
+            detach_close_params: None,
             title: "close".into(),
             detail: "confirm".into(),
         }),
@@ -304,4 +305,160 @@ fn last_tab_close_preserves_parent_group_and_linked_workspace_scope() {
                         if params.workspace_id == "ws_1" && params.close_group)));
         }
     }
+}
+
+#[test]
+fn tab_context_menu_offers_keep_agents_and_sidebar_reattaches_detached_agents() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &Config::default(),
+        true,
+    ));
+    let mut projected = snapshot();
+    projected.agents.push(ClientShellAgent {
+        pane_id: "pane_1".into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: Some("reviewer".into()),
+        display_agent: None,
+        agent: Some("claude-code".into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Working,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: true,
+    });
+    let detached = crate::api::schema::DetachedAgentInfo {
+        terminal_id: "term_bg".into(),
+        name: Some("bg-agent".into()),
+        agent: Some("codex".into()),
+        display_agent: None,
+        title: None,
+        agent_status: "working".into(),
+        cwd: "/repo".into(),
+        origin_workspace_id: Some("ws_1".into()),
+        origin_tab_label: Some("1".into()),
+        origin_pane_id: Some("pane_2".into()),
+        agent_session: None,
+        detached_at_unix_ms: 1234,
+    };
+    state.install_endpoint_snapshot(
+        &ClientEndpointId::Local,
+        1,
+        crate::protocol::endpoint::EndpointSnapshot {
+            core: projected,
+            session_facts: Some(crate::protocol::endpoint::SessionFacts {
+                hostname: None,
+                tab_focus: Default::default(),
+                detached_agents: vec![detached],
+            }),
+        },
+        true,
+    );
+    state.set_pane_surface(surface());
+    let frame = state.compose(106, 24).unwrap();
+    let rendered = frame_rows(&frame).join("\n");
+    assert!(rendered.contains("BACKGROUND"));
+    assert!(rendered.contains("bg-agent"));
+    present_shell_test_frame(&mut state, frame);
+
+    // Clicking the detached agent row dispatches AgentReattach.
+    let detached_rect = state
+        .hits
+        .detached_agents
+        .iter()
+        .find(|(_, endpoint_id, id)| *endpoint_id == ClientEndpointId::Local && id == "term_bg")
+        .expect("detached agent hit rect")
+        .0;
+    let reattach_out = click(&mut state, detached_rect);
+    assert!(reattach_out.actions.iter().any(|action| matches!(
+        action,
+        ClientShellAction::Endpoint { request, .. }
+            if matches!(&request.method, Method::AgentReattach(params) if params.target == "term_bg")
+    )));
+
+    // Tab context menu includes "Close tab (keep agents)" and dispatches TabDetachClose.
+    state.open_tab_context_menu("tab_1".into(), 30, 1);
+    state.compose(106, 24).unwrap();
+    let keep_idx = match state.overlay.as_ref() {
+        Some(ClientShellOverlay::ContextMenu(menu)) => menu
+            .items()
+            .iter()
+            .position(|item| item.action == ClientContextMenuAction::CloseKeepAgents)
+            .expect("keep agents action in tab menu"),
+        _ => panic!("expected tab context menu"),
+    };
+    let keep_row = state.hits.context_menu_rows[keep_idx].0;
+    let keep_out = click(&mut state, keep_row);
+    assert!(keep_out.actions.iter().any(|action| matches!(
+        action,
+        ClientShellAction::Endpoint { request, .. }
+            if matches!(&request.method, Method::TabDetachClose(params) if params.tab_id == "tab_1")
+    )));
+}
+
+#[test]
+fn tab_detach_close_confirmation_preserves_keep_agents_intent() {
+    let mut state = close_state(true, 1);
+    let mut projected = state.snapshot.as_deref().unwrap().clone();
+    projected.workspaces[0].worktree = Some(ClientShellWorktree {
+        key: "repo".into(),
+        label: "repo".into(),
+        is_linked_worktree: false,
+    });
+    let mut sibling = projected.workspaces[0].clone();
+    sibling.workspace_id = "ws_2".into();
+    sibling.active_tab_id = "tab_2".into();
+    sibling.focused = false;
+    sibling.worktree.as_mut().unwrap().is_linked_worktree = true;
+    projected.workspaces.push(sibling);
+    let mut tab = projected.tabs[0].clone();
+    tab.tab_id = "tab_2".into();
+    tab.workspace_id = "ws_2".into();
+    tab.focused = false;
+    projected.tabs.push(tab);
+    state.set_snapshot(Box::new(projected));
+
+    let mut initial = ClientShellInput::default();
+    state.request_tab_detach_close("tab_1".into(), &mut initial);
+    let [ClientShellAction::Endpoint { request, .. }] = initial.actions.as_slice() else {
+        panic!("expected TabDetachClose request");
+    };
+    assert!(matches!(
+        &request.method,
+        Method::TabDetachClose(params) if params.tab_id == "tab_1" && !params.close_group
+    ));
+    assert!(state.overlay.is_none());
+
+    state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Err(ClientShellEndpointError {
+            code: Some("confirmation_required".into()),
+            message: "closing this tab would close a worktree group".into(),
+        }),
+    );
+    assert!(matches!(
+        state.overlay.as_ref(),
+        Some(ClientShellOverlay::ConfirmClose(confirm))
+            if confirm.title == "Close worktree group (keep agents)?"
+                && confirm.close_group
+                && confirm
+                    .detach_close_params
+                    .as_ref()
+                    .is_some_and(|params| params.tab_id == "tab_1")
+    ));
+
+    let accepted = state.handle_input_bytes(b"\r");
+    assert!(state.overlay.is_none());
+    assert!(matches!(
+        accepted.actions.as_slice(),
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(
+                &request.method,
+                Method::TabDetachClose(params) if params.tab_id == "tab_1" && params.close_group
+            )
+    ));
 }

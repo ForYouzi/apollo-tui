@@ -45,7 +45,7 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
         }
         self.assertEqual(rendered, expected)
 
-    def test_script_never_names_the_real_herdr_config(self) -> None:
+    def test_script_never_names_the_real_apollo_config(self) -> None:
         offenders = [
             f"{number}: {line.strip()}"
             for number, line in code_lines(SHOTS)

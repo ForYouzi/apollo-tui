@@ -98,43 +98,62 @@ impl App {
 
     fn pending_agent_resume_candidates(&self) -> Vec<PendingAgentResumeCandidate> {
         let terminal_area = self.state.view.terminal_area;
-        if terminal_area.width == 0 || terminal_area.height == 0 {
-            return Vec::new();
-        };
-
         let mut pending = Vec::new();
-        for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
-            for (tab_idx, tab) in ws.tabs.iter().enumerate() {
-                for info in
-                    self.pending_agent_resume_pane_infos(ws_idx, tab_idx, tab, terminal_area)
-                {
-                    let Some(pane) = tab.panes.get(&info.id) else {
-                        continue;
-                    };
-                    if self
-                        .terminal_runtimes
-                        .get(&pane.attached_terminal_id)
-                        .is_some()
+        if terminal_area.width > 0 && terminal_area.height > 0 {
+            for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
+                for (tab_idx, tab) in ws.tabs.iter().enumerate() {
+                    for info in
+                        self.pending_agent_resume_pane_infos(ws_idx, tab_idx, tab, terminal_area)
                     {
-                        continue;
+                        let Some(pane) = tab.panes.get(&info.id) else {
+                            continue;
+                        };
+                        if self
+                            .terminal_runtimes
+                            .get(&pane.attached_terminal_id)
+                            .is_some()
+                        {
+                            continue;
+                        }
+                        let Some(terminal) = self.state.terminals.get(&pane.attached_terminal_id)
+                        else {
+                            continue;
+                        };
+                        let Some(plan) = terminal.pending_agent_resume_plan.clone() else {
+                            continue;
+                        };
+                        pending.push(PendingAgentResumeCandidate {
+                            pane_id: info.id,
+                            terminal_id: pane.attached_terminal_id.clone(),
+                            cwd: terminal.cwd.clone(),
+                            plan,
+                            rows: info.inner_rect.height,
+                            cols: info.inner_rect.width,
+                        });
                     }
-                    let Some(terminal) = self.state.terminals.get(&pane.attached_terminal_id)
-                    else {
-                        continue;
-                    };
-                    let Some(plan) = terminal.pending_agent_resume_plan.clone() else {
-                        continue;
-                    };
-                    pending.push(PendingAgentResumeCandidate {
-                        pane_id: info.id,
-                        terminal_id: pane.attached_terminal_id.clone(),
-                        cwd: terminal.cwd.clone(),
-                        plan,
-                        rows: info.inner_rect.height,
-                        cols: info.inner_rect.width,
-                    });
                 }
             }
+        }
+        let (default_rows, default_cols) =
+            self.state.new_pane_size(crate::ui::NewPanePlacement::Alone);
+        for detached in &self.state.detached_terminals {
+            if self.terminal_runtimes.get(&detached.terminal_id).is_some() {
+                continue;
+            }
+            let Some(terminal) = self.state.terminals.get(&detached.terminal_id) else {
+                continue;
+            };
+            let Some(plan) = terminal.pending_agent_resume_plan.clone() else {
+                continue;
+            };
+            pending.push(PendingAgentResumeCandidate {
+                pane_id: detached.pane_id,
+                terminal_id: detached.terminal_id.clone(),
+                cwd: terminal.cwd.clone(),
+                plan,
+                rows: default_rows.max(crate::pane::MIN_PANE_ROWS),
+                cols: default_cols.max(crate::pane::MIN_PANE_COLS),
+            });
         }
         pending
     }
@@ -186,22 +205,40 @@ impl App {
         if self.terminal_runtimes.get(terminal_id).is_some() {
             return false;
         }
-        let Some((pane_id, cwd, plan)) = self.state.workspaces.iter().find_map(|ws| {
-            ws.tabs.iter().find_map(|tab| {
-                tab.layout.pane_ids().into_iter().find_map(|pane_id| {
-                    let pane = tab.panes.get(&pane_id)?;
-                    if &pane.attached_terminal_id != terminal_id {
-                        return None;
-                    }
-                    let terminal = self.state.terminals.get(terminal_id)?;
-                    Some((
-                        pane_id,
-                        terminal.cwd.clone(),
-                        terminal.pending_agent_resume_plan.clone()?,
-                    ))
+        let Some((pane_id, cwd, plan)) = self
+            .state
+            .workspaces
+            .iter()
+            .find_map(|ws| {
+                ws.tabs.iter().find_map(|tab| {
+                    tab.layout.pane_ids().into_iter().find_map(|pane_id| {
+                        let pane = tab.panes.get(&pane_id)?;
+                        if &pane.attached_terminal_id != terminal_id {
+                            return None;
+                        }
+                        let terminal = self.state.terminals.get(terminal_id)?;
+                        Some((
+                            pane_id,
+                            terminal.cwd.clone(),
+                            terminal.pending_agent_resume_plan.clone()?,
+                        ))
+                    })
                 })
             })
-        }) else {
+            .or_else(|| {
+                let detached = self
+                    .state
+                    .detached_terminals
+                    .iter()
+                    .find(|detached| &detached.terminal_id == terminal_id)?;
+                let terminal = self.state.terminals.get(terminal_id)?;
+                Some((
+                    detached.pane_id,
+                    terminal.cwd.clone(),
+                    terminal.pending_agent_resume_plan.clone()?,
+                ))
+            })
+        else {
             return false;
         };
 
@@ -250,6 +287,29 @@ impl App {
         let Some(launch_env) = self
             .find_pane(pane_id)
             .and_then(|(ws_idx, _)| self.pane_launch_env(ws_idx, pane_id, Vec::new()))
+            .or_else(|| {
+                let detached = self
+                    .state
+                    .detached_terminals
+                    .iter()
+                    .find(|detached| detached.pane_id == pane_id)?;
+                Some(
+                    detached
+                        .origin_public_pane_id
+                        .as_deref()
+                        .map(|public_pane_id| {
+                            crate::pane::PaneLaunchEnv::from_extra(Vec::new()).with_identity(
+                                detached
+                                    .origin_workspace_id
+                                    .clone()
+                                    .unwrap_or_else(|| "detached".to_string()),
+                                "detached".to_string(),
+                                public_pane_id.to_string(),
+                            )
+                        })
+                        .unwrap_or_default(),
+                )
+            })
         else {
             return false;
         };
@@ -503,17 +563,17 @@ mod tests {
             app.state.active = Some(0);
             app.state.ensure_test_terminals();
             if missing_shell {
-                app.state.default_shell = "__herdr_missing_resume_shell__".into();
+                app.state.default_shell = "__apollo_missing_resume_shell__".into();
             }
             let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
             if !missing_shell {
                 terminal.cwd = std::env::current_dir()
                     .unwrap()
-                    .join("__herdr_missing_resume_cwd__");
+                    .join("__apollo_missing_resume_cwd__");
                 assert!(!terminal.cwd.exists());
             }
             let session = crate::agent_resume::PersistedAgentSession {
-                source: "herdr:codex".into(),
+                source: "apollo:codex".into(),
                 agent: "codex".into(),
                 session_ref: crate::agent_resume::AgentSessionRef::id("resume-test").unwrap(),
             };
@@ -557,7 +617,7 @@ mod tests {
         terminal.pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
             agent: "codex".into(),
             argv: marker_resume_test_argv(),
-            dedupe_key: "herdr:codex\0codex\0Id\0codex-session".into(),
+            dedupe_key: "apollo:codex\0codex\0Id\0codex-session".into(),
         });
 
         assert!(!app.start_pending_agent_resumes(Instant::now(), false));
@@ -635,7 +695,7 @@ mod tests {
             .pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
             agent: "codex".into(),
             argv: long_running_test_argv(),
-            dedupe_key: "herdr:codex\0codex\0Id\0codex-session".into(),
+            dedupe_key: "apollo:codex\0codex\0Id\0codex-session".into(),
         });
 
         app.sync_pending_agent_resume_deadline(std::time::Instant::now());
@@ -686,7 +746,7 @@ mod tests {
                 .pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
                 agent: "codex".into(),
                 argv: long_running_test_argv(),
-                dedupe_key: format!("herdr:codex\0codex\0Id\0{terminal_id}"),
+                dedupe_key: format!("apollo:codex\0codex\0Id\0{terminal_id}"),
             });
         }
         app.pending_agent_resume_deadline =
@@ -756,7 +816,7 @@ mod tests {
             .pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
             agent: "codex".into(),
             argv: long_running_test_argv(),
-            dedupe_key: "herdr:codex\0codex\0Id\0inactive-tab-session".into(),
+            dedupe_key: "apollo:codex\0codex\0Id\0inactive-tab-session".into(),
         });
 
         assert!(app.start_pending_agent_resumes(Instant::now(), false));
@@ -817,7 +877,7 @@ mod tests {
             .pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
             agent: "codex".into(),
             argv: long_running_test_argv(),
-            dedupe_key: "herdr:codex\0codex\0Id\0zoom-hidden-session".into(),
+            dedupe_key: "apollo:codex\0codex\0Id\0zoom-hidden-session".into(),
         });
 
         assert!(app.start_pending_agent_resumes(Instant::now(), false));
@@ -875,7 +935,7 @@ mod tests {
             .pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
             agent: "codex".into(),
             argv: long_running_test_argv(),
-            dedupe_key: "herdr:codex\0codex\0Id\0codex-session".into(),
+            dedupe_key: "apollo:codex\0codex\0Id\0codex-session".into(),
         });
 
         app.sync_pending_agent_resume_deadline(std::time::Instant::now());
@@ -936,7 +996,7 @@ mod tests {
             .pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
             agent: "codex".into(),
             argv: long_running_test_argv(),
-            dedupe_key: "herdr:codex\0codex\0Id\0codex-session".into(),
+            dedupe_key: "apollo:codex\0codex\0Id\0codex-session".into(),
         });
 
         assert!(app.start_pending_agent_resumes(Instant::now(), false));

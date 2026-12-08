@@ -107,17 +107,20 @@ pub(crate) struct Leaf {
 }
 
 impl Leaf {
-    pub(crate) fn request(&self, args: &[String]) -> Result<Request, ParseError> {
-        let method = super::projection::parse(
+    pub(crate) fn request(&self, args: &[String]) -> Result<(Request, bool), ParseError> {
+        let (method, json) = super::projection::parse(
             self.command()
-                .bin_name(format!("herdr workspace {}", self.name)),
+                .bin_name(format!("apollo workspace {}", self.name)),
             args,
-            self.method,
+            |m| Ok(((self.method)(m)?, super::list_output::json_requested(m))),
         )?;
-        Ok(Request {
-            id: self.id.into(),
-            method,
-        })
+        Ok((
+            Request {
+                id: self.id.into(),
+                method,
+            },
+            json,
+        ))
     }
 
     fn command(&self) -> Command {
@@ -131,7 +134,7 @@ pub(crate) const LEAVES: [Leaf; 7] = [
         about: "List workspaces",
         id: "cli:workspace:list",
         quiet: false,
-        arguments: WorkspaceListProjection::arguments,
+        arguments: || super::list_output::arguments(WorkspaceListProjection::arguments()),
         method: |matches| WorkspaceListProjection::from_matches(matches).map(Method::WorkspaceList),
     },
     Leaf {
@@ -212,6 +215,7 @@ mod tests {
             .find(|leaf| leaf.name == command)
             .unwrap()
             .request(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+            .map(|(r, _)| r)
     }
 
     #[test]

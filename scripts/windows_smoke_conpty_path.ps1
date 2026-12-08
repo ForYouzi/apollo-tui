@@ -16,7 +16,11 @@ function Invoke-Checked {
 }
 
 $exe = (Resolve-Path $ExePath).Path
-$fakeDir = Join-Path ([System.IO.Path]::GetTempPath()) "herdr-fake-conpty-$([guid]::NewGuid().ToString('N'))"
+$serverExe = Join-Path (Split-Path -Parent $exe) "apollo-server.exe"
+if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf)) {
+    throw "missing sibling server executable: $serverExe"
+}
+$fakeDir = Join-Path ([System.IO.Path]::GetTempPath()) "apollo-fake-conpty-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force $fakeDir | Out-Null
 
 $fakeSource = Join-Path $fakeDir "fake_conpty.rs"
@@ -58,12 +62,12 @@ pub extern "system" fn ClosePseudoConsole(_hpc: HANDLE) {}
 Invoke-Checked rustc @("--crate-type", "cdylib", "--edition", "2021", $fakeSource, "-o", $fakeDll)
 
 $oldPath = $env:PATH
-$oldSession = $env:HERDR_SESSION
-$oldSocket = $env:HERDR_SOCKET_PATH
-$oldClientSocket = $env:HERDR_CLIENT_SOCKET_PATH
+$oldSession = $env:APOLLO_SESSION
+$oldSocket = $env:APOLLO_SOCKET_PATH
+$oldClientSocket = $env:APOLLO_CLIENT_SOCKET_PATH
 $env:PATH = "$fakeDir;$oldPath"
-$env:HERDR_SESSION = $Session
-Remove-Item Env:HERDR_SOCKET_PATH, Env:HERDR_CLIENT_SOCKET_PATH -ErrorAction SilentlyContinue
+$env:APOLLO_SESSION = $Session
+Remove-Item Env:APOLLO_SOCKET_PATH, Env:APOLLO_CLIENT_SOCKET_PATH -ErrorAction SilentlyContinue
 
 $server = $null
 try {
@@ -73,7 +77,7 @@ try {
         throw "command failed with exit code $LASTEXITCODE`: $exe --default-config"
     }
 
-    $server = Start-Process -FilePath $exe -ArgumentList "server" -PassThru -WindowStyle Hidden
+    $server = Start-Process -FilePath $serverExe -ArgumentList "server" -PassThru -WindowStyle Hidden
     $deadline = (Get-Date).AddSeconds(10)
     do {
         Start-Sleep -Milliseconds 250
@@ -102,7 +106,7 @@ try {
     if ([string]::IsNullOrWhiteSpace($paneId)) {
         throw "workspace create did not return a root pane id: $($created -join "`n")"
     }
-    $marker = "HERDR_CONPTY_SMOKE_OK"
+    $marker = "APOLLO_CONPTY_SMOKE_OK"
     Invoke-Checked $exe @("pane", "run", $paneId, "echo $marker")
 
     $text = ""
@@ -144,19 +148,19 @@ try {
     $global:LASTEXITCODE = 0
     $env:PATH = $oldPath
     if ($null -eq $oldSession) {
-        Remove-Item Env:HERDR_SESSION -ErrorAction SilentlyContinue
+        Remove-Item Env:APOLLO_SESSION -ErrorAction SilentlyContinue
     } else {
-        $env:HERDR_SESSION = $oldSession
+        $env:APOLLO_SESSION = $oldSession
     }
     if ($null -eq $oldSocket) {
-        Remove-Item Env:HERDR_SOCKET_PATH -ErrorAction SilentlyContinue
+        Remove-Item Env:APOLLO_SOCKET_PATH -ErrorAction SilentlyContinue
     } else {
-        $env:HERDR_SOCKET_PATH = $oldSocket
+        $env:APOLLO_SOCKET_PATH = $oldSocket
     }
     if ($null -eq $oldClientSocket) {
-        Remove-Item Env:HERDR_CLIENT_SOCKET_PATH -ErrorAction SilentlyContinue
+        Remove-Item Env:APOLLO_CLIENT_SOCKET_PATH -ErrorAction SilentlyContinue
     } else {
-        $env:HERDR_CLIENT_SOCKET_PATH = $oldClientSocket
+        $env:APOLLO_CLIENT_SOCKET_PATH = $oldClientSocket
     }
     Remove-Item -Recurse -Force $fakeDir -ErrorAction SilentlyContinue
 }

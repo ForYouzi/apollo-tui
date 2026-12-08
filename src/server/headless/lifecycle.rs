@@ -53,6 +53,9 @@ impl HeadlessServer {
                 }
             }
         }
+        for detached in &self.app.state.detached_terminals {
+            pane_by_terminal.insert(detached.terminal_id.clone(), detached.pane_id.raw());
+        }
 
         self.handoff_in_progress = true;
         self.disconnect_all_clients_for_handoff();
@@ -69,8 +72,9 @@ impl HeadlessServer {
             }
         }
 
-        let snapshot = crate::persist::capture(
+        let snapshot = crate::persist::capture_with_detached(
             &self.app.state.workspaces,
+            &self.app.state.detached_terminals,
             &self.app.state.terminals,
             &self.app.terminal_runtimes,
             self.app.state.active,

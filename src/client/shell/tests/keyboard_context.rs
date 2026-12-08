@@ -50,6 +50,7 @@ fn keyboard_context_uses_focused_ids_even_without_rendered_anchors() {
             ClientContextMenuTarget::Workspace { workspace_id, .. } => workspace_id,
             ClientContextMenuTarget::Tab { tab_id, .. } => tab_id,
             ClientContextMenuTarget::Pane { pane_id, .. } => pane_id,
+            ClientContextMenuTarget::DetachedAgent { terminal_id, .. } => terminal_id,
         };
         assert_eq!(id, expected);
         assert_eq!((menu.x, menu.y), (0, 0));

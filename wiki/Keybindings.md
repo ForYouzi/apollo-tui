@@ -4,7 +4,7 @@
 
 ## Where bindings live
 
-apollo uses herdr's keybindings: they live in the `[keys]` table of herdr's `config.toml`. The prefix is `ctrl+b` when `keys.prefix` is unset or invalid. The reference config, [tests/fixtures/dot_configs_herdr.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_herdr.toml), sets `prefix = "ctrl+q"`.
+Keybindings live in the `[keys]` table of `~/.config/apollo/config.toml`. The prefix is `ctrl+b` when `keys.prefix` is unset or invalid. The reference config, [tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml), sets `prefix = "ctrl+q"`.
 
 The shortcuts below are available starting with Apollo 0.1.1. The earlier `apollo-v0.1.0-preview.1` predates them; check your build with `apollo --version`.
 
@@ -26,7 +26,7 @@ Press `prefix+Down` or `prefix+Up` to preview another agent in the index without
 
 Press `prefix+p` to search by command, group, or shortcut. Words can be in any order; case does not matter. Select with `Up` / `Down` or `Ctrl+p` / `Ctrl+n`, then press `Enter` or click the displayed row. `Esc` clears the query first and closes the palette when the query is empty. Actions use the usual prompts and confirmations. Recent commands belong to the endpoint and its current server boot.
 
-With the default tab bindings, Apollo uses `prefix+Left` for the previous tab and `prefix+Right` or `prefix+n` for the next. Explicit remaps, disabled tab bindings, and occupied arrow shortcuts take precedence. Stock herdr keeps `prefix+p` for the previous tab. Set `command_palette_key` in `[apollo.ui]` to move or disable the palette.
+With the default tab bindings, Apollo uses `prefix+Left` for the previous tab and `prefix+Right` or `prefix+n` for the next. Explicit remaps, disabled tab bindings, and occupied arrow shortcuts take precedence. Set `command_palette_key` in `[apollo.ui]` to move or disable the palette.
 
 Use `prefix+a` if unoccupied, or select `Rename agent` in the palette, to [rename the focused Local agent](Usage#agent-names). Set `rename_agent_key` to change the chord; an empty string leaves only the palette entry.
 

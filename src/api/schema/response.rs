@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::agents::AgentInfo;
+use super::agents::{AgentInfo, DetachedAgentInfo};
 use super::common::{ClientWindowTitleReason, NotificationShowReason};
 use super::events::EventEnvelope;
 use super::integrations::{
@@ -94,8 +94,14 @@ pub enum ResponseResult {
     TabList {
         tabs: Vec<TabInfo>,
     },
+    TabDetached {
+        detached_agents: Vec<DetachedAgentInfo>,
+    },
     AgentInfo {
         agent: AgentInfo,
+    },
+    DetachedAgentInfo {
+        agent: DetachedAgentInfo,
     },
     AgentStarted {
         agent: AgentInfo,
@@ -106,6 +112,8 @@ pub enum ResponseResult {
     },
     AgentList {
         agents: Vec<AgentInfo>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        detached_agents: Vec<DetachedAgentInfo>,
     },
     AgentView {
         active: bool,

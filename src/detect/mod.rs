@@ -337,22 +337,22 @@ pub fn detect_agent_with_osc(
 pub(crate) fn full_lifecycle_hook_authority(source: &str, agent_label: &str) -> bool {
     matches!(
         (source, agent_label),
-        ("herdr:pi", "pi")
-            | ("herdr:omp", "omp")
-            | ("herdr:mastracode", "mastracode")
-            | ("herdr:opencode", "opencode")
-            | ("herdr:kilo", "kilo")
-            | ("herdr:kimi", "kimi")
+        ("apollo:pi", "pi")
+            | ("apollo:omp", "omp")
+            | ("apollo:mastracode", "mastracode")
+            | ("apollo:opencode", "opencode")
+            | ("apollo:kilo", "kilo")
+            | ("apollo:kimi", "kimi")
     )
 }
 
 pub(crate) fn session_identity_only_integration(source: &str, agent_label: &str) -> bool {
     matches!(
         (source, agent_label),
-        ("herdr:hermes", "hermes")
-            | ("herdr:qwen", "qwen")
-            | ("herdr:letta", "letta")
-            | ("herdr:antigravity_cli", "agy")
+        ("apollo:hermes", "hermes")
+            | ("apollo:qwen", "qwen")
+            | ("apollo:letta", "letta")
+            | ("apollo:antigravity_cli", "agy")
     )
 }
 
@@ -980,7 +980,7 @@ mod tests {
     #[cfg(unix)]
     fn temp_detection_path(name: &str) -> std::path::PathBuf {
         let unique = format!(
-            "herdr-detect-tests-{}-{}-{}",
+            "apollo-detect-tests-{}-{}-{}",
             name,
             std::process::id(),
             std::time::SystemTime::now()
@@ -1135,7 +1135,7 @@ mod tests {
     #[test]
     fn mastracode_is_hook_authority_without_screen_manifest() {
         assert!(full_lifecycle_hook_authority(
-            "herdr:mastracode",
+            "apollo:mastracode",
             "mastracode"
         ));
         assert!(!Agent::SCREEN_MANIFEST_AGENTS.contains(&Agent::Mastracode));
@@ -1144,10 +1144,10 @@ mod tests {
     #[test]
     fn session_identity_integrations_leave_state_to_screen_detection() {
         for (source, label, agent) in [
-            ("herdr:hermes", "hermes", Agent::Hermes),
-            ("herdr:qwen", "qwen", Agent::Qwen),
-            ("herdr:letta", "letta", Agent::Letta),
-            ("herdr:antigravity_cli", "agy", Agent::Antigravity),
+            ("apollo:hermes", "hermes", Agent::Hermes),
+            ("apollo:qwen", "qwen", Agent::Qwen),
+            ("apollo:letta", "letta", Agent::Letta),
+            ("apollo:antigravity_cli", "agy", Agent::Antigravity),
         ] {
             assert!(!full_lifecycle_hook_authority(source, label));
             assert!(session_identity_only_integration(source, label));
@@ -1700,7 +1700,7 @@ mod tests {
             ("bun", "/home/can/.bun/bin/omp"),
             (
                 "bun.exe",
-                r"C:\Users\herdr\AppData\Roaming\npm\node_modules\@oh-my-pi\pi-coding-agent\dist\cli.js",
+                r"C:\Users\apollo\AppData\Roaming\npm\node_modules\@oh-my-pi\pi-coding-agent\dist\cli.js",
             ),
         ] {
             let job = crate::platform::ForegroundJob {
@@ -1721,7 +1721,7 @@ mod tests {
                 "bun.exe",
                 &[
                     "bun.exe",
-                    r"C:\Users\herdr\AppData\Roaming\npm\node_modules\@oh-my-pi\pi-coding-agent\dist\setup.js",
+                    r"C:\Users\apollo\AppData\Roaming\npm\node_modules\@oh-my-pi\pi-coding-agent\dist\setup.js",
                 ],
             )],
         };
@@ -1737,7 +1737,7 @@ mod tests {
                 "node.exe",
                 &[
                     "node.exe",
-                    "C:\\Users\\herdr\\AppData\\Roaming\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js",
+                    "C:\\Users\\apollo\\AppData\\Roaming\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js",
                 ],
             )],
         };
@@ -1759,8 +1759,8 @@ mod tests {
                 123,
                 "node.exe",
                 &[
-                    r"C:\Users\herdr\AppData\Local\pi-node\current\node.exe",
-                    r"C:\Users\herdr\AppData\Local\pi-node\current/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+                    r"C:\Users\apollo\AppData\Local\pi-node\current\node.exe",
+                    r"C:\Users\apollo\AppData\Local\pi-node\current/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
                 ],
             )],
         };
@@ -1780,7 +1780,7 @@ mod tests {
                 "node.exe",
                 &[
                     "node.exe",
-                    "C:\\Users\\herdr\\AppData\\Roaming\\npm\\node_modules\\mastracode\\dist\\cli.js",
+                    "C:\\Users\\apollo\\AppData\\Roaming\\npm\\node_modules\\mastracode\\dist\\cli.js",
                 ],
             )],
         };
@@ -1814,8 +1814,8 @@ mod tests {
     #[test]
     fn identify_agent_in_job_ignores_non_cli_pi_package_scripts() {
         for script in [
-            r"C:\Users\herdr\AppData\Roaming\npm\node_modules\@earendil-works\pi-coding-agent\scripts\build.js",
-            r"C:\Users\herdr\AppData\Local\pi-node\current\node_modules\@earendil-works\pi-coding-agent\dist\bundle\update.js",
+            r"C:\Users\apollo\AppData\Roaming\npm\node_modules\@earendil-works\pi-coding-agent\scripts\build.js",
+            r"C:\Users\apollo\AppData\Local\pi-node\current\node_modules\@earendil-works\pi-coding-agent\dist\bundle\update.js",
             r"C:\workspace\dist\bundle\cli.js",
             r"C:\workspace\node_modules\other-package\dist\bundle\cli.js",
             r"C:\workspace\node_modules\@earendil-works\pi-coding-agent\dist\cli.exe",
@@ -1844,7 +1844,7 @@ mod tests {
                     "/D",
                     "/S",
                     "/C",
-                    "C:\\Users\\herdr\\AppData\\Roaming\\npm\\codex.cmd --model gpt-5",
+                    "C:\\Users\\apollo\\AppData\\Roaming\\npm\\codex.cmd --model gpt-5",
                 ],
             )],
         };
@@ -1866,7 +1866,7 @@ mod tests {
                     "powershell.exe",
                     "-NoProfile",
                     "-File",
-                    "C:\\Users\\herdr\\Documents\\PowerShell\\Scripts\\claude.ps1",
+                    "C:\\Users\\apollo\\Documents\\PowerShell\\Scripts\\claude.ps1",
                 ],
             )],
         };
@@ -1877,11 +1877,11 @@ mod tests {
         );
     }
 
-    // A plain shell pane launched with herdr's injected prompt integration
+    // A plain shell pane launched with apollo's injected prompt integration
     // must still classify as a shell, not an agent, even though its argv now
     // carries a -Command payload.
     #[test]
-    fn identify_agent_in_job_ignores_herdr_powershell_shell_integration_argv() {
+    fn identify_agent_in_job_ignores_apollo_powershell_shell_integration_argv() {
         let job = crate::platform::ForegroundJob {
             process_group_id: 123,
             processes: vec![foreground_process(

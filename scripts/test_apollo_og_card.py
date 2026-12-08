@@ -38,7 +38,7 @@ class OgCardSvgTests(unittest.TestCase):
     def test_title_and_tagline_use_theme_colors_and_generic_fonts(self):
         texts = {t.text: t for t in self.root.iter(f"{SVG_NS}text")}
         self.assertEqual(texts["Apollo TUI"].get("fill"), "#fabd2f")
-        tagline = texts["A tmux-style terminal workspace for herdr"]
+        tagline = texts["A tmux-style terminal workspace for apollo"]
         self.assertEqual(tagline.get("fill"), "#d5c4a1")
         for text in texts.values():
             self.assertEqual(

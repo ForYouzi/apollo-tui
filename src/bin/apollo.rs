@@ -1,2 +1,2 @@
-// The apollo bin shares herdr's crate root; see Cargo.toml [[bin]].
+// The apollo bin shares apollo's crate root; see Cargo.toml [[bin]].
 include!("../main.rs");

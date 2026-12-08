@@ -4,7 +4,7 @@
 
 ## 快捷键放在哪里
 
-apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[keys]` 表里。`keys.prefix` 未设置或无效时，前缀键是 `ctrl+b`。参考配置 [tests/fixtures/dot_configs_herdr.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_herdr.toml) 设置了 `prefix = "ctrl+q"`。
+快捷键放在 `~/.config/apollo/config.toml` 的 `[keys]` 表里。`keys.prefix` 未设置或无效时，前缀键是 `ctrl+b`。参考配置 [tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml) 设置了 `prefix = "ctrl+q"`。
 
 以下快捷键从 Apollo 0.1.1 起可用；早期的 `apollo-v0.1.0-preview.1` 尚不包含这些功能。可用 `apollo --version` 查看构建版本。
 
@@ -26,7 +26,7 @@ apollo 使用 herdr 的快捷键：它们放在 herdr 的 `config.toml` 的 `[ke
 
 按 `prefix+p` 可以按命令名称、分组或快捷键搜索。搜索词不分大小写，顺序不限。用 `Up` / `Down` 或 `Ctrl+p` / `Ctrl+n` 选择，按 `Enter` 或点击已显示的行来执行。`Esc` 先清除搜索词，搜索框为空时再按一次即可关闭面板。操作沿用原有的提示框和确认流程。最近使用的命令按端点和本次服务器启动分别保存。
 
-使用默认标签页快捷键时，Apollo 用 `prefix+Left` 切换到上一个标签页，用 `prefix+Right` 或 `prefix+n` 切换到下一个。重新绑定或禁用标签页快捷键时不会添加相应的方向键快捷键，已有的方向键绑定也不会被覆盖。原版 herdr 仍使用 `prefix+p` 切换到上一个标签页。可在 `[apollo.ui]` 中设置 `command_palette_key` 来更改或禁用命令面板快捷键。
+使用默认标签页快捷键时，Apollo 用 `prefix+Left` 切换到上一个标签页，用 `prefix+Right` 或 `prefix+n` 切换到下一个。重新绑定或禁用标签页快捷键时不会添加相应的方向键快捷键，已有的方向键绑定也不会被覆盖。可在 `[apollo.ui]` 中设置 `command_palette_key` 来更改或禁用命令面板快捷键。
 
 若 `prefix+a` 未被占用，可按此组合键，或在命令面板中选择 `Rename agent`，[重命名当前本机智能体](Usage-zh-CN#智能体名称)。通过 `rename_agent_key` 更改组合键；设为空字符串则只保留命令面板入口。
 

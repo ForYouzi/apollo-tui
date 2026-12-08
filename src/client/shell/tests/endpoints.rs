@@ -341,7 +341,7 @@ fn machine_badge_retries_and_reports_the_fresh_diagnostic() {
     assert!(notice.body.contains("Permission denied"));
     assert!(notice
         .title
-        .contains("herdr machine reconnect 0123456789abcdef0123456789abcdef"));
+        .contains("apollo machine reconnect 0123456789abcdef0123456789abcdef"));
     state.set_machine_diagnostic(&id, "a later background failure".into());
     state.report_machine_retry(&id);
     assert!(
@@ -373,12 +373,12 @@ fn active_retry_failure_preserves_diagnostic_and_presentation_freeze() {
         (
             ClientEndpointStatus::Attention,
             "Permission denied (keyboard-interactive)",
-            "herdr machine reconnect",
+            "apollo machine reconnect",
         ),
         (
             ClientEndpointStatus::Reconnecting,
             "connection refused",
-            "herdr machine status",
+            "apollo machine status",
         ),
     ] {
         for previous in [
@@ -3526,7 +3526,10 @@ fn rename_agent_server_error_keeps_text_and_late_results_do_not_capture_input_or
         matches!(shell.overlay.as_ref(), Some(ClientShellOverlay::Rename(_))),
         "palette did not open a prompt"
     );
-    for (input, msg) in [("BAD", "[a-z]"), ("taken", "already in use")] {
+    for (input, msg) in [
+        ("w1:p2", "Name cannot be a pane ID (e.g. w1:p2)"),
+        ("taken", "already in use"),
+    ] {
         shell.handle_input_bytes(b"\x03");
         let out = shell.handle_input_bytes(format!("{input}\r").as_bytes());
         assert!(out.actions.is_empty() && out.requests.is_empty());
@@ -3544,10 +3547,10 @@ fn rename_agent_server_error_keeps_text_and_late_results_do_not_capture_input_or
         };
         seq
     };
-    let first = submit(&mut shell, b"\x03private-name\r");
+    let first = submit(&mut shell, b"\x03Agent Hello\r");
     assert!(shell.finish_agent_rename(first, Err("startup pending".into())));
     assert!(
-        matches!(&shell.overlay,Some(ClientShellOverlay::Rename(p)) if p.input.as_str()=="private-name")
+        matches!(&shell.overlay,Some(ClientShellOverlay::Rename(p)) if p.input.as_str()=="Agent Hello")
     );
     assert!(frame_rows(&shell.compose(106, 30).unwrap())
         .iter()

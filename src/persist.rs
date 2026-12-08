@@ -1,6 +1,6 @@
 //! Session persistence — save/restore workspaces, layouts, and working directories.
 //!
-//! Stored at `~/.config/herdr/session.json`.
+//! Stored at `~/.config/apollo/session.json`.
 //! Optional pane screen history is stored separately at `session-history.json`.
 //! Installed plugins are persisted separately at `plugins.json`.
 
@@ -11,12 +11,16 @@ mod snapshot;
 mod writer;
 
 pub use self::io::{clear_history, load, load_history};
+#[cfg(test)]
 pub use self::restore::restore;
-pub(crate) use self::restore::restored_worktree_space_membership;
+pub(crate) use self::restore::{restore_with_detached, restored_worktree_space_membership};
 #[cfg(unix)]
-pub use self::restore::{handoff_pane_aliases, restore_handoff};
+pub(crate) use self::restore::{handoff_pane_aliases_with_detached, restore_handoff_with_detached};
+#[cfg(test)]
+pub use self::snapshot::capture;
+pub(crate) use self::snapshot::{capture_history_with_detached, capture_with_detached};
 pub use self::snapshot::{
-    capture, capture_history, DirectionSnapshot, LayoutSnapshot, SessionHistorySnapshot,
-    SessionSnapshot, TabSnapshot, WorkspaceSnapshot,
+    DirectionSnapshot, LayoutSnapshot, SessionHistorySnapshot, SessionSnapshot, TabSnapshot,
+    WorkspaceSnapshot,
 };
 pub(crate) use self::writer::SessionWriter;

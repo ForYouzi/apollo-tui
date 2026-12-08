@@ -4,7 +4,7 @@ mod bindings;
 pub(crate) use bindings::command;
 
 pub(super) fn run_tab_command(args: &[String]) -> std::io::Result<i32> {
-    super::run_json_request(bindings::request(args))
+    super::run_request(bindings::request_options(args))
 }
 
 #[cfg(test)]

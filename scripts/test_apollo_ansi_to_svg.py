@@ -85,6 +85,18 @@ class SvgTest(unittest.TestCase):
         self.assertEqual(len(xs), 4)
         self.assertAlmostEqual(xs[1] - xs[0], self.m.CELL_W, places=2)
 
+    def test_dim_and_italic_resets_do_not_leak_into_the_workspace(self) -> None:
+        root = self.render("\x1b[1mName\x1b[22;2;3mTask\x1b[22mAge\x1b[23mWorkspace")
+        spans = list(root.iter(f"{SVG_NS}tspan"))
+        self.assertEqual([s.text for s in spans], ["Name", "Task", "Age", "Workspace"])
+        self.assertEqual(spans[0].get("font-weight"), "bold")
+        self.assertIsNone(spans[1].get("font-weight"))
+        self.assertEqual(spans[1].get("font-style"), "italic")
+        self.assertTrue(0 < float(spans[1].get("fill-opacity")) < 1)
+        self.assertEqual(spans[2].get("font-style"), "italic")
+        self.assertIsNone(spans[2].get("fill-opacity"))
+        self.assertIsNone(spans[3].get("font-style"))
+
     def test_cell_width_is_the_fira_code_advance(self) -> None:
         # rsvg-convert ignores per-character x lists and lays a run out at the
         # font's own advance, so the grid's cell must be FiraCode's advance

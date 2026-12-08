@@ -2408,8 +2408,21 @@ fn apollo_tree_render_scale_profile() {
                 surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buf, None, &[]);
                 state.set_pane_surface(surface.clone());
                 let first = state.compose(106, 30).expect("initial frame");
+                // The tab itself can also be named worker-0. Measure only sidebar cells.
+                let sidebar = state.layout(106, 30).sidebar;
+                assert_eq!(sidebar.is_empty(), hidden);
                 assert_eq!(
-                    frame_rows(&first).iter().any(|r| r.contains("worker-0")),
+                    frame_rows(&first)
+                        .iter()
+                        .skip(usize::from(sidebar.y))
+                        .take(usize::from(sidebar.height))
+                        .any(|line| {
+                            line.chars()
+                                .skip(usize::from(sidebar.x))
+                                .take(usize::from(sidebar.width))
+                                .collect::<String>()
+                                .contains("worker-0")
+                        }),
                     !hidden
                 );
                 for update in [false, true] {

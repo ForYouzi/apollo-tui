@@ -775,10 +775,10 @@ mod tests {
 
     #[test]
     fn prose_words_are_not_candidates() {
-        let found = names("Building target for release in 12:34 with herdr v0.9.5 1.2.3");
+        let found = names("Building target for release in 12:34 with apollo v0.9.5 1.2.3");
         assert_eq!(
             found,
-            vec!["Building target for release in 12:34 with herdr v0.9.5 1.2.3"]
+            vec!["Building target for release in 12:34 with apollo v0.9.5 1.2.3"]
         );
         let found = names("mail me@example.com or run -rw-r--r-- now");
         assert!(!found

@@ -258,3 +258,46 @@ pub struct AgentSessionInfo {
     pub kind: crate::agent_resume::AgentSessionRefKind,
     pub value: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DetachedAgentInfo {
+    pub terminal_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub agent_status: String,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_tab_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_pane_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<AgentSessionInfo>,
+    pub detached_at_unix_ms: u64,
+}
+
+cli_params! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct AgentReattachParams => AgentReattachProjection {
+        pub target: String => Field::new(String::new()).input(bindings::target()),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub workspace_id: Option<String> => Field::new(None).input(bindings::reattach_workspace()),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub tab_id: Option<String> => Field::new(None).input(bindings::reattach_tab()),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub tab_label: Option<String> => Field::new(None).input(bindings::optional_text("label", "LABEL")),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub split: Option<super::common::SplitDirection> => Field::new(None).input(bindings::reattach_split()),
+        #[serde(default = "super::common::default_true")]
+        pub focus: bool => Field::new(true)
+            .input(bindings::boolean("focus", true))
+            .input(bindings::boolean("no-focus", false)),
+    }
+}

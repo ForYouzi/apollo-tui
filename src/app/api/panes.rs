@@ -1551,12 +1551,41 @@ impl App {
         )
     }
 
+    fn resolve_hook_pane_target(
+        &self,
+        raw_id: &str,
+    ) -> Option<(Option<usize>, crate::layout::PaneId, crate::terminal::TerminalId)> {
+        if let Some((ws_idx, pane_id)) = self.parse_pane_id(raw_id) {
+            let terminal_id = self
+                .state
+                .workspaces
+                .get(ws_idx)?
+                .pane_state(pane_id)?
+                .attached_terminal_id
+                .clone();
+            return Some((Some(ws_idx), pane_id, terminal_id));
+        }
+        self.state
+            .detached_terminals
+            .iter()
+            .find(|detached| {
+                detached.origin_public_pane_id.as_deref() == Some(raw_id)
+                    || detached
+                        .origin_public_pane_id_aliases
+                        .iter()
+                        .any(|alias| alias == raw_id)
+                    || detached.terminal_id.as_str() == raw_id
+            })
+            .map(|detached| (None, detached.pane_id, detached.terminal_id.clone()))
+    }
+
     pub(super) fn handle_pane_report_agent(
         &mut self,
         id: String,
         params: PaneReportAgentParams,
     ) -> String {
-        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+        let Some((_ws_idx, pane_id, terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
+        else {
             return pane_not_found(id, &params.pane_id);
         };
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
@@ -1566,7 +1595,9 @@ impl App {
             return encode_error(id, "invalid_resume_argv", message);
         }
         let report_is_newer = self
-            .pane_terminal(ws_idx, pane_id)
+            .state
+            .terminals
+            .get(&terminal_id)
             .is_some_and(|terminal| terminal.hook_report_is_newer(&params.source, params.seq));
         let session_ref = crate::agent_resume::session_ref_from_report(
             &params.source,
@@ -1583,11 +1614,11 @@ impl App {
             message: params.message,
             seq: params.seq,
         });
-        let applied =
-            report_is_newer && self.session_report_applied(ws_idx, pane_id, session_ref.as_ref());
+        let applied = report_is_newer
+            && self.session_report_applied_for_terminal(&terminal_id, session_ref.as_ref());
         self.report_agent_resume(
             id,
-            ws_idx,
+            &terminal_id,
             pane_id,
             params.source,
             agent_label,
@@ -1601,7 +1632,8 @@ impl App {
         id: String,
         params: PaneReportAgentSessionParams,
     ) -> String {
-        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+        let Some((_ws_idx, pane_id, terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
+        else {
             return pane_not_found(id, &params.pane_id);
         };
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
@@ -1611,7 +1643,9 @@ impl App {
             return encode_error(id, "invalid_resume_argv", message);
         }
         let report_is_newer = self
-            .pane_terminal(ws_idx, pane_id)
+            .state
+            .terminals
+            .get(&terminal_id)
             .is_some_and(|terminal| terminal.hook_report_is_newer(&params.source, params.seq));
         let session_ref = crate::agent_resume::session_ref_from_report(
             &params.source,
@@ -1629,11 +1663,11 @@ impl App {
                 params.session_start_source,
             ),
         });
-        let applied =
-            report_is_newer && self.session_report_applied(ws_idx, pane_id, session_ref.as_ref());
+        let applied = report_is_newer
+            && self.session_report_applied_for_terminal(&terminal_id, session_ref.as_ref());
         self.report_agent_resume(
             id,
-            ws_idx,
+            &terminal_id,
             pane_id,
             params.source,
             agent_label,
@@ -1643,32 +1677,24 @@ impl App {
     }
 
     /// A resume command belongs to the session it was reported with, so it is
-    /// kept only when Herdr accepted that session.
-    fn session_report_applied(
+    /// kept only when Apollo accepted that session.
+    fn session_report_applied_for_terminal(
         &self,
-        ws_idx: usize,
-        pane_id: crate::layout::PaneId,
+        terminal_id: &crate::terminal::TerminalId,
         session_ref: Option<&crate::agent_resume::AgentSessionRef>,
     ) -> bool {
         session_ref.is_none_or(|session_ref| {
-            self.pane_terminal(ws_idx, pane_id)
+            self.state
+                .terminals
+                .get(terminal_id)
                 .is_some_and(|terminal| terminal.session_ref_is_current(session_ref))
         })
-    }
-
-    fn pane_terminal(
-        &self,
-        ws_idx: usize,
-        pane_id: crate::layout::PaneId,
-    ) -> Option<&crate::terminal::TerminalState> {
-        let pane = self.state.workspaces.get(ws_idx)?.pane_state(pane_id)?;
-        self.state.terminals.get(&pane.attached_terminal_id)
     }
 
     fn report_agent_resume(
         &mut self,
         id: String,
-        ws_idx: usize,
+        terminal_id: &crate::terminal::TerminalId,
         pane_id: crate::layout::PaneId,
         source: String,
         agent_label: String,
@@ -1679,7 +1705,9 @@ impl App {
             return encode_success(id, ResponseResult::Ok {});
         };
         let can_record = self
-            .pane_terminal(ws_idx, pane_id)
+            .state
+            .terminals
+            .get(terminal_id)
             .is_some_and(|terminal| terminal.can_record_reported_resume(&source, &agent_label));
         if !can_record {
             return encode_error(
@@ -1703,7 +1731,8 @@ impl App {
         id: String,
         params: PaneReportMetadataParams,
     ) -> String {
-        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+        let Some((ws_idx, pane_id, terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
+        else {
             return pane_not_found(id, &params.pane_id);
         };
         let agent_label = match params.agent.as_deref() {
@@ -1781,15 +1810,6 @@ impl App {
             || params.clear_title
             || params.clear_display_agent
             || params.clear_state_labels;
-        let Some(terminal_id) = self
-            .state
-            .workspaces
-            .get(ws_idx)
-            .and_then(|workspace| workspace.pane_state(pane_id))
-            .map(|pane| pane.attached_terminal_id.clone())
-        else {
-            return pane_not_found(id, &params.pane_id);
-        };
         let Some(terminal) = self.state.terminals.get_mut(&terminal_id) else {
             return pane_not_found(id, &params.pane_id);
         };
@@ -1864,7 +1884,9 @@ impl App {
         }
         if token_changed {
             self.sync_agent_metadata_deadline();
-            self.emit_pane_updated(ws_idx, pane_id);
+            if let Some(ws_idx) = ws_idx {
+                self.emit_pane_updated(ws_idx, pane_id);
+            }
         }
 
         encode_success(id, ResponseResult::Ok {})
@@ -1875,7 +1897,8 @@ impl App {
         id: String,
         params: PaneClearAgentAuthorityParams,
     ) -> String {
-        let Some((_ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+        let Some((_ws_idx, pane_id, _terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
+        else {
             return pane_not_found(id, &params.pane_id);
         };
         self.handle_internal_event(crate::events::AppEvent::HookAuthorityCleared {
@@ -1892,7 +1915,8 @@ impl App {
         id: String,
         params: PaneReleaseAgentParams,
     ) -> String {
-        let Some((_ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+        let Some((_ws_idx, pane_id, _terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
+        else {
             return pane_not_found(id, &params.pane_id);
         };
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
@@ -3038,9 +3062,9 @@ mod tests {
         app.state.ensure_test_terminals();
         app.state.workspaces[0].worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
             key: "repo-key".into(),
-            label: "herdr".into(),
-            repo_root: "/repo/herdr".into(),
-            checkout_path: "/repo/herdr-issue".into(),
+            label: "apollo".into(),
+            repo_root: "/repo/apollo".into(),
+            checkout_path: "/repo/apollo-issue".into(),
             is_linked_worktree: true,
         });
         app
@@ -3056,7 +3080,7 @@ mod tests {
                         .or_insert_with(|| {
                             crate::terminal::TerminalState::new(
                                 pane.attached_terminal_id.clone(),
-                                std::path::PathBuf::from("/herdr-test"),
+                                std::path::PathBuf::from("/apollo-test"),
                             )
                         });
                 }
@@ -4570,7 +4594,7 @@ mod tests {
         let _: SuccessResponse = serde_json::from_str(&response).unwrap();
 
         let mut official = metadata_params(pane_id.clone());
-        official.source = "herdr:pi".into();
+        official.source = "apollo:pi".into();
         official.seq = Some(200);
         let response = app.handle_pane_report_metadata("official".into(), official);
         let _: SuccessResponse = serde_json::from_str(&response).unwrap();
@@ -4578,7 +4602,7 @@ mod tests {
         let terminal = &app.state.terminals[&terminal_id];
         assert!(terminal.metadata_report_sequence_is_fresh("custom:pi-metadata", Some(1)));
         assert!(terminal.metadata_report_sequence_is_fresh("custom:pi-tokens", Some(1)));
-        assert!(terminal.metadata_report_sequence_is_fresh("herdr:pi", Some(1)));
+        assert!(terminal.metadata_report_sequence_is_fresh("apollo:pi", Some(1)));
 
         app.state
             .terminals
@@ -4668,7 +4692,7 @@ mod tests {
     fn pane_report_metadata_rejects_invalid_applies_to_source() {
         let (mut app, pane_id) = app_with_test_workspace();
         let mut params = metadata_params(pane_id);
-        params.applies_to_source = Some("herdr source".into());
+        params.applies_to_source = Some("apollo source".into());
 
         let response = app.handle_pane_report_metadata("req".into(), params);
 

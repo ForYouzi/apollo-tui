@@ -485,7 +485,7 @@ pub(crate) fn create_remote_ssh_config_dir(control_socket_name: &str) -> std::io
     let mut path_fits = false;
     for base in bases {
         for attempt in 0..100 {
-            let dir = base.join(format!("herdr-ssh-{}-{attempt}", std::process::id()));
+            let dir = base.join(format!("apollo-ssh-{}-{attempt}", std::process::id()));
             if !fits_unix_socket_path(&dir.join(control_socket_name)) {
                 continue;
             }
@@ -505,7 +505,7 @@ pub(crate) fn create_remote_ssh_config_dir(control_socket_name: &str) -> std::io
         return Err(err);
     }
     let message = if path_fits {
-        "failed to create private herdr ssh config directory"
+        "failed to create private apollo ssh config directory"
     } else {
         "SSH control socket path exceeds the Unix socket length limit"
     };
@@ -529,16 +529,6 @@ pub(crate) fn create_remote_ssh_config_file(path: &Path) -> std::io::Result<std:
         .open(path)
 }
 
-pub(crate) fn create_remote_private_dir(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-
-    std::fs::DirBuilder::new().mode(0o700).create(path)
-}
-
-pub(crate) fn remote_private_temp_base() -> PathBuf {
-    std::env::temp_dir()
-}
-
 pub(crate) fn remote_bridge_endpoint_path(readable_name: &str, short_name: &str) -> PathBuf {
     let tmp = std::env::temp_dir();
     let readable = tmp.join(readable_name);
@@ -553,7 +543,7 @@ pub(crate) fn remote_bridge_endpoint_path(readable_name: &str, short_name: &str)
 }
 
 pub(crate) fn remote_reattach_program(program: &str) -> String {
-    shell_quote(if program.is_empty() { "herdr" } else { program })
+    shell_quote(if program.is_empty() { "apollo" } else { program })
 }
 
 pub(crate) fn remote_reattach_argument(value: &str) -> String {

@@ -3,7 +3,7 @@
     python3 -I scripts/apollo-ansi-to-svg.py <in.ansi> <out.svg> [--underline-links]
 
 Reads SGR (truecolour 38;2/48;2, 256 colours, the 16 basic colours, bold,
-reverse, reset) and OSC 8 hyperlinks. Each row becomes background rects plus
+dim, italic, reverse, reset) and OSC 8 hyperlinks. Each row becomes background rects plus
 one <tspan> per run of equal style, with every character placed on its cell
 column, so a missing glyph can never shift the grid. The Powerline triangles
 (U+E0B8/E0BA/E0BC/E0BE) and light box-drawing lines are drawn as shapes so
@@ -59,6 +59,8 @@ class Style:
     fg: str | None = None
     bg: str | None = None
     bold: bool = False
+    dim: bool = False
+    italic: bool = False
     reverse: bool = False
 
 
@@ -69,6 +71,8 @@ class Cell:
     fg: str | None
     bg: str | None
     bold: bool
+    dim: bool
+    italic: bool
     link: bool
 
 
@@ -120,8 +124,14 @@ def apply_sgr(style: Style, params: str) -> Style:
             style = Style()
         elif code == 1:
             style = replace(style, bold=True)
+        elif code == 2:
+            style = replace(style, dim=True)
+        elif code == 3:
+            style = replace(style, italic=True)
         elif code == 22:
-            style = replace(style, bold=False)
+            style = replace(style, bold=False, dim=False)
+        elif code == 23:
+            style = replace(style, italic=False)
         elif code == 7:
             style = replace(style, reverse=True)
         elif code == 27:
@@ -184,7 +194,7 @@ def parse_line(text: str) -> list[Cell]:
         fg, bg = style.fg, style.bg
         if style.reverse:
             fg, bg = bg or DEFAULT_BG, fg or DEFAULT_FG
-        cells.append(Cell(ch, col, fg, bg, style.bold, link))
+        cells.append(Cell(ch, col, fg, bg, style.bold, style.dim, style.italic, link))
         col += width
         i += 1
     return cells
@@ -283,6 +293,10 @@ def render_svg(lines: list[str], underline_links: bool = False) -> str:
                     attrs += ' font-family="Symbols Nerd Font Mono"'
                 if run[0].bold:
                     attrs += ' font-weight="bold"'
+                if run[0].dim:
+                    attrs += ' fill-opacity="0.65"'
+                if run[0].italic:
+                    attrs += ' font-style="italic"'
                 spans.append(f"<tspan {attrs}>{escape(''.join(c.char for c in run))}</tspan>")
             run.clear()
 
@@ -298,7 +312,7 @@ def render_svg(lines: list[str], underline_links: bool = False) -> str:
                 run.append(cell)
                 flush()
                 continue
-            if run and (cell.fg, cell.bold) != (run[0].fg, run[0].bold):
+            if run and (cell.fg, cell.bold, cell.dim, cell.italic) != (run[0].fg, run[0].bold, run[0].dim, run[0].italic):
                 flush()
             run.append(cell)
         flush()

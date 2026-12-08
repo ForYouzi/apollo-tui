@@ -4,12 +4,18 @@ use crate::{api::schema::AgentStatus, config::AgentPanelSortConfig};
 use std::time::Instant;
 use tree_age::{Age, Ages};
 
+#[path = "roster.rs"]
+mod roster;
+pub(super) use roster::{Roster, RosterEntry};
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TreeId {
     pub(super) target: ClientNavigatorTarget,
     boot: Option<String>,
     pub(super) generation: Option<u64>,
     online: bool,
+    plain: bool,
+    pub(super) detached: bool,
     // Pane IDs alone cannot distinguish a moved agent from its previously displayed row.
     parent: Option<Box<(String, String)>>,
 }
@@ -21,17 +27,34 @@ impl TreeId {
             generation: e.snapshot_generation,
             online: e.status == ClientEndpointStatus::Online,
             parent: None,
+            plain: false,
+            detached: false,
         }
     }
-    fn agent(e: &ClientShellEndpoint, a: &crate::protocol::ClientShellAgent) -> Self {
+    pub(super) fn detached_agent(e: &ClientShellEndpoint, terminal_id: &str) -> Self {
         let mut id = Self::new(
             e,
             ClientNavigatorTarget::Pane {
                 endpoint_id: e.endpoint_id.clone(),
-                pane_id: a.pane_id.clone(),
+                pane_id: terminal_id.into(),
             },
         );
-        id.parent = Some(Box::new((a.workspace_id.clone(), a.tab_id.clone())));
+        id.detached = true;
+        id
+    }
+    fn agent(e: &ClientShellEndpoint, a: &crate::protocol::ClientShellAgent) -> Self {
+        Self::pane(e, &a.pane_id, &a.workspace_id, &a.tab_id, false)
+    }
+    fn pane(e: &ClientShellEndpoint, pane: &str, workspace: &str, tab: &str, plain: bool) -> Self {
+        let mut id = Self::new(
+            e,
+            ClientNavigatorTarget::Pane {
+                endpoint_id: e.endpoint_id.clone(),
+                pane_id: pane.into(),
+            },
+        );
+        id.parent = Some(Box::new((workspace.into(), tab.into())));
+        id.plain = plain;
         id
     }
     fn current_endpoint<'a>(&self, s: &'a ClientShellState) -> Option<&'a ClientShellEndpoint> {
@@ -75,6 +98,23 @@ impl TreeId {
         if matches!(self.target, ClientNavigatorTarget::Machine { .. }) {
             return true;
         }
+        if self.detached {
+            let ClientNavigatorTarget::Pane {
+                pane_id: terminal_id,
+                ..
+            } = &self.target
+            else {
+                return false;
+            };
+            return self.online
+                && self.generation.is_some()
+                && endpoint.facts.as_deref().is_some_and(|facts| {
+                    facts
+                        .detached_agents
+                        .iter()
+                        .any(|agent| agent.terminal_id == *terminal_id)
+                });
+        }
         let Some(s) = endpoint
             .snapshot
             .as_deref()
@@ -90,11 +130,16 @@ impl TreeId {
                 let Some((workspace, tab)) = self.parent.as_deref() else {
                     return false;
                 };
-                workspace_unique(workspace)
+                let mut agents = s.agents.iter().filter(|a| a.pane_id == *pane_id);
+                let same_kind = if self.plain {
+                    agents.next().is_none()
+                } else {
+                    unique(agents).is_some_and(|a| a.workspace_id == *workspace && a.tab_id == *tab)
+                };
+                same_kind
+                    && workspace_unique(workspace)
                     && unique(s.tabs.iter().filter(|t| t.tab_id == *tab))
                         .is_some_and(|t| t.workspace_id == *workspace)
-                    && unique(s.agents.iter().filter(|a| a.pane_id == *pane_id))
-                        .is_some_and(|a| a.workspace_id == *workspace && a.tab_id == *tab)
                     && unique(s.panes.iter().filter(|p| p.pane_id == *pane_id))
                         .is_some_and(|p| p.workspace_id == *workspace && p.tab_id == *tab)
             }
@@ -128,10 +173,12 @@ pub(super) enum RowKind {
     },
     Agent {
         guide: BranchGuide,
-        cli: Option<crate::detect::Agent>,
-        workspace: String,
+
         detail: String,
         age: Option<Age>,
+    },
+    DetachedAgent {
+        terminal_id: String,
     },
 }
 pub(super) struct TreeRow {
@@ -144,12 +191,11 @@ pub(super) struct TreeRow {
     pub(super) folded: Option<bool>,
 }
 pub(super) struct FocusPane {
-    pub id: Option<TreeId>,
+    pub id: TreeId,
     pub name: String,
     pub task: String,
     pub workspace_label: String,
     pub cli: Option<crate::detect::Agent>,
-    pub workspace: TreeId,
     pub status: Option<AgentStatus>,
     pub age: Option<Age>,
 }
@@ -196,22 +242,49 @@ impl FocusPane {
             })
             .unwrap_or(&tab.label);
         Some(Self {
-            id: agent.map(|a| TreeId::agent(endpoint, a)),
+            id: TreeId::pane(
+                endpoint,
+                pane_id,
+                &ws.workspace_id,
+                &tab.tab_id,
+                agent.is_none(),
+            ),
             name: name.into(),
             task: detail.into(),
             workspace_label: ws.label.clone(),
             cli: agent.and_then(cli_kind),
-            workspace: TreeId::new(
-                endpoint,
-                ClientNavigatorTarget::Workspace {
-                    endpoint_id: endpoint.endpoint_id.clone(),
-                    workspace_id: ws.workspace_id.clone(),
-                },
-            ),
             status: agent.map(|a| a.agent_status),
             age: agent.and_then(|_| tree.age(&endpoint.endpoint_id, pane_id)),
         })
     }
+}
+
+fn parse_detached_status(status: &str) -> AgentStatus {
+    match status {
+        "idle" => AgentStatus::Idle,
+        "working" => AgentStatus::Working,
+        "blocked" => AgentStatus::Blocked,
+        "done" => AgentStatus::Done,
+        _ => AgentStatus::Unknown,
+    }
+}
+
+fn detached_agent_label(a: &crate::api::schema::DetachedAgentInfo) -> &str {
+    [
+        a.name.as_deref(),
+        a.display_agent.as_deref(),
+        a.agent.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|v| !v.trim().is_empty())
+    .unwrap_or(&a.terminal_id)
+}
+
+fn detached_cli_kind(a: &crate::api::schema::DetachedAgentInfo) -> Option<crate::detect::Agent> {
+    let label = a.agent.as_deref()?;
+    crate::detect::parse_canonical_agent_label(label)
+        .or_else(|| crate::detect::parse_agent_label(label))
 }
 
 fn cli_kind(a: &crate::protocol::ClientShellAgent) -> Option<crate::detect::Agent> {
@@ -239,11 +312,10 @@ pub(super) struct Tree {
     heights: Vec<u16>,
     compact_heights: Vec<u16>,
     pub focus: Option<FocusPane>,
-    pub other_count: usize,
     pub workspace_only: bool,
-    pub scoped_summary: Option<(usize, AgentStatus)>,
-    pub index: Vec<usize>,
-    index_heights: Vec<u16>,
+    pub(super) pin: Option<WorkspaceNavigationTarget>,
+    pub(super) pending_pin: Option<workspace_pin::PendingPin>,
+    pub roster: Roster,
     pub(super) index_preview: Option<TreeId>,
     pub(super) selected: Option<TreeId>,
     pub(super) retired_at: Option<usize>,
@@ -268,7 +340,7 @@ impl Tree {
         if !index {
             return self.heights(width);
         }
-        &self.index_heights
+        &self.roster.heights
     }
     pub(super) fn age(&self, id: &ClientEndpointId, pane: &str) -> Option<Age> {
         self.times.get(id)?.get(pane)
@@ -313,22 +385,28 @@ impl ClientShellState {
             .iter()
             .find(|e| e.endpoint_id == self.active_endpoint_id);
         let focus = active.and_then(|e| FocusPane::from_endpoint(e, &self.tree));
-        let scope = active
-            .filter(|_| self.tree.workspace_only)
-            .filter(|e| e.status == ClientEndpointStatus::Online)
+        let pin = self.tree.pin.as_ref();
+        let scoped_endpoint = pin.map_or(&self.active_endpoint_id, |p| &p.endpoint_id);
+        let workspace_only = self.tree.workspace_only || pin.is_some();
+        let scope = self
+            .endpoints
+            .iter()
+            .find(|e| {
+                &e.endpoint_id == scoped_endpoint
+                    && workspace_only
+                    && e.status == ClientEndpointStatus::Online
+            })
             .and_then(|e| {
                 let s = e.snapshot.as_deref()?;
-                let id = s.focused_workspace_id.as_deref()?;
+                let id = pin
+                    .map(|p| p.workspace_id.as_str())
+                    .or(s.focused_workspace_id.as_deref())?;
                 unique(s.workspaces.iter().filter(|w| w.workspace_id == id))
             });
-        let workspace_only = self.tree.workspace_only;
         let in_scope = |endpoint: &ClientEndpointId, ws: &str| {
             !workspace_only
-                || (endpoint == &self.active_endpoint_id
-                    && scope.is_some_and(|w| w.workspace_id == ws))
+                || (endpoint == scoped_endpoint && scope.is_some_and(|w| w.workspace_id == ws))
         };
-        let mut other_count = 0;
-        let mut scoped_summary = (0, AgentStatus::Unknown);
         let view = aggregate_navigation::active_agent_view(active);
         let server_sorted = matches!(view,Some(Ok(Some(v))) if !v.sort.is_empty());
         let legacy = !matches!(view, Some(Ok(_)));
@@ -347,25 +425,23 @@ impl ClientShellState {
         let mut orphans = HashMap::<usize, Vec<_>>::new();
         // Request server order first. A local priority sort must not reorder a legacy
         // endpoint's explicit agent_order, nor move agents outside their workspace.
-        for row in aggregate_navigation::aggregate_agent_rows(
+        let agent_rows = aggregate_navigation::aggregate_agent_rows(
             &self.endpoints,
             &self.active_endpoint_id,
             AgentPanelSortConfig::Spaces,
-        ) {
+        );
+        let mut roster = Roster::project(
+            &self.endpoints,
+            &agent_rows,
+            &self.tree,
+            focus.as_ref(),
+            in_scope,
+            &self.active_endpoint_id,
+            workspace_only,
+        );
+        for row in agent_rows {
             if row.endpoint.stale() {
                 continue;
-            }
-            let is_focus = row.endpoint.endpoint_id == &self.active_endpoint_id
-                && focus.as_ref().and_then(|p| p.id.as_ref()).is_some()
-                && row.endpoint.snapshot.focused_pane_id.as_deref() == Some(&row.agent.pane_id);
-            if in_scope(row.endpoint.endpoint_id, &row.agent.workspace_id) {
-                other_count += usize::from(!is_focus);
-                if workspace_only {
-                    scoped_summary.0 += 1;
-                    if status_priority(row.agent.agent_status) > status_priority(scoped_summary.1) {
-                        scoped_summary.1 = row.agent.agent_status;
-                    }
-                }
             }
             let (count, highest) = &mut machine_totals[row.endpoint.endpoint_index];
             *count += 1;
@@ -403,6 +479,7 @@ impl ClientShellState {
             }
         }
         let empty = HashSet::new();
+        let mut collapsed_roster = HashSet::new();
         let mut rows = Vec::new();
         let mut heights = Vec::new();
         let mut compact_heights = Vec::new();
@@ -465,8 +542,7 @@ impl ClientShellState {
                     folded: None,
                     kind: RowKind::Agent {
                         guide: BranchGuide::Unattached,
-                        cli: cli_kind(agent),
-                        workspace: "missing workspace".into(),
+
                         detail: "missing workspace".into(),
                         age: None,
                     },
@@ -499,6 +575,9 @@ impl ClientShellState {
             }
             for entry in render::workspace_entries(s, groups) {
                 let w = &s.workspaces[entry.index];
+                if pin.is_some_and(|p| !p.matches(id, &w.workspace_id)) {
+                    continue;
+                }
                 let depth = u16::from(header) + u16::from(entry.indented);
                 let target = TreeId::new(
                     e,
@@ -559,6 +638,9 @@ impl ClientShellState {
                         let _ = write!(git, " ↓{behind}");
                     }
                 }
+                if fold || parent_folded {
+                    collapsed_roster.insert(target.clone());
+                }
                 rows.push(TreeRow {
                     id: target,
                     label: label.into(),
@@ -599,13 +681,12 @@ impl ClientShellState {
                         status: a.agent_status,
                         folded: None,
                         kind: RowKind::Agent {
-                            cli: cli_kind(a),
                             guide: if child + 1 == child_count {
                                 BranchGuide::Last
                             } else {
                                 BranchGuide::Sibling
                             },
-                            workspace: label.into(),
+
                             detail: detail.into(),
                             age: self.tree.age(id, &a.pane_id),
                         },
@@ -614,12 +695,45 @@ impl ClientShellState {
                     compact_heights.push(1);
                 }
             }
+            if let Some(facts) = e.facts.as_deref() {
+                for detached in &facts.detached_agents {
+                    if pin.is_some_and(|p| {
+                        !detached
+                            .origin_workspace_id
+                            .as_deref()
+                            .is_some_and(|ws_id| p.matches(id, ws_id))
+                    }) {
+                        continue;
+                    }
+                    rows.push(TreeRow {
+                        id: TreeId::detached_agent(e, &detached.terminal_id),
+                        label: detached_agent_label(detached).into(),
+                        depth: u16::from(header),
+                        focused: false,
+                        status: parse_detached_status(&detached.agent_status),
+                        folded: None,
+                        kind: RowKind::DetachedAgent {
+                            terminal_id: detached.terminal_id.clone(),
+                        },
+                    });
+                    heights.push(1);
+                    compact_heights.push(1);
+                }
+            }
         }
-        let scoped_group = scope
-            .and_then(|w| w.worktree.as_ref())
-            .filter(|wt| wt.is_linked_worktree)
-            .map(|wt| wt.key.clone());
-        let scope = scope.map(|w| w.workspace_id.clone());
+        // A collapsed machine remains reachable from the notebook. Reuse its
+        // checked identity, badge and status row instead of a second renderer.
+        roster.add_fold_controls(
+            &rows,
+            &heights,
+            scoped_endpoint,
+            scope.map(|w| w.workspace_id.as_str()),
+            scope
+                .and_then(|w| w.worktree.as_ref())
+                .map(|g| g.key.as_str()),
+            workspace_only,
+            &collapsed_roster,
+        );
         if self.tree_selecting() && self.tree.retired_at.is_none() {
             if let Some(id) = &self.tree.selected {
                 if !rows.iter().any(|r| &r.id == id) {
@@ -630,51 +744,12 @@ impl ClientShellState {
             }
         }
         self.tree.focus = focus;
-        self.tree.other_count = other_count;
-        self.tree.index.clear();
-        self.tree.index_heights.clear();
-        self.tree.scoped_summary = workspace_only.then_some(scoped_summary);
-        for (i, row) in rows.iter().enumerate() {
-            if self.tree.focus.as_ref().and_then(|f| f.id.as_ref()) == Some(&row.id) {
-                continue;
-            }
-            if matches!(row.kind, RowKind::Workspace { .. }) && row.folded != Some(true) {
-                continue;
-            }
-            if workspace_only {
-                let relevant = match &row.id.target {
-                    ClientNavigatorTarget::Machine { .. } => row.folded != Some(false),
-                    ClientNavigatorTarget::Workspace { workspace_id, .. } => {
-                        Some(workspace_id) == scope.as_ref()
-                            || matches!(&row.kind, RowKind::Workspace { group: Some(key), .. } if Some(key) == scoped_group.as_ref())
-                    }
-                    ClientNavigatorTarget::Pane { .. } => row
-                        .id
-                        .parent
-                        .as_ref()
-                        .is_some_and(|p| Some(&p.0) == scope.as_ref()),
-                };
-                if row.id.target.endpoint() != &self.active_endpoint_id || !relevant {
-                    continue;
-                }
-            }
-            self.tree.index.push(i);
-            self.tree
-                .index_heights
-                .push(if matches!(row.kind, RowKind::Agent { .. }) {
-                    3
-                } else {
-                    heights[i]
-                });
-        }
-        if self
-            .tree
-            .index_preview
-            .as_ref()
-            .is_some_and(|id| !self.tree.index.iter().any(|&i| &rows[i].id == id))
-        {
+        if self.tree.index_preview.as_ref().is_some_and(|id| {
+            self.tree.focus.as_ref().is_some_and(|f| f.id == *id) || roster.position(id).is_none()
+        }) {
             self.tree.index_preview = None;
         }
+        self.tree.roster = roster;
         self.tree.rows = rows;
         self.tree.heights = heights;
         self.tree.compact_heights = compact_heights;

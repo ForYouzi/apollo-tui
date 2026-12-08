@@ -1,17 +1,24 @@
 use clap::{ArgGroup, ArgMatches, Command};
 
 use crate::api::schema::agents::{
-    AgentPromptProjection, AgentPromptWaitProjection, AgentReadProjection, AgentRenameProjection,
-    AgentSendKeysProjection, AgentStartProjection, AgentWaitProjection,
+    AgentPromptProjection, AgentPromptWaitProjection, AgentReadProjection,
+    AgentReattachProjection, AgentRenameProjection, AgentSendKeysProjection, AgentStartProjection,
+    AgentWaitProjection,
 };
 use crate::api::schema::{
-    AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentStatus, AgentTarget, AgentWaitParams, ReadFormat, ReadSource, READ_FORMATS, READ_SOURCES,
+    AgentPromptParams, AgentReadParams, AgentReattachParams, AgentRenameParams,
+    AgentSendKeysParams, AgentStartParams, AgentStatus, AgentTarget, AgentWaitParams, ReadFormat,
+    ReadSource, SplitDirection, READ_FORMATS, READ_SOURCES,
 };
-pub(crate) use crate::cli::projection::optional_text;
+pub(crate) use crate::cli::projection::{boolean, optional_text};
 use crate::cli::projection::{
     choices, cli_projection, parse_choice, Choice, Field, Input, ParseError,
 };
+
+const SPLITS: &[Choice<SplitDirection>] = &[
+    Choice::new("right", SplitDirection::Right),
+    Choice::new("down", SplitDirection::Down),
+];
 
 const STATUSES: &[Choice<AgentStatus>] = &[
     Choice::new("idle", AgentStatus::Idle),
@@ -154,6 +161,31 @@ pub(crate) fn pane() -> Input<String> {
     .help("Existing pane at an interactive shell prompt")
 }
 
+pub(crate) fn reattach_workspace() -> Input<Option<String>> {
+    Input::value("workspace", "ID", |slot, value| {
+        *slot = Some(super::super::normalize_workspace_id(value));
+        Ok(())
+    })
+    .help("Target workspace ID for the reattached tab")
+}
+
+pub(crate) fn reattach_tab() -> Input<Option<String>> {
+    Input::value("tab", "ID", |slot, value| {
+        *slot = Some(super::super::normalize_tab_id(value));
+        Ok(())
+    })
+    .help("Existing tab ID to split the reattached agent into")
+}
+
+pub(crate) fn reattach_split() -> Input<Option<SplitDirection>> {
+    Input::value("split", "DIR", |slot, value| {
+        *slot = Some(parse_choice(SPLITS, "split direction", value)?);
+        Ok(())
+    })
+    .configure(|arg| choices(arg, SPLITS).requires("tab"))
+    .help("Split direction when reattaching into an existing tab")
+}
+
 pub(crate) fn rename_name() -> Input<Option<String>> {
     Input::positional("name", 1, |slot, value| {
         *slot = Some(value.to_owned());
@@ -225,7 +257,7 @@ cli_projection! {
 }
 
 pub(crate) enum Operation {
-    List,
+    List { json: bool },
     Get(AgentTarget),
     Focus(AgentTarget),
     Read(AgentReadParams),
@@ -236,6 +268,9 @@ pub(crate) enum Operation {
     Start(AgentStartParams),
     Attach(Attach),
     Explain(Explain),
+    Detach(AgentTarget),
+    Reattach(AgentReattachParams),
+    Stop(AgentTarget),
 }
 
 fn leaf(name: &'static str, arguments: Vec<clap::Arg>, about: &'static str) -> Command {
@@ -246,30 +281,36 @@ pub(crate) fn command() -> Command {
     Command::new("agent")
         .about("Control and inspect agent panes")
         .subcommand_required(true)
-        .subcommand(leaf("list", Vec::new(), "List agents"))
+        .subcommand(leaf("list", crate::cli::list_output::arguments(Vec::new()), "List agents"))
         .subcommand(leaf("get", TargetProjection::arguments(), "Show an agent"))
         .subcommand(leaf("focus", TargetProjection::arguments(), "Focus an agent"))
         .subcommand(leaf("read", AgentReadProjection::arguments(), "Read agent terminal output")
-            .override_usage("herdr agent read <TARGET> [OPTIONS]"))
+            .override_usage("apollo agent read <TARGET> [OPTIONS]"))
         .subcommand(leaf("send-keys", AgentSendKeysProjection::arguments(), "Send key presses to an agent")
             .after_help("Use esc as the canonical Escape key name; escape is also accepted."))
         .subcommand(leaf("rename", AgentRenameProjection::arguments(), "Rename an agent")
-            .override_usage("herdr agent rename <TARGET> <NAME>|--clear")
+            .override_usage("apollo agent rename <TARGET> <NAME>|--clear")
             .group(ArgGroup::new("rename").args(["name", "clear"]).required(true)))
         .subcommand(leaf("wait", AgentWaitProjection::arguments(), "Wait until an agent reaches one of the requested states")
-            .override_usage("herdr agent wait <TARGET> [OPTIONS]")
+            .override_usage("apollo agent wait <TARGET> [OPTIONS]")
             .after_help("Without --until, matches idle, done, or blocked. Use --until unknown explicitly when needed. Without --timeout, waits indefinitely."))
         .subcommand(leaf("prompt", AgentPromptProjection::arguments(), "Submit a prompt to an agent")
             .args(AgentPromptWaitProjection::arguments().into_iter().map(|arg| arg.requires("wait")))
-            .override_usage("herdr agent prompt <TARGET> <TEXT> [OPTIONS]")
+            .override_usage("apollo agent prompt <TARGET> <TEXT> [OPTIONS]")
             .after_help("If the agent is already blocked, submission is rejected with agent_blocked before any input is sent. When an accepted submission starts from another non-working state, --wait requires an observed working or blocked state within 5000ms; otherwise it returns agent_prompt_stalled. A caller timeout that expires first returns timeout. It then matches idle, done, or blocked by default, or any exact --until state. It does not track turns: if the agent is already working, that active turn's completion may match."))
         .subcommand(leaf("start", AgentStartProjection::arguments(), "Start a supported interactive agent in an existing pane")
-            .override_usage("herdr agent start <NAME> --kind <KIND> --pane <ID> [OPTIONS] [-- [AGENT_ARG]...]")
-            .after_help("The pane must be at its interactive shell prompt. Success means the expected agent was detected in the same terminal and is ready for input.\n\nnext: herdr agent prompt <TARGET> <TEXT> --wait"))
+            .override_usage("apollo agent start <NAME> --kind <KIND> --pane <ID> [OPTIONS] [-- [AGENT_ARG]...]")
+            .after_help("The pane must be at its interactive shell prompt. Success means the expected agent was detected in the same terminal and is ready for input.\n\nnext: apollo agent prompt <TARGET> <TEXT> --wait"))
         .subcommand(leaf("attach", AttachProjection::arguments(), "Attach directly to an agent terminal")
-            .override_usage("herdr agent attach <TARGET> [OPTIONS]"))
+            .override_usage("apollo agent attach <TARGET> [OPTIONS]"))
         .subcommand(leaf("explain", ExplainProjection::arguments(), "Explain agent detection state")
             .group(ArgGroup::new("explain_source").args(["target", "file"]).required(true)))
+        .subcommand(leaf("detach", TargetProjection::arguments(), "Detach an agent from its tab and keep it running in the background")
+            .override_usage("apollo agent detach <TARGET>"))
+        .subcommand(leaf("reattach", AgentReattachProjection::arguments(), "Bring a detached background agent back into a tab")
+            .override_usage("apollo agent reattach <TARGET> [OPTIONS]"))
+        .subcommand(leaf("stop", TargetProjection::arguments(), "Stop a detached background agent")
+            .override_usage("apollo agent stop <TARGET>"))
 }
 
 pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError> {
@@ -277,7 +318,9 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         return Err(ParseError::Usage("missing agent command".into()));
     };
     Ok(match name {
-        "list" => Operation::List,
+        "list" => Operation::List {
+            json: crate::cli::list_output::json_requested(matches),
+        },
         "get" => Operation::Get(TargetProjection::from_matches(matches)?),
         "focus" => Operation::Focus(TargetProjection::from_matches(matches)?),
         "read" => {
@@ -298,6 +341,9 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         "start" => Operation::Start(AgentStartProjection::from_matches(matches)?),
         "attach" => Operation::Attach(AttachProjection::from_matches(matches)?),
         "explain" => Operation::Explain(ExplainProjection::from_matches(matches)?),
+        "detach" => Operation::Detach(TargetProjection::from_matches(matches)?),
+        "reattach" => Operation::Reattach(AgentReattachProjection::from_matches(matches)?),
+        "stop" => Operation::Stop(TargetProjection::from_matches(matches)?),
         _ => return Err(ParseError::Usage(format!("unknown agent command: {name}"))),
     })
 }

@@ -4,9 +4,9 @@
 
 ## What apollo is
 
-apollo is a tmux-style client for herdr 0.9.5. Keep using an existing stock server, or install the matching `apollo-server` beside the client for local autostart and cold recovery of agent names. Existing compatible listeners are never replaced. Only an absent sibling falls back to stock `herdr` on `PATH`; SSH still uses stock herdr. See [Install](Install).
+Apollo is a tmux-style terminal workspace for coding agents: the `apollo` client and its `apollo-server` runtime, installed together. `apollo` attaches to a compatible listener, or starts the matching `apollo-server` beside it; a missing companion is an error. Existing compatible listeners are never replaced. `apollo --remote` attaches to Apollo installed on another machine. See [Install](Install).
 
-apollo reads herdr's config file, `~/.config/herdr/config.toml` by default on macOS and Linux (`HERDR_CONFIG_PATH` overrides it), and adds only an `[apollo.ui]` table. Stock herdr ignores the `[apollo]` table and reports it as an unknown section.
+apollo reads `~/.config/apollo/config.toml` by default on macOS and Linux (`APOLLO_CONFIG_PATH` overrides it). Client looks go in its `[apollo.ui]` table. Apollo uses its own folders, sockets and environment variables, so a herdr install on the same machine keeps working.
 
 ## Pages
 

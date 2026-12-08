@@ -102,7 +102,9 @@ fn preserve_snapshot_history(path: &Path) -> io::Result<()> {
     let Ok(snapshot) = serde_json::from_slice::<SessionSnapshot>(&bytes) else {
         return Ok(());
     };
-    if snapshot.version > super::snapshot::SNAPSHOT_VERSION || snapshot.workspaces.is_empty() {
+    if snapshot.version > super::snapshot::SNAPSHOT_VERSION
+        || (snapshot.workspaces.is_empty() && snapshot.detached_agents.is_empty())
+    {
         return Ok(());
     }
     if let Some((_, latest)) = existing.last() {
@@ -274,7 +276,7 @@ mod tests {
 
     fn writer(protect_unloaded: bool) -> SessionWriter {
         let directory = std::env::temp_dir().join(format!(
-            "herdr-session-recovery-{}-{}",
+            "apollo-session-recovery-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -290,7 +292,7 @@ mod tests {
 
     fn snapshot() -> SessionSnapshot {
         serde_json::from_str(include_str!(
-            "../../tests/fixtures/session/current-herdr-session.json"
+            "../../tests/fixtures/session/current-apollo-session.json"
         ))
         .unwrap()
     }

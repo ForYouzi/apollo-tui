@@ -13,8 +13,14 @@ use super::common::{AgentStatus, PaneAgentState, ReadFormat, ReadSource, SplitDi
 )]
 #[serde(rename_all = "snake_case")]
 pub enum PaneRightClickTarget {
+    // The frozen generation-1 wire value is the upstream name `"herdr"`
+    // (see tests/fixtures/endpoint-method-shapes-v1.json); `"apollo"` is
+    // accepted as input. Users only ever see `apollo`.
+    // Keep this as a plain comment (not a doc comment) so schemars emits a
+    // unit string enum instead of a oneOf wrapper.
     #[default]
-    Herdr,
+    #[serde(rename = "herdr", alias = "apollo")]
+    Apollo,
     Pane,
 }
 
@@ -33,7 +39,7 @@ crate::cli::projection::cli_params! {
         #[serde(default)]
         pub focus: bool => Field::new(false).input(binding::boolean("focus", true)).input(binding::boolean("no-focus", false)),
         #[serde(default)]
-        pub right_click: PaneRightClickTarget => Field::new(PaneRightClickTarget::Herdr).input(binding::right_click()),
+        pub right_click: PaneRightClickTarget => Field::new(PaneRightClickTarget::Apollo).input(binding::right_click()),
         #[serde(default, skip_serializing_if = "HashMap::is_empty")]
         pub env: HashMap<String, String> => Field::new(HashMap::new()).input(binding::environment()),
     }
@@ -43,7 +49,7 @@ crate::cli::projection::cli_params! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct PaneInputSetParams => PaneInputProjection {
         pub pane_id: String => binding::input_target(),
-        pub right_click: PaneRightClickTarget => Field::new(PaneRightClickTarget::Herdr).input(binding::right_click().required()),
+        pub right_click: PaneRightClickTarget => Field::new(PaneRightClickTarget::Apollo).input(binding::right_click().required()),
     }
 }
 
@@ -415,7 +421,7 @@ crate::cli::projection::cli_params! {
         pub agent_session_id: Option<String> => Field::new(None).input(binding::optional_text("agent-session-id", "ID")),
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub agent_session_path: Option<String> => Field::new(None).input(binding::optional_text("agent-session-path", "PATH").path()),
-        /// Command that resumes this agent's session after a Herdr restart. The
+        /// Command that resumes this agent's session after a Apollo restart. The
         /// first element must be a plain command name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub resume_argv: Option<Vec<String>> => Field::new(None).input(binding::resume()),
@@ -436,7 +442,7 @@ crate::cli::projection::cli_params! {
         pub agent_session_path: Option<String> => Field::new(None).input(binding::optional_text("agent-session-path", "PATH").path()),
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub session_start_source: Option<String> => Field::new(None).input(binding::optional_text("session-start-source", "SOURCE")),
-        /// Command that resumes this agent's session after a Herdr restart. The
+        /// Command that resumes this agent's session after a Apollo restart. The
         /// first element must be a plain command name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub resume_argv: Option<Vec<String>> => Field::new(None).input(binding::resume()),
@@ -743,4 +749,24 @@ pub struct PaneLinkRegion {
     pub row: u16,
     pub start_col: u16,
     pub end_col: u16,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PaneRightClickTarget;
+
+    /// The generation-1 wire keeps the upstream value; both spellings parse.
+    #[test]
+    fn right_click_target_keeps_the_frozen_wire_value() {
+        assert_eq!(
+            serde_json::to_string(&PaneRightClickTarget::Apollo).unwrap(),
+            "\"herdr\""
+        );
+        for input in ["\"herdr\"", "\"apollo\""] {
+            assert_eq!(
+                serde_json::from_str::<PaneRightClickTarget>(input).unwrap(),
+                PaneRightClickTarget::Apollo
+            );
+        }
+    }
 }

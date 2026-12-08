@@ -1,7 +1,7 @@
 #!/bin/bash
-# Real screenshots of the local Apollo pair and a stock herdr SSH fixture.
+# Real screenshots of the local Apollo pair and a stock apollo SSH fixture.
 #
-#   scripts/apollo-screenshots.sh <apollo> [stock=/opt/homebrew/bin/herdr]
+#   scripts/apollo-screenshots.sh <apollo> [stock=/opt/homebrew/bin/apollo]
 #   scripts/apollo-screenshots.sh --privacy-check <dir>
 #
 # Everything runs under one fresh root $T (see apollo-env.sh): the local
@@ -25,7 +25,7 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$HERE/.." && pwd -P)
 
 usage() {
-    echo "usage: $(basename "$0") <apollo> [stock-herdr] | --privacy-check <dir>" >&2
+    echo "usage: $(basename "$0") <apollo> [stock-apollo] | --privacy-check <dir>" >&2
     exit 2
 }
 die() {
@@ -95,7 +95,7 @@ fi
 [ $# -ge 1 ] && [ $# -le 2 ] || usage
 case "$1" in -*) usage ;; esac
 APOLLO=$1
-STOCK=${2:-/opt/homebrew/bin/herdr}
+STOCK=${2:-/opt/homebrew/bin/apollo}
 [ -x "$APOLLO" ] || die "not executable: $APOLLO"
 [ -x "$STOCK" ] || die "not executable: $STOCK"
 [ -n "$PYTHON_BIN" ] || die "python3 not found"
@@ -106,7 +106,7 @@ version=$("$APOLLO" --version) && [[ "$version" == apollo\ * ]] &&
     [ "$("$COMPANION" --version)" = "apollo-server ${version#apollo }" ] || die "Apollo pair does not match"
 printf 'capturing %s\n' "$version"
 STOCK_REAL=$(cd "$(dirname "$STOCK")" && pwd -P)/$(basename "$STOCK")
-FIXTURE=$REPO/tests/fixtures/dot_configs_herdr.toml
+FIXTURE=$REPO/tests/fixtures/dot_configs_apollo.toml
 SHOTS_DIR=$REPO/assets/screenshots
 RENDER=$HERE/apollo-ansi-to-svg.py
 [ -f "$FIXTURE" ] || die "missing fixture: $FIXTURE"
@@ -143,26 +143,27 @@ RHOME=$T/rhome
 RHOME_REAL=$TC/rhome
 OUT=$T/out
 for d in "$DEMO/src" "$T/fakebin" "$T/rbin" "$T/work" "$OUT" \
-    "$RHOME/.config/herdr" "$RHOME/.local/state" "$RHOME/.local/share" \
+    "$RHOME/.config/apollo" "$RHOME/.local/state" "$RHOME/.local/share" \
     "$RHOME/.cache" "$RHOME/run" "$RHOME/tmp" "$RHOME/web-api/src"; do
     guard_dir "$d"
 done
 chmod 700 "$RHOME/run"
 for f in "$AE_CONFIG" "$AE_HOME/.shrc" "$AE_HOME/.gitconfig" "$RHOME/.shrc" \
-    "$RHOME/.config/herdr/config.toml" "$T/bin/isolated" "$T/bin/claude" "$T/bin/review-demo" \
-    "$T/fakebin/ssh" "$T/bin/herdr" "$T/rbin/herdr"; do
+    "$RHOME/.config/apollo/config.toml" "$T/bin/isolated" "$T/bin/claude" "$T/bin/review-demo" \
+    "$T/fakebin/ssh" "$T/bin/apollo" "$T/rbin/apollo"; do
     guard_path "$f"
 done
 export PATH="$T/fakebin:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-ln -s "$STOCK_REAL" "$T/bin/herdr"
-ln -s "$STOCK_REAL" "$T/rbin/herdr"
+ln -s "$STOCK_REAL" "$T/bin/apollo"
+ln -s "$STOCK_REAL" "$T/rbin/apollo"
 
 {
-    cat "$FIXTURE"
+    # This demo runs both endpoints on the capture machine. Never publish its real hostname.
+    sed 's/type = "session"/type = "text", text = "apollo"/' "$FIXTURE"
     # Plain ssh: a managed config would place control sockets in /tmp/hssh-*.
     printf '\n[remote]\nmanage_ssh_config = false\n'
 } >"$AE_CONFIG"
-echo "onboarding = false" >"$RHOME/.config/herdr/config.toml"
+echo "onboarding = false" >"$RHOME/.config/apollo/config.toml"
 # sh reads $ENV in interactive shells; fixed, fake user and host names.
 # shellcheck disable=SC2016 # \w and \$ are prompt escapes, not expansions
 printf '%s\n' "PS1='demo@apollo:\\w\\$ '" >"$AE_HOME/.shrc"
@@ -340,7 +341,7 @@ remote_env_run() {
 # signals only the pids recorded at spawn time.
 # shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
 stop_servers() {
-    [ -S "$RHOME/.config/herdr/herdr.sock" ] &&
+    [ -S "$RHOME/.config/apollo/apollo.sock" ] &&
         remote_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
     [ -S "$AE_SOCKET" ] && apollo_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
 }
@@ -417,10 +418,10 @@ tm set-option -g status off >/dev/null 2>&1
     </dev/null >"$T/server.out" 2>&1 &
 apollo_record_pid "$!"
 for _ in $(seq 1 100); do
-    [ -S "$AE_RUNTIME_DIR/herdr-client.sock" ] && break
+    [ -S "$AE_RUNTIME_DIR/apollo-client.sock" ] && break
     sleep 0.1
 done
-[ -S "$AE_RUNTIME_DIR/herdr-client.sock" ] || die "companion server did not come up"
+[ -S "$AE_RUNTIME_DIR/apollo-client.sock" ] || die "companion server did not come up"
 window ui "$APOLLO"
 wait_for ui ' #1 ' 20 || die "apollo drew no tab row"
 
@@ -444,7 +445,7 @@ wait_agent "$P1" idle || die "first agent did not report idle"
 hcli agent rename "$P1" test >/dev/null || die "could not name idle agent"
 hcli tab focus "$T1" >/dev/null || die "could not focus idle agent"
 prefix ui b
-wait_for ui '│ Work notes +1 live *$' 8 || scene_failed ui "focus pin did not open"
+wait_for ui '│ Agents +1 live *$' 8 || scene_failed ui "agent section did not open"
 wait_for ui '│.* test +○ idle *$' 8 || scene_failed ui "focused idle agent missing"
 wait_for ui '│ +Claude Code +[^ ]* *$' 5 || scene_failed ui "idle pane title missing"
 wait_for ui '│ +apollo-demo *$' 5 || scene_failed ui "single agent workspace missing"
@@ -475,26 +476,27 @@ hcli pane wait-output "$P2" --match 'no changes added' --timeout 10000 >/dev/nul
 # --- 1 hero, 2 prefix -----------------------------------------------------------
 hcli tab focus "$T1" >/dev/null
 sleep 1.5
-wait_for ui 'apollo-demo #1' 10 || die "no apollo-demo #1 tab"
-wait_for ui '│ Work notes +2 live *$' 5 || scene_failed ui "index count does not match"
+wait_for ui 'builder #1' 10 || die "no focused agent name on tab 1"
+wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "index count does not match"
 wait_for ui '│.* builder +● working *$' 5 || scene_failed ui "working builder is not pinned"
 wait_for ui '│.* reviewer +○ idle *$' 5 || scene_failed ui "idle reviewer missing"
+wait_for ui '│ Terminals +2 *$' 5 || scene_failed ui "mixed roster is missing its two ordinary terminals"
 shoot ui ledger-overview
 hcli pane send-keys "$review_pane" enter >/dev/null || die "could not advance reviewer"
 wait_agent "$review_pane" blocked || die "review fixture did not report blocked"
 wait_for ui '│.* reviewer +! blocked *$' 5 || scene_failed ui "missing blocked reviewer"
 shoot ui hero
 # Both palette actions affect presentation only. The prior focused fixture remains the input target.
-for scope in 'this workspace' 'all workspaces'; do
+for scope in 'Focus workspace' 'All workspaces'; do
     prefix ui p
-    tm send-keys -t "$SESSION:ui" -l "show agents in $scope"
-    wait_for ui "Show agents in $scope" 5 || scene_failed ui "scope action not displayed"
+    tm send-keys -t "$SESSION:ui" -l "$scope"
+    wait_for ui "$scope" 5 || scene_failed ui "scope action not displayed"
     tm send-keys -t "$SESSION:ui" Enter
-    if [ "$scope" = 'this workspace' ]; then
-        wait_for ui '│ Work notes +1 live *$' 5 || scene_failed ui "current workspace filter counted other agents"
+    if [ "$scope" = 'Focus workspace' ]; then
+        wait_for ui '│ Agents +All workspaces *$' 5 || scene_failed ui "workspace was not pinned"
         cap ui | grep -Eq '│.*reviewer +! blocked' && scene_failed ui "hidden reviewer still visible"
     else
-        wait_for ui '│ Work notes +2 live *$' 5 || scene_failed ui "all-workspaces scope not restored"
+        wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "all-workspaces scope not restored"
     fi
     wait_for ui '│▎  builder +● working *$' 5 || scene_failed ui "scope action redirected input"
 done
@@ -513,7 +515,7 @@ prefix ui N
 wait_for ui 'new workspace' 5 || scene_failed ui "cannot enter a workspace name"
 tm send-keys -t "$SESSION:ui" -l 'named-demo'
 tm send-keys -t "$SESSION:ui" Enter
-wait_for ui '│ +named-demo *$' 8 || scene_failed ui "named workspace did not open"
+wait_for ui '│▎ >_ .+ +named-demo *$' 8 || scene_failed ui "named workspace did not open"
 NAMED_WS=$(hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys; w, = [w for w in json.load(sys.stdin)["result"]["workspaces"] if w["label"]=="named-demo" and w["focused"]]; print(w["workspace_id"])') || die "expected exactly one named focused workspace"
 hcli workspace focus "$WS" >/dev/null || die "cannot refocus fixture workspace"
 hcli workspace close "$NAMED_WS" >/dev/null || die "cannot close named fixture workspace"
@@ -553,7 +555,7 @@ wait_for ui '│>.*release-review' 5 || scene_failed ui "review workspace not se
 tm send-keys -t "$SESSION:ui" Left
 wait_for ui 'release-review.*1·blocked' 5 || scene_failed ui "folded review lost its urgency"
 prefix ui
-wait_for ui '│ Work notes +2 live *$' 5 || scene_failed ui "folded index lost a live agent"
+wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "folded index lost a live agent"
 wait_for ui 'release-review.*1·blocked' 5 || scene_failed ui "folded index lost hidden urgency"
 shoot ui ledger-folded
 prefix ui w
@@ -563,7 +565,7 @@ wait_for ui '│>.*release-review' 5 || scene_failed ui "folded workspace not se
 tm send-keys -t "$SESSION:ui" Right
 wait_for ui '│.* reviewer +blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
 prefix ui
-wait_for ui '│ Work notes +2 live *$' 5 || scene_failed ui "tree selection did not close"
+wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "tree selection did not close"
 
 prefix ui p
 wait_for ui 'Command palette' 5 || scene_failed ui "command palette did not open"
@@ -610,7 +612,7 @@ shoot ui zoom
 window remote "$APOLLO" --remote demo-host
 wait_for remote ' #1 ' 40 || scene_failed remote "apollo --remote drew no tab row"
 wait_for remote 'demo@demo-host' 20 || scene_failed remote "remote pane shows no prompt"
-tm send-keys -t "$SESSION:remote" "cd web-api && ls && echo 'Remote panes link URLs: https://herdr.dev'" Enter
+tm send-keys -t "$SESSION:remote" "cd web-api && ls && echo 'Remote panes link URLs: https://github.com/ForYouzi/apollo-tui'" Enter
 sleep 2.5
 shoot remote remote
 
@@ -622,7 +624,7 @@ shoot ui ledger-long-names
 hcli workspace rename "$WS" apollo-demo >/dev/null || die "could not restore workspace label"
 hcli agent rename "$P1" builder >/dev/null || die "could not restore builder name"
 
-for appdir in herdr herdr-dev; do
+for appdir in apollo apollo-dev; do
     catalog="$AE_STATE_HOME/$appdir/client/endpoints.json"
     guard_path "$catalog"
     [ ! -e "$catalog" ] || die "unexpected fixture catalog"
@@ -660,6 +662,8 @@ for scene, prefix, name, word in [("focus-single", "▎", "test", "idle"), ("led
         task, workspace = ([c for c in parse(row) if c.col > 120 and c.char.strip()] for row in lines[y+1:y+3])
         if not task or not workspace or not (task[0].col == identity.col == workspace[0].col):
             raise SystemExit(scene + ": task/workspace do not align with name")
+        if not all(c.dim and c.italic for c in task) or workspace[0].dim or workspace[0].italic:
+            raise SystemExit(scene + ": task and age must be dim italic, workspace must not")
         if not workspace[0].fg or workspace[0].fg == task[0].fg:
             raise SystemExit(scene + ": workspace color is missing")
         print(f"{scene}: {name} {identity.fg}, {word} {state.fg}, background {state.bg}")

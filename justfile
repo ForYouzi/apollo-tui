@@ -1,4 +1,4 @@
-# herdr task runner
+# apollo task runner
 set windows-shell := ["cmd.exe", "/d", "/s", "/c"]
 
 python := if os() == "windows" { "python" } else { "python3" }
@@ -12,7 +12,8 @@ test:
 
 # Run repository maintenance contract tests
 maintenance-test:
-    {{python}} -m unittest scripts.test_agent_detection_manifest_check scripts.test_apollo_ansi_to_svg scripts.test_apollo_install scripts.test_apollo_screenshots scripts.test_check_apollo_docs scripts.test_check_wiki scripts.test_conventional_commits scripts.test_hermes_integration_asset scripts.test_package_windows_conpty scripts.test_unix_installer scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
+    sh scripts/check-no-herdr.sh
+    {{python}} -m unittest scripts.test_apollo_ansi_to_svg scripts.test_apollo_install scripts.test_apollo_screenshots scripts.test_check_apollo_docs scripts.test_check_wiki scripts.test_conventional_commits scripts.test_hermes_integration_asset scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
 
 # Local interactive Windows Terminal input qualification (never runs in normal CI).
 [windows]
@@ -82,43 +83,38 @@ build:
 
 [windows]
 build:
-    python scripts/package_windows_conpty.py build-local
+    cargo build --release --locked
 
 # Non-gating full-render scaling profile for background workspaces and active panes
 bench-render-scale:
-    cargo test --release --locked --bin herdr render_scale_profile -- --ignored --nocapture --test-threads=1
+    cargo test --release --locked --bin apollo render_scale_profile -- --ignored --nocapture --test-threads=1
 
 # Profile terminal target name resolution at increasing pane counts.
 bench-terminal-targets:
-    cargo test --release --locked --bin herdr terminal_target_lookup_profile -- --ignored --nocapture --test-threads=1
+    cargo test --release --locked --bin apollo terminal_target_lookup_profile -- --ignored --nocapture --test-threads=1
 
 # Profile Windows foreground inspection of isolated idle shells, without a server.
 [windows]
 bench-process-inspection:
-    cargo test --release --locked --bin herdr windows_process_inspection_profile -- --ignored --nocapture --test-threads=1
+    cargo test --release --locked --bin apollo windows_process_inspection_profile -- --ignored --nocapture --test-threads=1
 
 # Profile BSP split collection and construction with balanced and skewed trees.
 bench-bsp-layout:
-    cargo test --release --locked --bin herdr bsp_layout_profile -- --ignored --nocapture --test-threads=1
+    cargo test --release --locked --bin apollo bsp_layout_profile -- --ignored --nocapture --test-threads=1
 
 # Profile full and retained text, static-image, and unchanged-image updates.
 bench-retained-graphics:
-    cargo test --release --locked --bin herdr render_scale_profile_retained_graphics -- --ignored --nocapture --test-threads=1
+    cargo test --release --locked --bin apollo render_scale_profile_retained_graphics -- --ignored --nocapture --test-threads=1
 
 # Profile first-batch latency and aggregate drain cost for external API bursts.
 bench-api-fairness:
-    cargo test --release --locked --bin herdr external_api_burst_profile -- --ignored --nocapture --test-threads=1
-
-# ~3-5 minute CPU comparison; downloads stable unless HERDR_PERF_BASELINE_BIN is set
-bench-release-smoke:
-    cargo build --release --locked
-    scripts/release_perf_smoke.sh "${CARGO_TARGET_DIR:-target}/release/herdr"
+    cargo test --release --locked --bin apollo external_api_burst_profile -- --ignored --nocapture --test-threads=1
 
 # Test bundled agent integration assets
 integration-assets-test:
-    bun test src/integration/assets/herdr-agent-state.test.ts
-    bun test src/integration/assets/opencode/herdr-agent-state.test.ts
-    bun test src/integration/assets/opencode/herdr-tui-session.test.ts
+    bun test src/integration/assets/apollo-agent-state.test.ts
+    bun test src/integration/assets/opencode/apollo-agent-state.test.ts
+    bun test src/integration/assets/opencode/apollo-tui-session.test.ts
 
 # Regenerate the C API bindings with bindgen-cli 0.72.1
 libghostty-bindings *clang_args:

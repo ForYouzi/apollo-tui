@@ -1909,6 +1909,34 @@ impl ClientShellState {
                 if !self.config.mouse_capture {
                     return;
                 }
+                let detached_hit = (!self.sidebar_collapsed)
+                    .then(|| {
+                        self.hits
+                            .detached_agents
+                            .iter()
+                            .find(|(rect, _, _)| super::contains(*rect, point))
+                            .map(|(_, endpoint_id, terminal_id)| {
+                                (endpoint_id.clone(), terminal_id.clone())
+                            })
+                    })
+                    .flatten();
+                if let Some((endpoint_id, terminal_id)) = detached_hit {
+                    if endpoint_id != self.active_endpoint_id {
+                        self.receive_endpoint_unavailable(
+                            "Switch to that machine before managing its background agents".into(),
+                        );
+                        outcome.repaint = true;
+                        return;
+                    }
+                    self.open_detached_agent_context_menu(
+                        endpoint_id,
+                        terminal_id,
+                        mouse.column,
+                        mouse.row,
+                    );
+                    outcome.repaint = true;
+                    return;
+                }
                 let workspace_id = (!self.sidebar_collapsed)
                     .then(|| self.active_endpoint_workspace_at(point))
                     .flatten();
@@ -2094,6 +2122,11 @@ impl ClientShellState {
                             }
                         }
                     }
+                    return;
+                }
+                if super::contains(self.hits.clear_workspace_pin, point) {
+                    self.clear_workspace_pin();
+                    outcome.repaint = true;
                     return;
                 }
                 if super::contains(self.hits.open_workspace_tree, point) {

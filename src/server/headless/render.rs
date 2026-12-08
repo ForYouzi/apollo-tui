@@ -639,20 +639,20 @@ impl HeadlessServer {
                     None,
                     location.as_ref(),
                 );
-                candidate.config_diagnostic = if client.shell_uses_endpoint_keybindings {
+                candidate.core.config_diagnostic = if client.shell_uses_endpoint_keybindings {
                     self.server_config_diagnostic.clone()
                 } else {
                     self.server_config_diagnostic_without_keybindings.clone()
                 };
-                candidate.revision = client.shell_projection_revision;
+                candidate.core.revision = client.shell_projection_revision;
                 if client.shell_snapshot.as_ref() != Some(&candidate)
                     || client.shell_agent_completions.as_ref() != Some(&completions)
                     || client.shell_agent_view != agent_view
                 {
                     client.shell_projection_revision =
                         client.shell_projection_revision.saturating_add(1);
-                    candidate.revision = client.shell_projection_revision;
-                    completions.revision = candidate.revision;
+                    candidate.core.revision = client.shell_projection_revision;
+                    completions.revision = candidate.core.revision;
                     let completion_framed =
                         match crate::protocol::endpoint::agent_completions_message(&completions)
                             .map_err(std::io::Error::other)
@@ -670,8 +670,8 @@ impl HeadlessServer {
                         || client.shell_agent_view.is_some()
                     {
                         match crate::protocol::endpoint::agent_view_projection_message(
-                            &candidate.boot_id,
-                            candidate.revision,
+                            &candidate.core.boot_id,
+                            candidate.core.revision,
                             agent_view.as_ref(),
                         ) {
                             Ok(message) => Some(message),

@@ -1,13 +1,12 @@
 //! Client-side tab look read from `[apollo.ui]`: label template, icons,
-//! per-state colours, caps and separator. Unset keys keep the stock tab bar.
+//! per-state colours, caps and separator. Apollo names each tab from its own pane.
 //!
 //! Template tokens: `{number}` (the tab's stable number), `{icon}`, `{name}`
 //! (the apollo-app tab title, see [`tab_title`]), `{zoom}` and the opt-in
 //! `{status}` (one cell: `!` blocked, `*` working, else blank). A zoomed tab
 //! whose template has no `{zoom}` gets the zoom text at the end.
 //!
-//! Only stock herdr 0.9.5 wire fields are read, so apollo works against a
-//! stock server.
+//! A companion can supply per-tab focus. Older servers still work, without guessing split focus.
 
 use std::collections::BTreeMap;
 
@@ -16,9 +15,7 @@ use ratatui::style::{Color, Modifier, Style};
 use crate::api::schema::AgentStatus;
 use crate::app::state::Palette;
 use crate::config::{ApolloTabStyle, ApolloUiConfig};
-use crate::protocol::{
-    ClientShellAgent, ClientShellSnapshot, ClientShellTab, ClientShellWorkspace,
-};
+use crate::protocol::{ClientShellAgent, ClientShellPane, ClientShellSnapshot, ClientShellTab};
 
 const ICON_FALLBACK_KEY: &str = "default";
 
@@ -239,6 +236,7 @@ pub(crate) struct TabLook {
     /// Whether the panes run on this machine (the shell sets it from the
     /// active endpoint). Only then can a pane be at [`Self::home`].
     pub(crate) local: bool,
+    pub(super) titles: Option<std::sync::Arc<TabTitles>>,
 }
 
 impl Default for TabLook {
@@ -275,6 +273,7 @@ impl TabLook {
             new_tab_button: ui.tab_bar_new_tab_button,
             home: local_home(),
             local: true,
+            titles: None,
         }
     }
 
@@ -284,11 +283,28 @@ impl TabLook {
         self.pieces(tab, snapshot).text()
     }
 
+    pub(super) fn for_client(ui: &ApolloUiConfig, apollo: bool) -> Self {
+        let mut look = Self::from_ui(ui);
+        if apollo && look.label.is_none() {
+            look.label = Some(" {name}{zoom} ".into());
+        }
+        look
+    }
+
     /// The full label as pieces.
     pub(crate) fn pieces(
         &self,
         tab: &ClientShellTab,
         snapshot: &ClientShellSnapshot,
+    ) -> FittedLabel {
+        self.pieces_using(tab, snapshot, self.titles.as_deref())
+    }
+
+    fn pieces_using(
+        &self,
+        tab: &ClientShellTab,
+        snapshot: &ClientShellSnapshot,
+        titles: Option<&TabTitles>,
     ) -> FittedLabel {
         let mut label = FittedLabel::default();
         let Some(template) = self.label.as_deref() else {
@@ -302,10 +318,18 @@ impl TabLook {
         };
         let number = tab.number.to_string();
         let home = self.home.as_deref().filter(|_| self.local);
-        let (title, suffix) = tab_title_parts(tab, snapshot, home);
+        let cached = titles.and_then(|titles| titles.names.get(&tab.tab_id));
+        let (title, suffix) = match cached {
+            Some(t) => t.parts(home),
+            None if titles.is_none() => tab_title_parts(tab, snapshot, home),
+            None => ("Tab".into(), format!(" #{}", tab.number)),
+        };
         let tokens: [(&str, &[(&str, PieceKind)]); 5] = [
             ("{number}", &[(&number, PieceKind::Text)]),
-            ("{icon}", &[(self.icon(tab, snapshot), PieceKind::Text)]),
+            (
+                "{icon}",
+                &[(self.icon(tab, snapshot, cached), PieceKind::Text)],
+            ),
             (
                 "{name}",
                 &[(&title, PieceKind::Name), (&suffix, PieceKind::Text)],
@@ -377,10 +401,17 @@ impl TabLook {
 
     /// `tab_icons[agent]` for the tab's agent (see [`tab_agent`]), then
     /// `tab_icons["default"]`, then "".
-    fn icon(&self, tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> &str {
-        tab_agent(tab, snapshot)
-            .and_then(|agent| agent.agent.as_deref())
-            .and_then(|agent| self.icons.get(agent))
+    fn icon(
+        &self,
+        tab: &ClientShellTab,
+        snapshot: &ClientShellSnapshot,
+        cached: Option<&TabTitle>,
+    ) -> &str {
+        let kind = match cached {
+            Some(title) => title.icon_kind.as_deref(),
+            None => tab_agent(tab, snapshot).and_then(|a| a.agent.as_deref()),
+        };
+        kind.and_then(|agent| self.icons.get(agent))
             .or_else(|| self.icons.get(ICON_FALLBACK_KEY))
             .map_or("", String::as_str)
     }
@@ -388,8 +419,16 @@ impl TabLook {
     /// Cells the tab takes, caps included. A template label takes exactly its
     /// display width (at least one cell); the stock label keeps its padding.
     pub(super) fn width(&self, tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> u16 {
+        self.width_using(tab, snapshot, self.titles.as_deref())
+    }
+    pub(super) fn width_using(
+        &self,
+        tab: &ClientShellTab,
+        snapshot: &ClientShellSnapshot,
+        titles: Option<&TabTitles>,
+    ) -> u16 {
         let body = if self.label.is_some() {
-            self.pieces(tab, snapshot).width().max(1)
+            self.pieces_using(tab, snapshot, titles).width().max(1)
         } else {
             // The v0.9.5 width, measured as upstream measures it.
             super::render::display_width(&stock_label(tab))
@@ -531,9 +570,7 @@ fn status_mark(tab: &ClientShellTab) -> &'static str {
 }
 
 #[cfg(test)]
-/// The apollo-app tab title (dot-configs `apollo-tabs` `tabPills`): a renamed
-/// tab keeps its name, any other tab shows its workspace's name; then ` #<n>`,
-/// the tab's position in its workspace (the tab `prefix+<n>` selects).
+/// The automatic title on a legacy snapshot without per-tab focus metadata.
 pub(crate) fn tab_title(
     tab: &ClientShellTab,
     snapshot: &ClientShellSnapshot,
@@ -543,57 +580,148 @@ pub(crate) fn tab_title(
     title + &suffix
 }
 
-/// [`tab_title`] as the name and its ` #<n>` suffix.
-fn tab_title_parts(
-    tab: &ClientShellTab,
-    snapshot: &ClientShellSnapshot,
-    home: Option<&str>,
-) -> (String, String) {
-    let title = if tab.custom_label {
-        tab.label.clone()
-    } else {
-        snapshot
-            .workspaces
-            .iter()
-            .find(|workspace| workspace.workspace_id == tab.workspace_id)
-            .map_or_else(
-                || tab.label.clone(),
-                |workspace| workspace_name(workspace, snapshot, home),
-            )
-    };
-    let position = snapshot
-        .tabs
-        .iter()
-        .filter(|other| other.workspace_id == tab.workspace_id)
-        .position(|other| other.tab_id == tab.tab_id)
-        .map_or(tab.number, |index| index + 1);
-    (title, format!(" #{position}"))
+/// Cache the presentation inputs when a snapshot changes, not once per tab per paint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TabTitles {
+    names: BTreeMap<String, TabTitle>,
+    /// From the same displayed snapshot as the names, not an unpresented cached frame.
+    pub(super) hostname: Option<String>,
 }
 
-/// The apollo-app workspace name (`spaceLabel`): its own name if renamed;
-/// else the folder of its active tab's focused pane, else that tab's first
-/// pane with a cwd, else any of its panes with a cwd; else its label.
-fn workspace_name(
-    workspace: &ClientShellWorkspace,
-    snapshot: &ClientShellSnapshot,
-    home: Option<&str>,
-) -> String {
-    if workspace.custom_label {
-        return workspace.label.clone();
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TabTitle {
+    icon_kind: Option<String>,
+    value: String,
+    folder: bool,
+    position: usize,
+}
+
+impl TabTitle {
+    fn parts(&self, home: Option<&str>) -> (String, String) {
+        let title = if self.folder {
+            folder_name(&self.value, home).unwrap_or_else(|| "Tab".into())
+        } else {
+            self.value.clone()
+        };
+        (title, format!(" #{}", self.position))
     }
-    let with_cwd = || {
-        snapshot.panes.iter().filter(|pane| {
-            pane.workspace_id == workspace.workspace_id
-                && pane.cwd.as_deref().is_some_and(|cwd| !cwd.is_empty())
+}
+
+impl TabTitles {
+    pub(super) fn project(
+        s: &ClientShellSnapshot,
+        facts: Option<&crate::protocol::endpoint::SessionFacts>,
+    ) -> Self {
+        use std::collections::HashMap;
+        let mut panes = HashMap::<(&str, &str), Vec<&ClientShellPane>>::new();
+        for p in &s.panes {
+            panes
+                .entry((&p.workspace_id, &p.tab_id))
+                .or_default()
+                .push(p);
+        }
+        let mut agents = HashMap::new();
+        for a in &s.agents {
+            // Duplicate records are ambiguous even if only one has a name.
+            agents
+                .entry((
+                    a.workspace_id.as_str(),
+                    a.tab_id.as_str(),
+                    a.pane_id.as_str(),
+                ))
+                .and_modify(|v| *v = None)
+                .or_insert(Some(a));
+        }
+        let starts: HashMap<_, _> = s
+            .workspaces
+            .iter()
+            .map(|w| (w.workspace_id.as_str(), w.new_workspace_cwd.as_str()))
+            .collect();
+        let mut positions = HashMap::new();
+        let mut names = BTreeMap::new();
+        for t in &s.tabs {
+            let ws = t.workspace_id.as_str();
+            let id = t.tab_id.as_str();
+            let pos = positions.entry(ws).or_insert(0);
+            *pos += 1;
+            let pp = panes.get(&(ws, id)).map(Vec::as_slice).unwrap_or_default();
+            let reported = facts.and_then(|f| f.tab_focus.get(id)).map(String::as_str);
+            let focused = if let Some(pid) = reported {
+                let mut hits = pp.iter().copied().filter(|p| p.pane_id == pid);
+                hits.next().filter(|_| hits.next().is_none())
+            } else {
+                let mut hits = pp.iter().copied().filter(|p| p.focused);
+                match (hits.next(), hits.next()) {
+                    (Some(p), None) => Some(p),
+                    (None, None) if pp.len() == 1 => Some(pp[0]),
+                    _ => None,
+                }
+            };
+            let agent_of =
+                |p: &ClientShellPane| agents.get(&(ws, id, p.pane_id.as_str())).copied().flatten();
+            let active_agent = focused.and_then(agent_of);
+            let alias = active_agent
+                .and_then(|a| a.name.as_deref())
+                .filter(|n| !n.trim().is_empty());
+            // Legacy servers don't identify the focused split of an inactive tab.
+            // Only the icon keeps the historical first-agent fallback in that case.
+            let icon_agent = if reported.is_none() && focused.is_none() {
+                pp.iter().find_map(|p| agent_of(p))
+            } else {
+                active_agent
+            };
+            let (value, folder) = if t.custom_label {
+                (t.label.as_str(), false)
+            } else if let Some(name) = alias {
+                (name, false)
+            } else {
+                let cwd = focused
+                    .and_then(|p| p.cwd.as_deref())
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| {
+                        pp.iter()
+                            .filter_map(|p| p.cwd.as_deref())
+                            .find(|v| !v.is_empty())
+                    })
+                    .or_else(|| starts.get(ws).copied().filter(|v| !v.is_empty()));
+                cwd.map_or(("Tab", false), |cwd| (cwd, true))
+            };
+            names.insert(
+                t.tab_id.clone(),
+                TabTitle {
+                    icon_kind: icon_agent.and_then(|a| a.agent.clone()),
+                    value: value.into(),
+                    folder,
+                    position: *pos,
+                },
+            );
+        }
+        Self {
+            names,
+            hostname: facts.and_then(|f| f.hostname.clone()),
+        }
+    }
+}
+
+fn tab_title_parts(
+    tab: &ClientShellTab,
+    s: &ClientShellSnapshot,
+    home: Option<&str>,
+) -> (String, String) {
+    TabTitles::project(s, None)
+        .names
+        .get(&tab.tab_id)
+        .map(|t| t.parts(home))
+        .unwrap_or_else(|| {
+            (
+                if tab.custom_label {
+                    tab.label.clone()
+                } else {
+                    "Tab".into()
+                },
+                format!(" #{}", tab.number),
+            )
         })
-    };
-    let here = || with_cwd().filter(|pane| pane.tab_id == workspace.active_tab_id);
-    here()
-        .find(|pane| pane.focused)
-        .or_else(|| here().next())
-        .or_else(|| with_cwd().next())
-        .and_then(|pane| folder_name(pane.cwd.as_deref()?, home))
-        .unwrap_or_else(|| workspace.label.clone())
 }
 
 /// Whether `path` is Windows-shaped: a drive letter (`C:`) or a UNC

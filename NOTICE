@@ -1,0 +1,14 @@
+Apollo
+Copyright 2026 the Apollo authors.
+
+Apollo is a modified fork of herdr (https://github.com/herdrdev/herdr),
+licensed under the Apache License, Version 2.0.
+
+Changes from herdr include, among others: the program, its binaries, paths,
+sockets, environment variables and agent integrations are renamed to Apollo;
+Apollo adds its own client user interface and a local companion server; and the
+upstream self-update, release channels and remote installer are removed.
+
+This product includes vendored third-party code under its own licenses:
+- libghostty-vt (MIT), see vendor/libghostty-vt/LICENSE
+- portable-pty (MIT), see vendor/portable-pty/LICENSE.md

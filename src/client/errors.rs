@@ -6,12 +6,18 @@ use crate::server::socket_paths::client_socket_path;
 /// Errors that can occur during client operation.
 #[derive(Debug)]
 pub enum ClientError {
+    Workspace(String),
     /// Could not connect to the server's client socket.
     ConnectionFailed(io::Error),
     /// Server rejected our handshake.
-    HandshakeRejected { version: u32, error: String },
+    HandshakeRejected {
+        version: u32,
+        error: String,
+    },
     /// Server shut down.
-    ServerShutdown { reason: Option<String> },
+    ServerShutdown {
+        reason: Option<String>,
+    },
     /// Lost connection to the server.
     ConnectionLost(io::Error),
     /// Protocol error (framing, deserialization).
@@ -21,12 +27,13 @@ pub enum ClientError {
 impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ClientError::Workspace(message) => f.write_str(message),
             ClientError::ConnectionFailed(err) => {
                 write!(f, "failed to connect to server: {err}")?;
                 let path = client_socket_path();
                 write!(
                     f,
-                    "\nIs herdr server running? Start it with `herdr server`."
+                    "\nIs apollo server running? Start it with `apollo server`."
                 )?;
                 write!(f, "\nSocket path: {}", path.display())
             }
@@ -62,7 +69,7 @@ impl std::fmt::Display for ClientError {
             ClientError::ConnectionLost(err) => {
                 if let Ok(reattach_command) = std::env::var(crate::remote::REATTACH_COMMAND_ENV_VAR)
                 {
-                    write!(f, "lost connection to remote Herdr: {err}")?;
+                    write!(f, "lost connection to remote Apollo: {err}")?;
                     write!(f, "\nIf the remote server survived the SSH or network drop, its panes may still be running.")?;
                     write!(f, "\nRun `{reattach_command}` to reattach")
                 } else {

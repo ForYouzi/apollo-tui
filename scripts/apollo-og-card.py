@@ -28,7 +28,7 @@ ACCENT = "#fabd2f"
 FOREGROUND = "#d5c4a1"
 FONT = "-apple-system, Helvetica, Arial, sans-serif"
 TITLE = "Apollo TUI"
-TAGLINE = "A tmux-style terminal workspace for herdr"
+TAGLINE = "A tmux-style terminal workspace for apollo"
 
 ICON_SIZE = 280
 ICON_Y = 70

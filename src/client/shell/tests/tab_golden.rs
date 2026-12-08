@@ -49,7 +49,7 @@ pub(super) fn tab_state(
     )
 }
 
-/// [`tab_state`] on `source`, as the herdr (`apollo = false`) or apollo bin.
+/// [`tab_state`] on `source`, as the apollo (`apollo = false`) or apollo bin.
 fn tab_state_for(
     tabs: usize,
     mouse: bool,
@@ -93,7 +93,7 @@ fn tab_state_for(
 /// Tab rows at 106x24 for one and twelve tabs, mouse capture on and off, bar
 /// on top and bottom. One styled cell per line, then the tab hit rects.
 fn upstream_tab_row_capture() -> String {
-    tab_row_capture(&stock_geometry(), crate::brand::IS_APOLLO)
+    tab_row_capture(&stock_geometry(), false)
 }
 
 fn tab_row_capture(base: &Config, apollo: bool) -> String {
@@ -291,7 +291,7 @@ fn dot_configs_apollo_only() -> Config {
 }
 
 #[test]
-fn herdr_bin_with_the_dot_configs_apollo_ui_matches_v095() {
+fn apollo_bin_with_the_dot_configs_apollo_ui_matches_v095() {
     check(
         "v095_tab_rows.txt",
         tab_row_capture(&dot_configs_apollo_only(), false),
@@ -368,17 +368,16 @@ fn combining_tab_capture(make: impl Fn() -> ClientShellConfig) -> String {
 
 #[test]
 fn unset_keys_match_v095_combining_mark_labels() {
-    for apollo in [false, true] {
-        check(
-            "v095_combining_tab.txt",
-            combining_tab_capture(|| ClientShellConfig::from_config_for(&stock_geometry(), apollo)),
-        );
-    }
-    // Colours alone keep the stock geometry and drawing path.
+    check(
+        "v095_combining_tab.txt",
+        combining_tab_capture(|| ClientShellConfig::from_config_for(&stock_geometry(), false)),
+    );
+    // Colours alone do not change the new Apollo names or hit geometry.
     let mut coloured = stock_geometry();
     coloured.apollo.ui.tab_style.inactive.fg = Some("#928374".into());
     let got = combining_tab_capture(|| ClientShellConfig::from_config_for(&coloured, true));
-    let want = std::fs::read_to_string(fixture_path("v095_combining_tab.txt")).unwrap();
+    let want =
+        combining_tab_capture(|| ClientShellConfig::from_config_for(&stock_geometry(), true));
     let symbols = |capture: &str| {
         capture
             .lines()

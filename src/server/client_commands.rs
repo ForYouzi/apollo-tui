@@ -98,7 +98,7 @@ pub(crate) fn spawn_response_waiter(
     server_event_tx: tokio_mpsc::Sender<ServerEvent>,
 ) -> io::Result<()> {
     std::thread::Builder::new()
-        .name("herdr-client-endpoint-response".into())
+        .name("apollo-client-endpoint-response".into())
         .spawn(move || {
             let response = response_rx.recv().unwrap_or_else(|_| {
                 error_response(
@@ -253,6 +253,22 @@ mod tests {
         assert_eq!(
             actual.remove("pane.link.resolve").as_deref(),
             Some("f5e4a3e01453ae7b188f127ce951c12c20e0bebcc17cc364eeb6d1a01fd5bf81")
+        );
+        assert_eq!(
+            actual.remove("tab.detach_close").as_deref(),
+            Some("738d6be2b9b63025dd1a3d5496916842f35e70eea6bda91019d09a458c1bc669")
+        );
+        assert_eq!(
+            actual.remove("agent.detach").as_deref(),
+            Some("77ad86302c6a7386df868a3982f5f4f387d43450d6bd907b07d15f5f0f4f57fd")
+        );
+        assert_eq!(
+            actual.remove("agent.reattach").as_deref(),
+            Some("6cac665a22c566cad8729e5cd931ee5bb56785371515fb437fb6c86ff0406220")
+        );
+        assert_eq!(
+            actual.remove("agent.stop").as_deref(),
+            Some("b46205e5a328312cda613790751460ee7f4473e28ec92295ea9cff5b6c4b7010")
         );
 
         assert_eq!(

@@ -4,7 +4,7 @@ use super::harness::*;
 fn cli_allows_same_protocol_different_version_and_preserves_server_error() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    let socket_path = base.join("apollo.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {
@@ -62,34 +62,24 @@ fn cli_allows_same_protocol_different_version_and_preserves_server_error() {
 }
 
 #[test]
-fn server_live_handoff_bypasses_protocol_guard() {
+fn server_live_handoff_is_refused_before_connecting() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    let socket_path = base.join("apollo.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
-
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut line = String::new();
-        BufReader::new(stream.try_clone().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(request["method"], "server.live_handoff");
-        stream
-            .write_all(br#"{"id":"cli:server:live-handoff","result":{"type":"ok"}}"#)
-            .unwrap();
-        stream.write_all(b"\n").unwrap();
-        stream.flush().unwrap();
-    });
+    listener.set_nonblocking(true).unwrap();
 
     let handoff = run_cli(&socket_path, &["server", "live-handoff"]);
+    assert_eq!(handoff.status.code(), Some(1), "{handoff:?}");
+    let stderr = String::from_utf8_lossy(&handoff.stderr);
     assert!(
-        handoff.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&handoff.stderr)
+        stderr.contains("apollo does not hand off a server"),
+        "unexpected stderr: {stderr}"
     );
-    server.join().unwrap();
+    assert!(
+        matches!(listener.accept(), Err(err) if err.kind() == std::io::ErrorKind::WouldBlock),
+        "live-handoff refusal should happen before touching the server socket"
+    );
     cleanup_test_base(&base);
 }
 
@@ -97,7 +87,7 @@ fn server_live_handoff_bypasses_protocol_guard() {
 fn plugin_list_preserves_protocol_mismatch_envelope() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    let socket_path = base.join("apollo.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {

@@ -301,11 +301,18 @@ pub(super) fn navigator_rows(
         words.iter().all(|word| value.contains(word))
     };
     let filtering = navigator.filter.is_some() || !query.is_empty();
-    let federated = endpoints.len() > 1;
+    let federated = endpoints.len() > 1 && navigator.scope.is_none();
     let depth_offset = u8::from(federated);
     let mut rows = Vec::new();
 
     for endpoint in endpoints {
+        if navigator.scope.as_ref().is_some_and(|p| {
+            p.endpoint_id != endpoint.endpoint_id
+                || Some(&p.boot_id) != endpoint.snapshot.as_ref().map(|s| &s.boot_id)
+                || p.generation != endpoint.snapshot_generation
+        }) {
+            continue;
+        }
         let stale = endpoint.status != ClientEndpointStatus::Online;
         let endpoint_query_matches = !query.is_empty() && text(&endpoint.label);
         let mut endpoint_rows = Vec::new();
@@ -333,6 +340,13 @@ pub(super) fn navigator_rows(
                     .push(pane);
             }
             for workspace in &snapshot.workspaces {
+                if navigator
+                    .scope
+                    .as_ref()
+                    .is_some_and(|p| p.workspace_id != workspace.workspace_id)
+                {
+                    continue;
+                }
                 let workspace_matches = endpoint_query_matches
                     || text(&workspace.label)
                     || workspace.branch.as_deref().is_some_and(text);

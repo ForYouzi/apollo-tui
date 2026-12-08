@@ -27,26 +27,26 @@ fi
 case "$*" in
     *powershell.exe*)
         if [ "$FAKE_WINDOWS_TRANSPORT_FAILURE" = yes ]; then echo 'ssh: connect to host fake-host port 22: Connection refused' >&2; exit 255; fi
-        if [ "$FAKE_WINDOWS" = yes ]; then printf '\n%s\n%s\n' 'herdr-remote-output-ready:1' 'herdr-windows:AMD64'; exit 0; fi
+        if [ "$FAKE_WINDOWS" = yes ]; then printf '\n%s\n%s\n' 'apollo-remote-output-ready:1' 'apollo-windows:AMD64'; exit 0; fi
         exit 1 ;;
 esac
-if [ "$last" = 'command -v herdr' ]; then
-    if [ "$FAKE_INSTALLED" != missing ]; then echo /home/remote/.local/bin/herdr; fi
+if [ "$last" = 'command -v apollo' ]; then
+    if [ "$FAKE_INSTALLED" != missing ]; then echo /home/remote/.local/bin/apollo; fi
     exit 0
 fi
 case "$last" in
     'tee '*) cat >/dev/null; exit 0 ;;
 esac
 case "$last" in
-    *'herdr-remote-output-ready:1'*) script=$last ;;
+    *'apollo-remote-output-ready:1'*) script=$last ;;
     *) script=$(cat) ;;
 esac
-printf '\n%s\n' 'herdr-remote-output-ready:1'
+printf '\n%s\n' 'apollo-remote-output-ready:1'
 case "$script" in
     *'uname -s'*) echo platform >>"$FAKE_ROOT/probes"; uname -s; uname -m ;;
     *'version='*)
         echo candidates >>"$FAKE_ROOT/probes"
-        if [ "$FAKE_INSTALLED" != missing ]; then echo /home/remote/.local/bin/herdr; fi ;;
+        if [ "$FAKE_INSTALLED" != missing ]; then echo /home/remote/.local/bin/apollo; fi ;;
     *'status client --json'*)
         if [ "$FAKE_INSTALLED" = new ] || [ -f "$FAKE_ROOT/installed" ]; then
             printf '%s\n' "$FAKE_CLIENT_STATUS"
@@ -54,7 +54,7 @@ case "$script" in
             echo '{"version":"0.8.2","protocol":20}'
         fi ;;
     *'status server --json'*)
-        if [ -f "$FAKE_ROOT/stopped" ]; then
+        if [ -f "$FAKE_ROOT/stopped" ] || [ "$FAKE_SERVER_STOPPED" = yes ]; then
             echo '{"running":false}'
         elif [ "$FAKE_STRICT_HOST_KEY_FAILURE" = yes ]; then
             echo '{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"detached_server_daemon":true,"endpoint_protocol_generation":1,"surface_interest":true,"health_check":true}}'
@@ -70,9 +70,9 @@ case "$script" in
     *'remote-client-bridge'*)
         printf '%s\n' "$script" >"$FAKE_ROOT/start-command"
         echo start >>"$FAKE_ROOT/actions"; echo 'test startup failure' >&2; exit 1 ;;
-    *'mkdir -p'*) printf '/fake/tmp\000/fake/herdr\000' ;;
+    *'mkdir -p'*) printf '/fake/tmp\000/fake/apollo\000' ;;
     *'chmod 755'*) echo install >>"$FAKE_ROOT/actions"; touch "$FAKE_ROOT/installed" ;;
-    *'command -v herdr'*) if [ "$FAKE_INSTALLED" != missing ]; then echo /home/remote/.local/bin/herdr; fi ;;
+    *'command -v apollo'*) if [ "$FAKE_INSTALLED" != missing ]; then echo /home/remote/.local/bin/apollo; fi ;;
     *'test -x '*) exit 1 ;;
     *) echo "unexpected fake SSH script: $script" >&2; exit 1 ;;
 esac
@@ -96,6 +96,7 @@ struct SetupOptions<'a> {
     noninteractive: bool,
     windows: bool,
     windows_transport_failure: bool,
+    server_stopped: bool,
 }
 
 fn setup(installed: &str, answer: &str, handoff: bool) -> SetupResult {
@@ -125,7 +126,7 @@ fn setup_options(
     options: SetupOptions<'_>,
 ) -> SetupResult {
     let root = std::path::PathBuf::from(format!(
-        "/var/tmp/herdr-machine-setup-{}-{}-{}-{}-{}-{}",
+        "/var/tmp/apollo-machine-setup-{}-{}-{}-{}-{}-{}",
         std::process::id(),
         installed,
         answer.trim().is_empty(),
@@ -137,9 +138,9 @@ fn setup_options(
             .as_nanos()
     ));
     let app = if cfg!(debug_assertions) {
-        "herdr-dev"
+        "apollo-dev"
     } else {
-        "herdr"
+        "apollo"
     };
     fs::create_dir_all(root.join("bin")).unwrap();
     fs::create_dir_all(root.join("config").join(app)).unwrap();
@@ -150,14 +151,14 @@ fn setup_options(
         "onboarding = false\n[remote]\nmanage_ssh_config = false\n",
     )
     .unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_herdr"))
+    let status = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .args(["status", "client", "--json"])
         .output()
         .unwrap();
     assert!(status.status.success());
 
     let pair = native_pty_system().openpty(PtySize::default()).unwrap();
-    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
     if handoff {
         command.args(["--remote", "fake-host", "--handoff"]);
     } else {
@@ -196,16 +197,20 @@ fn setup_options(
         },
     );
     command.env(
+        "FAKE_SERVER_STOPPED",
+        if options.server_stopped { "yes" } else { "no" },
+    );
+    command.env(
         "FAKE_CLIENT_STATUS",
         String::from_utf8(status.stdout).unwrap(),
     );
     for name in [
-        "HERDR_ENV",
-        "HERDR_SESSION",
-        "HERDR_SOCKET_PATH",
-        "HERDR_CLIENT_SOCKET_PATH",
-        "HERDR_REMOTE_BINARY",
-        "HERDR_CONFIG_PATH",
+        "APOLLO_ENV",
+        "APOLLO_SESSION",
+        "APOLLO_SOCKET_PATH",
+        "APOLLO_CLIENT_SOCKET_PATH",
+        "APOLLO_REMOTE_BINARY",
+        "APOLLO_CONFIG_PATH",
     ] {
         command.env_remove(name);
     }
@@ -306,14 +311,14 @@ fn machine_add_accepts_help_argument_order() {
         .unwrap()
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "herdr-machine-add-order-{}-{nonce}",
+        "apollo-machine-add-order-{}-{nonce}",
         std::process::id()
     ));
     fs::create_dir(&root).unwrap();
     let app = if cfg!(debug_assertions) {
-        "herdr-dev"
+        "apollo-dev"
     } else {
-        "herdr"
+        "apollo"
     };
     fs::create_dir_all(root.join("config").join(app)).unwrap();
     fs::write(
@@ -321,7 +326,7 @@ fn machine_add_accepts_help_argument_order() {
         "onboarding = false\n[remote]\nmanage_ssh_config = false\n",
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_herdr"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
     command.args(["machine", "add", "--label", "coder", "workstation.coder"]);
     // Reach remote preparation, but never execute SSH or start a server.
     command.env("PATH", root.join("no-executables"));
@@ -330,12 +335,12 @@ fn machine_add_accepts_help_argument_order() {
     command.env("XDG_STATE_HOME", root.join("state"));
     command.env("XDG_RUNTIME_DIR", &root);
     for name in [
-        "HERDR_ENV",
-        "HERDR_SESSION",
-        "HERDR_SOCKET_PATH",
-        "HERDR_CLIENT_SOCKET_PATH",
-        "HERDR_REMOTE_BINARY",
-        "HERDR_CONFIG_PATH",
+        "APOLLO_ENV",
+        "APOLLO_SESSION",
+        "APOLLO_SOCKET_PATH",
+        "APOLLO_CLIENT_SOCKET_PATH",
+        "APOLLO_REMOTE_BINARY",
+        "APOLLO_CONFIG_PATH",
     ] {
         command.env_remove(name);
     }
@@ -353,12 +358,15 @@ fn machine_add_accepts_help_argument_order() {
 }
 
 #[test]
-fn machine_add_fresh_host_offers_installation_and_cancellation_saves_nothing() {
+fn machine_add_fresh_host_directs_to_installer_and_saves_nothing() {
     let result = setup("missing", "n\n", false);
+    assert!(!result.success, "{}", result.output);
     assert_eq!(result.probes, "platform\ncandidates\n", "{}", result.output);
-    assert_eq!(result.prompts, 1, "{}", result.output);
+    assert_eq!(result.prompts, 0, "{}", result.output);
     assert!(
-        result.output.contains("installation cancelled"),
+        result.output.contains("no matching Apollo")
+            && result.output.contains("install.sh")
+            && result.output.contains("machine was not saved"),
         "{}",
         result.output
     );
@@ -382,8 +390,12 @@ fn machine_setup_accepts_a_native_windows_probe_without_a_posix_probe() {
     let order: Vec<&str> = result.command_order.lines().collect();
     assert_eq!(order.first().copied(), Some("windows"), "{}", result.output);
     assert!(!order.contains(&"posix-probe"), "{}", result.output);
+    assert_eq!(result.prompts, 0, "{}", result.output);
+    assert!(result.actions.is_empty(), "{}", result.output);
     assert!(
-        result.output.contains("installation cancelled"),
+        result.output.contains("no matching Apollo")
+            && result.output.contains("apollo.exe")
+            && result.output.contains("install.sh"),
         "{}",
         result.output
     );
@@ -435,6 +447,7 @@ fn machine_add_discovers_sessions_once_and_prepares_the_selected_session() {
             SetupOptions {
                 sessions: Some(sessions),
                 selection,
+                server_stopped: true,
                 ..Default::default()
             },
         );
@@ -443,7 +456,7 @@ fn machine_add_discovers_sessions_once_and_prepares_the_selected_session() {
             "{}",
             result.output
         );
-        assert_eq!(result.actions, "stop\nstart\n", "{}", result.output);
+        assert_eq!(result.actions, "start\n", "{}", result.output);
         if expected == "default" {
             assert!(
                 !result.start_command.contains("--session"),
@@ -527,23 +540,24 @@ fn machine_add_skips_discovery_for_scripts_and_explicit_sessions() {
                 noninteractive,
                 explicit_session,
                 sessions: Some("failed"),
+                server_stopped: true,
                 ..Default::default()
             },
         );
         assert_eq!(result.probes, "platform\ncandidates\n", "{}", result.output);
-        assert!(
-            result.output.contains(if explicit_session.is_some() {
-                "session agents"
-            } else {
-                "session default"
-            }),
-            "{}",
-            result.output
-        );
-        if noninteractive {
-            assert!(result.actions.is_empty(), "{}", result.output);
+        assert_eq!(result.actions, "start\n", "{}", result.output);
+        if explicit_session.is_some() {
+            assert!(
+                result.start_command.contains("--session agents"),
+                "{}",
+                result.start_command
+            );
         } else {
-            assert_eq!(result.actions, "stop\nstart\n", "{}", result.output);
+            assert!(
+                !result.start_command.contains("--session"),
+                "{}",
+                result.start_command
+            );
         }
     }
 }
@@ -574,18 +588,15 @@ fn machine_add_reports_strict_host_key_failure() {
 }
 
 #[test]
-fn machine_setup_old_install_requires_one_explicit_stop_approval() {
+fn machine_setup_old_install_refuses_without_remote_changes() {
     let result = setup("old", "y\n", false);
-    assert_eq!(result.prompts, 1, "{}", result.output);
+    assert!(!result.success, "{}", result.output);
+    assert_eq!(result.prompts, 0, "{}", result.output);
+    assert!(result.actions.is_empty(), "{}", result.output);
     assert!(
-        result
-            .output
-            .contains("This stops active remote pane processes"),
-        "{}",
-        result.output
-    );
-    assert_eq!(
-        result.actions, "install\nstop\nstart\n",
+        result.output.contains("no matching Apollo")
+            && result.output.contains("install.sh")
+            && result.output.contains("machine was not saved"),
         "{}",
         result.output
     );
@@ -603,34 +614,22 @@ fn machine_setup_old_install_enter_cancels_without_remote_changes() {
 }
 
 #[test]
-fn machine_setup_new_install_old_server_enter_does_not_stop_or_handoff() {
-    let result = setup("new", "\n", false);
-    assert!(result.actions.is_empty(), "{}", result.output);
-    assert!(
-        result
-            .output
-            .contains("This stops active remote pane processes"),
-        "{}",
-        result.output
-    );
-}
-
-#[test]
-fn machine_setup_new_install_old_server_approval_stops_then_starts_without_installing() {
-    let result = setup("new", "y\n", false);
-    assert_eq!(result.prompts, 1, "{}", result.output);
-    assert_eq!(result.actions, "stop\nstart\n", "{}", result.output);
-}
-
-#[test]
-fn machine_setup_explicit_remote_handoff_remains_available_but_restart_fallback_defaults_to_no() {
-    let result = setup("new", "\n", true);
-    assert_eq!(result.actions, "handoff\n", "{}", result.output);
-    assert!(
-        result
-            .output
-            .contains("This stops active remote pane processes"),
-        "{}",
-        result.output
-    );
+fn machine_setup_new_install_old_server_refuses_stop_or_handoff() {
+    for (answer, handoff) in [("\n", false), ("y\n", false), ("\n", true)] {
+        let result = setup("new", answer, handoff);
+        assert!(!result.success, "{answer:?} {handoff}: {}", result.output);
+        assert_eq!(result.prompts, 0, "{answer:?} {handoff}: {}", result.output);
+        assert!(
+            result.actions.is_empty(),
+            "{answer:?} {handoff}: {}",
+            result.output
+        );
+        assert!(
+            result.output.contains(
+                "the remote apollo server on fake-host is a different version (v0.8.2); update it with apollo on that host"
+            ),
+            "{answer:?} {handoff}: {}",
+            result.output
+        );
+    }
 }

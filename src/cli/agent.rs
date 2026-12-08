@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
 use crate::api::schema::{
-    AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
-    PaneProcessInfoParams, PaneTarget, Request,
+    AgentPromptParams, AgentReadParams, AgentReattachParams, AgentRenameParams,
+    AgentSendKeysParams, AgentStartParams, AgentTarget, AgentWaitParams, EmptyParams, ErrorBody,
+    ErrorResponse, Method, PaneProcessInfoParams, PaneTarget, Request,
 };
 
 const AGENT_START_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -37,7 +37,7 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         _ => args,
     };
     let operation = match super::projection::parse(
-        command().bin_name("herdr agent"),
+        command().bin_name("apollo agent"),
         args,
         bindings::from_matches,
     ) {
@@ -50,7 +50,7 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Err(ParseError::Io(error)) => return Err(error),
     };
     match operation {
-        Operation::List => agent_list(),
+        Operation::List { json } => agent_list(json),
         Operation::Get(params) => agent_get(params),
         Operation::Focus(params) => agent_focus(params),
         Operation::Read(params) => agent_read(params),
@@ -61,6 +61,9 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Operation::Start(params) => agent_start(params),
         Operation::Attach(params) => agent_attach(params),
         Operation::Explain(params) => agent_explain(params),
+        Operation::Detach(params) => agent_detach(params),
+        Operation::Reattach(params) => agent_reattach(params),
+        Operation::Stop(params) => agent_stop(params),
     }
 }
 
@@ -75,11 +78,11 @@ fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {
 
     let explain = if let Some(path) = file {
         if target.is_some() {
-            eprintln!("usage: herdr agent explain --file PATH --agent LABEL [--json]");
+            eprintln!("usage: apollo agent explain --file PATH --agent LABEL [--json]");
             return Ok(2);
         }
         let Some(agent_label) = agent else {
-            eprintln!("herdr agent explain --file requires --agent LABEL");
+            eprintln!("apollo agent explain --file requires --agent LABEL");
             return Ok(2);
         };
         let content = match std::fs::read_to_string(&path) {
@@ -103,8 +106,8 @@ fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {
         ))
     } else {
         let Some(target) = target else {
-            eprintln!("usage: herdr agent explain <target> [--json]");
-            eprintln!("usage: herdr agent explain --file PATH --agent LABEL [--json]");
+            eprintln!("usage: apollo agent explain <target> [--json]");
+            eprintln!("usage: apollo agent explain --file PATH --agent LABEL [--json]");
             return Ok(2);
         };
         if agent.is_some() {
@@ -346,11 +349,14 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     }
 }
 
-fn agent_list() -> std::io::Result<i32> {
-    super::print_response(&super::send_request(&Request {
-        id: "cli:agent:list".into(),
-        method: Method::AgentList(EmptyParams::default()),
-    })?)
+fn agent_list(json: bool) -> std::io::Result<i32> {
+    super::run_request(Ok((
+        Request {
+            id: "cli:agent:list".into(),
+            method: Method::AgentList(EmptyParams::default()),
+        },
+        json,
+    )))
 }
 
 fn agent_get(params: AgentTarget) -> std::io::Result<i32> {
@@ -364,6 +370,27 @@ fn agent_focus(params: AgentTarget) -> std::io::Result<i32> {
     super::print_response(&super::send_request(&Request {
         id: "cli:agent:focus".into(),
         method: Method::AgentFocus(params),
+    })?)
+}
+
+fn agent_detach(params: AgentTarget) -> std::io::Result<i32> {
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:detach".into(),
+        method: Method::AgentDetach(params),
+    })?)
+}
+
+fn agent_reattach(params: AgentReattachParams) -> std::io::Result<i32> {
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:reattach".into(),
+        method: Method::AgentReattach(params),
+    })?)
+}
+
+fn agent_stop(params: AgentTarget) -> std::io::Result<i32> {
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:stop".into(),
+        method: Method::AgentStop(params),
     })?)
 }
 

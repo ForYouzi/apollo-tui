@@ -56,18 +56,25 @@ fn focus_index_pins_the_real_pane_once_and_keeps_color_on_the_focus_band() {
     shell.sidebar_width = 40;
     let frame = shell.compose(120, 30).unwrap();
     let side = shell.layout(120, 30).sidebar;
-    let area = Rect::new(side.x, side.y, side.width, 4);
+    let area = side;
     let buf = frame.to_ratatui_buffer().unwrap();
-    let name = cell_symbol_position(&frame, area, "test");
-    let idle = cell_symbol_position(&frame, area, "idle");
+    let pane = shell.hits.tree_rows.iter().find(|(_,id)|matches!(&id.target, ClientNavigatorTarget::Pane { pane_id,.. } if pane_id=="pane_1")).unwrap().0;
+    let name = cell_symbol_position(&frame, pane, "test");
+    let idle = cell_symbol_position(&frame, pane, "idle");
     assert_eq!(name.1, idle.1);
     assert_ne!(buf[name].fg, buf[idle].fg);
     assert_ne!(buf[idle].fg, shell.config.palette.text);
     assert!(buf[name].modifier.contains(Modifier::BOLD));
     let rows = frame_rows(&frame);
-    assert!(rows[0].contains("Work notes") && rows[0].trim_end().ends_with("3 live"));
+    assert!(rows[0].contains("Agents") && rows[0].trim_end().ends_with("3 live"));
     assert_eq!(
-        rows.iter().filter(|line| line.contains(" test ")).count(),
+        rows.iter()
+            .filter(|line| line
+                .chars()
+                .skip(side.x as usize)
+                .collect::<String>()
+                .contains(" test "))
+            .count(),
         1
     );
     present_shell_test_frame(&mut shell, frame);
@@ -75,7 +82,9 @@ fn focus_index_pins_the_real_pane_once_and_keeps_color_on_the_focus_band() {
     show_tree(&mut shell, 120, 30);
     shell.handle_input_bytes(b"\x1b[B");
     let f = shell.compose(120, 30).unwrap();
-    assert_eq!(cell_symbol_position(&f, area, "test"), name);
+    assert!(
+        cell_symbol_position(&f, area, "test").1 < cell_symbol_position(&f, area, "alpha-agent").1
+    );
     assert!(frame_rows(&f)[0].contains("Focused pane"));
     let b = f.to_ratatui_buffer().unwrap();
     let blocked = cell_symbol_position(&f, side, "blocked");
@@ -102,7 +111,7 @@ fn focus_index_preview_browses_in_place_and_typing_stays_on_the_pinned_pane() {
             text.lines().any(|l| l.contains("│>") && l.contains(label)),
             "{text}"
         );
-        assert!(text.contains("Work notes") && text.contains("│▎"));
+        assert!(text.contains("Agents") && text.contains("│▎"));
         let input = shell.handle_input_bytes(b"x");
         assert!(
             matches!(input.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1")
@@ -117,14 +126,16 @@ fn focus_index_single_idle_and_disconnected_states_do_not_invent_other_agents() 
     snap.agents = vec![agent("test", AgentStatus::Idle, 1)];
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
     let text = show_tree(&mut shell, 120, 24);
+    let text = sidebar_only(&text, shell.layout(120, 24).sidebar);
     assert!(
         text.contains("1 live") && text.lines().filter(|l| l.contains(" test ")).count() == 1,
         "{text}"
     );
     shell.mark_endpoint_disconnected(&ClientEndpointId::Local);
-    let text = show_tree(&mut shell, 120, 24);
+    let frame = show_tree(&mut shell, 120, 24);
+    let text = sidebar_only(&frame, shell.layout(120, 24).sidebar);
     assert!(
-        !text.contains("│▎") && !text.contains(" test ") && text.contains("reconnecting"),
+        !text.contains("│▎") && !text.contains(" test ") && frame.contains("reconnecting"),
         "{text}"
     );
 }
@@ -194,9 +205,9 @@ fn focus_index_short_resize_preserves_pin_footer_and_the_previewed_identity() {
     for h in [7, 8, 6, 7, 8] {
         let text = show_tree(&mut s, 120, h);
         assert!(text.lines().last().unwrap().contains("menu"));
-        assert!(s.hits.focus_index && text.contains("Work notes"));
+        assert!(s.hits.focus_index && text.contains("Agents"));
         assert_eq!(s.tree.index_preview.as_ref(), Some(&preview));
-        assert_eq!(s.hits.workspace_body.y, 4);
+        assert_eq!(s.hits.workspace_body.y, 1);
         assert_eq!(s.hits.workspace_body.bottom(), h - 1);
         assert!(
             text.lines()
@@ -242,8 +253,7 @@ fn focus_index_light_and_dark_pins_and_previews_keep_readable_status_ink() {
             s.handle_input_bytes(b"\x02\x1b[B");
             let f = s.compose(120, 30).unwrap();
             let buf = f.to_ratatui_buffer().unwrap();
-            let side = s.layout(120, 30).sidebar;
-            let pin = Rect::new(side.x, side.y + 1, side.width, 1);
+            let pin = s.hits.tree_rows.iter().find(|(_,id)| matches!(&id.target, ClientNavigatorTarget::Pane {pane_id,..} if pane_id=="pane_1")).unwrap().0;
             let preview = s.hits.tree_rows.iter().find(|(_,id)| matches!(&id.target, ClientNavigatorTarget::Pane{pane_id,..} if pane_id == "alpha-child")).unwrap().0;
             let identity = &buf[cell_symbol_position(&f, pin, "test")];
             assert!(identity.modifier.contains(Modifier::BOLD));
@@ -274,30 +284,29 @@ fn focus_index_counts_remote_namesakes_but_drops_a_disconnected_endpoint() {
     snap.agents[0].agent_status = AgentStatus::Blocked;
     shell.set_endpoint_snapshot_for_generation(&remote, 2, snap);
     show_tree(&mut shell, 120, 30);
-    assert_eq!(shell.tree.other_count, 1);
+    assert_eq!(shell.tree.roster.agents, 2);
     let body = shell.hits.workspace_body;
     let (rect, id) = shell
         .hits
         .tree_rows
         .iter()
         .find(|(r, id)| {
-            body.intersects(*r) && matches!(id.target, ClientNavigatorTarget::Pane { .. })
+            body.intersects(*r)
+                && id.target.endpoint() == &remote
+                && matches!(id.target, ClientNavigatorTarget::Pane { .. })
         })
         .unwrap();
     assert_eq!(id.target.endpoint(), &remote);
     let row = *rect;
     let frame = shell.compose(120, 30).unwrap();
-    let child_x = cell_symbol_position(&frame, row, "test").0;
+    cell_symbol_position(&frame, row, "test");
     cell_symbol_position(&frame, row, "blocked");
     shell.mark_endpoint_disconnected(&remote);
     let text = show_tree(&mut shell, 120, 30);
-    assert_eq!(shell.tree.other_count, 0);
+    assert_eq!(shell.tree.roster.agents, 1);
     assert!(text.contains("reconnecting") && !text.contains("blocked"));
     let frame = shell.compose(120, 30).unwrap();
-    assert_eq!(
-        cell_symbol_position(&frame, shell.hits.workspace_body, "no live agent data").0,
-        child_x
-    );
+    cell_symbol_position(&frame, shell.hits.workspace_body, "no live agent data");
 }
 
 #[test]
@@ -311,7 +320,10 @@ fn focus_index_refuses_ambiguous_focus_and_keeps_popups_off_the_input_pin() {
     snap.panes.push(snap.panes[0].clone());
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
     let text = show_tree(&mut shell, 120, 30);
-    assert!(text.contains("No active pane") && !text.contains("│▎"));
+    assert!(
+        !text.contains("│▎"),
+        "an ambiguous pane must not be marked as focused"
+    );
 }
 
 #[test]
@@ -356,6 +368,20 @@ fn apollo_tree_down_previews_the_child_then_enter_focuses_its_pane() {
         "Down+Enter should focus the nested agent, got {:?}",
         run.actions
     );
+}
+
+fn sidebar_only(text: &str, side: Rect) -> String {
+    text.lines()
+        .skip(usize::from(side.y))
+        .take(usize::from(side.height))
+        .map(|l| {
+            l.chars()
+                .skip(usize::from(side.x))
+                .take(usize::from(side.width))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub(super) fn show_tree(shell: &mut ClientShellState, w: u16, h: u16) -> String {
@@ -835,7 +861,7 @@ fn apollo_tree_palette_machine_fold_is_available_only_for_visible_online_machine
     assert!(s.collapsed_endpoints.contains(&ClientEndpointId::Local));
     assert!(!s.collapsed_endpoints.contains(&remote));
     let text = show_tree(&mut s, 120, 40);
-    assert!(text.contains("alpha-space"));
+    assert!(text.contains("2 agents · blocked"));
     assert!(!text.contains("alpha-agent"));
 }
 
@@ -1006,7 +1032,11 @@ fn apollo_tree_inactive_legacy_custom_order_survives_local_priority() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(order, ["pane_1", "alpha-child"]);
+    assert_eq!(
+        order,
+        ["pane_1", "alpha-child", "pane_3"],
+        "custom agent order followed by the only plain terminal"
+    );
 }
 
 fn preview_tree(s: &mut ClientShellState, down: usize) {
@@ -1287,6 +1317,7 @@ fn tree_fix_collapsing_group_keeps_only_focused_child_workspace_with_parent_urge
             && folded.contains("2·blocked")
             && !folded.contains("2 blocked")
     );
+    let folded = sidebar_only(&folded, s.layout(120, 40).sidebar);
     assert!(!folded.contains("review-beta") && !folded.contains("alpha-agent"));
     let empty = s
         .tree
@@ -2053,10 +2084,7 @@ fn notebook_aligns_renamed_agent_task_and_colored_workspace_in_terminal_cells() 
 fn notebook_palette_filters_only_the_roster_and_never_redirects_input() {
     let mut s = populated_tree_shell();
     show_tree(&mut s, 120, 30);
-    for (command, beta) in [
-        ("show agents in this workspace", false),
-        ("show agents in all workspaces", true),
-    ] {
+    for (command, beta) in [("focus workspace", false), ("all workspaces", true)] {
         s.handle_input_bytes(b"\x02p");
         s.handle_input_bytes(command.as_bytes());
         show_tree(&mut s, 120, 30);
@@ -2075,7 +2103,7 @@ fn notebook_palette_filters_only_the_roster_and_never_redirects_input() {
             matches!(input.requests.as_slice(), [ClientMessage::ClientShellPaneInput{pane_id,..}] if pane_id=="pane_1")
         );
         s.handle_input_bytes(b"\x02w");
-        assert!(show_tree(&mut s, 120, 30).contains("beta-space"));
+        assert_eq!(show_tree(&mut s, 120, 30).contains("beta-space"), beta);
         s.handle_input_bytes(b"\x1b");
         show_tree(&mut s, 120, 30);
     }
@@ -2117,17 +2145,21 @@ fn notebook_scope_follows_the_active_endpoint_not_matching_workspace_ids() {
     s.set_endpoint_status(&remote, ClientEndpointStatus::Online);
     s.set_endpoint_snapshot_for_generation(&remote, 2, snap);
     show_tree(&mut s, 120, 30);
-    s.handle_input_bytes(b"\x02pshow agents in this workspace");
+    s.handle_input_bytes(b"\x02pfocus workspace");
     show_tree(&mut s, 120, 30);
     s.handle_input_bytes(b"\r");
     let text = show_tree(&mut s, 120, 30);
     assert!(
-        text.contains("1 live") && text.contains("alpha-agent") && !text.contains("remote worker")
+        text.contains("All workspaces")
+            && text.contains("alpha-agent")
+            && !text.contains("remote worker")
     );
     assert!(s.activate_endpoint_projection(&remote));
     let text = show_tree(&mut s, 120, 30);
     assert!(
-        text.contains("1 live") && text.contains("remote worker") && !text.contains("alpha-agent")
+        !text.contains("All workspaces")
+            && text.contains("remote worker")
+            && text.contains("alpha-agent")
     );
 }
 
@@ -2203,4 +2235,628 @@ fn notebook_review_narrow_entries_keep_task_and_workspace_under_the_name() {
         .unwrap();
     assert_eq!(buf[(x, row.y + 1)].symbol(), "c");
     assert_eq!(buf[(x, row.y + 2)].symbol(), "a");
+}
+
+#[test]
+fn mixed_notebook_lists_agents_then_each_plain_terminal_once() {
+    let mut shell = populated_tree_shell();
+    let mut snap = shell.snapshot.clone().unwrap();
+    snap.panes[0].label = Some("build shell".into());
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    shell.sidebar_width = 40;
+    let frame = shell.compose(120, 32).unwrap();
+    let side = shell.layout(120, 32).sidebar;
+    let at = |text| cell_symbol_position(&frame, side, text);
+    let agents = at("Agents").1;
+    let terms = at("Terminals").1;
+    assert!(agents < at("alpha-agent").1 && at("review-beta").1 < terms);
+    assert!(at("build shell").1 > terms);
+    let pane_hit = |pane: &str| {
+        let hits: Vec<_> = shell
+            .hits
+            .tree_rows
+            .iter()
+            .filter(|(_, id)| {
+                matches!(&id.target,
+            ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == pane)
+            })
+            .collect();
+        assert_eq!(hits.len(), 1, "duplicate or missing {pane}");
+        hits[0].0
+    };
+    let buf = frame.to_ratatui_buffer().unwrap();
+    let agent = pane_hit("alpha-child");
+    let terminal = pane_hit("pane_1");
+    assert_eq!((agent.height, terminal.height), (3, 1));
+    assert!(buf[at("checking tests")]
+        .modifier
+        .contains(Modifier::DIM | Modifier::ITALIC));
+    assert!(buf[at("build shell")].modifier.contains(Modifier::BOLD));
+    let ink = |rect, text| buf[cell_symbol_position(&frame, rect, text)].fg;
+    assert_eq!(ink(agent, "alpha-space"), ink(terminal, "alpha-space"));
+    assert_ne!(
+        ink(agent, "alpha-space"),
+        ink(pane_hit("pane_2"), "beta-space")
+    );
+    cell_symbol_position(&frame, terminal, "▎");
+    for id in ["pane_2", "pane_3"] {
+        pane_hit(id);
+    }
+}
+#[test]
+#[ignore = "manual fixed-geometry notebook scaling check"]
+fn notebook_fixed_geometry_scale() {
+    use std::{hint::black_box, time::Instant};
+    for count in [1, 15] {
+        let mut shell = populated_tree_shell();
+        shell.sidebar_width = 40;
+        let mut s = shell.snapshot.clone().unwrap();
+        s.panes.truncate(1);
+        s.agents.clear();
+        for i in 1..count {
+            let mut p = s.panes[0].clone();
+            p.pane_id = format!("scale-{i}");
+            p.focused = false;
+            s.panes.push(p);
+        }
+        for (i, p) in s.panes.iter().enumerate().step_by(2) {
+            let mut a = agent(&format!("worker-{i}"), AgentStatus::Idle, 1);
+            a.pane_id = p.pane_id.clone();
+            a.tab_id = p.tab_id.clone();
+            a.workspace_id = p.workspace_id.clone();
+            a.focused = p.focused;
+            s.agents.push(a);
+        }
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, s);
+        shell.compose(120, 40).unwrap();
+        let before = shell.tree.rebuilds;
+        let t = Instant::now();
+        for _ in 0..200 {
+            black_box(shell.compose(120, 40).unwrap());
+        }
+        let paint = t.elapsed().as_micros() / 200;
+        assert_eq!(shell.tree.rebuilds, before);
+        let t = Instant::now();
+        for _ in 0..1000 {
+            shell.tree.dirty = true;
+            shell.project_tree();
+            black_box(&shell.tree);
+        }
+        let project = t.elapsed().as_nanos() / 1000;
+        println!("notebook: {count} populated panes, cached frame {paint} us, dirty projection {project} ns");
+    }
+}
+
+#[test]
+fn mixed_notebook_terminal_hit_expires_when_an_agent_takes_the_pane() {
+    let mut shell = populated_tree_shell();
+    let frame = shell.compose(120, 32).unwrap();
+    present_shell_test_frame(&mut shell, frame);
+    let id = shell
+        .hits
+        .tree_rows
+        .iter()
+        .find(|(_, id)| {
+            matches!(&id.target,
+        ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_1")
+        })
+        .unwrap()
+        .1
+        .clone();
+    assert!(id.current(&shell));
+    let mut snap = shell.snapshot.clone().unwrap();
+    snap.agents.push(agent("new worker", AgentStatus::Idle, 2));
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    assert!(!id.current(&shell));
+    let mut out = ClientShellInput::default();
+    shell.accept_tree(&id, &mut out);
+    assert!(out.requests.is_empty() && out.actions.is_empty());
+}
+
+#[test]
+fn workspace_pin_menu_focuses_the_selected_workspace_only_after_snapshot() {
+    use crate::input::KeybindAction;
+    let mut s = populated_tree_shell();
+    s.open_workspace_context_menu("ws_2".into(), 0, 0);
+    let Some(ClientShellOverlay::ContextMenu(m)) = &s.overlay else {
+        panic!("workspace menu")
+    };
+    let item = m
+        .items()
+        .iter()
+        .position(|i| i.label == "Focus workspace")
+        .unwrap();
+    let mut out = ClientShellInput::default();
+    s.activate_context_menu_item(item, &mut out);
+    assert!(
+        matches!(out.actions.as_slice(),[ClientShellAction::Endpoint{request,..}] if matches!(&request.method,crate::api::schema::Method::WorkspaceFocus(t) if t.workspace_id=="ws_2"))
+    );
+    assert!(s.tree.pin.is_none() && s.tree.pending_pin.is_some());
+    assert!(s.handle_input_bytes(b"not yet").requests.is_empty());
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.revision += 1;
+    snap.focused_workspace_id = Some("ws_2".into());
+    snap.focused_tab_id = Some("tab_2".into());
+    snap.focused_pane_id = Some("pane_2".into());
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap.clone());
+    assert!(s
+        .tree
+        .pin
+        .as_ref()
+        .is_some_and(|p| p.workspace_id == "ws_2"));
+    for key in [
+        KeybindAction::NextWorkspace,
+        KeybindAction::PreviousWorkspace,
+        KeybindAction::SwitchWorkspace(0),
+        KeybindAction::SwitchWorkspace(2),
+    ] {
+        let mut out = ClientShellInput::default();
+        s.record_binding(crate::input::KeybindMatch::Action(key), &mut out);
+        assert!(out.actions.is_empty() && out.requests.is_empty());
+    }
+    s.open_navigator_overlay();
+    let Some(ClientShellOverlay::Navigator(n)) = &s.overlay else {
+        panic!()
+    };
+    let rows = render::client_navigator_rows(&s.endpoints, &s.active_endpoint_id, n);
+    assert!(rows.iter().any(|r| r.label == "beta-space"));
+    assert!(!rows.iter().any(|r| r.label == "alpha-space"));
+    snap.workspaces.retain(|w| w.workspace_id != "ws_2");
+    snap.revision += 1;
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    assert!(s.tree.pin.is_none());
+    assert!(s.visible_endpoint_notice.is_some());
+}
+
+#[test]
+fn workspace_launch_refuses_missing_and_ambiguous_names_without_focus() {
+    let mut s = populated_tree_shell();
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.workspaces[0].label = "duplicate".into();
+    snap.workspaces[1].label = "duplicate".into();
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    for (selector, why) in [
+        ("no such workspace", "No workspace"),
+        ("duplicate", "Ambiguous"),
+    ] {
+        s.set_launch_workspace(selector.into());
+        assert!(s
+            .resolve_launch_workspace()
+            .err()
+            .is_some_and(|e| e.contains(why)));
+        assert!(s.tree.pin.is_none() && s.tree.pending_pin.is_none());
+    }
+}
+
+fn begin_test_pin(s: &mut ClientShellState, ws: &str) -> ClientShellInput {
+    let target = s.navigation_target(&ClientEndpointId::Local, ws).unwrap();
+    let mut out = ClientShellInput::default();
+    s.request_workspace_pin(target, &mut out);
+    out
+}
+
+#[test]
+fn workspace_pin_pending_accepts_detach_but_not_keys_paste_or_images() {
+    let mut s = populated_tree_shell();
+    begin_test_pin(&mut s, "ws_2");
+    assert!(s.handle_input_bytes(b"xx").requests.is_empty());
+    assert!(s
+        .handle_raw_events(vec![RawInputEvent::Paste("test".into())])
+        .requests
+        .is_empty());
+    assert!(s.handle_input_bytes(b"\x02q").detach);
+    assert!(s.clipboard_image_target().is_none());
+}
+
+#[test]
+fn workspace_pin_queue_cancellation_does_not_revive_on_same_target_retry() {
+    let mut s = populated_tree_shell();
+    let first = begin_test_pin(&mut s, "ws_2");
+    let ClientShellAction::Endpoint { request: old, .. } = &first.actions[0] else {
+        panic!()
+    };
+    assert!(s.presented_request_current(old));
+    s.clear_workspace_pin();
+    assert!(!s.presented_request_current(old));
+    let second = begin_test_pin(&mut s, "ws_2");
+    let ClientShellAction::Endpoint { request: new, .. } = &second.actions[0] else {
+        panic!()
+    };
+    assert!(!s.presented_request_current(old));
+    s.cancel_endpoint_request(&old.id);
+    assert!(s.presented_request_current(new));
+}
+
+#[test]
+fn workspace_pin_disconnect_and_retirement_release_only_the_affected_window() {
+    for retire in [false, true] {
+        for ws in ["ws_1", "ws_2"] {
+            let mut s = populated_tree_shell();
+            let mut other = populated_tree_shell();
+            begin_test_pin(&mut other, "ws_1");
+            let out = begin_test_pin(&mut s, ws);
+            if let Some(ClientShellAction::Endpoint {
+                boot_id, request, ..
+            }) = out.actions.first()
+            {
+                s.handle_endpoint_result(
+                    boot_id,
+                    &request.id,
+                    Ok(crate::api::schema::ResponseResult::Ok {}),
+                );
+            }
+            if retire {
+                s.retire_endpoint(&ClientEndpointId::Local);
+            } else {
+                s.mark_endpoint_disconnected(&ClientEndpointId::Local);
+            }
+            assert!(
+                s.tree.pin.is_none() && s.tree.pending_pin.is_none(),
+                "{ws}, retire={retire}"
+            );
+            assert!(s.handle_input_bytes(b"\x02q").detach);
+            assert!(other.tree.pin.is_some());
+            assert!(
+                matches!(other.handle_input_bytes(b"y").requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id,.. }] if pane_id == "pane_1")
+            );
+        }
+    }
+}
+
+#[test]
+fn workspace_pin_success_without_matching_focus_cannot_fence_input_forever() {
+    let mut s = populated_tree_shell();
+    let out = begin_test_pin(&mut s, "ws_2");
+    let ClientShellAction::Endpoint {
+        boot_id, request, ..
+    } = &out.actions[0]
+    else {
+        panic!()
+    };
+    s.handle_endpoint_result(
+        boot_id,
+        &request.id,
+        Ok(crate::api::schema::ResponseResult::Ok {}),
+    );
+    assert!(s.tree.pin.is_none() && s.tree.pending_pin.is_some());
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.revision += 1;
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    assert!(s.tree.pending_pin.is_none() && s.tree.pin.is_none());
+    assert!(s.visible_endpoint_notice.is_some());
+}
+
+#[test]
+fn workspace_pin_remote_notification_and_focusing_worktree_stay_scoped() {
+    let mut s = populated_tree_shell();
+    let profile = remote_profile();
+    let remote = ClientEndpointId::Ssh(profile.id.clone());
+    s.set_endpoint_catalog(&[profile]);
+    s.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+    s.set_endpoint_snapshot_for_generation(&remote, 2, s.snapshot.clone().unwrap());
+    begin_test_pin(&mut s, "ws_1");
+    s.visible_notification = Some(ClientVisibleNotification {
+        endpoint_id: remote,
+        event: SemanticNotification {
+            kind: SemanticNotificationKind::Custom,
+            title: "elsewhere".into(),
+            body: None,
+            sound: None,
+            agent: None,
+            workspace_id: Some("ws_1".into()),
+            tab_id: Some("tab_1".into()),
+            pane_id: Some("pane_1".into()),
+            position: None,
+        },
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+    });
+    let mut out = ClientShellInput::default();
+    s.focus_visible_notification(&mut out);
+    assert!(out.actions.is_empty() && s.visible_notification.is_some());
+    assert!(!s.push_endpoint_method_with_kind(
+        crate::api::schema::Method::WorktreeOpen(crate::api::schema::WorktreeOpenParams {
+            focus: true,
+            ..Default::default()
+        }),
+        PendingEndpointKind::Generic,
+        &mut out
+    ));
+    assert!(out.actions.is_empty());
+}
+
+#[test]
+fn workspace_pin_focused_snapshot_retires_preview() {
+    let mut s = populated_tree_shell();
+    show_tree(&mut s, 120, 30);
+    s.handle_input_bytes(b"\x02\x1b[B");
+    let preview = s.tree.index_preview.clone().unwrap();
+    let ClientNavigatorTarget::Pane { pane_id, .. } = &preview.target else {
+        panic!()
+    };
+    let mut snap = s.snapshot.clone().unwrap();
+    let p = snap.panes.iter().find(|p| &p.pane_id == pane_id).unwrap();
+    snap.focused_workspace_id = Some(p.workspace_id.clone());
+    snap.focused_tab_id = Some(p.tab_id.clone());
+    snap.focused_pane_id = Some(p.pane_id.clone());
+    snap.revision += 1;
+    let mut surf = surface();
+    surf.projection_revision = snap.revision;
+    surf.panes[0].pane_id = pane_id.clone();
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    s.set_pane_surface(surf);
+    show_tree(&mut s, 120, 30);
+    assert!(s.tree.index_preview.is_none());
+    assert_eq!(s.tree.focus.as_ref().map(|f| &f.id), Some(&preview));
+}
+
+#[test]
+fn workspace_pin_missing_snapshot_times_out_and_stale_request_stays_cancelled() {
+    let mut s = populated_tree_shell();
+    let out = begin_test_pin(&mut s, "ws_2");
+    let ClientShellAction::Endpoint { request, .. } = &out.actions[0] else {
+        panic!()
+    };
+    s.tick_workspace_pin(std::time::Instant::now() + std::time::Duration::from_secs(90));
+    assert!(s.tree.pending_pin.is_none() && !s.presented_request_current(request));
+    assert!(s.visible_endpoint_notice.is_some());
+}
+
+#[test]
+fn workspace_pin_launch_can_detach_before_first_snapshot() {
+    let mut s = populated_tree_shell();
+    s.set_launch_workspace("ws_2".into());
+    assert!(s.handle_input_bytes(b"not yet").requests.is_empty());
+    assert!(s.handle_input_bytes(b"\x02q").detach);
+}
+
+#[test]
+fn workspace_pin_launch_wait_expires_even_without_the_first_snapshot() {
+    let mut s = ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+    s.set_launch_workspace("ws_2".into());
+    assert!(!s.tick_workspace_pin(std::time::Instant::now()));
+    assert!(s.tick_workspace_pin(std::time::Instant::now() + std::time::Duration::from_secs(90)));
+    assert!(s.launch_workspace.is_none() && s.visible_endpoint_notice.is_some());
+}
+
+#[test]
+fn workspace_pin_machine_row_does_not_escape_a_committed_pin() {
+    let mut s = populated_tree_shell();
+    let profile = remote_profile();
+    let remote = ClientEndpointId::Ssh(profile.id.clone());
+    s.set_endpoint_catalog(&[profile]);
+    s.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+    s.set_endpoint_snapshot_for_generation(&remote, 2, s.snapshot.clone().unwrap());
+    begin_test_pin(&mut s, "ws_1");
+    s.hits.machines.push(MachineHit {
+        rect: Rect::new(0, 0, 20, 1),
+        status_badge: Rect::default(),
+        collapse_toggle: Rect::default(),
+        endpoint_id: remote.clone(),
+    });
+    let mut out = ClientShellInput::default();
+    assert!(s.handle_endpoint_machine_click((3, 0), &mut out));
+    assert!(out.actions.is_empty());
+    s.mark_endpoint_disconnected(&ClientEndpointId::Local);
+    assert!(s.activate_endpoint(remote, &mut out));
+    assert!(matches!(
+        out.actions.as_slice(),
+        [ClientShellAction::ActivateEndpoint { .. }]
+    ));
+}
+
+fn test_detached_agent(
+    terminal_id: &str,
+    name: &str,
+    origin_workspace_id: Option<&str>,
+) -> crate::api::schema::DetachedAgentInfo {
+    crate::api::schema::DetachedAgentInfo {
+        terminal_id: terminal_id.into(),
+        name: Some(name.into()),
+        agent: Some("codex".into()),
+        display_agent: None,
+        title: None,
+        agent_status: "working".into(),
+        cwd: "/repo".into(),
+        origin_workspace_id: origin_workspace_id.map(str::to_owned),
+        origin_tab_label: Some("1".into()),
+        origin_pane_id: None,
+        agent_session: None,
+        detached_at_unix_ms: 1234,
+    }
+}
+
+#[test]
+fn remote_detached_agent_right_click_does_not_target_local() {
+    let mut s = populated_tree_shell();
+    let profile = remote_profile();
+    let remote = ClientEndpointId::Ssh(profile.id.clone());
+    s.set_endpoint_catalog(&[profile]);
+    s.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+    let mut remote_snap = snapshot();
+    remote_snap.boot_id = "remote-boot".into();
+    s.install_endpoint_snapshot(
+        &remote,
+        2,
+        crate::protocol::endpoint::EndpointSnapshot {
+            core: remote_snap,
+            session_facts: Some(crate::protocol::endpoint::SessionFacts {
+                hostname: None,
+                tab_focus: Default::default(),
+                detached_agents: vec![test_detached_agent(
+                    "term_remote_bg",
+                    "remote-bg",
+                    Some("ws_1"),
+                )],
+            }),
+        },
+        false,
+    );
+    show_tree(&mut s, 120, 40);
+
+    let rect = s
+        .hits
+        .detached_agents
+        .iter()
+        .find(|(_, endpoint_id, id)| *endpoint_id == remote && id == "term_remote_bg")
+        .expect("remote detached agent hit rect")
+        .0;
+    let right_click = s.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: rect.x,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    assert!(right_click.repaint);
+    assert!(right_click.actions.is_empty());
+    assert!(s.overlay.is_none());
+    assert!(s
+        .visible_endpoint_notice
+        .as_ref()
+        .is_some_and(|notice| notice.body.contains("Switch to that machine")));
+
+    s.visible_endpoint_notice = None;
+    let left_click = s.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    assert!(left_click.actions.is_empty());
+    assert!(s
+        .visible_endpoint_notice
+        .as_ref()
+        .is_some_and(|notice| notice.body.contains("Switch to that machine")));
+
+    s.open_detached_agent_context_menu(remote, "term_remote_bg".into(), 5, 5);
+    let mut menu_out = ClientShellInput::default();
+    s.activate_context_menu_item(1, &mut menu_out);
+    assert!(menu_out.actions.is_empty());
+}
+
+#[test]
+fn workspace_pin_scopes_detached_agents_in_roster_and_tree() {
+    let mut s = populated_tree_shell();
+    let snap = s.snapshot.as_deref().unwrap().clone();
+    s.install_endpoint_snapshot(
+        &ClientEndpointId::Local,
+        1,
+        crate::protocol::endpoint::EndpointSnapshot {
+            core: snap,
+            session_facts: Some(crate::protocol::endpoint::SessionFacts {
+                hostname: None,
+                tab_focus: Default::default(),
+                detached_agents: vec![
+                    test_detached_agent("term_a", "bg-alpha", Some("ws_1")),
+                    test_detached_agent("term_b", "bg-beta", Some("ws_2")),
+                    test_detached_agent("term_none", "bg-unscoped", None),
+                ],
+            }),
+        },
+        true,
+    );
+    show_tree(&mut s, 120, 40);
+    assert_eq!(s.tree.roster.detached_agents, 3);
+
+    begin_test_pin(&mut s, "ws_1");
+    assert!(s.tree.pin.is_some());
+    let rendered = show_tree(&mut s, 120, 40);
+    assert!(rendered.contains("bg-alpha"));
+    assert!(!rendered.contains("bg-beta"));
+    assert!(!rendered.contains("bg-unscoped"));
+
+    let roster_detached: Vec<&str> = s
+        .tree
+        .roster
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            crate::client::shell::tree::RosterEntry::DetachedAgent { terminal_id, .. } => {
+                Some(terminal_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(roster_detached, vec!["term_a"]);
+    assert_eq!(s.tree.roster.detached_agents, 1);
+
+    let tree_detached: Vec<&str> = s
+        .tree
+        .rows
+        .iter()
+        .filter_map(|row| match &row.kind {
+            crate::client::shell::tree::RowKind::DetachedAgent { terminal_id } => {
+                Some(terminal_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tree_detached, vec!["term_a"]);
+}
+
+#[test]
+fn workspace_pin_scopes_detached_agent_reattach_and_rejects_cross_workspace_focus() {
+    let mut s = populated_tree_shell();
+    begin_test_pin(&mut s, "ws_1");
+    assert!(s.tree.pin.is_some());
+
+    let mut out = ClientShellInput::default();
+    s.request_reattach_detached_agent("term_a".into(), &mut out);
+    assert!(matches!(
+        out.actions.as_slice(),
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(
+                &request.method,
+                crate::api::schema::Method::AgentReattach(params)
+                    if params.target == "term_a"
+                        && params.workspace_id.as_deref() == Some("ws_1")
+                        && params.focus
+            )
+    ));
+
+    for target_ws in [None, Some("ws_2".to_owned())] {
+        let mut blocked = ClientShellInput::default();
+        assert!(!s.push_endpoint_method_with_kind(
+            crate::api::schema::Method::AgentReattach(crate::api::schema::AgentReattachParams {
+                target: "term_b".into(),
+                workspace_id: target_ws,
+                tab_id: None,
+                tab_label: None,
+                split: None,
+                focus: true,
+            }),
+            PendingEndpointKind::Generic,
+            &mut blocked,
+        ));
+        assert!(blocked.actions.is_empty());
+    }
+
+    let mut blocked_tab = ClientShellInput::default();
+    assert!(!s.push_endpoint_method_with_kind(
+        crate::api::schema::Method::AgentReattach(crate::api::schema::AgentReattachParams {
+            target: "term_b".into(),
+            workspace_id: None,
+            tab_id: Some("tab_2".into()),
+            tab_label: None,
+            split: None,
+            focus: true,
+        }),
+        PendingEndpointKind::Generic,
+        &mut blocked_tab,
+    ));
+    assert!(blocked_tab.actions.is_empty());
+
+    let mut allowed_nofocus = ClientShellInput::default();
+    assert!(s.push_endpoint_method_with_kind(
+        crate::api::schema::Method::AgentReattach(crate::api::schema::AgentReattachParams {
+            target: "term_b".into(),
+            workspace_id: Some("ws_2".into()),
+            tab_id: None,
+            tab_label: None,
+            split: None,
+            focus: false,
+        }),
+        PendingEndpointKind::Generic,
+        &mut allowed_nofocus,
+    ));
+    assert_eq!(allowed_nofocus.actions.len(), 1);
 }

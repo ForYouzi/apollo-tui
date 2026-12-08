@@ -22,7 +22,8 @@ pub(crate) struct ClientShellEndpoint {
     pending_agent_view_projection: Option<ClientEndpointAgentViewProjection>,
     pub(crate) agent_view_projection_supported: bool,
     pub(crate) methods: Option<HashSet<String>>,
-    /// The saved machine's herdr session; `None` for Local.
+    pub(super) facts: Option<std::sync::Arc<crate::protocol::endpoint::SessionFacts>>,
+    /// The saved machine's apollo session; `None` for Local.
     pub(crate) session: Option<String>,
 }
 
@@ -90,6 +91,7 @@ impl ClientShellState {
                 agent_view_projection_supported: previous
                     .is_some_and(|endpoint| endpoint.agent_view_projection_supported),
                 methods: previous.and_then(|endpoint| endpoint.methods.clone()),
+                facts: previous.and_then(|e| e.facts.clone()),
                 session: Some(profile.session.clone()),
             });
         }
@@ -126,10 +128,18 @@ impl ClientShellState {
                 .any(|e| &e.endpoint_id == id && e.status == ClientEndpointStatus::Online)
         });
         self.endpoints = next;
+        if !self.endpoint_is_online(&self.active_endpoint_id)
+            && (self.tree.pin.is_some() || self.tree.pending_pin.is_some())
+        {
+            self.cancel_workspace_selection("Workspace unavailable; showing all workspaces");
+        }
     }
 
     pub(crate) fn select_unavailable_local(&mut self) {
         self.reset_endpoint_projection();
+        if self.awaiting_workspace() || self.tree.pin.is_some() {
+            self.cancel_workspace_selection("Workspace unavailable; showing all workspaces");
+        }
         self.active_endpoint_id = ClientEndpointId::Local;
         self.mode = ClientShellMode::Terminal;
         self.snapshot = None;
@@ -144,6 +154,9 @@ impl ClientShellState {
         self.clear_machine_diagnostic(endpoint_id);
         if endpoint_id == &self.active_endpoint_id {
             self.pending_workspace_highlight = None;
+            if self.awaiting_workspace() || self.tree.pin.is_some() {
+                self.cancel_workspace_selection("Workspace unavailable; showing all workspaces");
+            }
         }
         self.retire_endpoint_notifications(endpoint_id);
         if let Some(endpoint) = self
@@ -153,6 +166,7 @@ impl ClientShellState {
         {
             endpoint.status = ClientEndpointStatus::Disabled;
             endpoint.snapshot = None;
+            endpoint.facts = None;
             endpoint.snapshot_generation = None;
             endpoint.methods = None;
             endpoint.agent_recency.clear();
@@ -188,6 +202,13 @@ impl ClientShellState {
         }
         if endpoint_id == &self.active_endpoint_id && status != ClientEndpointStatus::Online {
             self.pending_workspace_highlight = None;
+            if self.tree.pin.is_some()
+                || self.tree.pending_pin.is_some()
+                || (self.launch_workspace.is_some()
+                    && self.endpoint_status(endpoint_id) == Some(ClientEndpointStatus::Online))
+            {
+                self.cancel_workspace_selection("Workspace unavailable; showing all workspaces");
+            }
         }
         if let Some(endpoint) = self
             .endpoints
@@ -567,27 +588,60 @@ impl ClientShellState {
         endpoint_id: &ClientEndpointId,
         snapshot: Box<ClientShellSnapshot>,
     ) {
-        self.cache_endpoint_snapshot_with_surface(endpoint_id, None, snapshot, true);
+        self.cache_endpoint_snapshot_with_surface(endpoint_id, None, snapshot, true, None);
     }
 
+    #[cfg(test)]
     pub(crate) fn cache_endpoint_snapshot_for_generation(
         &mut self,
         endpoint_id: &ClientEndpointId,
         generation: u64,
         snapshot: Box<ClientShellSnapshot>,
     ) {
-        self.cache_endpoint_snapshot_with_surface(endpoint_id, Some(generation), snapshot, true);
+        self.cache_endpoint_snapshot_with_surface(
+            endpoint_id,
+            Some(generation),
+            snapshot,
+            true,
+            None,
+        );
     }
 
     /// Metadata delivered while an endpoint surface is inactive must never advance this
     /// aggregate client's viewed watermark, even if the frozen source frame still exists.
+    #[cfg(test)]
     pub(crate) fn cache_endpoint_snapshot_inactive_for_generation(
         &mut self,
         endpoint_id: &ClientEndpointId,
         generation: u64,
         snapshot: Box<ClientShellSnapshot>,
     ) {
-        self.cache_endpoint_snapshot_with_surface(endpoint_id, Some(generation), snapshot, false);
+        self.cache_endpoint_snapshot_with_surface(
+            endpoint_id,
+            Some(generation),
+            snapshot,
+            false,
+            None,
+        );
+    }
+
+    pub(crate) fn install_endpoint_snapshot(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        generation: u64,
+        message: crate::protocol::endpoint::EndpointSnapshot,
+        active: bool,
+    ) {
+        self.cache_endpoint_snapshot_with_surface(
+            endpoint_id,
+            Some(generation),
+            Box::new(message.core),
+            active,
+            message.session_facts,
+        );
+        if active {
+            self.apply_cached_endpoint_snapshot(endpoint_id);
+        }
     }
 
     fn cache_endpoint_snapshot_with_surface(
@@ -596,6 +650,7 @@ impl ClientShellState {
         generation: Option<u64>,
         mut snapshot: Box<ClientShellSnapshot>,
         acknowledge_surface: bool,
+        facts: Option<crate::protocol::endpoint::SessionFacts>,
     ) {
         snapshot
             .commands
@@ -650,8 +705,10 @@ impl ClientShellState {
             self.check_rename_snapshot(&snapshot, generation);
         }
         let previous = self.endpoints[index].snapshot.as_deref();
+        let facts_changed = self.endpoints[index].facts.as_deref() != facts.as_ref();
         self.tree.dirty |= self.config.apollo_ui
             && (boot_changed
+                || facts_changed
                 || self.endpoints[index].snapshot_generation != generation
                 || previous.is_none_or(|p| {
                     p.focused_pane_id != snapshot.focused_pane_id
@@ -701,6 +758,7 @@ impl ClientShellState {
         let endpoint = &mut self.endpoints[index];
         endpoint.agent_recency = recency;
         endpoint.snapshot_generation = generation;
+        endpoint.facts = facts.map(std::sync::Arc::new);
         endpoint.snapshot = Some(snapshot);
         let pending_matches =
             endpoint
@@ -777,6 +835,7 @@ impl ClientShellState {
         self.apply_cached_endpoint_snapshot(endpoint_id);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_endpoint_snapshot_for_generation(
         &mut self,
         endpoint_id: &ClientEndpointId,
@@ -834,5 +893,6 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         agent_view_projection_supported: false,
         methods: None,
         session: None,
+        facts: None,
     }
 }

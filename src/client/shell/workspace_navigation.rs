@@ -5,8 +5,8 @@ use super::*;
 pub(super) struct WorkspaceNavigationTarget {
     pub(super) endpoint_id: ClientEndpointId,
     pub(super) workspace_id: String,
-    boot_id: String,
-    generation: Option<u64>,
+    pub(super) boot_id: String,
+    pub(super) generation: Option<u64>,
 }
 
 /// Display-only continuity while a direct focus request awaits its authoritative snapshot.

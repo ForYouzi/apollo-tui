@@ -1,7 +1,7 @@
 use super::*;
 
-/// Only an absent directory entry allows a PATH fallback. The record establishes
-/// build compatibility, not authenticity; the installation directory is trusted.
+/// `Ok(None)` means no `apollo-server` sits next to the client. The record
+/// establishes build compatibility, not authenticity; the install directory is trusted.
 pub(crate) fn sibling_server(self_exe: &Path) -> io::Result<Option<PathBuf>> {
     let client = self_exe.canonicalize()?;
     let path = client.with_file_name(format!("apollo-server{}", std::env::consts::EXE_SUFFIX));
@@ -9,7 +9,7 @@ pub(crate) fn sibling_server(self_exe: &Path) -> io::Result<Option<PathBuf>> {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "invalid apollo-server companion at {}: {reason}\nUse apollo and apollo-server from the same release, or place the client alone in a separate directory to use verified stock herdr on PATH.",
+                "invalid apollo-server companion at {}: {reason}\nUse apollo and apollo-server from the same release; reinstall with the one-line installer.",
                 path.display()
             ),
         )
@@ -33,8 +33,8 @@ pub(crate) fn sibling_server(self_exe: &Path) -> io::Result<Option<PathBuf>> {
             "not a native executable for this OS and architecture",
         ));
     }
-    // Derive the scanner bytes from our own record, so neither the stock
-    // binary nor the client acquires a second APOLLO_IDENTITY record.
+    // Derive the scanner bytes from our own record, so the client never
+    // acquires a second APOLLO_IDENTITY record.
     let (prefix, suffix) = APOLLO_IDENTITY
         .split_once("apollo ")
         .ok_or_else(|| invalid("missing client build identity"))?;

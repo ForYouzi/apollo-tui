@@ -74,7 +74,7 @@ jobs:
           REF_DELETED: ${{ github.event.deleted }}
         run: |
           [ "$GITHUB_REPOSITORY" = ForYouzi/apollo-tui ] || { echo "error: not the Apollo fork" >&2; exit 1; }
-          brand="$(sed -n 's/^pub const APOLLO_VERSION: &str = "\(.*\)";$/\1/p' src/brand.rs)"
+          brand="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
           if ! [[ "$brand" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "error: APOLLO_VERSION must be a canonical numeric version triplet" >&2
             exit 1
@@ -277,7 +277,7 @@ jobs:
                       if not arch_ok:
                           sys.exit(f"error: {where} is not a {platform} executable")
                       marker = b"\0APOLLO_IDENTITY="
-                      expected = f"{role} {match[1]} (herdr 0.9.5 {sha[:12]})".encode()
+                      expected = f"{role} {match[1]} ({sha[:12]})".encode()
                       if data.count(marker) != 1 or marker + expected + b"\0" not in data:
                           sys.exit(f"error: {where} has the wrong build identity")
           PY
@@ -290,9 +290,9 @@ jobs:
           if [ "$TARGET" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
             exit 0  # Both cross-built identities were checked inside the zip.
           fi
-          brand="$(sed -n 's/^pub const APOLLO_VERSION: &str = "\(.*\)";$/\1/p' src/brand.rs)"
+          brand="${VERSION%-dryrun}"
           for role in apollo apollo-server; do
-            "./$role" --version | cmp - <(printf '%s\n' "$role $brand (herdr 0.9.5 ${GITHUB_SHA:0:12})")
+            "./$role" --version | cmp - <(printf '%s\n' "$role $brand (${GITHUB_SHA:0:12})")
           done
 
       - name: Upload artifact

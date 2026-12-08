@@ -90,19 +90,21 @@ impl ClientShellState {
         }
         self.project_tree();
         let tree = &self.tree;
-        let n = tree.index.len();
+        let n = tree.roster.rows.len();
         let last = tree
-            .index
-            .iter()
-            .position(|&i| Some(&tree.rows[i].id) == tree.index_preview.as_ref());
+            .index_preview
+            .as_ref()
+            .and_then(|id| tree.roster.position(id));
         for step in 0..n {
             let pos = if backwards {
                 (last.unwrap_or(n) + n - 1 - step) % n
             } else {
                 (last.map_or(0, |i| i + 1) + step) % n
             };
-            let row = &tree.rows[tree.index[pos]];
-            if matches!(row.kind, RowKind::Agent { .. }) {
+            if let tree::RosterEntry::Agent(row, ..) = &tree.roster.rows[pos] {
+                if row.focused {
+                    continue;
+                }
                 self.workspace_scroll = scroll::list_scroll_start_to_reveal(
                     tree.view_heights(self.hits.workspace_body.width, true),
                     &[],
@@ -192,7 +194,7 @@ impl ClientShellState {
                     self.tree.folded.remove(id);
                 }
             }
-            RowKind::Agent { .. } => return,
+            RowKind::Agent { .. } | RowKind::DetachedAgent { .. } => return,
         }
         self.tree.dirty = true;
         out.repaint = true;
@@ -211,6 +213,35 @@ impl ClientShellState {
         }
     }
     pub(super) fn accept_tree(&mut self, id: &TreeId, out: &mut ClientShellInput) {
+        if id.detached {
+            if let ClientNavigatorTarget::Pane {
+                endpoint_id,
+                pane_id: terminal_id,
+            } = &id.target
+            {
+                if id.current(self)
+                    && endpoint_id == &self.active_endpoint_id
+                    && self.supports_endpoint_method_name("agent.reattach")
+                {
+                    let start = out.actions.len();
+                    self.request_reattach_detached_agent(terminal_id.clone(), out);
+                    self.pin_tree_request(id.clone(), out, start);
+                } else if endpoint_id != &self.active_endpoint_id {
+                    self.receive_endpoint_unavailable(
+                        "Switch to that machine before reattaching its background agent".into(),
+                    );
+                } else {
+                    self.receive_endpoint_unavailable(
+                        "Detached agent is no longer available".into(),
+                    );
+                }
+            }
+            self.mode = self.copy_or_terminal_mode();
+            self.tree.selected = None;
+            self.navigate_workspace_id = None;
+            out.repaint = true;
+            return;
+        }
         if id.current(self) && self.navigator_target_available(&id.target) {
             if matches!(id.target, ClientNavigatorTarget::Machine { .. })
                 && !self.endpoint_is_online(id.target.endpoint())
@@ -244,6 +275,11 @@ impl ClientShellState {
         match &id.target {
             _ if !id.current(self) => {
                 self.receive_endpoint_unavailable("Tree target is no longer available".into());
+            }
+            _ if id.detached => {
+                self.receive_endpoint_unavailable(
+                    "Reattach this agent before renaming it".into(),
+                );
             }
             ClientNavigatorTarget::Pane {
                 endpoint_id,

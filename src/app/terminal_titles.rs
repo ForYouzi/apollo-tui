@@ -43,10 +43,17 @@ impl App {
 
         let mut observations = Vec::with_capacity(sources.len());
         for pane_id in sources {
-            let Some((ws_idx, terminal_id)) = self
+            let target = self
                 .find_pane(*pane_id)
-                .map(|(ws_idx, pane)| (ws_idx, pane.attached_terminal_id.clone()))
-            else {
+                .map(|(ws_idx, pane)| (Some(ws_idx), pane.attached_terminal_id.clone()))
+                .or_else(|| {
+                    self.state
+                        .detached_terminals
+                        .iter()
+                        .find(|detached| detached.pane_id == *pane_id)
+                        .map(|detached| (None, detached.terminal_id.clone()))
+                });
+            let Some((ws_idx, terminal_id)) = target else {
                 continue;
             };
             let Some(runtime) = self.terminal_runtimes.get(&terminal_id) else {
@@ -65,7 +72,9 @@ impl App {
             changes.raw_changed |= change.raw_changed;
             changes.stripped_changed |= change.stripped_changed;
             if change.stripped_changed {
-                publish.push((ws_idx, pane_id));
+                if let Some(ws_idx) = ws_idx {
+                    publish.push((ws_idx, pane_id));
+                }
             }
         }
 

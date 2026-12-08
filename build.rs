@@ -6,9 +6,8 @@ mod build_commit;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=HERDR_BUILD_CHANNEL");
-    println!("cargo:rerun-if-env-changed=HERDR_BUILD_ID");
-    println!("cargo:rerun-if-env-changed=HERDR_BUILD_COMMIT");
+    println!("cargo:rerun-if-env-changed=APOLLO_BUILD_CHANNEL");
+    println!("cargo:rerun-if-env-changed=APOLLO_BUILD_ID");
     emit_apollo_build_commit();
 }
 
@@ -49,21 +48,4 @@ fn emit_apollo_build_commit() {
         git(&["rev-parse", "--short", "HEAD"])
     });
     println!("cargo:rustc-env=APOLLO_BUILD_COMMIT={commit}");
-    // The herdr version exactly as build_info::version() forms it, so the
-    // embedded identity names the same build `--version` prints.
-    let base = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
-    let non_empty = |key: &str| {
-        std::env::var(key)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
-    let herdr = match non_empty("HERDR_BUILD_CHANNEL").as_deref() {
-        None | Some("stable") => base,
-        Some(channel) => match non_empty("HERDR_BUILD_ID") {
-            Some(id) => format!("{base}-{channel}.{id}"),
-            None => format!("{base}-{channel}"),
-        },
-    };
-    println!("cargo:rustc-env=APOLLO_IDENTITY_HERDR={herdr}");
 }
