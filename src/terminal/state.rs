@@ -522,11 +522,7 @@ impl TerminalState {
             if let Some(agent) = cleared_known_agent {
                 if self.recent_agent_process_exit.is_none()
                     && self.hook_authority.as_ref().is_some_and(|authority| {
-                        crate::detect::full_lifecycle_hook_authority(
-                            &authority.source,
-                            &authority.agent_label,
-                        ) && crate::detect::parse_agent_label(&authority.agent_label)
-                            == Some(agent)
+                        crate::detect::parse_agent_label(&authority.agent_label) == Some(agent)
                     })
                 {
                     self.detected_agent = Some(agent);
@@ -2199,6 +2195,13 @@ impl TerminalState {
                 .as_deref()
                 .and_then(crate::detect::parse_agent_label)
         })
+    }
+
+    pub(crate) fn live_detected_agent(&self) -> Option<Agent> {
+        self.recent_agent_process_exit
+            .is_none()
+            .then_some(self.detected_agent)
+            .flatten()
     }
 
     fn agent_process_present(&self, known_agent: Option<Agent>) -> bool {

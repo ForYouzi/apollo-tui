@@ -761,6 +761,7 @@ fn should_skip_process_probe_for_lifecycle_authority(
     full_lifecycle_authority_active
         && input.foreground_pgid.is_some()
         && !input.pending_foreground_shell_clear
+        && !input.pending_restore_probe
         && input.suppressed_agent.is_none()
         && input.has_process_probe
         && !foreground_group_changed(input.foreground_pgid, input.last_foreground_pgid)
@@ -991,8 +992,29 @@ fn probe_foreground_process(pid: u32, foreground_pgid: Option<u32>) -> ProcessPr
     )
 }
 
-#[cfg(unix)]
+fn read_expected_known_agent(expected_known_agent: &Mutex<Option<Agent>>) -> Option<Agent> {
+    match expected_known_agent.lock() {
+        Ok(guard) => *guard,
+        Err(poisoned) => *poisoned.into_inner(),
+    }
+}
+
+fn seeded_agent_for_detection_reset(
+    detection_authority: &AtomicU8,
+    expected_known_agent: &Mutex<Option<Agent>>,
+    pending_release: &Mutex<Option<PendingAgentRelease>>,
+    now: std::time::Instant,
+) -> Option<Agent> {
+    if detection_authority.load(Ordering::Acquire) == DetectionAuthority::Program as u8 {
+        return None;
+    }
+    let suppressed_agent = active_pending_release(pending_release, now);
+    read_expected_known_agent(expected_known_agent)
+        .filter(|agent| suppressed_agent != Some(*agent))
+}
+
 // Handoff detection needs both the write-bracketed text revision and detection epoch.
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn spawn_basic_detection_task(
     pane_id: PaneId,
@@ -1001,6 +1023,7 @@ fn spawn_basic_detection_task(
     content_seq: Arc<AtomicU64>,
     detection_content_seq: Arc<AtomicU64>,
     detection_authority: Arc<AtomicU8>,
+    expected_known_agent: Arc<Mutex<Option<Agent>>>,
     self_reported_agent_active: Arc<AtomicBool>,
     state_events: mpsc::Sender<AppEvent>,
 ) -> (
@@ -1028,6 +1051,7 @@ fn spawn_basic_detection_task(
         let mut pending_foreground_shell_clear = false;
         let mut foreground_shell_exit_reported = false;
         let mut release_was_active = false;
+        let mut pending_restore_probe = false;
         let mut last_detection_text = DetectionTextCache::default();
         let mut last_screen_scan_detection_content_seq = None;
         let mut agent_startup_grace_until = None;
@@ -1061,13 +1085,20 @@ fn spawn_basic_detection_task(
                     &mut last_codex_prompt_ready,
                 )
                 .await;
-                agent_presence = AgentDetectionPresence::from_agent(None);
+                let reset_now = std::time::Instant::now();
+                let seeded_agent = seeded_agent_for_detection_reset(
+                    &detection_authority,
+                    &expected_known_agent,
+                    &pending_release_for_task,
+                    reset_now,
+                );
+                agent_presence = AgentDetectionPresence::from_agent(seeded_agent);
                 state = AgentState::Unknown;
                 last_visible_idle = false;
                 last_visible_blocker = false;
                 last_visible_working = false;
                 last_visible_signal_refresh = None;
-                last_process_check = std::time::Instant::now();
+                last_process_check = reset_now;
                 last_foreground_pgid = None;
                 has_process_probe = false;
                 acquisition_started_at = None;
@@ -1075,6 +1106,7 @@ fn spawn_basic_detection_task(
                 pending_foreground_shell_clear = false;
                 foreground_shell_exit_reported = false;
                 release_was_active = false;
+                pending_restore_probe = seeded_agent.is_some();
                 last_detection_text.clear();
                 last_screen_scan_detection_content_seq = None;
                 agent_startup_grace_until = None;
@@ -1122,7 +1154,7 @@ fn spawn_basic_detection_task(
                     acquisition_age: acquisition_started_at
                         .map(|started| now.duration_since(started)),
                     pending_foreground_shell_clear,
-                    pending_restore_probe: false,
+                    pending_restore_probe,
                     elapsed_since_process_check: now.duration_since(last_process_check),
                 };
                 should_check_foreground_process(
@@ -1166,6 +1198,7 @@ fn spawn_basic_detection_task(
                     pane_id,
                 );
                 last_foreground_pgid = tracked_process_group_id;
+                pending_restore_probe = false;
                 if new_agent.is_some() {
                     acquisition_started_at = None;
                     last_content_change_at = None;
@@ -1594,6 +1627,7 @@ pub struct PaneRuntime {
     content_write_lock: Arc<Mutex<()>>,
     detection_content_seq: Arc<AtomicU64>,
     detection_authority: Arc<AtomicU8>,
+    expected_known_agent: Arc<Mutex<Option<Agent>>>,
     self_reported_agent_active: Arc<AtomicBool>,
     detect_reset_notify: Arc<Notify>,
     pending_release: Arc<Mutex<Option<PendingAgentRelease>>>,
@@ -2741,6 +2775,7 @@ impl PaneRuntime {
             DetectionAuthority::Process
         };
         let detection_authority = Arc::new(AtomicU8::new(authority as u8));
+        let expected_known_agent = Arc::new(Mutex::new(None));
         let self_reported_agent_active = Arc::new(AtomicBool::new(
             crate::brand::IS_APOLLO_SERVER && program_status.is_some(),
         ));
@@ -2751,6 +2786,7 @@ impl PaneRuntime {
             content_seq.clone(),
             detection_content_seq.clone(),
             detection_authority.clone(),
+            expected_known_agent.clone(),
             self_reported_agent_active.clone(),
             events,
         );
@@ -2770,6 +2806,7 @@ impl PaneRuntime {
             content_write_lock,
             detection_content_seq,
             detection_authority,
+            expected_known_agent,
             self_reported_agent_active,
             detect_reset_notify,
             pending_release,
@@ -2830,6 +2867,7 @@ impl PaneRuntime {
         let content_seq = Arc::new(AtomicU64::new(0));
         let detection_content_seq = Arc::new(AtomicU64::new(0));
         let detection_authority = Arc::new(AtomicU8::new(DetectionAuthority::Process as u8));
+        let expected_known_agent = Arc::new(Mutex::new(initial_state.detected_agent));
         let self_reported_agent_active = Arc::new(AtomicBool::new(false));
         {
             let child_pid = child_pid.clone();
@@ -2957,6 +2995,7 @@ impl PaneRuntime {
             let text_content_seq = content_seq.clone();
             let detection_content_seq = detection_content_seq.clone();
             let detection_authority_for_task = detection_authority.clone();
+            let expected_known_agent_for_task = expected_known_agent.clone();
             let self_reported_agent_active_for_task = self_reported_agent_active.clone();
             let render_notify = render_notify.clone();
             let render_dirty = render_dirty.clone();
@@ -3027,9 +3066,17 @@ impl PaneRuntime {
                             &mut last_codex_prompt_ready,
                         )
                         .await;
-                        agent_presence = AgentDetectionPresence::from_agent(None);
+                        let reset_now = Instant::now();
+                        let seeded_agent = seeded_agent_for_detection_reset(
+                            &detection_authority_for_task,
+                            &expected_known_agent_for_task,
+                            &pending_release_for_task,
+                            reset_now,
+                        );
+                        agent_presence = AgentDetectionPresence::from_agent(seeded_agent);
                         state = AgentState::Unknown;
                         last_visible_idle = false;
+                        last_process_check = reset_now;
                         last_foreground_pgid = None;
                         has_process_probe = false;
                         acquisition_started_at = None;
@@ -3037,7 +3084,7 @@ impl PaneRuntime {
                         pending_foreground_shell_clear = false;
                         foreground_shell_exit_reported = false;
                         release_was_active = false;
-                        pending_restore_probe = false;
+                        pending_restore_probe = seeded_agent.is_some();
                         last_visible_blocker = false;
                         last_visible_working = false;
                         last_visible_signal_refresh = None;
@@ -3397,6 +3444,7 @@ impl PaneRuntime {
             content_write_lock,
             detection_content_seq,
             detection_authority,
+            expected_known_agent,
             self_reported_agent_active,
             detect_reset_notify,
             pending_release,
@@ -3430,7 +3478,19 @@ impl PaneRuntime {
             .store(active, Ordering::Release);
     }
 
-    pub(crate) fn set_detection_authority(&self, authority: DetectionAuthority) {
+    pub(crate) fn set_detection_authority(
+        &self,
+        authority: DetectionAuthority,
+        expected_agent: Option<Agent>,
+    ) {
+        let mut expected = match self.expected_known_agent.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *expected = (authority != DetectionAuthority::Program)
+            .then_some(expected_agent)
+            .flatten();
+        drop(expected);
         let previous = self
             .detection_authority
             .swap(authority as u8, Ordering::AcqRel);
@@ -4050,6 +4110,7 @@ impl PaneRuntime {
             self.content_seq.clone(),
             self.detection_content_seq.clone(),
             self.detection_authority.clone(),
+            self.expected_known_agent.clone(),
             self.self_reported_agent_active.clone(),
             events,
         );
@@ -4198,6 +4259,7 @@ impl PaneRuntime {
                 content_write_lock: Arc::new(Mutex::new(())),
                 detection_content_seq: Arc::new(AtomicU64::new(0)),
                 detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
+                expected_known_agent: Arc::new(Mutex::new(None)),
                 self_reported_agent_active: Arc::new(AtomicBool::new(false)),
                 detect_reset_notify: Arc::new(Notify::new()),
                 pending_release: Arc::new(Mutex::new(None)),
@@ -5572,6 +5634,7 @@ mod tests {
             content_write_lock: Arc::new(Mutex::new(())),
             detection_content_seq: Arc::new(AtomicU64::new(0)),
             detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
+            expected_known_agent: Arc::new(Mutex::new(None)),
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
@@ -5612,6 +5675,7 @@ mod tests {
             content_write_lock: Arc::new(Mutex::new(())),
             detection_content_seq: Arc::new(AtomicU64::new(0)),
             detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
+            expected_known_agent: Arc::new(Mutex::new(None)),
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
@@ -6689,7 +6753,7 @@ mod tests {
         let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
         let reset_notify = runtime.agent_detection_reset_notify_for_test();
 
-        runtime.set_detection_authority(DetectionAuthority::Hook);
+        runtime.set_detection_authority(DetectionAuthority::Hook, Some(Agent::Pi));
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
             reset_notify.notified(),
@@ -6697,7 +6761,7 @@ mod tests {
         .await
         .expect("entering hook authority should notify detection reset");
 
-        runtime.set_detection_authority(DetectionAuthority::Hook);
+        runtime.set_detection_authority(DetectionAuthority::Hook, Some(Agent::Pi));
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(20),
@@ -6708,7 +6772,7 @@ mod tests {
             "repeated true-to-true sync should not notify detection reset"
         );
 
-        runtime.set_detection_authority(DetectionAuthority::Process);
+        runtime.set_detection_authority(DetectionAuthority::Process, None);
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(20),
@@ -6719,13 +6783,291 @@ mod tests {
             "true-to-false transition should not notify detection reset"
         );
 
-        runtime.set_detection_authority(DetectionAuthority::Hook);
+        runtime.set_detection_authority(DetectionAuthority::Hook, Some(Agent::Pi));
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
             reset_notify.notified(),
         )
         .await
         .expect("re-entering hook authority should notify detection reset");
+
+        runtime.set_detection_authority(DetectionAuthority::Program, None);
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(20),
+                reset_notify.notified()
+            )
+            .await
+            .is_err(),
+            "entering program authority should not notify detection reset"
+        );
+
+        runtime.set_detection_authority(DetectionAuthority::Process, Some(Agent::Pi));
+        tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            reset_notify.notified(),
+        )
+        .await
+        .expect("leaving program authority should notify detection reset");
+    }
+
+    #[test]
+    fn lifecycle_authority_does_not_skip_restore_probe() {
+        assert!(!should_skip_process_probe_for_lifecycle_authority(
+            true,
+            ProcessProbeInput {
+                current_agent: Some(Agent::Pi),
+                pending_restore_probe: true,
+                ..process_probe_input()
+            }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delayed_program_status_clear_after_agent_exit_clears_restored_hook_authority() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "apollo-delayed-clear-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let fake_pi = dir.join("pi");
+        std::fs::write(
+            &fake_pi,
+            "#!/bin/sh\n\
+             printf '\\033]7501;state=working\\007'\n\
+             while [ ! -f \"$1\" ]; do sleep 0.05; done\n\
+             printf '\\033]7501;state=clear\\007'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exit_flag = dir.join("exit");
+        let pane_id = PaneId::from_raw(42);
+        let (events, mut event_rx) = mpsc::channel(64);
+        let runtime = PaneRuntime::spawn_shell_command(
+            pane_id,
+            24,
+            80,
+            dir.clone(),
+            "exec /bin/sh -i",
+            &PaneLaunchEnv::default(),
+            AgentDetection::Enabled,
+            0,
+            crate::terminal_theme::TerminalTheme::default(),
+            None,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        )
+        .unwrap();
+        let shell_pid = runtime.child_pid().expect("spawned shell should have pid");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("interactive shell should reach idle prompt");
+
+        let mut terminal = crate::terminal::TerminalState::new(
+            crate::terminal::TerminalId::alloc(),
+            dir.clone(),
+        );
+        let sync_authority = |terminal: &crate::terminal::TerminalState| {
+            let authority = if terminal.program_status_active() {
+                DetectionAuthority::Program
+            } else if terminal.full_lifecycle_hook_authority_active() {
+                DetectionAuthority::Hook
+            } else {
+                DetectionAuthority::Process
+            };
+            let expected = (authority != DetectionAuthority::Program)
+                .then(|| terminal.live_detected_agent())
+                .flatten();
+            runtime.set_self_reported_agent_active(terminal.self_reported_agent_active());
+            runtime.set_detection_authority(authority, expected);
+        };
+
+        runtime
+            .try_send_bytes(Bytes::from_static(b"./pi exit\r"))
+            .unwrap();
+
+        // Wait for real process detection of `pi` and the working program-status report.
+        let mut saw_pi = false;
+        let mut saw_working_program_status = false;
+        let mut hook_installed = false;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !(saw_pi && saw_working_program_status && hook_installed) {
+                let Some(event) = event_rx.recv().await else {
+                    break;
+                };
+                match event {
+                    AppEvent::AgentProcessDetected {
+                        agent: Agent::Pi,
+                        observed_at,
+                        ..
+                    } => {
+                        terminal.set_detected_agent_process_at(Agent::Pi, observed_at, true);
+                        saw_pi = true;
+                        if !hook_installed {
+                            let session = crate::agent_resume::AgentSessionRef::path(
+                                dir.join("pi-session.jsonl").display().to_string(),
+                            )
+                            .unwrap();
+                            terminal.set_agent_session_ref_for_session_start(
+                                "apollo:pi".into(),
+                                "pi".into(),
+                                Some(session.clone()),
+                                Some(1),
+                                Some("startup".into()),
+                            );
+                            terminal.set_hook_authority_with_session_ref(
+                                "apollo:pi".into(),
+                                "pi".into(),
+                                AgentState::Working,
+                                None,
+                                Some(session),
+                                Some(2),
+                            );
+                            terminal.set_agent_name("reviewer".into());
+                            hook_installed = true;
+                        }
+                        sync_authority(&terminal);
+                    }
+                    AppEvent::ProgramStatusChanged {
+                        status: Some(status),
+                        observed_at,
+                        ..
+                    } => {
+                        if !hook_installed {
+                            terminal.set_detected_agent_process_at(Agent::Pi, observed_at, true);
+                            saw_pi = true;
+                            let session = crate::agent_resume::AgentSessionRef::path(
+                                dir.join("pi-session.jsonl").display().to_string(),
+                            )
+                            .unwrap();
+                            terminal.set_agent_session_ref_for_session_start(
+                                "apollo:pi".into(),
+                                "pi".into(),
+                                Some(session.clone()),
+                                Some(1),
+                                Some("startup".into()),
+                            );
+                            terminal.set_hook_authority_with_session_ref(
+                                "apollo:pi".into(),
+                                "pi".into(),
+                                AgentState::Working,
+                                None,
+                                Some(session),
+                                Some(2),
+                            );
+                            terminal.set_agent_name("reviewer".into());
+                            hook_installed = true;
+                        }
+                        terminal.set_program_status_at(Some(status), observed_at);
+                        sync_authority(&terminal);
+                        saw_working_program_status = true;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("pi process and OSC 7501 working status should be observed");
+
+        // Trigger fake `pi` to emit OSC 7501;state=clear and exit immediately.
+        std::fs::write(&exit_flag, b"go").unwrap();
+
+        // Capture the queued clear event, then delay applying it until the shell is idle.
+        let clear_observed_at = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::ProgramStatusChanged {
+                    status: None,
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    break observed_at;
+                }
+            }
+        })
+        .await
+        .expect("fake pi should emit OSC 7501 clear before exiting");
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("shell should return to idle after fake pi exits");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        // Apply the delayed clear now that the shell is already idle.
+        terminal.set_program_status_at(None, clear_observed_at);
+        sync_authority(&terminal);
+
+        // Drain subsequent real detection events; the pane must clear its restored hook and alias.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while terminal.effective_agent_label().is_some()
+                || terminal.agent_name.is_some()
+                || terminal.state != AgentState::Unknown
+            {
+                let Some(event) = event_rx.recv().await else {
+                    break;
+                };
+                match event {
+                    AppEvent::StateChanged {
+                        agent,
+                        state,
+                        visible_blocker,
+                        visible_working,
+                        process_exited,
+                        observed_at,
+                        ..
+                    } => {
+                        if !terminal.program_status_active() {
+                            terminal.set_detected_state_with_screen_signals_at(
+                                agent,
+                                state,
+                                visible_blocker,
+                                false,
+                                visible_working,
+                                process_exited,
+                                observed_at,
+                            );
+                            sync_authority(&terminal);
+                        }
+                    }
+                    AppEvent::ReportedAgentShellReturned { observed_at, .. }
+                        if runtime.accept_reported_shell_return(observed_at) =>
+                    {
+                        terminal.clear_self_reported_agent(observed_at);
+                        sync_authority(&terminal);
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("delayed program-status clear after exit must clear hook authority and alias");
+
+        assert_eq!(terminal.effective_agent_label(), None);
+        assert_eq!(terminal.agent_name, None);
+        assert_eq!(terminal.state, AgentState::Unknown);
+
+        runtime.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
