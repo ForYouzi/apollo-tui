@@ -471,6 +471,57 @@ pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
     })
 }
 
+/// Collect live background terminal jobs in the same controlling terminal as
+/// `child_pid` (excluding the shell's own process group and the foreground job).
+pub fn background_jobs(child_pid: u32) -> Vec<ForegroundJob> {
+    if child_pid == 0 {
+        return Vec::new();
+    }
+    let Some(shell) = process_bsdinfo(child_pid) else {
+        return Vec::new();
+    };
+    let fg_pgid = foreground_process_group_id(child_pid);
+    let mut by_pgid: std::collections::BTreeMap<u32, Vec<ForegroundProcess>> =
+        std::collections::BTreeMap::new();
+    for pid in session_processes(child_pid) {
+        if pid == child_pid {
+            continue;
+        }
+        let Some(info) = process_bsdinfo(pid) else {
+            continue;
+        };
+        if info.pbi_status == libc::SZOMB
+            || info.e_tdev != shell.e_tdev
+            || info.pbi_pgid == 0
+            || info.pbi_pgid == child_pid
+            || Some(info.pbi_pgid) == fg_pgid
+        {
+            continue;
+        }
+        let Some(name) = comm_from_bsdinfo(&info) else {
+            continue;
+        };
+        let argv = process_argv(pid);
+        by_pgid
+            .entry(info.pbi_pgid)
+            .or_default()
+            .push(ForegroundProcess {
+                pid,
+                name,
+                argv0: process_argv0_name(pid),
+                cmdline: argv.as_ref().map(|parts| parts.join(" ")),
+                argv,
+            });
+    }
+    by_pgid
+        .into_iter()
+        .map(|(process_group_id, processes)| ForegroundJob {
+            process_group_id,
+            processes,
+        })
+        .collect()
+}
+
 pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJob> {
     let info = process_bsdinfo(process_group_id)?;
     if info.pbi_pgid != process_group_id {
@@ -942,93 +993,6 @@ pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Op
         && bsdinfo_start_token(&process) == start_token
         && process.e_tdev == shell.e_tdev)
         .then_some(process.pbi_pgid)
-}
-
-/// Like [`live_pane_process_group`], but excludes stopped (e.g. Ctrl-Z) jobs
-/// that cannot produce terminal output.
-pub fn running_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
-    let process = process_bsdinfo(pid)?;
-    let shell = process_bsdinfo(shell_pid)?;
-    (process.pbi_status != libc::SZOMB
-        && process.pbi_status != libc::SSTOP
-        && bsdinfo_start_token(&process) == start_token
-        && process.e_tdev == shell.e_tdev)
-        .then_some(process.pbi_pgid)
-}
-
-/// Inspects whether `pid` is running, stopped (with a stable activity counter
-/// snapshot), or gone on `shell_pid`'s controlling terminal.
-pub fn pane_process_execution(
-    shell_pid: u32,
-    pid: u32,
-    start_token: u64,
-) -> super::BoundProcessExecution {
-    let Some(process) = process_bsdinfo(pid) else {
-        return super::BoundProcessExecution::Gone;
-    };
-    let Some(shell) = process_bsdinfo(shell_pid) else {
-        return super::BoundProcessExecution::Gone;
-    };
-    if process.pbi_status == libc::SZOMB
-        || bsdinfo_start_token(&process) != start_token
-        || process.e_tdev != shell.e_tdev
-    {
-        return super::BoundProcessExecution::Gone;
-    }
-    if process.pbi_status != libc::SSTOP {
-        return super::BoundProcessExecution::Running;
-    }
-    let Some(token) = process_activity_token(pid) else {
-        return super::BoundProcessExecution::Running;
-    };
-    // Re-check that the process remained stopped across the counter read so we
-    // never latch a mid-execution snapshot.
-    let Some(after) = process_bsdinfo(pid) else {
-        return super::BoundProcessExecution::Gone;
-    };
-    if after.pbi_status != libc::SSTOP
-        || bsdinfo_start_token(&after) != start_token
-        || after.e_tdev != shell.e_tdev
-    {
-        return if after.pbi_status != libc::SZOMB
-            && bsdinfo_start_token(&after) == start_token
-            && after.e_tdev == shell.e_tdev
-        {
-            super::BoundProcessExecution::Running
-        } else {
-            super::BoundProcessExecution::Gone
-        };
-    }
-    super::BoundProcessExecution::Stopped(token)
-}
-
-fn process_activity_token(pid: u32) -> Option<u64> {
-    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
-    let ret = unsafe {
-        libc::proc_pidinfo(
-            pid as libc::c_int,
-            libc::PROC_PIDTASKINFO,
-            0,
-            &mut info as *mut _ as *mut libc::c_void,
-            size,
-        )
-    };
-    if ret != size {
-        return None;
-    }
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for value in [
-        info.pti_syscalls_unix as u64,
-        info.pti_syscalls_mach as u64,
-        info.pti_csw as u64,
-        info.pti_total_user,
-        info.pti_total_system,
-    ] {
-        hash ^= value;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    Some(hash)
 }
 
 fn bsdinfo_start_token(info: &libc::proc_bsdinfo) -> u64 {

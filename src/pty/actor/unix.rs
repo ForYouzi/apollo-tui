@@ -40,7 +40,6 @@ impl PtyReadResult {
 }
 
 type ReadCallback = Box<dyn FnMut(&[u8]) -> PtyReadResult + Send + 'static>;
-type PtyDrainedCallback = Box<dyn FnMut(RawFd, bool) + Send + 'static>;
 type ReaderExitCallback = Box<dyn FnOnce() + Send + 'static>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +68,6 @@ pub(crate) struct PtyIoActorConfig {
     pub master_fd: OwnedFd,
     pub initially_quiesced: bool,
     pub on_read: ReadCallback,
-    pub on_pty_drained: Option<PtyDrainedCallback>,
     pub on_reader_exit: Option<ReaderExitCallback>,
 }
 
@@ -87,7 +85,6 @@ enum PtyIoControlCommand {
     BeginHandoff(std_mpsc::Sender<std::io::Result<()>>),
     DuplicateForHandoff(std_mpsc::Sender<std::io::Result<RawFd>>),
     ForegroundProcessGroup(std_mpsc::Sender<Option<u32>>),
-    ObservePtyDrained,
     RollbackHandoff(std_mpsc::Sender<std::io::Result<()>>),
     ReleaseAfterCommit(std_mpsc::Sender<std::io::Result<()>>),
     Shutdown,
@@ -316,16 +313,6 @@ impl PtyIoActorHandle {
         reply_rx.recv_timeout(Duration::from_secs(1)).ok()?
     }
 
-    pub(crate) fn request_observe_pty_drained(&self) {
-        if self
-            .control_tx
-            .send(PtyIoControlCommand::ObservePtyDrained)
-            .is_ok()
-        {
-            self.wake_actor();
-        }
-    }
-
     pub(crate) fn rollback_handoff(&self) -> std::io::Result<()> {
         let (reply_tx, reply_rx) = std_mpsc::channel();
         self.control_tx
@@ -440,7 +427,6 @@ impl PtyIoActor {
             controls,
             response_order,
             on_read: config.on_read,
-            on_pty_drained: config.on_pty_drained,
             on_reader_exit: config.on_reader_exit,
             poll_observer,
         };
@@ -475,7 +461,6 @@ struct PtyIoActorRunner {
     controls: Arc<Mutex<SharedPtyControls>>,
     response_order: Arc<Mutex<()>>,
     on_read: ReadCallback,
-    on_pty_drained: Option<PtyDrainedCallback>,
     on_reader_exit: Option<ReaderExitCallback>,
     poll_observer: Option<std_mpsc::Sender<()>>,
 }
@@ -713,13 +698,6 @@ impl PtyIoActorRunner {
                     crate::platform::foreground_process_group_id_for_tty_fd(self.file.as_raw_fd());
                 let _ = reply.send(result);
             }
-            PtyIoControlCommand::ObservePtyDrained => {
-                if self.state == ActorState::Running {
-                    if let Some(on_pty_drained) = self.on_pty_drained.as_mut() {
-                        on_pty_drained(self.file.as_raw_fd(), true);
-                    }
-                }
-            }
             PtyIoControlCommand::RollbackHandoff(reply) => {
                 self.pending_handoff.take();
                 let result = if self.state == ActorState::Released {
@@ -872,9 +850,6 @@ impl PtyIoActorRunner {
                         .terminal_responses,
                 );
                 self.enqueue_terminal_responses(terminal_responses);
-                if let Some(on_pty_drained) = self.on_pty_drained.as_mut() {
-                    on_pty_drained(self.file.as_raw_fd(), false);
-                }
                 true
             }
         }
@@ -1108,7 +1083,6 @@ mod tests {
                     .expect("read callback receiver alive");
                 PtyReadResult::empty()
             }),
-            on_pty_drained: None,
             on_reader_exit: None,
         };
         let handle = if let Some(poll_observer) = poll_observer {
@@ -1143,7 +1117,6 @@ mod tests {
             controls: Arc::new(Mutex::new(SharedPtyControls::default())),
             response_order: Arc::new(Mutex::new(())),
             on_read: Box::new(|_| PtyReadResult::empty()),
-            on_pty_drained: None,
             on_reader_exit: None,
             poll_observer: None,
         };
@@ -1358,7 +1331,6 @@ mod tests {
             master_fd: owned,
             initially_quiesced: false,
             on_read: Box::new(|_| PtyReadResult::empty()),
-            on_pty_drained: None,
             on_reader_exit: Some(Box::new({
                 let handle_slot = Arc::clone(&handle_slot);
                 move || {
@@ -1456,7 +1428,6 @@ mod tests {
                     .expect("read callback receiver alive");
                 PtyReadResult::empty()
             }),
-            on_pty_drained: None,
             on_reader_exit: None,
         })
         .expect("actor spawn");
@@ -1748,7 +1719,6 @@ mod tests {
                     Bytes::from_static(b"query-dark")
                 }],
             }),
-            on_pty_drained: None,
             on_reader_exit: None,
             poll_observer: None,
         };
@@ -1880,7 +1850,6 @@ mod tests {
             controls: Arc::new(Mutex::new(SharedPtyControls::default())),
             response_order: Arc::new(Mutex::new(())),
             on_read: Box::new(|_| PtyReadResult::empty()),
-            on_pty_drained: None,
             on_reader_exit: None,
             poll_observer: None,
         };

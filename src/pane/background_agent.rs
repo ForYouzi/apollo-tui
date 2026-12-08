@@ -28,7 +28,6 @@ struct AgentProcess {
     agent: Agent,
     pid: u32,
     start_token: u64,
-    program_status_cleared_in_background: bool,
 }
 
 #[derive(Debug, Default)]
@@ -44,61 +43,19 @@ impl AgentJobTracker {
         self.in_background
     }
 
-    #[cfg(unix)]
-    pub(super) fn tracked_process(&self) -> Option<(Agent, u32, u64)> {
-        self.process
-            .map(|process| (process.agent, process.pid, process.start_token))
-    }
-
     pub(super) fn tracked_process_for(&self, agent: Agent) -> Option<(u32, u64)> {
         self.process
             .filter(|process| process.agent == agent)
             .map(|process| (process.pid, process.start_token))
     }
 
-    pub(super) fn cleared_background_program_process_for(&self, agent: Agent) -> Option<(u32, u64)> {
-        self.process
-            .filter(|process| {
-                process.agent == agent && process.program_status_cleared_in_background
-            })
-            .map(|process| (process.pid, process.start_token))
-    }
-
-    pub(super) fn track_foreground_process(&mut self, agent: Agent, pid: u32, start_token: u64) {
+    pub(super) fn track_background_process(&mut self, agent: Agent, pid: u32, start_token: u64) {
         self.process = Some(AgentProcess {
             agent,
             pid,
             start_token,
-            program_status_cleared_in_background: false,
         });
-        self.in_background = false;
-    }
-
-    pub(super) fn mark_in_background(&mut self) {
-        if self.process.is_some() {
-            self.in_background = true;
-        }
-    }
-
-    #[cfg(unix)]
-    pub(super) fn mark_cleared_program_status_in_background(&mut self) {
-        if let Some(process) = self.process.as_mut() {
-            process.program_status_cleared_in_background = true;
-            self.in_background = true;
-        }
-    }
-
-    pub(super) fn clear_cleared_program_status_in_background(&mut self) {
-        if let Some(process) = self.process.as_mut() {
-            process.program_status_cleared_in_background = false;
-        }
-    }
-
-    pub(super) fn mark_in_foreground(&mut self) {
-        self.in_background = false;
-        if let Some(process) = self.process.as_mut() {
-            process.program_status_cleared_in_background = false;
-        }
+        self.in_background = true;
     }
 
     /// `agent_missing` means the probe lost a current agent whose exit has not
@@ -157,15 +114,14 @@ impl AgentJobTracker {
             *self = Self::default();
         } else if status == AgentJobStatus::ReplacedInFront {
             // Keep holding until the held agent's exit has been reported.
-        } else if identified_agent == current_agent {
+        } else if let Some(agent) = identified_agent.filter(|&agent| Some(agent) == current_agent) {
             self.in_background = false;
             // Reread every time: a new process may have reused the pid.
-            self.process = current_agent.zip(identified_pid).and_then(|(agent, pid)| {
+            self.process = identified_pid.and_then(|pid| {
                 start_token(pid).map(|start_token| AgentProcess {
                     agent,
                     pid,
                     start_token,
-                    program_status_cleared_in_background: false,
                 })
             });
         } else if status == AgentJobStatus::Background {

@@ -209,6 +209,7 @@ impl App {
         if let AppEvent::ReportedAgentShellReturned {
             pane_id,
             observed_at,
+            ..
         } = &ev
         {
             let terminal_id = self
@@ -2799,6 +2800,7 @@ mod tests {
 
             app.handle_internal_event(AppEvent::ReportedAgentShellReturned {
                 pane_id,
+                live_background_agent: None,
                 observed_at: t2 + std::time::Duration::from_millis(10),
             });
             assert_eq!(

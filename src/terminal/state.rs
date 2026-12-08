@@ -601,11 +601,31 @@ impl TerminalState {
         &mut self,
         observed_at: Instant,
     ) -> Option<TerminalStateMutation> {
+        self.clear_program_status_on_exit_with_background(None, observed_at)
+    }
+
+    pub(crate) fn clear_program_status_on_exit_with_background(
+        &mut self,
+        live_background_agent: Option<Agent>,
+        observed_at: Instant,
+    ) -> Option<TerminalStateMutation> {
         if self
             .program_status_observed_at
             .is_some_and(|at| at > observed_at)
         {
             return None;
+        }
+        if self.program_status_active() {
+            let expected_known = self.program_status_known_agent();
+            if let Some(bg_agent) =
+                live_background_agent.filter(|&agent| expected_known.is_none_or(|k| k == agent))
+            {
+                return self.set_program_status_with_background_at(
+                    None,
+                    Some(bg_agent),
+                    observed_at,
+                );
+            }
         }
         if let Some(agent) = self
             .effective_known_agent()
@@ -2263,12 +2283,22 @@ impl TerminalState {
 
     /// `observed_at` is when the idle shell was seen; a claim made after that
     /// belongs to a newer agent and must survive the delayed signal.
+    #[cfg(test)]
     pub fn clear_self_reported_agent(
         &mut self,
         observed_at: Instant,
     ) -> Option<TerminalStateMutation> {
+        self.clear_self_reported_agent_with_background(None, observed_at)
+    }
+
+    pub fn clear_self_reported_agent_with_background(
+        &mut self,
+        live_background_agent: Option<Agent>,
+        observed_at: Instant,
+    ) -> Option<TerminalStateMutation> {
         if !self.custom_hook_agent_active() || !self.hook_authority_not_newer_than(observed_at) {
-            return self.clear_program_status_on_exit(observed_at);
+            return self
+                .clear_program_status_on_exit_with_background(live_background_agent, observed_at);
         }
         let now = Instant::now();
         let previous_agent_label = self.effective_agent_label().map(str::to_string);

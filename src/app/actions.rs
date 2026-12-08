@@ -1638,12 +1638,18 @@ impl AppState {
                 .collect(),
             AppEvent::ReportedAgentShellReturned {
                 pane_id,
+                live_background_agent,
                 observed_at,
             } => self
                 .update_terminal_state_with_completion_policy(
                     pane_id,
                     crate::brand::IS_APOLLO_SERVER,
-                    |terminal| terminal.clear_self_reported_agent(observed_at),
+                    |terminal| {
+                        terminal.clear_self_reported_agent_with_background(
+                            live_background_agent,
+                            observed_at,
+                        )
+                    },
                 )
                 .into_iter()
                 .collect(),
@@ -4096,6 +4102,7 @@ mod tests {
 
         state.handle_app_event(AppEvent::ReportedAgentShellReturned {
             pane_id,
+            live_background_agent: None,
             observed_at: std::time::Instant::now(),
         });
 
@@ -4114,6 +4121,7 @@ mod tests {
 
         state.handle_app_event(AppEvent::ReportedAgentShellReturned {
             pane_id,
+            live_background_agent: None,
             observed_at: shell_seen_idle_at,
         });
 
@@ -4144,6 +4152,7 @@ mod tests {
 
         state.handle_app_event(AppEvent::ReportedAgentShellReturned {
             pane_id,
+            live_background_agent: None,
             observed_at: std::time::Instant::now(),
         });
 

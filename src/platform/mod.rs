@@ -594,15 +594,6 @@ pub(crate) fn begin_cli_output() {}
 #[cfg(not(unix))]
 pub(crate) fn end_cli_output() {}
 
-/// Execution state of a tracked pane process used to distinguish a
-/// continuously stopped job from one that resumed and emitted output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BoundProcessExecution {
-    Running,
-    Stopped(u64),
-    Gone,
-}
-
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -922,72 +913,6 @@ mod tests {
         assert_eq!(live_pane_process_group(shell_pid, agent_pid, token), None);
         let _ = wrapper.kill();
         let _ = wrapper.wait();
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn pane_process_execution_tracks_stopped_activity_across_sigstop_and_sigcont() {
-        use std::io::Read as _;
-
-        let shell_pid = std::process::id();
-        let mut child = std::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                "printf 1; kill -STOP $$; printf 2; kill -STOP $$; sleep 5",
-            ])
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn child");
-        let child_pid = child.id();
-        let start_token = process_start_token(child_pid).expect("child start token");
-        let mut stdout = child.stdout.take().expect("stdout");
-
-        let mut byte = [0u8; 1];
-        stdout.read_exact(&mut byte).expect("read first byte");
-        assert_eq!(byte, [b'1']);
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let first_stopped = loop {
-            match pane_process_execution(shell_pid, child_pid, start_token) {
-                BoundProcessExecution::Stopped(token) => break token,
-                _ if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                other => panic!("expected Stopped after first SIGSTOP, got {other:?}"),
-            }
-        };
-        assert_eq!(
-            pane_process_execution(shell_pid, child_pid, start_token),
-            BoundProcessExecution::Stopped(first_stopped),
-            "activity token must stay stable while stopped"
-        );
-
-        unsafe {
-            libc::kill(child_pid as libc::pid_t, libc::SIGCONT);
-        }
-        stdout.read_exact(&mut byte).expect("read second byte");
-        assert_eq!(byte, [b'2']);
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let second_stopped = loop {
-            match pane_process_execution(shell_pid, child_pid, start_token) {
-                BoundProcessExecution::Stopped(token) if token != first_stopped => break token,
-                _ if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                other => {
-                    panic!("expected updated Stopped token after SIGCONT+write, got {other:?}")
-                }
-            }
-        };
-        assert_ne!(first_stopped, second_stopped);
-
-        let _ = child.kill();
-        let _ = child.wait();
-        assert_eq!(
-            pane_process_execution(shell_pid, child_pid, start_token),
-            BoundProcessExecution::Gone
-        );
     }
 
     #[test]

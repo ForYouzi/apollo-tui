@@ -213,6 +213,11 @@ pub fn foreground_group_leader_job(_process_group_id: u32) -> Option<ForegroundJ
 }
 
 /// Unsupported platform stub.
+pub fn background_jobs(_child_pid: u32) -> Vec<ForegroundJob> {
+    Vec::new()
+}
+
+/// Unsupported platform stub.
 pub fn foreground_process_group_id(_child_pid: u32) -> Option<u32> {
     None
 }
@@ -238,20 +243,6 @@ pub fn process_start_token(_pid: u32) -> Option<u64> {
 /// Unsupported platform stub.
 pub fn live_pane_process_group(_shell_pid: u32, _pid: u32, _start_token: u64) -> Option<u32> {
     None
-}
-
-/// Unsupported platform stub.
-pub fn running_pane_process_group(_shell_pid: u32, _pid: u32, _start_token: u64) -> Option<u32> {
-    None
-}
-
-/// Unsupported platform stub.
-pub fn pane_process_execution(
-    _shell_pid: u32,
-    _pid: u32,
-    _start_token: u64,
-) -> super::BoundProcessExecution {
-    super::BoundProcessExecution::Gone
 }
 
 /// Unsupported platform stub.

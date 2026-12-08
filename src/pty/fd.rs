@@ -217,25 +217,6 @@ pub(crate) fn poll_pty_and_wake(
 }
 
 #[cfg(unix)]
-pub(crate) fn fd_has_unread_bytes(fd: RawFd) -> bool {
-    let mut pfd = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    loop {
-        let result = unsafe { libc::poll(&mut pfd, 1, 0) };
-        if result < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return false;
-        }
-        return result > 0 && (pfd.revents & libc::POLLIN) != 0;
-    }
-}
-
-#[cfg(unix)]
 pub(crate) fn resize_pty_fd(
     fd: RawFd,
     rows: u16,

@@ -1735,6 +1735,11 @@ pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJo
     })
 }
 
+/// Windows has no POSIX background job control.
+pub fn background_jobs(_child_pid: u32) -> Vec<ForegroundJob> {
+    Vec::new()
+}
+
 pub fn foreground_process_group_id(child_pid: u32) -> Option<u32> {
     select_pane_foreground_job_cached(child_pid).map(|job| job.process_group_id)
 }
@@ -1976,25 +1981,6 @@ pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Op
         |entry| process_runtime_marker(entry.pid),
     )
     .then_some(pid)
-}
-
-/// Windows has no POSIX job-control stopped state, so a live pane process is
-/// treated as running.
-pub fn running_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
-    live_pane_process_group(shell_pid, pid, start_token)
-}
-
-/// Windows has no POSIX job-control stopped state.
-pub fn pane_process_execution(
-    shell_pid: u32,
-    pid: u32,
-    start_token: u64,
-) -> super::BoundProcessExecution {
-    if live_pane_process_group(shell_pid, pid, start_token).is_some() {
-        super::BoundProcessExecution::Running
-    } else {
-        super::BoundProcessExecution::Gone
-    }
 }
 
 fn process_entry_identifies_agent(entry: &WindowsProcessEntry) -> bool {
