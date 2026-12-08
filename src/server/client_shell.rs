@@ -11,7 +11,9 @@ pub(super) fn snapshot(
     config_diagnostic: Option<&str>,
     location: Option<&crate::server::clients::ClientShellLocation>,
 ) -> protocol::ClientShellSnapshot {
-    snapshot_with_completions(app, boot_id, revision, config_diagnostic, location).0
+    snapshot_with_completions(app, boot_id, revision, config_diagnostic, location)
+        .0
+        .core
 }
 
 pub(super) fn snapshot_with_completions(
@@ -21,10 +23,19 @@ pub(super) fn snapshot_with_completions(
     config_diagnostic: Option<&str>,
     location: Option<&crate::server::clients::ClientShellLocation>,
 ) -> (
-    protocol::ClientShellSnapshot,
+    protocol::endpoint::EndpointSnapshot,
     protocol::endpoint::EndpointAgentCompletions,
 ) {
     let snapshot = app.session_metadata_snapshot();
+    let session_facts = crate::brand::IS_APOLLO_SERVER.then(|| protocol::endpoint::SessionFacts {
+        hostname: protocol::endpoint::local_hostname().map(str::to_owned),
+        tab_focus: snapshot
+            .layouts
+            .into_iter()
+            .map(|layout| (layout.tab_id, layout.focused_pane_id))
+            .collect(),
+        detached_agents: app.collect_detached_agent_infos_for_snapshot(),
+    });
     let completions = protocol::endpoint::EndpointAgentCompletions {
         boot_id: boot_id.to_owned(),
         revision,
@@ -264,7 +275,13 @@ pub(super) fn snapshot_with_completions(
         agents,
         commands: app.client_shell_command_manifest(),
     };
-    (shell, completions)
+    (
+        protocol::endpoint::EndpointSnapshot {
+            core: shell,
+            session_facts,
+        },
+        completions,
+    )
 }
 
 pub(super) struct RenderedPaneSurface {
@@ -693,6 +710,19 @@ mod tests {
             .all(|runtime| runtime.test_scroll_metrics_reads() == 1));
 
         let (shell, completions) = snapshot_with_completions(&app, "boot", 9, None, None);
+        assert_eq!(
+            shell.session_facts.is_some(),
+            crate::brand::IS_APOLLO_SERVER
+        );
+        if let Some(facts) = &shell.session_facts {
+            for layout in &metadata.layouts {
+                assert_eq!(
+                    facts.tab_focus.get(&layout.tab_id),
+                    Some(&layout.focused_pane_id)
+                );
+            }
+        }
+        let shell = shell.core;
         assert_eq!(shell.panes.len(), 3);
         assert_eq!(shell.agents.len(), 2);
         assert_eq!(shell.focused_pane_id, metadata.focused_pane_id);
@@ -729,7 +759,7 @@ mod tests {
         );
         app.state.integration_recommendations.clear();
         app.state.update_available = Some("0.8.3".into());
-        app.state.update_install_command = "herdr update".into();
+        app.state.update_install_command = "apollo update".into();
         app.state.latest_release_notes_available = true;
         app.state.latest_release_notes = Some(crate::release_notes::ReleaseNotes {
             version: "0.8.3".into(),
@@ -740,7 +770,7 @@ mod tests {
         let snapshot = snapshot(&app, "boot", 7, None, None);
 
         assert_eq!(snapshot.update_available.as_deref(), Some("0.8.3"));
-        assert_eq!(snapshot.update_install_command, "herdr update");
+        assert_eq!(snapshot.update_install_command, "apollo update");
         assert!(snapshot.latest_release_notes_available);
         assert!(!snapshot.integration_updates_available);
         assert_eq!(

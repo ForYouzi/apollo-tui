@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn init_logging() {
-    crate::logging::init_file_logging("herdr-client.log");
+    crate::logging::init_file_logging("apollo-client.log");
 }
 
 pub(super) fn apply_reload(
@@ -98,7 +98,7 @@ pub(super) fn apply_reload(
 }
 
 /// Applies the live `[apollo.ui]` keys the client frame writer owns, in the
-/// apollo bin only; the stock `herdr` bin always keeps stock behavior.
+/// apollo bin only; the stock `apollo` bin always keeps stock behavior.
 pub(super) fn apply_apollo_ui(state: &mut ClientState, ui: &crate::config::ApolloUiConfig) {
     apply_apollo_ui_for(state, ui, crate::brand::IS_APOLLO);
 }

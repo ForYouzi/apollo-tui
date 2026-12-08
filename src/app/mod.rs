@@ -9,7 +9,7 @@ mod agent_resume;
 mod agent_suspend_tests;
 pub(crate) mod agent_view;
 mod agents;
-pub(crate) use agents::valid_agent_name;
+pub(crate) use agents::validate_agent_name;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 mod api;
 #[cfg(test)]
@@ -184,9 +184,9 @@ fn background_update_check_enabled(background_updates: bool, check_enabled: bool
     background_updates && check_enabled
 }
 
-fn binary_update_check_enabled(background_updates: bool, check_enabled: bool) -> bool {
-    !(crate::brand::IS_APOLLO || crate::brand::IS_APOLLO_SERVER)
-        && background_update_check_enabled(background_updates, check_enabled)
+/// Apollo never checks for or installs new versions itself.
+fn binary_update_check_enabled(_background_updates: bool, _check_enabled: bool) -> bool {
+    false
 }
 
 fn load_plugin_registry(
@@ -418,7 +418,7 @@ impl App {
         let mut plugin_installation_leases = crate::plugin_installations::Leases::new();
         let mut plugin_installation_cleanup_allowed = true;
         if policy.persist_plugin_registry {
-            let restored_cwds = snapshot
+            let mut restored_cwds = snapshot
                 .as_ref()
                 .into_iter()
                 .flat_map(|snapshot| &snapshot.workspaces)
@@ -426,6 +426,14 @@ impl App {
                 .flat_map(|tab| tab.panes.values())
                 .map(|pane| pane.cwd.clone())
                 .collect::<Vec<_>>();
+            if let Some(snapshot) = snapshot.as_ref() {
+                restored_cwds.extend(
+                    snapshot
+                        .detached_agents
+                        .iter()
+                        .map(|detached| detached.pane.cwd.clone()),
+                );
+            }
             plugin_installation_cleanup_allowed = crate::plugin_installations::retain_startup(
                 &mut plugin_installation_leases,
                 &restored_cwds,
@@ -435,38 +443,39 @@ impl App {
         let session_writer = Arc::new(std::sync::Mutex::new(crate::persist::SessionWriter::new(
             policy.restore_session && snapshot.is_none(),
         )));
-        let (workspaces, active, selected) = if let Some(snap) = snapshot {
+        let (workspaces, restored_detached, active, selected) = if let Some(snap) = snapshot {
             let history = config
                 .experimental
                 .pane_history
                 .then(crate::persist::load_history)
                 .flatten();
-            let (ws, terminals, terminal_runtimes) = crate::persist::restore(
-                &snap,
-                history.as_ref(),
-                24,
-                80,
-                config.advanced.scrollback_limit_bytes,
-                &config.terminal.default_shell,
-                config.terminal.shell_mode,
-                config.session.resume_agents_on_restore,
-                event_tx.clone(),
-                render_notify.clone(),
-                render_dirty.clone(),
-            );
+            let (ws, detached, terminals, terminal_runtimes) =
+                crate::persist::restore_with_detached(
+                    &snap,
+                    history.as_ref(),
+                    24,
+                    80,
+                    config.advanced.scrollback_limit_bytes,
+                    &config.terminal.default_shell,
+                    config.terminal.shell_mode,
+                    config.session.resume_agents_on_restore,
+                    event_tx.clone(),
+                    render_notify.clone(),
+                    render_dirty.clone(),
+                );
             restored_terminals = terminals;
             restored_terminal_runtimes = terminal_runtimes.into();
-            if ws.is_empty() {
+            if ws.is_empty() && detached.is_empty() {
                 crate::logging::session_restored(0, "empty");
-                (Vec::new(), None, 0)
+                (Vec::new(), Vec::new(), None, 0)
             } else {
                 crate::logging::session_restored(ws.len(), "ok");
                 let active = snap.active.filter(|&i| i < ws.len());
                 let selected = snap.selected.min(ws.len().saturating_sub(1));
-                (ws, active, selected)
+                (ws, detached, active, selected)
             }
         } else {
-            (Vec::new(), None, 0)
+            (Vec::new(), Vec::new(), None, 0)
         };
 
         let agent_panel_sort = agent_panel_sort_from_config(config.ui.agent_panel_sort);
@@ -581,6 +590,7 @@ impl App {
             ),
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
+            detached_terminals: restored_detached,
             plugin_command_logs: Vec::new(),
             next_plugin_command_log_id: 1,
             plugin_commands_in_flight: 0,
@@ -595,13 +605,15 @@ impl App {
         // The build policy keeps background checks off in debug builds.
         let version_check_enabled =
             binary_update_check_enabled(policy.background_updates, config.update.version_check);
+        // Detection manifests ship with each release; a catalog is checked
+        // only when one is named explicitly.
         let manifest_check_enabled = background_update_check_enabled(
             policy.background_updates,
             config.update.manifest_check,
-        );
+        ) && crate::detect::manifest_update::catalog_configured();
         if version_check_enabled {
             let update_tx = event_tx.clone();
-            if let Err(err) = crate::thread_spawn::spawn_named("herdr-update-check", move || {
+            if let Err(err) = crate::thread_spawn::spawn_named("apollo-update-check", move || {
                 crate::update::auto_update(update_tx)
             }) {
                 tracing::warn!(err = %err, "failed to spawn update check thread");
@@ -609,7 +621,7 @@ impl App {
         }
         if manifest_check_enabled {
             let manifest_update_tx = event_tx.clone();
-            if let Err(err) = crate::thread_spawn::spawn_named("herdr-manifest-check", move || {
+            if let Err(err) = crate::thread_spawn::spawn_named("apollo-manifest-check", move || {
                 crate::detect::manifest_update::auto_update(manifest_update_tx)
             }) {
                 tracing::warn!(err = %err, "failed to spawn agent manifest check thread");
@@ -730,20 +742,26 @@ impl App {
         ) {
             app.plugin_installation_cleanup_allowed = false;
         }
-        let (workspaces, terminals, runtimes) = crate::persist::restore_handoff(
+        let (workspaces, detached_terminals, terminals, runtimes) =
+            crate::persist::restore_handoff_with_detached(
+                snapshot,
+                config.advanced.scrollback_limit_bytes,
+                &config.terminal.default_shell,
+                config.terminal.shell_mode,
+                imports,
+                app.event_tx.clone(),
+                app.render_notify.clone(),
+                app.render_dirty.clone(),
+            )?;
+        let pane_id_aliases = crate::persist::handoff_pane_aliases_with_detached(
             snapshot,
-            config.advanced.scrollback_limit_bytes,
-            &config.terminal.default_shell,
-            config.terminal.shell_mode,
-            imports,
-            app.event_tx.clone(),
-            app.render_notify.clone(),
-            app.render_dirty.clone(),
-        )?;
-        let pane_id_aliases = crate::persist::handoff_pane_aliases(snapshot, &workspaces);
+            &workspaces,
+            &detached_terminals,
+        );
 
         app.state.pane_id_aliases = pane_id_aliases;
         app.state.workspaces = workspaces;
+        app.state.detached_terminals = detached_terminals;
         app.state.terminals = terminals;
         app.terminal_runtimes = runtimes.into();
         app.state.active = snapshot
@@ -943,7 +961,7 @@ impl App {
                 != self.startup_per_agent_delay
         {
             diagnostics.push(
-                "session.startup_per_agent_delay_ms changes require restarting Herdr; kept current setting"
+                "session.startup_per_agent_delay_ms changes require restarting Apollo; kept current setting"
                     .into(),
             );
         }
@@ -954,7 +972,7 @@ impl App {
             && config.kitty_graphics_enabled() != self.state.kitty_graphics_enabled
         {
             diagnostics.push(
-                "terminal.kitty_graphics changes require restarting Herdr; kept current setting"
+                "terminal.kitty_graphics changes require restarting Apollo; kept current setting"
                     .into(),
             );
         }
@@ -1011,6 +1029,7 @@ impl App {
                     self.policy.background_updates,
                     self.update_manifest_check_enabled,
                 )
+                && crate::detect::manifest_update::catalog_configured()
             {
                 self.next_agent_manifest_update_check = Some(now);
             }
@@ -1103,13 +1122,13 @@ mod tests {
     }
 
     fn assert_update_schedules(app: &App, stage: &str) {
-        assert_eq!(
-            app.next_auto_update_check.is_some(),
-            env!("CARGO_BIN_NAME") == "herdr",
+        assert!(
+            app.next_auto_update_check.is_none(),
             "{stage}: binary deadline"
         );
-        assert!(
+        assert_eq!(
             app.next_agent_manifest_update_check.is_some(),
+            crate::detect::manifest_update::catalog_configured(),
             "{stage}: manifest deadline"
         );
     }
@@ -1177,7 +1196,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("herdr-{name}-{}-{stamp}", std::process::id()))
+        std::env::temp_dir().join(format!("apollo-{name}-{}-{stamp}", std::process::id()))
     }
 
     fn config_env_lock() -> &'static Mutex<()> {
@@ -1186,7 +1205,7 @@ mod tests {
 
     fn temp_config_path(name: &str) -> std::path::PathBuf {
         let unique = format!(
-            "herdr-{name}-{}-{}",
+            "apollo-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1300,9 +1319,9 @@ mod tests {
     }
 
     #[test]
-    fn notification_show_api_creates_herdr_toast_with_position() {
+    fn notification_show_api_creates_apollo_toast_with_position() {
         let mut app = test_app();
-        app.state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        app.state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
 
         let response =
             app.handle_api_request_after_internal_events_drained(crate::api::schema::Request {
@@ -1311,7 +1330,7 @@ mod tests {
                     crate::api::schema::NotificationShowParams {
                         title: "build failed".into(),
                         body: Some("api workspace".into()),
-                        position: Some(crate::config::ToastHerdrPosition::TopLeft),
+                        position: Some(crate::config::ToastApolloPosition::TopLeft),
                         sound: crate::api::schema::NotificationShowSound::None,
                     },
                 ),
@@ -1330,7 +1349,7 @@ mod tests {
         assert_eq!(toast.context, "api workspace");
         assert_eq!(
             toast.position,
-            Some(crate::config::ToastHerdrPosition::TopLeft)
+            Some(crate::config::ToastApolloPosition::TopLeft)
         );
         assert!(app.toast_deadline.is_some());
     }
@@ -1367,7 +1386,7 @@ mod tests {
     #[test]
     fn notification_show_api_does_not_replace_existing_toast() {
         let mut app = test_app();
-        app.state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        app.state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         app.state.toast = Some(crate::app::state::ToastNotification {
             kind: crate::app::state::ToastKind::NeedsAttention,
             title: "pi needs attention".to_string(),
@@ -1406,7 +1425,7 @@ mod tests {
     #[test]
     fn notification_show_api_is_rate_limited() {
         let mut app = test_app();
-        app.state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        app.state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         app.mark_api_notification_shown(Instant::now());
 
         let response =
@@ -1455,7 +1474,7 @@ mod tests {
             app.event_tx
                 .try_send(AppEvent::UpdateReady {
                     version: format!("2.0.{i}"),
-                    install_command: "herdr install".into(),
+                    install_command: "apollo install".into(),
                 })
                 .unwrap();
         }
@@ -1477,7 +1496,7 @@ mod tests {
             app.event_tx
                 .try_send(AppEvent::UpdateReady {
                     version: format!("3.0.{i}"),
-                    install_command: "herdr install".into(),
+                    install_command: "apollo install".into(),
                 })
                 .unwrap();
         }
@@ -1694,7 +1713,7 @@ mod tests {
         crate::release_notes::save_pending("99.99.99", "### Changed\n- One").unwrap();
         app.handle_internal_event(AppEvent::UpdateReady {
             version: "99.99.99".into(),
-            install_command: "herdr update".into(),
+            install_command: "apollo update".into(),
         });
 
         assert_eq!(
@@ -1757,7 +1776,7 @@ mod tests {
         let path = temp_config_path("startup-stale-update-notes");
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
 
-        crate::release_notes::save_pending("0.4.9", "### Changed\n- One").unwrap();
+        crate::release_notes::save_pending("0.1.0", "### Changed\n- One").unwrap();
 
         let app = test_app();
 
@@ -1853,7 +1872,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            "[terminal]\ndefault_shell = \"nu\"\nshell_mode = \"non_login\"\nnew_cwd = \"home\"\n[keys]\nnew_workspace = \"prefix+m\"\nprefix = \"ctrl+a\"\n[update]\nversion_check = false\nmanifest_check = false\n[server]\nheadless_cols = 160\nheadless_rows = 50\n[ui]\nagent_panel_sort = \"priority\"\n[ui.toast]\ndelivery = \"herdr\"\n",
+            "[terminal]\ndefault_shell = \"nu\"\nshell_mode = \"non_login\"\nnew_cwd = \"home\"\n[keys]\nnew_workspace = \"prefix+m\"\nprefix = \"ctrl+a\"\n[update]\nversion_check = false\nmanifest_check = false\n[server]\nheadless_cols = 160\nheadless_rows = 50\n[ui]\nagent_panel_sort = \"priority\"\n[ui.toast]\ndelivery = \"apollo\"\n",
         )
         .unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
@@ -1876,7 +1895,7 @@ mod tests {
             .matches_prefix(&KeyEvent::new(KeyCode::Char('m'), KeyModifiers::empty())));
         assert_eq!(
             app.state.toast_config.delivery,
-            crate::config::ToastDelivery::Herdr
+            crate::config::ToastDelivery::Apollo
         );
         assert_eq!(app.state.agent_panel_sort, state::AgentPanelSort::Priority);
         let report = app.reload_config();
@@ -1923,7 +1942,7 @@ mod tests {
         assert_eq!(
             report.diagnostics,
             vec![
-                "terminal.kitty_graphics changes require restarting Herdr; kept current setting"
+                "terminal.kitty_graphics changes require restarting Apollo; kept current setting"
                     .to_owned()
             ]
         );
@@ -1944,7 +1963,7 @@ mod tests {
         assert_eq!(report.status, crate::config::ConfigReloadStatus::Partial);
         assert_eq!(app.startup_per_agent_delay, Duration::from_millis(100));
         assert_eq!(report.diagnostics, vec![
-            "session.startup_per_agent_delay_ms changes require restarting Herdr; kept current setting"
+            "session.startup_per_agent_delay_ms changes require restarting Apollo; kept current setting"
         ]);
 
         let report = app.apply_live_config(&config, &[], &["session".into()], false);
@@ -2103,7 +2122,7 @@ mod tests {
         );
         assert_eq!(
             app.state.config_diagnostic.as_deref(),
-            Some("config.toml; herdr config check")
+            Some("config.toml; apollo config check")
         );
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
@@ -2165,7 +2184,7 @@ mod tests {
         assert_eq!(app.state.pane_borders, target_pane_borders);
         assert_eq!(
             app.state.config_diagnostic.as_deref(),
-            Some("config.toml has unknown keys; herdr config check")
+            Some("config.toml has unknown keys; apollo config check")
         );
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
@@ -2217,7 +2236,7 @@ mod tests {
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
 
         let mut app = test_app();
-        app.state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        app.state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         let report = app.reload_config();
 
         assert_eq!(report.status, crate::config::ConfigReloadStatus::Partial);
@@ -2232,7 +2251,7 @@ mod tests {
             .matches_prefix(&KeyEvent::new(KeyCode::Char('m'), KeyModifiers::empty())));
         assert_eq!(
             app.state.toast_config.delivery,
-            crate::config::ToastDelivery::Herdr
+            crate::config::ToastDelivery::Apollo
         );
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -2294,7 +2313,7 @@ mod tests {
             .config_diagnostic
             .as_deref()
             .is_some_and(|message| {
-                message == "config.toml invalid; keeping current config; herdr config check"
+                message == "config.toml invalid; keeping current config; apollo config check"
             }));
         assert!(app.state.toast.is_none());
 
@@ -2515,8 +2534,8 @@ mod tests {
     #[test]
     fn workspace_creation_in_navigate_mode_uses_selected_workspace_seed_cwd() {
         let mut app = test_app();
-        let mut first = Workspace::test_new("herdr");
-        first.identity_cwd = std::path::PathBuf::from("/tmp/herdr");
+        let mut first = Workspace::test_new("apollo");
+        first.identity_cwd = std::path::PathBuf::from("/tmp/apollo");
         let mut second = Workspace::test_new("pion");
         second.identity_cwd = std::path::PathBuf::from("/tmp/pion");
 
@@ -2536,10 +2555,10 @@ mod tests {
     fn new_terminal_cwd_follow_uses_source_cwd() {
         let cwd = creation::resolve_new_terminal_cwd(
             &crate::config::NewTerminalCwdConfig::Follow,
-            Some(std::path::PathBuf::from("/tmp/herdr-source")),
+            Some(std::path::PathBuf::from("/tmp/apollo-source")),
         );
 
-        assert_eq!(cwd, std::path::PathBuf::from("/tmp/herdr-source"));
+        assert_eq!(cwd, std::path::PathBuf::from("/tmp/apollo-source"));
     }
 
     #[test]
@@ -2557,11 +2576,11 @@ mod tests {
     #[test]
     fn new_terminal_cwd_path_uses_configured_path() {
         let cwd = creation::resolve_new_terminal_cwd(
-            &crate::config::NewTerminalCwdConfig::Path("/tmp/herdr-fixed".into()),
-            Some(std::path::PathBuf::from("/tmp/herdr-source")),
+            &crate::config::NewTerminalCwdConfig::Path("/tmp/apollo-fixed".into()),
+            Some(std::path::PathBuf::from("/tmp/apollo-source")),
         );
 
-        assert_eq!(cwd, std::path::PathBuf::from("/tmp/herdr-fixed"));
+        assert_eq!(cwd, std::path::PathBuf::from("/tmp/apollo-fixed"));
     }
 
     #[test]
@@ -3134,7 +3153,7 @@ mod tests {
         assert_eq!(
             retry["result"]["agent"]["agent_session"],
             serde_json::json!({
-                "source": "herdr:codex",
+                "source": "apollo:codex",
                 "agent": "codex",
                 "kind": "id",
                 "value": "codex-session",
@@ -3219,17 +3238,17 @@ mod tests {
         let mut parent = Workspace::test_new("api-pane-close-parent");
         parent.worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
             key: "repo-key".into(),
-            label: "herdr".into(),
-            repo_root: "/repo/herdr".into(),
-            checkout_path: "/repo/herdr".into(),
+            label: "apollo".into(),
+            repo_root: "/repo/apollo".into(),
+            checkout_path: "/repo/apollo".into(),
             is_linked_worktree: false,
         });
         let mut child = Workspace::test_new("api-pane-close-child");
         child.worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
             key: "repo-key".into(),
-            label: "herdr".into(),
-            repo_root: "/repo/herdr".into(),
-            checkout_path: "/repo/herdr-child".into(),
+            label: "apollo".into(),
+            repo_root: "/repo/apollo".into(),
+            checkout_path: "/repo/apollo-child".into(),
             is_linked_worktree: true,
         });
         app.state.workspaces = vec![parent, child];
@@ -3576,7 +3595,7 @@ mod tests {
             app.event_tx
                 .try_send(AppEvent::UpdateReady {
                     version: format!("9.9.{i}"),
-                    install_command: "herdr update".into(),
+                    install_command: "apollo update".into(),
                 })
                 .unwrap();
         }

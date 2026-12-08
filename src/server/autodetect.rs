@@ -1,6 +1,6 @@
-//! Auto-detect launch behavior for the `herdr` command.
+//! Auto-detect launch behavior for the `apollo` command.
 //!
-//! When the user runs `herdr` with no subcommand:
+//! When the user runs `apollo` with no subcommand:
 //! 1. Check if a server is already listening on the client socket
 //! 2. If no server → spawn one as a background daemon → wait for socket readiness (up to 15s)
 //! 3. Attach as a client to the server
@@ -26,14 +26,14 @@ const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const STATUS_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Private daemon-start hint used to seed a fresh headless server from the
-/// directory where the user ran `herdr`.
-pub(crate) const STARTUP_CWD_ENV_VAR: &str = "HERDR_STARTUP_CWD";
+/// directory where the user ran `apollo`.
+pub(crate) const STARTUP_CWD_ENV_VAR: &str = "APOLLO_STARTUP_CWD";
 
 // ---------------------------------------------------------------------------
 // Server detection
 // ---------------------------------------------------------------------------
 
-/// Checks whether a herdr server is currently listening on the client socket.
+/// Checks whether a apollo server is currently listening on the client socket.
 ///
 /// This works by attempting to connect to the client socket. If the connection
 /// succeeds, a server is running. If the socket file doesn't exist or the
@@ -45,7 +45,7 @@ pub fn is_server_listening() -> io::Result<bool> {
     is_server_listening_at(&client_socket_path())
 }
 
-/// Checks whether a herdr server is listening at a specific socket path.
+/// Checks whether a apollo server is listening at a specific socket path.
 fn is_server_listening_at(socket_path: &Path) -> io::Result<bool> {
     #[cfg(windows)]
     {
@@ -155,7 +155,7 @@ fn client_protocol_accepts_hello(socket_path: &Path) -> io::Result<bool> {
 fn validate_running_server_compatibility(saved_federation: bool) -> io::Result<()> {
     let Some(status) = read_server_status()? else {
         return Err(io::Error::other(format!(
-            "a herdr server is listening, but its status API is unavailable.\n\n{}\nIf that fails, stop the old server process manually.",
+            "a apollo server is listening, but its status API is unavailable.\n\n{}\nIf that fails, stop the old server process manually.",
             crate::session::active_restart_after_update_guidance()
         )));
     };
@@ -176,7 +176,7 @@ fn validate_running_server_compatibility(saved_federation: bool) -> io::Result<(
         "the stable endpoint generation is incompatible"
     };
     Err(io::Error::other(format!(
-        "This session needs one final server update before Herdr can attach ({requirement}).\n\nserver: v{} endpoint generation {}\nclient: v{} endpoint generation {}\n\n{}",
+        "This session needs one final server update before Apollo can attach ({requirement}).\n\nserver: v{} endpoint generation {}\nclient: v{} endpoint generation {}\n\n{}",
         status.version.as_deref().unwrap_or("unknown"),
         endpoint_generation
             .map(|value| value.to_string())
@@ -191,12 +191,12 @@ fn validate_running_server_compatibility(saved_federation: bool) -> io::Result<(
 // Server spawning
 // ---------------------------------------------------------------------------
 
-/// Spawns the herdr server as a background daemon process.
+/// Spawns the apollo server as a background daemon process.
 ///
 /// The server process is fully detached:
 /// - Runs in its own session (setsid) so it survives the client exiting
 /// - Stdin/stdout/stderr are redirected to /dev/null
-/// - Inherits relevant environment variables (`XDG_CONFIG_HOME`, `HERDR_SESSION`,
+/// - Inherits relevant environment variables (`XDG_CONFIG_HOME`, `APOLLO_SESSION`,
 ///   socket overrides, etc.), except inherited socket overrides are cleared when
 ///   this CLI invocation explicitly selected a session.
 ///
@@ -207,7 +207,7 @@ fn spawn_server_daemon(companion: Option<PathBuf>) -> io::Result<SpawnedServer> 
         None => crate::brand::server_exe_for_self(std::env::current_exe().map_err(|err| {
             io::Error::new(
                 err.kind(),
-                format!("failed to determine herdr executable path: {err}"),
+                format!("failed to determine the apollo executable path: {err}"),
             )
         })?)?,
     };
@@ -216,7 +216,7 @@ fn spawn_server_daemon(companion: Option<PathBuf>) -> io::Result<SpawnedServer> 
 
     let mut command = build_server_daemon_command(exe);
     if crate::brand::IS_APOLLO {
-        // The PATH herdr may be a release build while apollo is a debug build
+        // The PATH apollo may be a release build while apollo is a debug build
         // (or the reverse); pin the sockets apollo waits on so both agree.
         pin_server_sockets(
             &mut command,
@@ -227,7 +227,7 @@ fn spawn_server_daemon(companion: Option<PathBuf>) -> io::Result<SpawnedServer> 
 
     let pid =
         crate::platform::launch_server_daemon_command(&mut command).map_err(|err: io::Error| {
-            io::Error::new(err.kind(), format!("failed to spawn herdr server: {err}"))
+            io::Error::new(err.kind(), format!("failed to spawn apollo server: {err}"))
         })?;
     info!(pid, "server daemon spawned");
 
@@ -241,7 +241,7 @@ fn spawn_server_daemon(companion: Option<PathBuf>) -> io::Result<SpawnedServer> 
 /// A server process this client started.
 pub struct SpawnedServer {
     /// 0 when launchd started it: launchd reports no pid, so that server is
-    /// left running when it never becomes ready, as stock herdr does. Marking
+    /// left running when it never becomes ready, as stock apollo does. Marking
     /// it some other way would leak into every pane's environment.
     pid: u32,
     /// Opened at spawn, so the stop below can never hit a reused pid.
@@ -261,7 +261,7 @@ impl SpawnedServer {
         if pids.is_empty() {
             return;
         }
-        tracing::warn!(?pids, "stopping a herdr server that never became ready");
+        tracing::warn!(?pids, "stopping a apollo server that never became ready");
         #[cfg(windows)]
         {
             // Windows has no graceful signal for a detached server. Only the
@@ -286,7 +286,7 @@ impl SpawnedServer {
 }
 
 /// Starts a server daemon and waits for `socket_path`. When the server never
-/// becomes ready, apollo stops the server it started; stock herdr leaves it
+/// becomes ready, apollo stops the server it started; stock apollo leaves it
 /// running, since it may still be starting.
 pub fn start_server_daemon_and_wait(
     socket_path: &Path,
@@ -302,12 +302,12 @@ pub fn start_server_daemon_and_wait(
 }
 
 /// Hands the server the client socket apollo waits on, in the form stock
-/// herdr reads. Stock derives its client socket from HERDR_SOCKET_PATH and
-/// ignores HERDR_CLIENT_SOCKET_PATH when both are set, so:
+/// apollo reads. Stock derives its client socket from APOLLO_SOCKET_PATH and
+/// ignores APOLLO_CLIENT_SOCKET_PATH when both are set, so:
 /// - when the client socket is the one derived from the API socket, pin both
-///   (a debug apollo and a release herdr then agree on the config dir);
+///   (a debug apollo and a release apollo then agree on the config dir);
 /// - otherwise (a lone client override) pass only the client socket, which
-///   stock herdr honors, and let it resolve its own API socket.
+///   stock apollo honors, and let it resolve its own API socket.
 fn pin_server_sockets(command: &mut Command, api_socket: &Path, client_socket: &Path) {
     command.env(
         super::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR,
@@ -342,7 +342,7 @@ fn build_server_daemon_command(exe: PathBuf) -> Command {
     if crate::session::explicit_session_requested() {
         command
             .env_remove(crate::api::SOCKET_PATH_ENV_VAR)
-            .env_remove("HERDR_CLIENT_SOCKET_PATH");
+            .env_remove("APOLLO_CLIENT_SOCKET_PATH");
     }
 
     command
@@ -378,10 +378,10 @@ pub fn wait_for_server_socket(socket_path: &Path, timeout: Duration) -> io::Resu
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
         format!(
-            "server did not become ready within {}s (socket: {}). The background server may still be starting; try `herdr` again, or check {}",
+            "server did not become ready within {}s (socket: {}). The background server may still be starting; try `apollo` again, or check {}",
             timeout.as_secs(),
             socket_path.display(),
-            crate::session::data_dir().join("herdr-server.log").display()
+            crate::session::data_dir().join("apollo-server.log").display()
         ),
     ))
 }
@@ -393,14 +393,14 @@ pub fn wait_for_server_socket(socket_path: &Path, timeout: Duration) -> io::Resu
 /// Performs auto-detect launch: check for server, spawn if needed, then
 /// attach as a thin client.
 ///
-/// This is the entry point called from `main.rs` when the user runs `herdr`
+/// This is the entry point called from `main.rs` when the user runs `apollo`
 /// without a subcommand.
 ///
 /// Flow:
 /// 1. Check if a server is listening on the client socket
 /// 2. If no server → spawn server daemon → wait for socket readiness
 /// 3. Run the thin client (which connects to the server)
-pub fn auto_detect_launch(saved_federation: bool) -> io::Result<()> {
+pub fn auto_detect_launch(saved_federation: bool, workspace: Option<String>) -> io::Result<()> {
     // The client requires terminal geometry before it can attach. Reject an
     // unusable terminal before socket lookup creates directories or starts a daemon.
     crate::platform::terminal_grid_size().map_err(|err| {
@@ -424,26 +424,25 @@ pub fn auto_detect_launch(saved_federation: bool) -> io::Result<()> {
         Ok(false) => {
             info!("no server running, spawning server daemon");
             // An invalid installation is actionable even with saved machines.
-            let companion = if crate::brand::IS_APOLLO {
-                crate::brand::sibling_server(&std::env::current_exe()?)?
-            } else {
-                None
-            };
-            start_server_daemon_and_wait(&socket_path, SERVER_READY_TIMEOUT, companion)
+            start_server_daemon_and_wait(&socket_path, SERVER_READY_TIMEOUT, None)
         }
         Err(error) => Err(error),
     };
     if let Err(error) = startup {
         // Saved machines keep the client usable without a local server, but
-        // apollo still says it cannot start one with no herdr on PATH.
-        if !saved_federation || (crate::brand::IS_APOLLO && crate::brand::is_no_herdr(&error)) {
+        // apollo still fails loudly when no companion sits next to it or the
+        // sibling companion is invalid.
+        if !saved_federation
+            || crate::brand::is_no_server(&error)
+            || error.kind() == io::ErrorKind::InvalidData
+        {
             return Err(error);
         }
         tracing::warn!(%error, "Local startup failed; keeping saved machines available");
     }
 
     // Now attach as a thin client.
-    crate::client::run_client()
+    crate::client::run_client(workspace)
 }
 
 // ---------------------------------------------------------------------------
@@ -460,7 +459,7 @@ mod windows_tests {
     #[test]
     fn reachability_distinguishes_denied_silent_busy_and_absent_pipes() {
         let path =
-            std::env::temp_dir().join(format!("herdr-startup-probe-{}.sock", std::process::id()));
+            std::env::temp_dir().join(format!("apollo-startup-probe-{}.sock", std::process::id()));
         let name = path.to_string_lossy();
         let denied = ListenerOptions::new()
             .name(name.to_ns_name::<GenericNamespaced>().unwrap())
@@ -547,27 +546,27 @@ mod tests {
     fn server_daemon_command_clears_socket_overrides_for_explicit_session() {
         let _guard = env_lock().lock().unwrap();
         std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/inherited.sock");
-        std::env::set_var("HERDR_CLIENT_SOCKET_PATH", "/tmp/inherited-client.sock");
+        std::env::set_var("APOLLO_CLIENT_SOCKET_PATH", "/tmp/inherited-client.sock");
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
         let args = vec![
-            "herdr".to_string(),
+            "apollo".to_string(),
             "--session".to_string(),
             "work".to_string(),
         ];
         crate::session::configure_from_args(&args).unwrap();
 
-        let command = build_server_daemon_command(PathBuf::from("/tmp/herdr-test"));
+        let command = build_server_daemon_command(PathBuf::from("/tmp/apollo-test"));
         let envs: Vec<_> = command.get_envs().collect();
 
         assert!(envs.iter().any(|(key, value)| {
             *key == OsStr::new(crate::api::SOCKET_PATH_ENV_VAR) && value.is_none()
         }));
         assert!(envs.iter().any(|(key, value)| {
-            *key == OsStr::new("HERDR_CLIENT_SOCKET_PATH") && value.is_none()
+            *key == OsStr::new("APOLLO_CLIENT_SOCKET_PATH") && value.is_none()
         }));
         std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
-        std::env::remove_var("HERDR_CLIENT_SOCKET_PATH");
+        std::env::remove_var("APOLLO_CLIENT_SOCKET_PATH");
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
     }
@@ -580,26 +579,26 @@ mod tests {
                 .find(|(name, _)| *name == OsStr::new(key))
                 .map(|(_, value)| value.map(|value| value.to_os_string()))
         };
-        let mut command = Command::new("herdr");
+        let mut command = Command::new("apollo");
         pin_server_sockets(
             &mut command,
-            Path::new("/run/h/herdr.sock"),
-            Path::new("/run/h/herdr-client.sock"),
+            Path::new("/run/h/apollo.sock"),
+            Path::new("/run/h/apollo-client.sock"),
         );
         assert_eq!(
             env_of(&command, crate::api::SOCKET_PATH_ENV_VAR),
-            Some(Some("/run/h/herdr.sock".into()))
+            Some(Some("/run/h/apollo.sock".into()))
         );
         assert_eq!(
-            env_of(&command, "HERDR_CLIENT_SOCKET_PATH"),
-            Some(Some("/run/h/herdr-client.sock".into()))
+            env_of(&command, "APOLLO_CLIENT_SOCKET_PATH"),
+            Some(Some("/run/h/apollo-client.sock".into()))
         );
-        // A lone client override goes as-is, with no API socket: stock herdr
-        // honors HERDR_CLIENT_SOCKET_PATH only when HERDR_SOCKET_PATH is unset.
-        let mut command = Command::new("herdr");
+        // A lone client override goes as-is, with no API socket: stock apollo
+        // honors APOLLO_CLIENT_SOCKET_PATH only when APOLLO_SOCKET_PATH is unset.
+        let mut command = Command::new("apollo");
         pin_server_sockets(
             &mut command,
-            Path::new("/run/h/herdr.sock"),
+            Path::new("/run/h/apollo.sock"),
             Path::new("/tmp/legacy-client.sock"),
         );
         assert_eq!(
@@ -607,7 +606,7 @@ mod tests {
             Some(None)
         );
         assert_eq!(
-            env_of(&command, "HERDR_CLIENT_SOCKET_PATH"),
+            env_of(&command, "APOLLO_CLIENT_SOCKET_PATH"),
             Some(Some("/tmp/legacy-client.sock".into()))
         );
     }
@@ -615,7 +614,7 @@ mod tests {
     #[test]
     fn server_daemon_command_passes_current_dir_as_startup_cwd() {
         let expected = std::env::current_dir().unwrap();
-        let command = build_server_daemon_command(PathBuf::from("/tmp/herdr-test"));
+        let command = build_server_daemon_command(PathBuf::from("/tmp/apollo-test"));
         let envs: Vec<_> = command.get_envs().collect();
 
         assert!(envs.iter().any(|(key, value)| {
@@ -815,11 +814,11 @@ test "$sid" = "$$"
             "unexpected error: {message}"
         );
         assert!(
-            message.contains("Run `herdr session stop work`"),
+            message.contains("Run `apollo session stop work`"),
             "unexpected error: {message}"
         );
         assert!(
-            message.contains("then run `herdr session attach work` again"),
+            message.contains("then run `apollo session attach work` again"),
             "unexpected error: {message}"
         );
         std::env::remove_var("XDG_CONFIG_HOME");

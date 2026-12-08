@@ -3,8 +3,9 @@ use std::time::Duration;
 use bytes::Bytes;
 
 use crate::api::schema::{
-    AgentPromptParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams, AgentTarget,
-    PaneReadResult, ResponseResult,
+    AgentPromptParams, AgentReattachParams, AgentRenameParams, AgentSendKeysParams,
+    AgentStartParams, AgentTarget, EventData, EventEnvelope, EventKind, PaneReadResult,
+    ResponseResult, SplitDirection,
 };
 use crate::app::App;
 
@@ -34,10 +35,12 @@ fn append_codex_paste_boundary(runtime: &crate::terminal::TerminalRuntime, text:
 
 impl App {
     pub(super) fn handle_agent_list(&mut self, id: String) -> String {
+        self.reconcile_due_managed_agents(std::time::Instant::now());
         encode_success(
             id,
             ResponseResult::AgentList {
                 agents: self.collect_agent_infos(),
+                detached_agents: self.collect_detached_agent_infos(),
             },
         )
     }
@@ -102,7 +105,7 @@ impl App {
             std::sync::mpsc::Receiver<std::io::Result<()>>,
         )>();
         let waiter_respond_to = respond_to.clone();
-        let spawned = crate::thread_spawn::spawn_named("herdr-agent-prompt", move || {
+        let spawned = crate::thread_spawn::spawn_named("apollo-agent-prompt", move || {
             let Ok((id, agent, completion)) = handoff_rx.recv() else {
                 return;
             };
@@ -421,6 +424,415 @@ impl App {
         if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
             return encode_error(id, "agent_send_keys_failed", err.to_string());
         }
+
+        encode_success(id, ResponseResult::Ok {})
+    }
+
+    pub(super) fn handle_agent_detach(&mut self, id: String, target: AgentTarget) -> String {
+        let resolved = match self.resolve_agent_target(&target.target) {
+            Ok(resolved) => resolved,
+            Err(err) => return encode_error_body(id, self.agent_target_error_body(err)),
+        };
+        let ws_idx = resolved.ws_idx;
+        let tab_idx = resolved.tab_idx;
+        let pane_id = resolved.pane_id;
+        let Some(public_pane_id) = self.public_pane_id(ws_idx, pane_id) else {
+            return agent_not_found(id, &target.target);
+        };
+        let workspace_id = self.public_workspace_id(ws_idx);
+        let tab_id = self.public_tab_id(ws_idx, tab_idx);
+        let tab_label = self
+            .state
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.tabs.get(tab_idx))
+            .and_then(|tab| tab.custom_name.clone());
+        let Some((terminal_id, seen, pane_count_in_tab)) = self
+            .state
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| {
+                let pane = ws.pane_state(pane_id)?;
+                let pane_count = ws.tabs.get(tab_idx)?.layout.pane_count();
+                Some((pane.attached_terminal_id.clone(), pane.seen, pane_count))
+            })
+        else {
+            return agent_not_found(id, &target.target);
+        };
+
+        let closes_workspace = self.state.close_pane_would_close_workspace(ws_idx, pane_id);
+        if closes_workspace {
+            if let Err(response) = self.require_restored_group_close_ready(
+                &id,
+                &self.state.workspace_close_indices(ws_idx),
+            ) {
+                return response;
+            }
+            if self.state.confirm_implicit_worktree_group_close(ws_idx) {
+                return encode_error(
+                    id,
+                    "confirmation_required",
+                    "detaching this agent would close a worktree group",
+                );
+            }
+        }
+
+        let layout_update_target = self.layout_update_target_after_pane_removal(ws_idx, pane_id);
+        let workspace_snapshot = self.workspace_info(ws_idx);
+        let mut origin_public_pane_id_aliases: Vec<String> = self
+            .state
+            .public_pane_id_aliases
+            .iter()
+            .filter(|(alias, &aliased_pane)| {
+                aliased_pane == pane_id && alias.as_str() != public_pane_id.as_str()
+            })
+            .map(|(alias, _)| alias.clone())
+            .collect();
+        origin_public_pane_id_aliases.sort();
+        origin_public_pane_id_aliases.dedup();
+        let detached = crate::app::state::DetachedTerminalState {
+            terminal_id,
+            pane_id,
+            origin_public_pane_id: Some(public_pane_id.clone()),
+            origin_public_pane_id_aliases,
+            origin_workspace_id: Some(workspace_id.clone()),
+            origin_tab_label: tab_label,
+            seen,
+            detached_at_unix_ms: crate::app::agents::current_unix_ms(),
+        };
+        self.state.detached_terminals.push(detached.clone());
+        let Some(agent) = self.detached_agent_info(&detached) else {
+            self.state
+                .detached_terminals
+                .retain(|entry| entry.terminal_id != detached.terminal_id);
+            return agent_not_found(id, &target.target);
+        };
+
+        let should_close_workspace = {
+            let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
+                return agent_not_found(id, &target.target);
+            };
+            ws.remove_pane(pane_id)
+        };
+        self.state.clear_removed_pane_references([pane_id]);
+        if should_close_workspace {
+            self.state.selected = ws_idx;
+            self.state.close_selected_workspace();
+            self.shutdown_detached_terminal_runtimes();
+            self.schedule_session_save();
+            self.emit_event(EventEnvelope {
+                event: EventKind::PaneClosed,
+                data: EventData::PaneClosed {
+                    pane_id: public_pane_id,
+                    workspace_id: workspace_id.clone(),
+                },
+            });
+            if let Some(tab_id) = tab_id {
+                self.emit_event(EventEnvelope {
+                    event: EventKind::TabClosed,
+                    data: EventData::TabClosed {
+                        tab_id,
+                        workspace_id: workspace_id.clone(),
+                    },
+                });
+            }
+            self.emit_event(EventEnvelope {
+                event: EventKind::WorkspaceClosed,
+                data: EventData::WorkspaceClosed {
+                    workspace_id,
+                    workspace: Some(workspace_snapshot),
+                },
+            });
+        } else {
+            self.state.mark_session_dirty();
+            self.schedule_session_save();
+            self.emit_event(EventEnvelope {
+                event: EventKind::PaneClosed,
+                data: EventData::PaneClosed {
+                    pane_id: public_pane_id,
+                    workspace_id: workspace_id.clone(),
+                },
+            });
+            if pane_count_in_tab <= 1 {
+                if let Some(tab_id) = tab_id {
+                    self.emit_event(EventEnvelope {
+                        event: EventKind::TabClosed,
+                        data: EventData::TabClosed {
+                            tab_id,
+                            workspace_id,
+                        },
+                    });
+                }
+            } else if let Some((ws_idx, tab_idx)) = layout_update_target {
+                self.emit_layout_updated_event(ws_idx, tab_idx);
+            }
+        }
+
+        encode_success(id, ResponseResult::DetachedAgentInfo { agent })
+    }
+
+    pub(super) fn handle_agent_reattach(
+        &mut self,
+        id: String,
+        params: AgentReattachParams,
+    ) -> String {
+        let detached_idx = match self.resolve_detached_agent_index(&params.target) {
+            Ok(idx) => idx,
+            Err(err) => return encode_error_body(id, err),
+        };
+
+        enum ReattachDestination {
+            SplitTab {
+                ws_idx: usize,
+                tab_idx: usize,
+                direction: ratatui::layout::Direction,
+            },
+            NewTab {
+                ws_idx: usize,
+            },
+            NewWorkspace,
+        }
+
+        let destination = if let Some(tab_id) = params.tab_id.as_deref() {
+            let Some((ws_idx, tab_idx)) = self.parse_tab_id(tab_id) else {
+                return encode_error(id, "tab_not_found", format!("tab {tab_id} not found"));
+            };
+            if let Some(workspace_id) = params.workspace_id.as_deref() {
+                let Some(requested_ws_idx) = self.parse_workspace_id(workspace_id) else {
+                    return encode_error(
+                        id,
+                        "workspace_not_found",
+                        format!("workspace {workspace_id} not found"),
+                    );
+                };
+                if requested_ws_idx != ws_idx {
+                    return encode_error(
+                        id,
+                        "tab_not_found",
+                        format!("tab {tab_id} is not in workspace {workspace_id}"),
+                    );
+                }
+            }
+            let direction = match params.split.unwrap_or(SplitDirection::Right) {
+                SplitDirection::Right => ratatui::layout::Direction::Horizontal,
+                SplitDirection::Down => ratatui::layout::Direction::Vertical,
+            };
+            ReattachDestination::SplitTab {
+                ws_idx,
+                tab_idx,
+                direction,
+            }
+        } else if let Some(workspace_id) = params.workspace_id.as_deref() {
+            let Some(ws_idx) = self.parse_workspace_id(workspace_id) else {
+                return encode_error(
+                    id,
+                    "workspace_not_found",
+                    format!("workspace {workspace_id} not found"),
+                );
+            };
+            ReattachDestination::NewTab { ws_idx }
+        } else {
+            let origin_ws_idx = self.state.detached_terminals[detached_idx]
+                .origin_workspace_id
+                .as_deref()
+                .and_then(|ws_id| self.parse_workspace_id(ws_id));
+            let target_ws_idx = origin_ws_idx
+                .or_else(|| {
+                    self.state
+                        .active
+                        .filter(|&idx| idx < self.state.workspaces.len())
+                })
+                .or_else(|| (!self.state.workspaces.is_empty()).then_some(0));
+            match target_ws_idx {
+                Some(ws_idx) => ReattachDestination::NewTab { ws_idx },
+                None => ReattachDestination::NewWorkspace,
+            }
+        };
+
+        let previous_focus = self.state.current_pane_focus_target();
+        let detached = self.state.detached_terminals.remove(detached_idx);
+        let mut pane_state = crate::pane::PaneState::new(detached.terminal_id.clone());
+        pane_state.seen = detached.seen;
+        let moved = crate::workspace::MovedPane {
+            pane_id: detached.pane_id,
+            pane_state,
+        };
+
+        let mut created_workspace = false;
+        let mut created_tab = false;
+        let (target_ws_idx, target_tab_idx) = match destination {
+            ReattachDestination::SplitTab {
+                ws_idx,
+                tab_idx,
+                direction,
+            } => {
+                let target_pane_id = self.state.workspaces[ws_idx].tabs[tab_idx].layout.focused();
+                if self.state.workspaces[ws_idx]
+                    .insert_moved_pane_into_tab(
+                        tab_idx,
+                        target_pane_id,
+                        moved,
+                        direction,
+                        0.5,
+                        params.focus,
+                    )
+                    .is_err()
+                {
+                    self.state.detached_terminals.insert(detached_idx, detached);
+                    return encode_error(
+                        id,
+                        "agent_reattach_failed",
+                        "target tab could not be split",
+                    );
+                }
+                (ws_idx, tab_idx)
+            }
+            ReattachDestination::NewTab { ws_idx } => {
+                let label = params.tab_label.or_else(|| detached.origin_tab_label.clone());
+                let tab_idx = self.state.workspaces[ws_idx].create_tab_from_existing_pane(
+                    moved,
+                    label,
+                    self.event_tx.clone(),
+                    self.render_notify.clone(),
+                    self.render_dirty.clone(),
+                );
+                created_tab = true;
+                (ws_idx, tab_idx)
+            }
+            ReattachDestination::NewWorkspace => {
+                let identity_cwd = self
+                    .terminal_runtimes
+                    .get(&detached.terminal_id)
+                    .and_then(|rt| rt.cwd())
+                    .or_else(|| {
+                        self.state
+                            .terminals
+                            .get(&detached.terminal_id)
+                            .map(|terminal| terminal.cwd.clone())
+                    })
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+                let label = params.tab_label.or_else(|| detached.origin_tab_label.clone());
+                let workspace = crate::workspace::Workspace::from_existing_pane(
+                    None,
+                    label,
+                    identity_cwd,
+                    moved,
+                    self.event_tx.clone(),
+                    self.render_notify.clone(),
+                    self.render_dirty.clone(),
+                );
+                self.state.workspaces.push(workspace);
+                created_workspace = true;
+                created_tab = true;
+                (self.state.workspaces.len() - 1, 0)
+            }
+        };
+
+        let current_public_id = self.public_pane_id(target_ws_idx, detached.pane_id);
+        for alias in detached
+            .origin_public_pane_id
+            .into_iter()
+            .chain(detached.origin_public_pane_id_aliases)
+        {
+            if Some(alias.as_str()) != current_public_id.as_deref() {
+                self.state
+                    .public_pane_id_aliases
+                    .insert(alias, detached.pane_id);
+            }
+        }
+        self.state.remove_alias_shadowed_by_new_pane(detached.pane_id);
+
+        if params.focus || self.state.active.is_none() {
+            self.state
+                .switch_workspace_tab(target_ws_idx, target_tab_idx);
+            self.state.workspaces[target_ws_idx].tabs[target_tab_idx]
+                .layout
+                .focus_pane(detached.pane_id);
+            self.state
+                .record_pane_focus_change(previous_focus, target_ws_idx, detached.pane_id);
+            self.state.mode = crate::app::Mode::Terminal;
+        }
+
+        self.state.mark_session_dirty();
+        self.schedule_session_save();
+
+        if created_workspace {
+            self.emit_workspace_open_events(target_ws_idx);
+        } else if created_tab {
+            self.emit_tab_created_events(target_ws_idx, target_tab_idx);
+        } else {
+            if let Some(pane) = self.pane_info(target_ws_idx, detached.pane_id) {
+                self.emit_event(EventEnvelope {
+                    event: EventKind::PaneCreated,
+                    data: EventData::PaneCreated { pane },
+                });
+            }
+            self.emit_layout_updated_event(target_ws_idx, target_tab_idx);
+        }
+
+        let agent = match self.agent_info(target_ws_idx, detached.pane_id) {
+            Some(agent) => agent,
+            None => {
+                let Some(pane) = self.pane_metadata(target_ws_idx, detached.pane_id) else {
+                    return encode_error(
+                        id,
+                        "agent_reattach_failed",
+                        "reattached pane is unavailable",
+                    );
+                };
+                let terminal = self.state.terminals.get(&detached.terminal_id);
+                crate::api::schema::AgentInfo {
+                    terminal_id: pane.terminal_id,
+                    name: terminal.and_then(|t| t.agent_name.clone()),
+                    agent: pane.agent,
+                    title: pane.title,
+                    terminal_title: pane.terminal_title,
+                    terminal_title_stripped: pane.terminal_title_stripped,
+                    display_agent: pane.display_agent,
+                    agent_status: pane.agent_status,
+                    screen_detection_skipped: terminal
+                        .is_some_and(|t| t.full_lifecycle_hook_authority_active()),
+                    state_labels: pane.state_labels,
+                    tokens: pane.tokens,
+                    agent_session: pane.agent_session,
+                    workspace_id: pane.workspace_id,
+                    tab_id: pane.tab_id,
+                    pane_id: pane.pane_id,
+                    focused: pane.focused,
+                    launch_pending: terminal
+                        .is_some_and(|t| t.managed_agent_launch_pending()),
+                    interactive_ready: terminal
+                        .is_some_and(|t| t.managed_agent_interactive_ready()),
+                    state_change_seq: terminal
+                        .and_then(|t| t.last_agent_state_change_seq)
+                        .unwrap_or(0),
+                    completion_seq: terminal.and_then(|t| t.last_agent_completion_seq),
+                    cwd: pane.cwd,
+                    foreground_cwd: pane.foreground_cwd,
+                    revision: pane.revision,
+                }
+            }
+        };
+
+        encode_success(id, ResponseResult::AgentInfo { agent })
+    }
+
+    pub(super) fn handle_agent_stop(&mut self, id: String, target: AgentTarget) -> String {
+        let detached_idx = match self.resolve_detached_agent_index(&target.target) {
+            Ok(idx) => idx,
+            Err(err) => return encode_error_body(id, err),
+        };
+        let detached = self.state.detached_terminals.remove(detached_idx);
+        self.state
+            .pane_id_aliases
+            .retain(|_, alias| *alias != detached.pane_id);
+        self.state
+            .public_pane_id_aliases
+            .retain(|_, alias| *alias != detached.pane_id);
+        self.state.terminals.remove(&detached.terminal_id);
+        self.shutdown_terminal_runtime(detached.terminal_id);
+        self.state.mark_session_dirty();
+        self.schedule_session_save();
 
         encode_success(id, ResponseResult::Ok {})
     }
@@ -1070,7 +1482,9 @@ mod tests {
             app.state.terminals[&id].unmanaged_alias().is_some(),
             crate::brand::IS_APOLLO_SERVER
         );
-        assert!(app.rename_agent_target(&pa, Some("BAD".into())).is_err());
+        assert!(app
+            .rename_agent_target(&pa, Some("bad\nname".into()))
+            .is_err());
         assert_eq!(
             app.state.terminals[&id].unmanaged_alias().is_some(),
             crate::brand::IS_APOLLO_SERVER
@@ -1263,7 +1677,7 @@ mod tests {
         app.state.session_dirty = false;
         app.handle_internal_event(crate::events::AppEvent::AgentSessionReported {
             pane_id: pane,
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent_label: "pi".into(),
             seq: Some(5),
             session_ref: crate::agent_resume::AgentSessionRef::id("new"),
@@ -1295,7 +1709,7 @@ mod tests {
             });
         let session_start = |seq, value| crate::events::AppEvent::AgentSessionReported {
             pane_id: pane,
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent_label: "pi".into(),
             seq: Some(seq),
             session_ref: crate::agent_resume::AgentSessionRef::id(value),
@@ -1323,7 +1737,7 @@ mod tests {
             .is_ok());
         app.handle_internal_event(crate::events::AppEvent::HookStateReported {
             pane_id: pane,
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent_label: "pi".into(),
             state: AgentState::Working,
             message: None,
@@ -1401,7 +1815,7 @@ mod tests {
         let id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
         let target = app.public_pane_id(0, pane).unwrap();
         let session = crate::agent_resume::PersistedAgentSession {
-            source: "herdr:codex".into(),
+            source: "apollo:codex".into(),
             agent: "codex".into(),
             session_ref: crate::agent_resume::AgentSessionRef::id("baseline").unwrap(),
         };
@@ -1445,7 +1859,7 @@ mod tests {
             }
         }
         let path = std::env::temp_dir().join(format!(
-            "herdr-alias-pi-{}",
+            "apollo-alias-pi-{}",
             crate::terminal::TerminalId::alloc()
         ));
         std::fs::create_dir(&path).unwrap();
@@ -1492,7 +1906,7 @@ mod tests {
     async fn alias_audit_two_dormant_disk_saves_keep_all_agent_targets_invisible() {
         let (mut app, mut pane, _) = alias_app(false);
         let path = std::env::temp_dir().join(format!(
-            "herdr-alias-cycle-{}.json",
+            "apollo-alias-cycle-{}.json",
             crate::terminal::TerminalId::alloc()
         ));
         for _ in 0..2 {
@@ -1542,6 +1956,35 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn free_form_names_keep_exact_identity_on_rename_and_clear() {
+        let (mut app, a, b) = alias_app(false);
+        alias_report(&mut app, a, 1);
+        alias_report(&mut app, b, 1);
+        let pa = app.public_pane_id(0, a).unwrap();
+        let pb = app.public_pane_id(1, b).unwrap();
+        let name = "  Agent Hello / 研发  ";
+        assert!(app.rename_agent_target(&pa, Some(name.into())).is_ok());
+        assert_eq!(app.agent_info_for_target(name).unwrap().pane_id, pa);
+        assert!(app.agent_info_for_target(name.trim()).is_err());
+        let duplicate = app.handle_agent_rename(
+            "dup".into(),
+            AgentRenameParams {
+                target: pb.clone(),
+                name: Some(name.into()),
+            },
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&duplicate).unwrap()["error"]["code"],
+            "agent_name_taken"
+        );
+        let lower = name.to_lowercase();
+        assert!(app.rename_agent_target(&pb, Some(lower.clone())).is_ok());
+        assert!(app.rename_agent_target(name, None).is_ok());
+        assert!(app.agent_info_for_target(name).is_err());
+        assert_eq!(app.agent_info_for_target(&lower).unwrap().pane_id, pb);
+    }
+
     #[test]
     fn agent_rename_does_not_replace_the_pane_label() {
         let mut app = app_with_agent();
@@ -1569,5 +2012,566 @@ mod tests {
                 Some("shell-pane")
             );
         }
+    }
+
+    #[test]
+    fn agent_detach_reattach_split_empty_server_and_stop_lifecycle() {
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let term_id = app.state.workspaces[0]
+            .terminal_id(pane_id)
+            .cloned()
+            .unwrap();
+        {
+            let term = app.state.terminals.get_mut(&term_id).unwrap();
+            term.set_detected_state(Some(Agent::Claude), AgentState::Working);
+            term.set_agent_name("worker-1".into());
+        }
+        let origin_pane_id = app.public_pane_id(0, pane_id).unwrap();
+
+        // Detach the sole pane — closes workspace while keeping agent alive.
+        let detach_resp = app.handle_agent_detach(
+            "detach".into(),
+            AgentTarget {
+                target: "worker-1".into(),
+            },
+        );
+        let detach_ok: SuccessResponse = serde_json::from_str(&detach_resp).unwrap();
+        let ResponseResult::DetachedAgentInfo { agent } = detach_ok.result else {
+            panic!("expected DetachedAgentInfo");
+        };
+        assert_eq!(agent.terminal_id, term_id.to_string());
+        assert_eq!(agent.name.as_deref(), Some("worker-1"));
+        assert!(app.state.workspaces.is_empty());
+        assert_eq!(app.state.detached_terminals.len(), 1);
+        app.state.assert_invariants_for_test();
+
+        // agent.list includes detached_agents.
+        let list_resp = app.handle_agent_list("list".into());
+        let list_ok: SuccessResponse = serde_json::from_str(&list_resp).unwrap();
+        let ResponseResult::AgentList {
+            agents,
+            detached_agents,
+        } = list_ok.result
+        else {
+            panic!("expected AgentList");
+        };
+        assert!(agents.is_empty());
+        assert_eq!(detached_agents.len(), 1);
+        assert_eq!(detached_agents[0].terminal_id, term_id.to_string());
+
+        // Reattach into empty server creates a workspace and preserves origin pane alias.
+        let reattach_resp = app.handle_agent_reattach(
+            "reattach".into(),
+            AgentReattachParams {
+                target: "worker-1".into(),
+                workspace_id: None,
+                tab_id: None,
+                tab_label: Some("restored".into()),
+                split: None,
+                focus: true,
+            },
+        );
+        let reattach_ok: SuccessResponse = serde_json::from_str(&reattach_resp).unwrap();
+        let ResponseResult::AgentInfo { agent: reattached } = reattach_ok.result else {
+            panic!("expected AgentInfo");
+        };
+        assert_eq!(reattached.terminal_id, term_id.to_string());
+        assert_eq!(app.state.workspaces.len(), 1);
+        assert!(app.state.detached_terminals.is_empty());
+        assert_eq!(
+            app.parse_pane_id(&origin_pane_id).map(|(_, p)| p),
+            Some(pane_id)
+        );
+        app.state.assert_invariants_for_test();
+
+        // Add a second tab, detach again, then reattach as a split into that tab.
+        app.state.workspaces[0].test_add_tab(Some("target-tab"));
+        app.state.ensure_test_terminals();
+        let target_tab_id = app.public_tab_id(0, 1).unwrap();
+        let detach2 = app.handle_agent_detach(
+            "detach2".into(),
+            AgentTarget {
+                target: "worker-1".into(),
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&detach2).is_ok());
+        app.state.assert_invariants_for_test();
+
+        let reattach_split = app.handle_agent_reattach(
+            "reattach-split".into(),
+            AgentReattachParams {
+                target: term_id.to_string(),
+                workspace_id: None,
+                tab_id: Some(target_tab_id),
+                tab_label: None,
+                split: Some(SplitDirection::Down),
+                focus: true,
+            },
+        );
+        let split_ok: SuccessResponse = serde_json::from_str(&reattach_split).unwrap();
+        assert!(matches!(split_ok.result, ResponseResult::AgentInfo { .. }));
+        assert_eq!(app.state.workspaces[0].tabs[0].panes.len(), 2);
+        app.state.assert_invariants_for_test();
+
+        // Detach once more and stop.
+        let detach3 = app.handle_agent_detach(
+            "detach3".into(),
+            AgentTarget {
+                target: "worker-1".into(),
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&detach3).is_ok());
+        let stop_resp = app.handle_agent_stop(
+            "stop".into(),
+            AgentTarget {
+                target: "worker-1".into(),
+            },
+        );
+        let stop_ok: SuccessResponse = serde_json::from_str(&stop_resp).unwrap();
+        assert_eq!(stop_ok.result, ResponseResult::Ok {});
+        assert!(app.state.detached_terminals.is_empty());
+        assert!(!app.state.terminals.contains_key(&term_id));
+        app.state.assert_invariants_for_test();
+    }
+
+    #[test]
+    fn detached_agent_receives_hooks_blocks_duplicate_names_and_cleans_up_on_exit() {
+        let mut app = app_with_agent();
+        app.state.workspaces[0].test_add_tab(Some("other"));
+        app.state.ensure_test_terminals();
+        let pane_a = app.state.workspaces[0].tabs[0].root_pane;
+        let pane_b = app.state.workspaces[0].tabs[1].root_pane;
+        let term_a = app.state.workspaces[0]
+            .terminal_id(pane_a)
+            .cloned()
+            .unwrap();
+        let term_b = app.state.workspaces[0]
+            .terminal_id(pane_b)
+            .cloned()
+            .unwrap();
+        {
+            let term = app.state.terminals.get_mut(&term_a).unwrap();
+            term.set_detected_state(Some(Agent::OpenCode), AgentState::Working);
+            term.set_agent_name("keeper".into());
+        }
+        {
+            let term = app.state.terminals.get_mut(&term_b).unwrap();
+            term.set_detected_state(Some(Agent::Codex), AgentState::Idle);
+        }
+        let origin_pane_a = app.public_pane_id(0, pane_a).unwrap();
+        let public_pane_b = app.public_pane_id(0, pane_b).unwrap();
+
+        let detach_resp = app.handle_agent_detach(
+            "detach".into(),
+            AgentTarget {
+                target: "keeper".into(),
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&detach_resp).is_ok());
+
+        // Renaming another agent to a detached agent's name must fail with agent_name_taken.
+        let dup_resp = app.handle_agent_rename(
+            "dup".into(),
+            AgentRenameParams {
+                target: public_pane_b,
+                name: Some("keeper".into()),
+            },
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&dup_resp).unwrap()["error"]["code"],
+            "agent_name_taken"
+        );
+
+        // Hook session + state reports using origin_pane_id update the detached terminal.
+        let session_resp = app.handle_pane_report_agent_session(
+            "hook-session".into(),
+            crate::api::schema::PaneReportAgentSessionParams {
+                pane_id: origin_pane_a.clone(),
+                source: "apollo:opencode".into(),
+                agent: "opencode".into(),
+                seq: Some(1),
+                agent_session_id: Some("sess-42".into()),
+                agent_session_path: None,
+                session_start_source: Some("startup".into()),
+                resume_argv: None,
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&session_resp).is_ok());
+
+        let hook_resp = app.handle_pane_report_agent(
+            "hook".into(),
+            crate::api::schema::PaneReportAgentParams {
+                pane_id: origin_pane_a,
+                source: "apollo:opencode".into(),
+                agent: "opencode".into(),
+                state: crate::api::schema::PaneAgentState::Blocked,
+                message: Some("approval needed".into()),
+                seq: Some(2),
+                agent_session_id: Some("sess-42".into()),
+                agent_session_path: None,
+                resume_argv: None,
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&hook_resp).is_ok());
+        let detached = app.collect_detached_agent_infos();
+        assert_eq!(detached.len(), 1);
+        assert_eq!(detached[0].agent_status, "blocked");
+        assert_eq!(
+            detached[0]
+                .agent_session
+                .as_ref()
+                .map(|s| s.value.as_str()),
+            Some("sess-42")
+        );
+
+        // PaneDied removes the detached agent cleanly.
+        app.handle_internal_event(crate::events::AppEvent::PaneDied {
+            pane_id: pane_a,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+        assert!(app.state.detached_terminals.is_empty());
+        assert!(!app.state.terminals.contains_key(&term_a));
+        assert!(app.state.session_dirty);
+        app.state.assert_invariants_for_test();
+    }
+
+    #[test]
+    fn detached_agent_expires_metadata_and_tokens_without_busy_loop() {
+        let mut app = app_with_agent();
+        app.state.workspaces[0].test_add_tab(Some("other"));
+        app.state.ensure_test_terminals();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let term_id = app.state.workspaces[0]
+            .terminal_id(pane_id)
+            .cloned()
+            .unwrap();
+        {
+            let term = app.state.terminals.get_mut(&term_id).unwrap();
+            term.set_detected_state(Some(Agent::Claude), AgentState::Working);
+            term.set_agent_name("expirer".into());
+        }
+        let public_pane_id = app.public_pane_id(0, pane_id).unwrap();
+
+        let report_resp = app.handle_pane_report_metadata(
+            "meta".into(),
+            crate::api::schema::PaneReportMetadataParams {
+                pane_id: public_pane_id,
+                source: "user:test".into(),
+                agent: None,
+                applies_to_source: None,
+                title: Some("ephemeral-title".into()),
+                display_agent: None,
+                state_labels: std::collections::HashMap::new(),
+                tokens: std::collections::HashMap::from([("badge".into(), Some("v1".into()))]),
+                clear_title: false,
+                clear_display_agent: false,
+                clear_state_labels: false,
+                seq: Some(1),
+                ttl_ms: Some(60_000),
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&report_resp).is_ok());
+        assert!(app.state.next_agent_metadata_expiry().is_some());
+        assert_eq!(
+            app.state.terminals[&term_id].effective_title().as_deref(),
+            Some("ephemeral-title")
+        );
+        assert_eq!(
+            app.state.terminals[&term_id]
+                .metadata_tokens
+                .values()
+                .get("badge")
+                .map(String::as_str),
+            Some("v1")
+        );
+
+        let detach_resp = app.handle_agent_detach(
+            "detach".into(),
+            AgentTarget {
+                target: "expirer".into(),
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&detach_resp).is_ok());
+
+        let mut steps = 0;
+        while let Some(deadline) = app.state.next_agent_metadata_expiry() {
+            steps += 1;
+            assert!(
+                steps <= 2,
+                "expired metadata and tokens on detached terminals must not busy-loop"
+            );
+            app.expire_metadata_at(deadline, deadline);
+        }
+        assert!(steps >= 1, "detached terminal should have a pending expiry");
+        assert_eq!(app.state.next_agent_metadata_expiry(), None);
+        assert_eq!(app.agent_metadata_deadline, None);
+        assert!(app.state.terminals[&term_id]
+            .metadata_tokens
+            .values()
+            .is_empty());
+        assert_eq!(app.state.terminals[&term_id].effective_title(), None);
+
+        let reattach_resp = app.handle_agent_reattach(
+            "reattach".into(),
+            AgentReattachParams {
+                target: "expirer".into(),
+                workspace_id: None,
+                tab_id: None,
+                tab_label: None,
+                split: None,
+                focus: true,
+            },
+        );
+        let reattach_ok: SuccessResponse = serde_json::from_str(&reattach_resp).unwrap();
+        let ResponseResult::AgentInfo { agent } = reattach_ok.result else {
+            panic!("expected AgentInfo");
+        };
+        assert!(agent.tokens.is_empty());
+        assert_eq!(agent.title, None);
+        app.state.assert_invariants_for_test();
+    }
+
+    #[test]
+    fn detached_agent_preserves_public_pane_id_aliases_across_reattach_and_redetach() {
+        let mut app = app_with_agent();
+        app.state.workspaces.push(Workspace::test_new("second"));
+        app.state.ensure_test_terminals();
+        let pane_a = app.state.workspaces[0].tabs[0].root_pane;
+        let term_a = app.state.workspaces[0]
+            .terminal_id(pane_a)
+            .cloned()
+            .unwrap();
+        {
+            let term = app.state.terminals.get_mut(&term_a).unwrap();
+            term.set_detected_state(Some(Agent::OpenCode), AgentState::Working);
+            term.set_agent_name("nomad".into());
+        }
+        let original_pane_id = app.public_pane_id(0, pane_a).unwrap();
+        let second_workspace_id = app.public_workspace_id(1);
+
+        // First detach closes the first workspace.
+        let detach1 = app.handle_agent_detach(
+            "detach1".into(),
+            AgentTarget {
+                target: "nomad".into(),
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&detach1).is_ok());
+
+        // Reattach into the second workspace so the pane gets a new public pane ID.
+        let reattach1 = app.handle_agent_reattach(
+            "reattach1".into(),
+            AgentReattachParams {
+                target: "nomad".into(),
+                workspace_id: Some(second_workspace_id),
+                tab_id: None,
+                tab_label: None,
+                split: None,
+                focus: true,
+            },
+        );
+        let reattach1_ok: SuccessResponse = serde_json::from_str(&reattach1).unwrap();
+        let ResponseResult::AgentInfo { agent: reattached } = reattach1_ok.result else {
+            panic!("expected AgentInfo");
+        };
+        assert_ne!(reattached.pane_id, original_pane_id);
+        let second_pane_id = reattached.pane_id.clone();
+
+        // Detach a second time — must preserve the original pane ID in aliases.
+        let detach2 = app.handle_agent_detach(
+            "detach2".into(),
+            AgentTarget {
+                target: "nomad".into(),
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&detach2).is_ok());
+        assert_eq!(
+            app.state.detached_terminals[0].origin_public_pane_id.as_deref(),
+            Some(second_pane_id.as_str())
+        );
+        assert_eq!(
+            app.state.detached_terminals[0].origin_public_pane_id_aliases,
+            vec![original_pane_id.clone()]
+        );
+
+        // pane.report_agent with the ORIGINAL pane ID still targets the detached agent.
+        let hook_resp = app.handle_pane_report_agent(
+            "hook-original".into(),
+            crate::api::schema::PaneReportAgentParams {
+                pane_id: original_pane_id.clone(),
+                source: "custom:opencode".into(),
+                agent: "opencode".into(),
+                state: crate::api::schema::PaneAgentState::Blocked,
+                message: Some("needs input".into()),
+                seq: Some(1),
+                agent_session_id: None,
+                agent_session_path: None,
+                resume_argv: None,
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&hook_resp).is_ok());
+        let detached = app.collect_detached_agent_infos();
+        assert_eq!(detached.len(), 1);
+        assert_eq!(detached[0].agent_status, "blocked");
+
+        // Reattaching again restores both aliases into public_pane_id_aliases.
+        let reattach2 = app.handle_agent_reattach(
+            "reattach2".into(),
+            AgentReattachParams {
+                target: original_pane_id.clone(),
+                workspace_id: None,
+                tab_id: None,
+                tab_label: None,
+                split: None,
+                focus: true,
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&reattach2).is_ok());
+        assert_eq!(
+            app.parse_pane_id(&original_pane_id).map(|(_, p)| p),
+            Some(pane_a)
+        );
+        assert_eq!(
+            app.parse_pane_id(&second_pane_id).map(|(_, p)| p),
+            Some(pane_a)
+        );
+        app.state.assert_invariants_for_test();
+    }
+
+    #[test]
+    fn detached_pending_managed_agent_reconciles_at_deadline_without_busy_loop() {
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let term_id = app.state.workspaces[0]
+            .terminal_id(pane_id)
+            .cloned()
+            .unwrap();
+        let now = std::time::Instant::now();
+        {
+            let term = app.state.terminals.get_mut(&term_id).unwrap();
+            term.begin_managed_agent(
+                "pending-bg".into(),
+                Agent::Claude,
+                now,
+                std::time::Duration::from_secs(3),
+                std::time::Duration::from_secs(4),
+            );
+        }
+
+        let detach_resp = app.handle_agent_detach(
+            "detach-pending".into(),
+            AgentTarget {
+                target: "pending-bg".into(),
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&detach_resp).is_ok());
+        assert_eq!(app.state.detached_terminals.len(), 1);
+        let settle_deadline = app
+            .state
+            .next_managed_agent_deadline()
+            .expect("detached pending launch should have a settle deadline");
+
+        assert!(
+            app.reconcile_due_managed_agents(settle_deadline + std::time::Duration::from_millis(1))
+        );
+        let timeout_deadline = app
+            .state
+            .next_managed_agent_deadline()
+            .expect("detached pending launch should advance to timeout deadline");
+        assert!(timeout_deadline > settle_deadline);
+
+        assert!(
+            app.reconcile_due_managed_agents(timeout_deadline + std::time::Duration::from_millis(1))
+        );
+        assert_eq!(app.state.next_managed_agent_deadline(), None);
+        assert_eq!(app.state.terminals[&term_id].agent_name, None);
+        assert!(app.state.terminals[&term_id].managed_agent_kind().is_none());
+        assert!(
+            !app.reconcile_due_managed_agents(timeout_deadline + std::time::Duration::from_secs(1))
+        );
+    }
+
+    #[test]
+    fn reattaching_unrenamed_tab_does_not_create_custom_label() {
+        let mut app = app_with_agent();
+        app.state.workspaces.push(Workspace::test_new("other"));
+        app.state.ensure_test_terminals();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let term_id = app.state.workspaces[0]
+            .terminal_id(pane_id)
+            .cloned()
+            .unwrap();
+        {
+            let term = app.state.terminals.get_mut(&term_id).unwrap();
+            term.set_detected_state(Some(Agent::Claude), AgentState::Working);
+            term.set_agent_name("Agent Hello".into());
+        }
+        assert_eq!(app.state.workspaces[0].tabs[0].custom_name, None);
+        let tab_id = app.public_tab_id(0, 0).unwrap();
+
+        let detach_resp = app.handle_tab_detach_close(
+            "detach-unrenamed".into(),
+            crate::api::schema::TabDetachCloseParams {
+                tab_id,
+                all_panes: false,
+                close_group: false,
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&detach_resp).is_ok());
+        assert_eq!(app.state.detached_terminals[0].origin_tab_label, None);
+
+        let reattach_resp = app.handle_agent_reattach(
+            "reattach-unrenamed".into(),
+            AgentReattachParams {
+                target: "Agent Hello".into(),
+                workspace_id: None,
+                tab_id: None,
+                tab_label: None,
+                split: None,
+                focus: true,
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&reattach_resp).is_ok());
+        let active_ws = app.state.active.expect("active workspace");
+        let active_tab = app.state.workspaces[active_ws].active_tab;
+        assert_eq!(
+            app.state.workspaces[active_ws].tabs[active_tab].custom_name,
+            None
+        );
+
+        // A manually renamed tab preserves its custom_name across detach/reattach.
+        app.state.workspaces[active_ws].tabs[active_tab].custom_name = Some("custom-tab".into());
+        let detach_custom = app.handle_agent_detach(
+            "detach-custom".into(),
+            AgentTarget {
+                target: "Agent Hello".into(),
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&detach_custom).is_ok());
+        assert_eq!(
+            app.state.detached_terminals[0].origin_tab_label.as_deref(),
+            Some("custom-tab")
+        );
+        let reattach_custom = app.handle_agent_reattach(
+            "reattach-custom".into(),
+            AgentReattachParams {
+                target: "Agent Hello".into(),
+                workspace_id: None,
+                tab_id: None,
+                tab_label: None,
+                split: None,
+                focus: true,
+            },
+        );
+        assert!(serde_json::from_str::<SuccessResponse>(&reattach_custom).is_ok());
+        let active_ws = app.state.active.expect("active workspace");
+        let active_tab = app.state.workspaces[active_ws].active_tab;
+        assert_eq!(
+            app.state.workspaces[active_ws].tabs[active_tab]
+                .custom_name
+                .as_deref(),
+            Some("custom-tab")
+        );
     }
 }

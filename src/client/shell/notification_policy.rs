@@ -74,6 +74,17 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         }
+        if notification.event.pane_id.as_ref().is_some_and(|id| {
+            !self.pin_allows_target(
+                &notification.endpoint_id,
+                &ClientEndpointFocusTarget::Pane(id.clone()),
+            )
+        }) {
+            outcome.repaint |= self.receive_endpoint_unavailable(
+                "Choose All workspaces before switching workspaces".into(),
+            );
+            return;
+        }
         let notification = self
             .visible_notification
             .take()
@@ -211,7 +222,7 @@ impl ClientShellState {
 
             match self.config.toast_delivery {
                 crate::config::ToastDelivery::Off => {}
-                crate::config::ToastDelivery::Herdr if !target_active => {
+                crate::config::ToastDelivery::Apollo if !target_active => {
                     self.queue_visible_notification(
                         ClientVisibleNotification {
                             endpoint_id: pending.endpoint_id,
@@ -222,7 +233,7 @@ impl ClientShellState {
                     );
                     repaint = true;
                 }
-                crate::config::ToastDelivery::Herdr => {}
+                crate::config::ToastDelivery::Apollo => {}
                 crate::config::ToastDelivery::Terminal if !suppress_external => {
                     effects.push(ClientShellNotificationEffect::Terminal {
                         title: pending.event.title,
@@ -284,7 +295,11 @@ impl ClientShellState {
             boot_id: target.boot_id,
         };
         let mut outcome = ClientShellInput::default();
-        if self.notification_target_is_current(&target.endpoint_id, &focus) {
+        if !self.pin_allows_target(&target.endpoint_id, &focus) {
+            outcome.repaint = self.receive_endpoint_unavailable(
+                "Choose All workspaces before switching workspaces".into(),
+            );
+        } else if self.notification_target_is_current(&target.endpoint_id, &focus) {
             outcome.actions.push(ClientShellAction::ActivateEndpoint {
                 expected: None,
                 endpoint_id: target.endpoint_id,

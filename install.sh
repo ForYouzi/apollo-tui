@@ -4,6 +4,7 @@ command -v python3 >/dev/null 2>&1 || { echo 'Apollo installer requires Python 3
 exec python3 -I - "$@" <<'PY'
 import argparse
 import filecmp
+import fcntl
 import hashlib
 import json
 import os
@@ -22,11 +23,49 @@ parser = argparse.ArgumentParser(prog='install.sh', description='Install the mat
 parser.add_argument('--version', help='stable version, e.g. 0.1.3 (default: latest published stable)')
 parser.add_argument('--from-dir', type=Path, help='use a trusted local release zip and SHA256SUMS instead of downloading; requires --version')
 parser.add_argument('--install-root', type=Path, default=Path.home() / '.local' / 'opt', help='parent of the versioned installation directory')
+parser.add_argument('--no-link', action='store_true', help='install the pair without linking it into ~/.local/bin')
 args = parser.parse_args()
 
 
 def download(url, path):
     subprocess.run(['curl', '-q', '--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '15', '--max-time', '300', '--output', str(path), url], check=True)
+
+
+def link_pair(root, dest, roles):
+    bindir = Path.home() / '.local' / 'bin'
+    bindir.mkdir(parents=True, exist_ok=True)
+    # Serialize installers sharing this bin directory, without a persistent lock file.
+    lock = os.open(bindir, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        replace = []
+        for role in roles:
+            link = bindir / role
+            if not os.path.lexists(link):
+                replace.append((link, dest / role, False))
+                continue
+            if link.is_symlink():
+                old = (bindir / os.readlink(link)).absolute()
+                if (old.name == role and old.is_file() and not old.is_symlink()
+                        and not old.parent.is_symlink() and old.parent.parent.resolve() == root
+                        and re.fullmatch(r'apollo-[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{7,12}', old.parent.name)
+                        and all((old.parent / r).is_file() and not (old.parent / r).is_symlink() for r in roles)):
+                    if old.resolve() != dest / role:
+                        replace.append((link, dest / role, True))
+                    continue
+            print(f'Left both commands unchanged: {link} is not a link to an installed Apollo pair.', file=sys.stderr)
+            return None
+        with tempfile.TemporaryDirectory(prefix='.apollo-links-', dir=bindir) as scratch:
+            for link, binary, exists in replace:
+                if exists:
+                    staged = Path(scratch) / link.name
+                    staged.symlink_to(binary)
+                    os.replace(staged, link)
+                else:
+                    link.symlink_to(binary)
+        return bindir
+    finally:
+        os.close(lock)
 
 
 # Only these two stable releases were published with the old prefix.
@@ -44,7 +83,7 @@ def install():
     if not system or not arch:
         sys.exit('Unsupported OS or architecture; on Windows run install.ps1 from the repository.')
     repo = 'ForYouzi/apollo-tui'
-    root = args.install_root.expanduser().absolute()
+    root = args.install_root.expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.apollo-install-', dir=root) as scratch:
         tmp = Path(scratch)
@@ -93,7 +132,8 @@ def install():
         def identity(role):
             return subprocess.check_output([stage / role, '--version'], cwd=stage, stdin=subprocess.DEVNULL, text=True, timeout=15).rstrip('\n')
         client = identity('apollo')
-        match = re.fullmatch(r'apollo ' + re.escape(version) + r' \(herdr 0\.9\.5 ([0-9a-f]{7,12})\)', client)
+        base = r'herdr 0\.9\.5 ' if version.startswith('0.1.') else ''
+        match = re.fullmatch(r'apollo ' + re.escape(version) + r' \(' + base + r'([0-9a-f]{7,12})\)', client)
         if not match or identity('apollo-server') != client.replace('apollo ', 'apollo-server ', 1):
             sys.exit('Client and companion do not match the requested version and build.')
         dest = root / f'apollo-{version}-{match[1]}'
@@ -108,7 +148,17 @@ def install():
                 sys.exit(f'Refusing to replace an existing installation: {dest}')
         else:
             stage.rename(dest)
-        print(f'{client}\nRun: {shlex.quote(str(dest / "apollo"))}\nFor this shell: export PATH={shlex.quote(str(dest))}:"$PATH"')
+        linked_dir = None if args.no_link else link_pair(root, dest, roles)
+        command = shlex.quote(str(dest / 'apollo'))
+        print(client)
+        if linked_dir:
+            print(f'Linked both commands in {linked_dir}.')
+            found = shutil.which('apollo')
+            if found and Path(found).resolve() == dest / 'apollo':
+                command = 'apollo'
+            else:
+                print(f'For this shell: export PATH={shlex.quote(str(linked_dir))}:"$PATH"')
+        print(f'Run: {command}')
 
 
 try:

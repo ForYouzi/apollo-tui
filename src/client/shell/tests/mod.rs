@@ -7,10 +7,10 @@ use crate::protocol::{
 use crossterm::event::MouseEvent;
 mod text_editing;
 
-/// The herdr config dot-configs install.sh generates (`herdr_tui_generate`).
-pub(super) const DOT_CONFIGS_HERDR: &str = include_str!(concat!(
+/// The apollo config dot-configs install.sh generates (`apollo_tui_generate`).
+pub(super) const DOT_CONFIGS_APOLLO: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/dot_configs_herdr.toml"
+    "/tests/fixtures/dot_configs_apollo.toml"
 ));
 
 fn present_shell_test_frame(
@@ -30,11 +30,11 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
         config_diagnostic: None,
         product_announcement: None,
         update_available: None,
-        update_install_command: "herdr update".into(),
+        update_install_command: "apollo update".into(),
         server_keybindings_toml: None,
         latest_release_notes_available: false,
         integration_updates_available: false,
-        worktree_directory: "/tmp/herdr-worktrees".into(),
+        worktree_directory: "/tmp/apollo-worktrees".into(),
         release_notes: None,
         focused_workspace_id: Some("ws_1".into()),
         focused_tab_id: Some("tab_1".into()),

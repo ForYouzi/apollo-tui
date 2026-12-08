@@ -22,6 +22,18 @@ pub(crate) struct PopupPaneState {
     pub height: Option<crate::popup_size::PopupSize>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DetachedTerminalState {
+    pub terminal_id: crate::terminal::TerminalId,
+    pub pane_id: PaneId,
+    pub origin_public_pane_id: Option<String>,
+    pub origin_public_pane_id_aliases: Vec<String>,
+    pub origin_workspace_id: Option<String>,
+    pub origin_tab_label: Option<String>,
+    pub seen: bool,
+    pub detached_at_unix_ms: u64,
+}
+
 use crate::terminal_theme::{HostAppearance, TerminalTheme};
 use crate::workspace::Workspace;
 
@@ -831,7 +843,7 @@ pub struct ToastNotification {
     pub kind: ToastKind,
     pub title: String,
     pub context: String,
-    pub position: Option<crate::config::ToastHerdrPosition>,
+    pub position: Option<crate::config::ToastApolloPosition>,
     pub target: Option<ToastTarget>,
 }
 
@@ -925,7 +937,7 @@ pub struct AppState {
     pub config_diagnostic: Option<String>,
     pub toast: Option<ToastNotification>,
     pub pending_agent_notifications: std::collections::HashMap<PaneId, PendingAgentNotification>,
-    /// Last reported focus state for the outer terminal hosting herdr.
+    /// Last reported focus state for the outer terminal hosting apollo.
     /// None means unsupported or not yet reported, which preserves active-pane suppression.
     pub outer_terminal_focus: Option<bool>,
     // Config
@@ -978,12 +990,14 @@ pub struct AppState {
     pub agent_manifest_summaries: Vec<crate::detect::manifest::AgentManifestSummary>,
     /// Cached remote detection manifest update diagnostics for runtime/API status.
     pub agent_manifest_update_status: crate::detect::manifest_update::ManifestUpdateStatus,
-    /// Installed or linked plugins known to this running Herdr instance.
+    /// Installed or linked plugins known to this running Apollo instance.
     pub(crate) installed_plugins: InstalledPluginRegistry,
     /// Pane ids opened through the plugin pane API.
     pub(crate) plugin_panes: std::collections::HashMap<PaneId, PluginPaneRecord>,
     /// Session-modal terminal popup. This is intentionally outside workspace layouts.
     pub(crate) popup_pane: Option<PopupPaneState>,
+    /// Live agent terminals detached from closed tabs/panes.
+    pub(crate) detached_terminals: Vec<DetachedTerminalState>,
     /// Recent plugin action/event command executions.
     pub(crate) plugin_command_logs: Vec<crate::api::schema::PluginCommandLogInfo>,
     pub(crate) next_plugin_command_log_id: u64,
@@ -1155,7 +1169,7 @@ impl AppState {
             mode: Mode::Navigate,
             should_quit: false,
             request_client_config_reload: false,
-            worktree_directory: std::path::PathBuf::from("/tmp/herdr-worktrees"),
+            worktree_directory: std::path::PathBuf::from("/tmp/apollo-worktrees"),
             latest_release_notes: None,
             product_announcement: None,
             view: ViewState {
@@ -1163,7 +1177,7 @@ impl AppState {
                 pane_infos: Vec::new(),
             },
             update_available: None,
-            update_install_command: "herdr update".into(),
+            update_install_command: "apollo update".into(),
             latest_release_notes_available: false,
             update_dismissed: false,
             config_diagnostic: None,
@@ -1222,6 +1236,7 @@ impl AppState {
             installed_plugins: std::collections::HashMap::new(),
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
+            detached_terminals: Vec::new(),
             plugin_command_logs: Vec::new(),
             next_plugin_command_log_id: 1,
             plugin_commands_in_flight: 0,
@@ -1297,6 +1312,9 @@ impl AppState {
                     "empty app state must not keep pane-targeted toast"
                 );
             }
+            let empty_panes = std::collections::HashSet::new();
+            let empty_terminals = std::collections::HashSet::new();
+            self.assert_detached_invariants_for_test(&empty_panes, &empty_terminals);
             return;
         }
 
@@ -1411,6 +1429,56 @@ impl AppState {
         }
         for &pane_id in self.plugin_panes.keys() {
             assert_live_pane(pane_id, "plugin pane record");
+        }
+        self.assert_detached_invariants_for_test(&pane_ids, &attached_terminal_ids);
+    }
+
+    fn assert_detached_invariants_for_test(
+        &self,
+        workspace_pane_ids: &std::collections::HashSet<PaneId>,
+        attached_terminal_ids: &std::collections::HashSet<crate::terminal::TerminalId>,
+    ) {
+        let mut detached_terminal_ids = std::collections::HashSet::new();
+        let mut detached_pane_ids = std::collections::HashSet::new();
+        for detached in &self.detached_terminals {
+            assert!(
+                self.terminals.contains_key(&detached.terminal_id),
+                "detached pane {:?} references missing terminal {}",
+                detached.pane_id,
+                detached.terminal_id
+            );
+            assert!(
+                detached_terminal_ids.insert(detached.terminal_id.clone()),
+                "duplicate detached terminal {}",
+                detached.terminal_id
+            );
+            assert!(
+                !attached_terminal_ids.contains(&detached.terminal_id),
+                "detached terminal {} must not be attached to a workspace pane",
+                detached.terminal_id
+            );
+            assert!(
+                detached_pane_ids.insert(detached.pane_id),
+                "duplicate detached pane {:?}",
+                detached.pane_id
+            );
+            assert!(
+                !workspace_pane_ids.contains(&detached.pane_id),
+                "detached pane {:?} must not appear in any workspace",
+                detached.pane_id
+            );
+            if let Some(popup) = &self.popup_pane {
+                assert_ne!(
+                    detached.terminal_id, popup.terminal_id,
+                    "detached terminal {} must not overlap popup terminal",
+                    detached.terminal_id
+                );
+                assert_ne!(
+                    detached.pane_id, popup.pane_id,
+                    "detached pane {:?} must not overlap popup pane",
+                    detached.pane_id
+                );
+            }
         }
     }
 

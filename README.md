@@ -4,7 +4,7 @@
 
 # Apollo TUI
 
-**A tmux-style face for herdr: clickable links, agent tabs, one shared config.**
+**A tmux-style terminal workspace for coding agents: clickable links, agent tabs, one config.**
 
 [![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-tui?include_prereleases&label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-tui/releases) [![CI](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
 
@@ -18,7 +18,7 @@ English · [简体中文](README.zh-CN.md)
 
 <p align="center">
   <a href="assets/screenshots/hero.png">
-    <img src="assets/screenshots/hero.png" alt="Apollo v0.1.3 demo pane with builder and a blocked reviewer in the right-hand sidebar" width="100%"/>
+    <img src="assets/screenshots/hero.png" alt="Demo pane with builder working and reviewer blocked above two ordinary terminals in the right-hand sidebar" width="100%"/>
   </a>
   <br/>
   <sub><b>Two workspaces, one view.</b> Keep working in the current tab while the sidebar shows which agent needs your attention elsewhere.</sub>
@@ -26,36 +26,33 @@ English · [简体中文](README.zh-CN.md)
 
 ## Quick start
 
-From a trusted checkout, run `sh ./install.sh` on **macOS or Linux** (Intel/x86_64 or arm64). It downloads the latest published stable Apollo pair and verifies `SHA256SUMS`. On **Windows x64**, run `.\install.ps1` in PowerShell: it builds the pair locally because there is no Windows release zip. The Windows build requires Rust 1.96.1, Zig 0.16.0, MSVC C++ Build Tools and the Windows SDK. Both scripts print the exact launch command; neither changes your PATH or restarts a server.
-
-For a manual install, use the [v0.1.3 release](https://github.com/ForYouzi/apollo-tui/releases/tag/apollo-v0.1.3) to download `SHA256SUMS` and **one** zip into a new, empty folder. Choose `macos-aarch64` for Apple silicon, `macos-x86_64` for Intel Macs, or `linux-aarch64` / `linux-x86_64` for Linux. Open a terminal in that folder:
+Install on **macOS or Linux** (Intel/x86_64 or arm64) with one line:
 
 ```sh
-dest="$HOME/.local/opt/apollo-0.1.3"
-shasum -a 256 -c SHA256SUMS --ignore-missing &&
-  mkdir -p "$HOME/.local/opt" && mkdir "$dest" &&
-  unzip apollo-0.1.3-*.zip -d "$dest" &&
-  "$dest/apollo" --version && "$dest/apollo-server" --version
+curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
 ```
 
-Continue only if your chosen zip reports `OK` and both programs print `0.1.3` with the same commit. On Linux without `shasum`, use `sha256sum --ignore-missing -c SHA256SUMS` instead. Then launch Apollo:
+It downloads the latest Apollo release, verifies `SHA256SUMS`, installs `apollo` and `apollo-server` under `~/.local/opt`, and links both into `~/.local/bin`. Pass `-s -- --no-link` to skip the links. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. Then run:
 
 ```sh
-export PATH="$HOME/.local/opt/apollo-0.1.3:$PATH"
 apollo
 ```
 
-Add the `export` line to your shell profile to keep it on `PATH`. An existing compatible server is left running. Otherwise Apollo starts its matching sibling. For an unused session, run `apollo-server --session NAME server`, then `apollo --session NAME` in another terminal. See [Install](https://github.com/ForYouzi/apollo-tui/wiki/Install) for client-only setup or rollback.
+Apollo starts its own `apollo-server` the first time. For a separate session, run `apollo-server --session NAME server`, then `apollo --session NAME` in another terminal. On **Windows x64**, run `.\install.ps1` from a checkout in PowerShell; it builds the pair locally (Rust 1.96.1, Zig 0.16.0, MSVC C++ Build Tools and the Windows SDK). See [Install](https://github.com/ForYouzi/apollo-tui/wiki/Install) for a manual install, upgrading from 0.1.x, and agent hooks.
+
+For a manual install, place the zip and `SHA256SUMS` from the same release in a new directory. Run `shasum -a 256 -c SHA256SUMS --ignore-missing` there and check that your zip is listed as `OK` before extracting it.
+
+**Upgrading from 0.1.x:** Apollo now keeps its config, sockets and sessions in `~/.config/apollo`, apart from herdr. The first start copies `~/.config/herdr/config.toml` there once and leaves herdr untouched. Sessions start fresh. Run `apollo integration install <agent>` again for each agent you use, so its hooks report to Apollo.
 
 ## Why Apollo TUI
 
-- **Your herdr, a tmux look.** Keep your stock herdr 0.9.5 server, or use the optional local `apollo-server` to recover agent names after a restart. The client attaches to either.
+- **Its own runtime.** `apollo-server` runs your panes and agents and recovers agent names after a restart.
 - **Click what you see.** URLs, `ls` names and `git status` paths become links. They work even with mouse capture on.
-- **Task notebook.** The 40-column sidebar shows each agent’s CLI icon, name and status above its task and colored workspace. Filter to the current workspace from the command palette, or press `prefix+w` for the full tree.
-- **Agent tabs.** Each tab shows the agent's icon, the project name and `#n`; add `{status}` to the label for a mark (`!` blocked, `*` working).
+- **Task notebook.** The sidebar lists agents first, then ordinary terminals. Bold names and colored workspace labels stay visible beside each agent’s status or terminal row. Use `Focus workspace` to filter just this window, or `prefix+w` to open the full tree.
+- **Agent tabs.** Each tab shows its own focused agent’s name or folder and `#n`. A manual label wins. The session pill shows the connected host, not `default`; add `{status}` to the label for a mark (`!` blocked, `*` working).
 - **tmux habits.** A Powerline tab bar, a `PREFIX` pill while the prefix waits for a key, and ` ZOOM` on a zoomed tab.
-- **One config file.** apollo reads `~/.config/herdr/config.toml` and adds only an `[apollo.ui]` table.
-- **Local or remote.** `apollo --remote <host>` attaches to herdr on another machine over SSH.
+- **One config file.** Everything lives in `~/.config/apollo/config.toml`; client looks go in its `[apollo.ui]` table.
+- **Local or remote.** `apollo --remote <host>` attaches to Apollo on another machine over SSH. Install Apollo there first; it never uploads itself.
 
 ## A closer look
 
@@ -88,7 +85,7 @@ These captures come from an isolated Apollo demo session. Demo programs report s
 
 ## Configuration
 
-Optional: add an `[apollo.ui]` table to `~/.config/herdr/config.toml`:
+Optional: add an `[apollo.ui]` table to `~/.config/apollo/config.toml`:
 
 ```toml
 [apollo.ui]
@@ -108,22 +105,21 @@ bg = "#83a598"
 bold = true
 ```
 
-The screenshots use this full config: [tests/fixtures/dot_configs_herdr.toml](tests/fixtures/dot_configs_herdr.toml).
+The screenshots use this full config: [tests/fixtures/dot_configs_apollo.toml](tests/fixtures/dot_configs_apollo.toml).
 
 ## Good to know
 
 - **Open a link:** Cmd+click on macOS, Ctrl+click elsewhere (for example in SonicTerm).
-- **Stock `herdr config check`** lists `[apollo]` as unknown and exits 1. herdr still applies the rest of the file.
-- **Config warnings:** Apollo hides the expected `[apollo]`-only warning on a local connection when the shared config parses cleanly. Other config warnings and remote endpoint diagnostics remain visible.
-- **Path links** open only on Cmd/Ctrl+click, and only for files that exist on this machine. Remote endpoints (`apollo --remote`) link URLs only. One gap: stock herdr does not report a pane's foreground command, so an untitled `ssh` session inside a local plain pane can still link a printed path to a same-named local file.
-- **`host_cwd = "osc7"`** (macOS and Linux) sends the folder of the focused pane's program as the OS reports it, never a folder a program claims for itself. It first asks herdr which programs run in the pane, and sends nothing while `ssh`, `mosh` or `et` runs there, or when herdr cannot tell. Nothing is sent inside an SSH login, for remote endpoints, or when apollo attaches with `HERDR_CLIENT_SOCKET_PATH` alone (use `HERDR_SOCKET_PATH` or `--session`). On Windows it sends nothing: herdr cannot list a plain `ssh.exe` in a pane.
-- **The fork's `herdr` binary differs from stock in one place:** an invalid colour such as `#一二` falls back to cyan instead of crashing.
-- **Switch or roll back deliberately.** Save your work, back up the named session’s `session.json` and optional history, and keep the previous binaries. `apollo --session NAME server stop` **ends that session’s panes and live processes**. Wait for it to stop before starting a fresh verified pair, the previous pair or `herdr --session NAME server`. Follow the [backup and rollback instructions](https://github.com/ForYouzi/apollo-tui/wiki/Install#switch-or-roll-back) before changing runtimes: stock can read v3 but saving may discard optional alias evidence.
-- **Agent names aren’t conversations.** After a cold restart, the companion can recover an unmanaged alias only once a live agent of the same kind reports in the same restored pane, with a matching native session reference if one was saved. An empty shell has no agent; recovery of a name does not resume a conversation.
+- **Check your config** with `apollo config check`.
+- **Path links** open only on Cmd/Ctrl+click, and only for files that exist on this machine. Remote endpoints (`apollo --remote`) link URLs only. An untitled `ssh` session inside a local plain pane can still link a printed path to a same-named local file.
+- **`host_cwd = "osc7"`** (macOS and Linux) sends the folder of the focused pane's program as the OS reports it. It sends nothing while `ssh`, `mosh` or `et` runs in the pane, inside an SSH login, or for remote endpoints. On Windows it sends nothing.
+- **Side by side with herdr.** Apollo uses its own folder, sockets, environment variables (`APOLLO_*`) and hook files, so a herdr install keeps working next to it.
+- **Stopping a session ends its panes.** `apollo --session NAME server stop` **ends that session’s panes and live processes**. Save your work first.
+- **Agent names aren’t conversations.** After a cold restart, the server recovers an unmanaged alias only once a live agent of the same kind reports in the same restored pane, with a matching native session reference if one was saved. Recovering a name does not resume a conversation.
 
 ## Thanks, herdr
 
-Apollo TUI is a fork of [herdrdev/herdr](https://github.com/herdrdev/herdr) and keeps its [LICENSE](LICENSE). herdr does the real work: the server, the panes and the agents. Read the [herdr docs](https://herdr.dev/docs/) for everything apollo does not change.
+Apollo is a fork of [herdr](https://github.com/herdrdev/herdr). Read the [herdr docs](https://herdr.dev/docs/) for everything apollo does not change. It keeps herdr's [LICENSE](LICENSE); see [NOTICE](NOTICE) for what changed.
 
 ## License
 

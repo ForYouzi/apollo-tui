@@ -138,7 +138,7 @@ fn assert_graphics_cover(state: &mut ClientShellState, covered: Rect, cols: u16,
 
 #[test]
 fn notifications_and_clipboard_feedback_only_cover_their_drawn_corners() {
-    use crate::config::{ToastClipboardPosition as Clipboard, ToastHerdrPosition as Toast};
+    use crate::config::{ToastApolloPosition as Toast, ToastClipboardPosition as Clipboard};
     for (cols, rows) in [(106, 40), (40, 24)] {
         for position in [
             Toast::TopLeft,
@@ -268,6 +268,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             workspace_id: "ws_1".into(),
             close_group: false,
             tab_target: None,
+            detach_close_params: None,
             title: "close".into(),
             detail: "confirm".into(),
         }),
@@ -277,6 +278,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             scroll: 0,
         }),
         ClientShellOverlay::Navigator(ClientNavigatorOverlay {
+            scope: None,
             query: TextEditor::default(),
             search_focused: false,
             selected: None,
@@ -314,6 +316,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             target: ClientContextMenuTarget::Tab {
                 tab_id: "tab_1".into(),
                 workspace_id: "ws_1".into(),
+                can_keep_agents: false,
             },
             x: 35,
             y: 8,

@@ -331,9 +331,12 @@ impl ClientShellState {
                 IndexNext | IndexPrevious
                     if !desktop
                         || !self.hits.focus_index
-                        || !self.tree.index.iter().any(|&i| {
-                            matches!(self.tree.rows[i].kind, tree::RowKind::Agent { .. })
-                        }) =>
+                        || !self
+                            .tree
+                            .roster
+                            .rows
+                            .iter()
+                            .any(|r| matches!(r,tree::RosterEntry::Agent(p,..) if !p.focused)) =>
                 {
                     Some("no other agent in the index")
                 }
@@ -363,16 +366,8 @@ impl ClientShellState {
         }
         if self.config.apollo_ui {
             for (only, id, label) in [
-                (
-                    true,
-                    "agents_this_workspace",
-                    "Show agents in this workspace",
-                ),
-                (
-                    false,
-                    "agents_all_workspaces",
-                    "Show agents in all workspaces",
-                ),
+                (true, "agents_this_workspace", "Focus workspace"),
+                (false, "agents_all_workspaces", "All workspaces"),
             ] {
                 let mut row = self.catalog_row(
                     id,
@@ -381,9 +376,33 @@ impl ClientShellState {
                     String::new(),
                     PaletteAction::WorkspaceScope(only),
                 );
-                row.disabled = (self.tree.workspace_only == only).then_some("already selected");
+                row.disabled = ((self.tree.pin.is_some() || self.tree.workspace_only) == only)
+                    .then_some("already selected");
                 rows.push(row);
             }
+        }
+        {
+            let mut row = self.catalog_row(
+                "close_tab_keep_agents",
+                "Tabs",
+                "Close tab (keep agents)".into(),
+                String::new(),
+                PaletteAction::TabDetachClose,
+            );
+            let tab_has_agent = row
+                .tab
+                .as_deref()
+                .is_some_and(|tab_id| s.agents.iter().any(|agent| agent.tab_id == tab_id));
+            row.disabled = if row.tab.is_none() {
+                Some("no focused tab")
+            } else if !self.supports_endpoint_method_name("tab.detach_close") {
+                Some("not supported by endpoint")
+            } else if !tab_has_agent {
+                Some("no agent in focused tab")
+            } else {
+                None
+            };
+            rows.push(row);
         }
         if palette.query.is_empty() {
             for row in &mut rows {

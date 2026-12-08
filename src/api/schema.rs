@@ -78,6 +78,7 @@ operations::define_operations! {
     TabRename(TabRenameParams) => "tab.rename", true, true;
     TabMove(TabMoveParams) => "tab.move", true, true;
     TabClose(TabTarget) => "tab.close", true, true;
+    TabDetachClose(TabDetachCloseParams) => "tab.detach_close", true, true;
     AgentList(EmptyParams) => "agent.list", false, false;
     AgentGet(AgentTarget) => "agent.get", false, false;
     AgentRead(AgentReadParams) => "agent.read", false, false;
@@ -90,6 +91,9 @@ operations::define_operations! {
     AgentStart(AgentStartParams) => "agent.start", true, false;
     AgentPrompt(AgentPromptParams) => "agent.prompt", true, false;
     AgentWait(AgentWaitParams) => "agent.wait", false, false;
+    AgentDetach(AgentTarget) => "agent.detach", true, true;
+    AgentReattach(AgentReattachParams) => "agent.reattach", true, true;
+    AgentStop(AgentTarget) => "agent.stop", true, true;
     PaneSplit(PaneSplitParams) => "pane.split", true, true;
     PaneSwap(PaneSwapParams) => "pane.swap", true, true;
     PaneMove(PaneMoveParams) => "pane.move", true, false;

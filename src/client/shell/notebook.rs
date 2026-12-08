@@ -68,7 +68,14 @@ impl Note<'_> {
             let label = age.label(now);
             let at = right.saturating_sub(display_width(&label));
             if at > x {
-                put_cells(buffer, at, rect.y + 1, right, &label, style);
+                put_cells(
+                    buffer,
+                    at,
+                    rect.y + 1,
+                    right,
+                    &label,
+                    style.add_modifier(Modifier::DIM | Modifier::ITALIC),
+                );
                 end = at - 1;
                 let next = age.next(now);
                 *deadline = Some(deadline.map_or(next, |d| d.min(next)));
@@ -81,7 +88,7 @@ impl Note<'_> {
             end,
             self.task,
             display_width(self.task),
-            style,
+            style.add_modifier(Modifier::DIM | Modifier::ITALIC),
         );
         if rect.height < 3 {
             return Rect::default();
@@ -94,9 +101,224 @@ impl Note<'_> {
             right,
             self.workspace,
             width,
-            style.fg(colors.workspace),
+            style.fg(colors.workspace).add_modifier(Modifier::BOLD),
         );
         Rect::new(x, rect.y + 2, width.min(right.saturating_sub(x)), 1)
+    }
+}
+
+impl TreeView<'_> {
+    /// Paint only the visible rows; section labels have no hit target.
+    pub(super) fn draw_roster_entry(
+        &self,
+        buffer: &mut Buffer,
+        rect: Rect,
+        row: &RosterEntry,
+        config: &ClientShellConfig,
+        hits: &mut ShellHitMap,
+    ) {
+        let t = self.tree;
+        let x = (rect.x + 2).min(rect.right());
+        let right = rect.right();
+        let title = Style::default()
+            .fg(config.palette.text)
+            .add_modifier(Modifier::BOLD);
+        let muted = Style::default().fg(config.palette.subtext0);
+        let pane = match row {
+            RosterEntry::Terminals => {
+                let at = put_cells(buffer, rect.x, rect.y, right, " Terminals", title);
+                put_right_text(
+                    buffer,
+                    Rect::new(at, rect.y, right.saturating_sub(at), 1),
+                    rect.y,
+                    &t.roster.terminals.to_string(),
+                    muted,
+                );
+                return;
+            }
+            RosterEntry::DetachedHeader => {
+                let at = put_cells(buffer, rect.x, rect.y, right, " BACKGROUND", title);
+                put_right_text(
+                    buffer,
+                    Rect::new(at, rect.y, right.saturating_sub(at), 1),
+                    rect.y,
+                    &t.roster.detached_agents.to_string(),
+                    muted,
+                );
+                return;
+            }
+            RosterEntry::DetachedAgent {
+                id,
+                terminal_id,
+                label,
+                cli,
+                status,
+            } => {
+                let colors = if t.hover.as_ref() == Some(id) {
+                    t.highlights.hovered
+                } else {
+                    t.highlights.normal
+                };
+                put_cells(buffer, rect.x, rect.y, right, "│", muted);
+                let mut col = x;
+                let (icon, ink) = cli_icon(*cli, &config.tab_look);
+                if !icon.is_empty()
+                    && tab_look::cell_width(icon).saturating_add(2) <= right.saturating_sub(col)
+                {
+                    col = put_cells(
+                        buffer,
+                        col,
+                        rect.y,
+                        right,
+                        icon,
+                        colors.row.fg(colors.cli_ink[ink]),
+                    ) + 1;
+                }
+                let word = status_text(*status);
+                let tone = colors
+                    .row
+                    .fg(colors.state_ink(*status))
+                    .add_modifier(Modifier::BOLD);
+                let end = if right.saturating_sub(col) >= word.len() as u16 + 4 {
+                    let at = right - word.len() as u16;
+                    put_cells(buffer, at, rect.y, right, word, tone);
+                    at.saturating_sub(1)
+                } else {
+                    right
+                };
+                ledger_label(
+                    buffer,
+                    col,
+                    rect.y,
+                    end,
+                    label,
+                    display_width(label),
+                    colors.row.fg(colors.identity).add_modifier(Modifier::BOLD),
+                );
+                if let Some(bg) = colors.row.bg {
+                    buffer.set_style(rect, Style::default().bg(bg));
+                }
+                hits.detached_agents.push((
+                    rect,
+                    id.target.endpoint().clone(),
+                    terminal_id.clone(),
+                ));
+                hits.tree_rows.push((rect, id.clone()));
+                return;
+            }
+            RosterEntry::Empty(text) => {
+                put_cells(buffer, x, rect.y, right, text, muted);
+                return;
+            }
+            RosterEntry::Management(_) => unreachable!("management rows use the tree renderer"),
+            RosterEntry::Terminal(p) | RosterEntry::Agent(p, ..) => p,
+        };
+        let preview = t.index_preview.as_ref() == Some(&pane.id);
+        let mut colors = if preview {
+            t.highlights.selected
+        } else if t.hover.as_ref() == Some(&pane.id) {
+            t.highlights.hovered
+        } else if pane.focused {
+            t.highlights.focused
+        } else {
+            t.highlights.normal
+        };
+        colors.workspace = colors.workspace_inks[pane.ink];
+        let mark = if pane.focused {
+            if self.input_to_pane {
+                "▎"
+            } else {
+                "·"
+            }
+        } else if preview {
+            ">"
+        } else {
+            "│"
+        };
+        put_cells(
+            buffer,
+            rect.x,
+            rect.y,
+            right,
+            mark,
+            colors.row.fg(colors.workspace),
+        );
+        let workspace_rect = match row {
+            RosterEntry::Agent(_, cli, status, task, age) => Note {
+                cli: *cli,
+                name: &pane.label,
+                task,
+                workspace: &pane.workspace_label,
+                status: Some(*status),
+                age: *age,
+            }
+            .draw(
+                buffer,
+                Rect::new(x, rect.y, right - x, rect.height),
+                colors,
+                config,
+                self.now,
+                &mut hits.tree_age_deadline,
+            ),
+            RosterEntry::Terminal(_) => {
+                let left = put_cells(
+                    buffer,
+                    x,
+                    rect.y,
+                    right,
+                    ">_ ",
+                    colors.row.fg(colors.cli_ink[2]),
+                );
+                let space = right.saturating_sub(left);
+                // Share a narrow row; give unused name cells to the workspace.
+                let name_width = display_width(&pane.label);
+                let workspace_width = display_width(&pane.workspace_label);
+                let width = workspace_width
+                    .min((space / 2).max(space.saturating_sub(name_width.saturating_add(1))));
+                let at = right - width;
+                ledger_label(
+                    buffer,
+                    left,
+                    rect.y,
+                    at.saturating_sub(u16::from(width > 0)),
+                    &pane.label,
+                    name_width,
+                    colors.row.add_modifier(Modifier::BOLD),
+                );
+                ledger_label(
+                    buffer,
+                    at,
+                    rect.y,
+                    right,
+                    &pane.workspace_label,
+                    workspace_width,
+                    colors.row.fg(colors.workspace).add_modifier(Modifier::BOLD),
+                );
+                Rect::new(at, rect.y, width, 1)
+            }
+            _ => unreachable!(),
+        };
+        if let Some(bg) = colors.row.bg {
+            buffer.set_style(rect, Style::default().bg(bg));
+        }
+        if !workspace_rect.is_empty() {
+            if let ClientNavigatorTarget::Workspace {
+                endpoint_id,
+                workspace_id,
+            } = &pane.workspace.target
+            {
+                hits.tree_rows
+                    .push((workspace_rect, pane.workspace.clone()));
+                hits.workspaces.push(WorkspaceHit {
+                    rect: workspace_rect,
+                    endpoint_id: endpoint_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    indented: false,
+                    group_toggle: None,
+                });
+            }
+        }
+        hits.tree_rows.push((rect, pane.id.clone()));
     }
 }
 

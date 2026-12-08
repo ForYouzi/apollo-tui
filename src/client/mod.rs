@@ -1,7 +1,7 @@
 //! Thin client mode — connects to the server's client socket.
 //!
 //! The client:
-//! - Connects to `herdr-client.sock`, sends TerminalHello with terminal size and protocol version
+//! - Connects to `apollo-client.sock`, sends TerminalHello with terminal size and protocol version
 //! - Sets up the real terminal (raw mode, mouse capture, keyboard enhancements)
 //! - Receives Frame messages and blits them to the terminal (diff against last frame)
 //! - Reads stdin events (keystrokes, mouse, paste) and sends them as ClientMessage::Input
@@ -179,6 +179,7 @@ fn run_client_with_mode(
     attach_request: Option<(String, bool)>,
     attach_escape: Option<AttachEscapeState>,
     log_message: &'static str,
+    workspace: Option<String>,
 ) -> io::Result<()> {
     init_logging();
 
@@ -217,6 +218,7 @@ fn run_client_with_mode(
         .as_ref()
         .is_some_and(shell::ClientShellConfig::uses_endpoint_keybindings);
     let mut loop_config = ClientLoopConfig {
+        workspace: workspace.clone(),
         sound_config: loaded_config.config.ui.sound,
         mouse_scroll_lines,
         redraw_on_focus_gained,
@@ -237,7 +239,7 @@ fn run_client_with_mode(
     crate::logging::startup("client");
     info!(path = %socket_path.display(), "{log_message}");
 
-    let endpoint_catalog = if client_rendered_shell && !is_remote_client_process() {
+    let mut endpoint_catalog = if client_rendered_shell && !is_remote_client_process() {
         endpoint::EndpointCatalog::load().unwrap_or_else(|error| {
             warn!(%error, "saved SSH endpoint catalog is unavailable");
             endpoint::EndpointCatalog::default()
@@ -245,11 +247,15 @@ fn run_client_with_mode(
     } else {
         endpoint::EndpointCatalog::default()
     };
+    if workspace.is_some() {
+        endpoint_catalog.selected_profile = None;
+    }
     let federated = endpoint_catalog.has_enabled_ssh();
+    let allow_unavailable_local = federated && workspace.is_none();
 
     let initial_stream = match crate::ipc::connect_local_stream(&socket_path) {
         Ok(stream) => Some(stream),
-        Err(error) if federated => {
+        Err(error) if allow_unavailable_local => {
             warn!(%error, "Local is unavailable; keeping saved machines available");
             None
         }
@@ -271,7 +277,7 @@ fn run_client_with_mode(
         setup_terminal(mouse_capture)
     }
     .map_err(|err| {
-        eprintln!("herdr: failed to set up terminal: {err}");
+        eprintln!("apollo: failed to set up terminal: {err}");
         err
     })?;
     loop_config.host_escape_disambiguation_active =
@@ -330,7 +336,7 @@ fn run_client_with_mode(
         .transpose();
     let initial = match initial {
         Ok(initial) => initial,
-        Err(error) if federated => {
+        Err(error) if allow_unavailable_local => {
             warn!(%error, "Local handshake failed; keeping saved machines available");
             None
         }
@@ -383,7 +389,7 @@ fn run_client_with_mode(
     let terminal_restore_failed = terminal_guard.restore().is_err();
 
     if let Err(err) = result {
-        let _ = writeln!(io::stderr(), "herdr: {err}");
+        let _ = writeln!(io::stderr(), "apollo: {err}");
         rt.shutdown_timeout(Duration::from_millis(100));
         crate::logging::shutdown("client");
 
@@ -496,7 +502,13 @@ async fn run_client_loop(
         deferred_local_activation: None,
         draw_host_cursor,
         detached_process_children: Vec::new(),
-        shell: config.shell_config.map(shell::ClientShellState::new),
+        shell: config.shell_config.map(|c| {
+            let mut shell = shell::ClientShellState::new(c);
+            if let Some(selector) = config.workspace.take() {
+                shell.set_launch_workspace(selector);
+            }
+            shell
+        }),
         host_hyperlinks: Default::default(),
         host_cwd: Default::default(),
         reported_host_cwd: None,
@@ -2236,14 +2248,18 @@ async fn run_client_loop(
                         let activation_progress = activation_message
                             .then(|| {
                                 pending_activation.as_mut().map(|pending| {
-                                    pending.receive_snapshot(&endpoint_id, generation, &snapshot)
+                                    pending.receive_snapshot(
+                                        &endpoint_id,
+                                        generation,
+                                        &snapshot.core,
+                                    )
                                 })
                             })
                             .flatten();
                         install_client_shell_snapshot(
                             &mut state,
                             &endpoint_id,
-                            snapshot,
+                            *snapshot,
                             projection_pending,
                             &mut write_stream,
                             &mut prefix_input_source,
@@ -2259,6 +2275,25 @@ async fn run_client_loop(
                                 &mut endpoint_commands,
                             )? {
                                 scheduled_activation = Some(event);
+                            }
+                        }
+                        if endpoint_id.is_local() && !projection_pending {
+                            if let Some(shell) = state
+                                .shell
+                                .as_mut()
+                                .filter(|s| s.launch_workspace.is_some())
+                            {
+                                let outcome = shell
+                                    .resolve_launch_workspace()
+                                    .map_err(ClientError::Workspace)?;
+                                let _ = dispatch_client_shell_actions(
+                                    outcome.actions,
+                                    &mut endpoint_commands,
+                                    &mut write_stream,
+                                    Some(shell),
+                                    &mut state.detached_process_children,
+                                    &mut scheduled_activation,
+                                )?;
                             }
                         }
                         write_stream.mark_ready(&endpoint_id, generation);
@@ -2441,6 +2476,7 @@ async fn run_client_loop(
                         outcome.repaint |= notification_repaint
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
+                            | shell.tick_workspace_pin(now)
                             | shell.tick_endpoint_error(now)
                             | shell.tick_tree_age(now)
                             | shell.tick_pill_clock(now, crate::platform::local_datetime);

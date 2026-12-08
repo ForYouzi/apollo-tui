@@ -113,7 +113,7 @@ impl ClientShellState {
     /// host sends both as plain text; non-ASCII text has no key in the
     /// keyboard model, so only that is treated as a commit there.
     /// Only text bound for the focused pane is a commit. In prefix, navigate
-    /// and other Herdr-owned input, plain text is still a key that may run a
+    /// and other Apollo-owned input, plain text is still a key that may run a
     /// binding (#5255).
     fn host_text_commit(&self, key: &crate::input::TerminalKey) -> Option<String> {
         if !self.host_reports_all_keys
@@ -228,6 +228,19 @@ impl ClientShellState {
             outcome.repaint = true;
         }
         for event in events {
+            // Recheck each event: a click earlier in this same batch can start a pin.
+            if self.awaiting_workspace() {
+                match &event {
+                    RawInputEvent::Key(key) => {
+                        self.handle_workspace_wait_key(key, &mut outcome);
+                        continue;
+                    }
+                    RawInputEvent::Text(_) | RawInputEvent::Paste(_) | RawInputEvent::Mouse(_) => {
+                        continue
+                    }
+                    _ => {} // Host focus and appearance are independent of pane focus.
+                }
+            }
             if self.command_dialog_request.is_some()
                 && match &event {
                     RawInputEvent::Key(key) => {
@@ -397,6 +410,48 @@ impl ClientShellState {
         outcome
     }
 
+    fn handle_workspace_wait_key(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        out: &mut ClientShellInput,
+    ) {
+        use crate::input::{KeybindAction, KeybindMatch};
+        if key.kind != KeyEventKind::Press {
+            return;
+        }
+        if key.code == KeyCode::Esc {
+            self.cancel_workspace_selection(
+                "Workspace selection cancelled; showing all workspaces",
+            );
+            self.mode = ClientShellMode::Terminal;
+            out.repaint = true;
+            return;
+        }
+        let bindings = &self.config.keybinds;
+        let binding = if self.mode == ClientShellMode::Prefix {
+            self.mode = ClientShellMode::Terminal;
+            out.repaint = true;
+            crate::input::resolve_prefix_binding(&bindings.keybinds, key)
+        } else if bindings.matches_prefix(key) {
+            self.mode = ClientShellMode::Prefix;
+            out.repaint = true;
+            return;
+        } else {
+            crate::input::resolve_direct_binding(&bindings.keybinds, key)
+        };
+        match binding {
+            Some(KeybindMatch::Action(KeybindAction::Detach)) => out.detach = true,
+            Some(KeybindMatch::Action(KeybindAction::OpenNavigator)) => {
+                self.cancel_workspace_selection(
+                    "Workspace selection cancelled; showing all workspaces",
+                );
+                self.open_navigator_overlay();
+                out.repaint = true;
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn handle_key(
         &mut self,
         key: crate::input::TerminalKey,
@@ -443,7 +498,7 @@ impl ClientShellState {
                     return;
                 };
                 let crate::input::InputLease::Forwarded(lease) = lease else {
-                    // Herdr consumed the press; its release stays with Herdr.
+                    // Apollo consumed the press; its release stays with Apollo.
                     return;
                 };
                 // A native record is released as the recorded key. A VT release
@@ -1205,6 +1260,9 @@ impl ClientShellState {
     pub(crate) fn clipboard_image_target(
         &self,
     ) -> Option<crate::protocol::ClientClipboardImageTarget> {
+        if self.awaiting_workspace() {
+            return None;
+        }
         if matches!(
             self.overlay,
             Some(

@@ -6,7 +6,7 @@ const APOLLO_ONLY: &str = "[ui]\nconfirm_close = false\n[apollo.ui]\nlink_detect
 const APOLLO_AND_TYPO: &str =
     "[ui]\nconfirm_close = false\ntpyo = 1\n[apollo.ui]\nlink_detect = \"urls\"\n";
 
-/// A temp `HERDR_CONFIG_PATH`, held under the config env lock until dropped.
+/// A temp `APOLLO_CONFIG_PATH`, held under the config env lock until dropped.
 struct TempConfig {
     path: std::path::PathBuf,
     _guard: std::sync::MutexGuard<'static, ()>,
@@ -18,7 +18,7 @@ impl TempConfig {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = std::env::temp_dir().join(format!(
-            "herdr-apollo-banner-{name}-{}-{}.toml",
+            "apollo-apollo-banner-{name}-{}-{}.toml",
             env!("CARGO_BIN_NAME"),
             std::process::id()
         ));
@@ -161,7 +161,7 @@ fn ssh_endpoint_banner_is_shown_unchanged() {
 fn endpoint_banner_that_differs_from_the_computed_summary_is_shown_unchanged() {
     let _config = TempConfig::new("differs", APOLLO_ONLY);
     let mut state = shell(true);
-    let other = "config.toml has unknown keys; herdr config check";
+    let other = "config.toml has unknown keys; apollo config check";
     assert_ne!(other, stock_summary());
 
     set_endpoint_diagnostic(&mut state, other);

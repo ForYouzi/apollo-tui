@@ -297,9 +297,11 @@ impl AppState {
                 })
             })
             .collect();
-        pane_terminals
+        let mut visited = std::collections::HashSet::with_capacity(pane_terminals.len());
+        let updates = pane_terminals
             .into_iter()
             .filter_map(|(ws_idx, pane_id, terminal_id)| {
+                visited.insert(terminal_id.clone());
                 let previous_seen = self.workspaces[ws_idx].pane_state(pane_id)?.seen;
                 let mutation = self
                     .terminals
@@ -327,7 +329,44 @@ impl AppState {
                 };
                 Some(update)
             })
-            .collect()
+            .collect();
+
+        let mut session_dirty = false;
+        for idx in 0..self.detached_terminals.len() {
+            let terminal_id = self.detached_terminals[idx].terminal_id.clone();
+            visited.insert(terminal_id.clone());
+            let Some(mutation) = self
+                .terminals
+                .get_mut(&terminal_id)
+                .and_then(|terminal| terminal.expire_agent_metadata_at(scheduled_deadline, now))
+            else {
+                continue;
+            };
+            if mutation.session_ref_changed {
+                session_dirty = true;
+            }
+            if let Some(change) = mutation.effective_state_change {
+                if change.state == AgentState::Blocked
+                    || (change.state == AgentState::Idle
+                        && change.previous_state == AgentState::Working)
+                {
+                    self.detached_terminals[idx].seen = false;
+                } else if change.state == AgentState::Working {
+                    self.detached_terminals[idx].seen = true;
+                }
+            }
+        }
+        if session_dirty {
+            self.mark_session_dirty();
+        }
+
+        for (terminal_id, terminal) in &mut self.terminals {
+            if !visited.contains(terminal_id) {
+                let _ = terminal.expire_agent_metadata_at(scheduled_deadline, now);
+            }
+        }
+
+        updates
     }
 
     pub(crate) fn expire_metadata_tokens(
@@ -351,9 +390,11 @@ impl AppState {
                 })
             })
             .collect::<Vec<_>>();
+        let mut visited = std::collections::HashSet::with_capacity(pane_terminals.len());
         let changed_panes = pane_terminals
             .into_iter()
             .filter_map(|(ws_idx, pane_id, terminal_id)| {
+                visited.insert(terminal_id.clone());
                 let terminal = self.terminals.get_mut(&terminal_id)?;
                 terminal.metadata_tokens.expire_at(now).then(|| {
                     terminal.revision = terminal.revision.saturating_add(1);
@@ -361,6 +402,11 @@ impl AppState {
                 })
             })
             .collect();
+        for (terminal_id, terminal) in &mut self.terminals {
+            if !visited.contains(terminal_id) && terminal.metadata_tokens.expire_at(now) {
+                terminal.revision = terminal.revision.saturating_add(1);
+            }
+        }
         let changed_workspaces = self
             .workspaces
             .iter_mut()
@@ -636,7 +682,10 @@ impl AppState {
                         .values()
                         .any(|pane| pane.attached_terminal_id == terminal_id)
                 })
-            });
+            }) || self
+                .detached_terminals
+                .iter()
+                .any(|detached| detached.terminal_id == terminal_id);
             if !still_attached
                 && self.terminals.remove(&terminal_id).is_some()
                 && !self.terminal_runtime_shutdowns.contains(&terminal_id)
@@ -660,6 +709,30 @@ impl AppState {
         }
         for pane_id in pane_ids {
             self.plugin_panes.remove(&pane_id);
+        }
+    }
+
+    pub(crate) fn clear_removed_pane_references(
+        &mut self,
+        pane_ids: impl IntoIterator<Item = PaneId>,
+    ) {
+        let pane_ids = pane_ids.into_iter().collect::<Vec<_>>();
+        self.remove_plugin_pane_records(pane_ids.iter().copied());
+        for pane_id in &pane_ids {
+            self.pending_agent_notifications.remove(pane_id);
+            self.pane_id_aliases.retain(|_, alias| alias != pane_id);
+            self.public_pane_id_aliases
+                .retain(|_, alias| alias != pane_id);
+        }
+        if self.toast.as_ref().is_some_and(|toast| {
+            toast
+                .target
+                .as_ref()
+                .is_some_and(|target| pane_ids.contains(&target.pane_id))
+        }) {
+            if let Some(toast) = self.toast.as_mut() {
+                toast.target = None;
+            }
         }
     }
 
@@ -1420,7 +1493,7 @@ impl AppState {
                 self.update_dismissed = true;
                 if matches!(
                     self.toast_config.delivery,
-                    crate::config::ToastDelivery::Herdr
+                    crate::config::ToastDelivery::Apollo
                 ) {
                     self.toast = Some(ToastNotification {
                         kind: ToastKind::UpdateInstalled,
@@ -1440,7 +1513,7 @@ impl AppState {
                 if !updated.is_empty()
                     && matches!(
                         self.toast_config.delivery,
-                        crate::config::ToastDelivery::Herdr
+                        crate::config::ToastDelivery::Apollo
                     )
                 {
                     let agent_list = updated
@@ -1643,10 +1716,20 @@ impl AppState {
                 if !cwd.is_absolute() || !cwd.is_dir() {
                     return Vec::new();
                 }
-                let Some(terminal_id) = self.workspaces.iter().find_map(|ws| {
-                    ws.pane_state(pane_id)
-                        .map(|pane| pane.attached_terminal_id.clone())
-                }) else {
+                let Some(terminal_id) = self
+                    .workspaces
+                    .iter()
+                    .find_map(|ws| {
+                        ws.pane_state(pane_id)
+                            .map(|pane| pane.attached_terminal_id.clone())
+                    })
+                    .or_else(|| {
+                        self.detached_terminals
+                            .iter()
+                            .find(|detached| detached.pane_id == pane_id)
+                            .map(|detached| detached.terminal_id.clone())
+                    })
+                else {
                     return Vec::new();
                 };
                 let Some(terminal) = self.terminals.get_mut(&terminal_id) else {
@@ -1709,7 +1792,15 @@ impl AppState {
         let ws_idx = self
             .workspaces
             .iter()
-            .position(|ws| ws.pane_state(pane_id).is_some())?;
+            .position(|ws| ws.pane_state(pane_id).is_some());
+        let Some(ws_idx) = ws_idx else {
+            self.update_detached_terminal_state_with_completion_policy(
+                pane_id,
+                force_suppress_completion,
+                update,
+            );
+            return None;
+        };
         let terminal_id = self.workspaces[ws_idx]
             .pane_state(pane_id)?
             .attached_terminal_id
@@ -1816,11 +1907,175 @@ impl AppState {
         Some(update)
     }
 
+    fn update_detached_terminal_state_with_completion_policy<F>(
+        &mut self,
+        pane_id: PaneId,
+        force_suppress_completion: bool,
+        update: F,
+    ) where
+        F: FnOnce(&mut crate::terminal::TerminalState) -> Option<TerminalStateMutation>,
+    {
+        let Some(detached_idx) = self
+            .detached_terminals
+            .iter()
+            .position(|detached| detached.pane_id == pane_id)
+        else {
+            return;
+        };
+        let terminal_id = self.detached_terminals[detached_idx].terminal_id.clone();
+        let previous_seen = self.detached_terminals[detached_idx].seen;
+        let now = Instant::now();
+        let (
+            mutation,
+            managed_changed,
+            agent_name_changed,
+            unchanged_change,
+            suppress_acquisition_completion,
+            completion_reset,
+        ) = {
+            let Some(terminal) = self.terminals.get_mut(&terminal_id) else {
+                return;
+            };
+            let previous_agent_name = terminal.agent_name.clone();
+            let had_completion = terminal.last_agent_completion_seq.is_some() || !previous_seen;
+            let resume_revision = terminal.reported_resume_revision();
+            let had_dormant = terminal.dormant_alias_name().is_some();
+            let had_alias_ref = terminal.named_alias_has_reference();
+            let mutation = update(terminal);
+            if (had_dormant && terminal.dormant_alias_name().is_none())
+                || (!had_alias_ref && terminal.named_alias_has_reference())
+            {
+                self.session_dirty = true;
+            }
+            terminal.reconcile_reported_resume();
+            if terminal.reported_resume_revision() != resume_revision {
+                self.session_dirty = true;
+            }
+            let Some(mutation) = mutation else {
+                return;
+            };
+            let completion_reset = mutation.session_ref_changed
+                || mutation
+                    .effective_state_change
+                    .as_ref()
+                    .is_some_and(|change| change.previous_agent_label != change.agent_label);
+            if completion_reset {
+                terminal.last_agent_completion_seq = None;
+            }
+            let managed_changed = terminal.reconcile_managed_agent_at(now, false);
+            let suppress_acquisition_completion = terminal.finish_agent_process_acquisition();
+            let agent_name_changed = terminal.agent_name != previous_agent_name;
+            let unchanged_change = (mutation.agent_released
+                || agent_name_changed
+                || (completion_reset && had_completion))
+                .then(|| terminal.unchanged_effective_state_change_at(now));
+            (
+                mutation,
+                managed_changed,
+                agent_name_changed,
+                unchanged_change,
+                suppress_acquisition_completion,
+                completion_reset,
+            )
+        };
+        if completion_reset {
+            self.detached_terminals[detached_idx].seen = true;
+        }
+        if mutation.session_ref_changed || managed_changed || agent_name_changed {
+            self.mark_session_dirty();
+        }
+        let Some(change) = mutation.effective_state_change.or(unchanged_change) else {
+            return;
+        };
+        let suppress_completion = force_suppress_completion
+            || (change.state == AgentState::Idle && suppress_acquisition_completion);
+        if change.previous_state != change.state {
+            self.next_agent_state_change_seq += 1;
+            if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
+                terminal.last_agent_state_change_seq = Some(self.next_agent_state_change_seq);
+                terminal.last_agent_completion_seq = (!suppress_completion
+                    && is_completion_transition(&change))
+                .then_some(self.next_agent_state_change_seq);
+            }
+        }
+        if change.state != AgentState::Idle {
+            self.detached_terminals[detached_idx].seen = true;
+        } else if !suppress_completion && is_completion_transition(&change) {
+            self.detached_terminals[detached_idx].seen = false;
+        }
+    }
+
     pub(crate) fn next_managed_agent_deadline(&self) -> Option<Instant> {
         self.terminals
             .values()
             .filter_map(crate::terminal::TerminalState::next_managed_agent_deadline)
             .min()
+    }
+
+    pub(crate) fn reconcile_due_managed_agents(
+        &mut self,
+        now: Instant,
+    ) -> (Vec<(usize, PaneId)>, bool) {
+        let mut visited = std::collections::HashSet::new();
+        let pane_terminals: Vec<_> = self
+            .workspaces
+            .iter()
+            .enumerate()
+            .flat_map(|(ws_idx, ws)| {
+                ws.tabs.iter().flat_map(move |tab| {
+                    tab.layout
+                        .pane_ids()
+                        .into_iter()
+                        .filter_map(move |pane_id| {
+                            ws.pane_state(pane_id)
+                                .map(|pane| (ws_idx, pane_id, pane.attached_terminal_id.clone()))
+                        })
+                })
+            })
+            .collect();
+        let mut changed_panes = Vec::new();
+        let mut any_changed = false;
+        for (ws_idx, pane_id, terminal_id) in pane_terminals {
+            visited.insert(terminal_id.clone());
+            let due = self
+                .terminals
+                .get(&terminal_id)
+                .and_then(crate::terminal::TerminalState::next_managed_agent_deadline)
+                .is_some_and(|deadline| now >= deadline);
+            if due
+                && self
+                    .terminals
+                    .get_mut(&terminal_id)
+                    .is_some_and(|terminal| terminal.reconcile_managed_agent_at(now, false))
+            {
+                changed_panes.push((ws_idx, pane_id));
+                any_changed = true;
+            }
+        }
+        let unattached_due: Vec<_> = self
+            .terminals
+            .iter()
+            .filter(|(id, terminal)| {
+                !visited.contains(*id)
+                    && terminal
+                        .next_managed_agent_deadline()
+                        .is_some_and(|deadline| now >= deadline)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for terminal_id in unattached_due {
+            if self
+                .terminals
+                .get_mut(&terminal_id)
+                .is_some_and(|terminal| terminal.reconcile_managed_agent_at(now, false))
+            {
+                any_changed = true;
+            }
+        }
+        if any_changed {
+            self.mark_session_dirty();
+        }
+        (changed_panes, any_changed)
     }
 
     pub(crate) fn publish_pane_process_exit_if_agent(
@@ -2026,7 +2281,7 @@ impl AppState {
     fn apply_agent_notification_delivery(&mut self, delivery: &AgentNotificationDelivery) {
         if matches!(
             self.toast_config.delivery,
-            crate::config::ToastDelivery::Herdr
+            crate::config::ToastDelivery::Apollo
         ) {
             if let Some(toast) = delivery.toast.clone() {
                 self.toast = Some(toast);
@@ -2090,6 +2345,25 @@ impl AppState {
             .position(|ws| ws.find_tab_index_for_pane(pane_id).is_some());
 
         let Some(ws_idx) = ws_idx else {
+            if let Some(detached_idx) = self
+                .detached_terminals
+                .iter()
+                .position(|detached| detached.pane_id == pane_id)
+            {
+                let detached = self.detached_terminals.remove(detached_idx);
+                self.pane_id_aliases.retain(|_, alias| *alias != pane_id);
+                self.public_pane_id_aliases
+                    .retain(|_, alias| *alias != pane_id);
+                self.terminals.remove(&detached.terminal_id);
+                if !self
+                    .terminal_runtime_shutdowns
+                    .contains(&detached.terminal_id)
+                {
+                    self.terminal_runtime_shutdowns.push(detached.terminal_id);
+                }
+                self.mark_session_dirty();
+                return;
+            }
             warn!(pane = pane_id.raw(), "PaneDied for unknown pane");
             return;
         };
@@ -2175,8 +2449,8 @@ mod tests {
     fn mark_linked_worktree(state: &mut AppState, ws_idx: usize) {
         state.workspaces[ws_idx].worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
             key: "repo-key".into(),
-            label: "herdr".into(),
-            repo_root: "/repo/herdr".into(),
+            label: "apollo".into(),
+            repo_root: "/repo/apollo".into(),
             checkout_path: format!("/repo/worktree-{ws_idx}").into(),
             is_linked_worktree: true,
         });
@@ -2185,9 +2459,9 @@ mod tests {
     fn mark_parent_worktree(state: &mut AppState, ws_idx: usize) {
         state.workspaces[ws_idx].worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
             key: "repo-key".into(),
-            label: "herdr".into(),
-            repo_root: "/repo/herdr".into(),
-            checkout_path: "/repo/herdr".into(),
+            label: "apollo".into(),
+            repo_root: "/repo/apollo".into(),
+            checkout_path: "/repo/apollo".into(),
             is_linked_worktree: false,
         });
     }
@@ -2198,8 +2472,8 @@ mod tests {
         let root = state.workspaces[0].tabs[0].root_pane;
 
         assert_eq!(
-            notification_context(&state.workspaces[0], "__herdr_projects__", 0, root),
-            "__herdr_projects__ · 1"
+            notification_context(&state.workspaces[0], "__apollo_projects__", 0, root),
+            "__apollo_projects__ · 1"
         );
     }
 
@@ -2286,9 +2560,9 @@ mod tests {
                 "./src/app/actions.rs:795",
             ),
             (
-                "open ../herdr-worktrees/issue-1",
-                "herdr",
-                "../herdr-worktrees/issue-1",
+                "open ../apollo-worktrees/issue-1",
+                "apollo",
+                "../apollo-worktrees/issue-1",
             ),
             (
                 "edit src/app/actions.rs,then",
@@ -2324,7 +2598,7 @@ mod tests {
             ),
             ("refs #123 and @owner/name", "#123", "#123"),
             ("refs #123 and @owner/name", "owner", "@owner/name"),
-            ("cargo test --package=herdr", "--package", "--package=herdr"),
+            ("cargo test --package=apollo", "--package", "--package=apollo"),
             (
                 "cargo test app::actions::tests",
                 "app::",
@@ -2337,7 +2611,7 @@ mod tests {
             ),
             ("ERROR [worker-1] request_id=abc-123", "worker", "worker-1"),
             (
-                "tmux|newhoo|fixhoo|newmoo|notification|window_bell|herdr",
+                "tmux|newhoo|fixhoo|newmoo|notification|window_bell|apollo",
                 "newhoo",
                 "newhoo",
             ),
@@ -2384,7 +2658,7 @@ mod tests {
     fn double_click_word_bounds_ignore_delimiters() {
         for (row, click) in [
             (
-                "tmux|newhoo|fixhoo|newmoo|notification|window_bell|herdr",
+                "tmux|newhoo|fixhoo|newmoo|notification|window_bell|apollo",
                 "|",
             ),
             ("alpha,beta;gamma", ","),
@@ -2913,16 +3187,16 @@ mod tests {
         let mut state = app_with_workspaces(&["main", "issue", "notes"]);
         state.workspaces[0].worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
             key: "repo-key".into(),
-            label: "herdr".into(),
-            repo_root: "/repo/herdr".into(),
-            checkout_path: "/repo/herdr".into(),
+            label: "apollo".into(),
+            repo_root: "/repo/apollo".into(),
+            checkout_path: "/repo/apollo".into(),
             is_linked_worktree: false,
         });
         state.workspaces[1].worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
             key: "repo-key".into(),
-            label: "herdr".into(),
-            repo_root: "/repo/herdr".into(),
-            checkout_path: "/repo/herdr-issue".into(),
+            label: "apollo".into(),
+            repo_root: "/repo/apollo".into(),
+            checkout_path: "/repo/apollo-issue".into(),
             is_linked_worktree: true,
         });
         state.selected = 0;
@@ -3053,7 +3327,7 @@ mod tests {
     #[test]
     fn state_changed_idle_in_background_marks_unseen() {
         let mut state = app_with_workspaces(&["active", "background"]);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         state.active = Some(0);
         let bg_pane_id = *state.workspaces[1].panes.keys().next().unwrap();
 
@@ -3143,7 +3417,7 @@ mod tests {
     ) {
         let mut app = app_with_workspaces(&["active", "background"]);
         app.active = Some(0);
-        app.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        app.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         app.toast_config.delay_seconds = 0;
         let pane_id = app.workspaces[1].tabs[0].root_pane;
         if acquired {
@@ -3334,7 +3608,7 @@ mod tests {
         for (seq, session, reason) in [(1, "old-session", "startup"), (2, "new-session", "clear")] {
             let updates = app.handle_app_event(AppEvent::AgentSessionReported {
                 pane_id,
-                source: "herdr:claude".into(),
+                source: "apollo:claude".into(),
                 agent_label: "claude".into(),
                 seq: Some(seq),
                 session_ref: crate::agent_resume::AgentSessionRef::id(session),
@@ -3388,7 +3662,7 @@ mod tests {
     #[test]
     fn first_idle_after_process_detection_is_not_completion() {
         let mut state = app_with_workspaces(&["active", "background"]);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         state.active = Some(0);
         let pane_id = *state.workspaces[1].panes.keys().next().unwrap();
 
@@ -3504,7 +3778,7 @@ mod tests {
     fn background_waiting_sets_attention_toast() {
         let mut state = app_with_workspaces(&["active", "background"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         let bg_pane_id = *state.workspaces[1].panes.keys().next().unwrap();
 
         state.handle_app_event(AppEvent::StateChanged {
@@ -3527,7 +3801,7 @@ mod tests {
     fn delayed_background_waiting_schedules_before_toast() {
         let mut state = app_with_workspaces(&["active", "background"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         state.toast_config.delay_seconds = 1;
         let bg_pane_id = *state.workspaces[1].panes.keys().next().unwrap();
 
@@ -3559,7 +3833,7 @@ mod tests {
     fn delayed_background_waiting_cancels_when_agent_resumes_working() {
         let mut state = app_with_workspaces(&["active", "background"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         state.toast_config.delay_seconds = 1;
         let bg_pane_id = *state.workspaces[1].panes.keys().next().unwrap();
 
@@ -3593,7 +3867,7 @@ mod tests {
     fn delayed_background_waiting_is_suppressed_if_pane_becomes_active() {
         let mut state = app_with_workspaces(&["active", "background"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         state.toast_config.delay_seconds = 1;
         let bg_pane_id = *state.workspaces[1].panes.keys().next().unwrap();
 
@@ -3645,7 +3919,7 @@ mod tests {
     fn delayed_background_waiting_is_cleared_when_pane_dies() {
         let mut state = app_with_workspaces(&["active", "background"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         state.toast_config.delay_seconds = 1;
         let bg_pane_id = *state.workspaces[1].panes.keys().next().unwrap();
 
@@ -3763,7 +4037,7 @@ mod tests {
         });
         state.handle_app_event(AppEvent::AgentResumeReported {
             pane_id,
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent_label: "pi".into(),
             seq: None,
             argv: vec!["pi".into(), "--continue".into()],
@@ -3786,7 +4060,7 @@ mod tests {
 
         state.handle_app_event(AppEvent::AgentResumeReported {
             pane_id,
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent_label: "pi".into(),
             seq: None,
             argv: vec!["pi".into(), "--continue".into()],
@@ -3833,7 +4107,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_return_keeps_agents_herdr_recognizes_by_process() {
+    fn shell_return_keeps_agents_apollo_recognizes_by_process() {
         let mut state = app_with_workspaces(&["one"]);
         let (pane_id, terminal_id) = first_pane_terminal(&state);
         state.handle_app_event(AppEvent::AgentProcessDetected {
@@ -3843,7 +4117,7 @@ mod tests {
         });
         state.handle_app_event(AppEvent::HookStateReported {
             pane_id,
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent_label: "pi".into(),
             state: AgentState::Working,
             message: None,
@@ -3867,7 +4141,7 @@ mod tests {
     fn hook_reported_unknown_agent_sets_toast_title_from_label() {
         let mut state = app_with_workspaces(&["active", "background"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         let bg_pane_id = *state.workspaces[1].panes.keys().next().unwrap();
 
         state.handle_app_event(AppEvent::HookStateReported {
@@ -3890,7 +4164,7 @@ mod tests {
     fn visible_blocker_overrides_hook_working_and_notifies() {
         let mut state = app_with_workspaces(&["active", "background"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         let bg_pane_id = *state.workspaces[1].panes.keys().next().unwrap();
         let bg_terminal_id = state.workspaces[1]
             .panes
@@ -3910,7 +4184,7 @@ mod tests {
         });
         state.handle_app_event(AppEvent::HookStateReported {
             pane_id: bg_pane_id,
-            source: "herdr:codex".into(),
+            source: "apollo:codex".into(),
             agent_label: "codex".into(),
             state: AgentState::Working,
             message: None,
@@ -3938,7 +4212,7 @@ mod tests {
     fn reserved_native_state_report_does_not_override_screen_state() {
         let mut state = app_with_workspaces(&["active"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         let pane_id = *state.workspaces[0].panes.keys().next().unwrap();
         let terminal_id = state.workspaces[0]
             .panes
@@ -3958,7 +4232,7 @@ mod tests {
         });
         state.handle_app_event(AppEvent::HookStateReported {
             pane_id,
-            source: "herdr:claude".into(),
+            source: "apollo:claude".into(),
             agent_label: "claude".into(),
             state: AgentState::Blocked,
             message: None,
@@ -4007,7 +4281,7 @@ mod tests {
         });
         let terminal = state.terminals.get_mut(&terminal_id).unwrap();
         terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent: "pi".into(),
             session_ref: crate::agent_resume::AgentSessionRef::path(
                 std::env::current_dir()
@@ -4019,7 +4293,7 @@ mod tests {
             .unwrap(),
         });
         terminal.set_hook_authority(
-            "herdr:pi".into(),
+            "apollo:pi".into(),
             "pi".into(),
             AgentState::Working,
             None,
@@ -4030,7 +4304,7 @@ mod tests {
 
         let updates = state.handle_app_event(AppEvent::HookAgentReleased {
             pane_id,
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent_label: "pi".into(),
             known_agent: Some(Agent::Pi),
             seq: Some(2),
@@ -4067,7 +4341,7 @@ mod tests {
         });
         state.handle_app_event(AppEvent::HookStateReported {
             pane_id,
-            source: "herdr:devin".into(),
+            source: "apollo:devin".into(),
             agent_label: "devin".into(),
             state: AgentState::Working,
             message: None,
@@ -4159,7 +4433,7 @@ mod tests {
             .attached_terminal_id
             .clone();
         let cwd =
-            std::env::temp_dir().join(format!("herdr-cwd-report-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("apollo-cwd-report-test-{}", std::process::id()));
         std::fs::create_dir_all(&cwd).unwrap();
         state.session_dirty = false;
 
@@ -4178,7 +4452,7 @@ mod tests {
     fn background_idle_sets_finished_toast() {
         let mut state = app_with_workspaces(&["active", "background"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         let bg_pane_id = *state.workspaces[1].panes.keys().next().unwrap();
         let bg_terminal_id = state.workspaces[1]
             .panes
@@ -4211,7 +4485,7 @@ mod tests {
     fn background_toast_includes_tab_name_when_workspace_has_multiple_tabs() {
         let mut state = app_with_workspaces(&["active", "background"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         state.workspaces[1].tabs[0].set_custom_name("main".into());
         let second_tab = state.workspaces[1].test_add_tab(Some("logs"));
         state.ensure_test_terminals();
@@ -4237,7 +4511,7 @@ mod tests {
     fn background_tab_in_active_workspace_still_sets_toast() {
         let mut state = app_with_workspaces(&["active"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         state.workspaces[0].tabs[0].set_custom_name("main".into());
         let second_tab = state.workspaces[0].test_add_tab(Some("logs"));
         state.ensure_test_terminals();
@@ -4263,7 +4537,7 @@ mod tests {
     fn active_workspace_active_tab_does_not_set_toast() {
         let mut state = app_with_workspaces(&["active"]);
         state.active = Some(0);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         let pane_id = *state.workspaces[0].panes.keys().next().unwrap();
 
         state.handle_app_event(AppEvent::StateChanged {
@@ -4280,11 +4554,11 @@ mod tests {
     }
 
     #[test]
-    fn active_workspace_active_tab_keeps_herdr_toast_suppressed_when_outer_terminal_is_unfocused() {
+    fn active_workspace_active_tab_keeps_apollo_toast_suppressed_when_outer_terminal_is_unfocused() {
         let mut state = app_with_workspaces(&["active"]);
         state.active = Some(0);
         state.outer_terminal_focus = Some(false);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         let pane_id = *state.workspaces[0].panes.keys().next().unwrap();
 
         state.handle_app_event(AppEvent::StateChanged {
@@ -4311,11 +4585,11 @@ mod tests {
     #[test]
     fn update_ready_sets_manual_update_toast() {
         let mut state = AppState::test_new();
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
 
         let updates = state.handle_app_event(AppEvent::UpdateReady {
             version: "0.5.0".into(),
-            install_command: "herdr update".into(),
+            install_command: "apollo update".into(),
         });
 
         assert!(updates.is_empty());
@@ -4327,35 +4601,35 @@ mod tests {
         assert_eq!(toast.title, "v0.5.0 available");
         assert_eq!(
             toast.context,
-            "detach, run `herdr update`, then run Herdr again to reconnect"
+            "detach, run `apollo update`, then run Apollo again to reconnect"
         );
     }
 
     #[test]
     fn update_ready_uses_event_install_command_in_toast() {
         let mut state = AppState::test_new();
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
 
         state.handle_app_event(AppEvent::UpdateReady {
             version: "0.5.0".into(),
-            install_command: "brew update && brew upgrade herdr".into(),
+            install_command: "brew update && brew upgrade apollo".into(),
         });
 
         assert_eq!(
             state.update_install_command,
-            "brew update && brew upgrade herdr"
+            "brew update && brew upgrade apollo"
         );
         let toast = state.toast.as_ref().expect("update toast");
         assert_eq!(
             toast.context,
-            "detach, run `brew update && brew upgrade herdr`, then run Herdr again to reconnect"
+            "detach, run `brew update && brew upgrade apollo`, then run Apollo again to reconnect"
         );
     }
 
     #[test]
     fn agent_detection_manifest_update_event_updates_status_and_toast() {
         let mut state = AppState::test_new();
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         let status = crate::detect::manifest_update::ManifestUpdateStatus {
             last_result: Some("checked".to_string()),
             ..Default::default()
@@ -4558,7 +4832,7 @@ mod tests {
     #[test]
     fn pane_process_exit_publish_marks_agent_idle_before_pane_removal() {
         let mut state = app_with_workspaces(&["active", "background"]);
-        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         state.active = Some(1);
         state.ensure_test_terminals();
         let pane_id = state.workspaces[0].tabs[0].root_pane;

@@ -1,4 +1,4 @@
-//! Typed `[apollo.ui]`: apollo's client-side UX keys. Stock herdr ignores the
+//! Typed `[apollo.ui]`: apollo's client-side UX keys. Stock apollo ignores the
 //! whole `[apollo]` table.
 
 use std::collections::BTreeMap;
@@ -229,7 +229,7 @@ pub enum LinkDetectConfig {
     Urls,
     /// URLs and file paths that exist on this machine. Remote endpoints link
     /// URLs only, and so do local panes labelled or titled like `ssh`,
-    /// `mosh`, `et` or `sshpass`. herdr does not report a plain pane's
+    /// `mosh`, `et` or `sshpass`. apollo does not report a plain pane's
     /// foreground command, so an untitled ssh session inside a local pane
     /// can still link a printed path to a local file with the same name.
     UrlsAndPaths,

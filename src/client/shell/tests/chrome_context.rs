@@ -737,8 +737,11 @@ fn sidebar_side_reload_moves_the_disconnected_catalog_without_switching_endpoint
         );
     }
     let right = shell.compose(106, 30).unwrap();
-    let header = cell_symbol_position(&right, Rect::new(right_x, 0, width, 30), "No active pane");
-    assert!(header.0 > right_x);
+    let sidebar = Rect::new(right_x, 0, width, 30);
+    for label in ["Agents", "0 live", "Local"] {
+        assert!(cell_symbol_position(&right, sidebar, label).0 > right_x);
+    }
+    assert!(right.cursor.is_none());
     assert_eq!(shell.hits.sidebar_divider, Rect::new(right_x, 0, 1, 30));
     assert!(shell.hits.panes.is_empty() && shell.active_endpoint_id == ClientEndpointId::Local);
     shell.config.apply_live_config(&left, &[], &[]);

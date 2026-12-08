@@ -262,7 +262,7 @@ fn text_under_an_overlay_is_not_linked() {
     assert!(hidden > 0 && linked > 0, "hidden={hidden} linked={linked}");
 }
 
-/// Runs in both bins under `--features apollo`: the stock `herdr` bin must
+/// Runs in both bins under `--features apollo`: the stock `apollo` bin must
 /// ignore `[apollo.ui]` entirely, so it sends no host OSC 8 under capture.
 #[test]
 fn only_the_apollo_bin_applies_apollo_ui() {

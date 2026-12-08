@@ -4,7 +4,7 @@
 
 # Apollo TUI
 
-**herdr 的 tmux 风格外观：可点击的链接、智能体标签页、一份共享配置。**
+**面向编码智能体的 tmux 风格终端工作区：可点击的链接、智能体标签页、一份配置。**
 
 [![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-tui?include_prereleases&label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-tui/releases) [![CI](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
 
@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="assets/screenshots/hero.png">
-    <img src="assets/screenshots/hero.png" alt="Apollo v0.1.3 的演示窗格；右侧侧栏显示 builder 及等待批准的 reviewer" width="100%"/>
+    <img src="assets/screenshots/hero.png" alt="演示窗格；右侧侧栏先显示工作中的 builder 和受阻的 reviewer，再显示两个普通终端" width="100%"/>
   </a>
   <br/>
   <sub><b>两个工作区，一个视图。</b>在当前标签页工作时，也能看到另一边哪个智能体在等待批准。</sub>
@@ -26,36 +26,33 @@
 
 ## 快速开始
 
-在可信的源码仓库中，**macOS 或 Linux**（x86_64 或 arm64）运行 `sh ./install.sh`，即可下载最新已发布的稳定版并校验 `SHA256SUMS`。**Windows x64** 在 PowerShell 中运行 `.\install.ps1`；由于没有 Windows 发行包，脚本会在本机编译。编译需要 Rust 1.96.1、Zig 0.16.0、MSVC C++ 生成工具和 Windows SDK。两个脚本都会打印启动命令，不会修改 PATH 或重启服务。
-
-如需手动安装，从 [v0.1.3 发行页](https://github.com/ForYouzi/apollo-tui/releases/tag/apollo-v0.1.3)下载 `SHA256SUMS` 和**一个**适合本机的 zip，放进新的空目录。Apple 芯片选 `macos-aarch64`，Intel Mac 选 `macos-x86_64`，Linux 选 `linux-aarch64` 或 `linux-x86_64`。在该目录打开终端：
+在 **macOS 或 Linux**（x86_64 或 arm64）上，一行命令即可安装：
 
 ```sh
-dest="$HOME/.local/opt/apollo-0.1.3"
-shasum -a 256 -c SHA256SUMS --ignore-missing &&
-  mkdir -p "$HOME/.local/opt" && mkdir "$dest" &&
-  unzip apollo-0.1.3-*.zip -d "$dest" &&
-  "$dest/apollo" --version && "$dest/apollo-server" --version
+curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
 ```
 
-只有所选 zip 显示 `OK`，且两个程序均显示 `0.1.3` 和相同的提交号时才继续。Linux 如未安装 `shasum`，可改用 `sha256sum --ignore-missing -c SHA256SUMS`。然后启动 Apollo：
+它会下载最新的 Apollo 发行版，校验 `SHA256SUMS`，把 `apollo` 和 `apollo-server` 安装到 `~/.local/opt`，并链接到 `~/.local/bin`。传入 `-s -- --no-link` 可跳过链接。如果 `~/.local/bin` 不在 `PATH` 中，安装脚本会打印需要添加的那一行。然后运行：
 
 ```sh
-export PATH="$HOME/.local/opt/apollo-0.1.3:$PATH"
 apollo
 ```
 
-将 `export` 行加入 shell 配置文件，以便新终端也能找到 Apollo。已有兼容服务器时会直接连接，不会替换它；否则启动同目录的配套服务器。要使用尚未运行的新会话，先运行 `apollo-server --session NAME server`，再在另一终端运行 `apollo --session NAME`。仅安装客户端或回滚请见[安装指南](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN)。
+首次运行时，Apollo 会自动启动自己的 `apollo-server`。要使用单独的会话，先运行 `apollo-server --session NAME server`，再在另一终端运行 `apollo --session NAME`。**Windows x64** 请在源码仓库中用 PowerShell 运行 `.\install.ps1`，它会在本机编译（需要 Rust 1.96.1、Zig 0.16.0、MSVC C++ 生成工具和 Windows SDK）。手动安装、从 0.1.x 升级和智能体钩子请见[安装指南](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN)。
+
+手动安装时，请把同一发行版的 zip 和 `SHA256SUMS` 放在新的目录中。在该目录运行 `shasum -a 256 -c SHA256SUMS --ignore-missing`，确认所选 zip 显示 `OK` 后再解压。
+
+**从 0.1.x 升级：** Apollo 现在把配置、套接字和会话放在 `~/.config/apollo`，与 herdr 分开。首次启动时，会把 `~/.config/herdr/config.toml` 复制过去一次，不改动 herdr。会话重新开始。请对你使用的每个智能体重新运行 `apollo integration install <agent>`，让它的钩子向 Apollo 报告。
 
 ## 为什么选择 Apollo TUI
 
-- **还是你的 herdr，换上 tmux 外观。** 可继续使用原版 herdr 0.9.5，也可选择本机的 `apollo-server`，在重启后按条件恢复智能体名称。客户端兼容两者。
+- **独立的运行时。** `apollo-server` 运行你的窗格和智能体，并在重启后恢复智能体名称。
 - **看到什么就点什么。** URL、`ls` 列出的名字和 `git status` 里的路径都会变成链接，开着鼠标捕获也能用。
-- **任务笔记。** 40 列侧栏在每个智能体的 CLI 图标、名称和状态下方显示任务和彩色工作区。可在命令面板中仅查看当前工作区，或按 `prefix+w` 打开完整工作区树。
-- **智能体标签页。** 每个标签页显示智能体图标、项目名和 `#n`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
+- **任务笔记。** 侧栏先列出智能体，再列出普通终端，用粗体显示名称，用颜色区分工作区。选择 `Focus workspace` 只筛选当前窗口，或按 `prefix+w` 打开完整工作区树。
+- **智能体标签页。** 每个标签页显示自身焦点窗格中的智能体名称或目录名，并保留 `#n`。手动名称优先。会话胶囊标签显示所连主机，不再显示 `default`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
 - **tmux 的习惯。** Powerline 标签栏，前缀键等待下一个键时显示 `PREFIX` 标签，放大的标签页显示 ` ZOOM`。
-- **一份配置文件。** apollo 读取 `~/.config/herdr/config.toml`，只多加一个 `[apollo.ui]` 表。
-- **本地或远程。** `apollo --remote <host>` 通过 SSH 连接另一台机器上的 herdr。
+- **一份配置文件。** 所有设置都在 `~/.config/apollo/config.toml`；客户端外观写在其中的 `[apollo.ui]` 表里。
+- **本地或远程。** `apollo --remote <host>` 通过 SSH 连接另一台机器上的 Apollo。请先在那台机器上安装 Apollo；它不会上传自己。
 
 ## 细节一览
 
@@ -88,7 +85,7 @@ apollo
 
 ## 配置
 
-可选：在 `~/.config/herdr/config.toml` 里加一个 `[apollo.ui]` 表：
+可选：在 `~/.config/apollo/config.toml` 里加一个 `[apollo.ui]` 表：
 
 ```toml
 [apollo.ui]
@@ -108,22 +105,21 @@ bg = "#83a598"
 bold = true
 ```
 
-截图使用的完整配置见 [tests/fixtures/dot_configs_herdr.toml](tests/fixtures/dot_configs_herdr.toml)。
+截图使用的完整配置见 [tests/fixtures/dot_configs_apollo.toml](tests/fixtures/dot_configs_apollo.toml)。
 
 ## 须知
 
 - **打开链接：** macOS 上用 Cmd+点击，其他系统用 Ctrl+点击（例如在 SonicTerm 里）。
-- **原版 `herdr config check`** 会把 `[apollo]` 列为未知配置段并以 1 退出。herdr 仍会应用文件的其余部分。
-- **配置提示：** 在本地连接中，如果共享配置解析正常，Apollo 不显示仅由 `[apollo]` 引起的提示。其他配置问题和远程端点的诊断仍会显示。
-- **路径链接**只在 Cmd/Ctrl+点击时打开，而且只针对本机上存在的文件。远程端点（`apollo --remote`）只链接 URL。有一个缺口：原版 herdr 不报告窗格的前台命令，所以本地普通窗格里没有标题的 `ssh` 会话，仍可能把打印出的路径链接到本机的同名文件。
-- **`host_cwd = "osc7"`**（macOS 和 Linux）发送系统报告的聚焦窗格程序所在目录，从不采用程序自己声称的目录。发送前先问 herdr 窗格里在运行哪些程序：只要 `ssh`、`mosh` 或 `et` 在运行，或者 herdr 说不清，就不发送。在 SSH 登录里、远程端点上，或只用 `HERDR_CLIENT_SOCKET_PATH` 连接时（请改用 `HERDR_SOCKET_PATH` 或 `--session`），也不发送。Windows 上不发送：herdr 列不出窗格里普通的 `ssh.exe`。
-- **本 fork 的 `herdr` 程序与原版只有一处不同：**无效颜色（例如 `#一二`）会回退为青色，而不是崩溃。
-- **手动切换或回滚。** 先保存工作，备份指定会话的 `session.json` 和已有的历史文件，保留旧程序。`apollo --session NAME server stop` **会终止该会话的窗格和正在运行的进程**。确认已停止后，再启动新校验的配套程序、上一对程序或 `herdr --session NAME server`。切换前请阅读[备份和回滚步骤](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN#切换或回滚)：原版能读取 v3，但再次保存时可能丢弃可选的别名匹配信息。
-- **名称不等于对话。** 冷重启后，只有同一恢复窗格中有同类型智能体重新报告活动，配套服务器才可恢复非托管智能体的别名；若保存过原生会话引用，还须与之匹配。空 shell 不会变成智能体，恢复名称也不等于恢复对话。
+- **检查配置：** 运行 `apollo config check`。
+- **路径链接**只在 Cmd/Ctrl+点击时打开，而且只针对本机上存在的文件。远程端点（`apollo --remote`）只链接 URL。本地普通窗格里没有标题的 `ssh` 会话，仍可能把打印出的路径链接到本机的同名文件。
+- **`host_cwd = "osc7"`**（macOS 和 Linux）发送系统报告的聚焦窗格程序所在目录。窗格里运行 `ssh`、`mosh` 或 `et` 时、在 SSH 登录里或远程端点上都不发送。Windows 上不发送。
+- **与 herdr 并存。** Apollo 使用自己的目录、套接字、环境变量（`APOLLO_*`）和钩子文件，同一台机器上的 herdr 可照常使用。
+- **停止会话会结束其窗格。** `apollo --session NAME server stop` **会终止该会话的窗格和正在运行的进程**。请先保存工作。
+- **名称不等于对话。** 冷重启后，只有同一恢复窗格中有同类型智能体重新报告活动，服务器才会恢复非托管智能体的别名；若保存过原生会话引用，还须与之匹配。恢复名称不等于恢复对话。
 
 ## 感谢 herdr
 
-Apollo TUI 是 [herdrdev/herdr](https://github.com/herdrdev/herdr) 的分支，保留了它的 [LICENSE](LICENSE)。真正干活的是 herdr：服务器、窗格和智能体。apollo 没有改动的部分，请阅读 [herdr 文档](https://herdr.dev/zh-cn/docs/)。
+Apollo 是 [herdr](https://github.com/herdrdev/herdr) 的分支。apollo 没有改动的部分，请阅读 [herdr 文档](https://herdr.dev/zh-cn/docs/)。它保留了 herdr 的 [LICENSE](LICENSE)；改动见 [NOTICE](NOTICE)。
 
 ## 许可证
 

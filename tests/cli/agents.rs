@@ -48,9 +48,9 @@ fn write_delayed_shell_and_fake_pi(
     fs::write(
         &fake_pi,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexport HERDR_AGENT=pi\n'{}' pane report-agent \"$HERDR_PANE_ID\" --source custom:delayed-shell-pi --agent pi --state idle >/dev/null\nwhile IFS= read -r _prompt; do :; done\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexport APOLLO_AGENT=pi\n'{}' pane report-agent \"$APOLLO_PANE_ID\" --source custom:delayed-shell-pi --agent pi --state idle >/dev/null\nwhile IFS= read -r _prompt; do :; done\n",
             invocations.display(),
-            env!("CARGO_BIN_EXE_herdr"),
+            env!("CARGO_BIN_EXE_apollo"),
         ),
     )
     .unwrap();
@@ -64,13 +64,13 @@ fn agent_start_waits_for_a_new_pane_shell_to_finish_initializing() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = runtime_dir.join("apollo.sock");
     let (bin, delayed_shell, invocations) = write_delayed_shell_and_fake_pi(&base, "0.4");
     let config = format!(
         "onboarding = false\n[terminal]\ndefault_shell = {:?}\nshell_mode = \"non_login\"\n",
         delayed_shell.to_str().unwrap()
     );
-    let herdr = spawn_herdr_with_config(
+    let apollo = spawn_apollo_with_config(
         &config_home,
         &runtime_dir,
         &socket_path,
@@ -137,7 +137,7 @@ fn agent_start_waits_for_a_new_pane_shell_to_finish_initializing() {
         true
     );
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -145,13 +145,13 @@ fn agent_start_stops_retrying_when_the_pane_shell_stays_busy() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = runtime_dir.join("apollo.sock");
     let (bin, delayed_shell, invocations) = write_delayed_shell_and_fake_pi(&base, "2.3");
     let config = format!(
         "onboarding = false\n[terminal]\ndefault_shell = {:?}\nshell_mode = \"non_login\"\n",
         delayed_shell.to_str().unwrap()
     );
-    let herdr = spawn_herdr_with_config(
+    let apollo = spawn_apollo_with_config(
         &config_home,
         &runtime_dir,
         &socket_path,
@@ -204,7 +204,7 @@ fn agent_start_stops_retrying_when_the_pane_shell_stays_busy() {
     assert_eq!(retried["result"]["type"], "agent_started");
     assert_eq!(fs::read_to_string(&invocations).unwrap(), "\n");
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn agent_start_command_works() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = runtime_dir.join("apollo.sock");
     let bin = base.join("bin");
     let captured_args = base.join("pi-args");
     let captured_prompts = base.join("pi-prompts");
@@ -223,16 +223,16 @@ fn agent_start_command_works() {
     fs::write(
         &fake_pi,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}'\nexport HERDR_AGENT=pi\n'{1}' pane report-agent \"$HERDR_PANE_ID\" --source custom:fake-pi --agent pi --state idle >/dev/null\nwhile IFS= read -r prompt; do\n  case \"$prompt\" in\n    \"do not transition\") continue ;;\n    \"done churn\")\n      '{1}' pane report-agent \"$HERDR_PANE_ID\" --source custom:fake-pi --agent pi --state done >/dev/null\n      '{1}' pane report-agent \"$HERDR_PANE_ID\" --source custom:fake-pi --agent pi --state idle >/dev/null\n      continue\n      ;;\n    \"session churn\")\n      '{1}' pane report-agent-session \"$HERDR_PANE_ID\" --source custom:fake-pi --agent pi --agent-session-id replacement >/dev/null\n      continue\n      ;;\n    \"block after submit\")\n      '{1}' pane report-agent \"$HERDR_PANE_ID\" --source custom:fake-pi --agent pi --state blocked >/dev/null\n      continue\n      ;;\n  esac\n  '{1}' pane report-agent \"$HERDR_PANE_ID\" --source custom:fake-pi --agent pi --state working >/dev/null\n  '{1}' pane report-agent \"$HERDR_PANE_ID\" --source custom:fake-pi --agent pi --state idle >/dev/null\n  printf '%s\\n' \"$prompt\" >> '{2}'\ndone\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}'\nexport APOLLO_AGENT=pi\n'{1}' pane report-agent \"$APOLLO_PANE_ID\" --source custom:fake-pi --agent pi --state idle >/dev/null\nwhile IFS= read -r prompt; do\n  case \"$prompt\" in\n    \"do not transition\") continue ;;\n    \"done churn\")\n      '{1}' pane report-agent \"$APOLLO_PANE_ID\" --source custom:fake-pi --agent pi --state done >/dev/null\n      '{1}' pane report-agent \"$APOLLO_PANE_ID\" --source custom:fake-pi --agent pi --state idle >/dev/null\n      continue\n      ;;\n    \"session churn\")\n      '{1}' pane report-agent-session \"$APOLLO_PANE_ID\" --source custom:fake-pi --agent pi --agent-session-id replacement >/dev/null\n      continue\n      ;;\n    \"block after submit\")\n      '{1}' pane report-agent \"$APOLLO_PANE_ID\" --source custom:fake-pi --agent pi --state blocked >/dev/null\n      continue\n      ;;\n  esac\n  '{1}' pane report-agent \"$APOLLO_PANE_ID\" --source custom:fake-pi --agent pi --state working >/dev/null\n  '{1}' pane report-agent \"$APOLLO_PANE_ID\" --source custom:fake-pi --agent pi --state idle >/dev/null\n  printf '%s\\n' \"$prompt\" >> '{2}'\ndone\n",
             captured_args.display(),
-            env!("CARGO_BIN_EXE_herdr"),
+            env!("CARGO_BIN_EXE_apollo"),
             captured_prompts.display(),
         ),
     )
     .unwrap();
     fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
+    let apollo = spawn_apollo_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
     wait_for_socket(&socket_path, Duration::from_secs(5));
     let created = run_cli_json(
         &socket_path,
@@ -305,7 +305,7 @@ fn agent_start_command_works() {
         &[
             "agent",
             "start",
-            "main",
+            "Agent Hello",
             "--kind",
             "pi",
             "--pane",
@@ -319,7 +319,7 @@ fn agent_start_command_works() {
         ],
     );
     assert_eq!(started["result"]["type"], "agent_started");
-    assert_eq!(started["result"]["agent"]["name"], "main");
+    assert_eq!(started["result"]["agent"]["name"], "Agent Hello");
     assert_eq!(started["result"]["agent"]["agent"], "pi");
     assert_eq!(started["result"]["agent"]["pane_id"], pane_id);
     assert_eq!(
@@ -335,7 +335,7 @@ fn agent_start_command_works() {
         "--name\nscratch\n--no-session\n"
     );
 
-    let literal_flag_prompt = run_cli(&socket_path, &["agent", "prompt", "main", "--wait"]);
+    let literal_flag_prompt = run_cli(&socket_path, &["agent", "prompt", "Agent Hello", "--wait"]);
     assert!(
         literal_flag_prompt.status.success(),
         "flag-shaped prompt was not treated literally: {}",
@@ -370,7 +370,8 @@ fn agent_start_command_works() {
     );
     assert!(blocked_report.status.success());
     assert_eq!(
-        run_cli_json(&socket_path, &["agent", "get", "main"])["result"]["agent"]["agent_status"],
+        run_cli_json(&socket_path, &["agent", "get", "Agent Hello"])["result"]["agent"]
+            ["agent_status"],
         "blocked"
     );
 
@@ -379,7 +380,7 @@ fn agent_start_command_works() {
         &[
             "agent",
             "prompt",
-            "main",
+            "Agent Hello",
             "must not be submitted",
             "--wait",
             "--timeout",
@@ -416,7 +417,7 @@ fn agent_start_command_works() {
             &[
                 "agent",
                 "prompt",
-                "main",
+                "Agent Hello",
                 prompt,
                 "--wait",
                 "--timeout",
@@ -470,7 +471,15 @@ fn agent_start_command_works() {
 
     let duplicate = run_cli(
         &socket_path,
-        &["agent", "start", "main", "--kind", "pi", "--pane", &pane_id],
+        &[
+            "agent",
+            "start",
+            "Agent Hello",
+            "--kind",
+            "pi",
+            "--pane",
+            &pane_id,
+        ],
     );
     assert!(!duplicate.status.success());
     let duplicate_json: serde_json::Value = serde_json::from_slice(&duplicate.stderr).unwrap();
@@ -486,7 +495,7 @@ fn agent_start_command_works() {
     let busy_json: serde_json::Value = serde_json::from_slice(&busy.stderr).unwrap();
     assert_eq!(busy_json["error"]["code"], "agent_pane_busy");
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -494,8 +503,8 @@ fn agent_start_rejects_a_shell_replaced_by_a_foreground_program() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    let socket_path = runtime_dir.join("apollo.sock");
+    let apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
     let created = run_cli_json(
         &socket_path,
@@ -535,7 +544,7 @@ fn agent_start_rejects_a_shell_replaced_by_a_foreground_program() {
         topology
     );
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -545,18 +554,18 @@ fn agent_start_timeout_releases_the_name_for_reuse() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = runtime_dir.join("apollo.sock");
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let fake_pi = bin.join("pi");
     fs::write(
         &fake_pi,
-        "#!/bin/sh\nunset HERDR_AGENT\nexec /bin/sleep 20\n",
+        "#!/bin/sh\nunset APOLLO_AGENT\nexec /bin/sleep 20\n",
     )
     .unwrap();
     fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
+    let apollo = spawn_apollo_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
     wait_for_socket(&socket_path, Duration::from_secs(5));
     let created = run_cli_json(
         &socket_path,
@@ -617,7 +626,7 @@ fn agent_start_timeout_releases_the_name_for_reuse() {
         String::from_utf8_lossy(&reused.stderr)
     );
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -627,18 +636,18 @@ fn agent_start_reports_detected_kind_mismatch_before_released_name() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = runtime_dir.join("apollo.sock");
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let fake_pi = bin.join("pi");
     fs::write(
         &fake_pi,
-        "#!/bin/sh\nHERDR_AGENT=codex exec /bin/sleep 10\n",
+        "#!/bin/sh\nAPOLLO_AGENT=codex exec /bin/sleep 10\n",
     )
     .unwrap();
     fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
+    let apollo = spawn_apollo_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
     wait_for_socket(&socket_path, Duration::from_secs(5));
     let created = run_cli_json(
         &socket_path,
@@ -694,7 +703,7 @@ fn agent_start_reports_detected_kind_mismatch_before_released_name() {
     let reused = run_cli(&socket_path, &["agent", "rename", &reuse_pane_id, "worker"]);
     assert!(reused.status.success());
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -704,14 +713,14 @@ fn agent_start_follows_its_named_terminal_when_the_pane_moves() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = runtime_dir.join("apollo.sock");
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let fake_pi = bin.join("pi");
-    fs::write(&fake_pi, "#!/bin/sh\nHERDR_AGENT=pi exec /bin/sleep 10\n").unwrap();
+    fs::write(&fake_pi, "#!/bin/sh\nAPOLLO_AGENT=pi exec /bin/sleep 10\n").unwrap();
     fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
+    let apollo = spawn_apollo_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
     wait_for_socket(&socket_path, Duration::from_secs(5));
     let created = run_cli_json(
         &socket_path,
@@ -774,7 +783,7 @@ fn agent_start_follows_its_named_terminal_when_the_pane_moves() {
     let started: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
     assert_ne!(started["result"]["agent"]["pane_id"], first);
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -782,8 +791,8 @@ fn agent_start_and_rename_reject_invalid_names() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    let socket_path = runtime_dir.join("apollo.sock");
+    let apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
     let created = run_cli_json(
         &socket_path,
@@ -793,14 +802,14 @@ fn agent_start_and_rename_reject_invalid_names() {
         .as_str()
         .unwrap()
         .to_string();
-    let expected_message = "agent name must start with a lowercase letter and contain only lowercase letters, digits, '-' or '_' (1-32 characters)";
+    let expected_message = "Use a single line without control characters";
 
     let started = run_cli(
         &socket_path,
         &[
             "agent",
             "start",
-            "reviewer one",
+            "reviewer\none",
             "--kind",
             "pi",
             "--pane",
@@ -828,13 +837,16 @@ fn agent_start_and_rename_reject_invalid_names() {
     )
     .status
     .success());
-    let renamed = run_cli(&socket_path, &["agent", "rename", &pane_id, "reviewer one"]);
+    let renamed = run_cli(
+        &socket_path,
+        &["agent", "rename", &pane_id, "reviewer\none"],
+    );
     assert_eq!(renamed.status.code(), Some(1));
     let error: serde_json::Value = serde_json::from_slice(&renamed.stderr).unwrap();
     assert_eq!(error["error"]["code"], "invalid_agent_name");
     assert_eq!(error["error"]["message"], expected_message);
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -842,9 +854,9 @@ fn agent_commands_work() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = runtime_dir.join("apollo.sock");
 
-    let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    let apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
 
     let created = run_cli(
@@ -1079,7 +1091,7 @@ fn agent_commands_work() {
     let focused = run_cli_json(&socket_path, &["agent", "focus", "reviewer"]);
     assert_eq!(focused["result"]["agent"]["focused"], true);
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -1087,8 +1099,8 @@ fn agent_wait_returns_immediately_for_unseen_done_agent() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    let socket_path = runtime_dir.join("apollo.sock");
+    let apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
 
     let created = run_cli_json(
@@ -1152,7 +1164,7 @@ fn agent_wait_returns_immediately_for_unseen_done_agent() {
     let waited = run_cli_json(&socket_path, &["agent", "wait", "worker", "--timeout", "1"]);
     assert_eq!(waited["result"]["agent"]["agent_status"], "done");
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -1160,8 +1172,8 @@ fn agent_wait_tolerates_detection_uncertainty_and_pane_target_rename() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    let socket_path = runtime_dir.join("apollo.sock");
+    let apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
     let created = run_cli_json(
         &socket_path,
@@ -1291,7 +1303,7 @@ fn agent_wait_tolerates_detection_uncertainty_and_pane_target_rename() {
     assert_eq!(waited["result"]["agent"]["agent_status"], "idle");
     assert_eq!(waited["result"]["agent"]["name"], "reviewer");
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -1299,8 +1311,8 @@ fn agent_wait_pins_the_original_terminal_when_name_is_reused() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    let socket_path = runtime_dir.join("apollo.sock");
+    let apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
 
     let created = run_cli_json(
@@ -1381,7 +1393,7 @@ fn agent_wait_pins_the_original_terminal_when_name_is_reused() {
     let error: serde_json::Value = serde_json::from_slice(&waited.stderr).unwrap();
     assert_eq!(error["error"]["code"], "agent_not_running");
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]
@@ -1389,8 +1401,8 @@ fn agent_wait_ignores_other_panes_and_errors_when_its_pane_closes() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    let socket_path = runtime_dir.join("apollo.sock");
+    let apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
 
     let created = run_cli_json(
@@ -1470,5 +1482,5 @@ fn agent_wait_ignores_other_panes_and_errors_when_its_pane_closes() {
     let error: serde_json::Value = serde_json::from_slice(&waited.stderr).unwrap();
     assert_eq!(error["error"]["code"], "agent_not_running");
 
-    cleanup_spawned_herdr(herdr, base);
+    cleanup_spawned_apollo(apollo, base);
 }

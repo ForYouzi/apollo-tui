@@ -61,9 +61,10 @@ jobs:
           bun-version: 1.3.14
       - name: Apollo release workflow contract
         run: bun test scripts/apollo-release-workflow.test.ts
-      # The published agent-detection catalog (formerly the distribution workflow's check).
-      - name: Published agent-detection catalog
-        run: python3 scripts/agent_detection_manifest_check.py --require-published
+      - name: Check apollo docs
+        run: sh scripts/check-apollo-docs.sh
+      - name: Check Apollo naming
+        run: sh scripts/check-no-herdr.sh
       - name: Wiki publisher
         run: bash scripts/test-publish-wiki.sh
 
@@ -121,7 +122,7 @@ jobs:
         id: zig-compiler
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/herdr-zig-0.16.0
+          path: ${{ runner.temp }}/apollo-zig-0.16.0
           key: zig-compiler-v1-${{ runner.os }}-${{ runner.arch }}-0.16.0
 
       - name: Install Zig
@@ -136,7 +137,7 @@ jobs:
         env:
           ZIG_RESTORED: ${{ steps.zig-compiler.outputs.cache-hit }}
         run: |
-          stable_zig="$RUNNER_TEMP/herdr-zig-0.16.0"
+          stable_zig="$RUNNER_TEMP/apollo-zig-0.16.0"
           if [ "$ZIG_RESTORED" != "true" ]; then
             mv "$(dirname "$(command -v zig)")" "$stable_zig"
           fi
@@ -149,7 +150,7 @@ jobs:
         env:
           ZIG_RESTORED: ${{ steps.zig-compiler.outputs.cache-hit }}
         run: |
-          $stable = Join-Path $env:RUNNER_TEMP "herdr-zig-0.16.0"
+          $stable = Join-Path $env:RUNNER_TEMP "apollo-zig-0.16.0"
           if ($env:ZIG_RESTORED -ne "true") {
             $source = Split-Path (Get-Command zig).Source
             Move-Item -LiteralPath $source -Destination $stable
@@ -161,7 +162,7 @@ jobs:
         if: steps.zig-compiler.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/herdr-zig-0.16.0
+          path: ${{ runner.temp }}/apollo-zig-0.16.0
           key: zig-compiler-v1-${{ runner.os }}-${{ runner.arch }}-0.16.0
 
       - name: Restore Zig build cache
@@ -219,7 +220,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = Join-Path $PWD "target\debug\herdr.exe"
+          cargo build --locked --bin apollo --bin apollo-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Join-Path $PWD "target\debug\apollo.exe"
           .\scripts\windows_smoke_conpty_path.ps1 -ExePath $exe -Session "ci-windows-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 
       # Save before rust-cache's post-step removes incremental state.
@@ -237,7 +240,7 @@ jobs:
           path: .zig-cache
           key: zig-build-v1-${{ runner.os }}-${{ runner.arch }}-0.16.0-${{ github.run_id }}-${{ github.run_attempt }}
 
-  # Stock checks above stay independent of these three-bin feature builds.
+  # Standalone two-bin Apollo build (apollo and apollo-server) across all three OSes.
   apollo:
     name: apollo (${{ matrix.os }})
     strategy:
@@ -293,10 +296,11 @@ jobs:
           cargo build --locked --features apollo --bins
           ext=""
           if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          test -n "$version"
           for role in apollo apollo-server; do
-            "target/debug/$role$ext" --version | cmp - <(printf '%s\n' "$role 0.1.3 (herdr 0.9.5 ${GITHUB_SHA:0:12})")
+            "target/debug/$role$ext" --version | cmp - <(printf '%s\n' "$role $version (${GITHUB_SHA:0:12})")
           done
-          "target/debug/herdr$ext" --version | cmp - <(printf 'herdr 0.9.5\n')
 
       - name: Test local Apollo installer
         shell: bash
@@ -309,17 +313,17 @@ jobs:
         shell: bash
         run: cargo nextest run --locked --features apollo --status-level fail --final-status-level slow --failure-output final --success-output never
 
-  # apollo: the apollo client against a stock herdr 0.9.5 server, built here
-  # from the v0.9.5 tag, plus the apollo feature suite and lint.
+  # End-to-end acceptance of standalone apollo + apollo-server on macOS.
   apollo-compat:
     name: apollo compat (macos-15-intel)
     runs-on: macos-15-intel
-    timeout-minutes: 75
+    timeout-minutes: 45
+    env:
+      APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Rust
@@ -331,7 +335,7 @@ jobs:
       - name: Install Rust tools
         uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
         with:
-          tool: just,cargo-nextest
+          tool: cargo-nextest
 
       - name: Install Zig
         uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
@@ -348,212 +352,9 @@ jobs:
           key: apollo-compat
           save-if: ${{ env.SAVE_CACHES }}
 
-      - name: Build stock herdr v0.9.5
-        run: |
-          git fetch --no-tags origin '+refs/tags/v0.9.5:refs/tags/v0.9.5' || git fetch --no-tags https://github.com/herdrdev/herdr.git '+refs/tags/v0.9.5:refs/tags/v0.9.5'
-          git worktree add --detach "$RUNNER_TEMP/stock" v0.9.5
-          (cd "$RUNNER_TEMP/stock" && cargo build --release --locked --bin herdr)
-          "$RUNNER_TEMP/stock/target/release/herdr" --version | cmp - <(printf 'herdr 0.9.5\n')
-
-      - name: apollo lint
-        run: cargo clippy --all-targets --locked --features apollo -- -D warnings
-
-      - name: apollo feature suite
-        run: cargo nextest run --locked --features apollo --status-level fail --final-status-level slow --failure-output final --success-output never
-
-      - name: Apollo against stock and companion servers
-        env:
-          APOLLO_STOCK_HERDR: ${{ runner.temp }}/stock/target/release/herdr
+      - name: Standalone apollo acceptance
         run: |
           set -euo pipefail
-          # Same source, different stamp: prove a compatible running listener is not replaced.
-          APOLLO_BUILD_COMMIT_OVERRIDE="$(git rev-parse --short=12 HEAD^)" cargo build --locked --features apollo --bin apollo-server
-          cp target/debug/apollo-server "$RUNNER_TEMP/apollo-server-other-build"
-          export APOLLO_COMPAT_PRIOR_SERVER="$RUNNER_TEMP/apollo-server-other-build"
           cargo build --locked --features apollo --bin apollo --bin apollo-server
-          cargo nextest run --locked --features apollo -E 'binary(apollo_stock_server) | binary(apollo_cli)'
-          scripts/apollo-accept.sh "$PWD/target/debug/apollo" "$APOLLO_STOCK_HERDR" --apollo-server "$PWD/target/debug/apollo-server" | tee "$RUNNER_TEMP/apollo-accept.log"
-
-      - name: Require independent stock and companion cold observations
-        id: cold-evidence
-        run: |
-          python3 -I - "$RUNNER_TEMP/apollo-accept.log" <<'PY'
-          import json, os, re, sys
-
-          seen = {}
-          stock = "herdr 0.9.5"
-          sha = os.environ.get("GITHUB_SHA")
-          if sha is not None and not re.fullmatch(r"[0-9a-f]{40}", sha):
-              sys.exit("invalid workflow SHA")
-          with open(sys.argv[1]) as log:
-              for line in log:
-                  if not line.startswith("{"):
-                      continue
-                  row = json.loads(line)
-                  if row.get("check") != "cold-agent-name":
-                      continue
-                  role, writer = row["runtime"], row["writer"]
-                  if role not in ("stock", "companion") or role in seen:
-                      sys.exit("unexpected or duplicate cold runtime")
-                  build = re.fullmatch(r"apollo [0-9]+\.[0-9]+\.[0-9]+ \(herdr 0\.9\.5 ([0-9a-f]{7,12})\)", writer)
-                  if not build or (sha is not None and not sha.startswith(build[1])):
-                      sys.exit(f"{role}: unexpected writer build")
-                  companion = role == "companion"
-                  server = writer.replace("apollo ", "apollo-server ", 1) if companion else stock
-                  if row["reader"] != stock or row["server"] != server:
-                      sys.exit(f"{role}: unexpected reader or server identity")
-                  # Public workspace and pane numbers use Herdr's 32-character alphabet.
-                  number = "[0-9A-HJKMNP-TV-Z]+"
-                  if not re.fullmatch(f"w{number}:p{number}", row["pane"]):
-                      sys.exit(f"{role}: invalid pane ID")
-                  pids = row["server_pids"]
-                  if (not isinstance(pids, list) or len(pids) != (4 if companion else 3)
-                          or not all(type(pid) is int and pid > 0 for pid in pids) or len(set(pids)) != len(pids)):
-                      sys.exit(f"{role}: expected distinct positive PIDs for every cold boot")
-                  if row["before_stop"] != "reviewer" or row["after_pi_report"] != ("reviewer" if companion else None):
-                      sys.exit(f"{role}: unexpected name across restart")
-                  if companion and row["after_clear_and_restart"] is not None:
-                      sys.exit("companion: cleared name returned")
-                  seen[role] = writer
-          if set(seen) != {"companion", "stock"} or seen["stock"] != seen["companion"]:
-              sys.exit("required one cold observation per runtime with the same writer")
-          PY
-
-  windows-conpty-package:
-    name: Windows ConPTY package
-    runs-on: windows-2022
-    timeout-minutes: 25
-    steps:
-      - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
-          targets: x86_64-pc-windows-msvc
-
-      - name: Restore Zig compiler
-        id: zig-compiler
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/herdr-zig-0.16.0
-          key: zig-compiler-v1-${{ runner.os }}-${{ runner.arch }}-0.16.0
-
-      - name: Install Zig
-        if: steps.zig-compiler.outputs.cache-hit != 'true'
-        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
-        with:
-          version: 0.16.0
-
-      - name: Stabilize Zig installation path
-        shell: pwsh
-        env:
-          ZIG_RESTORED: ${{ steps.zig-compiler.outputs.cache-hit }}
-        run: |
-          $stable = Join-Path $env:RUNNER_TEMP "herdr-zig-0.16.0"
-          if ($env:ZIG_RESTORED -ne "true") {
-            $source = Split-Path (Get-Command zig).Source
-            Move-Item -LiteralPath $source -Destination $stable
-          }
-          $stable | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "ZIG=$(Join-Path $stable 'zig.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Restore Zig build cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .zig-cache
-          key: zig-build-v1-conpty-package-windows-2022-${{ runner.arch }}-0.16.0-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            zig-build-v1-conpty-package-windows-2022-${{ runner.arch }}-0.16.0-
-
-      - name: Restore Cargo cache
-        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
-        with:
-          cache-bin: false
-          key: conpty-package-windows-2022
-          save-if: ${{ env.SAVE_CACHES }}
-
-      - name: Build Herdr
-        run: cargo build --locked --target x86_64-pc-windows-msvc
-
-      - name: Save Zig build cache
-        if: env.SAVE_CACHES == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .zig-cache
-          key: zig-build-v1-conpty-package-windows-2022-${{ runner.arch }}-0.16.0-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Verify invalid bundle is rejected and system override recovers
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          Remove-Item Env:HERDR_SOCKET_PATH, Env:HERDR_CLIENT_SOCKET_PATH -ErrorAction SilentlyContinue
-          $exe = Join-Path $PWD "target\x86_64-pc-windows-msvc\debug\herdr.exe"
-          $bundle = Join-Path (Split-Path -Parent $exe) "conpty"
-          New-Item -ItemType Directory -Force -Path (Join-Path $bundle "x64"), (Join-Path $bundle "arm64") | Out-Null
-          Set-Content -LiteralPath (Join-Path $bundle "herdr-conpty.json") -Value "{}" -Encoding ascii
-          [System.IO.File]::WriteAllBytes((Join-Path $bundle "conpty.dll"), [byte[]](0x48, 0x45, 0x52, 0x44, 0x52))
-          [System.IO.File]::WriteAllBytes((Join-Path $bundle "x64\OpenConsole.exe"), [byte[]](0x48, 0x45, 0x52, 0x44, 0x52))
-          [System.IO.File]::WriteAllBytes((Join-Path $bundle "arm64\OpenConsole.exe"), [byte[]](0x48, 0x45, 0x52, 0x44, 0x52))
-          try {
-            $rejected = $false
-            try {
-              .\scripts\windows_smoke_conpty_path.ps1 `
-                -ExePath $exe `
-                -Session "ci-conpty-invalid-windows-2022-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-            } catch {
-              if ($_.Exception.Message -notlike "workspace create failed with exit code*") {
-                throw
-              }
-              $rejected = $true
-            }
-            if (-not $rejected) {
-              throw "Herdr accepted a tampered app-local ConPTY bundle"
-            }
-
-            $env:HERDR_WINDOWS_CONPTY = "system"
-            .\scripts\windows_smoke_conpty_path.ps1 `
-              -ExePath $exe `
-              -Session "ci-conpty-system-windows-2022-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          } finally {
-            Remove-Item Env:HERDR_WINDOWS_CONPTY -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $bundle -Recurse -Force -ErrorAction SilentlyContinue
-          }
-
-      - name: Build and verify official ConPTY package
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $package = Join-Path $env:RUNNER_TEMP "Microsoft.Windows.Console.ConPTY.nupkg"
-          $stage = Join-Path $env:RUNNER_TEMP "herdr-windows-x86_64"
-          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
-          .\scripts\package_windows_conpty.ps1 `
-            -HerdrExe target\x86_64-pc-windows-msvc\debug\herdr.exe `
-            -PackagePath $package `
-            -StageDir $stage `
-            -OutputPath artifacts\herdr-windows-x86_64.zip
-          "HERDR_CONPTY_PACKAGE_DIR=$stage" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Probe enhanced pane input with bundled ConPTY
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $exe = Join-Path $env:HERDR_CONPTY_PACKAGE_DIR "herdr.exe"
-          $consoleHost = Join-Path $env:HERDR_CONPTY_PACKAGE_DIR "conpty\x64\OpenConsole.exe"
-          .\scripts\windows_conpty_enhanced_input_probe.ps1 `
-            -ExePath $exe `
-            -Session "ci-conpty-bundled-windows-2022-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" `
-            -ExpectedConsoleHostPath $consoleHost
-
-      - name: Test packaged installer and repair with Windows PowerShell 5.1
-        shell: pwsh
-        run: |
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
-            .\scripts\windows_install_conpty_package_test.ps1 `
-            -ArchivePath artifacts\herdr-windows-x86_64.zip
-          if ($LASTEXITCODE -ne 0) {
-            throw "Windows PowerShell installer test failed with exit code $LASTEXITCODE"
-          }
+          cargo nextest run --locked --features apollo -E 'binary(apollo_cli)'
+          scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"

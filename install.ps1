@@ -34,7 +34,7 @@ try {
         if ($LASTEXITCODE -ne 0 -or $line.Count -ne 1) { throw "Cannot verify $role.exe." }
         $line[0]
     }
-    if ($versions[0] -cnotmatch '^apollo ([0-9]+\.[0-9]+\.[0-9]+) \(herdr 0\.9\.5 ([0-9a-f]{7,12})\)$') { throw 'Invalid Apollo client version or build.' }
+    if ($versions[0] -cnotmatch '^apollo ([0-9]+\.[0-9]+\.[0-9]+) \(([0-9a-f]{7,12})\)$') { throw 'Invalid Apollo client version or build.' }
     $dest = Join-Path $root "apollo-$($Matches[1])-$($Matches[2])"
     if ($versions[1] -cne ('apollo-server ' + $versions[0].Substring(7))) { throw 'Client and companion versions or builds do not match.' }
     if (Test-Path -LiteralPath $dest) {

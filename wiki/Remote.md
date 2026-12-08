@@ -4,7 +4,7 @@
 
 ## Attach
 
-`apollo --remote <host>` (or `apollo --remote=<host>`) attaches over SSH to herdr on another machine. Give `--remote` once; the host must not start with `-`. It works only with the default launch command: with any other command apollo prints `error: --remote can only be used with the default launch command` and exits with status 2.
+`apollo --remote <host>` (or `apollo --remote=<host>`) attaches over SSH to Apollo on another machine. Give `--remote` once; the host must not start with `-`. It works only with the default launch command: with any other command apollo prints `error: --remote can only be used with the default launch command` and exits with status 2.
 
 ## Keybindings
 
@@ -14,11 +14,11 @@
 
 - Links: remote panes link URLs only; their paths name another machine's files. See [Links](Usage#links).
 - Folder reporting: `host_cwd = "osc7"` sends nothing for a remote endpoint. See [Folder reporting](Usage#folder-reporting).
-- `HERDR_REMOTE_BINARY`: the remote helper must be stock herdr. Neither `apollo` nor `apollo-server` may be used as an override or seed, even if renamed. Installing the local pair never deploys the companion to another machine.
+- `APOLLO_REMOTE_BINARY` is not supported: Apollo never uploads or installs itself on another machine, and setting it stops with an error that shows the install command.
 - Remote config diagnostics stay visible; Apollo filters the expected `[apollo]`-only warning only on a local connection.
 
-## Remote herdr
+## Remote Apollo
 
-The remote machine runs herdr, never apollo. apollo looks for herdr 0.9.5 there, the version it is built on, from herdr's stable channel. If it is missing, apollo asks before installing it; without an interactive terminal it stops with an error instead.
+The remote machine runs Apollo. Install the same release there first, with the one-line installer from [Install](Install), so `apollo` and `apollo-server` sit in `~/.local/bin` (or on `PATH`). apollo looks for that `apollo` and uses it; the remote `apollo` starts its own `apollo-server` the same way it does locally.
 
-If the running remote server would have to be replaced, for example because it runs a different herdr version, apollo leaves it alone and stops with `the remote herdr server on <host> is a different version (v<version>); update it with herdr on that host`.
+If no matching Apollo is found, apollo stops with `no matching Apollo <version> on <host> (looked for ...); install it there with: curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh`. It never uploads, downloads or installs anything on the remote machine, and it never replaces a running remote server.

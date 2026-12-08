@@ -84,14 +84,8 @@ impl ClientShellState {
             if !collapse_toggle && endpoint_id.is_local() {
                 self.activate_endpoint(endpoint_id, outcome);
             }
-        } else if endpoint_id.is_local() || self.endpoint_is_online(&endpoint_id) {
-            outcome.actions.push(ClientShellAction::ActivateEndpoint {
-                expected: None,
-                endpoint_id,
-                target: None,
-            });
         } else {
-            self.select_unready_machine(&endpoint_id, outcome);
+            self.activate_endpoint(endpoint_id, outcome);
         }
         true
     }
@@ -167,6 +161,17 @@ impl ClientShellState {
         action: crate::input::KeybindAction,
     ) -> Option<(ClientEndpointId, ClientEndpointFocusTarget)> {
         use crate::input::KeybindAction;
+        if let Some(pin) = &self.tree.pin {
+            if matches!(
+                action,
+                KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace
+            ) {
+                return Some((
+                    pin.endpoint_id.clone(),
+                    ClientEndpointFocusTarget::Workspace(pin.workspace_id.clone()),
+                ));
+            }
+        }
         if matches!(
             action,
             KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace
@@ -285,6 +290,17 @@ impl ClientShellState {
         endpoint_id: ClientEndpointId,
         outcome: &mut ClientShellInput,
     ) -> bool {
+        if self
+            .tree
+            .pin
+            .as_ref()
+            .is_some_and(|pin| pin.endpoint_id != endpoint_id)
+        {
+            outcome.repaint |= self.receive_endpoint_unavailable(
+                "Choose All workspaces before switching machines".into(),
+            );
+            return false;
+        }
         self.pending_workspace_highlight = None;
         self.pending_agent_reveal = None;
         let online = self.endpoint_is_online(&endpoint_id);
@@ -310,6 +326,12 @@ impl ClientShellState {
         target: ClientEndpointFocusTarget,
         outcome: &mut ClientShellInput,
     ) -> bool {
+        if !self.pin_allows_target(&endpoint_id, &target) {
+            outcome.repaint |= self.receive_endpoint_unavailable(
+                "Choose All workspaces before switching workspaces".into(),
+            );
+            return false;
+        }
         #[cfg(windows)]
         if !self.notification_target_is_current(&endpoint_id, &target) {
             return false;

@@ -52,7 +52,7 @@ async fn watch_connection(
             "Inhibit",
             &(
                 "shutdown",
-                "Herdr",
+                "Apollo",
                 "Save terminal workspace layout",
                 "delay",
             ),

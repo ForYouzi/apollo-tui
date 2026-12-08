@@ -870,7 +870,7 @@ mod tests {
             "see https://github.com/ForYouzi/apollo-tui/issues/1 for details",
             "-rw-r--r--   1 demo  staff  1234 Dec  1 12:34 Cargo.toml",
             "  --> src/client/host_links/mod.rs:12:5",
-            "Compiling herdr v0.9.5 (/repo dir) in 1.2s at 12:34",
+            "Compiling apollo v0.9.5 (/repo dir) in 1.2s at 12:34",
             "notes.txt README.md docs/guide.md ~/a.md ./run ../up",
             "plain words with no links at all, just text to scan",
             "",

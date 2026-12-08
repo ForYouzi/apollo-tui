@@ -23,6 +23,7 @@ pub(crate) mod agent;
 mod api;
 mod completion;
 mod integration;
+mod list_output;
 mod machine;
 pub(crate) mod notification;
 pub(crate) mod pane;
@@ -32,6 +33,7 @@ mod protocol_guard;
 mod server;
 mod server_not_running;
 mod spec;
+pub(crate) use spec::print_requested_help;
 mod status;
 pub(crate) mod tab;
 mod target;
@@ -41,15 +43,15 @@ pub(crate) mod workspace_bindings;
 pub(crate) mod worktree;
 
 const TERMINAL_SESSION_OBSERVE_USAGE: &str =
-    "usage: herdr terminal session observe <target> [--cols N] [--rows N]";
+    "usage: apollo terminal session observe <target> [--cols N] [--rows N]";
 const TERMINAL_SESSION_CONTROL_USAGE: &str =
-    "usage: herdr terminal session control <target> [--takeover] [--cols N] [--rows N]";
+    "usage: apollo terminal session control <target> [--takeover] [--cols N] [--rows N]";
 pub(crate) const AGENT_HELP_FOOTER: &str = concat!(
     "Are you an AI? Use these resources ONLY IF your task specifically asks you to:\n",
-    "  Control Herdr panes, agents, or workspaces:\n",
-    "    SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill\n",
-    "  Help a human understand or set up Herdr, or debug a problem with it:\n",
-    "    read the source and docs: https://github.com/herdrdev/herdr",
+    "  Control Apollo panes, agents, or workspaces:\n",
+    "    SKIP if a Apollo skill is already in your context. Otherwise run: apollo --skill\n",
+    "  Help a human understand or set up Apollo, or debug a problem with it:\n",
+    "    read the source and docs: https://github.com/ForYouzi/apollo-tui",
 );
 
 pub(crate) fn parse_token_assignment(raw: &str) -> Result<(String, Option<String>), String> {
@@ -181,7 +183,7 @@ fn run_channel_command(args: &[String]) -> std::io::Result<i32> {
 
 fn channel_set(args: &[String]) -> std::io::Result<i32> {
     let Some(channel) = parse_channel_set_arg(args) else {
-        eprintln!("usage: herdr channel set <stable|preview>");
+        eprintln!("usage: apollo channel set <stable|preview>");
         return Ok(2);
     };
 
@@ -225,7 +227,7 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
     }
     std::fs::write(&path, updated)?;
     println!(
-        "Herdr update channel set to {channel} in {}.",
+        "Apollo update channel set to {channel} in {}.",
         path.display()
     );
 
@@ -242,7 +244,7 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
     crate::platform::end_cli_output();
     if let Err(err) = crate::update::self_update(crate::update::SelfUpdateOptions::default()) {
         eprintln!("update failed: {err}");
-        eprintln!("Run `herdr update` to retry.");
+        eprintln!("Run `apollo update` to retry.");
         return Ok(1);
     }
 
@@ -285,9 +287,9 @@ fn channel_set_install_action(
 }
 
 fn print_channel_help() {
-    eprintln!("herdr channel commands:");
-    eprintln!("  herdr channel show                  print the configured update channel");
-    eprintln!("  herdr channel set <stable|preview>  choose the update channel");
+    eprintln!("apollo channel commands:");
+    eprintln!("  apollo channel show                  print the legacy channel value from config");
+    eprintln!("  apollo channel set <stable|preview>  print the installer command; do not switch channels");
 }
 
 fn run_config_command(args: &[String]) -> std::io::Result<i32> {
@@ -314,11 +316,11 @@ fn config_check(args: &[String]) -> std::io::Result<i32> {
     match args {
         [] => {}
         [flag] if matches!(flag.as_str(), "help" | "--help" | "-h") => {
-            eprintln!("usage: herdr config check");
+            eprintln!("usage: apollo config check");
             return Ok(0);
         }
         _ => {
-            eprintln!("usage: herdr config check");
+            eprintln!("usage: apollo config check");
             return Ok(2);
         }
     }
@@ -338,7 +340,7 @@ fn config_check(args: &[String]) -> std::io::Result<i32> {
 
 fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
     if !args.is_empty() {
-        eprintln!("usage: herdr config reset-keys");
+        eprintln!("usage: apollo config reset-keys");
         return Ok(2);
     }
 
@@ -403,8 +405,8 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
         "Removed [keys], [keys.indexed], and [[keys.command]] from {}.",
         path.display()
     );
-    println!("Built-in v2 keybindings will apply after Herdr restarts or reloads config.");
-    println!("If a Herdr server is running, run `herdr server reload-config` to apply this now.");
+    println!("Built-in v2 keybindings will apply after Apollo restarts or reloads config.");
+    println!("If a Apollo server is running, run `apollo server reload-config` to apply this now.");
     println!(
         "To restore: cp {} {}",
         backup_path.display(),
@@ -473,15 +475,15 @@ fn session_attach_help(args: &[String]) -> std::io::Result<i32> {
         args.first().map(String::as_str),
         Some("help" | "--help" | "-h")
     ) {
-        eprintln!("usage: herdr session attach <name>");
+        eprintln!("usage: apollo session attach <name>");
         return Ok(0);
     }
-    eprintln!("usage: herdr session attach <name>");
+    eprintln!("usage: apollo session attach <name>");
     Ok(2)
 }
 
 fn session_list(args: &[String]) -> std::io::Result<i32> {
-    let json = match parse_session_json_only(args, "usage: herdr session list [--json]") {
+    let json = match parse_session_json_only(args, "usage: apollo session list [--json]") {
         Ok(json) => json,
         Err(code) => return Ok(code),
     };
@@ -499,7 +501,7 @@ fn session_list(args: &[String]) -> std::io::Result<i32> {
 
 fn session_stop(args: &[String]) -> std::io::Result<i32> {
     let (name, json) =
-        match parse_session_name_and_json(args, "usage: herdr session stop <name> [--json]") {
+        match parse_session_name_and_json(args, "usage: apollo session stop <name> [--json]") {
             Ok(parsed) => parsed,
             Err(code) => return Ok(code),
         };
@@ -532,7 +534,7 @@ fn session_stop(args: &[String]) -> std::io::Result<i32> {
 
 fn session_delete(args: &[String]) -> std::io::Result<i32> {
     let (name, json) =
-        match parse_session_name_and_json(args, "usage: herdr session delete <name> [--json]") {
+        match parse_session_name_and_json(args, "usage: apollo session delete <name> [--json]") {
             Ok(parsed) => parsed,
             Err(code) => return Ok(code),
         };
@@ -559,7 +561,7 @@ fn session_delete(args: &[String]) -> std::io::Result<i32> {
 fn terminal_attach(args: &[String]) -> std::io::Result<i32> {
     let (terminal_id, takeover) = match parse_attach_target(
         args,
-        "usage: herdr terminal attach <terminal_id> [--takeover]",
+        "usage: apollo terminal attach <terminal_id> [--takeover]",
     ) {
         Ok(parsed) => parsed,
         Err(code) => return Ok(code),
@@ -745,7 +747,11 @@ pub(super) fn print_response(response: &serde_json::Value) -> std::io::Result<i3
 
 /// Sends a parsed request and prints its JSON response; parse failures never connect.
 fn run_json_request(request: Result<Request, projection::ParseError>) -> std::io::Result<i32> {
-    let request = match request {
+    run_request(request.map(|r| (r, true)))
+}
+
+fn run_request(request: Result<(Request, bool), projection::ParseError>) -> std::io::Result<i32> {
+    let (request, json) = match request {
         Ok(request) => request,
         Err(projection::ParseError::Usage(message)) => {
             eprintln!("{message}");
@@ -754,7 +760,7 @@ fn run_json_request(request: Result<Request, projection::ParseError>) -> std::io
         Err(projection::ParseError::Io(error)) => return Err(error),
         Err(projection::ParseError::Clap(error)) => return print_clap_error(&error),
     };
-    print_response(&send_request(&request)?)
+    list_output::print(&request.method, json, &send_request(&request)?)
 }
 
 /// Prints a Clap diagnostic or help page and returns its exit code.
@@ -983,27 +989,27 @@ fn print_session_error(code: &str, message: &str) {
 }
 
 fn print_config_help() {
-    eprintln!("herdr config commands:");
-    eprintln!("  herdr config check  validate config.toml and print diagnostics");
-    eprintln!("  herdr config reset-keys  back up config.toml and remove custom keybindings");
+    eprintln!("apollo config commands:");
+    eprintln!("  apollo config check  validate config.toml and print diagnostics");
+    eprintln!("  apollo config reset-keys  back up config.toml and remove custom keybindings");
 }
 
 fn print_terminal_help() {
-    eprintln!("herdr terminal commands:");
-    eprintln!("  herdr terminal attach <terminal_id> [--takeover]");
-    eprintln!("  herdr terminal session control <target> [--takeover] [--cols N] [--rows N]");
-    eprintln!("  herdr terminal session observe <target> [--cols N] [--rows N]");
-    eprintln!("  herdr terminal title set <title>");
-    eprintln!("  herdr terminal title clear");
+    eprintln!("apollo terminal commands:");
+    eprintln!("  apollo terminal attach <terminal_id> [--takeover]");
+    eprintln!("  apollo terminal session control <target> [--takeover] [--cols N] [--rows N]");
+    eprintln!("  apollo terminal session observe <target> [--cols N] [--rows N]");
+    eprintln!("  apollo terminal title set <title>");
+    eprintln!("  apollo terminal title clear");
     eprintln!("  detach from direct attach with ctrl+b q; send literal ctrl+b with ctrl+b ctrl+b");
 }
 
 fn print_session_help() {
-    eprintln!("herdr session commands:");
-    eprintln!("  herdr session list [--json]");
-    eprintln!("  herdr session attach <name>");
-    eprintln!("  herdr session stop <name> [--json]");
-    eprintln!("  herdr session delete <name> [--json]");
+    eprintln!("apollo session commands:");
+    eprintln!("  apollo session list [--json]");
+    eprintln!("  apollo session attach <name>");
+    eprintln!("  apollo session stop <name> [--json]");
+    eprintln!("  apollo session delete <name> [--json]");
     eprintln!("  use 'default' as <name> to target the default session for stop");
 }
 
@@ -1068,15 +1074,15 @@ mod tests {
     #[test]
     fn parse_env_assignment_accepts_empty_values() {
         assert_eq!(
-            super::parse_env_assignment("HERDR_ROLE=").unwrap(),
-            ("HERDR_ROLE".to_string(), String::new())
+            super::parse_env_assignment("APOLLO_ROLE=").unwrap(),
+            ("APOLLO_ROLE".to_string(), String::new())
         );
     }
 
     #[test]
     fn parse_env_assignment_requires_key_value_separator() {
         assert_eq!(
-            super::parse_env_assignment("HERDR_ROLE").unwrap_err(),
+            super::parse_env_assignment("APOLLO_ROLE").unwrap_err(),
             "env must use KEY=VALUE"
         );
     }

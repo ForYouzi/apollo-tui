@@ -11,13 +11,19 @@ use crate::workspace::Workspace;
 /// Current snapshot format version.
 pub(super) const SNAPSHOT_VERSION: u32 = 3;
 
-/// Serializable snapshot of the entire herdr session.
+fn default_true() -> bool {
+    true
+}
+
+/// Serializable snapshot of the entire apollo session.
 #[derive(Serialize, Deserialize)]
 pub struct SessionSnapshot {
     /// Format version — used to detect incompatible changes.
     #[serde(default)]
     pub version: u32,
     pub workspaces: Vec<WorkspaceSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detached_agents: Vec<DetachedAgentSnapshot>,
     pub active: Option<usize>,
     pub selected: usize,
     #[serde(default)]
@@ -29,6 +35,24 @@ pub struct SessionSnapshot {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct DetachedAgentSnapshot {
+    pub pane_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_public_pane_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub origin_public_pane_id_aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_tab_label: Option<String>,
+    #[serde(default = "default_true")]
+    pub seen: bool,
+    #[serde(default)]
+    pub detached_at_unix_ms: u64,
+    pub pane: PaneSnapshot,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct SessionHistorySnapshot {
     /// Format version follows the matching session snapshot version.
     #[serde(default)]
@@ -36,6 +60,8 @@ pub struct SessionHistorySnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_fingerprint: Option<String>,
     pub workspaces: Vec<WorkspaceHistorySnapshot>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub detached_agents: HashMap<u32, PaneHistorySnapshot>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -213,6 +239,8 @@ struct RawSessionSnapshot {
     #[serde(default)]
     workspaces: Vec<serde_json::Value>,
     #[serde(default)]
+    detached_agents: Vec<DetachedAgentSnapshot>,
+    #[serde(default)]
     active: Option<usize>,
     #[serde(default)]
     selected: usize,
@@ -232,6 +260,7 @@ fn migrate_snapshot(raw: RawSessionSnapshot) -> Result<SessionSnapshot, String> 
             .into_iter()
             .map(migrate_workspace)
             .collect::<Result<Vec<_>, _>>()?,
+        detached_agents: raw.detached_agents,
         active: raw.active,
         selected: raw.selected,
         sidebar_width: raw.sidebar_width,
@@ -287,8 +316,30 @@ fn first_pane_id_in_layout(layout: &LayoutSnapshot) -> Option<u32> {
 }
 
 /// Capture the current app state into a serializable snapshot.
+#[cfg(test)]
 pub fn capture(
     workspaces: &[Workspace],
+    terminals: &std::collections::HashMap<
+        crate::terminal::TerminalId,
+        crate::terminal::TerminalState,
+    >,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    active: Option<usize>,
+    selected: usize,
+) -> SessionSnapshot {
+    capture_with_detached(
+        workspaces,
+        &[],
+        terminals,
+        terminal_runtimes,
+        active,
+        selected,
+    )
+}
+
+pub(crate) fn capture_with_detached(
+    workspaces: &[Workspace],
+    detached_terminals: &[crate::app::state::DetachedTerminalState],
     terminals: &std::collections::HashMap<
         crate::terminal::TerminalId,
         crate::terminal::TerminalState,
@@ -302,6 +353,23 @@ pub fn capture(
         workspaces: workspaces
             .iter()
             .map(|workspace| capture_workspace(workspace, terminals, terminal_runtimes))
+            .collect(),
+        detached_agents: detached_terminals
+            .iter()
+            .map(|detached| DetachedAgentSnapshot {
+                pane_id: detached.pane_id.raw(),
+                origin_public_pane_id: detached.origin_public_pane_id.clone(),
+                origin_public_pane_id_aliases: detached.origin_public_pane_id_aliases.clone(),
+                origin_workspace_id: detached.origin_workspace_id.clone(),
+                origin_tab_label: detached.origin_tab_label.clone(),
+                seen: detached.seen,
+                detached_at_unix_ms: detached.detached_at_unix_ms,
+                pane: capture_pane_snapshot(
+                    Some(&detached.terminal_id),
+                    terminals,
+                    terminal_runtimes,
+                ),
+            })
             .collect(),
         active,
         selected,
@@ -347,6 +415,73 @@ fn capture_workspace(
     }
 }
 
+fn capture_pane_snapshot(
+    terminal_id: Option<&crate::terminal::TerminalId>,
+    terminals: &std::collections::HashMap<
+        crate::terminal::TerminalId,
+        crate::terminal::TerminalState,
+    >,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+) -> PaneSnapshot {
+    let terminal = terminal_id.and_then(|id| terminals.get(id));
+    let cwd = terminal_id
+        .and_then(|id| terminal_runtimes.get(id))
+        .and_then(|runtime| runtime.cwd_for_persistence())
+        .or_else(|| terminal.map(|terminal| terminal.cwd.clone()))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+    let label = terminal.and_then(|terminal| terminal.manual_label.clone());
+    let (agent_name, managed_agent_kind) = terminal
+        .filter(|terminal| !terminal.managed_agent_launch_pending())
+        .map(|terminal| {
+            (
+                terminal.agent_name.clone(),
+                terminal
+                    .managed_agent_kind()
+                    .map(|agent| crate::detect::agent_label(agent).to_string()),
+            )
+        })
+        .unwrap_or_default();
+    let launch_argv = terminal.and_then(|terminal| terminal.launch_argv.clone());
+    let agent_session = terminal.and_then(|terminal| {
+        if let Some(authority) = terminal.hook_authority.as_ref() {
+            if let Some(session_ref) = authority.session_ref.as_ref() {
+                return Some(PaneAgentSessionSnapshot {
+                    source: authority.source.clone(),
+                    agent: authority.agent_label.clone(),
+                    kind: session_ref.kind,
+                    value: session_ref.value.clone(),
+                });
+            }
+        }
+        terminal
+            .persisted_agent_session
+            .as_ref()
+            .map(|session| PaneAgentSessionSnapshot {
+                source: session.source.clone(),
+                agent: session.agent.clone(),
+                kind: session.session_ref.kind,
+                value: session.session_ref.value.clone(),
+            })
+    });
+    let agent_resume = terminal
+        .and_then(|terminal| terminal.reported_resume())
+        .map(|resume| PaneAgentResumeSnapshot {
+            source: resume.source.clone(),
+            agent: resume.agent.clone(),
+            argv: resume.argv.clone(),
+        });
+    PaneSnapshot {
+        cwd,
+        label,
+        agent_name,
+        unmanaged_alias: terminal.and_then(crate::terminal::TerminalState::unmanaged_alias),
+        managed_agent_kind,
+        agent_session,
+        agent_resume,
+        launch_argv,
+    }
+}
+
 fn capture_tab(
     tab: &crate::workspace::Tab,
     terminals: &std::collections::HashMap<
@@ -358,65 +493,9 @@ fn capture_tab(
     let mut panes = HashMap::new();
     for id in tab.panes.keys() {
         let terminal_id = tab.terminal_id(*id);
-        let terminal = terminal_id.and_then(|id| terminals.get(id));
-        let cwd = terminal_id
-            .and_then(|id| terminal_runtimes.get(id))
-            .and_then(|runtime| runtime.cwd_for_persistence())
-            .or_else(|| terminal.map(|terminal| terminal.cwd.clone()))
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
-        let label = terminal.and_then(|terminal| terminal.manual_label.clone());
-        let (agent_name, managed_agent_kind) = terminal
-            .filter(|terminal| !terminal.managed_agent_launch_pending())
-            .map(|terminal| {
-                (
-                    terminal.agent_name.clone(),
-                    terminal
-                        .managed_agent_kind()
-                        .map(|agent| crate::detect::agent_label(agent).to_string()),
-                )
-            })
-            .unwrap_or_default();
-        let launch_argv = terminal.and_then(|terminal| terminal.launch_argv.clone());
-        let agent_session = terminal.and_then(|terminal| {
-            if let Some(authority) = terminal.hook_authority.as_ref() {
-                if let Some(session_ref) = authority.session_ref.as_ref() {
-                    return Some(PaneAgentSessionSnapshot {
-                        source: authority.source.clone(),
-                        agent: authority.agent_label.clone(),
-                        kind: session_ref.kind,
-                        value: session_ref.value.clone(),
-                    });
-                }
-            }
-            terminal
-                .persisted_agent_session
-                .as_ref()
-                .map(|session| PaneAgentSessionSnapshot {
-                    source: session.source.clone(),
-                    agent: session.agent.clone(),
-                    kind: session.session_ref.kind,
-                    value: session.session_ref.value.clone(),
-                })
-        });
-        let agent_resume = terminal
-            .and_then(|terminal| terminal.reported_resume())
-            .map(|resume| PaneAgentResumeSnapshot {
-                source: resume.source.clone(),
-                agent: resume.agent.clone(),
-                argv: resume.argv.clone(),
-            });
         panes.insert(
             id.raw(),
-            PaneSnapshot {
-                cwd,
-                label,
-                agent_name,
-                unmanaged_alias: terminal.and_then(crate::terminal::TerminalState::unmanaged_alias),
-                managed_agent_kind,
-                agent_session,
-                agent_resume,
-                launch_argv,
-            },
+            capture_pane_snapshot(terminal_id, terminals, terminal_runtimes),
         );
     }
     TabSnapshot {
@@ -443,6 +522,17 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
                 }
             }
         }
+        if let Some(detached) = value
+            .get_mut("detached_agents")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for entry in detached {
+                if let Some(pane) = entry.get_mut("pane").and_then(serde_json::Value::as_object_mut)
+                {
+                    pane.remove("unmanaged_alias");
+                }
+            }
+        }
     }
     // Sets serialize as arrays; normalize their order as well as JSON object keys.
     let mut collapsed: Vec<_> = snapshot.collapsed_space_keys.iter().collect();
@@ -453,11 +543,22 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
 }
 
 /// Capture pane screen history separately from the structural session snapshot.
-pub fn capture_history(
+pub(crate) fn capture_history_with_detached(
     snapshot: &SessionSnapshot,
     workspaces: &[Workspace],
+    detached_terminals: &[crate::app::state::DetachedTerminalState],
     terminal_runtimes: &TerminalRuntimeRegistry,
 ) -> SessionHistorySnapshot {
+    let mut detached_agents = HashMap::new();
+    for detached in detached_terminals {
+        if let Some(ansi) = terminal_runtimes
+            .get(&detached.terminal_id)
+            .and_then(|rt| rt.snapshot_history())
+        {
+            let lines = ansi.lines().count();
+            detached_agents.insert(detached.pane_id.raw(), PaneHistorySnapshot { ansi, lines });
+        }
+    }
     SessionHistorySnapshot {
         version: SNAPSHOT_VERSION,
         layout_fingerprint: layout_fingerprint(snapshot),
@@ -473,6 +574,7 @@ pub fn capture_history(
                     .collect(),
             })
             .collect(),
+        detached_agents,
     }
 }
 
@@ -567,11 +669,11 @@ mod tests {
 
     fn session_fixture(name: &str) -> &'static str {
         match name {
-            "current-herdr" => {
-                include_str!("../../tests/fixtures/session/current-herdr-session.json")
+            "current-apollo" => {
+                include_str!("../../tests/fixtures/session/current-apollo-session.json")
             }
-            "current-herdr-dev" => {
-                include_str!("../../tests/fixtures/session/current-herdr-dev-session.json")
+            "current-apollo-dev" => {
+                include_str!("../../tests/fixtures/session/current-apollo-dev-session.json")
             }
             "legacy-pre-tabs-v2" => {
                 include_str!("../../tests/fixtures/session/legacy-pre-tabs-v2.json")
@@ -622,8 +724,20 @@ mod tests {
         state: &AppState,
         terminal_runtimes: &TerminalRuntimeRegistry,
     ) -> SessionHistorySnapshot {
-        let snapshot = capture_from_state_with_runtimes(state, terminal_runtimes);
-        capture_history(&snapshot, &state.workspaces, terminal_runtimes)
+        let snapshot = capture_with_detached(
+            &state.workspaces,
+            &state.detached_terminals,
+            &state.terminals,
+            terminal_runtimes,
+            state.active,
+            state.selected,
+        );
+        capture_history_with_detached(
+            &snapshot,
+            &state.workspaces,
+            &state.detached_terminals,
+            terminal_runtimes,
+        )
     }
 
     fn root_split_ratio(tab: &TabSnapshot) -> Option<f32> {
@@ -645,7 +759,7 @@ mod tests {
         );
         terminal
             .set_agent_session_ref_for_session_start(
-                "herdr:pi".into(),
+                "apollo:pi".into(),
                 "pi".into(),
                 crate::agent_resume::AgentSessionRef::id("Session-42"),
                 Some(1),
@@ -708,7 +822,7 @@ mod tests {
     #[test]
     fn layout_fingerprint_survives_json_round_trip() {
         let mut snapshot = parse_snapshot(include_str!(
-            "../../tests/fixtures/session/current-herdr-session.json"
+            "../../tests/fixtures/session/current-apollo-session.json"
         ))
         .unwrap();
         snapshot.collapsed_space_keys = ["z", "a", "m"].map(String::from).into();
@@ -732,6 +846,7 @@ mod tests {
         let snap = SessionSnapshot {
             version: SNAPSHOT_VERSION,
             workspaces: vec![],
+            detached_agents: vec![],
             active: None,
             selected: 0,
             sidebar_width: Some(26),
@@ -774,7 +889,7 @@ mod tests {
         panes.insert(
             0,
             PaneSnapshot {
-                cwd: PathBuf::from("/home/can/Projects/herdr"),
+                cwd: PathBuf::from("/home/can/Projects/apollo"),
                 label: None,
                 agent_name: None,
                 unmanaged_alias: None,
@@ -802,7 +917,7 @@ mod tests {
             workspaces: vec![WorkspaceSnapshot {
                 id: Some("wproj".to_string()),
                 custom_name: Some("pi-mono".to_string()),
-                identity_cwd: PathBuf::from("/home/can/Projects/herdr"),
+                identity_cwd: PathBuf::from("/home/can/Projects/apollo"),
                 worktree_space: None,
                 public_pane_numbers: HashMap::from([(0, 1), (1, 2)]),
                 next_public_pane_number: 3,
@@ -828,6 +943,7 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: std::collections::HashSet::new(),
+            detached_agents: Vec::new(),
             version: SNAPSHOT_VERSION,
         };
 
@@ -844,7 +960,7 @@ mod tests {
         assert_eq!(restored.workspaces[0].tabs[0].panes.len(), 2);
         assert_eq!(
             restored.workspaces[0].tabs[0].panes[&0].cwd,
-            PathBuf::from("/home/can/Projects/herdr")
+            PathBuf::from("/home/can/Projects/apollo")
         );
         assert_eq!(
             restored.workspaces[0].tabs[0].panes[&1].label.as_deref(),
@@ -856,7 +972,7 @@ mod tests {
 
     #[test]
     fn current_session_fixture_parses() {
-        let snap = parse_snapshot(session_fixture("current-herdr")).unwrap();
+        let snap = parse_snapshot(session_fixture("current-apollo")).unwrap();
 
         assert_eq!(snap.version, 3);
         assert_eq!(snap.workspaces.len(), 2);
@@ -873,7 +989,7 @@ mod tests {
 
     #[test]
     fn current_dev_session_fixture_parses_additive_fields() {
-        let snap = parse_snapshot(session_fixture("current-herdr-dev")).unwrap();
+        let snap = parse_snapshot(session_fixture("current-apollo-dev")).unwrap();
 
         assert_eq!(snap.version, 3);
         assert_eq!(snap.workspaces.len(), 2);
@@ -948,7 +1064,7 @@ mod tests {
         assert_eq!(ws.tabs[0].focused, Some(1));
         assert_eq!(ws.tabs[0].root_pane, Some(0));
         assert_eq!(ws.tabs[0].panes[&0].cwd, PathBuf::from("/tmp/pion"));
-        assert_eq!(ws.tabs[0].panes[&1].cwd, PathBuf::from("/tmp/herdr"));
+        assert_eq!(ws.tabs[0].panes[&1].cwd, PathBuf::from("/tmp/apollo"));
     }
 
     #[test]
@@ -1017,9 +1133,9 @@ mod tests {
         let mut state = state_with_workspaces(&["main"]);
         state.workspaces[0].worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
             key: "repo-key".into(),
-            label: "herdr".into(),
-            repo_root: PathBuf::from("/repo/herdr"),
-            checkout_path: PathBuf::from("/repo/herdr/worktree-a"),
+            label: "apollo".into(),
+            repo_root: PathBuf::from("/repo/apollo"),
+            checkout_path: PathBuf::from("/repo/apollo/worktree-a"),
             is_linked_worktree: true,
         });
 
@@ -1145,7 +1261,7 @@ mod tests {
     async fn capture_prefers_live_shell_cwd_and_keeps_it_after_exit() {
         let old = std::env::current_dir().unwrap();
         let new = std::env::temp_dir().join(format!(
-            "herdr-persist-cwd-{}-{}",
+            "apollo-persist-cwd-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1252,14 +1368,14 @@ mod tests {
         let second_terminal_id = state.workspaces[0].tabs[0].panes[&second]
             .attached_terminal_id
             .clone();
-        state.terminals.get_mut(&second_terminal_id).unwrap().cwd = PathBuf::from("/tmp/herdr");
+        state.terminals.get_mut(&second_terminal_id).unwrap().cwd = PathBuf::from("/tmp/apollo");
 
         let snapshot = capture_from_state(&state);
         let workspace = &snapshot.workspaces[0];
         let tab = &workspace.tabs[0];
         assert_eq!(workspace.identity_cwd, PathBuf::from("/tmp/pion"));
         assert_eq!(tab.panes[&root.raw()].cwd, PathBuf::from("/tmp/pion"));
-        assert_eq!(tab.panes[&second.raw()].cwd, PathBuf::from("/tmp/herdr"));
+        assert_eq!(tab.panes[&second.raw()].cwd, PathBuf::from("/tmp/apollo"));
     }
 
     #[tokio::test]
@@ -1353,12 +1469,12 @@ mod tests {
             crate::detect::AgentState::Idle,
         );
         terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent: "pi".into(),
             session_ref: crate::agent_resume::AgentSessionRef::path(session_path.clone()).unwrap(),
         });
         terminal.set_hook_authority_with_session_ref(
-            "herdr:pi".into(),
+            "apollo:pi".into(),
             "pi".into(),
             crate::detect::AgentState::Working,
             None,
@@ -1372,7 +1488,7 @@ mod tests {
             .as_ref()
             .expect("agent session should be captured");
 
-        assert_eq!(agent_session.source, "herdr:pi");
+        assert_eq!(agent_session.source, "apollo:pi");
         assert_eq!(agent_session.agent, "pi");
         assert_eq!(
             agent_session.kind,
@@ -1428,7 +1544,7 @@ mod tests {
             .get_mut(&terminal_id)
             .unwrap()
             .set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
-                source: "herdr:opencode".into(),
+                source: "apollo:opencode".into(),
                 agent: "opencode".into(),
                 session_ref: crate::agent_resume::AgentSessionRef::id("opencode-session").unwrap(),
             });
@@ -1439,7 +1555,7 @@ mod tests {
             .as_ref()
             .expect("persisted agent session should be captured");
 
-        assert_eq!(agent_session.source, "herdr:opencode");
+        assert_eq!(agent_session.source, "apollo:opencode");
         assert_eq!(agent_session.agent, "opencode");
         assert_eq!(
             agent_session.kind,
@@ -1474,7 +1590,7 @@ mod tests {
         panes.insert(
             0,
             PaneSnapshot {
-                cwd: PathBuf::from("/tmp/this-directory-does-not-exist-for-herdr-test"),
+                cwd: PathBuf::from("/tmp/this-directory-does-not-exist-for-apollo-test"),
                 label: None,
                 agent_name: None,
                 unmanaged_alias: None,
@@ -1531,6 +1647,7 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: std::collections::HashSet::new(),
+            detached_agents: Vec::new(),
         };
 
         let json = serde_json::to_string(&snap).unwrap();
@@ -1538,7 +1655,7 @@ mod tests {
         assert_eq!(restored.workspaces.len(), 1);
         assert_eq!(
             restored.workspaces[0].tabs[0].panes[&0].cwd,
-            PathBuf::from("/tmp/this-directory-does-not-exist-for-herdr-test")
+            PathBuf::from("/tmp/this-directory-does-not-exist-for-apollo-test")
         );
     }
 }

@@ -781,6 +781,7 @@ impl ClientShellState {
                 self.hits.agents.clear();
                 self.hits.machines.clear();
                 self.hits.endpoint_agents.clear();
+                self.hits.detached_agents.clear();
                 tree_render::TreeView {
                     tree: &self.tree,
                     endpoints: &self.endpoints,

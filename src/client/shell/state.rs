@@ -29,7 +29,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) sound_enabled: bool,
     pub(super) toast_delivery: crate::config::ToastDelivery,
     pub(super) toast_delay_seconds: u64,
-    pub(super) toast_position: crate::config::ToastHerdrPosition,
+    pub(super) toast_position: crate::config::ToastApolloPosition,
     pub(super) copy_on_select: bool,
     pub(super) clipboard_toast_enabled: bool,
     pub(super) clipboard_toast_position: crate::config::ToastClipboardPosition,
@@ -97,6 +97,7 @@ pub(super) enum ClientMobileTarget {
 #[derive(Default)]
 pub(super) struct ShellHitMap {
     pub(super) open_workspace_tree: Rect,
+    pub(super) clear_workspace_pin: Rect,
     pub(super) focus_index: bool,
     pub(super) tree_selected: Option<tree::TreeId>,
     pub(super) tree_toggles: Vec<(Rect, tree::TreeId)>,
@@ -122,6 +123,7 @@ pub(super) struct ShellHitMap {
     pub(super) pane_splits: Vec<PaneSplitHit>,
     pub(super) agents: Vec<(Rect, String)>,
     pub(super) endpoint_agents: Vec<(Rect, ClientEndpointId, String)>,
+    pub(super) detached_agents: Vec<(Rect, ClientEndpointId, String)>,
     pub(super) agent_body: Rect,
     pub(super) agent_scrollbar: Rect,
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
@@ -492,6 +494,7 @@ pub(super) struct ClientNavigatorRow {
 
 #[derive(Debug)]
 pub(super) struct ClientNavigatorOverlay {
+    pub(super) scope: Option<WorkspaceNavigationTarget>,
     pub(super) query: TextEditor,
     pub(super) search_focused: bool,
     pub(super) selected: Option<ClientNavigatorTarget>,
@@ -644,6 +647,8 @@ pub(super) struct ClientWorktreeRemoveOverlay {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClientContextMenuAction {
+    FocusWorkspace,
+    AllWorkspaces,
     Rename,
     Close,
     NewWorktree,
@@ -659,11 +664,16 @@ pub(super) enum ClientContextMenuAction {
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
+    CloseKeepAgents,
+    ReattachDetachedAgent,
+    StopDetachedAgent,
 }
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
     Workspace {
+        pin_target: Option<WorkspaceNavigationTarget>,
+        is_pinned: bool,
         workspace_id: String,
         is_git: bool,
         is_linked_worktree: bool,
@@ -674,6 +684,7 @@ pub(super) enum ClientContextMenuTarget {
     Tab {
         tab_id: String,
         workspace_id: String,
+        can_keep_agents: bool,
     },
     Pane {
         pane_id: String,
@@ -681,6 +692,10 @@ pub(super) enum ClientContextMenuTarget {
         source_pane_id: Option<String>,
         has_manual_label: bool,
         right_click_passthrough: bool,
+    },
+    DetachedAgent {
+        endpoint_id: ClientEndpointId,
+        terminal_id: String,
     },
 }
 
@@ -710,6 +725,7 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) workspace_id: String,
     pub(super) close_group: bool,
     pub(super) tab_target: Option<ClientTabCloseConfirmation>,
+    pub(super) detach_close_params: Option<crate::api::schema::TabDetachCloseParams>,
     pub(super) title: String,
     pub(super) detail: String,
 }
@@ -756,6 +772,7 @@ impl ClientShellOverlay {
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
     Generic,
+    PinWorkspace,
     ProductAnnouncementDismiss {
         version: String,
         id: String,
@@ -819,6 +836,7 @@ pub(super) struct PendingEndpointRequest {
     pub(super) boot_id: String,
     pub(super) method_name: String,
     pub(super) confirmation_workspace_id: Option<String>,
+    pub(super) confirmation_detach_tab: Option<crate::api::schema::TabDetachCloseParams>,
     pub(super) kind: PendingEndpointKind,
 }
 
@@ -1004,6 +1022,7 @@ pub(crate) struct ClientShellState {
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
     pub(super) palette_recents: preferences::PaletteRecents,
     pub(super) tree: tree::Tree,
+    pub(in crate::client) launch_workspace: Option<(String, std::time::Instant)>,
     pub(super) navigator_frame: super::navigator_presentation::NavigatorFrame,
     pub(super) config: ClientShellConfig,
     pub(super) snapshot: Option<Box<ClientShellSnapshot>>,
@@ -1051,6 +1070,7 @@ pub(crate) struct ClientShellState {
     /// This process's session name, read once at startup; the pill shows
     /// [`Self::active_session`].
     pub(super) session_name: String,
+    pub(super) local_host: String,
     pub(super) pill_clock_deadline: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
@@ -1071,7 +1091,7 @@ pub(crate) struct ClientShellState {
     /// The host tty's erase character is `^H`: a raw 0x08 is Backspace, not
     /// Ctrl+H (MobaXterm, PuTTY-style terminals; tmux reads VERASE the same way).
     pub(super) host_erase_is_ctrl_h: bool,
-    /// The focused pane asks for every key as an escape code, so Herdr pushed
+    /// The focused pane asks for every key as an escape code, so Apollo pushed
     /// report-all to the host; plain text input then reaches it as text.
     pub(super) host_reports_all_keys: bool,
     pub(super) replaying_url_click: bool,
@@ -1193,6 +1213,7 @@ impl ClientShellState {
             rename_worker: None,
             machine_diagnostics: Default::default(),
             tree: Default::default(),
+            launch_workspace: None,
             navigator_frame: Default::default(),
             palette_recents: if config.apollo_ui {
                 config
@@ -1244,6 +1265,9 @@ impl ClientShellState {
             selection_repaint_deadline: None,
             pill_clock: None,
             session_name: super::pills::session_label(crate::session::active_name()),
+            local_host: crate::protocol::endpoint::local_hostname()
+                .unwrap_or("Local")
+                .to_owned(),
             pill_clock_deadline: None,
             hits: ShellHitMap::default(),
             endpoints: vec![local_endpoint()],
@@ -1366,7 +1390,7 @@ impl ClientShellState {
         snapshot: &ClientShellSnapshot,
     ) -> Vec<WorkspaceEntry> {
         let empty_collapsed_groups = HashSet::new();
-        if self.mobile_layout_active() {
+        let mut entries = if self.mobile_layout_active() {
             render::workspace_entries(snapshot, &empty_collapsed_groups)
         } else {
             render::workspace_entries(
@@ -1374,7 +1398,16 @@ impl ClientShellState {
                 self.collapsed_groups_for_endpoint(&self.active_endpoint_id)
                     .unwrap_or(&empty_collapsed_groups),
             )
+        };
+        if let Some(pin) = &self.tree.pin {
+            entries.retain(|e| {
+                pin.matches(
+                    &self.active_endpoint_id,
+                    &snapshot.workspaces[e.index].workspace_id,
+                )
+            });
         }
+        entries
     }
 
     pub(super) fn reveal_workspace(&mut self, workspace_id: &str) {
@@ -1415,6 +1448,7 @@ impl ClientShellState {
     }
 
     pub(super) fn reset_endpoint_projection(&mut self) {
+        self.config.tab_look.titles = None;
         self.invalidate_navigator_presentation();
         self.hits = ShellHitMap::default();
         self.pane_surface = None;
@@ -1609,6 +1643,15 @@ impl ClientShellState {
             }
         }
         self.config.tab_look.local = self.panes_are_local();
+        let new_titles = self.config.apollo_ui.then(|| {
+            let facts = self
+                .endpoints
+                .iter()
+                .find(|e| e.endpoint_id == self.active_endpoint_id)
+                .and_then(|e| e.facts.as_deref());
+            std::sync::Arc::new(super::tab_look::TabTitles::project(&snapshot, facts))
+        });
+        let previous_titles = std::mem::replace(&mut self.config.tab_look.titles, new_titles);
         let look = &self.config.tab_look;
         let session = self.active_session();
         let tab_layout_changed = self.snapshot.as_deref().is_none_or(|current| {
@@ -1625,7 +1668,7 @@ impl ClientShellState {
                             // A template name follows cwds; only a width
                             // change moves the tabs, so attention alone keeps
                             // a manual scroll.
-                            || look.width(left, current) != look.width(right, &snapshot)
+                            || look.width_using(left, current, previous_titles.as_deref()) != look.width(right, &snapshot)
                     })
                 || render::tab_bar_status_widths(current, &self.config, session)
                     != render::tab_bar_status_widths(&snapshot, &self.config, session)
@@ -1795,6 +1838,7 @@ impl ClientShellState {
         }
         self.snapshot = Some(snapshot);
         self.reconcile_pending_workspace_highlight();
+        self.reconcile_workspace_pin();
         let pending_surface = self.pending_pane_surface.take();
         if let Some(surface) = pending_surface {
             let matching = self.snapshot.as_ref().is_some_and(|snapshot| {
@@ -2109,6 +2153,24 @@ impl ClientShellState {
     /// The session the session pill shows: this process's session on Local,
     /// else the saved machine's session, else `default`.
     pub(super) fn active_session(&self) -> &str {
+        if self.config.apollo_ui {
+            let hostname = self
+                .config
+                .tab_look
+                .titles
+                .as_deref()
+                .and_then(|t| t.hostname.as_deref());
+            if let Some(host) = hostname.filter(|_| {
+                self.endpoint_status(&self.active_endpoint_id) == Some(ClientEndpointStatus::Online)
+            }) {
+                return host;
+            }
+            return if self.panes_are_local() {
+                &self.local_host
+            } else {
+                "Remote"
+            };
+        }
         if self.active_endpoint_id.is_local() {
             return &self.session_name;
         }

@@ -226,7 +226,7 @@ class RepositoryWikiTest(unittest.TestCase):
         for page in ("Install.md", "Install-zh-CN.md"):
             text = self.read(page)
             for token in ("apollo-server --version", "apollo-server --session NAME server", "apollo --session NAME server stop",
-                          "herdr --session NAME server", "apollo session list --json", "session.json", "session-history.json", "v3"):
+                          "apollo --session NAME server", "apollo session list --json", "session.json", "session-history.json", "v3"):
                 self.assertIn(token, text, page)
             self.assertLess(text.index("shasum -a 256 -c SHA256SUMS"), text.index("unzip "), page)
         for page in ("Usage.md", "Usage-zh-CN.md", "Remote.md", "Remote-zh-CN.md"):
@@ -236,12 +236,12 @@ class RepositoryWikiTest(unittest.TestCase):
         # Remove just the operative clause, leaving the commands and headings intact.
         clauses = (
             ("attaches to a compatible listener first", "已有服务兼容，就会优先连接"),
-            ("Only a missing sibling falls back", "只有该文件不存在时才会尝试"),
-            ("never deploys", "不会部署"),
+            ("A missing sibling is an error", "缺少该文件时会报错"),
+            ("never uploads or installs Apollo", "不会上传或安装 Apollo"),
             ("ends the named session’s panes and live processes", "终止指定会话的窗格及其活动进程"),
             ("don’t remove sockets or overwrite running executables", "不要删除套接字或覆盖运行中的程序"),
             ("Back up `session.json`", "备份到会话外的私有目录"),
-            ("previous matching pair or explicitly start stock", "切回上一对匹配的程序，或用"),
+            ("previous matching pair", "切回上一对匹配的程序"),
             ("restore the matching backed-up snapshot and history while the listener is stopped", "在服务停止时还原配套的快照和历史备份"),
         )
         with tempfile.TemporaryDirectory() as temp:

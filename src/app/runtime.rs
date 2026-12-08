@@ -59,7 +59,7 @@ impl App {
     pub(crate) fn expire_metadata_at(&mut self, deadline: Instant, now: Instant) {
         let previous_toast = self.state.toast.clone();
         for update in self.state.expire_agent_metadata_at(deadline, now) {
-            self.refresh_new_herdr_toast_context_for_update(&update, &previous_toast);
+            self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
             self.emit_pane_state_update(&update);
         }
         let (panes, workspaces) = self.state.expire_metadata_tokens(now);
@@ -70,6 +70,24 @@ impl App {
             self.emit_workspace_token_updated(ws_idx);
         }
         self.sync_agent_metadata_deadline();
+    }
+
+    pub(crate) fn reconcile_due_managed_agents(&mut self, now: Instant) -> bool {
+        if self
+            .state
+            .next_managed_agent_deadline()
+            .is_none_or(|deadline| now < deadline)
+        {
+            return false;
+        }
+        let (changed_panes, any_changed) = self.state.reconcile_due_managed_agents(now);
+        if any_changed {
+            self.schedule_session_save();
+        }
+        for (ws_idx, pane_id) in changed_panes {
+            self.emit_pane_updated(ws_idx, pane_id);
+        }
+        any_changed
     }
 
     pub(crate) fn can_render_now(&self, now: Instant) -> bool {
@@ -115,7 +133,7 @@ impl App {
         }
 
         let update_tx = self.event_tx.clone();
-        if let Err(err) = crate::thread_spawn::spawn_named("herdr-update-check", move || {
+        if let Err(err) = crate::thread_spawn::spawn_named("apollo-update-check", move || {
             crate::update::auto_update(update_tx)
         }) {
             tracing::warn!(err = %err, "failed to spawn update check thread");
@@ -126,7 +144,8 @@ impl App {
         if !background_update_check_enabled(
             self.policy.background_updates,
             self.update_manifest_check_enabled,
-        ) {
+        ) || !crate::detect::manifest_update::catalog_configured()
+        {
             self.next_agent_manifest_update_check = None;
             return;
         }
@@ -134,7 +153,7 @@ impl App {
         self.next_agent_manifest_update_check = Some(Instant::now() + AUTO_UPDATE_CHECK_INTERVAL);
 
         let manifest_update_tx = self.event_tx.clone();
-        if let Err(err) = crate::thread_spawn::spawn_named("herdr-manifest-check", move || {
+        if let Err(err) = crate::thread_spawn::spawn_named("apollo-manifest-check", move || {
             crate::detect::manifest_update::auto_update(manifest_update_tx)
         }) {
             tracing::warn!(err = %err, "failed to spawn agent manifest check thread");

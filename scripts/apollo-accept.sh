@@ -1,11 +1,11 @@
 #!/bin/bash
-# End-to-end acceptance: an apollo client against a stock herdr server.
+# End-to-end acceptance: an apollo client against its apollo-server companion.
 #
-#   scripts/apollo-accept.sh <apollo> [stock=/opt/homebrew/bin/herdr]
+#   scripts/apollo-accept.sh <apollo>
 #       [--local-only | --remote-only] [--apollo-server PATH]
 #
 # Everything runs under one fresh root $T (see apollo-env.sh): the inner
-# env (HOME, XDG_*, HERDR_CONFIG_PATH, sockets), an isolated tmux server at
+# env (HOME, XDG_*, APOLLO_CONFIG_PATH, sockets), an isolated tmux server at
 # $T/tmux.sock, a fake `ssh` and a fake remote HOME. The outer HOME is a
 # sentinel at $T/outer-home; step 6 checks nothing touched it. The script
 # reads nothing outside $T but the binaries it runs.
@@ -20,7 +20,7 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 . "$HERE/apollo-env.sh"
 
 usage() {
-    echo "usage: $(basename "$0") <apollo> [stock-herdr] [--local-only|--remote-only] [--apollo-server PATH]" >&2
+    echo "usage: $(basename "$0") <apollo> [--local-only|--remote-only] [--apollo-server PATH]" >&2
     exit 2
 }
 die() {
@@ -29,7 +29,6 @@ die() {
 }
 
 APOLLO=
-STOCK=
 COMPANION=
 MODE=all
 while [ "$#" -gt 0 ]; do
@@ -48,8 +47,6 @@ while [ "$#" -gt 0 ]; do
         *)
             if [ -z "$APOLLO" ]; then
                 APOLLO=$arg
-            elif [ -z "$STOCK" ]; then
-                STOCK=$arg
             else
                 usage
             fi
@@ -57,16 +54,17 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ -n "$APOLLO" ] || usage
-STOCK=${STOCK:-${APOLLO_STOCK_HERDR:-/opt/homebrew/bin/herdr}}
 if [ -n "$COMPANION" ]; then
     [ -x "$COMPANION" ] && [ -f "$COMPANION" ] || die "companion is not executable: $COMPANION"
     COMPANION=$(cd "$(dirname "$COMPANION")" && pwd -P)/$(basename "$COMPANION")
-    [ -n "$PYTHON_BIN" ] || die 'python3 is required for the cold-restart test'
 fi
 [ -x "$APOLLO" ] || die "not executable: $APOLLO"
-[ -x "$STOCK" ] || die "not executable: $STOCK"
 APOLLO=$(cd "$(dirname "$APOLLO")" && pwd -P)/$(basename "$APOLLO")
-STOCK_REAL=$(cd "$(dirname "$STOCK")" && pwd -P)/$(basename "$STOCK")
+if [ -z "$COMPANION" ]; then
+    COMPANION="$(dirname "$APOLLO")/apollo-server"
+    [ -x "$COMPANION" ] && [ -f "$COMPANION" ] || die "companion is not executable: $COMPANION"
+fi
+[ -n "$PYTHON_BIN" ] || die "python3 not found"
 FIXTURE="$HERE/../tests/fixtures/apollo_full.toml"
 [ -f "$FIXTURE" ] || die "missing fixture: $FIXTURE"
 [ -n "$TMUX_BIN" ] || die "tmux not found"
@@ -82,39 +80,34 @@ runs() { [ "$MODE" = all ] || [ "$MODE" = "$1" ]; }
 
 # --- step 0: outer sentinel and launchd baseline ----------------------------
 apollo_env_init
-LAUNCHD0=$(launchd_herdr_jobs)
+LAUNCHD0=$(launchd_apollo_jobs)
 LAUNCHD_STATUS=$?
 if [ "$LAUNCHD_STATUS" = 3 ]; then
     LAUNCHD_NOTE="launchd=n/a"
 else
-    LAUNCHD_NOTE="launchd herdr jobs=$(printf '%s' "$LAUNCHD0" | grep -c . || true)"
+    LAUNCHD_NOTE="launchd apollo jobs=$(printf '%s' "$LAUNCHD0" | grep -c . || true)"
 fi
 ok 0 "sentinel HOME=$OUTER_HOME config.toml=${SENTINEL_SHA:0:12} mtime=$SENTINEL_MTIME; $LAUNCHD_NOTE"
-
-if [ -n "$COMPANION" ]; then
-    if "$PYTHON_BIN" -I "$HERE/apollo-cold-accept.py" "$T" "$STOCK_REAL" "$APOLLO" "$COMPANION" 2> >(sanitize >&2); then
-        ok cold 'stock control and companion passed the independent restart checks'
-    else
-        not_ok cold 'stock/companion restart comparison failed'
-    fi
-fi
 
 # --- fixture world under $T ------------------------------------------------
 RHOME="$T/rhome"
 for d in "$T/fakebin" "$T/rbin" "$T/work" "$T/demo" "$T/repo/src" \
-    "$RHOME/.config/herdr" "$RHOME/.local/state" "$RHOME/.local/share" \
+    "$RHOME/.config/apollo" "$RHOME/.config/apollo-dev" "$RHOME/.local/state" "$RHOME/.local/share" \
     "$RHOME/.cache" "$RHOME/run" "$RHOME/tmp"; do
     guard_dir "$d"
 done
 chmod 700 "$RHOME/run"
-for f in "$AE_CONFIG" "$RHOME/.config/herdr/config.toml" "$AE_HOME/.profile" \
-    "$RHOME/.profile" "$T/demo/osc8.sh" "$T/demo/notes.txt" "$T/bin/isolated" \
-    "$T/fakebin/ssh" "$T/bin/herdr" "$T/rbin/herdr" "$T/host.bytes"; do
+for f in "$AE_CONFIG" "$RHOME/.config/apollo/config.toml" "$RHOME/.config/apollo-dev/config.toml" \
+    "$AE_HOME/.profile" "$RHOME/.profile" "$T/demo/osc8.sh" "$T/demo/notes.txt" "$T/bin/isolated" \
+    "$T/fakebin/ssh" "$T/bin/apollo" "$T/bin/apollo-server" \
+    "$T/rbin/apollo" "$T/rbin/apollo-server" "$T/host.bytes"; do
     guard_path "$f"
 done
 export PATH="$T/fakebin:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-ln -s "$STOCK_REAL" "$T/bin/herdr"
-ln -s "$STOCK_REAL" "$T/rbin/herdr"
+ln -s "$APOLLO" "$T/bin/apollo"
+ln -s "$COMPANION" "$T/bin/apollo-server"
+ln -s "$APOLLO" "$T/rbin/apollo"
+ln -s "$COMPANION" "$T/rbin/apollo-server"
 
 {
     echo "onboarding = false"
@@ -122,7 +115,8 @@ ln -s "$STOCK_REAL" "$T/rbin/herdr"
     # Plain ssh: a managed config would place control sockets in /tmp/hssh-*.
     printf '\n[remote]\nmanage_ssh_config = false\n'
 } >"$AE_CONFIG"
-echo "onboarding = false" >"$RHOME/.config/herdr/config.toml"
+echo "onboarding = false" >"$RHOME/.config/apollo/config.toml"
+echo "onboarding = false" >"$RHOME/.config/apollo-dev/config.toml"
 # A fixed prompt keeps host and user names off every screen.
 echo "PS1='\$ '" >"$AE_HOME/.profile"
 echo "PS1='\$ '" >"$RHOME/.profile"
@@ -170,7 +164,7 @@ chmod 755 "$T/bin/isolated"
 
 # The fake ssh: drops options up to the host, then runs the remote command
 # with /bin/sh -c in the fake remote HOME, its own XDG dirs and state, and
-# PATH=$T/rbin first. No HERDR_* var crosses over.
+# PATH=$T/rbin first. No APOLLO_* var crosses over.
 cat >"$T/fakebin/ssh" <<EOF
 #!/bin/sh
 query=
@@ -213,9 +207,10 @@ remote_env_run() {
 # which then signals only the pids recorded at spawn time.
 # shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
 stop_servers() {
-    [ -S "$RHOME/.config/herdr/herdr.sock" ] &&
-        remote_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
-    [ -S "$AE_SOCKET" ] && apollo_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
+    if [ -S "$RHOME/.config/apollo/apollo.sock" ] || [ -S "$RHOME/.config/apollo-dev/apollo.sock" ]; then
+        remote_env_run "$APOLLO" server stop >/dev/null 2>&1
+    fi
+    [ -S "$AE_SOCKET" ] && apollo_env_run "$APOLLO" server stop >/dev/null 2>&1
 }
 APOLLO_ENV_STOP_HOOK=stop_servers
 
@@ -230,7 +225,7 @@ cap() { tm capture-pane -p -e -t "$SESSION:$1" 2>/dev/null | sed $'s/\e\\[[0-9;:
 wait_for() {
     local deadline=$(($(date +%s) + $3))
     while [ "$(date +%s)" -le "$deadline" ]; do
-        cap "$1" | grep -Eq -- "$2" && return 0
+        grep -Eq -- "$2" <<<"$(cap "$1")" && return 0
         sleep 0.1
     done
     return 1
@@ -273,20 +268,20 @@ tm new-session -d -s "$SESSION" -n idle -x 160 -y 40 "/bin/sh -c 'while :; do sl
 apollo_record_pid "$(tm display-message -p -t "$SESSION:idle" '#{pid}' 2>/dev/null)"
 tm set-option -g -t "$SESSION" history-limit 2000 >/dev/null 2>&1
 
-# --- step 1: stock server on the isolated root -------------------------------
-(cd "$T/work" && exec "$T/bin/isolated" "$STOCK_REAL" server) \
+# --- step 1: companion server on the isolated root --------------------------
+(cd "$T/work" && exec "$T/bin/isolated" "$COMPANION" server) \
     </dev/null >"$T/server.out" 2>&1 &
 SERVER_PID=$!
 apollo_record_pid "$SERVER_PID"
-CLIENT_SOCK="$AE_RUNTIME_DIR/herdr-client.sock"
+CLIENT_SOCK="$AE_RUNTIME_DIR/apollo-client.sock"
 for _ in $(seq 1 100); do
     [ -S "$CLIENT_SOCK" ] && break
     sleep 0.1
 done
 if [ -S "$CLIENT_SOCK" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
-    ok 1 "stock $("$STOCK_REAL" --version) server pid=$SERVER_PID socket=$CLIENT_SOCK"
+    ok 1 "companion $("$COMPANION" --version) server pid=$SERVER_PID socket=$CLIENT_SOCK"
 else
-    not_ok 1 "stock server did not come up: $(tr '\n' ' ' <"$T/server.out" | cut -c1-200)"
+    not_ok 1 "companion server did not come up: $(tr '\n' ' ' <"$T/server.out" | cut -c1-200)"
     exit 1
 fi
 
@@ -304,7 +299,7 @@ dismiss_keyboard_overlay() {
     return 1
 }
 
-# Both isolated configs use the stock ctrl+b prefix.
+# Both isolated configs use the default ctrl+b prefix.
 check_keyboard_menu() {
     local win=$1 spec marker
     tm send-keys -t "$SESSION:$win" C-b F10
@@ -342,7 +337,7 @@ check_keyboard_menu() {
 
 check_palette_rename() {
     local win=$1 run=$2 workspace label="palette-$1"
-    workspace=$(set -o pipefail; "$run" "$STOCK_REAL" workspace list | "$PYTHON_BIN" -I -c '
+    workspace=$(set -o pipefail; "$run" "$APOLLO" workspace list | "$PYTHON_BIN" -I -c '
 import json, sys
 (focused,) = [w["workspace_id"] for w in json.load(sys.stdin)["result"]["workspaces"] if w["focused"]]
 print(focused)
@@ -369,16 +364,16 @@ print(focused)
     tm send-keys -t "$SESSION:$win" Enter
     local deadline=$(($(date +%s) + 5))
     while [ "$(date +%s)" -le "$deadline" ]; do
-        if (set -o pipefail; "$run" "$STOCK_REAL" workspace get "$workspace" | "$PYTHON_BIN" -I -c '
+        if (set -o pipefail; "$run" "$APOLLO" workspace get "$workspace" | "$PYTHON_BIN" -I -c '
 import json, sys
 w = json.load(sys.stdin)["result"]["workspace"]
 sys.exit((w["workspace_id"], w["label"], w["focused"]) != (sys.argv[1], sys.argv[2], True))
 ' "$workspace" "$label"); then
-            ok palette "$win: mixed-case search opened workspace rename and stock confirmed the exact focused target"; return
+            ok palette "$win: mixed-case search opened workspace rename and server confirmed the exact focused target"; return
         fi
         sleep 0.1
     done
-    not_ok palette "$win: stock did not confirm the requested rename of $workspace"
+    not_ok palette "$win: server did not confirm the requested rename of $workspace"
 }
 
 # Put a known URL immediately above the shell prompt. Split its literal so
@@ -403,12 +398,24 @@ check_keyboard_link() {
 }
 
 # At the right edge, trailing padding is absent from a plain tmux capture.
+# Measure the left side in display columns so UTF-8 ellipsis in long hostnames
+# never skews the divider coordinate on BSD awk.
 display_state() {
     local cols
     cols=$(tm display-message -p -t "$SESSION:$1" '#{pane_width}') || return 1
-    (set -o pipefail; cap "$1" | awk -F '│' -v cols="$cols" 'NF == 2 && $2 ~ /^» new +workspaces +(grouped|priority) +menu *$/ {
-        label=$2; sub(/^» new +workspaces +/, "", label); sub(/ +menu *$/, "", label); print cols-length($1) ":" label
-    }')
+    (set -o pipefail; cap "$1" | "$PYTHON_BIN" -I -c '
+import re, sys, unicodedata
+cols = int(sys.argv[1])
+pat = re.compile(r"^» new +workspaces +(grouped|priority) +menu *$")
+def width(s):
+    return sum(0 if unicodedata.combining(c) else (2 if unicodedata.east_asian_width(c) in ("W", "F") else 1) for c in s)
+for line in sys.stdin:
+    parts = line.rstrip("\r\n").split("│")
+    if len(parts) == 2:
+        m = pat.match(parts[1])
+        if m:
+            print(f"{cols - width(parts[0])}:{m.group(1)}")
+' "$cols")
 }
 
 check_keyboard_display() {
@@ -466,38 +473,6 @@ if runs local; then
     check_keyboard_link local
     check_palette_rename local apollo_env_run
     close_window local
-
-    # --- latency: start to first tab row, same server -----------------------
-    first_row_ms() {
-        local t0 t1
-        t0=$(now_ms)
-        window lat "$1" || return 1
-        while :; do
-            cap lat | grep -Eq -- "$TAB_ROW_RE" && break
-            [ $(($(now_ms) - t0)) -gt 20000 ] && { close_window lat; return 1; }
-        done
-        t1=$(now_ms)
-        close_window lat
-        echo $((t1 - t0))
-    }
-    median3() { printf '%s\n' "$@" | sort -n | sed -n 2p; }
-    a1=$(first_row_ms "$APOLLO") a2=$(first_row_ms "$APOLLO") a3=$(first_row_ms "$APOLLO")
-    s1=$(first_row_ms "$STOCK_REAL") s2=$(first_row_ms "$STOCK_REAL") s3=$(first_row_ms "$STOCK_REAL")
-    if [ -n "$a1" ] && [ -n "$a2" ] && [ -n "$a3" ] && [ -n "$s1" ] && [ -n "$s2" ] && [ -n "$s3" ]; then
-        A=$(median3 "$a1" "$a2" "$a3")
-        S=$(median3 "$s1" "$s2" "$s3")
-        echo "latency apollo=${A} stock=${S} (median of 3; apollo $a1/$a2/$a3, stock $s1/$s2/$s3)"
-        # The gate compares like with like: a debug apollo against a release
-        # herdr is only reported (an unoptimized build starts slower).
-        if [ "$((A * 2))" -gt "$((S * 3 + 200))" ]; then
-            case "$APOLLO" in
-                */debug/apollo | */debug/apollo.exe) echo "note latency: debug apollo vs release herdr; not gated" ;;
-                *) not_ok latency "apollo ${A}ms > 1.5x stock ${S}ms + 100ms" ;;
-            esac
-        fi
-    else
-        not_ok latency "a client drew no tab row within 20s"
-    fi
 fi
 
 # --- step 3: apollo --remote through the fake ssh ----------------------------
@@ -545,7 +520,7 @@ if runs local; then
         shown=
         unseen=
         for text in linked plain.example/x notes.txt src/a.rs; do
-            if cap record | grep -v -e 'echo ' -e '&& sh osc8' | grep -qF -- "$text"; then
+            if grep -qF -- "$text" <<<"$(cap record | grep -v -e 'echo ' -e '&& sh osc8')"; then
                 shown="$shown $text"
             else
                 unseen="$unseen $text"
@@ -578,31 +553,16 @@ if runs local; then
     close_window record
 fi
 
-# --- step 5: stock reads the same file ---------------------------------------
+# --- step 5: apollo config check accepts the full fixture --------------------
 if runs local; then
-    want=$'config: issues found\nunknown config section [apollo]; ignoring section'
-    got=$("$T/bin/isolated" "$STOCK_REAL" config check)
+    want='config: ok'
+    got=$("$T/bin/isolated" "$APOLLO" config check)
     code=$?
-    if [ "$got" = "$want" ] && [ "$code" = 1 ]; then
-        ok 5 "stock config check exit=1: $(echo "$got" | tr '\n' '|')"
+    if [ "$got" = "$want" ] && [ "$code" = 0 ]; then
+        ok 5 "apollo config check exit=0: $got"
     else
-        not_ok 5 "stock config check exit=$code: $(echo "$got" | tr '\n' '|' | cut -c1-300)"
+        not_ok 5 "apollo config check exit=$code: $(echo "$got" | tr '\n' '|' | cut -c1-300)"
     fi
-    # [ui] tab_bar_position = "bottom" (default top) still applies in stock.
-    window stockui "$STOCK_REAL"
-    if wait_for stockui "$TAB_ROW_RE" 20; then
-        rows=$(cap stockui | grep -nE "$TAB_ROW_RE" | cut -d: -f1 | tr '\n' ' ')
-        total=$(cap stockui | wc -l | tr -d ' ')
-        last=$(cap stockui | grep -nE "$TAB_ROW_RE" | tail -n1 | cut -d: -f1)
-        if [ "$last" -ge $((total - 1)) ] && ! cap stockui | head -n1 | grep -Eq "$TAB_ROW_RE"; then
-            ok 5 "stock applies [ui] with [apollo] present: tab row on line ${rows% }/$total (bottom)"
-        else
-            not_ok 5 "stock tab row on line(s) ${rows% } of $total; [ui] bottom not applied"
-        fi
-    else
-        not_ok 5 "stock client drew no tab row: $(screen_tail stockui)"
-    fi
-    close_window stockui
 fi
 
 # The server reply and the client frame arrive independently. Check the two
@@ -622,7 +582,7 @@ reorder_frame_matches() {
 wait_reorder() {
     local run=$1 order=$2 deadline=$(($(date +%s) + 5)) ok_frame=0
     while [ "$(date +%s)" -le "$deadline" ]; do
-        if "$run" "$STOCK_REAL" workspace list | "$PYTHON_BIN" -I -c '
+        if "$run" "$APOLLO" workspace list | "$PYTHON_BIN" -I -c '
 import json, sys
 rows = json.load(sys.stdin)["result"]["workspaces"]
 labels = [w["label"] for w in rows if w["label"] in ("order-A", "order-B")]
@@ -635,7 +595,7 @@ sys.exit(labels != sys.argv[1].split(",") or focus != ["order-B"])
                 sleep 0.1
             done
             tm send-keys -t "$SESSION:reorder" Escape
-            wait_for reorder '│ Work notes' 5 || true
+            wait_for reorder '│ Agents' 5 || true
             [ "$ok_frame" -eq 1 ] && return 0
             return 1
         fi
@@ -652,7 +612,7 @@ check_keyboard_reorder() {
         not_ok reorder "$kind: no shell frame"; close_window reorder; return
     fi
     for a in A B; do
-        "$run" "$STOCK_REAL" workspace create --label "order-$a" --cwd "$T/work" --focus >/dev/null ||
+        "$run" "$APOLLO" workspace create --label "order-$a" --cwd "$T/work" --focus >/dev/null ||
             { not_ok reorder "$kind: workspace fixture creation failed"; close_window reorder; return; }
     done
     if ! wait_reorder "$run" order-A,order-B; then
@@ -674,7 +634,7 @@ check_presented_navigator() {
     shift 2
     window nav "$APOLLO" "$@" || { not_ok navigator "$kind: attach failed"; return; }
     wait_for nav 'spaces' 40 || { not_ok navigator "$kind: no attached frame"; close_window nav; return; }
-    dest=$(set -o pipefail; "$run" "$STOCK_REAL" tab create --label nav-destination --no-focus |
+    dest=$(set -o pipefail; "$run" "$APOLLO" tab create --label nav-destination --no-focus |
         "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') ||
         { not_ok navigator "$kind: destination tab creation failed"; close_window nav; return; }
     tm send-keys -t "$SESSION:nav" C-b g
@@ -686,7 +646,7 @@ check_presented_navigator() {
     fi
     tm send-keys -t "$SESSION:nav" Enter
     if round_trip nav nav-focus-ok >/dev/null &&
-        "$run" "$STOCK_REAL" pane wait-output "$dest" --source visible --regex '(?m)^nav-focus-ok[ \t]*\r?$' --timeout 5000 >/dev/null; then
+        "$run" "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^nav-focus-ok[ \t]*\r?$' --timeout 5000 >/dev/null; then
         ok navigator "$kind: fresh Enter focused the presented pane and input reached it"
     else
         not_ok navigator "$kind: selected pane did not receive focus and input"
@@ -695,7 +655,7 @@ check_presented_navigator() {
 }
 
 tree_agent_names() {
-    (set -o pipefail; "$1" "$STOCK_REAL" agent list | "$PYTHON_BIN" -I -c '
+    (set -o pipefail; "$1" "$APOLLO" agent list | "$PYTHON_BIN" -I -c '
 import json,sys
 print(sorted((a["pane_id"],a.get("name")) for a in json.load(sys.stdin)["result"]["agents"]))')
 }
@@ -705,7 +665,7 @@ check_tree_agent_rename() {
     if [ "$kind" = remote ]; then
         before_local=$(tree_agent_names apollo_env_run) && before_remote=$(tree_agent_names "$run") || return 1
         tm send-keys -t "$SESSION:tree" r && wait_for tree 'verified Local' 5 || return 1
-        ! cap tree | grep -q 'esc cancel' || return 1
+        ! grep -q 'esc cancel' <<<"$(cap tree)" || return 1
         [ "$(tree_agent_names apollo_env_run)" = "$before_local" ] && [ "$(tree_agent_names "$run")" = "$before_remote" ] || return 1
         ok rename 'remote: tree r explained why rename was unavailable and neither server changed'
     else
@@ -717,7 +677,7 @@ check_tree_agent_rename() {
             tm send-keys -t "$SESSION:tree" Enter || return 1
             label=${name:-pi}
             wait_for tree-observer "│.* $label +! blocked[[:space:]]*$" 8 || return 1
-            (set -o pipefail; "$run" "$STOCK_REAL" agent get "$child" | "$PYTHON_BIN" -I -c '
+            (set -o pipefail; "$run" "$APOLLO" agent get "$child" | "$PYTHON_BIN" -I -c '
 import json,sys
 a=json.load(sys.stdin)["result"]["agent"]
 sys.exit((a["pane_id"],a.get("name"),a["focused"]) != (sys.argv[1],sys.argv[2] or None,False))' "$child" "$name") || return 1
@@ -726,7 +686,7 @@ sys.exit((a["pane_id"],a.get("name"),a["focused"]) != (sys.argv[1],sys.argv[2] o
                     tm send-keys -t "$SESSION:tree" Down && wait_for tree "│>.* $label +blocked" 5 || return 1
             fi
         done
-        ok rename 'local: tree r renamed and cleared the nonfocused pane; stock and a second client agreed'
+        ok rename 'local: tree r renamed and cleared the nonfocused pane; server and a second client agreed'
     fi
 }
 
@@ -742,11 +702,11 @@ check_tree_close_preview() {
     tm send-keys -t "$SESSION:tree" Enter || return 1
     deadline=$(($(date +%s)+5))
     while [ "$(date +%s)" -le "$deadline" ]; do
-        if (set -o pipefail; "$run" "$STOCK_REAL" workspace list | "$PYTHON_BIN" -I -c '
+        if (set -o pipefail; "$run" "$APOLLO" workspace list | "$PYTHON_BIN" -I -c '
 import json,sys
 ws={w["workspace_id"]: (w["label"],w["focused"]) for w in json.load(sys.stdin)["result"]["workspaces"]}
 sys.exit(ws.get(sys.argv[1]) != ("tree-alpha",True) or sys.argv[2] in ws)' "$workspace" "$other"); then
-            ok tree "$kind: D confirmed and closed only the displayed disposable workspace; stock kept the original focus"
+            ok tree "$kind: D confirmed and closed only the displayed disposable workspace; server kept the original focus"
             return 0
         fi
         sleep 0.1
@@ -759,15 +719,15 @@ check_workspace_tree() {
     shift 2
     window tree "$APOLLO" "$@" || { not_ok tree "$kind: attach failed"; return; }
     wait_for tree "$TAB_ROW_RE" 40 || { not_ok tree "$kind: no attached terminal"; close_window tree; return; }
-    workspace=$(set -o pipefail; "$run" "$STOCK_REAL" workspace create --label tree-alpha --cwd "$T/work" --focus |
+    workspace=$(set -o pipefail; "$run" "$APOLLO" workspace create --label tree-alpha --cwd "$T/work" --focus |
         "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["workspace"]["workspace_id"])') || { not_ok tree "$kind: first workspace fixture failed"; close_window tree; return; }
-    child=$(set -o pipefail; "$run" "$STOCK_REAL" tab create --workspace "$workspace" --label inspect --no-focus |
+    child=$(set -o pipefail; "$run" "$APOLLO" tab create --workspace "$workspace" --label inspect --no-focus |
         "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') || { not_ok tree "$kind: child pane fixture failed"; close_window tree; return; }
-    if ! "$run" "$STOCK_REAL" pane report-agent "$child" --source test --agent pi --state blocked >/dev/null ||
-        ! "$run" "$STOCK_REAL" agent rename "$child" ink-agent >/dev/null; then
+    if ! "$run" "$APOLLO" pane report-agent "$child" --source test --agent pi --state blocked >/dev/null ||
+        ! "$run" "$APOLLO" agent rename "$child" ink-agent >/dev/null; then
         not_ok tree "$kind: agent fixture failed"; close_window tree; return
     fi
-    other=$(set -o pipefail; "$run" "$STOCK_REAL" workspace create --label tree-beta --cwd "$T/work" --no-focus |
+    other=$(set -o pipefail; "$run" "$APOLLO" workspace create --label tree-beta --cwd "$T/work" --no-focus |
         "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["workspace"]["workspace_id"])') || { not_ok tree "$kind: second workspace fixture failed"; close_window tree; return; }
     if ! wait_for tree 'ink-agent' 10; then
         not_ok tree "$kind: agent did not appear in sidebar index"; close_window tree; return
@@ -785,19 +745,19 @@ check_workspace_tree() {
         not_ok tree "$kind: agent not between its workspace and the next workspace"; close_window tree; return
     fi
     tm send-keys -t "$SESSION:tree" Left
-    if ! wait_for tree 'tree-alpha.*1·blocked' 5 || cap tree | grep -q 'ink-agent'; then
+    if ! wait_for tree 'tree-alpha.*1·blocked' 5 || grep -q 'ink-agent' <<<"$(cap tree)"; then
         not_ok tree "$kind: folding did not hide the agent and preserve its urgency"; close_window tree; return
     fi
     tm send-keys -t "$SESSION:tree" Right; wait_for tree 'ink-agent.*blocked' 5 || { not_ok tree "$kind: agent not restored after unfold"; close_window tree; return; }
     tm send-keys -t "$SESSION:tree" Down; wait_for tree '│>.*ink-agent' 5 || { not_ok tree "$kind: child was not visibly selected"; close_window tree; return; }
     if ! check_tree_agent_rename "$kind" "$run" "$child"; then
-        not_ok rename "$kind: selected agent rename did not meet the stock and client checks"; close_window tree-observer; close_window tree; return
+        not_ok rename "$kind: selected agent rename did not meet the server and client checks"; close_window tree-observer; close_window tree; return
     fi
     if [ "$kind" = local ]; then close_window tree-observer; agent_label=pi; else agent_label=ink-agent; fi
     tm send-keys -t "$SESSION:tree" C-b w; wait_for tree '│>.*tree-alpha' 5 || { not_ok tree "$kind: selector did not reopen after rename"; close_window tree; return; }
     tm send-keys -t "$SESSION:tree" Down; wait_for tree "│>.* $agent_label +blocked" 5 || { not_ok tree "$kind: child was not reselected after rename"; close_window tree; return; }
     tm send-keys -t "$SESSION:tree" Enter
-    if round_trip tree "$marker" >/dev/null && "$run" "$STOCK_REAL" pane wait-output "$child" --source visible --regex "(?m)^${marker}[ \t]*\r?$" --timeout 5000 >/dev/null; then
+    if round_trip tree "$marker" >/dev/null && "$run" "$APOLLO" pane wait-output "$child" --source visible --regex "(?m)^${marker}[ \t]*\r?$" --timeout 5000 >/dev/null; then
         ok tree "$kind: folded branch kept blocked count and Enter sent input to the exact child pane"
     else
         not_ok tree "$kind: input did not reach the selected child"; close_window tree; return
@@ -808,18 +768,18 @@ check_workspace_tree() {
     tm send-keys -t "$SESSION:tree" C-c; tm send-keys -t "$SESSION:tree" -l 'beta-edited'; tm send-keys -t "$SESSION:tree" Enter
     deadline=$(($(date +%s)+5))
     while [ "$(date +%s)" -le "$deadline" ]; do
-        if (set -o pipefail; "$run" "$STOCK_REAL" workspace list | "$PYTHON_BIN" -I -c '
+        if (set -o pipefail; "$run" "$APOLLO" workspace list | "$PYTHON_BIN" -I -c '
 import json,sys
 ws = {w["workspace_id"]: (w["label"],w["focused"]) for w in json.load(sys.stdin)["result"]["workspaces"]}
 sys.exit(ws.get(sys.argv[1]) != ("tree-alpha",True) or ws.get(sys.argv[2]) != ("beta-edited",False))
 ' "$workspace" "$other"); then
             ok tree "$kind: r renamed only the previewed workspace and left focus on its original workspace"
-            check_tree_close_preview "$kind" "$run" "$workspace" "$other" || not_ok close "$kind: wrong workspace confirmation or stock retained the wrong workspace"
+            check_tree_close_preview "$kind" "$run" "$workspace" "$other" || not_ok close "$kind: wrong workspace confirmation or server retained the wrong workspace"
             close_window tree; return
         fi
         sleep 0.1
     done
-    not_ok tree "$kind: stock did not confirm the unfocused workspace rename"; close_window tree
+    not_ok tree "$kind: server did not confirm the unfocused workspace rename"; close_window tree
 }
 
 if runs local; then check_workspace_tree local apollo_env_run; fi
@@ -834,7 +794,7 @@ if runs remote; then check_presented_navigator remote remote_env_run --remote de
 # different catalog directories, so seed both rather than infer the build.
 check_navigator_reselection() {
     local dest
-    dest=$(set -o pipefail; apollo_env_run "$STOCK_REAL" tab create --label nav-local-recover --no-focus |
+    dest=$(set -o pipefail; apollo_env_run "$APOLLO" tab create --label nav-local-recover --no-focus |
         "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') || return 1
     tm send-keys -t "$SESSION:fold" C-b g && wait_for fold ' Go to ' 5 || return 1
     tm send-keys -t "$SESSION:fold" -l '/fold-child'
@@ -846,22 +806,26 @@ check_navigator_reselection() {
     wait_for fold " / nav-local-recover / $dest([[:space:]│]|$)" 5 || { echo 'local pane detail not shown' >&2; return 1; }
     tm send-keys -t "$SESSION:fold" Enter
     round_trip fold nav-reselected >/dev/null &&
-        apollo_env_run "$STOCK_REAL" pane wait-output "$dest" --source visible --regex '(?m)^nav-reselected[ \t]*\r?$' --timeout 5000 >/dev/null
+        apollo_env_run "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^nav-reselected[ \t]*\r?$' --timeout 5000 >/dev/null
 }
 
 check_federated_palette_recent() {
     local dest profile=0123456789abcdef0123456789abcdef
-    dest=$(set -o pipefail; remote_env_run "$STOCK_REAL" workspace create --label recent-handoff --cwd "$T/work" --no-focus |
+    dest=$(set -o pipefail; remote_env_run "$APOLLO" workspace create --label recent-handoff --cwd "$T/work" --no-focus |
         "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') || return 1
-    remote_env_run "$STOCK_REAL" pane report-agent "$dest" --source test --agent pi --state working >/dev/null || return 1
-    remote_env_run "$STOCK_REAL" agent rename "$dest" remote-reviewer >/dev/null || return 1
+    remote_env_run "$APOLLO" pane report-agent "$dest" --source test --agent pi --state working >/dev/null || return 1
+    remote_env_run "$APOLLO" agent rename "$dest" remote-reviewer >/dev/null || return 1
     apollo_env_run "$APOLLO" machine enable "$profile" >/dev/null || return 1
     wait_for fold 'remote-reviewer' 25 || { echo 'remote agent did not appear before opening palette' >&2; return 1; }
     tm send-keys -t "$SESSION:fold" C-b p && wait_for fold 'Command palette' 5 || return 1
     tm send-keys -t "$SESSION:fold" -l 'rEmOtE-rEvIeWeR fOcUs'
-    wait_for fold 'rEmOtE-rEvIeWeR fOcUs' 5 && wait_for fold 'focus agent · remote-reviewer' 5 || { echo 'filtered row was not presented' >&2; return 1; }
+    if ! wait_for fold 'rEmOtE-rEvIeWeR fOcUs' 5 || ! wait_for fold 'focus agent · remote-reviewer' 5; then
+        echo 'filtered row was not presented' >&2; return 1
+    fi
     tm send-keys -t "$SESSION:fold" Enter
-    round_trip fold palette-handoff-confirmed >/dev/null && remote_env_run "$STOCK_REAL" pane wait-output "$dest" --source visible --regex '(?m)^palette-handoff-confirmed[ \t]*\r?$' --timeout 5000 >/dev/null || { echo 'input did not reach the exact remote pane' >&2; return 1; }
+    if ! round_trip fold palette-handoff-confirmed >/dev/null || ! remote_env_run "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^palette-handoff-confirmed[ \t]*\r?$' --timeout 5000 >/dev/null; then
+        echo 'input did not reach the exact remote pane' >&2; return 1
+    fi
     "$PYTHON_BIN" -I - "$AE_STATE_HOME" "$profile" "$dest" <<'PYRECENT' || return 1
 import json, pathlib, sys
 root, profile, target = pathlib.Path(sys.argv[1]), *sys.argv[2:]
@@ -879,17 +843,20 @@ PYRECENT
     close_window fold
     window fold "$APOLLO" || return 1
     # Remote metadata is visible before the restored endpoint accepts pane input.
-    wait_for fold '│▎ 󰏿 remote-reviewer +● working *$' 30 &&
-        round_trip fold palette-restart-ready >/dev/null &&
-        remote_env_run "$STOCK_REAL" pane wait-output "$dest" --source visible --regex '(?m)^palette-restart-ready[ \t]*\r?$' --timeout 5000 >/dev/null ||
-        { echo 'new client did not restore input to the original remote pane' >&2; return 1; }
-    tm send-keys -t "$SESSION:fold" C-b p && wait_for fold 'Command palette' 5 || { echo 'palette did not open on the restored endpoint' >&2; return 1; }
+    if ! wait_for fold '│▎ 󰏿 remote-reviewer +● working *$' 30 ||
+        ! round_trip fold palette-restart-ready >/dev/null ||
+        ! remote_env_run "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^palette-restart-ready[ \t]*\r?$' --timeout 5000 >/dev/null; then
+        echo 'new client did not restore input to the original remote pane' >&2; return 1
+    fi
+    if ! tm send-keys -t "$SESSION:fold" C-b p || ! wait_for fold 'Command palette' 5; then
+        echo 'palette did not open on the restored endpoint' >&2; return 1
+    fi
     wait_for fold 'Recent · focus agent · remote-reviewer' 5 || { echo 'open palette did not show the persisted remote recent' >&2; return 1; }
 }
 
 check_keyboard_machine_fold() {
     local appdir catalog marker deadline actual want fold_pane total summary
-    for appdir in herdr herdr-dev; do
+    for appdir in apollo apollo-dev; do
         catalog="$AE_STATE_HOME/$appdir/client/endpoints.json"
         guard_path "$catalog"
         [ ! -e "$catalog" ] || { not_ok machine 'unexpected pre-existing fixture catalog'; return; }
@@ -897,15 +864,17 @@ check_keyboard_machine_fold() {
 {"version":1,"ssh":[{"id":"0123456789abcdef0123456789abcdef","label":"Demo online","target":"demo-host","session":"default","enabled":true},{"id":"fedcba9876543210fedcba9876543210","label":"Lab off","target":"offline-host","session":"default","enabled":false}]}
 CATALOG
     done
-    fold_pane=$(set -o pipefail; remote_env_run "$STOCK_REAL" workspace create --label fold-child --cwd "$T/work" --no-focus |
+    fold_pane=$(set -o pipefail; remote_env_run "$APOLLO" workspace create --label fold-child --cwd "$T/work" --no-focus |
         "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') || { not_ok machine 'could not seed remote child'; return; }
-    remote_env_run "$STOCK_REAL" pane report-agent "$fold_pane" --source test --agent pi --state blocked >/dev/null &&
-        remote_env_run "$STOCK_REAL" agent rename "$fold_pane" fold-blocker >/dev/null || { not_ok machine 'could not seed remote blocker'; return; }
-    total=$(set -o pipefail; remote_env_run "$STOCK_REAL" agent list | "$PYTHON_BIN" -I -c '
+    if ! remote_env_run "$APOLLO" pane report-agent "$fold_pane" --source test --agent pi --state blocked >/dev/null ||
+        ! remote_env_run "$APOLLO" agent rename "$fold_pane" fold-blocker >/dev/null; then
+        not_ok machine 'could not seed remote blocker'; return
+    fi
+    total=$(set -o pipefail; remote_env_run "$APOLLO" agent list | "$PYTHON_BIN" -I -c '
 import json,sys
 agents=json.load(sys.stdin)["result"]["agents"]
 assert any(a["pane_id"]==sys.argv[1] and a["agent_status"]=="blocked" for a in agents)
-print(len(agents))' "$fold_pane") || { not_ok machine 'stock did not confirm the remote blocker'; return; }
+print(len(agents))' "$fold_pane") || { not_ok machine 'server did not confirm the remote blocker'; return; }
     summary="$total agents · blocked"; [ "$total" -ne 1 ] || summary='1 agent · blocked'
     window fold "$APOLLO" || { not_ok machine 'federated window did not start'; return; }
     if ! wait_for fold 'fold-child' 30; then
@@ -935,9 +904,9 @@ print(len(agents))' "$fold_pane") || { not_ok machine 'stock did not confirm the
                 /▸ Demo online/ { row=NR }
                 row && NR==row+1 && index($NF,summary) { found=1 }
                 END {exit !found}'); then
-                not_ok machine "folded remote header did not report stock totals and urgency: $summary"; close_window fold; return
+                not_ok machine "folded remote header did not report server totals and urgency: $summary"; close_window fold; return
             fi
-            ok machine "folded remote header kept stock totals and urgency: $summary"
+            ok machine "folded remote header kept server totals and urgency: $summary"
         fi
     done
     # shellcheck disable=SC2016 # The pane shell, not the harness, must expand $HOME.
@@ -955,7 +924,7 @@ print(len(agents))' "$fold_pane") || { not_ok machine 'stock did not confirm the
         ok palette 'cross-machine focus reached the exact remote pane and its recent survived client restart'
         tm send-keys -t "$SESSION:fold" -l 'rEmOtE-rEvIeWeR'
         if wait_for fold 'rEmOtE-rEvIeWeR' 5 && wait_for fold 'focus agent · remote-reviewer' 5 &&
-            ! cap fold | grep -Fq 'Recent · focus agent · remote-reviewer'; then
+            ! grep -Fq 'Recent · focus agent · remote-reviewer' <<<"$(cap fold)"; then
             ok palette 'empty-query history does not promote or mark filtered commands'
         else
             not_ok palette 'search did not display the normal filtered command row'
@@ -969,19 +938,19 @@ if runs local && runs remote; then check_keyboard_machine_fold; fi
 
 # --- step 6: nothing escaped into the outer sentinel or launchd -------------
 if changed=$(apollo_sentinel_check); then
-    ok 6 "outer sentinel config.toml sha+mtime unchanged; no herdr.sock, tmux socket or new file in it"
+    ok 6 "outer sentinel config.toml sha+mtime unchanged; no apollo.sock, tmux socket or new file in it"
 else
     not_ok 6 "outer sentinel changed:$changed"
 fi
 if [ "$LAUNCHD_STATUS" = 3 ]; then
     skip 6 "launchctl unavailable; launchd inspection skipped"
 else
-    LAUNCHD1=$(launchd_herdr_jobs)
+    LAUNCHD1=$(launchd_apollo_jobs)
     OURS=$(launchd_jobs_naming_root "$LAUNCHD0" "$LAUNCHD1")
     if [ "$LAUNCHD1" = "$LAUNCHD0" ]; then
-        ok 6 "launchd dev.herdr.server jobs unchanged ($(printf '%s' "$LAUNCHD1" | grep -c . || true))"
+        ok 6 "launchd dev.apollo.server jobs unchanged ($(printf '%s' "$LAUNCHD1" | grep -c . || true))"
     elif [ -z "$OURS" ]; then
-        ok 6 "no launchd job names \$T; $(printf '%s\n' "$LAUNCHD1" | grep -cvxF -f <(printf '%s\n' "$LAUNCHD0") || true) new dev.herdr.server job(s) from other processes ignored"
+        ok 6 "no launchd job names \$T; $(printf '%s\n' "$LAUNCHD1" | grep -cvxF -f <(printf '%s\n' "$LAUNCHD0") || true) new dev.apollo.server job(s) from other processes ignored"
     else
         not_ok 6 "launchd jobs from this run: $(printf '%s' "$OURS" | tr '\n' ' ')"
     fi

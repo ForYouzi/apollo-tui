@@ -325,7 +325,7 @@ fn a_different_api_process_at_the_paired_path_receives_no_request() {
 fn ambiguous_socket_overrides_never_nominate_a_rename_api() {
     const CHILD: &str = "APOLLO_RENAME_OVERRIDE_FIXTURE";
     if let Ok(mode) = std::env::var(CHILD) {
-        // Stock's auto-detect prefers HERDR_SOCKET_PATH, so a conflicting client override
+        // Stock's auto-detect prefers APOLLO_SOCKET_PATH, so a conflicting client override
         // can still look paired. The mutation lane must notice that explicit conflict.
         assert!(super::super::host_cwd::paired_api_socket().is_some());
         assert_eq!(candidate().is_some(), mode == "paired", "{mode}");
@@ -340,9 +340,9 @@ fn ambiguous_socket_overrides_never_nominate_a_rename_api() {
         command.args(["--exact", "client::agent_rename::tests::ambiguous_socket_overrides_never_nominate_a_rename_api"])
             .env("HOME",&scratch).env("XDG_CONFIG_HOME",&config).env(CHILD,mode)
             .env_remove(crate::api::SOCKET_PATH_ENV_VAR).env_remove(crate::session::SESSION_ENV_VAR)
-            .env(crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR, app.join(if mode=="conflict" {"other-client.sock"} else {"herdr-client.sock"}));
+            .env(crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR, app.join(if mode=="conflict" {"other-client.sock"} else {"apollo-client.sock"}));
         if mode != "client-only" {
-            command.env(crate::api::SOCKET_PATH_ENV_VAR, app.join("herdr.sock"));
+            command.env(crate::api::SOCKET_PATH_ENV_VAR, app.join("apollo.sock"));
         }
         command.output().unwrap()
     };

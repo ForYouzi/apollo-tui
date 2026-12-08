@@ -20,6 +20,9 @@ fn params(args: &[&str]) -> serde_json::Value {
         Operation::Wait(params) => Method::AgentWait(params),
         Operation::Prompt(params) => Method::AgentPrompt(params),
         Operation::Start(params) => Method::AgentStart(params),
+        Operation::Detach(params) => Method::AgentDetach(params),
+        Operation::Reattach(params) => Method::AgentReattach(params),
+        Operation::Stop(params) => Method::AgentStop(params),
         _ => panic!("expected API params"),
     };
     serde_json::to_value(Request {
@@ -28,6 +31,34 @@ fn params(args: &[&str]) -> serde_json::Value {
     })
     .unwrap()["params"]
         .clone()
+}
+
+#[test]
+fn end_of_options_addresses_flag_shaped_agents_verbatim() {
+    for (argv, expected) in [
+        (
+            vec!["rename", "--", "--clear", "New"],
+            serde_json::json!({"target":"--clear", "name":"New"}),
+        ),
+        (
+            vec!["rename", "--", "w1:p2", "--clear"],
+            serde_json::json!({"target":"w1:p2", "name":"--clear"}),
+        ),
+        (
+            vec!["rename", "w1:p2", "--clear"],
+            serde_json::json!({"target":"w1:p2"}),
+        ),
+        (
+            vec!["prompt", "--", "--wait", "--wait"],
+            serde_json::json!({"target":"--wait", "text":"--wait"}),
+        ),
+        (
+            vec!["send-keys", "--", "-x", "enter", "--help"],
+            serde_json::json!({"target":"-x", "keys":["enter","--help"]}),
+        ),
+    ] {
+        assert_eq!(params(&argv), expected, "{argv:?}");
+    }
 }
 
 #[test]
@@ -211,4 +242,43 @@ fn agent_projection_clap_relations_and_help_before_transport() {
             leaf.get_name()
         );
     }
+}
+
+#[test]
+fn agent_detach_reattach_and_stop_projections() {
+    assert_eq!(
+        params(&["detach", "worker-1"]),
+        serde_json::json!({"target":"worker-1"})
+    );
+    assert_eq!(
+        params(&["stop", "term_1"]),
+        serde_json::json!({"target":"term_1"})
+    );
+    assert_eq!(
+        params(&["reattach", "worker-1"]),
+        serde_json::json!({"target":"worker-1", "focus":true})
+    );
+    assert_eq!(
+        params(&[
+            "reattach",
+            "worker-1",
+            "--workspace",
+            "w2",
+            "--tab",
+            "w2:t1",
+            "--split",
+            "down",
+            "--label",
+            "back",
+            "--no-focus",
+        ]),
+        serde_json::json!({
+            "target":"worker-1",
+            "workspace_id":"w2",
+            "tab_id":"w2:t1",
+            "tab_label":"back",
+            "split":"down",
+            "focus":false
+        })
+    );
 }

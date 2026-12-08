@@ -253,7 +253,7 @@ impl App {
                     .publish_pane_process_exit_if_agent(*pane_id, false)
                 {
                     self.sync_full_lifecycle_authority_detection_pauses();
-                    self.refresh_new_herdr_toast_context_for_update(&update, &previous_toast);
+                    self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
                     self.emit_pane_state_update(&update);
                 }
                 if self.runtime_exit_action(*pane_id) == RuntimeExitAction::RespawnShell
@@ -275,7 +275,13 @@ impl App {
             } if (exit_reason.requires_session_checkpoint()
                 || (*exit_reason == crate::platform::ChildExitReason::Exited
                     && (self.server_hangup_probe)()))
-                && self.find_pane(*pane_id).is_some() && !self.overlay_panes.contains_key(pane_id)
+                && (self.find_pane(*pane_id).is_some()
+                    || self
+                        .state
+                        .detached_terminals
+                        .iter()
+                        .any(|detached| detached.pane_id == *pane_id))
+                && !self.overlay_panes.contains_key(pane_id)
         );
         if checkpointed_pane_exit {
             self.checkpoint_session_before_pane_exit();
@@ -375,6 +381,15 @@ impl App {
                         runtime.begin_graceful_release(agent);
                     }
                 }
+            } else if let Some(detached) = self
+                .state
+                .detached_terminals
+                .iter()
+                .find(|detached| detached.pane_id == pane_id)
+            {
+                if let Some(runtime) = self.terminal_runtimes.get(&detached.terminal_id) {
+                    runtime.begin_graceful_release(agent);
+                }
             }
         }
         self.sync_full_lifecycle_authority_detection_pauses();
@@ -384,7 +399,7 @@ impl App {
             self.render_notify.notify_one();
         }
         for update in &pane_updates {
-            self.refresh_new_herdr_toast_context_for_update(update, &previous_toast);
+            self.refresh_new_apollo_toast_context_for_update(update, &previous_toast);
             self.emit_pane_state_update(update);
         }
         self.sync_agent_metadata_deadline();
@@ -435,14 +450,14 @@ impl App {
         }
     }
 
-    pub(crate) fn refresh_new_herdr_toast_context_for_update(
+    pub(crate) fn refresh_new_apollo_toast_context_for_update(
         &mut self,
         update: &crate::app::actions::PaneStateUpdate,
         previous_toast: &Option<crate::app::state::ToastNotification>,
     ) {
         if !matches!(
             self.state.toast_config.delivery,
-            crate::config::ToastDelivery::Herdr
+            crate::config::ToastDelivery::Apollo
         ) || self.state.toast == *previous_toast
         {
             return;
@@ -496,6 +511,18 @@ impl App {
                     runtime.set_self_reported_agent_active(terminal.self_reported_agent_active());
                 }
             }
+        }
+        for detached in &self.state.detached_terminals {
+            let Some(terminal) = self.state.terminals.get(&detached.terminal_id) else {
+                continue;
+            };
+            let Some(runtime) = self.terminal_runtimes.get(&detached.terminal_id) else {
+                continue;
+            };
+            runtime.set_full_lifecycle_authority_active(
+                terminal.full_lifecycle_hook_authority_active(),
+            );
+            runtime.set_self_reported_agent_active(terminal.self_reported_agent_active());
         }
     }
 
@@ -668,7 +695,7 @@ impl App {
             .state
             .publish_pane_process_exit_if_agent(pane_id, true)?;
         self.sync_full_lifecycle_authority_detection_pauses();
-        self.refresh_new_herdr_toast_context_for_update(&update, &previous_toast);
+        self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
         self.emit_pane_state_update(&update);
         Some(update)
     }
@@ -1115,6 +1142,9 @@ impl App {
             Method::TabRename(params) => return self.handle_tab_rename(request.id, params),
             Method::TabMove(params) => return self.handle_tab_move(request.id, params),
             Method::TabClose(target) => return self.handle_tab_close(request.id, target),
+            Method::TabDetachClose(params) => {
+                return self.handle_tab_detach_close(request.id, params);
+            }
             Method::AgentList(_) => return self.handle_agent_list(request.id),
             Method::AgentGet(target) => return self.handle_agent_get(request.id, target),
             Method::AgentFocus(target) => return self.handle_agent_focus(request.id, target),
@@ -1143,6 +1173,9 @@ impl App {
             Method::AgentSendKeys(params) => {
                 return self.handle_agent_send_keys(request.id, params);
             }
+            Method::AgentDetach(target) => return self.handle_agent_detach(request.id, target),
+            Method::AgentReattach(params) => return self.handle_agent_reattach(request.id, params),
+            Method::AgentStop(target) => return self.handle_agent_stop(request.id, target),
             Method::PaneSplit(params) => return self.handle_pane_split(request.id, params),
             Method::PaneSwap(params) => return self.handle_pane_swap(request.id, params),
             Method::PaneMove(params) => return self.handle_pane_move(request.id, params),
@@ -1288,7 +1321,7 @@ impl App {
 
         let reason = match self.state.toast_config.delivery {
             crate::config::ToastDelivery::Off => NotificationShowReason::Disabled,
-            crate::config::ToastDelivery::Herdr => {
+            crate::config::ToastDelivery::Apollo => {
                 if self.state.toast.is_some() {
                     NotificationShowReason::Busy
                 } else if self.api_notification_rate_limited(Instant::now()) {
@@ -1740,7 +1773,7 @@ mod tests {
             .get_mut(&terminal_id)
             .unwrap()
             .set_hook_authority(
-                "herdr:omp".to_string(),
+                "apollo:omp".to_string(),
                 "omp".to_string(),
                 AgentState::Working,
                 None,
@@ -1832,7 +1865,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn herdr_toast_context_uses_live_root_runtime_cwd_label() {
+    async fn apollo_toast_context_uses_live_root_runtime_cwd_label() {
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(
             &crate::config::Config::default(),
@@ -1847,15 +1880,15 @@ mod tests {
         let root = workspace.tabs[0].root_pane;
         let terminal_id = workspace.terminal_id(root).cloned().unwrap();
         let temp_root = std::env::temp_dir().join(format!(
-            "herdr-toast-context-{}-{}",
+            "apollo-toast-context-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let stale_cwd = temp_root.join("__herdr_original__");
-        let live_cwd = temp_root.join("__herdr_projects__");
+        let stale_cwd = temp_root.join("__apollo_original__");
+        let live_cwd = temp_root.join("__apollo_projects__");
         std::fs::create_dir_all(&stale_cwd).unwrap();
         std::fs::create_dir_all(&live_cwd).unwrap();
         init_repo(&stale_cwd);
@@ -1868,7 +1901,7 @@ mod tests {
         app.state.active = None;
         app.state.selected = 0;
         app.state.mode = Mode::Terminal;
-        app.state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        app.state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         app.state.toast_config.delay_seconds = 0;
 
         let (events, _) = tokio::sync::mpsc::channel(4);
@@ -1914,7 +1947,7 @@ mod tests {
 
         assert_eq!(
             app.state.toast.as_ref().map(|toast| toast.context.as_str()),
-            Some("__herdr_projects__ · 1")
+            Some("__apollo_projects__ · 1")
         );
 
         for (_, runtime) in app.terminal_runtimes.drain() {
@@ -1925,7 +1958,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn delayed_herdr_toast_context_uses_live_root_runtime_cwd_label() {
+    async fn delayed_apollo_toast_context_uses_live_root_runtime_cwd_label() {
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(
             &crate::config::Config::default(),
@@ -1940,15 +1973,15 @@ mod tests {
         let root = workspace.tabs[0].root_pane;
         let terminal_id = workspace.terminal_id(root).cloned().unwrap();
         let temp_root = std::env::temp_dir().join(format!(
-            "herdr-delayed-toast-context-{}-{}",
+            "apollo-delayed-toast-context-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let stale_cwd = temp_root.join("__herdr_original__");
-        let live_cwd = temp_root.join("__herdr_projects__");
+        let stale_cwd = temp_root.join("__apollo_original__");
+        let live_cwd = temp_root.join("__apollo_projects__");
         std::fs::create_dir_all(&stale_cwd).unwrap();
         std::fs::create_dir_all(&live_cwd).unwrap();
         init_repo(&stale_cwd);
@@ -1961,7 +1994,7 @@ mod tests {
         app.state.active = None;
         app.state.selected = 0;
         app.state.mode = Mode::Terminal;
-        app.state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        app.state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
         app.state.toast_config.delay_seconds = 1;
 
         let (events, _) = tokio::sync::mpsc::channel(4);
@@ -2018,7 +2051,7 @@ mod tests {
                 .first()
                 .and_then(|delivery| delivery.toast.as_ref())
                 .map(|toast| toast.context.as_str()),
-            Some("__herdr_projects__ · 1")
+            Some("__apollo_projects__ · 1")
         );
 
         for (_, runtime) in app.terminal_runtimes.drain() {
@@ -2160,7 +2193,7 @@ mod tests {
         terminal.set_detected_state(Some(Agent::Codex), AgentState::Working);
         terminal
             .set_hook_authority_at(
-                "herdr:codex".into(),
+                "apollo:codex".into(),
                 "codex".into(),
                 AgentState::Working,
                 None,
@@ -2306,7 +2339,7 @@ mod tests {
         terminal.respawn_shell_on_exit = true;
         terminal.set_agent_name("codex".into());
         terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
-            source: "herdr:codex".into(),
+            source: "apollo:codex".into(),
             agent: "codex".into(),
             session_ref: crate::agent_resume::AgentSessionRef::id("codex-session")
                 .expect("test session id should be valid"),
@@ -2465,13 +2498,13 @@ mod tests {
         );
         let mut workspace = crate::workspace::Workspace::test_new("stale");
         workspace.custom_name = None;
-        workspace.identity_cwd = "/__herdr_original__".into();
+        workspace.identity_cwd = "/__apollo_original__".into();
         let root = workspace.tabs[0].root_pane;
         let terminal_id = workspace.terminal_id(root).cloned().unwrap();
         let workspace_id = workspace.id.clone();
         app.state.workspaces = vec![workspace];
         app.state.ensure_test_terminals();
-        app.state.terminals.get_mut(&terminal_id).unwrap().cwd = "/__herdr_projects__".into();
+        app.state.terminals.get_mut(&terminal_id).unwrap().cwd = "/__apollo_projects__".into();
         app.state.active = None;
         app.state.selected = 0;
         app.state.mode = Mode::Terminal;
@@ -2489,7 +2522,7 @@ mod tests {
         app.state.toast = Some(crate::app::state::ToastNotification {
             kind: ToastKind::Finished,
             title: "codex finished".into(),
-            context: "__herdr_original__ · 1".into(),
+            context: "__apollo_original__ · 1".into(),
             position: None,
             target: Some(crate::app::state::ToastTarget {
                 workspace_id,
@@ -2509,7 +2542,76 @@ mod tests {
 
         assert_eq!(
             app.state.toast.as_ref().map(|toast| toast.context.as_str()),
-            Some("__herdr_original__ · 1")
+            Some("__apollo_original__ · 1")
         );
+    }
+
+    #[test]
+    fn detached_pane_interrupted_exit_checkpoints_session_before_removal() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let config_home = std::env::temp_dir().join(format!(
+            "apollo-detached-pane-checkpoint-{}-{stamp}",
+            std::process::id()
+        ));
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.policy.persist_session = true;
+        let pane_id = crate::layout::PaneId::alloc();
+        let terminal_id = crate::terminal::TerminalId::alloc();
+        let terminal = crate::terminal::TerminalState::new(
+            terminal_id.clone(),
+            std::env::current_dir().unwrap(),
+        );
+        app.state.terminals.insert(terminal_id.clone(), terminal);
+        app.state
+            .detached_terminals
+            .push(crate::app::state::DetachedTerminalState {
+                terminal_id,
+                pane_id,
+                origin_public_pane_id: Some("w1:p1".into()),
+                origin_public_pane_id_aliases: Vec::new(),
+                origin_workspace_id: Some("w1".into()),
+                origin_tab_label: Some("bg".into()),
+                seen: true,
+                detached_at_unix_ms: 1_700_000_000_000,
+            });
+        assert!(crate::persist::load().is_none());
+
+        app.handle_internal_event(AppEvent::PaneDied {
+            pane_id,
+            exit_reason: crate::platform::ChildExitReason::Interrupted,
+        });
+
+        assert!(app.state.detached_terminals.is_empty());
+        let checkpoint =
+            crate::persist::load().expect("checkpoint must be saved before detached pane removal");
+        assert_eq!(checkpoint.detached_agents.len(), 1);
+        assert_eq!(
+            checkpoint.detached_agents[0]
+                .origin_public_pane_id
+                .as_deref(),
+            Some("w1:p1")
+        );
+
+        app.save_session_on_shutdown();
+        let persisted =
+            crate::persist::load().expect("shutdown must preserve detached pane exit checkpoint");
+        assert_eq!(persisted.detached_agents.len(), 1);
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
     }
 }

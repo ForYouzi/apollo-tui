@@ -204,22 +204,22 @@ fn windows_virtual_terminal_input_mode_sets_only_vti_bit() {
 fn windows_win32_input_mode_defaults_to_win32_and_honors_probe() {
     let _guard = env_lock().lock().unwrap();
     let _removed =
-        EnvVarsRemovedGuard::new(&["HERDR_WINDOWS_INPUT_PROBE", "SSH_CONNECTION", "SSH_TTY"]);
+        EnvVarsRemovedGuard::new(&["APOLLO_WINDOWS_INPUT_PROBE", "SSH_CONNECTION", "SSH_TTY"]);
 
     assert!(windows_win32_input_mode_enabled());
     {
         let _ssh = EnvVarGuard::set("SSH_CONNECTION", "1 2 3 4");
         assert!(windows_win32_input_mode_enabled());
-        let _probe = EnvVarGuard::set("HERDR_WINDOWS_INPUT_PROBE", "WiN32");
+        let _probe = EnvVarGuard::set("APOLLO_WINDOWS_INPUT_PROBE", "WiN32");
         assert!(windows_win32_input_mode_enabled());
     }
     {
         let _ssh = EnvVarGuard::set("SSH_TTY", "terminal");
         assert!(windows_win32_input_mode_enabled());
-        let _probe = EnvVarGuard::set("HERDR_WINDOWS_INPUT_PROBE", "vT");
+        let _probe = EnvVarGuard::set("APOLLO_WINDOWS_INPUT_PROBE", "vT");
         assert!(!windows_win32_input_mode_enabled());
     }
-    let _probe = EnvVarGuard::set("HERDR_WINDOWS_INPUT_PROBE", "win32");
+    let _probe = EnvVarGuard::set("APOLLO_WINDOWS_INPUT_PROBE", "win32");
     assert!(windows_win32_input_mode_enabled());
 }
 
@@ -356,7 +356,7 @@ impl TempImageFile {
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "herdr-client-drop-{name_fragment}-{}-{nanos}.{extension}",
+            "apollo-client-drop-{name_fragment}-{}-{nanos}.{extension}",
             std::process::id()
         ));
         std::fs::write(&path, bytes).unwrap();
@@ -453,7 +453,7 @@ fn terminal_frame_kitty_detection_matches_apc_prefix() {
 }
 
 #[test]
-fn kitty_graphics_image_id_parser_tracks_herdr_ids_only() {
+fn kitty_graphics_image_id_parser_tracks_apollo_ids_only() {
     let ids = kitty_graphics_image_ids(
         b"text\x1b_Ga=t,t=d,f=32,s=1,v=1,i=10023,q=2;AAAA\x1b\\\x1b_Ga=p,i=10023,p=7;\x1b\\",
     );
@@ -611,7 +611,7 @@ fn client_error_display_connection_failed() {
         "should mention connection failure: {msg}"
     );
     assert!(
-        msg.contains("herdr server"),
+        msg.contains("apollo server"),
         "should suggest starting server: {msg}"
     );
 }
@@ -665,7 +665,7 @@ fn client_error_display_detached_default_session_reattach_hint() {
     };
     let msg = err.to_string();
     assert!(
-        msg.contains("Run `herdr` to reattach"),
+        msg.contains("Run `apollo` to reattach"),
         "should suggest default reattach command: {msg}"
     );
 }
@@ -680,7 +680,7 @@ fn client_error_display_detached_named_session_reattach_hint() {
     };
     let msg = err.to_string();
     assert!(
-        msg.contains("Run `herdr session attach work` to reattach"),
+        msg.contains("Run `apollo session attach work` to reattach"),
         "should suggest named session reattach command: {msg}"
     );
 }
@@ -690,7 +690,7 @@ fn client_error_display_detached_remote_reattach_hint_takes_precedence() {
     let _guard = env_lock().lock().unwrap();
     let _remote_env = EnvVarGuard::set(
         crate::remote::REATTACH_COMMAND_ENV_VAR,
-        "herdr --remote host --session work",
+        "apollo --remote host --session work",
     );
     let _session_env = EnvVarGuard::set(crate::session::SESSION_ENV_VAR, "work");
     let err = ClientError::ServerShutdown {
@@ -698,7 +698,7 @@ fn client_error_display_detached_remote_reattach_hint_takes_precedence() {
     };
     let msg = err.to_string();
     assert!(
-        msg.contains("Run `herdr --remote host --session work` to reattach"),
+        msg.contains("Run `apollo --remote host --session work` to reattach"),
         "should prefer remote reattach command: {msg}"
     );
 }
@@ -720,12 +720,12 @@ fn client_error_display_remote_connection_lost_has_reattach_hint() {
     let _guard = env_lock().lock().unwrap();
     let _remote_env = EnvVarGuard::set(
         crate::remote::REATTACH_COMMAND_ENV_VAR,
-        "herdr --remote host --session work",
+        "apollo --remote host --session work",
     );
     let err = ClientError::ConnectionLost(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"));
     let msg = err.to_string();
     assert!(
-        msg.contains("lost connection to remote Herdr"),
+        msg.contains("lost connection to remote Apollo"),
         "should mention remote connection loss: {msg}"
     );
     assert!(
@@ -733,7 +733,7 @@ fn client_error_display_remote_connection_lost_has_reattach_hint() {
         "should explain possible persistence: {msg}"
     );
     assert!(
-        msg.contains("Run `herdr --remote host --session work` to reattach"),
+        msg.contains("Run `apollo --remote host --session work` to reattach"),
         "should show remote reattach command: {msg}"
     );
 }
@@ -765,7 +765,7 @@ fn one_live_reload_reads_the_config_file_once() {
     // come from one read, so an edit between them can never split the result.
     let _guard = crate::config::test_config_env_lock().lock().unwrap();
     let path = std::env::temp_dir().join(format!(
-        "herdr-client-config-one-read-{}-{}.toml",
+        "apollo-client-config-one-read-{}-{}.toml",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -807,7 +807,7 @@ fn one_live_reload_reads_the_config_file_once() {
 fn reload_local_client_config_refreshes_local_client_presentation_state() {
     let _guard = crate::config::test_config_env_lock().lock().unwrap();
     let path = std::env::temp_dir().join(format!(
-        "herdr-client-config-reload-{}-{}.toml",
+        "apollo-client-config-reload-{}-{}.toml",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -890,7 +890,7 @@ fn apply_apollo_ui_switches_link_detect_live() {
 fn reload_local_client_config_returns_host_hyperlinks_policy() {
     let _guard = crate::config::test_config_env_lock().lock().unwrap();
     let path = std::env::temp_dir().join(format!(
-        "herdr-client-apollo-reload-{}-{}.toml",
+        "apollo-client-apollo-reload-{}-{}.toml",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -909,7 +909,7 @@ fn reload_local_client_config_returns_host_hyperlinks_policy() {
         &mut false,
     );
 
-    // Only the apollo bin parses `[apollo]`; the herdr bin keeps stock
+    // Only the apollo bin parses `[apollo]`; the apollo bin keeps stock
     // parsing, so it sees the default.
     let expected = if crate::brand::IS_APOLLO {
         crate::config::HostHyperlinksConfig::Always
@@ -924,7 +924,7 @@ fn reload_local_client_config_returns_host_hyperlinks_policy() {
 fn reload_local_client_config_keeps_ui_preferences_when_ui_is_invalid() {
     let _guard = crate::config::test_config_env_lock().lock().unwrap();
     let path = std::env::temp_dir().join(format!(
-        "herdr-client-invalid-ui-reload-{}-{}.toml",
+        "apollo-client-invalid-ui-reload-{}-{}.toml",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

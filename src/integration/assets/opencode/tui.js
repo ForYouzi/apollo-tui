@@ -1,5 +1,5 @@
-// installed by herdr
-// HERDR_INTEGRATION_ID=opencode-tui-v2
-// HERDR_INTEGRATION_VERSION=13
+// installed by apollo
+// APOLLO_INTEGRATION_ID=opencode-tui-v2
+// APOLLO_INTEGRATION_VERSION=13
 // V2 resolves the directory's tui entrypoint; V1 uses the original file.
-export { default } from "../herdr-tui-session.js";
+export { default } from "../apollo-tui-session.js";

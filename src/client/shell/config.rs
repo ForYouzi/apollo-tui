@@ -265,7 +265,7 @@ impl ClientShellConfig {
     }
 
     /// `apollo` is whether this is the apollo bin: only apollo applies
-    /// `[apollo.ui]`, so the stock herdr bin always draws the stock bar.
+    /// `[apollo.ui]`, so the stock apollo bin always draws the stock bar.
     pub(crate) fn from_config_for(config: &Config, apollo: bool) -> Self {
         let stock_ui = crate::config::ApolloUiConfig::default();
         let apollo_ui = if apollo { &config.apollo.ui } else { &stock_ui };
@@ -288,7 +288,7 @@ impl ClientShellConfig {
             sound_enabled: config.ui.sound.enabled,
             toast_delivery: config.ui.toast.delivery,
             toast_delay_seconds: config.ui.toast.delay_seconds,
-            toast_position: config.ui.toast.herdr.position,
+            toast_position: config.ui.toast.apollo.position,
             copy_on_select: config.ui.copy_on_select,
             clipboard_toast_enabled: config.ui.toast.clipboard.enabled,
             clipboard_toast_position: config.ui.toast.clipboard.position,
@@ -321,7 +321,7 @@ impl ClientShellConfig {
             startup_onboarding: false,
             apollo_banner_local_process: false,
             apollo_only_endpoint_diagnostic: None,
-            tab_look: super::tab_look::TabLook::from_ui(apollo_ui),
+            tab_look: super::tab_look::TabLook::for_client(apollo_ui, apollo),
             pills: super::pills::PillBar::from_ui(apollo_ui),
             apollo_ui: apollo,
             rename_combo: apollo_ui.effective_rename_combo(),
@@ -729,7 +729,7 @@ impl ClientShellConfig {
                 self.sound_enabled = ui.sound.enabled;
                 self.toast_delivery = ui.toast.delivery;
                 self.toast_delay_seconds = ui.toast.delay_seconds;
-                self.toast_position = ui.toast.herdr.position;
+                self.toast_position = ui.toast.apollo.position;
                 self.copy_on_select = ui.copy_on_select;
                 self.clipboard_toast_enabled = ui.toast.clipboard.enabled;
                 self.clipboard_toast_position = ui.toast.clipboard.position;
@@ -753,7 +753,9 @@ impl ClientShellConfig {
             self.palette_combo = config.apollo.ui.effective_palette_combo();
             self.sidebar_right =
                 config.apollo.ui.sidebar_side != crate::config::SidebarSideConfig::Left;
-            self.tab_look = super::tab_look::TabLook::from_ui(&config.apollo.ui);
+            let titles = self.tab_look.titles.take();
+            self.tab_look = super::tab_look::TabLook::for_client(&config.apollo.ui, true);
+            self.tab_look.titles = titles;
             self.pills = super::pills::PillBar::from_ui(&config.apollo.ui);
         }
         if !invalid_section("experimental") {
@@ -913,7 +915,10 @@ mod tests {
         let defaults = ClientShellConfig::from_config(&Config::default());
         assert_eq!(
             defaults.tab_look,
-            super::super::tab_look::TabLook::default()
+            super::super::tab_look::TabLook::for_client(
+                &Config::default().apollo.ui,
+                crate::brand::IS_APOLLO
+            )
         );
 
         let mut apollo = Config::default();
@@ -937,13 +942,16 @@ mod tests {
             "an invalid [apollo] keeps the current look"
         );
         shell.apply_live_config(&Config::default(), &[], &[]);
-        assert_eq!(shell.tab_look, super::super::tab_look::TabLook::default());
+        assert_eq!(
+            shell.tab_look,
+            super::super::tab_look::TabLook::for_client(&Config::default().apollo.ui, true)
+        );
     }
 
     #[test]
     fn initial_surface_size_uses_persisted_endpoint_chrome() {
         let path = std::env::temp_dir().join(format!(
-            "herdr-initial-shell-preferences-{}.json",
+            "apollo-initial-shell-preferences-{}.json",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);

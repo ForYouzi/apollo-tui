@@ -106,7 +106,77 @@ pub struct EndpointServerWelcome {
     pub error: Option<EndpointHandshakeError>,
 }
 
-pub fn snapshot_message(snapshot: &ClientShellSnapshot) -> serde_json::Result<ServerMessage> {
+/// JSON-only envelope. Never add these optional facts to the private binary snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EndpointSnapshot {
+    #[serde(flatten)]
+    pub(crate) core: ClientShellSnapshot,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "decode_session_facts"
+    )]
+    pub(crate) session_facts: Option<SessionFacts>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SessionFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) tab_focus: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) detached_agents: Vec<crate::api::schema::DetachedAgentInfo>,
+}
+
+// A malformed optional extension cannot turn an otherwise compatible server away.
+fn decode_session_facts<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<SessionFacts>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let mut facts: Option<SessionFacts> = serde_json::from_value(value).ok();
+    if let Some(f) = &mut facts {
+        f.hostname = f
+            .hostname
+            .as_deref()
+            .and_then(short_hostname)
+            .map(str::to_owned);
+    }
+    Ok(facts)
+}
+
+/// The OS hostname is not an SSH destination or user-controlled session label.
+/// Cache it outside all snapshot and paint loops; omit malformed hosts entirely.
+pub(crate) fn short_hostname(raw: &str) -> Option<&str> {
+    let raw = raw.strip_suffix('.').unwrap_or(raw);
+    if raw.parse::<std::net::IpAddr>().is_ok() {
+        return Some(raw);
+    }
+    if raw.len() > 253
+        || !raw.split('.').all(|s| {
+            !s.is_empty()
+                && s.len() <= 63
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+    {
+        return None;
+    }
+    raw.split('.').next()
+}
+
+pub(crate) fn local_hostname() -> Option<&'static str> {
+    static HOST: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| {
+        crate::platform::hostname()
+            .as_deref()
+            .and_then(short_hostname)
+            .map(str::to_owned)
+    })
+    .as_deref()
+}
+
+pub(crate) fn snapshot_message(snapshot: &EndpointSnapshot) -> serde_json::Result<ServerMessage> {
     Ok(ServerMessage::EndpointControl {
         kind: ENDPOINT_SNAPSHOT_KIND.into(),
         data: serde_json::to_string(snapshot)?,
@@ -229,7 +299,7 @@ mod tests {
             config_diagnostic: None,
             product_announcement: None,
             update_available: None,
-            update_install_command: "herdr update".into(),
+            update_install_command: "apollo update".into(),
             server_keybindings_toml: None,
             latest_release_notes_available: false,
             integration_updates_available: false,
@@ -313,10 +383,53 @@ mod tests {
     }
 
     #[test]
+    fn optional_tab_focus_and_hostname_keep_both_generations_readable() {
+        let old = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-snapshot-v1.json"
+        ));
+        let mut message: EndpointSnapshot = serde_json::from_str(old).unwrap();
+        assert!(message.session_facts.is_none());
+        message.session_facts = Some(SessionFacts {
+            hostname: Some("build01.example".into()),
+            tab_focus: [("t1".into(), "p1".into())].into(),
+            detached_agents: Vec::new(),
+        });
+        let ServerMessage::EndpointControl { data, .. } = snapshot_message(&message).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            serde_json::from_str::<ClientShellSnapshot>(&data).unwrap(),
+            message.core
+        );
+        let decoded: EndpointSnapshot = serde_json::from_str(&data).unwrap();
+        let facts = decoded.session_facts.unwrap();
+        assert_eq!(facts.hostname.as_deref(), Some("build01"));
+        assert_eq!(facts.tab_focus["t1"], "p1");
+        for bad in [
+            "user@host",
+            "server/path",
+            "host.invalid\n",
+            "-not a hostname",
+        ] {
+            assert_eq!(short_hostname(bad), None);
+        }
+        let mut json: serde_json::Value = serde_json::from_str(&data).unwrap();
+        json["session_facts"] = serde_json::json!({"tab_focus":12});
+        let bad: EndpointSnapshot = serde_json::from_value(json).unwrap();
+        assert!(bad.session_facts.is_none());
+        assert_eq!(bad.core, message.core);
+    }
+
+    #[test]
     fn snapshot_message_uses_named_json_control() {
         let snapshot = snapshot();
-        let ServerMessage::EndpointControl { kind, data } = snapshot_message(&snapshot).unwrap()
-        else {
+        let ServerMessage::EndpointControl { kind, data } = snapshot_message(&EndpointSnapshot {
+            core: snapshot.clone(),
+            session_facts: None,
+        })
+        .unwrap() else {
             panic!("snapshot should use endpoint control");
         };
         assert_eq!(kind, ENDPOINT_SNAPSHOT_KIND);
@@ -353,7 +466,12 @@ mod tests {
 
     #[test]
     fn snapshot_json_tolerates_future_fields_and_command_actions() {
-        let mut snapshot = match snapshot_message(&snapshot()).unwrap() {
+        let mut snapshot = match snapshot_message(&EndpointSnapshot {
+            core: snapshot(),
+            session_facts: None,
+        })
+        .unwrap()
+        {
             ServerMessage::EndpointControl { data, .. } => {
                 serde_json::from_str::<serde_json::Value>(&data).unwrap()
             }

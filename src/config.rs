@@ -19,7 +19,7 @@ pub use self::{
         HostCwdConfig, HostHyperlinksConfig, LinkDetectConfig, SidebarSideConfig,
     },
     io::{
-        config_diagnostic_summary, config_dir, config_path, load_live_config,
+        config_diagnostic_summary, config_dir, config_path, load_live_config, migrate_legacy_config,
         load_live_config_with_apollo_banner, load_with_apollo_banner,
         remove_keybinding_config_sections, remove_section_key, state_dir, upsert_section_bool,
         upsert_section_value,
@@ -34,7 +34,7 @@ pub use self::{
         ConfigReloadStatus, HostCursorModeConfig, LoadedConfig, NewTerminalCwdConfig,
         PaneBordersConfig, ShellModeConfig, SidebarCollapsedModeConfig, StatusIndicatorStyle,
         TabBarPositionConfig, ToastClipboardPosition, ToastConfig, ToastDelivery,
-        ToastHerdrPosition, UpdateChannelConfig, MAX_TOAST_DELAY_SECONDS,
+        ToastApolloPosition, UpdateChannelConfig, MAX_TOAST_DELAY_SECONDS,
     },
     sidebar::{
         AgentSidebarToken, AgentsSidebarConfig, SidebarConfig, SidebarTokenStyle,
@@ -65,7 +65,7 @@ pub(crate) use self::{
 
 pub(crate) use self::{keybinds::CommandKeybindType, model::KeysConfig};
 
-pub const CONFIG_PATH_ENV_VAR: &str = "HERDR_CONFIG_PATH";
+pub const CONFIG_PATH_ENV_VAR: &str = "APOLLO_CONFIG_PATH";
 
 pub(crate) fn is_keybinding_config_diagnostic(diagnostic: &str) -> bool {
     if diagnostic.starts_with("config parse error:") || diagnostic.starts_with("config read error:")
@@ -118,7 +118,7 @@ impl Config {
         self.validated_keybinds().1
     }
 
-    /// Parsed keybinds for Herdr actions.
+    /// Parsed keybinds for Apollo actions.
     pub fn keybinds(&self) -> Keybinds {
         self.validated_keybinds().3
     }
@@ -315,7 +315,7 @@ mod tests {
             if existing == table {
                 continue;
             }
-            assert_eq!(std::env::var("APOLLO_WRITE_WIKI").as_deref(), Ok("1"), "{filename}: stale keybindings; regenerate with APOLLO_WRITE_WIKI=1 cargo test --locked --bin herdr default_keybinding_wiki_matches_config");
+            assert_eq!(std::env::var("APOLLO_WRITE_WIKI").as_deref(), Ok("1"), "{filename}: stale keybindings; regenerate with APOLLO_WRITE_WIKI=1 cargo test --locked --bin apollo default_keybinding_wiki_matches_config");
             std::fs::write(path, format!("{before}{begin}{table}{end}{after}")).unwrap();
         }
     }

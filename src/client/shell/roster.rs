@@ -1,0 +1,348 @@
+//! Flat notebook projection; the workspace management tree has independent fold state.
+use super::*;
+
+pub(in crate::client::shell) struct RosterPane {
+    pub id: TreeId,
+    pub workspace: TreeId,
+    pub label: String,
+    pub workspace_label: String,
+    pub ink: usize,
+    pub focused: bool,
+}
+
+pub(in crate::client::shell) enum RosterEntry {
+    Agent(
+        RosterPane,
+        Option<crate::detect::Agent>,
+        AgentStatus,
+        String,
+        Option<Age>,
+    ),
+    Terminal(RosterPane),
+    Terminals,
+    DetachedHeader,
+    DetachedAgent {
+        id: TreeId,
+        terminal_id: String,
+        label: String,
+        cli: Option<crate::detect::Agent>,
+        status: AgentStatus,
+    },
+    Empty(&'static str),
+    Management(usize),
+}
+impl RosterEntry {
+    pub(in crate::client::shell) fn pane(&self) -> Option<&RosterPane> {
+        match self {
+            Self::Agent(p, ..) | Self::Terminal(p) => Some(p),
+            _ => None,
+        }
+    }
+}
+#[derive(Default)]
+pub(in crate::client::shell) struct Roster {
+    pub rows: Vec<RosterEntry>,
+    pub heights: Vec<u16>,
+    pub agents: usize,
+    pub terminals: usize,
+    pub detached_agents: usize,
+    pub scoped_summary: Option<(usize, AgentStatus)>,
+}
+impl Roster {
+    pub(super) fn project(
+        endpoints: &[ClientShellEndpoint],
+        agents: &[aggregate_navigation::AggregateAgentRow<'_>],
+        tree: &Tree,
+        focus: Option<&FocusPane>,
+        in_scope: impl Fn(&ClientEndpointId, &str) -> bool,
+        active: &ClientEndpointId,
+        scoped: bool,
+    ) -> Self {
+        // Scan snapshots only when metadata changes. Filtered-out agent panes are NOT terminals.
+        let mut workspaces = HashMap::new();
+        let mut tabs = HashMap::new();
+        let mut terminals = Vec::new();
+        let mut out = Self::default();
+        let pane = |e: &ClientShellEndpoint,
+                    id,
+                    ws: &crate::protocol::ClientShellWorkspace,
+                    label,
+                    ink| RosterPane {
+            focused: focus.is_some_and(|f| f.id == id),
+            id,
+            workspace: TreeId::new(
+                e,
+                ClientNavigatorTarget::Workspace {
+                    endpoint_id: e.endpoint_id.clone(),
+                    workspace_id: ws.workspace_id.clone(),
+                },
+            ),
+            ink,
+            label,
+            workspace_label: ws.label.clone(),
+        };
+        let mut online = false;
+        for (i, e) in endpoints.iter().enumerate() {
+            let Some(s) = e
+                .snapshot
+                .as_deref()
+                .filter(|_| e.status == ClientEndpointStatus::Online)
+            else {
+                continue;
+            };
+            for ws in &s.workspaces {
+                let next = workspaces.len() % 4;
+                workspaces.insert((i, ws.workspace_id.as_str()), (ws, next));
+            }
+            if scoped && &e.endpoint_id != active {
+                continue;
+            }
+            online = true;
+            for tab in &s.tabs {
+                tabs.insert((i, tab.tab_id.as_str()), tab);
+            }
+            let occupied: HashSet<_> = s.agents.iter().map(|a| a.pane_id.as_str()).collect();
+            for p in &s.panes {
+                if occupied.contains(p.pane_id.as_str())
+                    || !in_scope(&e.endpoint_id, &p.workspace_id)
+                {
+                    continue;
+                }
+                let Some(&(ws, ink)) = workspaces.get(&(i, p.workspace_id.as_str())) else {
+                    continue;
+                };
+                if tabs
+                    .get(&(i, p.tab_id.as_str()))
+                    .is_none_or(|tab| tab.workspace_id != p.workspace_id)
+                {
+                    continue;
+                }
+                let name = p
+                    .label
+                    .as_deref()
+                    .filter(|v| !v.trim().is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        p.foreground_cwd
+                            .as_deref()
+                            .and_then(|cwd| tab_look::folder_name(cwd, None))
+                    })
+                    .or_else(|| {
+                        p.cwd
+                            .as_deref()
+                            .and_then(|cwd| tab_look::folder_name(cwd, None))
+                    })
+                    .unwrap_or_else(|| p.pane_id.clone());
+                let id = TreeId::pane(e, &p.pane_id, &p.workspace_id, &p.tab_id, true);
+                terminals.push(RosterEntry::Terminal(pane(e, id, ws, name, ink)));
+            }
+        }
+        for row in agents {
+            let i = row.endpoint.endpoint_index;
+            let a = row.agent;
+            let e = &endpoints[i];
+            if row.endpoint.stale() || !in_scope(&e.endpoint_id, &a.workspace_id) {
+                continue;
+            }
+            let Some(&(ws, ink)) = workspaces.get(&(i, a.workspace_id.as_str())) else {
+                continue;
+            };
+            let tab = tabs
+                .get(&(i, a.tab_id.as_str()))
+                .filter(|t| t.workspace_id == a.workspace_id);
+            let detail = [
+                a.terminal_title_stripped.as_deref(),
+                a.terminal_title.as_deref(),
+                tab.filter(|t| t.custom_label || t.label.parse::<usize>().is_err())
+                    .map(|t| t.label.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|v| !v.trim().is_empty())
+            .unwrap_or("No task reported");
+            out.rows.push(RosterEntry::Agent(
+                pane(e, TreeId::agent(e, a), ws, agent_label(a).into(), ink),
+                cli_kind(a),
+                a.agent_status,
+                detail.into(),
+                tree.age(&e.endpoint_id, &a.pane_id),
+            ));
+            out.agents += 1;
+        }
+        let explicit_sort = matches!(aggregate_navigation::active_agent_view(endpoints.iter().find(|e| &e.endpoint_id==active)),Some(Ok(Some(view))) if !view.sort.is_empty());
+        if !explicit_sort && tree.sort == Some(AgentPanelSortConfig::Spaces) {
+            let order: HashMap<_, _> = endpoints
+                .iter()
+                .enumerate()
+                .flat_map(|(i, e)| {
+                    e.snapshot.iter().flat_map(move |s| {
+                        s.workspaces
+                            .iter()
+                            .enumerate()
+                            .map(move |(j, w)| ((&e.endpoint_id, w.workspace_id.as_str()), (i, j)))
+                    })
+                })
+                .collect();
+            out.rows.sort_by_key(|r| {
+                r.pane().and_then(|p| {
+                    let ClientNavigatorTarget::Workspace {
+                        endpoint_id,
+                        workspace_id,
+                    } = &p.workspace.target
+                    else {
+                        return None;
+                    };
+                    order.get(&(endpoint_id, workspace_id.as_str())).copied()
+                })
+            });
+        }
+        if scoped {
+            out.scoped_summary = Some((
+                out.agents,
+                out.rows
+                    .iter()
+                    .filter_map(|row| match row {
+                        RosterEntry::Agent(_, _, status, ..) => Some(*status),
+                        _ => None,
+                    })
+                    .max_by_key(|s| status_priority(*s))
+                    .unwrap_or(AgentStatus::Unknown),
+            ));
+        }
+        // Priority applies within each endpoint unless that endpoint provided its own order.
+        if tree.sort == Some(AgentPanelSortConfig::Priority)
+            && !agents
+                .iter()
+                .any(|r| r.endpoint.snapshot.agent_view_label.is_some())
+            && !explicit_sort
+        {
+            out.rows.sort_by_key(|row| {
+                if let RosterEntry::Agent(_, _, status, ..) = row {
+                    std::cmp::Reverse(status_priority(*status))
+                } else {
+                    std::cmp::Reverse(0)
+                }
+            });
+        }
+        if online {
+            if out.agents == 0 {
+                out.rows.push(RosterEntry::Empty("No agents"));
+            }
+            out.rows.push(RosterEntry::Terminals);
+            out.terminals = terminals.len();
+            if terminals.is_empty() {
+                out.rows.push(RosterEntry::Empty("No terminals"));
+            }
+            out.rows.extend(terminals);
+            let mut detached = Vec::new();
+            for e in endpoints {
+                if e.status != ClientEndpointStatus::Online {
+                    continue;
+                }
+                if scoped && &e.endpoint_id != active {
+                    continue;
+                }
+                let Some(facts) = e.facts.as_deref() else {
+                    continue;
+                };
+                for agent in &facts.detached_agents {
+                    if scoped
+                        && !agent
+                            .origin_workspace_id
+                            .as_deref()
+                            .is_some_and(|ws_id| in_scope(&e.endpoint_id, ws_id))
+                    {
+                        continue;
+                    }
+                    detached.push(RosterEntry::DetachedAgent {
+                        id: TreeId::detached_agent(e, &agent.terminal_id),
+                        terminal_id: agent.terminal_id.clone(),
+                        label: detached_agent_label(agent).into(),
+                        cli: detached_cli_kind(agent),
+                        status: parse_detached_status(&agent.agent_status),
+                    });
+                }
+            }
+            if !detached.is_empty() {
+                out.detached_agents = detached.len();
+                out.rows.push(RosterEntry::DetachedHeader);
+                out.rows.extend(detached);
+            }
+        }
+        out.heights = out
+            .rows
+            .iter()
+            .map(|r| {
+                if matches!(r, RosterEntry::Agent(..)) {
+                    3
+                } else {
+                    1
+                }
+            })
+            .collect();
+        out
+    }
+    pub(super) fn add_fold_controls(
+        &mut self,
+        management: &[TreeRow],
+        heights: &[u16],
+        active: &ClientEndpointId,
+        scope: Option<&str>,
+        scoped_group: Option<&str>,
+        scoped: bool,
+        collapsed: &HashSet<TreeId>,
+    ) {
+        let mut folded_machines = HashSet::new();
+        let mut controls = Vec::new();
+        for (i, r) in management.iter().enumerate() {
+            if scoped && r.id.target.endpoint() != active {
+                continue;
+            }
+            match &r.kind {
+                RowKind::Machine { .. } => {
+                    if r.folded == Some(true) {
+                        folded_machines.insert(r.id.target.endpoint());
+                    }
+                    if !scoped || r.folded != Some(false) {
+                        controls.push(RosterEntry::Management(i));
+                    }
+                }
+                RowKind::Workspace { group, .. } if r.folded == Some(true) => {
+                    if let ClientNavigatorTarget::Workspace { workspace_id, .. } = &r.id.target {
+                        if !scoped
+                            || Some(workspace_id.as_str()) == scope
+                            || (group.is_some() && group.as_deref() == scoped_group)
+                        {
+                            controls.push(RosterEntry::Management(i));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if controls.is_empty() {
+            return;
+        }
+        self.rows.retain(|row| {
+            row.pane().is_none_or(|p| {
+                !folded_machines.contains(p.id.target.endpoint())
+                    && !collapsed.contains(&p.workspace)
+            })
+        });
+        self.rows.splice(..0, controls);
+        self.heights = self
+            .rows
+            .iter()
+            .map(|r| match r {
+                RosterEntry::Agent(..) => 3,
+                RosterEntry::Management(i) => heights[*i],
+                _ => 1,
+            })
+            .collect();
+    }
+    pub(in crate::client::shell) fn position(&self, id: &TreeId) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|r| r.pane().is_some_and(|p| &p.id == id))
+    }
+}

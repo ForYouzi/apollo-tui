@@ -44,8 +44,15 @@ struct RestoreRuntimeContext<'a> {
     render_dirty: Arc<RenderSignal>,
 }
 
+#[cfg(test)]
 type RestoredSession = (
     Vec<Workspace>,
+    HashMap<TerminalId, TerminalState>,
+    HashMap<TerminalId, TerminalRuntime>,
+);
+pub(crate) type RestoredSessionWithDetached = (
+    Vec<Workspace>,
+    Vec<crate::app::state::DetachedTerminalState>,
     HashMap<TerminalId, TerminalState>,
     HashMap<TerminalId, TerminalRuntime>,
 );
@@ -63,6 +70,8 @@ type RestoredTab = (
 type RestoreFailures<T> = (T, usize);
 
 /// Restore workspaces from a snapshot. Each pane gets a fresh shell in its saved cwd.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub fn restore(
     snapshot: &SessionSnapshot,
     history: Option<&SessionHistorySnapshot>,
@@ -76,6 +85,36 @@ pub fn restore(
     render_notify: Arc<Notify>,
     render_dirty: Arc<RenderSignal>,
 ) -> RestoredSession {
+    let (workspaces, _detached, terminals, runtimes) = restore_with_detached(
+        snapshot,
+        history,
+        rows,
+        cols,
+        scrollback_limit_bytes,
+        default_shell,
+        shell_mode,
+        resume_agents_on_restore,
+        events,
+        render_notify,
+        render_dirty,
+    );
+    (workspaces, terminals, runtimes)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn restore_with_detached(
+    snapshot: &SessionSnapshot,
+    history: Option<&SessionHistorySnapshot>,
+    rows: u16,
+    cols: u16,
+    scrollback_limit_bytes: usize,
+    default_shell: &str,
+    shell_mode: crate::config::ShellModeConfig,
+    resume_agents_on_restore: bool,
+    events: mpsc::Sender<AppEvent>,
+    render_notify: Arc<Notify>,
+    render_dirty: Arc<RenderSignal>,
+) -> RestoredSessionWithDetached {
     let mut imported_panes = HashMap::new();
     restore_with_imports(
         snapshot,
@@ -92,7 +131,8 @@ pub fn restore(
     )
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, test))]
+#[allow(clippy::too_many_arguments)]
 pub fn restore_handoff(
     snapshot: &SessionSnapshot,
     scrollback_limit_bytes: usize,
@@ -103,6 +143,31 @@ pub fn restore_handoff(
     render_notify: Arc<Notify>,
     render_dirty: Arc<RenderSignal>,
 ) -> std::io::Result<RestoredSession> {
+    let (workspaces, _detached, terminals, runtimes) = restore_handoff_with_detached(
+        snapshot,
+        scrollback_limit_bytes,
+        default_shell,
+        shell_mode,
+        imports,
+        events,
+        render_notify,
+        render_dirty,
+    )?;
+    Ok((workspaces, terminals, runtimes))
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn restore_handoff_with_detached(
+    snapshot: &SessionSnapshot,
+    scrollback_limit_bytes: usize,
+    default_shell: &str,
+    shell_mode: crate::config::ShellModeConfig,
+    imports: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
+    events: mpsc::Sender<AppEvent>,
+    render_notify: Arc<Notify>,
+    render_dirty: Arc<RenderSignal>,
+) -> std::io::Result<RestoredSessionWithDetached> {
     restore_with_imports_strict(
         snapshot,
         None,
@@ -119,9 +184,10 @@ pub fn restore_handoff(
 }
 
 #[cfg(unix)]
-pub fn handoff_pane_aliases(
+pub(crate) fn handoff_pane_aliases_with_detached(
     snapshot: &SessionSnapshot,
     workspaces: &[Workspace],
+    detached_terminals: &[crate::app::state::DetachedTerminalState],
 ) -> HashMap<u32, PaneId> {
     let mut aliases = HashMap::new();
     for (ws_snap, workspace) in snapshot.workspaces.iter().zip(workspaces) {
@@ -133,6 +199,11 @@ pub fn handoff_pane_aliases(
                     aliases.insert(old_id, new_id);
                 }
             }
+        }
+    }
+    for (detached_snap, detached) in snapshot.detached_agents.iter().zip(detached_terminals) {
+        if detached_snap.pane_id != detached.pane_id.raw() {
+            aliases.insert(detached_snap.pane_id, detached.pane_id);
         }
     }
     aliases
@@ -186,6 +257,7 @@ fn collect_layout_snapshot_pane_ids(node: &LayoutSnapshot, ids: &mut Vec<u32>) {
 }
 
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn restore_with_imports_strict(
     snapshot: &SessionSnapshot,
     history: Option<&SessionHistorySnapshot>,
@@ -198,7 +270,7 @@ fn restore_with_imports_strict(
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
     render_dirty: Arc<RenderSignal>,
-) -> std::io::Result<RestoredSession> {
+) -> std::io::Result<RestoredSessionWithDetached> {
     let (restored, failed_imports) = restore_with_imports_and_failures(
         snapshot,
         history,
@@ -226,6 +298,7 @@ fn restore_with_imports_strict(
     Ok(restored)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn restore_with_imports(
     snapshot: &SessionSnapshot,
     history: Option<&SessionHistorySnapshot>,
@@ -238,7 +311,7 @@ fn restore_with_imports(
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
     render_dirty: Arc<RenderSignal>,
-) -> RestoredSession {
+) -> RestoredSessionWithDetached {
     restore_with_imports_and_failures(
         snapshot,
         history,
@@ -255,6 +328,7 @@ fn restore_with_imports(
     .0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn restore_with_imports_and_failures(
     snapshot: &SessionSnapshot,
     history: Option<&SessionHistorySnapshot>,
@@ -267,7 +341,7 @@ fn restore_with_imports_and_failures(
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
     render_dirty: Arc<RenderSignal>,
-) -> RestoreFailures<RestoredSession> {
+) -> RestoreFailures<RestoredSessionWithDetached> {
     let history = history.filter(|history| {
         let matches = history.layout_fingerprint.is_some()
             && history.layout_fingerprint == super::snapshot::layout_fingerprint(snapshot);
@@ -277,19 +351,20 @@ fn restore_with_imports_and_failures(
         matches
     });
     let mut workspaces = Vec::new();
+    let mut detached_terminals = Vec::new();
     let mut terminals = HashMap::new();
     let mut terminal_runtimes = HashMap::new();
     let mut resumed_agent_sessions = HashSet::new();
     let mut failed_imports = 0;
+    let runtime_context = RestoreRuntimeContext {
+        scrollback_limit_bytes,
+        shell_config,
+        resume_agents_on_restore,
+        events,
+        render_notify,
+        render_dirty,
+    };
     for (idx, ws_snap) in snapshot.workspaces.iter().enumerate() {
-        let runtime_context = RestoreRuntimeContext {
-            scrollback_limit_bytes,
-            shell_config,
-            resume_agents_on_restore,
-            events: events.clone(),
-            render_notify: render_notify.clone(),
-            render_dirty: render_dirty.clone(),
-        };
         let (restored, workspace_failed_imports) = restore_workspace(
             ws_snap,
             history.and_then(|history| history.workspaces.get(idx)),
@@ -306,6 +381,25 @@ fn restore_with_imports_and_failures(
             }
             terminal_runtimes.extend(restored_runtimes);
             workspaces.push(workspace);
+        }
+    }
+    for detached_snap in &snapshot.detached_agents {
+        let (restored, detached_failed_imports) = restore_detached_agent(
+            detached_snap,
+            history.and_then(|history| history.detached_agents.get(&detached_snap.pane_id)),
+            rows,
+            cols,
+            &runtime_context,
+            &mut resumed_agent_sessions,
+            imported_panes,
+        );
+        failed_imports += detached_failed_imports;
+        if let Some((detached_state, terminal, runtime)) = restored {
+            if let Some(runtime) = runtime {
+                terminal_runtimes.insert(terminal.id.clone(), runtime);
+            }
+            terminals.insert(terminal.id.clone(), terminal);
+            detached_terminals.push(detached_state);
         }
     }
     if crate::brand::IS_APOLLO_SERVER {
@@ -338,8 +432,332 @@ fn restore_with_imports_and_failures(
             }
         }
     }
-    crate::workspace::reserve_workspace_ids(&workspaces);
-    ((workspaces, terminals, terminal_runtimes), failed_imports)
+    for ws in &mut workspaces {
+        for detached in &detached_terminals {
+            for id in detached
+                .origin_public_pane_id
+                .iter()
+                .chain(detached.origin_public_pane_id_aliases.iter())
+            {
+                if let Some((ws_id, pane_part)) = id.split_once(":p") {
+                    if ws_id == ws.id {
+                        if let Some(n) = crate::workspace::decode_public_number(pane_part) {
+                            ws.next_public_pane_number =
+                                ws.next_public_pane_number.max(n.saturating_add(1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    crate::workspace::reserve_workspace_ids_with_detached(&workspaces, &detached_terminals);
+    (
+        (workspaces, detached_terminals, terminals, terminal_runtimes),
+        failed_imports,
+    )
+}
+
+fn restore_detached_agent(
+    snap: &super::snapshot::DetachedAgentSnapshot,
+    saved_history: Option<&PaneHistorySnapshot>,
+    rows: u16,
+    cols: u16,
+    runtime_context: &RestoreRuntimeContext<'_>,
+    resumed_agent_sessions: &mut HashSet<String>,
+    imported_panes: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
+) -> RestoreFailures<
+    Option<(
+        crate::app::state::DetachedTerminalState,
+        TerminalState,
+        Option<TerminalRuntime>,
+    )>,
+> {
+    let pane_id = PaneId::alloc();
+    let saved_pane = &snap.pane;
+    let cwd = saved_pane.cwd.clone();
+    let has_import = imported_panes.contains_key(&snap.pane_id);
+    if !has_import && !cwd.is_dir() {
+        let terminal = unavailable_restored_terminal(
+            Some(saved_pane),
+            cwd,
+            "Saved directory is unavailable. Restore the directory and restart this session."
+                .into(),
+            false,
+        );
+        let detached = crate::app::state::DetachedTerminalState {
+            terminal_id: terminal.id.clone(),
+            pane_id,
+            origin_public_pane_id: snap.origin_public_pane_id.clone(),
+            origin_public_pane_id_aliases: snap.origin_public_pane_id_aliases.clone(),
+            origin_workspace_id: snap.origin_workspace_id.clone(),
+            origin_tab_label: snap.origin_tab_label.clone(),
+            seen: snap.seen,
+            detached_at_unix_ms: snap.detached_at_unix_ms,
+        };
+        return (Some((detached, terminal, None)), 0);
+    }
+
+    let saved_label = saved_pane.label.clone();
+    let saved_agent_name = saved_pane
+        .agent_name
+        .clone()
+        .filter(|name| crate::app::validate_agent_name(name).is_ok());
+    let saved_managed_agent = saved_pane
+        .managed_agent_kind
+        .as_deref()
+        .and_then(crate::detect::parse_canonical_agent_label);
+    let saved_launch_argv = saved_pane.launch_argv.clone();
+    let saved_agent_session = saved_pane.agent_session.as_ref();
+    let saved_agent_resume = saved_reported_resume(saved_pane);
+    let startup = {
+        let mut agent_restore = AgentRestoreState {
+            enabled: runtime_context.resume_agents_on_restore,
+            resumed_sessions: resumed_agent_sessions,
+        };
+        pane_restore_startup(
+            saved_agent_session,
+            saved_agent_resume,
+            &cwd,
+            saved_history,
+            &mut agent_restore,
+        )
+    };
+    let restored_agent_resume = saved_agent_resume
+        .filter(|_| !startup.duplicate_agent_session)
+        .map(reported_resume_from_snapshot);
+    let restored_agent_session =
+        restored_terminal_agent_session(saved_agent_session, startup.duplicate_agent_session);
+    let initial_restore_agent = startup
+        .restore_plan
+        .as_ref()
+        .and_then(|plan| crate::detect::parse_agent_label(&plan.agent));
+    let launch_env = snap
+        .origin_public_pane_id
+        .as_deref()
+        .map(|public_pane_id| {
+            let ws_id = snap
+                .origin_workspace_id
+                .clone()
+                .unwrap_or_else(|| "detached".to_string());
+            PaneLaunchEnv::from_extra(Vec::new()).with_identity(
+                ws_id,
+                "detached".to_string(),
+                public_pane_id.to_string(),
+            )
+        })
+        .unwrap_or_default();
+    let imported_runtime = imported_panes.remove(&snap.pane_id);
+    let was_imported = imported_runtime.is_some();
+    #[cfg(unix)]
+    let handoff_agent_state = imported_runtime
+        .as_ref()
+        .and_then(|imported| imported.state.agent_state.clone());
+    #[cfg(unix)]
+    let handoff_program_status = imported_runtime
+        .as_ref()
+        .and_then(|imported| imported.state.program_status.clone());
+    let pending_native_agent_restore = if was_imported {
+        None
+    } else {
+        startup.restore_plan.clone()
+    };
+    if let Some(plan) = pending_native_agent_restore {
+        let terminal_id = TerminalId::alloc();
+        let mut terminal = TerminalState::new(terminal_id.clone(), cwd)
+            .with_pending_agent_resume_plan(plan);
+        if let Some(label) = saved_label {
+            terminal.set_manual_label(label);
+        }
+        if let Some(session) = restored_agent_session {
+            terminal.set_persisted_agent_session(session);
+        }
+        if let Some(resume) = restored_agent_resume {
+            terminal.restore_reported_resume(resume);
+        }
+        if let (Some(agent_name), Some(agent)) = (saved_agent_name, saved_managed_agent) {
+            terminal.restore_managed_agent(agent_name, agent);
+        }
+        restore_alias(&mut terminal, Some(saved_pane), false);
+        if let Some(agent) = initial_restore_agent
+            .filter(|_| !(crate::brand::IS_APOLLO_SERVER && saved_managed_agent.is_none()))
+        {
+            let _ = terminal.set_detected_state_with_screen_signals_at(
+                Some(agent),
+                AgentState::Idle,
+                false,
+                false,
+                false,
+                false,
+                std::time::Instant::now(),
+            );
+        }
+        let detached = crate::app::state::DetachedTerminalState {
+            terminal_id,
+            pane_id,
+            origin_public_pane_id: snap.origin_public_pane_id.clone(),
+            origin_public_pane_id_aliases: snap.origin_public_pane_id_aliases.clone(),
+            origin_workspace_id: snap.origin_workspace_id.clone(),
+            origin_tab_label: snap.origin_tab_label.clone(),
+            seen: snap.seen,
+            detached_at_unix_ms: snap.detached_at_unix_ms,
+        };
+        return (Some((detached, terminal, None)), 0);
+    }
+
+    #[cfg(not(unix))]
+    if imported_runtime.is_some() {
+        return (None, 1);
+    }
+
+    let runtime_result = {
+        #[cfg(unix)]
+        if let Some(imported) = imported_runtime {
+            TerminalRuntime::from_handoff_fd(
+                crate::handoff_runtime::ImportedHandoffRuntime {
+                    master_fd: imported.master_fd,
+                    state: imported.state.with_pane_id(pane_id),
+                },
+                runtime_context.scrollback_limit_bytes,
+                crate::terminal_theme::TerminalTheme::default(),
+                None,
+                runtime_context.events.clone(),
+                runtime_context.render_notify.clone(),
+                runtime_context.render_dirty.clone(),
+            )
+        } else {
+            TerminalRuntime::spawn_with_initial_history(
+                pane_id,
+                rows,
+                cols,
+                cwd.clone(),
+                runtime_context.scrollback_limit_bytes,
+                crate::terminal_theme::TerminalTheme::default(),
+                None,
+                runtime_context.shell_config,
+                &launch_env,
+                startup.initial_history_ansi,
+                runtime_context.events.clone(),
+                runtime_context.render_notify.clone(),
+                runtime_context.render_dirty.clone(),
+            )
+        }
+
+        #[cfg(not(unix))]
+        {
+            TerminalRuntime::spawn_with_initial_history(
+                pane_id,
+                rows,
+                cols,
+                cwd.clone(),
+                runtime_context.scrollback_limit_bytes,
+                crate::terminal_theme::TerminalTheme::default(),
+                None,
+                runtime_context.shell_config,
+                &launch_env,
+                startup.initial_history_ansi,
+                runtime_context.events.clone(),
+                runtime_context.render_notify.clone(),
+                runtime_context.render_dirty.clone(),
+            )
+        }
+    };
+
+    match runtime_result {
+        Ok(runtime) => {
+            let terminal_id = TerminalId::alloc();
+            let mut terminal = TerminalState::new(terminal_id.clone(), cwd);
+            if was_imported {
+                if let Some(argv) = saved_launch_argv {
+                    terminal = terminal.with_launch_argv(argv).with_respawn_shell_on_exit();
+                }
+            }
+            if let Some(label) = saved_label {
+                terminal.set_manual_label(label);
+            }
+            if let Some(session) = restored_agent_session {
+                terminal.set_persisted_agent_session(session);
+            }
+            if let Some(resume) = restored_agent_resume {
+                terminal.restore_reported_resume(resume);
+            }
+            match (saved_agent_name, saved_managed_agent) {
+                (Some(agent_name), Some(agent)) if was_imported => {
+                    terminal.restore_managed_agent(agent_name, agent)
+                }
+                (Some(agent_name), None) if was_imported && !crate::brand::IS_APOLLO_SERVER => {
+                    terminal.set_agent_name(agent_name)
+                }
+                _ => {}
+            }
+            if !startup.duplicate_agent_session || was_imported {
+                restore_alias(&mut terminal, Some(saved_pane), was_imported);
+            }
+            if let Some(agent) = initial_restore_agent.filter(|_| {
+                was_imported || !crate::brand::IS_APOLLO_SERVER || saved_managed_agent.is_some()
+            }) {
+                let _ = terminal.set_detected_state_with_screen_signals_at(
+                    Some(agent),
+                    AgentState::Idle,
+                    false,
+                    false,
+                    false,
+                    false,
+                    std::time::Instant::now(),
+                );
+            }
+            #[cfg(unix)]
+            if let Some(agent_state) = handoff_agent_state {
+                terminal.restore_handoff_agent_state(agent_state);
+            }
+            #[cfg(unix)]
+            if let Some(program_status) =
+                handoff_program_status.filter(|_| crate::brand::IS_APOLLO_SERVER)
+            {
+                terminal.restore_handoff_program_status(program_status);
+            }
+            let detached = crate::app::state::DetachedTerminalState {
+                terminal_id,
+                pane_id,
+                origin_public_pane_id: snap.origin_public_pane_id.clone(),
+                origin_public_pane_id_aliases: snap.origin_public_pane_id_aliases.clone(),
+                origin_workspace_id: snap.origin_workspace_id.clone(),
+                origin_tab_label: snap.origin_tab_label.clone(),
+                seen: snap.seen,
+                detached_at_unix_ms: snap.detached_at_unix_ms,
+            };
+            (Some((detached, terminal, Some(runtime))), 0)
+        }
+        Err(e) => {
+            if let Some(key) = startup.reserved_agent_session.as_deref() {
+                resumed_agent_sessions.remove(key);
+            }
+            error!(
+                pane_id = pane_id.raw(),
+                err = %e,
+                "failed to restore detached agent pane"
+            );
+            if was_imported {
+                return (None, 1);
+            }
+            let terminal = unavailable_restored_terminal(
+                Some(saved_pane),
+                cwd,
+                format!("Could not start the saved shell: {e}. Fix the shell configuration and restart this session."),
+                crate::brand::IS_APOLLO_SERVER && startup.duplicate_agent_session,
+            );
+            let detached = crate::app::state::DetachedTerminalState {
+                terminal_id: terminal.id.clone(),
+                pane_id,
+                origin_public_pane_id: snap.origin_public_pane_id.clone(),
+                origin_public_pane_id_aliases: snap.origin_public_pane_id_aliases.clone(),
+                origin_workspace_id: snap.origin_workspace_id.clone(),
+                origin_tab_label: snap.origin_tab_label.clone(),
+                seen: snap.seen,
+                detached_at_unix_ms: snap.detached_at_unix_ms,
+            };
+            (Some((detached, terminal, None)), 0)
+        }
+    }
 }
 
 fn restore_workspace(
@@ -487,7 +905,7 @@ fn restore_alias(
         if let Some(name) = pane
             .agent_name
             .as_ref()
-            .filter(|n| crate::app::valid_agent_name(n))
+            .filter(|n| crate::app::validate_agent_name(n).is_ok())
         {
             terminal.restore_imported_legacy_name(name.clone());
         }
@@ -515,7 +933,9 @@ fn unavailable_restored_terminal(
             terminal.restore_reported_resume(reported_resume_from_snapshot(resume));
         }
         match (
-            pane.agent_name.as_ref(),
+            pane.agent_name
+                .as_ref()
+                .filter(|name| crate::app::validate_agent_name(name).is_ok()),
             pane.managed_agent_kind
                 .as_deref()
                 .and_then(crate::detect::parse_canonical_agent_label),
@@ -596,7 +1016,9 @@ fn restore_tab(
         }
 
         let saved_label = saved_pane.and_then(|p| p.label.clone());
-        let saved_agent_name = saved_pane.and_then(|p| p.agent_name.clone());
+        let saved_agent_name = saved_pane
+            .and_then(|p| p.agent_name.clone())
+            .filter(|name| crate::app::validate_agent_name(name).is_ok());
         let saved_managed_agent = saved_pane
             .and_then(|pane| pane.managed_agent_kind.as_deref())
             .and_then(crate::detect::parse_canonical_agent_label);
@@ -1178,7 +1600,7 @@ mod tests {
     #[test]
     fn restored_worktree_space_membership_preserves_unavailable_checkout_and_rejects_replacement() {
         let root = std::env::temp_dir().join(format!(
-            "herdr-restored-worktree-{}-{}",
+            "apollo-restored-worktree-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1191,7 +1613,7 @@ mod tests {
         let checkout = root.join("checkout");
         let membership = crate::workspace::WorktreeSpaceMembership {
             key: "original-repo-key".into(),
-            label: "herdr".into(),
+            label: "apollo".into(),
             repo_root: root.join("original-repo"),
             checkout_path: checkout.clone(),
             is_linked_worktree: true,
@@ -1256,7 +1678,7 @@ mod tests {
     fn restore_plan_respects_opt_in_and_allowlist() {
         let pi_session_path = test_session_path("pi-session.jsonl");
         let session = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent: "pi".into(),
             kind: crate::agent_resume::AgentSessionRefKind::Path,
             value: pi_session_path.clone(),
@@ -1269,7 +1691,7 @@ mod tests {
         );
 
         let unsupported_path = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:claude".into(),
+            source: "apollo:claude".into(),
             agent: "claude".into(),
             kind: crate::agent_resume::AgentSessionRefKind::Path,
             value: test_session_path("claude-session"),
@@ -1281,7 +1703,7 @@ mod tests {
     fn restore_plan_selection_suppresses_duplicates() {
         let pi_session_path = test_session_path("pi-session.jsonl");
         let session = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent: "pi".into(),
             kind: crate::agent_resume::AgentSessionRefKind::Path,
             value: pi_session_path.clone(),
@@ -1303,7 +1725,7 @@ mod tests {
     #[test]
     fn pane_restore_startup_suppresses_history_for_native_agent_resume() {
         let session = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent: "pi".into(),
             kind: crate::agent_resume::AgentSessionRefKind::Path,
             value: test_session_path("pi-session.jsonl"),
@@ -1334,7 +1756,7 @@ mod tests {
     #[test]
     fn pane_restore_startup_suppresses_history_for_duplicate_native_agent_session() {
         let session = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent: "pi".into(),
             kind: crate::agent_resume::AgentSessionRefKind::Path,
             value: test_session_path("pi-session.jsonl"),
@@ -1374,13 +1796,13 @@ mod tests {
     #[test]
     fn pane_restore_startup_prefers_reported_resume_argv() {
         let session = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent: "pi".into(),
             kind: crate::agent_resume::AgentSessionRefKind::Path,
             value: test_session_path("pi-session.jsonl"),
         };
         let resume = super::super::snapshot::PaneAgentResumeSnapshot {
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent: "pi".into(),
             argv: vec![
                 "pi".into(),
@@ -1447,7 +1869,7 @@ mod tests {
     #[test]
     fn pane_restore_startup_keeps_history_without_native_agent_resume() {
         let session = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent: "pi".into(),
             kind: crate::agent_resume::AgentSessionRefKind::Path,
             value: test_session_path("pi-session.jsonl"),
@@ -1479,7 +1901,7 @@ mod tests {
     #[test]
     fn restore_rehydrates_agent_session_metadata() {
         let session = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:hermes".into(),
+            source: "apollo:hermes".into(),
             agent: "hermes".into(),
             kind: crate::agent_resume::AgentSessionRefKind::Id,
             value: "hermes-session".into(),
@@ -1487,7 +1909,7 @@ mod tests {
 
         let preserved = restored_terminal_agent_session(Some(&session), false)
             .expect("restore should preserve metadata");
-        assert_eq!(preserved.source, "herdr:hermes");
+        assert_eq!(preserved.source, "apollo:hermes");
         assert_eq!(preserved.agent, "hermes");
         assert_eq!(preserved.session_ref.value, "hermes-session");
     }
@@ -1495,7 +1917,7 @@ mod tests {
     #[test]
     fn restore_does_not_rehydrate_duplicate_agent_session_metadata() {
         let session = super::super::snapshot::PaneAgentSessionSnapshot {
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent: "pi".into(),
             kind: crate::agent_resume::AgentSessionRefKind::Path,
             value: test_session_path("pi-session.jsonl"),
@@ -1612,6 +2034,7 @@ mod tests {
             ("codex", AgentSessionRef::id(&path), false),
         ] {
             let mut alias = alias_pi();
+            alias["name"] = " QA / 审核 ".into();
             alias["session_ref"] = serde_json::to_value(&saved_ref).unwrap();
             let snapshot = alias_pane_snapshot(Some(alias));
             let (workspaces, terminals, _runtimes) = alias_restore(&snapshot, false);
@@ -1645,7 +2068,7 @@ mod tests {
             state.handle_app_event(report(incoming_owner, incoming_ref, 11));
             assert_eq!(
                 state.terminals[&id].agent_name.as_deref(),
-                (recovers && crate::brand::IS_APOLLO_SERVER).then_some("reviewer")
+                (recovers && crate::brand::IS_APOLLO_SERVER).then_some(" QA / 审核 ")
             );
             if !recovers {
                 assert!(
@@ -1667,7 +2090,7 @@ mod tests {
             .get_mut(&0)
             .unwrap()
             .agent_session = Some(PaneAgentSessionSnapshot {
-            source: "herdr:codex".into(),
+            source: "apollo:codex".into(),
             agent: "codex".into(),
             kind: crate::agent_resume::AgentSessionRefKind::Id,
             value: "keep".into(),
@@ -1693,7 +2116,7 @@ mod tests {
         );
         let session = |ref_value: &str, seq| AppEvent::AgentSessionReported {
             pane_id: pane,
-            source: "herdr:codex".into(),
+            source: "apollo:codex".into(),
             agent_label: "codex".into(),
             seq: Some(seq),
             session_ref: crate::agent_resume::AgentSessionRef::id(ref_value),
@@ -2128,7 +2551,7 @@ mod tests {
         let pane = &mut stock["workspaces"][0]["tabs"][0]["panes"]["0"];
         pane.as_object_mut().unwrap().remove("unmanaged_alias");
         let stock: SessionSnapshot = serde_json::from_value(stock).unwrap();
-        let path = std::env::temp_dir().join(format!("herdr-alias-{}.json", TerminalId::alloc()));
+        let path = std::env::temp_dir().join(format!("apollo-alias-{}.json", TerminalId::alloc()));
         for (snapshot, has_alias) in [(&fork, crate::brand::IS_APOLLO_SERVER), (&stock, false)] {
             super::super::io::save_to_path(&path, snapshot).unwrap();
             let disk: serde_json::Value =
@@ -2221,7 +2644,7 @@ mod tests {
             ("owner", serde_json::json!("")),
             ("owner", serde_json::json!(" pi ")),
             ("owner", serde_json::json!("p\ni")),
-            ("name", serde_json::json!("Invalid Name")),
+            ("name", serde_json::json!("Invalid\nName")),
             (
                 "session_ref",
                 serde_json::json!({"kind":"future", "value":"x"}),
@@ -2377,7 +2800,7 @@ mod tests {
         // not accepted. The preceding queued probe cannot clear its fence.
         state.handle_app_event(AppEvent::HookStateReported {
             pane_id: pane,
-            source: "herdr:pi".into(),
+            source: "apollo:pi".into(),
             agent_label: "pi".into(),
             state: AgentState::Working,
             message: None,
@@ -2420,11 +2843,11 @@ mod tests {
     async fn failed_cold_restore_preserves_panes_and_saved_directories() {
         for missing_shell in [false, true] {
             let mut snapshot: SessionSnapshot = serde_json::from_str(include_str!(
-                "../../tests/fixtures/session/current-herdr-session.json"
+                "../../tests/fixtures/session/current-apollo-session.json"
             ))
             .unwrap();
             let cwd = std::env::current_dir().unwrap();
-            let missing = cwd.join("__herdr_missing_restore_directory__");
+            let missing = cwd.join("__apollo_missing_restore_directory__");
             assert!(!missing.exists());
             for workspace in &mut snapshot.workspaces {
                 workspace.identity_cwd = cwd.clone();
@@ -2446,7 +2869,7 @@ mod tests {
             failed.cwd = missing.clone();
             failed.label = Some("keep my pane".into());
             failed.agent_session = Some(super::super::snapshot::PaneAgentSessionSnapshot {
-                source: "herdr:opencode".into(),
+                source: "apollo:opencode".into(),
                 agent: "opencode".into(),
                 kind: crate::agent_resume::AgentSessionRefKind::Id,
                 value: "keep-my-session".into(),
@@ -2459,7 +2882,7 @@ mod tests {
                 80,
                 0,
                 if missing_shell {
-                    "__herdr_missing_restore_shell__"
+                    "__apollo_missing_restore_shell__"
                 } else {
                     test_restore_shell()
                 },
@@ -2541,7 +2964,7 @@ mod tests {
                             unmanaged_alias: None,
                             managed_agent_kind: Some("opencode".into()),
                             agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
-                                source: "herdr:opencode".into(),
+                                source: "apollo:opencode".into(),
                                 agent: "opencode".into(),
                                 kind: crate::agent_resume::AgentSessionRefKind::Id,
                                 value: "opencode-session".into(),
@@ -2561,6 +2984,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            detached_agents: Vec::new(),
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -2592,7 +3016,7 @@ mod tests {
             .persisted_agent_session
             .as_ref()
             .expect("persisted agent session should survive restore");
-        assert_eq!(session.source, "herdr:opencode");
+        assert_eq!(session.source, "apollo:opencode");
         assert_eq!(session.agent, "opencode");
         assert_eq!(session.session_ref.value, "opencode-session");
     }
@@ -2658,6 +3082,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            detached_agents: Vec::new(),
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -2709,7 +3134,7 @@ mod tests {
             unmanaged_alias: None,
             managed_agent_kind: None,
             agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
-                source: "herdr:codex".into(),
+                source: "apollo:codex".into(),
                 agent: "codex".into(),
                 kind: crate::agent_resume::AgentSessionRefKind::Id,
                 value: "codex-session".into(),
@@ -2769,6 +3194,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            detached_agents: Vec::new(),
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -2862,7 +3288,7 @@ mod tests {
                             unmanaged_alias: None,
                             managed_agent_kind: None,
                             agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
-                                source: "herdr:codex".into(),
+                                source: "apollo:codex".into(),
                                 agent: "codex".into(),
                                 kind: crate::agent_resume::AgentSessionRefKind::Id,
                                 value: "codex-session".into(),
@@ -2882,6 +3308,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            detached_agents: Vec::new(),
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -2967,7 +3394,7 @@ mod tests {
                 true,
             );
             terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
-                source: "herdr:pi".into(),
+                source: "apollo:pi".into(),
                 agent: "pi".into(),
                 session_ref: crate::agent_resume::AgentSessionRef::path(
                     "/var/tmp/handoff-test.jsonl",
@@ -2975,7 +3402,7 @@ mod tests {
                 .unwrap(),
             });
             terminal.set_hook_authority_with_session_ref(
-                "herdr:pi".into(),
+                "apollo:pi".into(),
                 "pi".into(),
                 state_before_handoff,
                 None,
@@ -3024,7 +3451,7 @@ mod tests {
                 "screen fallback must not erase the transferred hook status"
             );
             terminal.set_hook_authority_with_session_ref(
-                "herdr:pi".into(),
+                "apollo:pi".into(),
                 "pi".into(),
                 AgentState::Idle,
                 None,
@@ -3199,6 +3626,7 @@ mod tests {
                     )]),
                 }],
             }],
+            detached_agents: HashMap::new(),
         };
         let snapshot = SessionSnapshot {
             version: super::super::snapshot::SNAPSHOT_VERSION,
@@ -3226,8 +3654,378 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: Default::default(),
+            detached_agents: Vec::new(),
         };
         history.layout_fingerprint = super::super::snapshot::layout_fingerprint(&snapshot);
         (snapshot, history)
+    }
+
+    #[tokio::test]
+    async fn capture_and_restore_round_trips_detached_agents_with_empty_workspaces() {
+        let dir = std::env::temp_dir();
+        let pane_id = PaneId::alloc();
+        let term_id = TerminalId::alloc();
+        let mut terminal = TerminalState::new(term_id.clone(), dir.clone());
+        terminal.set_manual_label("bg-pane".into());
+        terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+            source: "apollo:opencode".into(),
+            agent: "opencode".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id("detached-session-1").unwrap(),
+        });
+        terminal.restore_managed_agent("bg-agent".into(), crate::detect::Agent::Claude);
+
+        let detached = vec![crate::app::state::DetachedTerminalState {
+            terminal_id: term_id.clone(),
+            pane_id,
+            origin_public_pane_id: Some("w1:p2".into()),
+            origin_public_pane_id_aliases: Vec::new(),
+            origin_workspace_id: Some("w1".into()),
+            origin_tab_label: Some("review".into()),
+            seen: false,
+            detached_at_unix_ms: 1_700_000_000_000,
+        }];
+        let terminals = HashMap::from([(term_id, terminal)]);
+        let runtimes = crate::terminal::TerminalRuntimeRegistry::new();
+
+        let captured = crate::persist::capture_with_detached(
+            &[],
+            &detached,
+            &terminals,
+            &runtimes,
+            None,
+            0,
+        );
+        let json = serde_json::to_string(&captured).unwrap();
+        assert!(json.contains("\"detached_agents\""));
+        let parsed = super::super::snapshot::parse_snapshot(&json).unwrap();
+        assert!(parsed.workspaces.is_empty());
+        assert_eq!(parsed.detached_agents.len(), 1);
+        assert_eq!(
+            parsed.detached_agents[0].origin_public_pane_id.as_deref(),
+            Some("w1:p2")
+        );
+        assert_eq!(
+            parsed.detached_agents[0].origin_tab_label.as_deref(),
+            Some("review")
+        );
+        assert!(!parsed.detached_agents[0].seen);
+
+        let (events, _event_rx) = mpsc::channel(4);
+        let (workspaces, restored_detached, restored_terminals, restored_runtimes) =
+            restore_with_detached(
+                &parsed,
+                None,
+                24,
+                80,
+                0,
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+                false,
+                events,
+                Arc::new(Notify::new()),
+                Arc::new(RenderSignal::new()),
+            );
+        assert!(workspaces.is_empty());
+        assert_eq!(restored_detached.len(), 1);
+        assert_eq!(
+            restored_detached[0].origin_public_pane_id.as_deref(),
+            Some("w1:p2")
+        );
+        assert_eq!(
+            restored_detached[0].origin_workspace_id.as_deref(),
+            Some("w1")
+        );
+        assert_eq!(restored_detached[0].detached_at_unix_ms, 1_700_000_000_000);
+        let restored_term = restored_terminals
+            .get(&restored_detached[0].terminal_id)
+            .expect("detached terminal should exist");
+        assert_eq!(restored_term.manual_label.as_deref(), Some("bg-pane"));
+        assert_eq!(
+            restored_term
+                .persisted_agent_session
+                .as_ref()
+                .map(|s| s.session_ref.value.as_str()),
+            Some("detached-session-1")
+        );
+        for (_, runtime) in restored_runtimes {
+            runtime.shutdown();
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_reserves_workspace_ids_and_pane_numbers_for_detached_agents() {
+        let cwd = std::env::current_dir().unwrap();
+        let snapshot = SessionSnapshot {
+            version: super::super::snapshot::SNAPSHOT_VERSION,
+            workspaces: vec![WorkspaceSnapshot {
+                id: Some("w1".into()),
+                custom_name: None,
+                identity_cwd: cwd.clone(),
+                worktree_space: None,
+                public_pane_numbers: HashMap::from([(10, 1)]),
+                next_public_pane_number: 2,
+                public_tab_numbers: vec![1],
+                next_public_tab_number: 2,
+                tabs: vec![TabSnapshot {
+                    custom_name: None,
+                    layout: LayoutSnapshot::Pane(10),
+                    panes: HashMap::from([(
+                        10,
+                        super::super::snapshot::PaneSnapshot {
+                            cwd: cwd.clone(),
+                            label: None,
+                            agent_name: None,
+                            unmanaged_alias: None,
+                            managed_agent_kind: None,
+                            agent_session: None,
+                            agent_resume: None,
+                            launch_argv: None,
+                        },
+                    )]),
+                    zoomed: false,
+                    focused: Some(10),
+                    root_pane: Some(10),
+                }],
+                active_tab: 0,
+            }],
+            detached_agents: vec![
+                super::super::snapshot::DetachedAgentSnapshot {
+                    pane_id: 20,
+                    origin_public_pane_id: Some("w1:p5".into()),
+                    origin_public_pane_id_aliases: vec!["w1:p7".into(), "wA3:p1".into()],
+                    origin_workspace_id: Some("w1".into()),
+                    origin_tab_label: None,
+                    seen: true,
+                    detached_at_unix_ms: 1_700_000_000_001,
+                    pane: super::super::snapshot::PaneSnapshot {
+                        cwd: cwd.clone(),
+                        label: None,
+                        agent_name: None,
+                        unmanaged_alias: None,
+                        managed_agent_kind: None,
+                        agent_session: None,
+                        agent_resume: None,
+                        launch_argv: None,
+                    },
+                },
+                super::super::snapshot::DetachedAgentSnapshot {
+                    pane_id: 21,
+                    origin_public_pane_id: Some("wA1:p2".into()),
+                    origin_public_pane_id_aliases: Vec::new(),
+                    origin_workspace_id: Some("wA1".into()),
+                    origin_tab_label: None,
+                    seen: true,
+                    detached_at_unix_ms: 1_700_000_000_002,
+                    pane: super::super::snapshot::PaneSnapshot {
+                        cwd,
+                        label: None,
+                        agent_name: None,
+                        unmanaged_alias: None,
+                        managed_agent_kind: None,
+                        agent_session: None,
+                        agent_resume: None,
+                        launch_argv: None,
+                    },
+                },
+            ],
+            active: Some(0),
+            selected: 0,
+            sidebar_width: None,
+            sidebar_section_split: None,
+            collapsed_space_keys: Default::default(),
+        };
+
+        let (events, _rx) = mpsc::channel(8);
+        let (workspaces, detached, _terminals, runtimes) = restore_with_detached(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+
+        assert_eq!(workspaces.len(), 1);
+        assert_eq!(detached.len(), 2);
+        assert!(
+            workspaces[0].next_public_pane_number >= 8,
+            "open workspace w1 should reserve pane numbers past detached origin w1:p5 and alias w1:p7, got {}",
+            workspaces[0].next_public_pane_number
+        );
+        let generated = crate::workspace::generate_workspace_id();
+        assert!(
+            crate::workspace::public_workspace_number(&generated)
+                > crate::workspace::public_workspace_number("wA3"),
+            "generated workspace id {generated} must exceed detached workspace/alias wA3"
+        );
+        for (_, runtime) in runtimes {
+            runtime.shutdown();
+        }
+    }
+
+    #[tokio::test]
+    async fn capture_and_restore_preserves_detached_agent_scrollback_history() {
+        let cwd = std::env::current_dir().unwrap();
+        let pane_id = PaneId::alloc();
+        let term_id = TerminalId::alloc();
+        let terminal = TerminalState::new(term_id.clone(), cwd);
+        let detached = vec![crate::app::state::DetachedTerminalState {
+            terminal_id: term_id.clone(),
+            pane_id,
+            origin_public_pane_id: Some("w1:p1".into()),
+            origin_public_pane_id_aliases: Vec::new(),
+            origin_workspace_id: Some("w1".into()),
+            origin_tab_label: Some("bg".into()),
+            seen: true,
+            detached_at_unix_ms: 1_700_000_000_000,
+        }];
+        let terminals = HashMap::from([(term_id.clone(), terminal)]);
+        let mut runtimes = crate::terminal::TerminalRuntimeRegistry::new();
+        runtimes.insert(
+            term_id,
+            crate::terminal::TerminalRuntime::test_with_scrollback_bytes(
+                40,
+                5,
+                4096,
+                b"DETACHED_SCROLLBACK_HISTORY\r\n",
+            ),
+        );
+
+        let snapshot =
+            crate::persist::capture_with_detached(&[], &detached, &terminals, &runtimes, None, 0);
+        let history = crate::persist::capture_history_with_detached(
+            &snapshot,
+            &[],
+            &detached,
+            &runtimes,
+        );
+        assert!(
+            history
+                .detached_agents
+                .get(&pane_id.raw())
+                .is_some_and(|entry| entry.ansi.contains("DETACHED_SCROLLBACK_HISTORY")),
+            "detached agent history should be captured by raw pane_id"
+        );
+        let history_json = serde_json::to_string(&history).unwrap();
+        let parsed_history = super::super::snapshot::parse_history_snapshot(&history_json).unwrap();
+
+        let (events, _rx) = mpsc::channel(8);
+        let (workspaces, restored_detached, _restored_terminals, restored_runtimes) =
+            restore_with_detached(
+                &snapshot,
+                Some(&parsed_history),
+                5,
+                40,
+                4096,
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+                false,
+                events,
+                Arc::new(Notify::new()),
+                Arc::new(RenderSignal::new()),
+            );
+
+        assert!(workspaces.is_empty());
+        assert_eq!(restored_detached.len(), 1);
+        let restored_runtime = restored_runtimes
+            .get(&restored_detached[0].terminal_id)
+            .expect("restored detached runtime should exist");
+        assert!(
+            restored_runtime
+                .recent_unwrapped_text(10)
+                .contains("DETACHED_SCROLLBACK_HISTORY"),
+            "restored detached agent runtime should replay saved scrollback history"
+        );
+        for (_, runtime) in restored_runtimes {
+            runtime.shutdown();
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_invalid_managed_agent_names() {
+        let missing_dir =
+            std::env::temp_dir().join(format!("apollo-missing-restore-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing_dir);
+        let invalid_pane = |name: &str| super::super::snapshot::PaneSnapshot {
+            cwd: missing_dir.clone(),
+            label: None,
+            agent_name: Some(name.into()),
+            unmanaged_alias: None,
+            managed_agent_kind: Some("claude".into()),
+            launch_argv: None,
+            agent_session: None,
+            agent_resume: None,
+        };
+        let snapshot = SessionSnapshot {
+            version: super::super::snapshot::SNAPSHOT_VERSION,
+            workspaces: Vec::new(),
+            detached_agents: vec![
+                super::super::snapshot::DetachedAgentSnapshot {
+                    pane_id: 1,
+                    origin_public_pane_id: Some("w1:p1".into()),
+                    origin_public_pane_id_aliases: Vec::new(),
+                    origin_workspace_id: Some("w1".into()),
+                    origin_tab_label: None,
+                    seen: true,
+                    detached_at_unix_ms: 1_700_000_000_000,
+                    pane: invalid_pane("w2:p1"),
+                },
+                super::super::snapshot::DetachedAgentSnapshot {
+                    pane_id: 2,
+                    origin_public_pane_id: Some("w1:p2".into()),
+                    origin_public_pane_id_aliases: Vec::new(),
+                    origin_workspace_id: Some("w1".into()),
+                    origin_tab_label: None,
+                    seen: true,
+                    detached_at_unix_ms: 1_700_000_000_001,
+                    pane: invalid_pane("Invalid\nName"),
+                },
+                super::super::snapshot::DetachedAgentSnapshot {
+                    pane_id: 3,
+                    origin_public_pane_id: Some("w1:p3".into()),
+                    origin_public_pane_id_aliases: Vec::new(),
+                    origin_workspace_id: Some("w1".into()),
+                    origin_tab_label: None,
+                    seen: true,
+                    detached_at_unix_ms: 1_700_000_000_002,
+                    pane: invalid_pane("Valid Name"),
+                },
+            ],
+            active: None,
+            selected: 0,
+            sidebar_width: None,
+            sidebar_section_split: None,
+            collapsed_space_keys: HashSet::new(),
+        };
+
+        let (events, _rx) = mpsc::channel(8);
+        let (_workspaces, detached, terminals, runtimes) = restore_with_detached(
+            &snapshot,
+            None,
+            24,
+            80,
+            4096,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+        assert_eq!(detached.len(), 3);
+        assert_eq!(terminals[&detached[0].terminal_id].agent_name, None);
+        assert_eq!(terminals[&detached[1].terminal_id].agent_name, None);
+        assert_eq!(
+            terminals[&detached[2].terminal_id].agent_name.as_deref(),
+            Some("Valid Name")
+        );
+        for (_, runtime) in runtimes {
+            runtime.shutdown();
+        }
     }
 }

@@ -5,7 +5,7 @@ impl ClientContextMenuOverlay {
         use ClientContextMenuAction as Action;
 
         let item = |label, action| ClientContextMenuItem { label, action };
-        match &self.target {
+        let mut items = match &self.target {
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -45,10 +45,22 @@ impl ClientContextMenuOverlay {
                     Action::ToggleGroup,
                 ),
             ],
-            ClientContextMenuTarget::Tab { .. } => vec![
-                item("New tab", Action::NewTab),
-                item("Rename", Action::Rename),
-                item("Close", Action::Close),
+            ClientContextMenuTarget::Tab {
+                can_keep_agents, ..
+            } => {
+                let mut items = vec![
+                    item("New tab", Action::NewTab),
+                    item("Rename", Action::Rename),
+                    item("Close", Action::Close),
+                ];
+                if *can_keep_agents {
+                    items.push(item("Close tab (keep agents)", Action::CloseKeepAgents));
+                }
+                items
+            }
+            ClientContextMenuTarget::DetachedAgent { .. } => vec![
+                item("Reattach", Action::ReattachDetachedAgent),
+                item("Stop", Action::StopDetachedAgent),
             ],
             ClientContextMenuTarget::Pane {
                 source_pane_id,
@@ -69,7 +81,7 @@ impl ClientContextMenuOverlay {
                     item("Zoom", Action::Zoom),
                     item(
                         if *right_click_passthrough {
-                            "Use Herdr right-click menu"
+                            "Use Apollo right-click menu"
                         } else {
                             "Send right-clicks to pane"
                         },
@@ -79,7 +91,20 @@ impl ClientContextMenuOverlay {
                 ]);
                 items
             }
+        };
+        if let ClientContextMenuTarget::Workspace {
+            pin_target: Some(_),
+            is_pinned,
+            ..
+        } = &self.target
+        {
+            items.push(if *is_pinned {
+                item("All workspaces", Action::AllWorkspaces)
+            } else {
+                item("Focus workspace", Action::FocusWorkspace)
+            });
         }
+        items
     }
 }
 
@@ -162,6 +187,12 @@ impl ClientShellState {
         });
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
+                pin_target: self
+                    .config
+                    .apollo_ui
+                    .then(|| self.navigation_target(&self.active_endpoint_id, &workspace_id))
+                    .flatten(),
+                is_pinned: self.tree.pin.is_some(),
                 workspace_id,
                 is_git: worktree.is_some() || workspace.branch.is_some(),
                 is_linked_worktree: worktree.is_some_and(|worktree| worktree.is_linked_worktree),
@@ -176,17 +207,38 @@ impl ClientShellState {
     }
 
     pub(super) fn open_tab_context_menu(&mut self, tab_id: String, x: u16, y: u16) {
-        let Some(tab) = self
-            .snapshot
-            .as_deref()
-            .and_then(|snapshot| snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id))
-        else {
+        let Some(snapshot) = self.snapshot.as_deref() else {
             return;
         };
+        let Some(tab) = snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id) else {
+            return;
+        };
+        let has_agent = snapshot.agents.iter().any(|agent| agent.tab_id == tab_id);
+        let workspace_id = tab.workspace_id.clone();
+        let can_keep_agents = has_agent && self.supports_endpoint_method_name("tab.detach_close");
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Tab {
                 tab_id,
-                workspace_id: tab.workspace_id.clone(),
+                workspace_id,
+                can_keep_agents,
+            },
+            x,
+            y,
+            highlighted: 0,
+        }));
+    }
+
+    pub(super) fn open_detached_agent_context_menu(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        terminal_id: String,
+        x: u16,
+        y: u16,
+    ) {
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::DetachedAgent {
+                endpoint_id,
+                terminal_id,
             },
             x,
             y,
@@ -247,12 +299,48 @@ impl ClientShellState {
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,
+                pin_target,
                 ..
-            } => self.activate_workspace_context_action(workspace_id, close_group, action, outcome),
+            } => match action {
+                ClientContextMenuAction::FocusWorkspace => {
+                    if let Some(target) = pin_target {
+                        self.request_workspace_pin(target, outcome);
+                    }
+                }
+                ClientContextMenuAction::AllWorkspaces => self.clear_workspace_pin(),
+                _ => self.activate_workspace_context_action(
+                    workspace_id,
+                    close_group,
+                    action,
+                    outcome,
+                ),
+            },
             ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id,
+                ..
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
+            ClientContextMenuTarget::DetachedAgent {
+                endpoint_id,
+                terminal_id,
+            } => {
+                if endpoint_id != self.active_endpoint_id {
+                    self.receive_endpoint_unavailable(
+                        "Switch to that machine before managing its background agents".into(),
+                    );
+                    outcome.repaint = true;
+                    return;
+                }
+                match action {
+                    ClientContextMenuAction::ReattachDetachedAgent => {
+                        self.request_reattach_detached_agent(terminal_id, outcome);
+                    }
+                    ClientContextMenuAction::StopDetachedAgent => {
+                        self.request_stop_detached_agent(terminal_id, outcome);
+                    }
+                    _ => {}
+                }
+            }
             ClientContextMenuTarget::Pane {
                 pane_id,
                 workspace_id,
@@ -406,8 +494,63 @@ impl ClientShellState {
             ClientContextMenuAction::Close => {
                 self.request_tab_close(tab_id, outcome);
             }
+            ClientContextMenuAction::CloseKeepAgents => {
+                self.request_tab_detach_close(tab_id, outcome);
+            }
             _ => {}
         }
+    }
+
+    pub(super) fn request_tab_detach_close(
+        &mut self,
+        tab_id: String,
+        outcome: &mut ClientShellInput,
+    ) {
+        self.push_endpoint_method(
+            crate::api::schema::Method::TabDetachClose(crate::api::schema::TabDetachCloseParams {
+                tab_id,
+                all_panes: false,
+                close_group: false,
+            }),
+            outcome,
+        );
+    }
+
+    pub(super) fn request_reattach_detached_agent(
+        &mut self,
+        terminal_id: String,
+        outcome: &mut ClientShellInput,
+    ) {
+        let workspace_id = self
+            .tree
+            .pin
+            .as_ref()
+            .filter(|pin| pin.endpoint_id == self.active_endpoint_id)
+            .map(|pin| pin.workspace_id.clone());
+        self.push_endpoint_method(
+            crate::api::schema::Method::AgentReattach(crate::api::schema::AgentReattachParams {
+                target: terminal_id,
+                workspace_id,
+                tab_id: None,
+                tab_label: None,
+                split: None,
+                focus: true,
+            }),
+            outcome,
+        );
+    }
+
+    pub(super) fn request_stop_detached_agent(
+        &mut self,
+        terminal_id: String,
+        outcome: &mut ClientShellInput,
+    ) {
+        self.push_endpoint_method(
+            crate::api::schema::Method::AgentStop(crate::api::schema::AgentTarget {
+                target: terminal_id,
+            }),
+            outcome,
+        );
     }
 
     fn activate_pane_context_action(
@@ -496,7 +639,7 @@ impl ClientShellState {
                 Method::PaneInputSet(PaneInputSetParams {
                     pane_id,
                     right_click: if right_click_passthrough {
-                        PaneRightClickTarget::Herdr
+                        PaneRightClickTarget::Apollo
                     } else {
                         PaneRightClickTarget::Pane
                     },

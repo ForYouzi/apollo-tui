@@ -1,7 +1,7 @@
 """Checks for scripts/apollo-accept.sh and its helper scripts/apollo-env.sh.
 
 The grep checks keep the acceptance script off the caller's tmux server and
-herdr config. The helper checks source apollo-env.sh in bash with a fake HOME;
+apollo config. The helper checks source apollo-env.sh in bash with a fake HOME;
 each run makes (and its trap removes) one /tmp/apollo-accept.* root.
 """
 
@@ -11,7 +11,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -52,7 +51,7 @@ class AcceptScriptGrepTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             missing = str(Path(root) / "apollo-server")
             result = subprocess.run(
-                [BASH, str(ACCEPT), "/usr/bin/true", "/usr/bin/true", "--apollo-server", missing],
+                [BASH, str(ACCEPT), "/usr/bin/true", "--apollo-server", missing],
                 env={"HOME": root, "PATH": "/usr/bin:/bin"},
                 capture_output=True, text=True, timeout=5,
             )
@@ -60,28 +59,19 @@ class AcceptScriptGrepTest(unittest.TestCase):
             self.assertIn("companion is not executable", result.stderr)
             self.assertEqual(result.stdout, "")
 
-    def test_cold_proof_checks_required_roles_before_starting_a_daemon(self) -> None:
+    def test_missing_sibling_companion_is_rejected_before_startup(self) -> None:
         with tempfile.TemporaryDirectory() as root:
+            apollo = Path(root) / "apollo"
+            apollo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            apollo.chmod(0o755)
             result = subprocess.run(
-                [sys.executable, "-I", str(ACCEPT.with_name("apollo-cold-accept.py")),
-                 root, "/usr/bin/true", "/usr/bin/true", "/usr/bin/true"],
+                [BASH, str(ACCEPT), str(apollo)],
+                env={"HOME": root, "PATH": "/usr/bin:/bin"},
                 capture_output=True, text=True, timeout=5,
             )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("expected stock herdr 0.9.5", result.stderr)
-            self.assertEqual(list(Path(root).iterdir()), [])
-
-    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "release platforms")
-    def test_cold_proof_checks_the_live_executable_not_the_supplied_path(self) -> None:
-        import runpy
-
-        helpers = runpy.run_path(str(ACCEPT.with_name("apollo-cold-accept.py")))
-        with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as child:
-            try:
-                self.assertTrue(helpers["process_executable"](child.pid).samefile("/bin/cat"))
-                self.assertFalse(helpers["process_executable"](child.pid).samefile("/usr/bin/true"))
-            finally:
-                child.communicate(input=b"", timeout=5)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("companion is not executable", result.stderr)
+            self.assertEqual(result.stdout, "")
 
     def test_every_tmux_call_uses_the_isolated_socket(self) -> None:
         offenders = []
@@ -92,7 +82,7 @@ class AcceptScriptGrepTest(unittest.TestCase):
                         offenders.append(f"{path.name}:{number}: {line.strip()}")
         self.assertEqual(offenders, [])
 
-    def test_accept_script_never_names_the_real_herdr_config(self) -> None:
+    def test_accept_script_never_names_the_real_apollo_config(self) -> None:
         offenders = [
             f"{number}: {line.strip()}"
             for number, line in code_lines(ACCEPT)

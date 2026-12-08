@@ -549,6 +549,9 @@ fn handshake_error(error: crate::client::ClientError) -> std::io::Error {
         ClientError::HandshakeRejected { error, .. } => {
             std::io::Error::new(std::io::ErrorKind::Unsupported, error)
         }
+        ClientError::Workspace(message) => {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, message)
+        }
         ClientError::Protocol(FramingError::Io(error)) => error,
         ClientError::Protocol(error) => {
             std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())

@@ -53,9 +53,7 @@ fn displayed<'a>(
     id: &str,
 ) -> Option<&'a crate::protocol::ClientShellAgent> {
     // Stock accepts names as well as IDs. Never let an alias enter that resolver.
-    let (ws, number) = id.split_once(":p")?;
-    crate::workspace::public_workspace_number(ws).filter(|n| *n > 0)?;
-    crate::workspace::decode_public_number(number).filter(|n| *n > 0)?;
+    let ws = crate::workspace::public_pane_workspace(id)?;
     let mut panes = s.panes.iter().filter(|p| p.pane_id == id);
     let p = panes.next()?;
     let mut agents = s.agents.iter().filter(|a| a.pane_id == id);
@@ -213,8 +211,11 @@ impl ClientShellState {
         if !e.saving() {
             e.error = if !self.editor_current(e, None) {
                 Some(lane::STALE.into())
-            } else if !p.input.is_empty() && !crate::app::valid_agent_name(&p.input) {
-                Some("Use [a-z][a-z0-9_-]{0,31}; empty clears".into())
+            } else if let Err(reason) = (!p.input.is_empty())
+                .then_some(p.input.as_str())
+                .map_or(Ok(()), crate::app::validate_agent_name)
+            {
+                Some(reason.into())
             } else if !p.input.is_empty()
                 && self.snapshot.as_ref().is_some_and(|s| {
                     s.agents.iter().any(|a| {

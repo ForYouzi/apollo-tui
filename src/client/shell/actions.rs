@@ -20,6 +20,16 @@ impl ClientShellState {
                 self.persist_chrome_preferences(outcome);
             }
             crate::input::KeybindMatch::Action(action) => {
+                if self.tree.pin.is_some()
+                    && matches!(
+                        action,
+                        crate::input::KeybindAction::PreviousWorkspace
+                            | crate::input::KeybindAction::NextWorkspace
+                            | crate::input::KeybindAction::SwitchWorkspace(_)
+                    )
+                {
+                    return; // A missing projected target must not fall through to a server keybind.
+                }
                 if self.workspace_preview_action_blocked()
                     && matches!(
                         action,
@@ -383,8 +393,46 @@ impl ClientShellState {
             crate::api::schema::Method::WorkspaceCreate(params) => params.focus,
             crate::api::schema::Method::TabCreate(params) => params.focus,
             crate::api::schema::Method::PaneSplit(params) => params.focus,
+            crate::api::schema::Method::AgentReattach(params) => params.focus,
             _ => false,
         };
+        if let Some(pin) = self.tree.pin.as_ref() {
+            use crate::api::schema::Method;
+            let allowed = match &method {
+                Method::WorkspaceFocus(t) => pin.matches(&self.active_endpoint_id, &t.workspace_id),
+                Method::TabFocus(t) => self.pin_allows_target(
+                    &self.active_endpoint_id,
+                    &ClientEndpointFocusTarget::Tab(t.tab_id.clone()),
+                ),
+                Method::PaneFocus(t) => self.pin_allows_target(
+                    &self.active_endpoint_id,
+                    &ClientEndpointFocusTarget::Pane(t.pane_id.clone()),
+                ),
+                Method::WorkspaceCreate(t) => !t.focus,
+                Method::WorktreeOpen(t) => !t.focus,
+                Method::WorktreeCreate(t) => !t.focus,
+                Method::AgentReattach(params) => {
+                    !params.focus
+                        || params
+                            .workspace_id
+                            .as_deref()
+                            .is_some_and(|ws_id| pin.matches(&self.active_endpoint_id, ws_id))
+                        || params.tab_id.as_deref().is_some_and(|tab_id| {
+                            self.pin_allows_target(
+                                &self.active_endpoint_id,
+                                &ClientEndpointFocusTarget::Tab(tab_id.to_owned()),
+                            )
+                        })
+                }
+                _ => true,
+            };
+            if !allowed {
+                outcome.repaint |= self.receive_endpoint_unavailable(
+                    "Choose All workspaces before switching workspaces".into(),
+                );
+                return false;
+            }
+        }
         if changes_focus {
             outcome.repaint |= self.pending_workspace_highlight.take().is_some();
         }
@@ -408,18 +456,32 @@ impl ClientShellState {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return false;
         };
-        let confirmation_workspace_id = match &method {
-            crate::api::schema::Method::TabClose(target) => snapshot
-                .tabs
-                .iter()
-                .find(|tab| tab.tab_id == target.tab_id)
-                .map(|tab| tab.workspace_id.clone()),
-            crate::api::schema::Method::PaneClose(target) => snapshot
-                .panes
-                .iter()
-                .find(|pane| pane.pane_id == target.pane_id)
-                .map(|pane| pane.workspace_id.clone()),
-            _ => None,
+        let (confirmation_workspace_id, confirmation_detach_tab) = match &method {
+            crate::api::schema::Method::TabClose(target) => (
+                snapshot
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.tab_id == target.tab_id)
+                    .map(|tab| tab.workspace_id.clone()),
+                None,
+            ),
+            crate::api::schema::Method::TabDetachClose(params) if !params.close_group => (
+                snapshot
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.tab_id == params.tab_id)
+                    .map(|tab| tab.workspace_id.clone()),
+                Some(params.clone()),
+            ),
+            crate::api::schema::Method::PaneClose(target) => (
+                snapshot
+                    .panes
+                    .iter()
+                    .find(|pane| pane.pane_id == target.pane_id)
+                    .map(|pane| pane.workspace_id.clone()),
+                None,
+            ),
+            _ => (None, None),
         };
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.saturating_add(1);
@@ -431,6 +493,7 @@ impl ClientShellState {
                 boot_id: snapshot.boot_id.clone(),
                 method_name,
                 confirmation_workspace_id,
+                confirmation_detach_tab,
                 kind,
             },
         );
@@ -634,6 +697,17 @@ impl ClientShellState {
         }
         match pending.kind {
             PendingEndpointKind::Generic => {}
+            PendingEndpointKind::PinWorkspace => {
+                if result.is_err()
+                    && self
+                        .tree
+                        .pending_pin
+                        .as_ref()
+                        .is_some_and(|p| p.request_id == request_id)
+                {
+                    self.tree.pending_pin = None;
+                }
+            }
             PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {
                 return match result {
@@ -1005,7 +1079,11 @@ impl ClientShellState {
                     return (true, Vec::new());
                 }
                 if let Some(workspace_id) = pending.confirmation_workspace_id {
-                    self.open_confirm_close_overlay(workspace_id);
+                    if let Some(detach_params) = pending.confirmation_detach_tab {
+                        self.open_confirm_detach_close_overlay(workspace_id, detach_params);
+                    } else {
+                        self.open_confirm_close_overlay(workspace_id);
+                    }
                     if let Some(ClientShellOverlay::ConfirmClose(prompt)) = self.overlay.as_mut() {
                         prompt.origin = pending.origin;
                     }

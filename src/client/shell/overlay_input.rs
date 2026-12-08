@@ -199,6 +199,7 @@ impl ClientShellState {
     pub(super) fn open_navigator_overlay(&mut self) {
         self.navigator_frame.reset_selection();
         let mut navigator = ClientNavigatorOverlay {
+            scope: self.tree.pin.clone(),
             query: TextEditor::default(),
             search_focused: false,
             selected: None,
@@ -1230,7 +1231,20 @@ impl ClientShellState {
             self.receive_endpoint_unavailable("Close target changed".into());
             return;
         }
-        let method = if let Some(target) = confirm.tab_target {
+        let method = if let Some(mut params) = confirm.detach_close_params {
+            if !self.snapshot.as_deref().is_some_and(|snapshot| {
+                snapshot.tabs.iter().any(|tab| {
+                    tab.tab_id == params.tab_id && tab.workspace_id == confirm.workspace_id
+                })
+            }) {
+                self.receive_endpoint_unavailable(
+                    "Close target changed; try closing it again".into(),
+                );
+                return;
+            }
+            params.close_group = true;
+            crate::api::schema::Method::TabDetachClose(params)
+        } else if let Some(target) = confirm.tab_target {
             if target.workspace.endpoint_id != self.active_endpoint_id
                 || !self.navigation_target_valid(&target.workspace)
                 || !self.snapshot.as_deref().is_some_and(|snapshot| {
@@ -1278,22 +1292,41 @@ impl ClientShellState {
         self.open_close_confirmation(workspace_id, None, None);
     }
 
-    fn open_close_confirmation(
+    pub(super) fn open_confirm_detach_close_overlay(
         &mut self,
         workspace_id: String,
-        tab_id: Option<String>,
-        close_group: Option<bool>,
-    ) -> bool {
+        params: crate::api::schema::TabDetachCloseParams,
+    ) {
         let Some(snapshot) = self.snapshot.as_deref() else {
-            return false;
+            return;
         };
-        let Some(workspace) = snapshot
+        let Some((_, detail)) =
+            Self::close_confirmation_summary(snapshot, &workspace_id, Some(true))
+        else {
+            return;
+        };
+        self.overlay = Some(ClientShellOverlay::ConfirmClose(
+            ClientConfirmCloseOverlay {
+                origin: None,
+                workspace_id,
+                close_group: true,
+                tab_target: None,
+                detach_close_params: Some(params),
+                title: "Close worktree group (keep agents)?".to_owned(),
+                detail,
+            },
+        ));
+    }
+
+    fn close_confirmation_summary(
+        snapshot: &ClientShellSnapshot,
+        workspace_id: &str,
+        close_group: Option<bool>,
+    ) -> Option<(bool, String)> {
+        let workspace = snapshot
             .workspaces
             .iter()
-            .find(|workspace| workspace.workspace_id == workspace_id)
-        else {
-            return false;
-        };
+            .find(|workspace| workspace.workspace_id == workspace_id)?;
         let group_key = workspace
             .worktree
             .as_ref()
@@ -1318,23 +1351,6 @@ impl ClientShellState {
             })
             .unwrap_or_else(|| vec![workspace]);
         let closes_group = group.len() > 1;
-        // Keep parent-group tab closes on the existing server confirmation path.
-        if tab_id.is_some() && closes_group {
-            return false;
-        }
-        let tab_target = if let Some(tab_id) = tab_id {
-            let Some(workspace) = self.navigation_target(&self.active_endpoint_id, &workspace_id)
-            else {
-                return false;
-            };
-            Some(ClientTabCloseConfirmation {
-                tab_id,
-                workspace,
-                pane_id: None,
-            })
-        } else {
-            None
-        };
         let pane_count = group
             .iter()
             .map(|member| {
@@ -1355,18 +1371,53 @@ impl ClientShellState {
         } else {
             panes
         };
+        Some((closes_group, format!("{} — {scope}", workspace.label)))
+    }
+
+    fn open_close_confirmation(
+        &mut self,
+        workspace_id: String,
+        tab_id: Option<String>,
+        close_group: Option<bool>,
+    ) -> bool {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let Some((closes_group, detail)) =
+            Self::close_confirmation_summary(snapshot, &workspace_id, close_group)
+        else {
+            return false;
+        };
+        // Keep parent-group tab closes on the existing server confirmation path.
+        if tab_id.is_some() && closes_group {
+            return false;
+        }
+        let tab_target = if let Some(tab_id) = tab_id {
+            let Some(workspace) = self.navigation_target(&self.active_endpoint_id, &workspace_id)
+            else {
+                return false;
+            };
+            Some(ClientTabCloseConfirmation {
+                tab_id,
+                workspace,
+                pane_id: None,
+            })
+        } else {
+            None
+        };
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
                 origin: None,
                 workspace_id,
                 close_group: closes_group,
                 tab_target,
+                detach_close_params: None,
                 title: if closes_group {
                     "Close worktree group?".to_owned()
                 } else {
                     "Close workspace?".to_owned()
                 },
-                detail: format!("{} — {scope}", workspace.label),
+                detail,
             },
         ));
         true

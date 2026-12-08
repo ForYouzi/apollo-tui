@@ -1,5 +1,5 @@
 //! apollo tab look: label template, U3 tab titles, caps and styles. Reads only
-//! stock herdr 0.9.5 wire fields.
+//! stock apollo 0.9.5 wire fields.
 
 use super::*;
 
@@ -7,9 +7,9 @@ use ratatui::style::Color;
 
 use super::super::tab_look::{folder_name, tab_title, TabAttention, TabLook, TabLookStyle};
 
-/// The config dot-configs generates (install.sh `herdr_tui_generate`).
+/// The config dot-configs generates (install.sh `apollo_tui_generate`).
 pub(super) fn dot_configs_config() -> Config {
-    crate::config::config_with_apollo_for_test(super::DOT_CONFIGS_HERDR)
+    crate::config::config_with_apollo_for_test(super::DOT_CONFIGS_APOLLO)
 }
 
 fn palette() -> Palette {
@@ -90,7 +90,7 @@ fn u3_titles_end_with_the_number_and_follow_the_workspace() {
 
 #[test]
 fn u3_a_tab_with_no_panes_shows_the_workspace_folder() {
-    assert_eq!(titles(&tab_space(4), Some("/home/ann"))[3], "w #4");
+    assert_eq!(titles(&tab_space(4), Some("/home/ann"))[3], "repo #4");
 }
 
 #[test]
@@ -129,12 +129,12 @@ fn two_tabs() -> ClientShellSnapshot {
 #[test]
 fn u3_name_follows_a_cd_and_a_renamed_workspace() {
     let mut projected = two_tabs();
-    assert_eq!(titles(&projected, None), ["src #1", "src #2", "notes #3"]);
+    assert_eq!(titles(&projected, None), ["api #1", "src #2", "notes #3"]);
     projected.panes[2].cwd = Some("/w/docs".into());
-    assert_eq!(titles(&projected, None), ["docs #1", "docs #2", "notes #3"]);
+    assert_eq!(titles(&projected, None), ["api #1", "docs #2", "notes #3"]);
     projected.workspaces[0].label = "Work".into();
     projected.workspaces[0].custom_label = true;
-    assert_eq!(titles(&projected, None), ["Work #1", "Work #2", "notes #3"]);
+    assert_eq!(titles(&projected, None), ["api #1", "docs #2", "notes #3"]);
 }
 
 #[test]
@@ -146,8 +146,8 @@ fn u3_workspace_name_fallbacks() {
     }
     assert_eq!(
         title(&projected),
-        "web #1",
-        "else the active tab's first pane"
+        "api #1",
+        "use this tab, not another active tab"
     );
     projected.panes.retain(|pane| pane.tab_id == "tab_1");
     assert_eq!(
@@ -158,19 +158,20 @@ fn u3_workspace_name_fallbacks() {
     projected.panes[0].cwd = None;
     assert_eq!(
         title(&projected),
-        "dot-configs #1",
-        "else the workspace label"
+        "repo #1",
+        "else the workspace starting folder"
     );
     projected.panes.clear();
-    assert_eq!(title(&projected), "dot-configs #1");
+    projected.workspaces[0].new_workspace_cwd.clear();
+    assert_eq!(title(&projected), "Tab #1");
 }
 
 #[test]
 fn u3_folder_name_vectors() {
     let home = Some("/home/ann");
     assert_eq!(
-        folder_name("/home/ann/Public/herdr-config", home).as_deref(),
-        Some("herdr-config")
+        folder_name("/home/ann/Public/apollo-config", home).as_deref(),
+        Some("apollo-config")
     );
     assert_eq!(folder_name("/home/ann/api/", home).as_deref(), Some("api"));
     assert_eq!(folder_name("/home/ann", home).as_deref(), Some("~"));
@@ -664,7 +665,7 @@ fn numbered_snapshot(count: usize, focused: usize) -> ClientShellSnapshot {
 /// A shell on `config` at 106x24, session `apollo`, clock at 09:05.
 fn row_state(config: &Config, projected: ClientShellSnapshot) -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(config, true));
-    state.session_name = "apollo".into();
+    state.local_host = "apollo".into();
     state.pill_clock = Some(local_at(9, 5, 0));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
@@ -911,7 +912,7 @@ fn tab_row_status_width_change_reveals_the_focused_tab() {
     state.tab_scroll = 0;
     compose_row(&mut state);
     assert_eq!(state.tab_scroll, 0, "a manual scroll stays");
-    state.session_name = "a-much-longer-session".into();
+    state.local_host = "a-much-longer-session".into();
     compose_row(&mut state);
     assert!(
         state.tab_scroll > 0,
@@ -1269,7 +1270,7 @@ fn prefix_pill_under_a_toast_keeps_the_mode_bar() {
         (state, frame, bar)
     };
 
-    let (state, frame, bar) = render(crate::config::ToastHerdrPosition::TopLeft);
+    let (state, frame, bar) = render(crate::config::ToastApolloPosition::TopLeft);
     assert!(
         state.hits.notification_toast.width > 0,
         "the toast is drawn"
@@ -1281,7 +1282,7 @@ fn prefix_pill_under_a_toast_keeps_the_mode_bar() {
     );
     assert!(text(&frame, bar).contains("PREFIX"));
 
-    let (state, frame, _) = render(crate::config::ToastHerdrPosition::BottomRight);
+    let (state, frame, _) = render(crate::config::ToastApolloPosition::BottomRight);
     assert!(
         state
             .hits
@@ -1715,7 +1716,7 @@ fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
 // ---- Lane C QA cycle 1 ----
 
 #[test]
-fn qa1_herdr_bin_config_ignores_apollo_ui_at_startup_and_reload() {
+fn qa1_apollo_bin_config_ignores_apollo_ui_at_startup_and_reload() {
     use super::super::pills::PillBar;
     let config = dot_configs_config();
     let stock = ClientShellConfig::from_config_for(&config, false);
@@ -1851,7 +1852,7 @@ fn qa5_session_pill_follows_the_active_endpoint() {
     assert!(bar_text(&mut state).starts_with("\u{e0ba} apollo \u{e0bc}"));
     switch_to_ssh(&mut state, "build", projected);
     let row = bar_text(&mut state);
-    assert!(row.starts_with("\u{e0ba} build \u{e0bc}"), "{row:?}");
+    assert!(row.starts_with("\u{e0ba} Remote \u{e0bc}"), "{row:?}");
     assert!(state.activate_endpoint_projection(&ClientEndpointId::Local));
     state.set_pane_surface(surface());
     let row = bar_text(&mut state);
@@ -1869,7 +1870,7 @@ fn qa7_long_session_is_truncated_not_dropped() {
         &dot_configs_config(),
         narrow_space(8, 1, "/tmp/demo/apollo"),
     );
-    state.session_name = name.into();
+    state.local_host = name.into();
     let frame = state.compose(80, 24).expect("narrow frame").frame;
     let bar = state.layout(80, 24).tab_bar;
     let row = text(&frame, bar);
@@ -1887,7 +1888,7 @@ fn qa7_left_pills_shrink_when_the_right_side_is_wide() {
     let mut config = dot_configs_config();
     config.apollo.ui.tab_bar_right = Some(vec![text_pill(&"r".repeat(45))]);
     let mut state = row_state(&config, narrow_space(1, 1, "/tmp/demo/apollo"));
-    state.session_name = "a-much-longer-session".into();
+    state.local_host = "a-much-longer-session".into();
     let frame = state.compose(80, 24).expect("narrow frame").frame;
     let bar = state.layout(80, 24).tab_bar;
     let left: String = text(&frame, bar).chars().take(16).collect();
@@ -1959,7 +1960,7 @@ fn qa2_1_huge_config_strings_never_panic() {
         projected.tabs[2].agent_status = AgentStatus::Blocked;
         let mut state = row_state(&config, projected);
         state.config.mouse_capture = mouse;
-        state.session_name = "s".repeat(100_000);
+        state.local_host = "s".repeat(100_000);
         for cols in 1..=200u16 {
             state.mode = if cols % 2 == 0 {
                 ClientShellMode::Prefix
@@ -2137,7 +2138,7 @@ fn qa2_7_right_session_pill_shrinks_like_the_left() {
         },
     ]);
     let mut state = row_state(&config, narrow_space(1, 1, "/tmp/demo/apollo"));
-    state.session_name = "a-much-longer-session".into();
+    state.local_host = "a-much-longer-session".into();
     let frame = state.compose(80, 24).expect("narrow frame").frame;
     let bar = state.layout(80, 24).tab_bar;
     let row = text(&frame, bar);
@@ -2253,4 +2254,124 @@ fn final_zero_width_prefix_keeps_the_mode_bar() {
     let (frame, _) = compose_row(&mut state);
     assert_eq!(state.hits.tab_bar_prefix, Rect::default());
     assert!(all_rows(&frame).contains("send prefix"));
+}
+
+#[test]
+fn automatic_title_uses_only_its_focused_split_agent_or_folder() {
+    let mut s = two_tabs();
+    s.focused_tab_id = Some("tab_2".into());
+    s.focused_pane_id = Some("p3".into());
+    let mut idle = agent("p2", "tab_2", "pi");
+    idle.name = Some("Wrong split".into());
+    let mut active = agent("p3", "tab_2", "pi");
+    active.name = Some("Agent Hello".into());
+    s.agents = vec![idle, active];
+    assert_eq!(titles(&s, None), ["api #1", "Agent Hello #2", "notes #3"]);
+    s.agents.pop();
+    assert_eq!(titles(&s, None)[1], "src #2");
+}
+
+#[test]
+fn endpoint_tab_focus_is_atomic_across_machines_revisions_and_reconnects() {
+    use crate::protocol::endpoint::{EndpointSnapshot, SessionFacts};
+    let mut snapshot = two_tabs();
+    snapshot.panes[1].focused = false;
+    snapshot.panes[2].focused = false;
+    let mut a = agent("p3", "tab_2", "claude");
+    a.name = Some("Agent Hello".into());
+    snapshot.agents = vec![a];
+    let mut s = row_state(&dot_configs_config(), snapshot.clone());
+    let msg = |boot: &str, rev: u64, host: &str, focus: &str| {
+        let mut core = snapshot.clone();
+        core.boot_id = boot.into();
+        core.revision = rev;
+        EndpointSnapshot {
+            core,
+            session_facts: Some(SessionFacts {
+                hostname: Some(host.into()),
+                tab_focus: [("tab_2".into(), focus.into())].into(),
+                detached_agents: Vec::new(),
+            }),
+        }
+    };
+    let local = ClientEndpointId::Local;
+    let remote = ssh_profile("not-a-host");
+    let rid = ClientEndpointId::Ssh(remote.id.clone());
+    s.set_endpoint_catalog(&[remote]);
+    s.set_endpoint_status(&rid, ClientEndpointStatus::Online);
+    s.install_endpoint_snapshot(&local, 1, msg("boot-1", 4, "orbit", "p3"), true);
+    let labels = |s: &ClientShellState| {
+        let p = s.snapshot.as_ref().unwrap();
+        s.config.tab_look.label(&p.tabs[1], p)
+    };
+    assert!(labels(&s).contains("Agent Hello #2"));
+    assert_eq!(s.active_session(), "orbit");
+    s.install_endpoint_snapshot(&rid, 2, msg("remote", 1, "build01", "p2"), false);
+    assert!(labels(&s).contains("Agent Hello #2"));
+    assert_eq!(s.active_session(), "orbit");
+    assert!(s.activate_endpoint_projection(&rid));
+    assert!(labels(&s).contains("web #2"));
+    assert!(
+        labels(&s).contains("\u{f120}"),
+        "known plain split must use the terminal icon: {}",
+        labels(&s)
+    );
+    assert_eq!(s.active_session(), "build01");
+    s.install_endpoint_snapshot(&rid, 2, msg("remote", 3, "build01", "p3"), true);
+    s.install_endpoint_snapshot(&rid, 2, msg("remote", 2, "wrong", "p2"), true);
+    assert!(labels(&s).contains("Agent Hello #2"));
+    assert_eq!(s.active_session(), "build01");
+    s.install_endpoint_snapshot(&rid, 2, msg("remote", 4, "pending-host", "p2"), false);
+    assert!(labels(&s).contains("Agent Hello #2"));
+    assert_eq!(
+        s.active_session(),
+        "build01",
+        "cached metadata must not change the displayed host before its surface activates"
+    );
+    let mut legacy = msg("new-boot", 1, "unused", "p3");
+    legacy.session_facts = None;
+    s.install_endpoint_snapshot(&rid, 3, legacy, true);
+    assert!(labels(&s).contains("web #2"));
+    assert_eq!(s.active_session(), "Remote");
+    assert!(s.activate_endpoint_projection(&local));
+    assert!(labels(&s).contains("Agent Hello #2"));
+    assert_eq!(s.active_session(), "orbit");
+}
+
+#[test]
+fn split_tab_names_do_not_trust_ambiguous_moved_or_unnamed_agents() {
+    use crate::protocol::endpoint::SessionFacts;
+    let mut s = two_tabs();
+    s.panes[2].focused = false;
+    let mut a = agent("p3", "tab_2", "pi");
+    a.name = Some("named".into());
+    s.agents = vec![a.clone()];
+    let facts = SessionFacts {
+        hostname: None,
+        tab_focus: [("tab_2".into(), "p3".into())].into(),
+        detached_agents: Vec::new(),
+    };
+    let label = |s: &ClientShellSnapshot, f: Option<&SessionFacts>| {
+        let look = TabLook {
+            label: Some("{name}".into()),
+            titles: Some(std::sync::Arc::new(
+                super::super::tab_look::TabTitles::project(s, f),
+            )),
+            ..Default::default()
+        };
+        look.label(&s.tabs[1], s)
+    };
+    assert_eq!(label(&s, None), "web #2");
+    assert_eq!(label(&s, Some(&facts)), "named #2");
+    s.agents.push(a);
+    assert_eq!(label(&s, Some(&facts)), "src #2");
+    s.agents.pop();
+    s.agents[0].workspace_id = "other".into();
+    assert_eq!(label(&s, Some(&facts)), "src #2");
+    s.agents[0].workspace_id = "ws_1".into();
+    s.agents[0].name = None;
+    assert_eq!(label(&s, Some(&facts)), "src #2");
+    s.tabs[1].custom_label = true;
+    s.tabs[1].label = "Review".into();
+    assert_eq!(label(&s, Some(&facts)), "Review #2");
 }

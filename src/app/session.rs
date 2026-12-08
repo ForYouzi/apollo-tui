@@ -5,8 +5,8 @@ use super::{App, SESSION_SAVE_DEBOUNCE};
 enum SessionSaveJob {
     Clear,
     Save {
-        snapshot: crate::persist::SessionSnapshot,
-        history: Option<crate::persist::SessionHistorySnapshot>,
+        snapshot: Box<crate::persist::SessionSnapshot>,
+        history: Option<Box<crate::persist::SessionHistorySnapshot>>,
     },
 }
 
@@ -38,24 +38,29 @@ impl App {
     }
 
     fn capture_session_save_job(&self) -> SessionSaveJob {
-        if self.state.workspaces.is_empty() {
+        if self.state.workspaces.is_empty() && self.state.detached_terminals.is_empty() {
             SessionSaveJob::Clear
         } else {
-            let snapshot = crate::persist::capture(
+            let snapshot = crate::persist::capture_with_detached(
                 &self.state.workspaces,
+                &self.state.detached_terminals,
                 &self.state.terminals,
                 &self.terminal_runtimes,
                 self.state.active,
                 self.state.selected,
             );
             let history = self.persist_pane_history.then(|| {
-                crate::persist::capture_history(
+                crate::persist::capture_history_with_detached(
                     &snapshot,
                     &self.state.workspaces,
+                    &self.state.detached_terminals,
                     &self.terminal_runtimes,
                 )
             });
-            SessionSaveJob::Save { snapshot, history }
+            SessionSaveJob::Save {
+                snapshot: Box::new(snapshot),
+                history: history.map(Box::new),
+            }
         }
     }
 
@@ -81,7 +86,7 @@ impl App {
         self.session_save_deadline = None;
         let writer = self.session_writer.clone();
         match std::thread::Builder::new()
-            .name("herdr-session-save".into())
+            .name("apollo-session-save".into())
             .spawn(move || run_session_save_job(job, &writer))
         {
             Ok(thread) => self.session_save_thread = Some(thread),
@@ -147,6 +152,8 @@ fn run_session_save_job(
     };
     match job {
         SessionSaveJob::Clear => writer.clear(),
-        SessionSaveJob::Save { snapshot, history } => writer.save(&snapshot, history.as_ref()),
+        SessionSaveJob::Save { snapshot, history } => {
+            writer.save(&snapshot, history.as_deref())
+        }
     }
 }

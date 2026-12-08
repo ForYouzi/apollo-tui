@@ -13,7 +13,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = re.search(r'^pub const APOLLO_VERSION: &str = "([0-9.]+)";', (ROOT / 'src/brand.rs').read_text(), re.M)[1]
+VERSION = re.search(r'^version = "([0-9.]+)"$', (ROOT / 'Cargo.toml').read_text(), re.M)[1]
 
 
 @unittest.skipIf(os.name == 'nt', 'Unix release archives')
@@ -21,12 +21,12 @@ class UnixInstaller(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.home = Path(self.tmp.name)
+        self.home = Path(self.tmp.name).resolve()
         self.dest = self.home / 'installed pairs'
         system = {'Darwin': 'macos', 'Linux': 'linux'}[platform.system()]
         arch = {'arm64': 'aarch64', 'aarch64': 'aarch64', 'x86_64': 'x86_64', 'amd64': 'x86_64'}[platform.machine().lower()]
         self.archive = self.home / f'apollo-{VERSION}-{system}-{arch}.zip'
-        self.payload = {role: f'#!/bin/sh\n[ "$1" = --version ] || exit 2\necho "{role} {VERSION} (herdr 0.9.5 1234567)"\n'.encode() for role in ('apollo', 'apollo-server')}
+        self.payload = {role: f'#!/bin/sh\n[ "$1" = --version ] || exit 2\necho "{role} {VERSION} (1234567)"\n'.encode() for role in ('apollo', 'apollo-server')}
 
     def pack(self, items=None, mode=stat.S_IFREG | 0o755):
         with zipfile.ZipFile(self.archive, 'w') as z:
@@ -55,6 +55,74 @@ class UnixInstaller(unittest.TestCase):
         self.assertNotEqual(self.install().returncode, 0)
         self.assertEqual((target / 'apollo').read_text(), 'user file')
         self.assertFalse((self.home / '.config').exists())
+
+    def test_links_pair_and_upgrades_its_own_links(self):
+        self.pack()
+        first = self.install()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        links = self.home / '.local/bin'
+        old = self.dest / f'apollo-{VERSION}-1234567'
+        for role in self.payload:
+            self.assertTrue((links / role).is_symlink())
+            self.assertEqual((links / role).resolve(), old / role)
+        self.payload = {role: data.replace(b'1234567', b'7654321') for role, data in self.payload.items()}
+        self.pack()
+        updated = self.install()
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        for role in self.payload:
+            self.assertEqual((links / role).resolve(), self.dest / f'apollo-{VERSION}-7654321' / role)
+            self.assertTrue((old / role).is_file())
+
+    def test_does_not_touch_either_link_on_conflict(self):
+        self.pack()
+        links = self.home / '.local/bin'
+        links.mkdir(parents=True)
+        other = self.home / 'unrelated'
+        other.write_text('mine')
+        for conflict in ('file', 'symlink', 'broken'):
+            with self.subTest(conflict=conflict):
+                server = links / 'apollo-server'
+                if conflict == 'file':
+                    server.write_text('mine')
+                else:
+                    server.symlink_to(other if conflict == 'symlink' else self.home / 'absent')
+                result = self.install()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(str(server), result.stderr)
+                self.assertFalse(os.path.lexists(links / 'apollo'))
+                if conflict == 'file':
+                    self.assertFalse(server.is_symlink())
+                    self.assertEqual(server.read_text(), 'mine')
+                else:
+                    self.assertEqual(Path(os.readlink(server)), other if conflict == 'symlink' else self.home / 'absent')
+                server.unlink()
+
+    def test_piped_script_installs_v013_and_updates_to_current_pair(self):
+        old_version = '0.1.3'
+        archive = self.archive
+        current = self.payload
+        self.archive = archive.with_name(archive.name.replace(VERSION, old_version))
+        self.payload = {role: data.replace(f'{VERSION} ('.encode(), b'0.1.3 (herdr 0.9.5 ') for role, data in current.items()}
+        self.pack()
+        cmd = ['sh', '-s', '--', '--version', old_version, '--from-dir', str(self.home), '--install-root', str(self.dest)]
+        with (ROOT / 'install.sh').open() as script:
+            result = subprocess.run(cmd, stdin=script, cwd=self.home, env={**os.environ, 'HOME': str(self.home)}, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.archive, self.payload = archive, current
+        self.pack()
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for role in current:
+            command = self.home / '.local/bin' / role
+            self.assertEqual(subprocess.check_output([command, '--version'], text=True).strip(), f'{role} {VERSION} (1234567)')
+            self.assertTrue((self.dest / 'apollo-0.1.3-1234567' / role).is_file())
+
+    def test_no_link_keeps_bin_directory_absent(self):
+        self.pack()
+        result = self.install('--no-link')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.home / '.local/bin').exists())
+        self.assertIn(str(self.dest), result.stdout)
 
     def test_download_tag_selection(self):
         # Stop at the first archive request: test URL selection without network or binaries.
@@ -106,7 +174,9 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         installed, = self.dest.iterdir()
         for role in self.payload:
-            self.assertEqual(subprocess.check_output([installed / role, '--version']), subprocess.check_output([binaries / role, '--version']))
+            link = self.home / '.local/bin' / role
+            self.assertEqual(link.resolve(), installed / role)
+            self.assertEqual(subprocess.check_output([link, '--version']), subprocess.check_output([binaries / role, '--version']))
 
 
 @unittest.skipUnless(os.name == 'nt' and os.environ.get('APOLLO_TEST_BIN_DIR'), 'requires native Windows and a built pair')

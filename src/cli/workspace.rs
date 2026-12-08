@@ -15,7 +15,7 @@ pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
         print_commands();
         return Ok(2);
     };
-    let request = match leaf.request(&args[1..]) {
+    let (request, json) = match leaf.request(&args[1..]) {
         Ok(request) => request,
         Err(ParseError::Usage(message)) => {
             eprintln!("{message}");
@@ -27,6 +27,6 @@ pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
     if leaf.quiet {
         super::send_ok_request(request.method)
     } else {
-        super::print_response(&super::send_request(&request)?)
+        super::list_output::print(&request.method, json, &super::send_request(&request)?)
     }
 }

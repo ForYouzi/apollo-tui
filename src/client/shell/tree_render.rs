@@ -3,7 +3,7 @@ use super::*;
 use ratatui::style::Color;
 use render::{display_width, put_cells, put_right_text, put_text};
 use std::time::Instant;
-use tree::{BranchGuide, RowKind};
+use tree::{BranchGuide, RosterEntry, RowKind};
 
 #[derive(Clone, Copy, Default)]
 struct TreeHighlight {
@@ -15,6 +15,7 @@ struct TreeHighlight {
     status: [Color; 5],
     identity: Color,
     workspace: Color,
+    workspace_inks: [Color; 4],
     cli_ink: [Color; 4],
 }
 
@@ -111,6 +112,7 @@ impl TreeHighlights {
                 .map(|color| signal_color(color, bg)),
             identity: signal_color(p.blue, bg),
             workspace: signal_color(p.mauve, bg),
+            workspace_inks: [p.mauve, p.green, p.teal, p.peach].map(|c| signal_color(c, bg)),
             cli_ink: [p.peach, p.teal, p.blue, p.yellow].map(|c| signal_color(c, bg)),
             row: Style::default().fg(readable(p.text, bg, 4.5)).bg(bg),
             // Online is a glyph; the other badges also contain text.
@@ -190,11 +192,7 @@ impl TreeView<'_> {
         buffer.set_style(divider, Style::default().fg(palette.overlay1));
         let index = !self.selecting;
         hits.focus_index = index;
-        let pinned = if index {
-            content.height >= 3
-        } else {
-            content.height >= 7
-        };
+        let pinned = !index && content.height >= 7;
         let focus = self.active.and(tree.focus.as_ref());
         let pin_height = if pinned && focus.is_some() {
             content.height.saturating_sub(3).clamp(1, 3)
@@ -231,7 +229,7 @@ impl TreeView<'_> {
                     if self.input_to_pane { "▎ " } else { "· " },
                     colors.row,
                 );
-                let workspace_rect = Note {
+                Note {
                     cli: f.cli,
                     name: &f.name,
                     task: &f.task,
@@ -250,30 +248,6 @@ impl TreeView<'_> {
                 if let Some(bg) = colors.row.bg {
                     buffer.set_style(rect, Style::default().bg(bg));
                 }
-                if index {
-                    if let Some(id) = &f.id {
-                        hits.tree_rows.push((
-                            Rect::new(rect.x, rect.y, rect.width, rect.height.min(2)),
-                            id.clone(),
-                        ));
-                    }
-                    if let ClientNavigatorTarget::Workspace {
-                        endpoint_id,
-                        workspace_id,
-                    } = &f.workspace.target
-                    {
-                        if !workspace_rect.is_empty() {
-                            hits.tree_rows.push((workspace_rect, f.workspace.clone()));
-                            hits.workspaces.push(WorkspaceHit {
-                                rect: workspace_rect,
-                                endpoint_id: endpoint_id.clone(),
-                                workspace_id: workspace_id.clone(),
-                                indented: false,
-                                group_toggle: None,
-                            });
-                        }
-                    }
-                }
             } else {
                 put_cells(
                     buffer,
@@ -286,7 +260,7 @@ impl TreeView<'_> {
             }
         }
         let title = if index {
-            " Work notes"
+            " Agents"
         } else if self.endpoints.len() > 1 || self.active.is_none() {
             " machines"
         } else {
@@ -307,15 +281,17 @@ impl TreeView<'_> {
         });
         let mut sort = Rect::default();
         if index {
-            let count = tree.other_count + usize::from(focus.is_some_and(|f| f.id.is_some()));
-            let label = format!("{count} live");
-            put_right_text(
-                buffer,
-                Rect::new(title_end, heading_y, content.right() - title_end, 1),
-                heading_y,
-                &label,
-                secondary,
-            );
+            let label = if tree.pin.is_some() {
+                "All workspaces".to_owned()
+            } else {
+                format!("{} live", tree.roster.agents)
+            };
+            let room = Rect::new(title_end, heading_y, content.right() - title_end, 1);
+            put_right_text(buffer, room, heading_y, &label, secondary);
+            if tree.pin.is_some() && config.mouse_capture {
+                let width = display_width(&label).min(room.width);
+                hits.clear_workspace_pin = Rect::new(room.right() - width, heading_y, width, 1);
+            }
         } else {
             let width = display_width(order)
                 .min(content.right().saturating_sub(title_end.saturating_add(1)));
@@ -392,7 +368,7 @@ impl TreeView<'_> {
                 hits.agent_sort_toggle = sort;
             }
         }
-        let body_y = heading_y + 1 + if index { pin_height } else { 0 };
+        let body_y = heading_y + 1;
         let body = Rect::new(
             content.x,
             body_y,
@@ -403,16 +379,6 @@ impl TreeView<'_> {
         if body.is_empty() {
             return;
         }
-        if index && tree.index.is_empty() && focus.is_none_or(|f| f.id.is_none()) {
-            put_cells(
-                buffer,
-                body.x,
-                body.y,
-                body.right(),
-                "  No live agents",
-                secondary,
-            );
-        }
         let heights = tree.view_heights(body.width, index);
         if self.reveal {
             let target = if self.selecting {
@@ -420,9 +386,9 @@ impl TreeView<'_> {
                     .iter()
                     .position(|r| Some(&r.id) == tree.selected.as_ref())
             } else if index && tree.index_preview.is_some() {
-                tree.index
-                    .iter()
-                    .position(|&i| Some(&tree.rows[i].id) == tree.index_preview.as_ref())
+                tree.index_preview
+                    .as_ref()
+                    .and_then(|id| tree.roster.position(id))
             } else {
                 None
             };
@@ -447,7 +413,6 @@ impl TreeView<'_> {
             .skip(*scroll)
             .take(metrics.viewport_rows)
         {
-            let row = &tree.rows[if index { tree.index[i] } else { i }];
             let rect = Rect::new(
                 body.x,
                 y,
@@ -455,6 +420,17 @@ impl TreeView<'_> {
                 height.min(body.height),
             );
             y += rect.height;
+            let row = if index {
+                match &tree.roster.rows[i] {
+                    RosterEntry::Management(index) => &tree.rows[*index],
+                    entry => {
+                        self.draw_roster_entry(buffer, rect, entry, config, hits);
+                        continue;
+                    }
+                }
+            } else {
+                &tree.rows[i]
+            };
             let selected = self.selecting
                 && tree.retired_at.is_none()
                 && tree.selected.as_ref() == Some(&row.id);
@@ -523,6 +499,7 @@ impl TreeView<'_> {
                         palette,
                     );
                     let (count, status) = tree
+                        .roster
                         .scoped_summary
                         .filter(|_| index)
                         .unwrap_or((*count, row.status));
@@ -605,6 +582,7 @@ impl TreeView<'_> {
                     let available = right.saturating_sub(x);
                     let mut end = right;
                     let (count, status) = tree
+                        .roster
                         .scoped_summary
                         .filter(|_| index)
                         .unwrap_or((*count, row.status));
@@ -657,90 +635,92 @@ impl TreeView<'_> {
                         hits.tree_toggles.push((toggle, row.id.clone()));
                     }
                 }
-                RowKind::Agent {
-                    cli,
-                    guide,
-                    workspace,
-                    detail,
-                    age,
-                } => {
-                    if index {
-                        let x = (rect.x + 2).min(right);
-                        Note {
-                            cli: *cli,
-                            name: &row.label,
-                            task: detail,
-                            workspace,
-                            status: Some(row.status),
-                            age: *age,
-                        }
-                        .draw(
-                            buffer,
-                            Rect::new(x, rect.y, right - x, rect.height),
-                            highlight,
-                            config,
-                            self.now,
-                            &mut hits.tree_age_deadline,
-                        );
+                RowKind::Agent { guide, detail, age } => {
+                    let start = (rect.x + 2 + row.depth.saturating_sub(1)).min(right);
+                    let connector = match guide {
+                        BranchGuide::Sibling => "├─",
+                        BranchGuide::Last => "└─",
+                        BranchGuide::Unattached => "  ",
+                    };
+                    let icon = put_cells(buffer, start, rect.y, right, connector, secondary);
+                    let word = status_text(row.status);
+                    let word_width = word.len() as u16;
+                    let name_width = display_width(&row.label);
+                    let available = right.saturating_sub(icon);
+                    let urgent = row.status == crate::api::schema::AgentStatus::Blocked;
+                    let show_word = available > word_width
+                        && (urgent || available >= word_width + 3 + name_width.min(6));
+                    let tone = style.fg(highlight.state_ink(row.status));
+                    let glyph = if urgent && !show_word {
+                        "!"
                     } else {
-                        let start = (rect.x + 2 + row.depth.saturating_sub(1)).min(right);
-                        let connector = match guide {
-                            BranchGuide::Sibling => "├─",
-                            BranchGuide::Last => "└─",
-                            BranchGuide::Unattached => "  ",
-                        };
-                        let icon = put_cells(buffer, start, rect.y, right, connector, secondary);
-                        let word = status_text(row.status);
-                        let word_width = word.len() as u16;
-                        let name_width = display_width(&row.label);
-                        let available = right.saturating_sub(icon);
-                        let urgent = row.status == crate::api::schema::AgentStatus::Blocked;
-                        let show_word = available > word_width
-                            && (urgent || available >= word_width + 3 + name_width.min(6));
-                        let tone = style.fg(highlight.state_ink(row.status));
-                        let glyph = if urgent && !show_word {
-                            "!"
-                        } else {
-                            status_icon(row.status, config.status_indicators)
-                        };
-                        let after_icon = put_cells(buffer, icon, rect.y, right, glyph, tone);
-                        let end = if show_word {
-                            let at = right - word_width;
-                            put_cells(
-                                buffer,
-                                at,
-                                rect.y,
-                                right,
-                                word,
-                                if urgent {
-                                    tone.add_modifier(Modifier::BOLD)
-                                } else {
-                                    tone
-                                },
-                            );
-                            at.saturating_sub(1)
-                        } else {
-                            right
-                        };
-                        let name = after_icon + u16::from(after_icon < end);
-                        ledger_label(buffer, name, rect.y, end, &row.label, name_width, style);
-                        if rect.height > 1 {
-                            if *guide == BranchGuide::Sibling {
-                                put_cells(buffer, start, rect.y + 1, right, "│", secondary);
-                            }
-                            let mut end = right;
-                            if let Some(age) = age {
-                                let label = age.label(self.now);
-                                let w = display_width(&label).min(right.saturating_sub(rect.x));
-                                put_cells(buffer, right - w, rect.y + 1, right, &label, secondary);
-                                end = (right - w).saturating_sub(1);
-                                let next = age.next(self.now);
-                                hits.tree_age_deadline =
-                                    Some(hits.tree_age_deadline.map_or(next, |d| d.min(next)));
-                            }
-                            put_cells(buffer, name, rect.y + 1, end, detail, secondary);
+                        status_icon(row.status, config.status_indicators)
+                    };
+                    let after_icon = put_cells(buffer, icon, rect.y, right, glyph, tone);
+                    let end = if show_word {
+                        let at = right - word_width;
+                        put_cells(
+                            buffer,
+                            at,
+                            rect.y,
+                            right,
+                            word,
+                            if urgent {
+                                tone.add_modifier(Modifier::BOLD)
+                            } else {
+                                tone
+                            },
+                        );
+                        at.saturating_sub(1)
+                    } else {
+                        right
+                    };
+                    let name = after_icon + u16::from(after_icon < end);
+                    ledger_label(buffer, name, rect.y, end, &row.label, name_width, style);
+                    if rect.height > 1 {
+                        if *guide == BranchGuide::Sibling {
+                            put_cells(buffer, start, rect.y + 1, right, "│", secondary);
                         }
+                        let mut end = right;
+                        if let Some(age) = age {
+                            let label = age.label(self.now);
+                            let w = display_width(&label).min(right.saturating_sub(rect.x));
+                            put_cells(buffer, right - w, rect.y + 1, right, &label, secondary);
+                            end = (right - w).saturating_sub(1);
+                            let next = age.next(self.now);
+                            hits.tree_age_deadline =
+                                Some(hits.tree_age_deadline.map_or(next, |d| d.min(next)));
+                        }
+                        put_cells(buffer, name, rect.y + 1, end, detail, secondary);
                     }
+                }
+                RowKind::DetachedAgent { terminal_id } => {
+                    let prefix = put_cells(buffer, x, rect.y, right, "bg ", secondary);
+                    let word = status_text(row.status);
+                    let word_width = word.len() as u16;
+                    let available = right.saturating_sub(prefix);
+                    let tone = style.fg(highlight.state_ink(row.status));
+                    let end = if available > word_width + 2 {
+                        let at = right - word_width;
+                        put_cells(buffer, at, rect.y, right, word, tone);
+                        at.saturating_sub(1)
+                    } else {
+                        right
+                    };
+                    ledger_label(
+                        buffer,
+                        prefix,
+                        rect.y,
+                        end,
+                        &row.label,
+                        display_width(&row.label),
+                        style,
+                    );
+                    hits.detached_agents.push((
+                        rect,
+                        row.id.target.endpoint().clone(),
+                        terminal_id.clone(),
+                    ));
                 }
             }
             // Apply after the text: writing a wide glyph resets its continuation cells.

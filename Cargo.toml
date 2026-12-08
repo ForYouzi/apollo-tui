@@ -1,43 +1,37 @@
 [package]
-name = "herdr"
-version = "0.9.5"
+name = "apollo"
+version = "0.2.0"
 edition = "2021"
 build = "build.rs"
-default-run = "herdr"
-description = "terminal workspace manager for AI coding agents"
+default-run = "apollo"
+description = "Apollo: a terminal workspace for AI coding agents, based on apollo"
 license = "Apache-2.0"
-repository = "https://github.com/herdrdev/herdr"
-homepage = "https://herdr.dev"
+repository = "https://github.com/ForYouzi/apollo-tui"
+homepage = "https://github.com/ForYouzi/apollo-tui"
 keywords = ["terminal", "tui", "ai", "agents", "multiplexer"]
 categories = ["command-line-utilities"]
 include = [
     "src/**/*",
     "assets/sounds/*",
-    "schema/herdr-api.schema.json",
-    "skills/herdr/SKILL.md",
-    "distribution/install.ps1",
+    "schema/apollo-api.schema.json",
+    "skills/apollo/SKILL.md",
     "README.md",
     "LICENSE",
+    "NOTICE",
     "Cargo.toml",
 ]
 
 [features]
-# Builds the Apollo client and its optional local companion runtime.
+# Kept so existing `--features apollo` invocations keep working; both bins always build.
 apollo = []
-
-[[bin]]
-name = "herdr"
-path = "src/main.rs"
 
 [[bin]]
 name = "apollo"
 path = "src/bin/apollo.rs"
-required-features = ["apollo"]
 
 [[bin]]
 name = "apollo-server"
 path = "src/bin/apollo-server.rs"
-required-features = ["apollo"]
 
 [workspace]
 members = ["crates/ghostty-vt"]

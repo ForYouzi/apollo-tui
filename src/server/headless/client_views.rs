@@ -227,12 +227,16 @@ impl HeadlessServer {
 
         matches!(
             method,
-            Method::CommandInvoke(_)
+            Method::AgentDetach(_)
+                | Method::AgentReattach(_)
+                | Method::AgentStop(_)
+                | Method::CommandInvoke(_)
                 | Method::PaneClose(_)
                 | Method::PaneEditScrollback(_)
                 | Method::PaneMove(_)
                 | Method::PaneSplit(_)
                 | Method::TabClose(_)
+                | Method::TabDetachClose(_)
                 | Method::TabCreate(_)
                 | Method::WorkspaceClose(_)
                 | Method::WorkspaceCreate(_)
@@ -247,7 +251,10 @@ impl HeadlessServer {
 
         matches!(
             method,
-            Method::AgentFocus(_)
+            Method::AgentDetach(_)
+                | Method::AgentFocus(_)
+                | Method::AgentReattach(_)
+                | Method::AgentStop(_)
                 | Method::CommandInvoke(_)
                 | Method::LayoutSetSplitRatio(_)
                 | Method::PaneClose(_)
@@ -267,6 +274,7 @@ impl HeadlessServer {
                 | Method::PaneSwap(_)
                 | Method::PaneZoom(_)
                 | Method::TabClose(_)
+                | Method::TabDetachClose(_)
                 | Method::TabCreate(_)
                 | Method::TabFocus(_)
                 | Method::TabMove(_)
@@ -288,7 +296,10 @@ impl HeadlessServer {
 
         matches!(
             method,
-            Method::AgentFocus(_)
+            Method::AgentDetach(_)
+                | Method::AgentFocus(_)
+                | Method::AgentReattach(_)
+                | Method::AgentStop(_)
                 | Method::CommandInvoke(_)
                 | Method::LayoutSetSplitRatio(_)
                 | Method::PaneClose(_)
@@ -300,6 +311,7 @@ impl HeadlessServer {
                 | Method::PaneSwap(_)
                 | Method::PaneZoom(_)
                 | Method::TabClose(_)
+                | Method::TabDetachClose(_)
                 | Method::TabCreate(_)
                 | Method::TabFocus(_)
                 | Method::WorkspaceClose(_)
@@ -856,6 +868,7 @@ impl HeadlessServer {
         let create_focus_requested = match &msg.request.method {
             api::schema::Method::WorkspaceCreate(params) => params.focus,
             api::schema::Method::TabCreate(params) => params.focus,
+            api::schema::Method::AgentReattach(params) => params.focus,
             _ => false,
         };
         let inspect_pane_move = matches!(

@@ -154,7 +154,7 @@ impl<'a> PillContext<'a> {
     }
 }
 
-/// The session pill's name: the named session, else herdr's default name.
+/// The session pill's name: the named session, else apollo's default name.
 pub(crate) fn session_label(active: Option<String>) -> String {
     active.unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned())
 }
@@ -769,7 +769,7 @@ mod tests {
     #[test]
     fn pills_bar_knows_its_clock() {
         let config =
-            crate::config::config_with_apollo_for_test(super::super::tests::DOT_CONFIGS_HERDR);
+            crate::config::config_with_apollo_for_test(super::super::tests::DOT_CONFIGS_APOLLO);
         let bar = PillBar::from_ui(&config.apollo.ui);
         assert!(bar.has_datetime());
         assert_eq!(bar.clock_text(Some(at(9, 5))), "09:05");
