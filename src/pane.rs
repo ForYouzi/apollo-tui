@@ -490,7 +490,12 @@ async fn report_self_reported_agent_shell_return(
             job.track_foreground_process(proc_pid, start_token);
             *self_reported_job = SelfReportedJobState::Tracked(job);
         } else if agent_job.has_process() && !agent_job.in_background() {
-            *self_reported_job = SelfReportedJobState::Tracked(agent_job.foreground_snapshot());
+            let snapshot = agent_job.foreground_snapshot();
+            if let Some(owner) = snapshot.tracked_process() {
+                terminal.set_program_status_owner_if_absent(owner);
+                *last_program_owner = Some(owner);
+            }
+            *self_reported_job = SelfReportedJobState::Tracked(snapshot);
         }
     } else if let Some((proc_pid, start_token)) = program_owner {
         if *last_program_owner != Some((proc_pid, start_token)) {
@@ -520,6 +525,8 @@ async fn report_self_reported_agent_shell_return(
     };
     match outcome {
         SelfReportedShellProbe::Foreground(Some((proc_pid, start_token))) => {
+            terminal.set_program_status_owner_if_absent((proc_pid, start_token));
+            *last_program_owner = Some((proc_pid, start_token));
             let mut job = AgentJobTracker::default();
             job.track_foreground_process(proc_pid, start_token);
             *self_reported_job = SelfReportedJobState::Tracked(job);
@@ -7672,6 +7679,153 @@ mod tests {
 
         assert_eq!(terminal.effective_agent_label(), None);
         assert_eq!(terminal.agent_name, None);
+
+        runtime.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_reporting_agent_survives_foreground_command_exit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "apollo-bg-reporter-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let stop_reporting = dir.join("quiet");
+        let helper = dir.join("reporter");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\n\
+             while [ ! -f \"$1\" ]; do\n\
+               printf '\\033]7501;state=working\\007'\n\
+               sleep 0.1\n\
+             done\n\
+             while true; do sleep 0.2; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pane_id = PaneId::from_raw(47);
+        let (events, mut event_rx) = mpsc::channel(64);
+        let runtime = PaneRuntime::spawn_shell_command(
+            pane_id,
+            24,
+            80,
+            dir.clone(),
+            "exec /bin/sh -i",
+            &PaneLaunchEnv::default(),
+            AgentDetection::Enabled,
+            0,
+            crate::terminal_theme::TerminalTheme::default(),
+            None,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        )
+        .unwrap();
+        let shell_pid = runtime.child_pid().expect("spawned shell should have pid");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("interactive shell should reach idle prompt");
+
+        let mut terminal =
+            crate::terminal::TerminalState::new(crate::terminal::TerminalId::alloc(), dir.clone());
+        let sync_authority = |terminal: &crate::terminal::TerminalState| {
+            let authority = if terminal.program_status_active() {
+                DetectionAuthority::Program
+            } else if terminal.full_lifecycle_hook_authority_active() {
+                DetectionAuthority::Hook
+            } else {
+                DetectionAuthority::Process
+            };
+            let expected = (authority != DetectionAuthority::Program)
+                .then(|| terminal.live_detected_agent())
+                .flatten();
+            runtime.set_self_reported_agent_active(terminal.self_reported_agent_active());
+            runtime.set_detection_authority(authority, expected);
+        };
+
+        runtime
+            .try_send_bytes(Bytes::from_static(b"./reporter quiet\r"))
+            .unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(AppEvent::ProgramStatusChanged {
+                    status: Some(status),
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_program_status_at(Some(status), observed_at);
+                    sync_authority(&terminal);
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("reporter should emit OSC 7501 working status");
+
+        // Ctrl-Z, resume reporter in background, and start an unrelated foreground sleep.
+        runtime.try_send_bytes(Bytes::from_static(b"\x1a")).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while crate::detect::foreground_process_group_id(shell_pid) != Some(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("shell should return after Ctrl-Z");
+
+        runtime
+            .try_send_bytes(Bytes::from_static(b"bg %1; sleep 30\r"))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while crate::detect::foreground_process_group_id(shell_pid) == Some(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("foreground sleep should start");
+
+        // Let the background reporter emit repeated working reports while sleep is in front,
+        // then silence the reporter without exiting it, and interrupt sleep.
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        std::fs::write(&stop_reporting, b"quiet").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+
+        runtime.try_send_bytes(Bytes::from_static(b"\x03")).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("shell should return after interrupting sleep");
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1400);
+        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, event_rx.recv()).await {
+            if let AppEvent::ReportedAgentShellReturned { observed_at, .. } = event {
+                assert!(
+                    !runtime.accept_reported_shell_return(observed_at),
+                    "exiting unrelated foreground sleep must not release live background reporter"
+                );
+            }
+        }
 
         runtime.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

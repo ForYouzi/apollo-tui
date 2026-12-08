@@ -243,13 +243,34 @@ fn capture_program_status_owner(shell_pid: u32) -> Option<(u32, u64)> {
     if fg_pgid == shell_pid {
         return None;
     }
-    let start_token = crate::platform::process_start_token(fg_pgid)?;
-    Some((fg_pgid, start_token))
+    if let Some(start_token) = crate::platform::process_start_token(fg_pgid) {
+        return Some((fg_pgid, start_token));
+    }
+    let job = crate::detect::foreground_job(shell_pid)?;
+    job.processes
+        .into_iter()
+        .filter(|process| process.pid != shell_pid)
+        .find_map(|process| {
+            crate::platform::process_start_token(process.pid)
+                .map(|start_token| (process.pid, start_token))
+        })
 }
 
 #[cfg(not(unix))]
 fn capture_program_status_owner(_shell_pid: u32) -> Option<(u32, u64)> {
     None
+}
+
+#[cfg(unix)]
+fn program_status_owner_is_alive(shell_pid: u32, (pid, start_token): (u32, u64)) -> bool {
+    shell_pid != 0
+        && crate::platform::live_pane_process_group(shell_pid, pid, start_token)
+            .is_some_and(|group| group != shell_pid)
+}
+
+#[cfg(not(unix))]
+fn program_status_owner_is_alive(_shell_pid: u32, _owner: (u32, u64)) -> bool {
+    false
 }
 
 pub(crate) struct PaneTerminal {
@@ -275,10 +296,18 @@ impl PaneTerminal {
         if reports.is_empty() {
             return;
         }
-        let owner = reports
-            .last()
-            .and_then(|status| status.and_then(|_| capture_program_status_owner(shell_pid)));
         let clear_owner = reports.last().is_some_and(Option::is_none);
+        let saw_clear = reports.iter().any(Option::is_none);
+        let existing_owner = self.program_status_owner();
+        let next_owner = if clear_owner {
+            None
+        } else if !saw_clear
+            && existing_owner.is_some_and(|owner| program_status_owner_is_alive(shell_pid, owner))
+        {
+            existing_owner
+        } else {
+            capture_program_status_owner(shell_pid)
+        };
         let mut inbox = self
             .program_status
             .lock()
@@ -300,11 +329,7 @@ impl PaneTerminal {
             }
             inbox.reports.push_back(report);
         }
-        if clear_owner {
-            inbox.owner = None;
-        } else if owner.is_some() {
-            inbox.owner = owner;
-        }
+        inbox.owner = next_owner;
         let needs_wake = was_empty && !inbox.reports.is_empty();
         drop(inbox);
         if needs_wake {
@@ -317,6 +342,16 @@ impl PaneTerminal {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .owner
+    }
+
+    pub(super) fn set_program_status_owner_if_absent(&self, owner: (u32, u64)) {
+        let mut inbox = self
+            .program_status
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if inbox.owner.is_none() {
+            inbox.owner = Some(owner);
+        }
     }
 
     pub(super) fn take_program_status_reports(&self) -> VecDeque<ProgramStatusReport> {

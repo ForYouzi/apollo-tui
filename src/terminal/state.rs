@@ -708,9 +708,11 @@ impl TerminalState {
         if process_exited || agent != Some(Agent::Codex) || fallback_state == AgentState::Blocked {
             self.codex_prompt_ready = false;
         }
-        if let Some(agent) = agent {
-            let agent_label = crate::detect::agent_label(agent);
-            self.reconcile_agent_name_owner(agent_label, None);
+        if !newer_custom_authority {
+            if let Some(agent) = agent {
+                let agent_label = crate::detect::agent_label(agent);
+                self.reconcile_agent_name_owner(agent_label, None);
+            }
         }
         if !process_exited {
             self.clear_full_lifecycle_hook_suppression_for_detected_agent(
@@ -918,7 +920,16 @@ impl TerminalState {
         // is the only handle its owner has on the pane. Detection uncertainty
         // already keeps the name, so free it at the point the agent actually
         // leaves the pane - a recorded exit with no agent detected any more.
-        if program_exited
+        let stale_program_name = program_exited
+            && (!newer_custom_authority
+                || (self.managed_agent.is_none()
+                    && self.agent_name.is_some()
+                    && self
+                        .agent_name_owner
+                        .as_ref()
+                        .map(|owner| owner.agent_label.as_str())
+                        != self.effective_agent_label()));
+        if stale_program_name
             || (agent.is_none()
                 && self.recent_agent_process_exit.is_some()
                 && self.dormant_alias.is_none())
@@ -3402,6 +3413,45 @@ mod tests {
         let release = terminal.clear_self_reported_agent(reported_at).unwrap();
         assert!(release.agent_released);
         assert_eq!(terminal.state, AgentState::Unknown);
+    }
+
+    #[test]
+    fn delayed_program_status_shell_return_preserves_newer_custom_authority_and_alias() {
+        let mut terminal = test_terminal();
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(10);
+        let t2 = t1 + Duration::from_millis(10);
+
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Working,
+                agent: Some(Agent::Pi),
+            }),
+            t0,
+        );
+        terminal.set_hook_authority_at(
+            "custom:pi".into(),
+            "pi".into(),
+            AgentState::Working,
+            None,
+            None,
+            Some(1),
+            t2,
+        );
+        terminal.set_agent_name("reviewer".into());
+
+        let mutation = terminal.clear_self_reported_agent(t1).unwrap();
+        assert!(!mutation.agent_released);
+        assert_eq!(terminal.state, AgentState::Working);
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
+        assert_eq!(
+            terminal
+                .hook_authority
+                .as_ref()
+                .map(|hook| hook.source.as_str()),
+            Some("custom:pi")
+        );
     }
 
     #[test]
