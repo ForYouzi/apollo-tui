@@ -517,7 +517,21 @@ impl TerminalState {
             self.program_status = Some(status);
             self.program_status_observed_at = Some(observed_at);
         } else {
+            let cleared_known_agent = self.program_status_known_agent();
             self.reset_program_status_at(observed_at);
+            if let Some(agent) = cleared_known_agent {
+                if self.recent_agent_process_exit.is_none()
+                    && self.hook_authority.as_ref().is_some_and(|authority| {
+                        crate::detect::full_lifecycle_hook_authority(
+                            &authority.source,
+                            &authority.agent_label,
+                        ) && crate::detect::parse_agent_label(&authority.agent_label)
+                            == Some(agent)
+                    })
+                {
+                    self.detected_agent = Some(agent);
+                }
+            }
         }
         self.reconcile_program_status_name();
         let agent_released = status.is_none() && self.effective_agent_label().is_none();
@@ -1220,9 +1234,7 @@ impl TerminalState {
         }
 
         let known_agent = crate::detect::parse_agent_label(agent_label);
-        let process_present = known_agent.is_some()
-            && self.detected_agent == known_agent
-            && self.recent_agent_process_exit.is_none();
+        let process_present = self.agent_process_present(known_agent);
         let anchored_session_ref = self
             .hook_authority
             .as_ref()
@@ -1740,9 +1752,7 @@ impl TerminalState {
     ) -> Option<TerminalStateMutation> {
         let session_ref = session_ref?;
         let known_agent = crate::detect::parse_agent_label(&agent_label);
-        let process_present = known_agent.is_some()
-            && self.detected_agent == known_agent
-            && self.recent_agent_process_exit.is_none();
+        let process_present = self.agent_process_present(known_agent);
         let full_lifecycle_source =
             crate::detect::full_lifecycle_hook_authority(&source, &agent_label);
         let generation_gated = self
@@ -1994,11 +2004,10 @@ impl TerminalState {
     }
 
     fn known_agent_label_conflicts_with_detected_agent(&self, agent_label: &str) -> bool {
-        let Some(active_agent) = self.detected_agent.or_else(|| {
-            self.program_status_active()
-                .then(|| self.effective_known_agent())
-                .flatten()
-        }) else {
+        let Some(active_agent) = self
+            .detected_agent
+            .or_else(|| self.program_status_known_agent())
+        else {
             return false;
         };
         crate::detect::parse_agent_label(agent_label)
@@ -2139,6 +2148,7 @@ impl TerminalState {
             crate::detect::parse_agent_label(agent_label).is_some_and(|agent| {
                 self.detected_agent == Some(agent) && self.recent_agent_process_exit.is_none()
             });
+        let still_owned = process_owns_agent || self.program_status_active();
 
         let now = Instant::now();
         let previous_agent_label = self.effective_agent_label().map(str::to_string);
@@ -2151,7 +2161,7 @@ impl TerminalState {
             agent_label,
             FullLifecycleHookSuppressionReason::HookClear,
         );
-        if !process_owns_agent {
+        if !still_owned {
             self.detected_agent = None;
             self.fallback_state = AgentState::Unknown;
             self.fallback_visible_blocker = false;
@@ -2174,12 +2184,28 @@ impl TerminalState {
                 now,
             ),
             session_ref_changed: previous_session != current_session,
-            agent_released: !process_owns_agent,
+            agent_released: !still_owned,
         })
     }
 
     pub(crate) fn program_status_active(&self) -> bool {
         self.program_status.is_some()
+    }
+
+    fn program_status_known_agent(&self) -> Option<Agent> {
+        let status = self.program_status?;
+        status.agent.or_else(|| {
+            self.program_status_fallback_agent_label
+                .as_deref()
+                .and_then(crate::detect::parse_agent_label)
+        })
+    }
+
+    fn agent_process_present(&self, known_agent: Option<Agent>) -> bool {
+        known_agent.is_some()
+            && self.recent_agent_process_exit.is_none()
+            && (self.detected_agent == known_agent
+                || self.program_status_known_agent() == known_agent)
     }
 
     /// Look for an idle shell while a program or custom hook reports status.
@@ -2346,9 +2372,8 @@ impl TerminalState {
 
     fn hook_authority_is_effective(&self, authority: &HookAuthority) -> bool {
         !crate::detect::full_lifecycle_hook_authority(&authority.source, &authority.agent_label)
-            || crate::detect::parse_agent_label(&authority.agent_label).is_none_or(|agent| {
-                self.detected_agent == Some(agent) && self.recent_agent_process_exit.is_none()
-            })
+            || crate::detect::parse_agent_label(&authority.agent_label)
+                .is_none_or(|agent| self.agent_process_present(Some(agent)))
     }
 
     pub fn effective_agent_label(&self) -> Option<&str> {
@@ -3230,6 +3255,79 @@ mod tests {
             None,
             None,
         );
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
+    }
+
+    #[test]
+    fn custom_hook_release_does_not_clear_live_program_status_reporter_alias() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
+        terminal.set_agent_name("reviewer".into());
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Working,
+                agent: None,
+            }),
+            now,
+        );
+        terminal.set_hook_authority("custom".into(), "pi".into(), AgentState::Working, None, None);
+
+        let release = terminal
+            .release_agent_with_mutation("custom", "pi", None)
+            .unwrap();
+        assert!(!release.agent_released);
+        assert_eq!(terminal.state, AgentState::Working);
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
+    }
+
+    #[test]
+    fn full_lifecycle_hook_updates_apply_during_program_status_and_survive_clear() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        let session = crate::agent_resume::AgentSessionRef {
+            kind: crate::agent_resume::AgentSessionRefKind::Path,
+            value: test_session_path("pi-session.jsonl"),
+        };
+        anchor_full_lifecycle_session(&mut terminal, Agent::Pi, "apollo:pi", "pi", session.clone());
+        terminal.set_agent_name("reviewer".into());
+        terminal
+            .set_hook_authority_with_session_ref(
+                "apollo:pi".into(),
+                "pi".into(),
+                AgentState::Working,
+                None,
+                Some(session.clone()),
+                Some(1),
+            )
+            .unwrap();
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Blocked,
+                agent: None,
+            }),
+            now,
+        );
+        assert_eq!(terminal.state, AgentState::Blocked);
+
+        let hook_update = terminal.set_hook_authority_with_session_ref(
+            "apollo:pi".into(),
+            "pi".into(),
+            AgentState::Idle,
+            None,
+            Some(session),
+            Some(2),
+        );
+        assert!(hook_update.is_some());
+        assert_eq!(terminal.state, AgentState::Blocked);
+
+        let clear = terminal
+            .set_program_status_at(None, now + Duration::from_millis(1))
+            .unwrap();
+        assert!(!clear.agent_released);
+        assert_eq!(terminal.state, AgentState::Idle);
         assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
         assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
     }
