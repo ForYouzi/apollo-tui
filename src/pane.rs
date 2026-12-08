@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::io;
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering},
     Arc, Mutex, OnceLock,
 };
 
@@ -704,6 +704,13 @@ fn observe_foreground_agent(
     (action, changed)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetectionAuthority {
+    Process,
+    Hook,
+    Program,
+}
+
 /// Lifecycle-hook authority normally skips steady-state probes, but a held
 /// agent is invisible to its hooks once killed, so it keeps the probe cadence.
 fn should_check_foreground_process(
@@ -993,7 +1000,7 @@ fn spawn_basic_detection_task(
     terminal: Arc<PaneTerminal>,
     content_seq: Arc<AtomicU64>,
     detection_content_seq: Arc<AtomicU64>,
-    full_lifecycle_authority_active: Arc<AtomicBool>,
+    detection_authority: Arc<AtomicU8>,
     self_reported_agent_active: Arc<AtomicBool>,
     state_events: mpsc::Sender<AppEvent>,
 ) -> (
@@ -1086,8 +1093,7 @@ fn spawn_basic_detection_task(
             let pid = child_pid.load(Ordering::Acquire);
             let mut agent_changed = false;
             let mut agent = agent_presence.current_agent();
-            let lifecycle_authority_active =
-                full_lifecycle_authority_active.load(Ordering::Acquire);
+            let authority = detection_authority.load(Ordering::Acquire);
             report_self_reported_agent_shell_return(
                 &self_reported_agent_active,
                 pid,
@@ -1097,6 +1103,10 @@ fn spawn_basic_detection_task(
                 pane_id,
             )
             .await;
+            if authority == DetectionAuthority::Program as u8 {
+                continue;
+            }
+            let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
             let foreground_pgid = (pid > 0)
                 .then(|| crate::detect::foreground_process_group_id(pid))
                 .flatten();
@@ -1583,7 +1593,7 @@ pub struct PaneRuntime {
     content_seq: Arc<AtomicU64>,
     content_write_lock: Arc<Mutex<()>>,
     detection_content_seq: Arc<AtomicU64>,
-    full_lifecycle_authority_active: Arc<AtomicBool>,
+    detection_authority: Arc<AtomicU8>,
     self_reported_agent_active: Arc<AtomicBool>,
     detect_reset_notify: Arc<Notify>,
     pending_release: Arc<Mutex<Option<PendingAgentRelease>>>,
@@ -2725,7 +2735,12 @@ impl PaneRuntime {
             })?)
         };
 
-        let full_lifecycle_authority_active = Arc::new(AtomicBool::new(false));
+        let authority = if crate::brand::IS_APOLLO_SERVER && program_status.is_some() {
+            DetectionAuthority::Program
+        } else {
+            DetectionAuthority::Process
+        };
+        let detection_authority = Arc::new(AtomicU8::new(authority as u8));
         let self_reported_agent_active = Arc::new(AtomicBool::new(
             crate::brand::IS_APOLLO_SERVER && program_status.is_some(),
         ));
@@ -2735,7 +2750,7 @@ impl PaneRuntime {
             terminal.clone(),
             content_seq.clone(),
             detection_content_seq.clone(),
-            full_lifecycle_authority_active.clone(),
+            detection_authority.clone(),
             self_reported_agent_active.clone(),
             events,
         );
@@ -2754,7 +2769,7 @@ impl PaneRuntime {
             content_seq,
             content_write_lock,
             detection_content_seq,
-            full_lifecycle_authority_active,
+            detection_authority,
             self_reported_agent_active,
             detect_reset_notify,
             pending_release,
@@ -2814,7 +2829,7 @@ impl PaneRuntime {
         let child_wait_completed = Arc::new(AtomicBool::new(false));
         let content_seq = Arc::new(AtomicU64::new(0));
         let detection_content_seq = Arc::new(AtomicU64::new(0));
-        let full_lifecycle_authority_active = Arc::new(AtomicBool::new(false));
+        let detection_authority = Arc::new(AtomicU8::new(DetectionAuthority::Process as u8));
         let self_reported_agent_active = Arc::new(AtomicBool::new(false));
         {
             let child_pid = child_pid.clone();
@@ -2941,7 +2956,7 @@ impl PaneRuntime {
             let state_events = events.clone();
             let text_content_seq = content_seq.clone();
             let detection_content_seq = detection_content_seq.clone();
-            let full_lifecycle_authority_active_for_task = full_lifecycle_authority_active.clone();
+            let detection_authority_for_task = detection_authority.clone();
             let self_reported_agent_active_for_task = self_reported_agent_active.clone();
             let render_notify = render_notify.clone();
             let render_dirty = render_dirty.clone();
@@ -3043,8 +3058,7 @@ impl PaneRuntime {
                     release_was_active = suppressed_agent.is_some();
                     let pid = child_pid.load(Ordering::Acquire);
                     let mut agent = agent_presence.current_agent();
-                    let lifecycle_authority_active =
-                        full_lifecycle_authority_active_for_task.load(Ordering::Acquire);
+                    let authority = detection_authority_for_task.load(Ordering::Acquire);
                     report_self_reported_agent_shell_return(
                         &self_reported_agent_active_for_task,
                         pid,
@@ -3054,6 +3068,17 @@ impl PaneRuntime {
                         pane_id,
                     )
                     .await;
+                    // Keep theme restoration running even when the program owns detection.
+                    #[allow(clippy::collapsible_if)]
+                    if pid > 0 && terminal.maybe_restore_host_terminal_theme(pane_id, pid) {
+                        if render_dirty.request_pty(pane_id) {
+                            render_notify.notify_one();
+                        }
+                    }
+                    if authority == DetectionAuthority::Program as u8 {
+                        continue;
+                    }
+                    let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
                     let process_probe_input = ProcessProbeInput {
                         current_agent: agent,
                         suppressed_agent,
@@ -3218,15 +3243,6 @@ impl PaneRuntime {
                         }
                     }
 
-                    let pid = child_pid.load(Ordering::Acquire);
-                    // Keep the terminal restore side effect separate from render notification state.
-                    #[allow(clippy::collapsible_if)]
-                    if pid > 0 && terminal.maybe_restore_host_terminal_theme(pane_id, pid) {
-                        if render_dirty.request_pty(pane_id) {
-                            render_notify.notify_one();
-                        }
-                    }
-
                     let process_exited = pending_foreground_shell_clear
                         && agent.is_some()
                         && !foreground_shell_exit_reported;
@@ -3380,7 +3396,7 @@ impl PaneRuntime {
             content_seq,
             content_write_lock,
             detection_content_seq,
-            full_lifecycle_authority_active,
+            detection_authority,
             self_reported_agent_active,
             detect_reset_notify,
             pending_release,
@@ -3409,18 +3425,25 @@ impl PaneRuntime {
         self.detect_reset_notify.clone()
     }
 
-    pub fn set_self_reported_agent_active(&self, active: bool) {
+    pub(crate) fn set_self_reported_agent_active(&self, active: bool) {
         self.self_reported_agent_active
             .store(active, Ordering::Release);
     }
 
-    pub fn set_full_lifecycle_authority_active(&self, active: bool) {
+    pub(crate) fn set_detection_authority(&self, authority: DetectionAuthority) {
         let previous = self
-            .full_lifecycle_authority_active
-            .swap(active, Ordering::AcqRel);
-        if active && !previous {
+            .detection_authority
+            .swap(authority as u8, Ordering::AcqRel);
+        if previous != authority as u8
+            && (authority == DetectionAuthority::Hook
+                || previous == DetectionAuthority::Program as u8)
+        {
             self.detect_reset_notify.notify_one();
         }
+    }
+
+    pub(crate) fn accept_reported_shell_return(&self, observed_at: std::time::Instant) -> bool {
+        self.terminal.accept_reported_shell_return(observed_at)
     }
 
     pub(crate) fn current_size(&self) -> (u16, u16) {
@@ -4026,7 +4049,7 @@ impl PaneRuntime {
             self.terminal.clone(),
             self.content_seq.clone(),
             self.detection_content_seq.clone(),
-            self.full_lifecycle_authority_active.clone(),
+            self.detection_authority.clone(),
             self.self_reported_agent_active.clone(),
             events,
         );
@@ -4174,7 +4197,7 @@ impl PaneRuntime {
                 content_seq: Arc::new(AtomicU64::new(0)),
                 content_write_lock: Arc::new(Mutex::new(())),
                 detection_content_seq: Arc::new(AtomicU64::new(0)),
-                full_lifecycle_authority_active: Arc::new(AtomicBool::new(false)),
+                detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
                 self_reported_agent_active: Arc::new(AtomicBool::new(false)),
                 detect_reset_notify: Arc::new(Notify::new()),
                 pending_release: Arc::new(Mutex::new(None)),
@@ -5548,7 +5571,7 @@ mod tests {
             content_seq: Arc::new(AtomicU64::new(0)),
             content_write_lock: Arc::new(Mutex::new(())),
             detection_content_seq: Arc::new(AtomicU64::new(0)),
-            full_lifecycle_authority_active: Arc::new(AtomicBool::new(false)),
+            detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
@@ -5588,7 +5611,7 @@ mod tests {
             content_seq: Arc::new(AtomicU64::new(0)),
             content_write_lock: Arc::new(Mutex::new(())),
             detection_content_seq: Arc::new(AtomicU64::new(0)),
-            full_lifecycle_authority_active: Arc::new(AtomicBool::new(false)),
+            detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
@@ -6662,19 +6685,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_full_lifecycle_authority_active_notifies_only_on_activation_transitions() {
+    async fn hook_authority_notifies_only_on_activation_transitions() {
         let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
         let reset_notify = runtime.agent_detection_reset_notify_for_test();
 
-        runtime.set_full_lifecycle_authority_active(true);
+        runtime.set_detection_authority(DetectionAuthority::Hook);
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
             reset_notify.notified(),
         )
         .await
-        .expect("false-to-true transition should notify detection reset");
+        .expect("entering hook authority should notify detection reset");
 
-        runtime.set_full_lifecycle_authority_active(true);
+        runtime.set_detection_authority(DetectionAuthority::Hook);
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(20),
@@ -6685,7 +6708,7 @@ mod tests {
             "repeated true-to-true sync should not notify detection reset"
         );
 
-        runtime.set_full_lifecycle_authority_active(false);
+        runtime.set_detection_authority(DetectionAuthority::Process);
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(20),
@@ -6696,13 +6719,13 @@ mod tests {
             "true-to-false transition should not notify detection reset"
         );
 
-        runtime.set_full_lifecycle_authority_active(true);
+        runtime.set_detection_authority(DetectionAuthority::Hook);
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
             reset_notify.notified(),
         )
         .await
-        .expect("re-entering active authority should notify detection reset");
+        .expect("re-entering hook authority should notify detection reset");
     }
 
     #[cfg(unix)]
