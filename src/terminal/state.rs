@@ -542,6 +542,14 @@ impl TerminalState {
                 });
                 let live_bg_agent = live_background_agent
                     .filter(|&agent| cleared_known_agent.is_none_or(|cleared| cleared == agent));
+                if live_bg_agent.is_some()
+                    && self.custom_hook_agent_active()
+                    && self.hook_authority_not_newer_than(observed_at)
+                {
+                    self.hook_authority = None;
+                    self.live_name_owner = None;
+                    self.set_reported_resume(None);
+                }
                 if let Some(agent) = live_bg_agent.or(hook_agent) {
                     self.detected_agent = Some(agent);
                 }
@@ -3577,6 +3585,43 @@ mod tests {
         assert!(!custom_mutation.agent_released);
         assert_eq!(custom_only.effective_known_agent(), Some(Agent::Pi));
         assert_eq!(custom_only.agent_name, None);
+    }
+
+    #[test]
+    fn osc_clear_with_live_background_agent_clears_custom_hook_and_keeps_alias() {
+        let mut terminal = test_terminal();
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(10);
+
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Working,
+                agent: Some(Agent::Pi),
+            }),
+            t0,
+        );
+        terminal.set_hook_authority_at(
+            "custom:audit".into(),
+            "custom-bot".into(),
+            AgentState::Working,
+            None,
+            None,
+            Some(1),
+            t0,
+        );
+        terminal.set_agent_name("reviewer".into());
+
+        let mutation = terminal
+            .set_program_status_with_background_at(None, Some(Agent::Pi), t1)
+            .unwrap();
+        assert!(!mutation.agent_released);
+        assert!(!terminal.program_status_active());
+        assert_eq!(terminal.effective_agent_label(), Some("pi"));
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert!(terminal.hook_authority.is_none());
+        if crate::brand::IS_APOLLO_SERVER {
+            assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
+        }
     }
 
     #[test]

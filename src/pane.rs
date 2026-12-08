@@ -502,15 +502,15 @@ async fn report_self_reported_agent_shell_return(
     last_check: &mut Option<std::time::Instant>,
     state_events: &mpsc::Sender<AppEvent>,
     pane_id: PaneId,
-) {
+) -> bool {
     if pid == 0 || !active.load(Ordering::Acquire) {
         *last_check = None;
-        return;
+        return false;
     }
     if last_check
         .is_some_and(|last| now.duration_since(last) < SELF_REPORTED_AGENT_SHELL_RECHECK)
     {
-        return;
+        return false;
     }
     *last_check = Some(now);
     let expected_agent = (authority == DetectionAuthority::Program as u8)
@@ -546,7 +546,7 @@ async fn report_self_reported_agent_shell_return(
         None
     };
     let Some(live_bg) = outcome else {
-        return;
+        return false;
     };
     let live_background_agent = if let Some((agent, proc_pid, start_token)) = live_bg {
         agent_job.track_background_process(agent, proc_pid, start_token);
@@ -561,6 +561,7 @@ async fn report_self_reported_agent_shell_return(
             observed_at: now,
         })
         .await;
+    live_background_agent.is_some()
 }
 
 // Status reports wake detection without advancing its process recheck cadence.
@@ -1285,7 +1286,7 @@ fn spawn_basic_detection_task(
             let mut agent_changed = false;
             let mut agent = agent_presence.current_agent();
             let authority = detection_authority.load(Ordering::Acquire);
-            report_self_reported_agent_shell_return(
+            let seeded_background_agent = report_self_reported_agent_shell_return(
                 &self_reported_agent_active,
                 authority,
                 &expected_known_agent,
@@ -1297,7 +1298,7 @@ fn spawn_basic_detection_task(
                 pane_id,
             )
             .await;
-            if authority == DetectionAuthority::Program as u8 {
+            if authority == DetectionAuthority::Program as u8 || seeded_background_agent {
                 continue;
             }
             let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
@@ -3290,7 +3291,7 @@ impl PaneRuntime {
                     let pid = child_pid.load(Ordering::Acquire);
                     let mut agent = agent_presence.current_agent();
                     let authority = detection_authority_for_task.load(Ordering::Acquire);
-                    report_self_reported_agent_shell_return(
+                    let seeded_background_agent = report_self_reported_agent_shell_return(
                         &self_reported_agent_active_for_task,
                         authority,
                         &expected_known_agent_for_task,
@@ -3309,7 +3310,7 @@ impl PaneRuntime {
                             render_notify.notify_one();
                         }
                     }
-                    if authority == DetectionAuthority::Program as u8 {
+                    if authority == DetectionAuthority::Program as u8 || seeded_background_agent {
                         continue;
                     }
                     let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
@@ -3684,11 +3685,13 @@ impl PaneRuntime {
         let previous = self
             .detection_authority
             .swap(authority as u8, Ordering::AcqRel);
-        self.self_reported_agent_active
-            .store(self_reported_active, Ordering::Release);
-        if previous != authority as u8
+        let previous_self_reported = self
+            .self_reported_agent_active
+            .swap(self_reported_active, Ordering::AcqRel);
+        if (previous != authority as u8
             && (authority == DetectionAuthority::Hook
-                || previous == DetectionAuthority::Program as u8)
+                || previous == DetectionAuthority::Program as u8))
+            || (previous_self_reported && !self_reported_active && expected_agent.is_some())
         {
             self.detect_reset_notify.notify_one();
         }
@@ -8161,6 +8164,171 @@ mod tests {
         terminal.set_program_status_with_background_at(None, clear_live_bg, clear_observed_at);
         runtime.sync_detection_authority(&terminal);
         assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+
+        runtime.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn custom_hook_shell_return_seeds_live_background_known_agent_into_detection() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "apollo-custom-hook-bg-seed-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let fake_pi = dir.join("pi");
+        std::fs::write(&fake_pi, "#!/bin/sh\nwhile true; do sleep 0.2; done\n").unwrap();
+        std::fs::set_permissions(&fake_pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pane_id = PaneId::from_raw(57);
+        let (events, mut event_rx) = mpsc::channel(64);
+        let runtime = PaneRuntime::spawn_shell_command(
+            pane_id,
+            24,
+            80,
+            dir.clone(),
+            "exec /bin/sh -i",
+            &PaneLaunchEnv::default(),
+            AgentDetection::Enabled,
+            0,
+            crate::terminal_theme::TerminalTheme::default(),
+            None,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        )
+        .unwrap();
+        let shell_pid = runtime.child_pid().expect("spawned shell should have pid");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("interactive shell should reach idle prompt");
+
+        // Launch pi directly in background (`./pi &`) so the shell stays foreground/idle.
+        runtime
+            .try_send_bytes(Bytes::from_static(b"./pi &\r"))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while crate::platform::background_jobs(shell_pid).is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("background pi job should appear");
+
+        // Report a custom-bot hook with NO ProgramStatus (authority stays Process).
+        let mut terminal =
+            crate::terminal::TerminalState::new(crate::terminal::TerminalId::alloc(), dir.clone());
+        terminal.set_hook_authority(
+            "custom:audit".into(),
+            "custom-bot".into(),
+            AgentState::Working,
+            None,
+            None,
+        );
+        runtime.sync_detection_authority(&terminal);
+
+        // Idle shell return clears custom-bot and restores background Pi.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while terminal.effective_known_agent() != Some(Agent::Pi) {
+                if let Some(AppEvent::ReportedAgentShellReturned {
+                    live_background_agent,
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    if runtime.accept_reported_shell_return(observed_at) {
+                        assert_eq!(live_background_agent, Some(Agent::Pi));
+                        terminal.clear_self_reported_agent_with_background(
+                            live_background_agent,
+                            observed_at,
+                        );
+                        runtime.sync_detection_authority(&terminal);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("custom-hook shell return should restore background Pi");
+
+        // Subsequent detection ticks must keep Pi alive rather than clearing it with agent=None.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1200);
+        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, event_rx.recv()).await {
+            if let AppEvent::StateChanged {
+                agent,
+                state,
+                visible_blocker,
+                visible_working,
+                process_exited,
+                observed_at,
+                ..
+            } = event
+            {
+                assert!(
+                    !process_exited && agent == Some(Agent::Pi),
+                    "live background pi must not be dropped after custom-hook handoff: agent={agent:?} process_exited={process_exited}"
+                );
+                terminal.set_detected_state_with_screen_signals_at(
+                    agent,
+                    state,
+                    visible_blocker,
+                    false,
+                    visible_working,
+                    process_exited,
+                    observed_at,
+                );
+                runtime.sync_detection_authority(&terminal);
+            }
+        }
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+
+        // Killing the background job must now release Pi.
+        runtime
+            .try_send_bytes(Bytes::from_static(b"kill -9 %1\r"))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            while terminal.effective_agent_label().is_some() {
+                if let Some(AppEvent::StateChanged {
+                    agent,
+                    state,
+                    visible_blocker,
+                    visible_working,
+                    process_exited,
+                    observed_at,
+                    ..
+                }) = event_rx.recv().await
+                {
+                    terminal.set_detected_state_with_screen_signals_at(
+                        agent,
+                        state,
+                        visible_blocker,
+                        false,
+                        visible_working,
+                        process_exited,
+                        observed_at,
+                    );
+                    runtime.sync_detection_authority(&terminal);
+                }
+            }
+        })
+        .await
+        .expect("killing background pi after custom-hook handoff must release identity");
+
+        assert_eq!(terminal.effective_agent_label(), None);
 
         runtime.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
