@@ -519,12 +519,20 @@ impl TerminalState {
         } else {
             let cleared_known_agent = self.program_status_known_agent();
             self.reset_program_status_at(observed_at);
-            if let Some(agent) = cleared_known_agent {
-                if self.recent_agent_process_exit.is_none()
-                    && self.hook_authority.as_ref().is_some_and(|authority| {
-                        crate::detect::parse_agent_label(&authority.agent_label) == Some(agent)
-                    })
-                {
+            if self.recent_agent_process_exit.is_none() {
+                if let Some(agent) = self.hook_authority.as_ref().and_then(|authority| {
+                    let hook_agent = crate::detect::parse_agent_label(&authority.agent_label)?;
+                    let full_lifecycle = crate::detect::full_lifecycle_hook_authority(
+                        &authority.source,
+                        &authority.agent_label,
+                    );
+                    let matches_cleared = if full_lifecycle {
+                        cleared_known_agent == Some(hook_agent)
+                    } else {
+                        cleared_known_agent.is_none_or(|cleared| cleared == hook_agent)
+                    };
+                    matches_cleared.then_some(hook_agent)
+                }) {
                     self.detected_agent = Some(agent);
                 }
             }
@@ -591,6 +599,11 @@ impl TerminalState {
         }
         if let Some(agent) = self
             .effective_known_agent()
+            .or_else(|| {
+                self.hook_authority
+                    .as_ref()
+                    .and_then(|authority| crate::detect::parse_agent_label(&authority.agent_label))
+            })
             .filter(|_| self.program_status_active())
         {
             return Some(self.set_detected_state_with_screen_signals_at(

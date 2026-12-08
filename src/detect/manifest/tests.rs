@@ -893,6 +893,101 @@ fn top_non_empty_lines_requires_a_canonical_positive_bounded_count() {
 }
 
 #[test]
+fn copilot_selection_blocker_pairs_footer_controls_and_rejects_unrelated_text() {
+    let manifest = parse_manifest(include_str!("../manifests/github-copilot.toml"))
+        .expect("bundled copilot manifest should parse");
+    let detect = |screen: &str| {
+        let loaded = bundled_loaded_manifest(Agent::GithubCopilot, manifest.clone(), None, None, false);
+        evaluate_loaded_manifest(
+            Agent::GithubCopilot,
+            DetectionInput {
+                screen,
+                osc_title: "",
+                osc_progress: "",
+            },
+            loaded,
+            false,
+        )
+    };
+
+    for screen in [
+        "↑↓ navigate · Enter to select · Esc to cancel",
+        "Esc to cancel · Enter to confirm",
+        "│ Enter to submit, Esc cancel │",
+        "│ ↑↓ move · Enter accept │\n│ Esc to cancel │",
+        "En\nter to sel\nect · Esc\nto cancel",
+        "Esc to can\ncel · Ent\ner select",
+    ] {
+        let result = detect(screen);
+        assert_eq!(
+            result.state,
+            AgentState::Blocked,
+            "expected paired footer to block: {screen:?}"
+        );
+        assert!(
+            result.visible_blocker,
+            "expected visible_blocker for {screen:?}"
+        );
+    }
+
+    for screen in [
+        "Use Enter to select an option in the docs.\nSome unrelated explanation.\nPress Esc to cancel the operation.",
+        "Enter to select\n\nEsc to cancel",
+        "Press Enter to confirm the build",
+        "Press Esc to cancel",
+        "foo Enter to select bar Esc to cancel baz",
+    ] {
+        let result = detect(screen);
+        assert_ne!(
+            result.state,
+            AgentState::Blocked,
+            "unrelated prose or unpaired hints must not block: {screen:?}"
+        );
+    }
+}
+
+#[test]
+fn copilot_background_agents_working_matches_within_fourteen_bottom_lines() {
+    let manifest = parse_manifest(include_str!("../manifests/github-copilot.toml"))
+        .expect("bundled copilot manifest should parse");
+    let detect = |trailing_lines: usize| {
+        let mut lines = vec!["◎ Waiting for background agents · 2 running".to_string()];
+        for i in 1..=trailing_lines {
+            lines.push(format!("footer line {i}"));
+        }
+        let screen = lines.join("\n");
+        let loaded = bundled_loaded_manifest(Agent::GithubCopilot, manifest.clone(), None, None, false);
+        evaluate_loaded_manifest(
+            Agent::GithubCopilot,
+            DetectionInput {
+                screen: &screen,
+                osc_title: "",
+                osc_progress: "",
+            },
+            loaded,
+            false,
+        )
+    };
+
+    for trailing_lines in [0, 6, 10, 13] {
+        let result = detect(trailing_lines);
+        assert_eq!(
+            result.state,
+            AgentState::Working,
+            "expected working with {trailing_lines} trailing non-empty lines"
+        );
+        assert!(result.visible_working);
+    }
+
+    let outside = detect(14);
+    assert_ne!(
+        outside.state,
+        AgentState::Working,
+        "line 15 from bottom must fall outside bottom_non_empty_lines(14)"
+    );
+}
+
+#[test]
 fn top_non_empty_lines_requires_engine_three_when_declared() {
     let manifest = r#"
 id = "codex"
