@@ -29,7 +29,7 @@ struct AgentProcess {
     start_token: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct AgentJobTracker {
     process: Option<AgentProcess>,
     in_background: bool,
@@ -40,6 +40,39 @@ impl AgentJobTracker {
     /// otherwise skip probing, so a job killed in the background is noticed.
     pub(super) fn in_background(&self) -> bool {
         self.in_background
+    }
+
+    pub(super) fn has_process(&self) -> bool {
+        self.process.is_some()
+    }
+
+    pub(super) fn tracked_process(&self) -> Option<(u32, u64)> {
+        self.process.map(|process| (process.pid, process.start_token))
+    }
+
+    /// Snapshot a foreground-tracked process when a self-reported agent takes
+    /// over. A previously backgrounded agent is not inherited by a newer
+    /// foreground reporter.
+    pub(super) fn foreground_snapshot(&self) -> Self {
+        Self {
+            process: (!self.in_background).then_some(self.process).flatten(),
+            in_background: false,
+        }
+    }
+
+    pub(super) fn track_foreground_process(&mut self, pid: u32, start_token: u64) {
+        self.process = Some(AgentProcess { pid, start_token });
+        self.in_background = false;
+    }
+
+    pub(super) fn mark_in_background(&mut self) {
+        if self.process.is_some() {
+            self.in_background = true;
+        }
+    }
+
+    pub(super) fn mark_in_foreground(&mut self) {
+        self.in_background = false;
     }
 
     /// `agent_missing` means the probe lost a current agent whose exit has not

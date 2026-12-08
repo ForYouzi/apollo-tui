@@ -526,12 +526,8 @@ impl TerminalState {
                         &authority.source,
                         &authority.agent_label,
                     );
-                    let matches_cleared = if full_lifecycle {
-                        cleared_known_agent == Some(hook_agent)
-                    } else {
-                        cleared_known_agent.is_none_or(|cleared| cleared == hook_agent)
-                    };
-                    matches_cleared.then_some(hook_agent)
+                    (!full_lifecycle || cleared_known_agent == Some(hook_agent))
+                        .then_some(hook_agent)
                 }) {
                     self.detected_agent = Some(agent);
                 }
@@ -646,7 +642,8 @@ impl TerminalState {
         }
         let newer_custom_authority = process_exited
             && self.hook_authority.as_ref().is_some_and(|authority| {
-                crate::detect::parse_agent_label(&authority.agent_label) == agent
+                (program_exited
+                    || crate::detect::parse_agent_label(&authority.agent_label) == agent)
                     && !crate::agent_resume::is_official_agent_source(
                         &authority.source,
                         &authority.agent_label,
@@ -700,10 +697,11 @@ impl TerminalState {
         self.detected_agent = if program_exited { None } else { agent };
         if process_exited
             && !newer_custom_authority
-            && self
-                .live_name_owner
-                .as_ref()
-                .is_some_and(|o| crate::detect::parse_agent_label(&o.agent_label) == agent)
+            && (program_exited
+                || self
+                    .live_name_owner
+                    .as_ref()
+                    .is_some_and(|o| crate::detect::parse_agent_label(&o.agent_label) == agent))
         {
             self.live_name_owner = None;
         }
@@ -786,7 +784,8 @@ impl TerminalState {
                     crate::agent_resume::is_official_agent_source(
                         &authority.source,
                         &authority.agent_label,
-                    ) && crate::detect::parse_agent_label(&authority.agent_label) == agent
+                    ) && (program_exited
+                        || crate::detect::parse_agent_label(&authority.agent_label) == agent)
                 })
                 .map(|authority| {
                     (
@@ -800,7 +799,8 @@ impl TerminalState {
                         (crate::agent_resume::is_official_agent_source(
                             &session.source,
                             &session.agent,
-                        ) && crate::detect::parse_agent_label(&session.agent) == agent)
+                        ) && (program_exited
+                            || crate::detect::parse_agent_label(&session.agent) == agent))
                             .then(|| {
                                 (
                                     session.source.clone(),
@@ -821,7 +821,8 @@ impl TerminalState {
                 );
             }
             let cleared_hook_source = self.hook_authority.as_ref().and_then(|authority| {
-                (crate::detect::parse_agent_label(&authority.agent_label) == agent
+                ((program_exited
+                    || crate::detect::parse_agent_label(&authority.agent_label) == agent)
                     && !newer_custom_authority)
                     .then(|| authority.source.clone())
             });
@@ -834,17 +835,17 @@ impl TerminalState {
                     .persisted_agent_session
                     .as_ref()
                     .is_some_and(|session| {
-                        crate::detect::parse_agent_label(&session.agent) == agent
+                        program_exited || crate::detect::parse_agent_label(&session.agent) == agent
                     })
             {
                 self.persisted_agent_session = None;
             }
             if !newer_custom_authority
-                && agent.is_some()
-                && self
-                    .reported_resume
-                    .as_ref()
-                    .is_some_and(|resume| crate::detect::parse_agent_label(&resume.agent) == agent)
+                && (program_exited
+                    || (agent.is_some()
+                        && self.reported_resume.as_ref().is_some_and(|resume| {
+                            crate::detect::parse_agent_label(&resume.agent) == agent
+                        })))
             {
                 self.set_reported_resume(None);
             }

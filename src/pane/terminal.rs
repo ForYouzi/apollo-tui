@@ -231,6 +231,25 @@ pub(crate) type ProgramStatusReport = (Instant, Option<ProgramStatus>);
 struct ProgramStatusInbox {
     reports: VecDeque<ProgramStatusReport>,
     latest: Option<ProgramStatusReport>,
+    owner: Option<(u32, u64)>,
+}
+
+#[cfg(unix)]
+fn capture_program_status_owner(shell_pid: u32) -> Option<(u32, u64)> {
+    if shell_pid == 0 {
+        return None;
+    }
+    let fg_pgid = crate::detect::foreground_process_group_id(shell_pid)?;
+    if fg_pgid == shell_pid {
+        return None;
+    }
+    let start_token = crate::platform::process_start_token(fg_pgid)?;
+    Some((fg_pgid, start_token))
+}
+
+#[cfg(not(unix))]
+fn capture_program_status_owner(_shell_pid: u32) -> Option<(u32, u64)> {
+    None
 }
 
 pub(crate) struct PaneTerminal {
@@ -248,10 +267,18 @@ impl PaneTerminal {
         }
     }
 
-    pub(super) fn queue_program_status_reports(&self, reports: Vec<Option<ProgramStatus>>) {
+    pub(super) fn queue_program_status_reports(
+        &self,
+        shell_pid: u32,
+        reports: Vec<Option<ProgramStatus>>,
+    ) {
         if reports.is_empty() {
             return;
         }
+        let owner = reports
+            .last()
+            .and_then(|status| status.and_then(|_| capture_program_status_owner(shell_pid)));
+        let clear_owner = reports.last().is_some_and(Option::is_none);
         let mut inbox = self
             .program_status
             .lock()
@@ -273,11 +300,23 @@ impl PaneTerminal {
             }
             inbox.reports.push_back(report);
         }
+        if clear_owner {
+            inbox.owner = None;
+        } else if owner.is_some() {
+            inbox.owner = owner;
+        }
         let needs_wake = was_empty && !inbox.reports.is_empty();
         drop(inbox);
         if needs_wake {
             self.program_status_ready.notify_one();
         }
+    }
+
+    pub(super) fn program_status_owner(&self) -> Option<(u32, u64)> {
+        self.program_status
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .owner
     }
 
     pub(super) fn take_program_status_reports(&self) -> VecDeque<ProgramStatusReport> {
@@ -303,6 +342,7 @@ impl PaneTerminal {
         }
         // Let the next program report the same state as the one that just exited.
         inbox.latest = None;
+        inbox.owner = None;
         true
     }
 
@@ -7344,7 +7384,7 @@ mod tests {
             state: crate::detect::AgentState::Blocked,
             agent: None,
         });
-        pane.queue_program_status_reports(vec![working, working, blocked, blocked]);
+        pane.queue_program_status_reports(0, vec![working, working, blocked, blocked]);
         pane.program_status_ready.notified().await;
         let statuses: Vec<_> = pane
             .take_program_status_reports()
@@ -7354,7 +7394,7 @@ mod tests {
         assert_eq!(statuses, vec![working, blocked]);
 
         let shell_return = Instant::now() - std::time::Duration::from_millis(1);
-        pane.queue_program_status_reports(vec![blocked]);
+        pane.queue_program_status_reports(0, vec![blocked]);
         tokio::select! {
             biased;
             _ = pane.program_status_ready.notified() => panic!("duplicate report woke detection"),
@@ -7363,7 +7403,7 @@ mod tests {
         assert!(pane.take_program_status_reports().is_empty());
         assert!(!pane.accept_reported_shell_return(shell_return));
         assert!(pane.accept_reported_shell_return(Instant::now()));
-        pane.queue_program_status_reports(vec![blocked]);
+        pane.queue_program_status_reports(0, vec![blocked]);
         pane.program_status_ready.notified().await;
         assert_eq!(
             pane.take_program_status_reports().pop_front().unwrap().1,
