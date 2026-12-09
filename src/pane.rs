@@ -573,6 +573,9 @@ const PROGRAM_STATUS_CLEAR_SYNC_POLL: std::time::Duration = std::time::Duration:
 struct ProgramStatusBatchState {
     last_synced_generation: u64,
     last_forwarded_at: Option<std::time::Instant>,
+    /// A forwarded clear AppState has not acknowledged yet. Its handoff agent
+    /// is the fallback if AppState never syncs.
+    pending_clear: Option<Option<Agent>>,
     active: bool,
     fallback_agent: Option<Agent>,
     expected_agent: Option<Agent>,
@@ -592,6 +595,7 @@ impl ProgramStatusBatchState {
 
     fn adopt(&mut self, synced: &SyncedExpectedAgents) {
         self.last_synced_generation = synced.sync_generation;
+        self.pending_clear = None;
         self.active = synced.program_active;
         self.fallback_agent = synced.program_status_fallback;
         self.expected_agent = synced.expected;
@@ -607,13 +611,16 @@ impl ProgramStatusBatchState {
 }
 
 /// After a clear, hooks and fallback identity are decided by TerminalState.
-/// Wait for AppState to apply the clear instead of predicting its result, so
-/// reports queued behind the clear start from the real state.
-async fn sync_after_forwarded_clear(
+/// Before handling any report that follows a forwarded clear, wait for
+/// AppState to apply it instead of predicting its result, so the report
+/// starts from the real state. This holds across inbox drains.
+async fn sync_pending_clear(
     expected_known_agent: &Mutex<SyncedExpectedAgents>,
     batch_state: &mut ProgramStatusBatchState,
-    live_background_agent: Option<Agent>,
 ) {
+    let Some(live_background_agent) = batch_state.pending_clear else {
+        return;
+    };
     let deadline = tokio::time::Instant::now() + PROGRAM_STATUS_CLEAR_SYNC_WAIT;
     loop {
         if batch_state.adopt_if_current(&read_synced_expected_agents(expected_known_agent)) {
@@ -626,6 +633,7 @@ async fn sync_after_forwarded_clear(
     }
     // AppState did not apply the clear in time (for example, the pane closed).
     // Fall back to the background agent that the clear itself handed off.
+    batch_state.pending_clear = None;
     batch_state.active = false;
     batch_state.fallback_agent = live_background_agent;
     batch_state.expected_agent = live_background_agent;
@@ -662,6 +670,7 @@ async fn wait_for_detection_reset(
         batch_state.adopt_if_current(&read_synced_expected_agents(expected_known_agent));
         let mut reports = terminal.take_program_status_reports();
         while let Some((observed_at, status)) = reports.pop_front() {
+            sync_pending_clear(expected_known_agent, batch_state).await;
             batch_state.last_forwarded_at = Some(observed_at);
             let mut forwarded_clear = false;
             let live_background_agent = match status {
@@ -695,19 +704,12 @@ async fn wait_for_detection_reset(
                 return false;
             }
             if forwarded_clear {
-                if reports.is_empty() {
-                    // The next wakeup adopts AppState's sync of this clear.
-                    batch_state.active = false;
-                    batch_state.fallback_agent = live_background_agent;
-                    batch_state.expected_agent = live_background_agent;
-                } else {
-                    sync_after_forwarded_clear(
-                        expected_known_agent,
-                        batch_state,
-                        live_background_agent,
-                    )
-                    .await;
-                }
+                // Until AppState acknowledges this clear, assume it handed off
+                // to the agent it found; the next report waits for the sync.
+                batch_state.pending_clear = Some(live_background_agent);
+                batch_state.active = false;
+                batch_state.fallback_agent = live_background_agent;
+                batch_state.expected_agent = live_background_agent;
             }
         }
     }
@@ -7230,7 +7232,9 @@ mod tests {
         let mut batch = ProgramStatusBatchState {
             last_synced_generation: 1,
             last_forwarded_at: Some(t_clear),
-            active: true,
+            pending_clear: Some(Some(Agent::Pi)),
+            fallback_agent: Some(Agent::Pi),
+            expected_agent: Some(Agent::Pi),
             ..Default::default()
         };
         // AppState applies the clear and keeps a newer custom:amp hook, so the
@@ -7245,8 +7249,9 @@ mod tests {
             synced.applied_program_status_at = Some(t_clear);
             synced.sync_generation = 2;
         });
-        sync_after_forwarded_clear(&shared, &mut batch, Some(Agent::Pi)).await;
+        sync_pending_clear(&shared, &mut batch).await;
         assert!(!batch.active);
+        assert_eq!(batch.pending_clear, None);
         assert_eq!(batch.fallback_agent, Some(Agent::Amp));
         assert_eq!(batch.expected_agent, Some(Agent::Amp));
         assert_eq!(batch.last_synced_generation, 2);
@@ -7262,15 +7267,127 @@ mod tests {
         let mut batch = ProgramStatusBatchState {
             last_synced_generation: 1,
             last_forwarded_at: Some(std::time::Instant::now()),
+            pending_clear: Some(Some(Agent::Pi)),
+            expected_agent: Some(Agent::Amp),
+            ..Default::default()
+        };
+        sync_pending_clear(&shared, &mut batch).await;
+        assert!(!batch.active);
+        assert_eq!(batch.pending_clear, None);
+        assert_eq!(batch.fallback_agent, Some(Agent::Pi));
+        assert_eq!(batch.expected_agent, Some(Agent::Pi));
+        assert_eq!(batch.last_synced_generation, 1);
+    }
+
+    #[tokio::test]
+    async fn sync_pending_clear_is_a_no_op_without_a_pending_clear() {
+        let shared = Mutex::new(SyncedExpectedAgents {
+            sync_generation: 1,
+            ..Default::default()
+        });
+        let mut batch = ProgramStatusBatchState {
+            last_synced_generation: 1,
             active: true,
             expected_agent: Some(Agent::Amp),
             ..Default::default()
         };
-        sync_after_forwarded_clear(&shared, &mut batch, Some(Agent::Pi)).await;
-        assert!(!batch.active);
-        assert_eq!(batch.fallback_agent, Some(Agent::Pi));
-        assert_eq!(batch.expected_agent, Some(Agent::Pi));
-        assert_eq!(batch.last_synced_generation, 1);
+        let started = std::time::Instant::now();
+        sync_pending_clear(&shared, &mut batch).await;
+        assert!(started.elapsed() < PROGRAM_STATUS_CLEAR_SYNC_WAIT);
+        assert!(batch.active);
+        assert_eq!(batch.expected_agent, Some(Agent::Amp));
+    }
+
+    #[tokio::test]
+    async fn clear_ending_one_drain_holds_the_next_drain_until_app_state_syncs() {
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+        let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
+        let terminal = runtime.terminal.clone();
+        let shared = Arc::new(Mutex::new(SyncedExpectedAgents {
+            program_active: true,
+            sync_generation: 1,
+            ..Default::default()
+        }));
+        let mut batch = ProgramStatusBatchState {
+            last_synced_generation: 1,
+            active: true,
+            ..Default::default()
+        };
+        let child_pid = AtomicU32::new(0);
+        let mut agent_job = AgentJobTracker::default();
+        let detect_reset = Notify::new();
+        let (events, mut rx) = mpsc::channel(16);
+        let pane_id = PaneId::from_raw(7);
+
+        // Drain 1: the clear is the only queued report.
+        terminal.queue_program_status_reports(vec![None]);
+        assert!(
+            !wait_for_detection_reset(
+                std::time::Duration::from_millis(50),
+                &detect_reset,
+                &shared,
+                &mut batch,
+                &child_pid,
+                &mut agent_job,
+                &terminal,
+                &events,
+                pane_id,
+            )
+            .await
+        );
+        let Some(AppEvent::ProgramStatusChanged {
+            status: None,
+            observed_at: t_clear,
+            ..
+        }) = rx.recv().await
+        else {
+            panic!("first drain should forward the clear");
+        };
+        assert!(batch.pending_clear.is_some());
+
+        // Drain 2 starts before AppState acknowledges the clear. AppState then
+        // applies it and keeps a newer amp hook as the fallback identity.
+        let writer = shared.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let mut synced = writer.lock().unwrap();
+            synced.program_active = false;
+            synced.expected = Some(Agent::Amp);
+            synced.program_status_fallback = Some(Agent::Amp);
+            synced.applied_program_status_at = Some(t_clear);
+            synced.sync_generation = 2;
+        });
+        terminal.queue_program_status_reports(vec![Some(crate::detect::ProgramStatus {
+            state: AgentState::Working,
+            agent: None,
+        })]);
+        wait_for_detection_reset(
+            std::time::Duration::from_millis(200),
+            &detect_reset,
+            &shared,
+            &mut batch,
+            &child_pid,
+            &mut agent_job,
+            &terminal,
+            &events,
+            pane_id,
+        )
+        .await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(AppEvent::ProgramStatusChanged {
+                status: Some(_),
+                ..
+            })
+        ));
+        // The anonymous activation must inherit AppState's Amp, not the
+        // provisional Pi/None fallback from the unacknowledged clear.
+        assert_eq!(batch.pending_clear, None);
+        assert!(batch.active);
+        assert_eq!(batch.expected_agent, Some(Agent::Amp));
+        assert_eq!(batch.last_synced_generation, 2);
     }
 
     #[test]
