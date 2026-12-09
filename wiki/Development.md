@@ -22,6 +22,8 @@ cargo nextest run --locked --features apollo
 cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 ```
 
+Hosted CI gives the `check` job 45 minutes on Intel macOS and Windows, and 15 minutes on Linux. The budget includes smoke tests and cache uploads. All test and failure gates still apply.
+
 On Unix, `just check` includes the Windows cross-check. Use an existing SDK through `LIBGHOSTTY_VT_WINDOWS_LIBC`, or run `just setup-windows-cross` with the license holder’s approval. Do not silently accept licenses or install shared toolchains. A cross-build is not a native runtime test. Run only one heavy Cargo gate per machine, and do not let simultaneous worktrees overwrite the same target binaries.
 
 For user-visible changes, run the real CLI or TUI in a disposable session, the Apollo-feature tests, and a matching executable pair. `scripts/apollo-accept.sh` and `scripts/apollo-screenshots.sh` use `scripts/apollo-env.sh`; every tmux call goes through `tm` on its private socket. Never touch the operator’s config, sockets, SSH files, tmux server or launchd jobs. Generate tracked screenshots with the capture script and pass its privacy gate before copying images.

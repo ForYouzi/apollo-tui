@@ -272,6 +272,29 @@ esac
     expect(runs).toContain("bash scripts/test-publish-wiki.sh");
   });
 
+  test("CI budgets include Windows smoke and cache uploads without weakening checks", () => {
+    const check = load("ci").jobs.check;
+    const expression = check["timeout-minutes"];
+    const match = /^\$\{\{ matrix\.os == '([^']+)' && (\d+) \|\| (\d+) \}\}$/.exec(expression);
+    expect(match).not.toBeNull();
+    const budgets = Object.fromEntries(check.strategy.matrix.include.map((row: any) => [
+      row.os, Number(row.os === match![1] ? match![2] : match![3]),
+    ]));
+    expect(budgets).toEqual({ "ubuntu-latest": 15, "macos-15-intel": 45, "windows-2022": 45 });
+    expect(check["continue-on-error"]).toBeUndefined();
+    for (const name of ["Run Windows checks", "Smoke ConPTY pane", "Save incremental compiler state", "Save Zig build cache"]) {
+      const s = check.steps.find((s: any) => s.name === name);
+      expect(s, name).toBeDefined();
+      expect(s["continue-on-error"], name).toBeUndefined();
+    }
+    const windows = check.steps.find((s: any) => s.name === "Run Windows checks");
+    expect(windows.if).toBe("matrix.kind == 'windows'");
+    expect(windows.run).toContain("just check");
+    const smoke = check.steps.find((s: any) => s.name === "Smoke ConPTY pane");
+    expect(smoke.if).toBe("matrix.kind == 'windows'");
+    expect(smoke.run).toContain("windows_smoke_conpty_path.ps1");
+  });
+
   test("hosted CI lints, builds and tests both roles on all three OSes and runs standalone acceptance", () => {
     const ci = load("ci").jobs;
     for (const job of [ci.check, ci.apollo])
