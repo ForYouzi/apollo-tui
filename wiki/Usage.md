@@ -57,6 +57,8 @@ If a target or new name looks like an option, put `--` **before the target**. Fo
 
 Use `apollo agent list` to find an agent’s pane ID. Run `apollo agent rename <pane-id> reviewer` to name it or `apollo agent rename <pane-id> --clear` to remove its name. Other clients connected to the same server see the change.
 
+A name you assign to a live agent stays unchanged when you switch workspaces or that agent starts, clears, resumes or compacts a native conversation in the same terminal. Accepted session updates also update the saved name's session reference. Explicit rename or clear still works. A confirmed agent exit or replacement by another agent kind releases the name.
+
 After a cold restart, a saved unmanaged alias stays hidden until a live agent of the same kind reports in the same restored pane. If the saved evidence includes a native session reference, that reference must match too. An empty shell is not an agent. This restores a name, not a process or conversation.
 
 ## Tabs

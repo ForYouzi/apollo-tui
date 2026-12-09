@@ -1698,7 +1698,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn alias_audit_refless_claim_enriches_then_retires_on_confirmed_session_start() {
+    async fn alias_explicit_name_rebinds_only_on_confirmed_session_start() {
         let (mut app, pane, _) = alias_app(false);
         let target = app.public_pane_id(0, pane).unwrap();
         app.state
@@ -1747,11 +1747,20 @@ mod tests {
         let snapshot = saved(&app);
         assert_eq!(snapshot["agent_name"], "explicit");
         assert_eq!(snapshot["agent_session"]["value"], "A");
+        app.state.session_dirty = false;
         app.handle_internal_event(session_start(3, "B"));
         let snapshot = saved(&app);
         assert_eq!(snapshot["agent_session"]["value"], "B");
-        assert!(snapshot.get("agent_name").is_none());
-        assert!(snapshot.get("unmanaged_alias").is_none());
+        assert_eq!(snapshot["agent_name"], "explicit");
+        if crate::brand::IS_APOLLO_SERVER {
+            assert_eq!(
+                snapshot["unmanaged_alias"]["session_ref"],
+                serde_json::json!({"kind":"id","value":"B"})
+            );
+        } else {
+            assert!(snapshot.get("unmanaged_alias").is_none());
+        }
+        assert!(app.state.session_dirty);
     }
 
     #[tokio::test]

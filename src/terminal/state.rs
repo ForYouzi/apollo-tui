@@ -2997,19 +2997,25 @@ impl TerminalState {
         }) {
             return;
         }
+        // A live explicit name belongs to the agent in this terminal, not its
+        // current conversation. Restored names still require exact provenance.
+        let recovered = self.has_recovered_name();
         match self.agent_name_owner.as_mut() {
             Some(owner)
                 if owner.agent_label != agent_label
-                    || owner
-                        .session_ref
-                        .as_ref()
-                        .zip(session_ref)
-                        .is_some_and(|(current, incoming)| current != incoming) =>
+                    || (recovered
+                        && owner
+                            .session_ref
+                            .as_ref()
+                            .zip(session_ref)
+                            .is_some_and(|(current, incoming)| current != incoming)) =>
             {
                 self.agent_name = None;
                 self.agent_name_owner = None;
             }
-            Some(owner) if owner.session_ref.is_none() && session_ref.is_some() => {
+            Some(owner) if session_ref.is_some() => {
+                // Callers supply only the accepted/current reference. Rebind it
+                // so a later cold restore checks the new session, not the old one.
                 owner.session_ref = session_ref.cloned();
             }
             None => {
@@ -6629,7 +6635,7 @@ mod tests {
     }
 
     #[test]
-    fn pi_session_replacement_clears_the_previous_sessions_alias() {
+    fn explicit_agent_name_survives_pi_native_session_replacement() {
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
         terminal
@@ -6653,7 +6659,86 @@ mod tests {
             )
             .expect("new should replace the session");
 
-        assert!(terminal.agent_name.is_none());
+        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
+        assert_eq!(
+            terminal.agent_name_owner.as_ref().unwrap().session_ref,
+            crate::agent_resume::AgentSessionRef::id("pi-new")
+        );
+    }
+
+    #[test]
+    fn explicit_agent_name_survives_claude_native_session_updates() {
+        for start_source in ["clear", "resume", "compact"] {
+            let mut terminal = test_terminal();
+            terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+            terminal
+                .set_agent_session_ref(
+                    "apollo:claude".into(),
+                    "claude".into(),
+                    crate::agent_resume::AgentSessionRef::id("before"),
+                    Some(1),
+                )
+                .unwrap();
+            terminal.set_agent_name("Agent Hello 中文".into());
+            let after = crate::agent_resume::AgentSessionRef::id("after");
+            terminal
+                .set_agent_session_ref_for_session_start(
+                    "apollo:claude".into(),
+                    "claude".into(),
+                    after.clone(),
+                    Some(2),
+                    Some(start_source.into()),
+                )
+                .unwrap();
+            assert_eq!(terminal.agent_name.as_deref(), Some("Agent Hello 中文"));
+            assert_eq!(terminal.agent_name_owner.as_ref().unwrap().session_ref, after);
+            if crate::brand::IS_APOLLO_SERVER {
+                assert_eq!(terminal.unmanaged_alias().unwrap().session_ref, after);
+            }
+            // Neither stale updates nor rejected nested starts may rebind the name.
+            for (seq, source) in [(1, "compact"), (3, "startup")] {
+                assert!(terminal
+                    .set_agent_session_ref_for_session_start(
+                        "apollo:claude".into(),
+                        "claude".into(),
+                        crate::agent_resume::AgentSessionRef::id("unaccepted"),
+                        Some(seq),
+                        Some(source.into()),
+                    )
+                    .is_none());
+                assert_eq!(terminal.agent_name.as_deref(), Some("Agent Hello 中文"));
+                assert_eq!(terminal.agent_name_owner.as_ref().unwrap().session_ref, after);
+            }
+            terminal.reconcile_agent_name_owner("claude", None);
+            assert_eq!(terminal.agent_name_owner.as_ref().unwrap().session_ref, after);
+            terminal.clear_agent_name();
+            assert!(terminal.agent_name.is_none());
+        }
+    }
+
+    #[test]
+    fn recovered_alias_keeps_strict_identity_until_explicitly_renamed() {
+        for rename in [false, true] {
+            let mut terminal = test_terminal();
+            terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
+            terminal.restore_unmanaged_alias(
+                UnmanagedAlias {
+                    name: "saved".into(),
+                    owner: "pi".into(),
+                    session_ref: crate::agent_resume::AgentSessionRef::id("old"),
+                },
+                true,
+            );
+            if rename {
+                terminal.set_agent_name("explicit".into());
+            }
+            let new_ref = crate::agent_resume::AgentSessionRef::id("new").unwrap();
+            terminal.reconcile_agent_name_owner("pi", Some(&new_ref));
+            assert_eq!(terminal.agent_name.as_deref(), rename.then_some("explicit"));
+            if rename {
+                assert_eq!(terminal.agent_name_owner.as_ref().unwrap().session_ref, Some(new_ref));
+            }
+        }
     }
 
     #[test]
@@ -7352,7 +7437,7 @@ mod tests {
     }
 
     #[test]
-    fn accepted_same_kind_hook_owner_replacement_clears_the_alias() {
+    fn accepted_same_kind_hook_session_change_preserves_explicit_alias() {
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
         anchor_full_lifecycle_session(
@@ -7391,8 +7476,12 @@ mod tests {
             )
             .expect("replacement hook should be accepted");
 
-        assert!(terminal.agent_name.is_none());
+        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
         assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
+        assert_eq!(
+            terminal.agent_name_owner.as_ref().unwrap().session_ref,
+            crate::agent_resume::AgentSessionRef::path(test_session_path("second.jsonl"))
+        );
     }
 
     #[test]
