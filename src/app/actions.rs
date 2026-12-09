@@ -1558,28 +1558,44 @@ impl AppState {
                 observed_at,
             } => self
                 .update_terminal_state(pane_id, |terminal| {
-                    Some(terminal.set_detected_state_with_screen_signals_at(
-                        agent,
-                        state,
-                        visible_blocker,
-                        false,
-                        visible_working,
-                        process_exited,
-                        observed_at,
-                    ))
+                    (!terminal.program_status_active()).then(|| {
+                        terminal.set_detected_state_with_screen_signals_at(
+                            agent,
+                            state,
+                            visible_blocker,
+                            false,
+                            visible_working,
+                            process_exited,
+                            observed_at,
+                        )
+                    })
                 })
                 .into_iter()
                 .collect(),
             AppEvent::ProgramStatusChanged {
                 pane_id,
                 status,
+                live_background_agent,
                 observed_at,
             } => self
                 .update_terminal_state_with_completion_policy(
                     pane_id,
                     status.is_none(),
-                    |terminal| terminal.set_program_status_at(status, observed_at),
+                    |terminal| {
+                        terminal.set_program_status_with_background_at(
+                            status,
+                            live_background_agent,
+                            observed_at,
+                        )
+                    },
                 )
+                .map(|mut update| {
+                    if update.agent_released && update.previous_state == AgentState::Idle {
+                        // A completed reporter may clear before an idle wait observes it.
+                        update.agent_release_status = Some(crate::api::schema::AgentStatus::Idle);
+                    }
+                    update
+                })
                 .into_iter()
                 .collect(),
             AppEvent::HookStateReported {
@@ -1622,12 +1638,18 @@ impl AppState {
                 .collect(),
             AppEvent::ReportedAgentShellReturned {
                 pane_id,
+                live_background_agent,
                 observed_at,
             } => self
                 .update_terminal_state_with_completion_policy(
                     pane_id,
                     crate::brand::IS_APOLLO_SERVER,
-                    |terminal| terminal.clear_self_reported_agent(observed_at),
+                    |terminal| {
+                        terminal.clear_self_reported_agent_with_background(
+                            live_background_agent,
+                            observed_at,
+                        )
+                    },
                 )
                 .into_iter()
                 .collect(),
@@ -4080,6 +4102,7 @@ mod tests {
 
         state.handle_app_event(AppEvent::ReportedAgentShellReturned {
             pane_id,
+            live_background_agent: None,
             observed_at: std::time::Instant::now(),
         });
 
@@ -4098,6 +4121,7 @@ mod tests {
 
         state.handle_app_event(AppEvent::ReportedAgentShellReturned {
             pane_id,
+            live_background_agent: None,
             observed_at: shell_seen_idle_at,
         });
 
@@ -4128,6 +4152,7 @@ mod tests {
 
         state.handle_app_event(AppEvent::ReportedAgentShellReturned {
             pane_id,
+            live_background_agent: None,
             observed_at: std::time::Instant::now(),
         });
 

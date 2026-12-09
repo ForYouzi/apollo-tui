@@ -206,6 +206,31 @@ impl App {
             return self.handle_api_worktree_remove_finished(*result);
         }
 
+        if let AppEvent::ReportedAgentShellReturned {
+            pane_id,
+            observed_at,
+            ..
+        } = &ev
+        {
+            let terminal_id = self
+                .find_pane(*pane_id)
+                .map(|(_, pane)| pane.attached_terminal_id.clone())
+                .or_else(|| {
+                    self.state
+                        .detached_terminals
+                        .iter()
+                        .find(|detached| detached.pane_id == *pane_id)
+                        .map(|detached| detached.terminal_id.clone())
+                });
+            if terminal_id
+                .and_then(|terminal_id| self.terminal_runtimes.get(&terminal_id))
+                .is_some_and(|runtime| !runtime.accept_reported_shell_return(*observed_at))
+            {
+                self.sync_pane_detection_authority_with_ack(*pane_id, Some(*observed_at));
+                return Vec::new();
+            }
+        }
+
         let mut worktree_restore_updates = Vec::new();
         if let AppEvent::PaneDied { pane_id, .. } = &ev {
             if self
@@ -252,7 +277,7 @@ impl App {
                     .state
                     .publish_pane_process_exit_if_agent(*pane_id, false)
                 {
-                    self.sync_full_lifecycle_authority_detection_pauses();
+                    self.sync_pane_detection_authority(*pane_id);
                     self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
                     self.emit_pane_state_update(&update);
                 }
@@ -358,6 +383,22 @@ impl App {
             } else {
                 None
             };
+        let detection_handled_at = match &ev {
+            AppEvent::ProgramStatusChanged { observed_at, .. }
+            | AppEvent::ReportedAgentShellReturned { observed_at, .. } => Some(*observed_at),
+            _ => None,
+        };
+        let detection_pane = match &ev {
+            AppEvent::ProgramStatusChanged { pane_id, .. }
+            | AppEvent::ReportedAgentShellReturned { pane_id, .. }
+            | AppEvent::AgentProcessDetected { pane_id, .. }
+            | AppEvent::StateChanged { pane_id, .. }
+            | AppEvent::HookStateReported { pane_id, .. }
+            | AppEvent::AgentSessionReported { pane_id, .. }
+            | AppEvent::HookAuthorityCleared { pane_id, .. }
+            | AppEvent::HookAgentReleased { pane_id, .. } => Some(*pane_id),
+            _ => None,
+        };
         let terminal_cwd_reported = matches!(ev, AppEvent::TerminalCwdReported { .. });
         let previous_toast = self.state.toast.clone();
         let mut pane_updates = self.handle_terminal_alias_event(ev);
@@ -392,7 +433,9 @@ impl App {
                 }
             }
         }
-        self.sync_full_lifecycle_authority_detection_pauses();
+        if let Some(pane_id) = detection_pane {
+            self.sync_pane_detection_authority_with_ack(pane_id, detection_handled_at);
+        }
         if terminal_cwd_reported {
             self.request_git_identity_refresh(Instant::now());
             self.render_dirty.request_generic();
@@ -493,36 +536,33 @@ impl App {
         }
     }
 
-    fn sync_full_lifecycle_authority_detection_pauses(&self) {
-        for workspace in &self.state.workspaces {
-            for tab in &workspace.tabs {
-                for pane in tab.panes.values() {
-                    let Some(terminal) = self.state.terminals.get(&pane.attached_terminal_id)
-                    else {
-                        continue;
-                    };
-                    let Some(runtime) = self.terminal_runtimes.get(&pane.attached_terminal_id)
-                    else {
-                        continue;
-                    };
-                    runtime.set_full_lifecycle_authority_active(
-                        terminal.full_lifecycle_hook_authority_active(),
-                    );
-                    runtime.set_self_reported_agent_active(terminal.self_reported_agent_active());
-                }
-            }
-        }
-        for detached in &self.state.detached_terminals {
-            let Some(terminal) = self.state.terminals.get(&detached.terminal_id) else {
-                continue;
-            };
-            let Some(runtime) = self.terminal_runtimes.get(&detached.terminal_id) else {
-                continue;
-            };
-            runtime.set_full_lifecycle_authority_active(
-                terminal.full_lifecycle_hook_authority_active(),
-            );
-            runtime.set_self_reported_agent_active(terminal.self_reported_agent_active());
+    fn sync_pane_detection_authority(&self, pane_id: crate::layout::PaneId) {
+        self.sync_pane_detection_authority_with_ack(pane_id, None);
+    }
+
+    fn sync_pane_detection_authority_with_ack(
+        &self,
+        pane_id: crate::layout::PaneId,
+        handled_at: Option<std::time::Instant>,
+    ) {
+        let terminal_id = self
+            .find_pane(pane_id)
+            .map(|(_, pane)| pane.attached_terminal_id.clone())
+            .or_else(|| {
+                self.state
+                    .detached_terminals
+                    .iter()
+                    .find(|detached| detached.pane_id == pane_id)
+                    .map(|detached| detached.terminal_id.clone())
+            });
+        let Some(terminal_id) = terminal_id else {
+            return;
+        };
+        if let (Some(terminal), Some(runtime)) = (
+            self.state.terminals.get(&terminal_id),
+            self.terminal_runtimes.get(&terminal_id),
+        ) {
+            runtime.sync_detection_authority_with_ack(terminal, handled_at);
         }
     }
 
@@ -694,7 +734,7 @@ impl App {
         let update = self
             .state
             .publish_pane_process_exit_if_agent(pane_id, true)?;
-        self.sync_full_lifecycle_authority_detection_pauses();
+        self.sync_pane_detection_authority(pane_id);
         self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
         self.emit_pane_state_update(&update);
         Some(update)
@@ -2613,5 +2653,214 @@ mod tests {
 
         std::env::remove_var("XDG_CONFIG_HOME");
         let _ = std::fs::remove_dir_all(config_home);
+    }
+
+    #[tokio::test]
+    async fn handle_internal_event_syncs_detection_authority_for_attached_and_detached_panes() {
+        use crate::pane::DetectionAuthority;
+
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("authority-sync")];
+        app.state.ensure_test_terminals();
+
+        // Attached pane
+        let attached_pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let attached_terminal_id = app.state.workspaces[0].tabs[0].panes[&attached_pane_id]
+            .attached_terminal_id
+            .clone();
+        let (attached_runtime, _attached_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        let attached_reset = attached_runtime.agent_detection_reset_notify_for_test();
+        app.terminal_runtimes
+            .insert(attached_terminal_id.clone(), attached_runtime);
+
+        // Detached pane
+        let detached_pane_id = crate::layout::PaneId::alloc();
+        let detached_terminal_id = crate::terminal::TerminalId::alloc();
+        let detached_terminal = crate::terminal::TerminalState::new(
+            detached_terminal_id.clone(),
+            std::env::current_dir().unwrap(),
+        );
+        app.state
+            .terminals
+            .insert(detached_terminal_id.clone(), detached_terminal);
+        app.state
+            .detached_terminals
+            .push(crate::app::state::DetachedTerminalState {
+                terminal_id: detached_terminal_id.clone(),
+                pane_id: detached_pane_id,
+                origin_public_pane_id: Some("w1:p9".into()),
+                origin_public_pane_id_aliases: Vec::new(),
+                origin_workspace_id: Some("w1".into()),
+                origin_tab_label: Some("bg".into()),
+                seen: true,
+                detached_at_unix_ms: 1_700_000_000_000,
+            });
+        let (detached_runtime, _detached_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        let detached_reset = detached_runtime.agent_detection_reset_notify_for_test();
+        app.terminal_runtimes
+            .insert(detached_terminal_id.clone(), detached_runtime);
+
+        let t0 = std::time::Instant::now();
+        let t1 = t0 + std::time::Duration::from_millis(10);
+        let t2 = t1 + std::time::Duration::from_millis(10);
+
+        for (pane_id, terminal_id, reset_notify) in [
+            (attached_pane_id, attached_terminal_id, attached_reset),
+            (detached_pane_id, detached_terminal_id, detached_reset),
+        ] {
+            app.handle_internal_event(AppEvent::ProgramStatusChanged {
+                pane_id,
+                status: Some(crate::detect::ProgramStatus {
+                    state: AgentState::Working,
+                    agent: Some(Agent::Pi),
+                }),
+                live_background_agent: None,
+                observed_at: t0,
+            });
+            assert_eq!(
+                app.terminal_runtimes
+                    .get(&terminal_id)
+                    .unwrap()
+                    .detection_authority_for_test(),
+                (DetectionAuthority::Program, Some(Agent::Pi), true)
+            );
+
+            // Clearing with a live background agent restores Process authority with expected Pi
+            // and triggers a detection reset.
+            app.handle_internal_event(AppEvent::ProgramStatusChanged {
+                pane_id,
+                status: None,
+                live_background_agent: Some(Agent::Pi),
+                observed_at: t1,
+            });
+            assert_eq!(
+                app.terminal_runtimes
+                    .get(&terminal_id)
+                    .unwrap()
+                    .detection_authority_for_test(),
+                (DetectionAuthority::Process, Some(Agent::Pi), false)
+            );
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                reset_notify.notified(),
+            )
+            .await
+            .expect("leaving program authority should notify detection reset");
+
+            // Full-lifecycle hook authority transitions runtime to Hook and notifies reset.
+            let session_path = std::env::current_dir()
+                .unwrap()
+                .join("pi-authority-sync.jsonl")
+                .display()
+                .to_string();
+            let session = crate::agent_resume::AgentSessionRef::path(session_path).unwrap();
+            app.handle_internal_event(AppEvent::AgentSessionReported {
+                pane_id,
+                source: "apollo:pi".into(),
+                agent_label: "pi".into(),
+                seq: Some(1),
+                session_ref: Some(session.clone()),
+                session_start_source: Some("startup".into()),
+            });
+            app.handle_internal_event(AppEvent::HookStateReported {
+                pane_id,
+                source: "apollo:pi".into(),
+                agent_label: "pi".into(),
+                state: AgentState::Working,
+                message: None,
+                seq: Some(2),
+                session_ref: Some(session),
+            });
+            assert_eq!(
+                app.terminal_runtimes
+                    .get(&terminal_id)
+                    .unwrap()
+                    .detection_authority_for_test(),
+                (DetectionAuthority::Hook, Some(Agent::Pi), false)
+            );
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                reset_notify.notified(),
+            )
+            .await
+            .expect("entering hook authority should notify detection reset");
+
+            // Re-entering Program authority then releasing via ReportedAgentShellReturned clears back to Process.
+            app.handle_internal_event(AppEvent::ProgramStatusChanged {
+                pane_id,
+                status: Some(crate::detect::ProgramStatus {
+                    state: AgentState::Blocked,
+                    agent: Some(Agent::Amp),
+                }),
+                live_background_agent: None,
+                observed_at: t2,
+            });
+            assert_eq!(
+                app.terminal_runtimes
+                    .get(&terminal_id)
+                    .unwrap()
+                    .detection_authority_for_test(),
+                (DetectionAuthority::Program, Some(Agent::Amp), true)
+            );
+
+            app.handle_internal_event(AppEvent::ReportedAgentShellReturned {
+                pane_id,
+                live_background_agent: None,
+                observed_at: t2 + std::time::Duration::from_millis(10),
+            });
+            assert_eq!(
+                app.terminal_runtimes
+                    .get(&terminal_id)
+                    .unwrap()
+                    .detection_authority_for_test(),
+                (DetectionAuthority::Process, None, false)
+            );
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                reset_notify.notified(),
+            )
+            .await
+            .expect("shell return from program authority should notify detection reset");
+            assert_eq!(
+                app.terminal_runtimes.get(&terminal_id).unwrap().detection_event_handled_at_for_test(),
+                Some(t2 + std::time::Duration::from_millis(10)),
+            );
+
+            // A newer PTY report rejects this shell observation before the
+            // AppState mutation. It must still acknowledge the waiter with
+            // the unchanged authority, for attached and detached panes alike.
+            if crate::brand::IS_APOLLO_SERVER {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                let rejected_at = std::time::Instant::now();
+                app.terminal_runtimes.get(&terminal_id).unwrap().queue_program_status_for_test(
+                    Some(crate::detect::ProgramStatus {
+                        state: AgentState::Working,
+                        agent: Some(Agent::Pi),
+                    }),
+                );
+                app.handle_internal_event(AppEvent::ReportedAgentShellReturned {
+                    pane_id,
+                    live_background_agent: Some(Agent::Amp),
+                    observed_at: rejected_at,
+                });
+                assert_eq!(
+                    app.terminal_runtimes.get(&terminal_id).unwrap().detection_authority_for_test(),
+                    (DetectionAuthority::Process, None, false),
+                );
+                assert_eq!(
+                    app.terminal_runtimes.get(&terminal_id).unwrap().detection_event_handled_at_for_test(),
+                    Some(rejected_at),
+                );
+            }
+        }
     }
 }

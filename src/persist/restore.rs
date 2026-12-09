@@ -715,6 +715,7 @@ fn restore_detached_agent(
             {
                 terminal.restore_handoff_program_status(program_status);
             }
+            runtime.sync_detection_authority(&terminal);
             let detached = crate::app::state::DetachedTerminalState {
                 terminal_id,
                 pane_id,
@@ -1231,6 +1232,7 @@ fn restore_tab(
                 {
                     terminal.restore_handoff_program_status(program_status);
                 }
+                runtime.sync_detection_authority(&terminal);
                 panes.insert(*id, PaneState::new(terminal_id.clone()));
                 terminal_runtimes.insert(terminal_id, runtime);
                 terminals.push(terminal);

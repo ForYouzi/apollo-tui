@@ -651,6 +651,41 @@ pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJo
     })
 }
 
+/// Collect live background terminal jobs in the same terminal session as
+/// `child_pid` (excluding the shell's own process group and the foreground job).
+pub fn background_jobs(child_pid: u32) -> Vec<ForegroundJob> {
+    if child_pid == 0 {
+        return Vec::new();
+    }
+    let fg_pgid = foreground_process_group_id(child_pid);
+    let mut by_pgid: std::collections::BTreeMap<u32, Vec<ProcGroupMember>> =
+        std::collections::BTreeMap::new();
+    for pid in session_processes(child_pid) {
+        if pid == child_pid {
+            continue;
+        }
+        let Some((pgrp, comm, state)) = process_pgrp_comm_and_state(pid) else {
+            continue;
+        };
+        if matches!(state, 'Z' | 'X' | 'x') || pgrp <= 0 {
+            continue;
+        }
+        let pgrp = pgrp as u32;
+        if pgrp == child_pid || Some(pgrp) == fg_pgid {
+            continue;
+        }
+        by_pgid
+            .entry(pgrp)
+            .or_default()
+            .push(ProcGroupMember { pid, comm, state });
+    }
+    let wsl = running_inside_wsl();
+    by_pgid
+        .into_iter()
+        .filter_map(|(pgrp, members)| foreground_job_from_members(pgrp, members, wsl, process_argv))
+        .collect()
+}
+
 pub fn foreground_process_group_id(child_pid: u32) -> Option<u32> {
     // /proc/<pid>/stat format: "pid (comm) state ppid pgrp session tty_nr tpgid ..."
     // The (comm) field can contain spaces and parens, so we find the last ')' first.

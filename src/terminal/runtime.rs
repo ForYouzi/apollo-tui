@@ -250,12 +250,41 @@ impl TerminalRuntime {
         self.0.agent_detection_reset_notify_for_test()
     }
 
-    pub fn set_full_lifecycle_authority_active(&self, active: bool) {
-        self.0.set_full_lifecycle_authority_active(active);
+    pub(crate) fn sync_detection_authority(&self, terminal: &super::TerminalState) {
+        self.0.sync_detection_authority(terminal);
     }
 
-    pub fn set_self_reported_agent_active(&self, active: bool) {
-        self.0.set_self_reported_agent_active(active);
+    pub(crate) fn sync_detection_authority_with_ack(
+        &self,
+        terminal: &super::TerminalState,
+        handled_at: Option<std::time::Instant>,
+    ) {
+        self.0.sync_detection_authority_with_ack(terminal, handled_at);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detection_event_handled_at_for_test(&self) -> Option<std::time::Instant> {
+        self.0.detection_event_handled_at_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queue_program_status_for_test(&self, status: Option<crate::detect::ProgramStatus>) {
+        self.0.queue_program_status_for_test(status);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detection_authority_for_test(
+        &self,
+    ) -> (
+        crate::pane::DetectionAuthority,
+        Option<crate::detect::Agent>,
+        bool,
+    ) {
+        self.0.detection_authority_for_test()
+    }
+
+    pub(crate) fn accept_reported_shell_return(&self, observed_at: std::time::Instant) -> bool {
+        self.0.accept_reported_shell_return(observed_at)
     }
 
     pub fn resize(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {

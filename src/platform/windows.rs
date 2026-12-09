@@ -1735,6 +1735,11 @@ pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJo
     })
 }
 
+/// Windows has no POSIX background job control.
+pub fn background_jobs(_child_pid: u32) -> Vec<ForegroundJob> {
+    Vec::new()
+}
+
 pub fn foreground_process_group_id(child_pid: u32) -> Option<u32> {
     select_pane_foreground_job_cached(child_pid).map(|job| job.process_group_id)
 }

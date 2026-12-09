@@ -105,6 +105,7 @@ pub enum AppEvent {
     ProgramStatusChanged {
         pane_id: PaneId,
         status: Option<ProgramStatus>,
+        live_background_agent: Option<Agent>,
         observed_at: Instant,
     },
     /// Hook-authoritative agent state was reported for a pane.
@@ -137,6 +138,7 @@ pub enum AppEvent {
     /// A pane held by a self-reported agent is back at its idle shell.
     ReportedAgentShellReturned {
         pane_id: PaneId,
+        live_background_agent: Option<Agent>,
         observed_at: std::time::Instant,
     },
     /// Display-only agent metadata was reported for a pane.

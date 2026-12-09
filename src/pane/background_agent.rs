@@ -25,6 +25,7 @@ pub(super) enum AgentJobStatus {
 /// process that reuses its pid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AgentProcess {
+    agent: Agent,
     pid: u32,
     start_token: u64,
 }
@@ -40,6 +41,26 @@ impl AgentJobTracker {
     /// otherwise skip probing, so a job killed in the background is noticed.
     pub(super) fn in_background(&self) -> bool {
         self.in_background
+    }
+
+    pub(super) fn tracked_process(&self) -> Option<(Agent, u32, u64)> {
+        self.process
+            .map(|process| (process.agent, process.pid, process.start_token))
+    }
+
+    pub(super) fn tracked_process_for(&self, agent: Agent) -> Option<(u32, u64)> {
+        self.process
+            .filter(|process| process.agent == agent)
+            .map(|process| (process.pid, process.start_token))
+    }
+
+    pub(super) fn track_background_process(&mut self, agent: Agent, pid: u32, start_token: u64) {
+        self.process = Some(AgentProcess {
+            agent,
+            pid,
+            start_token,
+        });
+        self.in_background = true;
     }
 
     /// `agent_missing` means the probe lost a current agent whose exit has not
@@ -98,11 +119,15 @@ impl AgentJobTracker {
             *self = Self::default();
         } else if status == AgentJobStatus::ReplacedInFront {
             // Keep holding until the held agent's exit has been reported.
-        } else if identified_agent == current_agent {
+        } else if let Some(agent) = identified_agent.filter(|&agent| Some(agent) == current_agent) {
             self.in_background = false;
             // Reread every time: a new process may have reused the pid.
             self.process = identified_pid.and_then(|pid| {
-                start_token(pid).map(|start_token| AgentProcess { pid, start_token })
+                start_token(pid).map(|start_token| AgentProcess {
+                    agent,
+                    pid,
+                    start_token,
+                })
             });
         } else if status == AgentJobStatus::Background {
             self.in_background = true;
