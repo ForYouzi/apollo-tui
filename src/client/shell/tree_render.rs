@@ -218,7 +218,10 @@ impl TreeView<'_> {
                 );
             }
             if let Some(f) = focus {
-                let colors = tree.highlights.focused;
+                let mut colors = tree.highlights.focused;
+                if let Some(ink) = f.workspace_ink.and_then(|i| colors.workspace_inks.get(i)).copied() {
+                    colors.workspace = ink;
+                }
                 let rect = Rect::new(content.x, content.y + 1, content.width, pin_height);
                 buffer.set_style(rect, colors.row);
                 let x = put_cells(
@@ -456,6 +459,9 @@ impl TreeView<'_> {
             if hover {
                 style = style.add_modifier(Modifier::UNDERLINED);
             }
+            let workspace_ink = row.workspace_ink.and_then(|i| highlight.workspace_inks.get(i)).copied();
+            let workspace_style = workspace_ink.map_or(style, |ink| style.fg(ink));
+            let branch_style = workspace_ink.map_or(secondary, |ink| secondary.fg(ink));
             let x = (rect.x + 2 + row.depth).min(rect.right());
             let right = rect.right();
             put_cells(
@@ -576,7 +582,7 @@ impl TreeView<'_> {
                             Some(false) => "▾ ",
                             None => "  ",
                         },
-                        style,
+                        workspace_style,
                     );
                     let name_width = display_width(&row.label);
                     let available = right.saturating_sub(x);
@@ -616,7 +622,7 @@ impl TreeView<'_> {
                         end,
                         &row.label,
                         name_width,
-                        style.add_modifier(Modifier::BOLD),
+                        workspace_style.add_modifier(Modifier::BOLD),
                     );
                     if let ClientNavigatorTarget::Workspace {
                         endpoint_id,
@@ -642,7 +648,7 @@ impl TreeView<'_> {
                         BranchGuide::Last => "└─",
                         BranchGuide::Unattached => "  ",
                     };
-                    let icon = put_cells(buffer, start, rect.y, right, connector, secondary);
+                    let icon = put_cells(buffer, start, rect.y, right, connector, branch_style);
                     let word = status_text(row.status);
                     let word_width = word.len() as u16;
                     let name_width = display_width(&row.label);
@@ -679,7 +685,7 @@ impl TreeView<'_> {
                     ledger_label(buffer, name, rect.y, end, &row.label, name_width, style);
                     if rect.height > 1 {
                         if *guide == BranchGuide::Sibling {
-                            put_cells(buffer, start, rect.y + 1, right, "│", secondary);
+                            put_cells(buffer, start, rect.y + 1, right, "│", branch_style);
                         }
                         let mut end = right;
                         if let Some(age) = age {

@@ -189,12 +189,14 @@ pub(super) struct TreeRow {
     pub(super) kind: RowKind,
     pub(super) status: AgentStatus,
     pub(super) folded: Option<bool>,
+    pub(super) workspace_ink: Option<usize>,
 }
 pub(super) struct FocusPane {
     pub id: TreeId,
     pub name: String,
     pub task: String,
     pub workspace_label: String,
+    pub workspace_ink: Option<usize>,
     pub cli: Option<crate::detect::Agent>,
     pub status: Option<AgentStatus>,
     pub age: Option<Age>,
@@ -252,6 +254,7 @@ impl FocusPane {
             name: name.into(),
             task: detail.into(),
             workspace_label: ws.label.clone(),
+            workspace_ink: None,
             cli: agent.and_then(cli_kind),
             status: agent.map(|a| a.agent_status),
             age: agent.and_then(|_| tree.age(&endpoint.endpoint_id, pane_id)),
@@ -384,7 +387,7 @@ impl ClientShellState {
             .endpoints
             .iter()
             .find(|e| e.endpoint_id == self.active_endpoint_id);
-        let focus = active.and_then(|e| FocusPane::from_endpoint(e, &self.tree));
+        let mut focus = active.and_then(|e| FocusPane::from_endpoint(e, &self.tree));
         let pin = self.tree.pin.as_ref();
         let scoped_endpoint = pin.map_or(&self.active_endpoint_id, |p| &p.endpoint_id);
         let workspace_only = self.tree.workspace_only || pin.is_some();
@@ -430,8 +433,16 @@ impl ClientShellState {
             &self.active_endpoint_id,
             AgentPanelSortConfig::Spaces,
         );
+        let workspace_inks = roster::workspace_inks(&self.endpoints);
+        if let Some(focus) = focus.as_mut() {
+            focus.workspace_ink = self.endpoints.iter()
+                .position(|e| e.endpoint_id == self.active_endpoint_id)
+                .zip(focus.id.parent.as_ref())
+                .and_then(|(i, parent)| workspace_inks.get(&(i, parent.0.as_str())).copied());
+        }
         let mut roster = Roster::project(
             &self.endpoints,
+            &workspace_inks,
             &agent_rows,
             &self.tree,
             focus.as_ref(),
@@ -506,6 +517,7 @@ impl ClientShellState {
                     kind: RowKind::Machine { index: i, count },
                     status: highest,
                     folded: (e.status == ClientEndpointStatus::Online).then_some(machine_fold),
+                    workspace_ink: None,
                 });
                 let lines =
                     if (machine_fold && e.status == ClientEndpointStatus::Online && count > 0)
@@ -540,6 +552,7 @@ impl ClientShellState {
                     focused: false,
                     status: agent.agent_status,
                     folded: None,
+                    workspace_ink: None,
                     kind: RowKind::Agent {
                         guide: BranchGuide::Unattached,
 
@@ -578,6 +591,7 @@ impl ClientShellState {
                 if pin.is_some_and(|p| !p.matches(id, &w.workspace_id)) {
                     continue;
                 }
+                let workspace_ink = workspace_inks.get(&(i, w.workspace_id.as_str())).copied();
                 let depth = u16::from(header) + u16::from(entry.indented);
                 let target = TreeId::new(
                     e,
@@ -647,6 +661,7 @@ impl ClientShellState {
                     depth,
                     focused: active && w.focused,
                     folded: (!parent_folded && (count > 0 || group.is_some())).then_some(fold),
+                    workspace_ink,
                     kind: RowKind::Workspace {
                         group,
                         indented: entry.indented,
@@ -680,6 +695,7 @@ impl ClientShellState {
                         focused: active && a.focused,
                         status: a.agent_status,
                         folded: None,
+                        workspace_ink,
                         kind: RowKind::Agent {
                             guide: if child + 1 == child_count {
                                 BranchGuide::Last
@@ -712,6 +728,7 @@ impl ClientShellState {
                         focused: false,
                         status: parse_detached_status(&detached.agent_status),
                         folded: None,
+                        workspace_ink: None,
                         kind: RowKind::DetachedAgent {
                             terminal_id: detached.terminal_id.clone(),
                         },

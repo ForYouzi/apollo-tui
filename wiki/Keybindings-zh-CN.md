@@ -20,7 +20,9 @@
 
 在导航器中，`Enter` 只会打开 Apollo 已在屏幕上高亮显示的条目。如果刚移动选择就按下 `Enter`，而屏幕上的高亮尚未移动，请等高亮更新后再按一次。如果选中条目所属的机器重新连接，请用方向键或修改搜索词，重新选择窗格或工作区。等结果高亮后，再按 `Enter`。
 
-按 `prefix+Down` 或 `prefix+Up` 在索引中预览其他智能体，不切换输入窗格。按 `prefix+w` 选择树中的一行。`Up`、`Down` 只预览，不改变服务器焦点；`Left` 折叠分支，`Right` 展开分支，`h`、`l` 仍按配置切换窗格。`>` 标记当前预览，`▎` 标记服务器焦点；同一行可以同时显示两者。等预览标记显示后，按 `Enter` 切换到该工作区或智能体。在树选择界面中，单按 `r` 可重命名当前机器上选中的工作区，不会切换焦点。在选择界面外，默认的 `prefix+r` 进入窗格大小调整模式。`W`（重命名）、`D`（关闭）、`Shift+N`（新建工作区）等工作区命令均针对屏幕上选中的工作区，确认时也不会改换目标。在经验证的 Local 连接上，选中智能体后按 `r` 可将其重命名，不会切换窗格焦点。要操作另一台机器上的工作区，请先切换机器。窗格命令需要当前焦点。选中行消失时，请按 `Up` 或 `Down` 选择附近的行，待高亮显示后再按 `Enter`。按 `Esc` 或前缀键取消。在小屏幕上或侧栏已收起、隐藏时，只会临时显示选择界面，不会改变侧栏偏好。
+按 `prefix+Up` 切换到上一个智能体，按 `prefix+Down` 切换到下一个智能体。这两个快捷键直接切换焦点；启用 `Focus workspace` 后，只在固定工作区内循环。未固定工作区时，保持当前跨工作区的智能体顺序。可用 `keys.previous_agent` 和 `keys.next_agent` 重映射或禁用。
+
+按 `prefix+Alt+Down` 或 `prefix+Alt+Up` 在索引中预览其他智能体，不切换输入窗格。按 `prefix+w` 选择树中的一行。`Up`、`Down` 只预览，不改变服务器焦点；`Left` 折叠分支，`Right` 展开分支，`h`、`l` 仍按配置切换窗格。`>` 标记当前预览，`▎` 标记服务器焦点；同一行可以同时显示两者。等预览标记显示后，按 `Enter` 切换到该工作区或智能体。在树选择界面中，单按 `r` 可重命名当前机器上选中的工作区，不会切换焦点。在选择界面外，默认的 `prefix+r` 进入窗格大小调整模式。`W`（重命名）、`D`（关闭）、`Shift+N`（新建工作区）等工作区命令均针对屏幕上选中的工作区，确认时也不会改换目标。在经验证的 Local 连接上，选中智能体后按 `r` 可将其重命名，不会切换窗格焦点。要操作另一台机器上的工作区，请先切换机器。窗格命令需要当前焦点。选中行消失时，请按 `Up` 或 `Down` 选择附近的行，待高亮显示后再按 `Enter`。按 `Esc` 或前缀键取消。在小屏幕上或侧栏已收起、隐藏时，只会临时显示选择界面，不会改变侧栏偏好。
 
 ## 命令面板
 
@@ -48,14 +50,14 @@
 | Group / availability | Action | Effective Apollo default |
 | --- | --- | --- |
 | Agents | `focus_agent` | — |
-| Agents | `next_agent` | — |
-| Agents | `previous_agent` | — |
+| Agents | `next_agent` | `prefix+down` |
+| Agents | `previous_agent` | `prefix+up` |
 | Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
 | Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
 | Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
 | Apollo (copy mode, visible link) | `copy_link` | `o` |
-| Apollo (expanded agent index) | `index_next` | `prefix+down` |
-| Apollo (expanded agent index) | `index_previous` | `prefix+up` |
+| Apollo (expanded agent index) | `index_next` | `prefix+alt+down` |
+| Apollo (expanded agent index) | `index_previous` | `prefix+alt+up` |
 | Apollo (expanded desktop sidebar) | `sidebar_narrower` | `prefix+ctrl+left` |
 | Apollo (expanded desktop sidebar) | `sidebar_wider` | `prefix+ctrl+right` |
 | Apollo (expanded sidebar, no custom agent view) | `agent_order` | `prefix+f6` |

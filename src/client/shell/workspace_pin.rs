@@ -144,6 +144,22 @@ impl ClientShellState {
             );
         }
     }
+    pub(super) fn scoped_agent_pane_ids(&self, snapshot: &ClientShellSnapshot) -> Vec<String> {
+        let mut agents = super::agent_sidebar::ordered_agent_pane_ids(
+            snapshot,
+            self.config.agent_panel_sort,
+        );
+        if self.tree.pin.is_some() {
+            agents.retain(|pane| {
+                self.pin_allows_target(
+                    &self.active_endpoint_id,
+                    &ClientEndpointFocusTarget::Pane(pane.clone()),
+                )
+            });
+        }
+        agents
+    }
+
     pub(super) fn pin_allows_target(
         &self,
         endpoint: &ClientEndpointId,

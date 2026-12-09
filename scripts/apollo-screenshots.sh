@@ -520,7 +520,7 @@ NAMED_WS=$(hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys; w, = [w f
 hcli workspace focus "$WS" >/dev/null || die "cannot refocus fixture workspace"
 hcli workspace close "$NAMED_WS" >/dev/null || die "cannot close named fixture workspace"
 wait_for ui '│▎  builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "fixture workspaces did not round-trip"
-prefix ui Down
+prefix ui M-Down
 wait_for ui '│> +󰏿 reviewer +! blocked *$' 5 || scene_failed ui "reviewer not previewed in index"
 wait_for ui '│▎  builder +● working *$' 5 || scene_failed ui "preview moved input focus"
 shoot ui focus-preview

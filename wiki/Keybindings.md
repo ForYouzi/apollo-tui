@@ -20,7 +20,9 @@ To hide or show one machine’s workspaces without switching machines, open the 
 
 In the navigator, `Enter` opens the highlighted row after Apollo has drawn it. If you move and press `Enter` before the highlight moves on screen, wait for the highlight, then press `Enter` again. If the selected machine reconnects, use an arrow key or change your search to choose a pane or workspace again. Press `Enter` once the result is highlighted.
 
-Press `prefix+Down` or `prefix+Up` to preview another agent in the index without redirecting typing. Press `prefix+w` to select a tree row. `Up` and `Down` preview without changing server focus. `Left` folds a branch and `Right` expands it; `h` and `l` keep their pane-focus bindings. `>` marks the preview and `▎` marks server focus. They can appear side by side on the same row. Press `Enter` after the preview is drawn to focus that workspace or agent. Inside the tree selector, bare `r` renames the selected workspace on the active machine without switching focus. Outside the selector, the default `prefix+r` opens pane resize mode. Workspace commands such as `W` (rename), `D` (close), and `Shift+N` (new workspace) use that displayed workspace, including through confirmation. On a verified Local connection, `r` on an agent renames that agent without focusing its pane. Switch machines before acting on a workspace on another machine. Pane commands require the focused context. If a selected row disappears, use `Up` or `Down` to choose a nearby row and wait for its highlight before pressing `Enter`. `Esc` or the prefix cancels. On a small screen or with a compact or hidden sidebar, selection is temporary and does not change your sidebar preference.
+Press `prefix+Up` for the previous agent and `prefix+Down` for the next agent. These shortcuts change focus directly and wrap within the pinned workspace when `Focus workspace` is active. Without a pin, they keep the current all-workspace agent order. Set `keys.previous_agent` and `keys.next_agent` to remap or disable them.
+
+Press `prefix+Alt+Down` or `prefix+Alt+Up` to preview another agent in the index without redirecting typing. Press `prefix+w` to select a tree row. `Up` and `Down` preview without changing server focus. `Left` folds a branch and `Right` expands it; `h` and `l` keep their pane-focus bindings. `>` marks the preview and `▎` marks server focus. They can appear side by side on the same row. Press `Enter` after the preview is drawn to focus that workspace or agent. Inside the tree selector, bare `r` renames the selected workspace on the active machine without switching focus. Outside the selector, the default `prefix+r` opens pane resize mode. Workspace commands such as `W` (rename), `D` (close), and `Shift+N` (new workspace) use that displayed workspace, including through confirmation. On a verified Local connection, `r` on an agent renames that agent without focusing its pane. Switch machines before acting on a workspace on another machine. Pane commands require the focused context. If a selected row disappears, use `Up` or `Down` to choose a nearby row and wait for its highlight before pressing `Enter`. `Esc` or the prefix cancels. On a small screen or with a compact or hidden sidebar, selection is temporary and does not change your sidebar preference.
 
 ## Command palette
 
@@ -48,14 +50,14 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Group / availability | Action | Effective Apollo default |
 | --- | --- | --- |
 | Agents | `focus_agent` | — |
-| Agents | `next_agent` | — |
-| Agents | `previous_agent` | — |
+| Agents | `next_agent` | `prefix+down` |
+| Agents | `previous_agent` | `prefix+up` |
 | Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
 | Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
 | Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
 | Apollo (copy mode, visible link) | `copy_link` | `o` |
-| Apollo (expanded agent index) | `index_next` | `prefix+down` |
-| Apollo (expanded agent index) | `index_previous` | `prefix+up` |
+| Apollo (expanded agent index) | `index_next` | `prefix+alt+down` |
+| Apollo (expanded agent index) | `index_previous` | `prefix+alt+up` |
 | Apollo (expanded desktop sidebar) | `sidebar_narrower` | `prefix+ctrl+left` |
 | Apollo (expanded desktop sidebar) | `sidebar_wider` | `prefix+ctrl+right` |
 | Apollo (expanded sidebar, no custom agent view) | `agent_order` | `prefix+f6` |

@@ -1110,10 +1110,7 @@ impl ClientShellState {
             if let crate::api::schema::Method::PaneFocus(t) = &method {
                 if !self.hits.agents.iter().any(|(_, id)| id == &t.pane_id) {
                     if let Some(pos) = self.snapshot.as_ref().and_then(|s| {
-                        super::agent_sidebar::ordered_agent_pane_ids(
-                            s,
-                            self.config.agent_panel_sort,
-                        )
+                        self.scoped_agent_pane_ids(s)
                         .iter()
                         .position(|id| id == &t.pane_id)
                     }) {
@@ -1158,19 +1155,13 @@ impl ClientShellState {
 
         match action {
             KeybindAction::FocusAgent(index) => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
-                    snapshot,
-                    self.config.agent_panel_sort,
-                );
+                let agents = self.scoped_agent_pane_ids(snapshot);
                 Some(Method::PaneFocus(PaneTarget {
                     pane_id: agents.get(index)?.clone(),
                 }))
             }
             KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
-                    snapshot,
-                    self.config.agent_panel_sort,
-                );
+                let agents = self.scoped_agent_pane_ids(snapshot);
                 if agents.is_empty() {
                     return None;
                 }
