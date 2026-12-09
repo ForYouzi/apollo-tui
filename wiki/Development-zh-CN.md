@@ -22,6 +22,8 @@ cargo nextest run --locked --features apollo
 cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 ```
 
+托管 CI 中，`check` 任务在 Intel macOS 和 Windows 上限时 45 分钟，在 Linux 上限时 15 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。
+
 在 Unix 上，`just check` 包含 Windows 交叉检查。通过 `LIBGHOSTTY_VT_WINDOWS_LIBC` 使用已有 SDK，或在许可证持有人同意后运行 `just setup-windows-cross`。不得擅自接受许可证或安装共享工具链。交叉编译不能代替原生运行测试。每台机器同时只运行一个大型 Cargo 检查，并避免并行工作树覆盖相同的目标二进制文件。
 
 涉及用户可见行为时，在临时会话中运行真实 CLI 或 TUI、Apollo 功能测试以及匹配的可执行文件对。`scripts/apollo-accept.sh` 和 `scripts/apollo-screenshots.sh` 使用 `scripts/apollo-env.sh`；每次 tmux 调用都通过私有 socket 上的 `tm`。不要修改操作者的配置、socket、SSH 文件、tmux 服务或 launchd 任务。受版本管理的截图必须由捕获脚本生成，通过隐私检查后才能复制图片。
