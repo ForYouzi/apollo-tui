@@ -567,10 +567,24 @@ async fn report_self_reported_agent_shell_return(
 #[derive(Debug, Clone, Copy, Default)]
 struct ProgramStatusBatchState {
     last_synced_generation: u64,
+    last_forwarded_at: Option<std::time::Instant>,
     active: bool,
     fallback_agent: Option<Agent>,
     expected_agent: Option<Agent>,
     hook_agent: Option<(Agent, bool)>,
+}
+
+impl ProgramStatusBatchState {
+    /// Adopt a newer AppState sync only once it has applied every report this
+    /// task already forwarded; otherwise the local prediction is newer.
+    fn should_adopt(&self, synced: &SyncedExpectedAgents) -> bool {
+        synced.sync_generation != self.last_synced_generation
+            && self.last_forwarded_at.is_none_or(|forwarded| {
+                synced
+                    .applied_program_status_at
+                    .is_some_and(|applied| applied >= forwarded)
+            })
+    }
 }
 
 // Status reports wake detection without advancing its process recheck cadence.
@@ -602,7 +616,7 @@ async fn wait_for_detection_reset(
         }
         let shell_pid = child_pid.load(Ordering::Acquire);
         let synced = read_synced_expected_agents(expected_known_agent);
-        if synced.sync_generation != batch_state.last_synced_generation {
+        if batch_state.should_adopt(&synced) {
             batch_state.last_synced_generation = synced.sync_generation;
             batch_state.active = synced.program_active;
             batch_state.fallback_agent = synced.program_status_fallback;
@@ -610,6 +624,7 @@ async fn wait_for_detection_reset(
             batch_state.hook_agent = synced.hook_agent;
         }
         for (observed_at, status) in terminal.take_program_status_reports() {
+            batch_state.last_forwarded_at = Some(observed_at);
             let live_background_agent = match status {
                 Some(reported) => {
                     batch_state.active = true;
@@ -1191,6 +1206,7 @@ struct SyncedExpectedAgents {
     expected: Option<Agent>,
     program_status_fallback: Option<Agent>,
     hook_agent: Option<(Agent, bool)>,
+    applied_program_status_at: Option<std::time::Instant>,
     sync_generation: u64,
 }
 
@@ -3021,6 +3037,7 @@ impl PaneRuntime {
             expected: handoff_expected,
             program_status_fallback: handoff_fallback,
             hook_agent: None,
+            applied_program_status_at: None,
             sync_generation: 1,
         }));
         let self_reported_agent_active = Arc::new(AtomicBool::new(
@@ -3119,6 +3136,7 @@ impl PaneRuntime {
             expected: initial_state.detected_agent,
             program_status_fallback: initial_state.detected_agent,
             hook_agent: None,
+            applied_program_status_at: None,
             sync_generation: 1,
         }));
         let self_reported_agent_active = Arc::new(AtomicBool::new(false));
@@ -3767,6 +3785,7 @@ impl PaneRuntime {
             expected.expected = expected_agent;
             expected.program_status_fallback = program_status_fallback;
             expected.hook_agent = hook_agent;
+            expected.applied_program_status_at = terminal.program_status_applied_at();
             expected.sync_generation = expected.sync_generation.wrapping_add(1);
         }
         let previous = self
@@ -7133,6 +7152,43 @@ mod tests {
         )
         .await
         .expect("leaving program authority should notify detection reset");
+    }
+
+    #[test]
+    fn program_status_batch_ignores_sync_older_than_forwarded_reports() {
+        let t0 = std::time::Instant::now();
+        let t1 = t0 + std::time::Duration::from_millis(1);
+        let t2 = t1 + std::time::Duration::from_millis(1);
+        // Detection forwarded clear@t1 then anonymous working@t2.
+        let batch = ProgramStatusBatchState {
+            last_synced_generation: 1,
+            last_forwarded_at: Some(t2),
+            active: true,
+            ..Default::default()
+        };
+        // AppState applied only clear@t1: its newer generation must not win.
+        let stale = SyncedExpectedAgents {
+            program_active: false,
+            applied_program_status_at: Some(t1),
+            sync_generation: 2,
+            ..Default::default()
+        };
+        assert!(!batch.should_adopt(&stale));
+        // Once working@t2 is applied, the sync is current and is adopted.
+        let current = SyncedExpectedAgents {
+            program_active: true,
+            applied_program_status_at: Some(t2),
+            sync_generation: 3,
+            ..Default::default()
+        };
+        assert!(batch.should_adopt(&current));
+        // Same generation is never re-adopted; nothing forwarded adopts any new sync.
+        assert!(!ProgramStatusBatchState {
+            last_synced_generation: 3,
+            ..batch
+        }
+        .should_adopt(&current));
+        assert!(ProgramStatusBatchState::default().should_adopt(&stale));
     }
 
     #[test]

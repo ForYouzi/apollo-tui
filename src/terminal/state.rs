@@ -2271,6 +2271,10 @@ impl TerminalState {
         })
     }
 
+    pub(crate) fn program_status_applied_at(&self) -> Option<Instant> {
+        self.program_status_observed_at
+    }
+
     pub(crate) fn program_status_fallback_known_agent(&self) -> Option<Agent> {
         if self.program_status_active() {
             self.program_status_fallback_agent_label
