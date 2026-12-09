@@ -70,14 +70,25 @@ pub fn unregister_spawned_apollo_pid(pid: Option<u32>) {
 pub fn register_runtime_dir(path: &Path) {
     ensure_cleanup_hooks();
 
-    let _ = fs::create_dir_all(path);
-    let _ = fs::write(
-        path.join(RUNTIME_OWNER_MARKER),
-        std::process::id().to_string(),
-    );
-
+    // A client can register the server's runtime again. Rewriting its marker
+    // truncates it briefly, which lets the Linux watchdog mistake a live owner
+    // for a dead one. Serialize first registration and never rewrite it.
     let mut runtime_dirs = runtime_dir_registry_lock();
-    runtime_dirs.insert(path.to_path_buf());
+    if runtime_dirs.contains(path) {
+        return;
+    }
+    let result = fs::create_dir_all(path).and_then(|()| {
+        fs::write(
+            path.join(RUNTIME_OWNER_MARKER),
+            std::process::id().to_string(),
+        )
+    });
+    if result.is_ok() {
+        runtime_dirs.insert(path.to_path_buf());
+    }
+    // The panic hook also locks the registry during cleanup.
+    drop(runtime_dirs);
+    result.expect("write test runtime owner before exposing it to the watchdog");
 }
 
 pub fn unregister_runtime_dir(path: &Path) {
@@ -923,6 +934,25 @@ mod tests {
         let should_terminate = should_terminate_runtime_dir(&runtime_dir, &registered_runtime_dirs);
         fs::remove_dir_all(runtime_dir).unwrap();
         assert!(!should_terminate, "a live test owner must remain protected");
+    }
+
+    #[test]
+    fn repeated_runtime_registration_keeps_live_owner_marker_untouched() {
+        let runtime_dir = unique_missing_runtime_dir("repeat-register");
+        register_runtime_dir(&runtime_dir);
+        let marker = runtime_dir.join(RUNTIME_OWNER_MARKER);
+        let before = fs::metadata(&marker).unwrap().modified().unwrap();
+        thread::sleep(Duration::from_millis(50));
+        register_runtime_dir(&runtime_dir);
+        let after = fs::metadata(&marker).unwrap().modified().unwrap();
+        let alive = runtime_dir_owner_alive(&runtime_dir);
+        unregister_runtime_dir(&runtime_dir);
+        fs::remove_dir_all(&runtime_dir).unwrap();
+        assert_eq!(
+            before, after,
+            "repeat registration must not truncate/rewrite a live marker"
+        );
+        assert!(alive);
     }
 
     #[test]
