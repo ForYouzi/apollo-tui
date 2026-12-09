@@ -564,6 +564,11 @@ async fn report_self_reported_agent_shell_return(
     live_background_agent.is_some()
 }
 
+/// How long a batch waits for AppState to apply a forwarded clear before it
+/// handles the reports queued behind it.
+const PROGRAM_STATUS_CLEAR_SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const PROGRAM_STATUS_CLEAR_SYNC_POLL: std::time::Duration = std::time::Duration::from_millis(5);
+
 #[derive(Debug, Clone, Copy, Default)]
 struct ProgramStatusBatchState {
     last_synced_generation: u64,
@@ -571,12 +576,11 @@ struct ProgramStatusBatchState {
     active: bool,
     fallback_agent: Option<Agent>,
     expected_agent: Option<Agent>,
-    hook_agent: Option<(Agent, bool)>,
 }
 
 impl ProgramStatusBatchState {
     /// Adopt a newer AppState sync only once it has applied every report this
-    /// task already forwarded; otherwise the local prediction is newer.
+    /// task already forwarded; otherwise the local state is newer.
     fn should_adopt(&self, synced: &SyncedExpectedAgents) -> bool {
         synced.sync_generation != self.last_synced_generation
             && self.last_forwarded_at.is_none_or(|forwarded| {
@@ -585,6 +589,46 @@ impl ProgramStatusBatchState {
                     .is_some_and(|applied| applied >= forwarded)
             })
     }
+
+    fn adopt(&mut self, synced: &SyncedExpectedAgents) {
+        self.last_synced_generation = synced.sync_generation;
+        self.active = synced.program_active;
+        self.fallback_agent = synced.program_status_fallback;
+        self.expected_agent = synced.expected;
+    }
+
+    fn adopt_if_current(&mut self, synced: &SyncedExpectedAgents) -> bool {
+        let current = self.should_adopt(synced);
+        if current {
+            self.adopt(synced);
+        }
+        current
+    }
+}
+
+/// After a clear, hooks and fallback identity are decided by TerminalState.
+/// Wait for AppState to apply the clear instead of predicting its result, so
+/// reports queued behind the clear start from the real state.
+async fn sync_after_forwarded_clear(
+    expected_known_agent: &Mutex<SyncedExpectedAgents>,
+    batch_state: &mut ProgramStatusBatchState,
+    live_background_agent: Option<Agent>,
+) {
+    let deadline = tokio::time::Instant::now() + PROGRAM_STATUS_CLEAR_SYNC_WAIT;
+    loop {
+        if batch_state.adopt_if_current(&read_synced_expected_agents(expected_known_agent)) {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(PROGRAM_STATUS_CLEAR_SYNC_POLL).await;
+    }
+    // AppState did not apply the clear in time (for example, the pane closed).
+    // Fall back to the background agent that the clear itself handed off.
+    batch_state.active = false;
+    batch_state.fallback_agent = live_background_agent;
+    batch_state.expected_agent = live_background_agent;
 }
 
 // Status reports wake detection without advancing its process recheck cadence.
@@ -615,53 +659,28 @@ async fn wait_for_detection_reset(
             _ = terminal.program_status_ready.notified() => {}
         }
         let shell_pid = child_pid.load(Ordering::Acquire);
-        let synced = read_synced_expected_agents(expected_known_agent);
-        if batch_state.should_adopt(&synced) {
-            batch_state.last_synced_generation = synced.sync_generation;
-            batch_state.active = synced.program_active;
-            batch_state.fallback_agent = synced.program_status_fallback;
-            batch_state.expected_agent = synced.expected;
-            batch_state.hook_agent = synced.hook_agent;
-        }
-        for (observed_at, status) in terminal.take_program_status_reports() {
+        batch_state.adopt_if_current(&read_synced_expected_agents(expected_known_agent));
+        let mut reports = terminal.take_program_status_reports();
+        while let Some((observed_at, status)) = reports.pop_front() {
             batch_state.last_forwarded_at = Some(observed_at);
+            let mut forwarded_clear = false;
             let live_background_agent = match status {
                 Some(reported) => {
                     batch_state.active = true;
                     batch_state.expected_agent = reported.agent.or(batch_state.fallback_agent);
                     None
                 }
-                None => {
-                    if !batch_state.active {
-                        None
-                    } else {
-                        let cleared_known_agent = batch_state.expected_agent;
-                        let live_bg = live_background_agent_for_program_status_clear(
-                            shell_pid,
-                            cleared_known_agent,
-                            agent_job,
-                        )
-                        .await;
-                        if let Some(bg_agent) = live_bg {
-                            if batch_state
-                                .hook_agent
-                                .is_some_and(|(hook, _)| hook != bg_agent)
-                            {
-                                batch_state.hook_agent = None;
-                            }
-                        }
-                        let surviving_hook =
-                            batch_state.hook_agent.and_then(|(hook, full_lifecycle)| {
-                                (!full_lifecycle || cleared_known_agent == Some(hook))
-                                    .then_some(hook)
-                            });
-                        let next_fallback = surviving_hook.or(live_bg);
-                        batch_state.active = false;
-                        batch_state.fallback_agent = next_fallback;
-                        batch_state.expected_agent = next_fallback;
-                        live_bg
-                    }
+                None if batch_state.active => {
+                    forwarded_clear = true;
+                    live_background_agent_for_program_status_clear(
+                        shell_pid,
+                        batch_state.expected_agent,
+                        agent_job,
+                    )
+                    .await
                 }
+                // An unsolicited clear has no program status to hand off.
+                None => None,
             };
             if state_events
                 .send(AppEvent::ProgramStatusChanged {
@@ -674,6 +693,21 @@ async fn wait_for_detection_reset(
                 .is_err()
             {
                 return false;
+            }
+            if forwarded_clear {
+                if reports.is_empty() {
+                    // The next wakeup adopts AppState's sync of this clear.
+                    batch_state.active = false;
+                    batch_state.fallback_agent = live_background_agent;
+                    batch_state.expected_agent = live_background_agent;
+                } else {
+                    sync_after_forwarded_clear(
+                        expected_known_agent,
+                        batch_state,
+                        live_background_agent,
+                    )
+                    .await;
+                }
             }
         }
     }
@@ -1205,7 +1239,6 @@ struct SyncedExpectedAgents {
     program_active: bool,
     expected: Option<Agent>,
     program_status_fallback: Option<Agent>,
-    hook_agent: Option<(Agent, bool)>,
     applied_program_status_at: Option<std::time::Instant>,
     sync_generation: u64,
 }
@@ -3036,7 +3069,6 @@ impl PaneRuntime {
             program_active: authority == DetectionAuthority::Program,
             expected: handoff_expected,
             program_status_fallback: handoff_fallback,
-            hook_agent: None,
             applied_program_status_at: None,
             sync_generation: 1,
         }));
@@ -3135,7 +3167,6 @@ impl PaneRuntime {
             program_active: false,
             expected: initial_state.detected_agent,
             program_status_fallback: initial_state.detected_agent,
-            hook_agent: None,
             applied_program_status_at: None,
             sync_generation: 1,
         }));
@@ -3775,7 +3806,6 @@ impl PaneRuntime {
         let self_reported_active = terminal.self_reported_agent_active();
         let program_active = authority == DetectionAuthority::Program;
         let program_status_fallback = terminal.program_status_fallback_known_agent();
-        let hook_agent = terminal.hook_authority_known_agent();
         {
             let mut expected = match self.expected_known_agent.lock() {
                 Ok(guard) => guard,
@@ -3784,7 +3814,6 @@ impl PaneRuntime {
             expected.program_active = program_active;
             expected.expected = expected_agent;
             expected.program_status_fallback = program_status_fallback;
-            expected.hook_agent = hook_agent;
             expected.applied_program_status_at = terminal.program_status_applied_at();
             expected.sync_generation = expected.sync_generation.wrapping_add(1);
         }
@@ -3831,7 +3860,6 @@ impl PaneRuntime {
             expected.program_active = authority == DetectionAuthority::Program;
             expected.expected = expected_agent;
             expected.program_status_fallback = expected_agent;
-            expected.hook_agent = None;
             expected.sync_generation = expected.sync_generation.wrapping_add(1);
         }
         let previous = self
@@ -7189,6 +7217,60 @@ mod tests {
         }
         .should_adopt(&current));
         assert!(ProgramStatusBatchState::default().should_adopt(&stale));
+    }
+
+    #[tokio::test]
+    async fn forwarded_clear_waits_for_app_state_instead_of_predicting_hooks() {
+        let t_clear = std::time::Instant::now();
+        let shared = Arc::new(Mutex::new(SyncedExpectedAgents {
+            program_active: true,
+            sync_generation: 1,
+            ..Default::default()
+        }));
+        let mut batch = ProgramStatusBatchState {
+            last_synced_generation: 1,
+            last_forwarded_at: Some(t_clear),
+            active: true,
+            ..Default::default()
+        };
+        // AppState applies the clear and keeps a newer custom:amp hook, so the
+        // next anonymous activation inherits Amp, not the Pi the clear probed.
+        let writer = shared.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let mut synced = writer.lock().unwrap();
+            synced.program_active = false;
+            synced.expected = Some(Agent::Amp);
+            synced.program_status_fallback = Some(Agent::Amp);
+            synced.applied_program_status_at = Some(t_clear);
+            synced.sync_generation = 2;
+        });
+        sync_after_forwarded_clear(&shared, &mut batch, Some(Agent::Pi)).await;
+        assert!(!batch.active);
+        assert_eq!(batch.fallback_agent, Some(Agent::Amp));
+        assert_eq!(batch.expected_agent, Some(Agent::Amp));
+        assert_eq!(batch.last_synced_generation, 2);
+    }
+
+    #[tokio::test]
+    async fn forwarded_clear_falls_back_to_handoff_when_app_state_never_syncs() {
+        let shared = Mutex::new(SyncedExpectedAgents {
+            program_active: true,
+            sync_generation: 1,
+            ..Default::default()
+        });
+        let mut batch = ProgramStatusBatchState {
+            last_synced_generation: 1,
+            last_forwarded_at: Some(std::time::Instant::now()),
+            active: true,
+            expected_agent: Some(Agent::Amp),
+            ..Default::default()
+        };
+        sync_after_forwarded_clear(&shared, &mut batch, Some(Agent::Pi)).await;
+        assert!(!batch.active);
+        assert_eq!(batch.fallback_agent, Some(Agent::Pi));
+        assert_eq!(batch.expected_agent, Some(Agent::Pi));
+        assert_eq!(batch.last_synced_generation, 1);
     }
 
     #[test]

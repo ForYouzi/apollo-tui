@@ -2286,14 +2286,6 @@ impl TerminalState {
         }
     }
 
-    pub(crate) fn hook_authority_known_agent(&self) -> Option<(Agent, bool)> {
-        let authority = self.hook_authority.as_ref()?;
-        let agent = crate::detect::parse_agent_label(&authority.agent_label)?;
-        let full_lifecycle =
-            crate::detect::full_lifecycle_hook_authority(&authority.source, &authority.agent_label);
-        Some((agent, full_lifecycle))
-    }
-
     pub(crate) fn live_detected_agent(&self) -> Option<Agent> {
         self.recent_agent_process_exit
             .is_none()
