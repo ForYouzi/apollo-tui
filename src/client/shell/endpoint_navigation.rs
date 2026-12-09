@@ -228,11 +228,21 @@ impl ClientShellState {
             action,
             KeybindAction::PreviousAgent | KeybindAction::NextAgent | KeybindAction::FocusAgent(_)
         ) {
-            let agents = super::aggregate_navigation::online_agent_targets(
+            let mut agents = super::aggregate_navigation::online_agent_targets(
                 &self.endpoints,
                 &self.active_endpoint_id,
                 self.config.agent_panel_sort,
             );
+            // Scope the ring before selecting an index; rejecting an outside
+            // candidate afterwards would leave focus stuck at the boundary.
+            if self.tree.pin.is_some() {
+                agents.retain(|target| {
+                    self.pin_allows_target(
+                        &target.endpoint_id,
+                        &ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
+                    )
+                });
+            }
             if agents.is_empty() {
                 return None;
             }

@@ -100,9 +100,9 @@ fn focus_index_preview_browses_in_place_and_typing_stays_on_the_pinned_pane() {
     shell.sidebar_width = 40;
     show_tree(&mut shell, 120, 30);
     for (key, label) in [
-        (b"\x02\x1b[B", "alpha-agent"),
-        (b"\x02\x1b[B", "review-beta"),
-        (b"\x02\x1b[A", "alpha-agent"),
+        (b"\x02\x1b[1;3B", "alpha-agent"),
+        (b"\x02\x1b[1;3B", "review-beta"),
+        (b"\x02\x1b[1;3A", "alpha-agent"),
     ] {
         let moved = shell.handle_input_bytes(key);
         assert!(moved.actions.is_empty() && moved.requests.is_empty());
@@ -198,7 +198,7 @@ fn focus_index_short_resize_preserves_pin_footer_and_the_previewed_identity() {
     s.sidebar_width = 40;
     show_tree(&mut s, 120, 7);
     for _ in 0..2 {
-        s.handle_input_bytes(b"\x02\x1b[B");
+        s.handle_input_bytes(b"\x02\x1b[1;3B");
         show_tree(&mut s, 120, 7);
     }
     let preview = s.tree.index_preview.clone().unwrap();
@@ -250,7 +250,7 @@ fn focus_index_light_and_dark_pins_and_previews_keep_readable_status_ink() {
             }
             s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
             show_tree(&mut s, 120, 30);
-            s.handle_input_bytes(b"\x02\x1b[B");
+            s.handle_input_bytes(b"\x02\x1b[1;3B");
             let f = s.compose(120, 30).unwrap();
             let buf = f.to_ratatui_buffer().unwrap();
             let pin = s.hits.tree_rows.iter().find(|(_,id)| matches!(&id.target, ClientNavigatorTarget::Pane {pane_id,..} if pane_id=="pane_1")).unwrap().0;
@@ -2081,6 +2081,98 @@ fn notebook_aligns_renamed_agent_task_and_colored_workspace_in_terminal_cells() 
 }
 
 #[test]
+fn management_tree_uses_sidebar_workspace_colors_for_labels_and_branches() {
+    for palette in [Palette::catppuccin(), Palette::catppuccin_latte(), Palette::terminal()] {
+        let mut s = populated_tree_shell();
+        s.config.palette = palette;
+        s.sidebar_width = 40;
+        let sidebar = s.compose(120, 40).unwrap();
+        let body = s.hits.workspace_body;
+        let sidebar_buf = sidebar.to_ratatui_buffer().unwrap();
+        let alpha_ink = sidebar_buf[cell_symbol_position(&sidebar, body, "alpha-space")].fg;
+        let beta_ink = sidebar_buf[cell_symbol_position(&sidebar, body, "beta-space")].fg;
+        assert_ne!(alpha_ink, beta_ink);
+        preview_tree(&mut s, 0);
+        // Select the empty workspace, leaving both populated branches normal.
+        s.tree.selected = Some(s.tree.rows.iter().find(|row| row.label == "empty-space").unwrap().id.clone());
+        let frame = s.compose(120, 40).unwrap();
+        let body = s.hits.workspace_body;
+        let buf = frame.to_ratatui_buffer().unwrap();
+        for (workspace, agent, expected) in [
+            ("alpha-space", "alpha-agent", alpha_ink),
+            ("beta-space", "review-beta", beta_ink),
+        ] {
+            let ws = cell_symbol_position(&frame, body, workspace);
+            let name = cell_symbol_position(&frame, body, agent);
+            // Focus backgrounds may adjust the hue for contrast. The unfocused
+            // beta workspace should match the same normal sidebar ink exactly.
+            if workspace == "beta-space" {
+                assert_eq!(buf[ws].fg, expected);
+            }
+            let branch = (body.x..name.0)
+                .find(|&x| matches!(buf[(x, name.1)].symbol(), "├" | "└"))
+                .unwrap();
+            assert_eq!(buf[(branch, name.1)].fg, expected);
+            assert_ne!(buf[(branch, name.1)].fg, buf[name].fg);
+        }
+        // Folding does not renumber the remaining workspace colors.
+        let id = s.tree.rows.iter().find(|row| row.label == "alpha-space").unwrap().id.clone();
+        s.tree.folded.insert(id);
+        s.tree.dirty = true;
+        let folded = s.compose(120, 40).unwrap();
+        let buf = folded.to_ratatui_buffer().unwrap();
+        assert_eq!(buf[cell_symbol_position(&folded, body, "beta-space")].fg, beta_ink);
+    }
+}
+
+#[test]
+fn workspace_colors_qualify_endpoints_and_color_disclosure_and_continuation() {
+    let mut s = populated_tree_shell();
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.agents.push(agent("second-alpha", AgentStatus::Idle, 1));
+    let first = snap.workspaces.remove(0);
+    snap.workspaces.push(first);
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    let profile = remote_profile();
+    let remote = ClientEndpointId::Ssh(profile.id.clone());
+    s.set_endpoint_catalog(&[profile]);
+    s.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+    s.set_endpoint_snapshot_for_generation(&remote, 2, s.snapshot.clone().unwrap());
+    s.project_tree();
+    let ink = |s: &ClientShellState, endpoint: &ClientEndpointId, ws: &str| {
+        s.tree.rows.iter().find(|r| matches!(&r.id.target,
+            ClientNavigatorTarget::Workspace { endpoint_id, workspace_id }
+            if endpoint_id == endpoint && workspace_id == ws)).and_then(|r| r.workspace_ink)
+    };
+    assert_eq!(ink(&s, &ClientEndpointId::Local, "ws_1"), Some(2));
+    assert_eq!(ink(&s, &remote, "ws_1"), Some(1));
+    assert_eq!(ink(&s, &remote, "ws_2"), Some(3));
+    s.set_endpoint_status(&remote, ClientEndpointStatus::Reconnecting);
+    s.project_tree();
+    assert_eq!(ink(&s, &remote, "ws_1"), None);
+    s.set_endpoint_catalog(&[]);
+    s.sidebar_width = 40;
+    let sidebar = s.compose(120, 40).unwrap();
+    let expected_ink = sidebar.to_ratatui_buffer().unwrap()[cell_symbol_position(
+        &sidebar, s.hits.workspace_body, "alpha-space")].fg;
+    preview_tree(&mut s, 0);
+    s.tree.selected = Some(s.tree.rows.iter().find(|r| r.label == "empty-space").unwrap().id.clone());
+    let frame = s.compose(120, 40).unwrap();
+    let buf = frame.to_ratatui_buffer().unwrap();
+    let body = s.hits.workspace_body;
+    let ws = cell_symbol_position(&frame, body, "alpha-space");
+    let disclosure = (body.x..ws.0).find(|&x| buf[(x, ws.1)].symbol() == "▾").unwrap();
+    assert_eq!(buf[(disclosure, ws.1)].fg, buf[ws].fg);
+    let focus_area = Rect::new(body.x, 0, body.width, body.y);
+    let focus_workspace = cell_symbol_position(&frame, focus_area, "alpha-space");
+    assert_eq!(buf[focus_workspace].fg, expected_ink);
+    let branch = cell_symbol_position(&frame, body, "├");
+    let continuation = (branch.0, branch.1 + 1);
+    assert_eq!(buf[continuation].symbol(), "│");
+    assert_eq!(buf[continuation].fg, buf[branch].fg);
+}
+
+#[test]
 fn notebook_palette_filters_only_the_roster_and_never_redirects_input() {
     let mut s = populated_tree_shell();
     show_tree(&mut s, 120, 30);
@@ -2436,6 +2528,158 @@ fn begin_test_pin(s: &mut ClientShellState, ws: &str) -> ClientShellInput {
 }
 
 #[test]
+fn workspace_pin_agent_navigation_filters_before_wrapping_and_indexing() {
+    use crate::input::KeybindAction::{FocusAgent, NextAgent, PreviousAgent};
+
+    for multi in [false, true] {
+        let mut s = populated_tree_shell();
+        let mut snap = s.snapshot.clone().unwrap();
+        snap.agents.insert(0, agent("first", AgentStatus::Idle, 1));
+        snap.focused_pane_id = Some("alpha-child".into());
+        s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        if multi {
+            let profile = remote_profile();
+            let remote = ClientEndpointId::Ssh(profile.id.clone());
+            s.set_endpoint_catalog(&[profile]);
+            s.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+            // Deliberately duplicate IDs on another endpoint: the pin is qualified.
+            s.set_endpoint_snapshot_for_generation(&remote, 2, s.snapshot.clone().unwrap());
+        }
+        begin_test_pin(&mut s, "ws_1");
+        assert!(s.tree.pin.is_some());
+        for (focused, action, expected) in [
+            ("alpha-child", NextAgent, "pane_1"),
+            ("pane_1", NextAgent, "alpha-child"),
+            ("pane_1", PreviousAgent, "alpha-child"),
+            ("alpha-child", PreviousAgent, "pane_1"),
+            ("pane_1", FocusAgent(1), "alpha-child"),
+        ] {
+            let mut snap = s.snapshot.clone().unwrap();
+            snap.focused_pane_id = Some(focused.into());
+            s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+            if multi {
+                assert_eq!(
+                    s.relative_endpoint_target(action),
+                    Some((ClientEndpointId::Local, ClientEndpointFocusTarget::Pane(expected.into())))
+                );
+            } else {
+                assert!(matches!(
+                    s.project_binding_method(action),
+                    Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == expected
+                ));
+            }
+        }
+        assert!(if multi {
+            s.relative_endpoint_target(FocusAgent(2)).is_none()
+        } else {
+            s.project_binding_method(FocusAgent(2)).is_none()
+        });
+        let mut snap = s.snapshot.clone().unwrap();
+        snap.agents.retain(|a| a.pane_id != "alpha-child");
+        snap.focused_pane_id = Some("pane_1".into());
+        s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        for action in [NextAgent, PreviousAgent] {
+            if multi {
+                assert_eq!(s.relative_endpoint_target(action), Some((ClientEndpointId::Local,
+                    ClientEndpointFocusTarget::Pane("pane_1".into()))));
+            } else {
+                assert!(matches!(s.project_binding_method(action),
+                    Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == "pane_1"));
+            }
+        }
+        let mut snap = s.snapshot.clone().unwrap();
+        snap.agents.retain(|a| a.workspace_id != "ws_1");
+        s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        for action in [NextAgent, PreviousAgent] {
+            assert!(if multi {
+                s.relative_endpoint_target(action).is_none()
+            } else {
+                s.project_binding_method(action).is_none()
+            });
+        }
+    }
+}
+
+#[test]
+fn pinned_palette_navigation_keeps_custom_order_and_ignores_offline_endpoints() {
+    for multi in [false, true] {
+        let mut s = populated_tree_shell();
+        let mut snap = s.snapshot.clone().unwrap();
+        snap.agents.push(agent("first", AgentStatus::Idle, 1));
+        snap.agent_view_label = Some("custom".into());
+        snap.agent_order = vec!["alpha-child".into(), "pane_2".into(), "pane_1".into()];
+        snap.focused_pane_id = Some("pane_1".into());
+        s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        if multi {
+            let profile = remote_profile();
+            let remote = ClientEndpointId::Ssh(profile.id.clone());
+            s.set_endpoint_catalog(&[profile]);
+            s.set_endpoint_snapshot_for_generation(&remote, 2, s.snapshot.clone().unwrap());
+            s.set_endpoint_status(&remote, ClientEndpointStatus::Reconnecting);
+        }
+        begin_test_pin(&mut s, "ws_1");
+        show_tree(&mut s, 120, 30);
+        s.handle_input_bytes(b"\x02pnext agent");
+        show_tree(&mut s, 120, 30);
+        let out = s.handle_input_bytes(b"\r");
+        if multi {
+            assert!(matches!(out.actions.as_slice(), [ClientShellAction::ActivateEndpoint {
+                endpoint_id, target: Some(ClientEndpointFocusTarget::Pane(pane_id)), ..
+            }] if endpoint_id == &ClientEndpointId::Local && pane_id == "alpha-child"));
+        } else {
+            assert!(matches!(out.actions.as_slice(), [ClientShellAction::Endpoint { endpoint_id, request, .. }]
+                if endpoint_id == &ClientEndpointId::Local
+                    && matches!(&request.method, crate::api::schema::Method::PaneFocus(t) if t.pane_id == "alpha-child")));
+        }
+        assert!(s.tree.pin.is_some());
+    }
+}
+
+#[test]
+fn custom_agent_arrow_bindings_override_defaults_and_preview_shortcuts() {
+    let config: Config = toml::from_str(
+        "[keys]\nnext_agent = 'prefix+alt+down'\nprevious_agent = ''\nnext_tab = 'prefix+down'\n"
+    ).unwrap();
+    assert!(config.collect_diagnostics().is_empty());
+    let mut s = populated_tree_shell();
+    s.config = ClientShellConfig::from_config_for(&config, true);
+    assert_eq!(s.config.apollo_command_key(crate::input::ApolloCommand::IndexNext, "prefix+alt+down"), "");
+    let key = crate::input::TerminalKey::new(KeyCode::Down, KeyModifiers::NONE);
+    assert!(matches!(crate::input::resolve_prefix_binding(&s.config.keybinds.keybinds, &key),
+        Some(crate::input::KeybindMatch::Action(crate::input::KeybindAction::NextTab))));
+    let key = crate::input::TerminalKey::new(KeyCode::Up, KeyModifiers::NONE);
+    assert!(crate::input::resolve_prefix_binding(&s.config.keybinds.keybinds, &key).is_none());
+}
+
+#[test]
+fn default_agent_arrows_focus_directly_inside_workspace_pin() {
+    use crate::input::KeybindAction::{NextAgent, PreviousAgent};
+    let config = Config::default();
+    let (keys, diagnostics) = config.live_keybinds_with_diagnostics().unwrap();
+    assert!(diagnostics.is_empty());
+    for (code, action) in [(KeyCode::Up, PreviousAgent), (KeyCode::Down, NextAgent)] {
+        assert!(matches!(
+            crate::input::resolve_prefix_binding(
+                &keys.keybinds,
+                &crate::input::TerminalKey::new(code, KeyModifiers::NONE)
+            ),
+            Some(crate::input::KeybindMatch::Action(actual)) if actual == action
+        ));
+    }
+    let mut s = populated_tree_shell();
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.agents.insert(0, agent("first", AgentStatus::Idle, 1));
+    snap.focused_pane_id = Some("alpha-child".into());
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    begin_test_pin(&mut s, "ws_1");
+    show_tree(&mut s, 120, 30);
+    let out = s.handle_input_bytes(b"\x02\x1b[B");
+    assert!(matches!(out.actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, crate::api::schema::Method::PaneFocus(t) if t.pane_id == "pane_1")));
+    assert!(s.tree.index_preview.is_none());
+}
+
+#[test]
 fn workspace_pin_pending_accepts_detach_but_not_keys_paste_or_images() {
     let mut s = populated_tree_shell();
     begin_test_pin(&mut s, "ws_2");
@@ -2568,7 +2812,7 @@ fn workspace_pin_remote_notification_and_focusing_worktree_stay_scoped() {
 fn workspace_pin_focused_snapshot_retires_preview() {
     let mut s = populated_tree_shell();
     show_tree(&mut s, 120, 30);
-    s.handle_input_bytes(b"\x02\x1b[B");
+    s.handle_input_bytes(b"\x02\x1b[1;3B");
     let preview = s.tree.index_preview.clone().unwrap();
     let ClientNavigatorTarget::Pane { pane_id, .. } = &preview.target else {
         panic!()

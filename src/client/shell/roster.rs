@@ -48,9 +48,28 @@ pub(in crate::client::shell) struct Roster {
     pub detached_agents: usize,
     pub scoped_summary: Option<(usize, AgentStatus)>,
 }
+// Assign identity colors before filtering or folding either presentation.
+// Endpoint indices qualify workspace IDs that can repeat on different servers.
+pub(super) fn workspace_inks(endpoints: &[ClientShellEndpoint]) -> HashMap<(usize, &str), usize> {
+    let mut inks = HashMap::new();
+    for (index, endpoint) in endpoints.iter().enumerate() {
+        if endpoint.status != ClientEndpointStatus::Online {
+            continue;
+        }
+        if let Some(snapshot) = endpoint.snapshot.as_deref() {
+            for workspace in &snapshot.workspaces {
+                let ink = inks.len() % 4;
+                inks.entry((index, workspace.workspace_id.as_str())).or_insert(ink);
+            }
+        }
+    }
+    inks
+}
+
 impl Roster {
     pub(super) fn project(
         endpoints: &[ClientShellEndpoint],
+        inks: &HashMap<(usize, &str), usize>,
         agents: &[aggregate_navigation::AggregateAgentRow<'_>],
         tree: &Tree,
         focus: Option<&FocusPane>,
@@ -91,8 +110,10 @@ impl Roster {
                 continue;
             };
             for ws in &s.workspaces {
-                let next = workspaces.len() % 4;
-                workspaces.insert((i, ws.workspace_id.as_str()), (ws, next));
+                let key = (i, ws.workspace_id.as_str());
+                if let Some(&ink) = inks.get(&key) {
+                    workspaces.insert(key, (ws, ink));
+                }
             }
             if scoped && &e.endpoint_id != active {
                 continue;
