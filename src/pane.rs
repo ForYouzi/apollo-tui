@@ -9548,9 +9548,22 @@ mod tests {
             runtime.sync_detection_authority(terminal);
         };
 
+        // Keep a foreground job running so this tests explicit OSC clear,
+        // not an idle-shell handoff. Suspension has separate regressions.
         runtime
-            .try_send_bytes(Bytes::from_static(b"./pi clear\r"))
+            .try_send_bytes(Bytes::from_static(b"./pi clear & sleep 30\r"))
             .unwrap();
+        // Establish the foreground job before publishing Program authority.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while probe_live_background_known_agent(shell_pid, Some(Agent::Pi), None).is_none()
+                || crate::detect::foreground_process_group_id(shell_pid)
+                    .is_none_or(|group| group == shell_pid)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("pi should be in the background behind foreground sleep");
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 if let Some(AppEvent::ProgramStatusChanged {
@@ -9576,38 +9589,21 @@ mod tests {
         .await
         .expect("pi should emit OSC 7501 working status for pi");
 
-        // Let the self-reported shell probe track pi before Ctrl-Z.
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-
-        // Ctrl-Z and bg %1 so helper runs in background behind the idle shell.
-        runtime.try_send_bytes(Bytes::from_static(b"\x1a")).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while crate::detect::foreground_process_group_id(shell_pid) != Some(shell_pid) {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("shell should return after Ctrl-Z");
-
-        runtime
-            .try_send_bytes(Bytes::from_static(b"bg %1\r"))
-            .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-
         // Trigger two back-to-back OSC 7501 clears while helper stays alive in background,
         // and delay applying the first clear so the second arrives before reset consumes it.
         std::fs::write(&clear_flag, b"go").unwrap();
         let (clear_observed_at, clear_live_bg) =
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    if let Some(AppEvent::ProgramStatusChanged {
-                        status: None,
-                        live_background_agent,
-                        observed_at,
-                        ..
-                    }) = event_rx.recv().await
-                    {
-                        break (observed_at, live_background_agent);
+                    match event_rx.recv().await {
+                        Some(AppEvent::ProgramStatusChanged {
+                            status: None, live_background_agent, observed_at, ..
+                        }) => break (observed_at, live_background_agent),
+                        Some(AppEvent::ReportedAgentShellReturned { .. }) => {
+                            panic!("foreground sleep must exclude idle-shell handoffs")
+                        }
+                        None => panic!("event channel closed before OSC clear"),
+                        _ => {}
                     }
                 }
             })
@@ -9653,6 +9649,13 @@ mod tests {
         assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
         assert_eq!(terminal.state, AgentState::Working);
 
+        // Return from sleep before issuing the shell's job-control command.
+        runtime.try_send_bytes(Bytes::from_static(b"\x03")).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }).await.expect("foreground sleep should stop");
         // Killing the background helper must now clear the retained hook and alias.
         runtime
             .try_send_bytes(Bytes::from_static(b"kill -9 %1\r"))
@@ -10060,9 +10063,21 @@ mod tests {
             runtime.sync_detection_authority(terminal);
         };
 
+        // Isolate explicit OSC clear from the independently tested idle-shell path.
         runtime
-            .try_send_bytes(Bytes::from_static(b"./pi clear\r"))
+            .try_send_bytes(Bytes::from_static(b"./pi clear & sleep 30\r"))
             .unwrap();
+        // Establish the foreground job before publishing Program authority.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while probe_live_background_known_agent(shell_pid, Some(Agent::Pi), None).is_none()
+                || crate::detect::foreground_process_group_id(shell_pid)
+                    .is_none_or(|group| group == shell_pid)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("pi should be in the background behind foreground sleep");
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 if let Some(AppEvent::ProgramStatusChanged {
@@ -10081,36 +10096,20 @@ mod tests {
         .await
         .expect("pi should emit OSC 7501 working status");
 
-        // Let the self-reported shell probe track pi before Ctrl-Z.
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-
-        runtime.try_send_bytes(Bytes::from_static(b"\x1a")).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while crate::detect::foreground_process_group_id(shell_pid) != Some(shell_pid) {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("shell should return after Ctrl-Z");
-
-        runtime
-            .try_send_bytes(Bytes::from_static(b"bg %1\r"))
-            .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-
         // Emit state=clear from the live background pi without any hook authority installed.
         std::fs::write(&clear_flag, b"go").unwrap();
         let (clear_observed_at, clear_live_bg) =
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    if let Some(AppEvent::ProgramStatusChanged {
-                        status: None,
-                        live_background_agent,
-                        observed_at,
-                        ..
-                    }) = event_rx.recv().await
-                    {
-                        break (observed_at, live_background_agent);
+                    match event_rx.recv().await {
+                        Some(AppEvent::ProgramStatusChanged {
+                            status: None, live_background_agent, observed_at, ..
+                        }) => break (observed_at, live_background_agent),
+                        Some(AppEvent::ReportedAgentShellReturned { .. }) => {
+                            panic!("foreground sleep must exclude idle-shell handoffs")
+                        }
+                        None => panic!("event channel closed before OSC clear"),
+                        _ => {}
                     }
                 }
             })
@@ -10157,6 +10156,12 @@ mod tests {
         assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
         assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
 
+        runtime.try_send_bytes(Bytes::from_static(b"\x03")).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !crate::detect::pane_shell_is_idle(shell_pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }).await.expect("foreground sleep should stop");
         // Killing the background pi must now release its identity and alias.
         runtime
             .try_send_bytes(Bytes::from_static(b"kill -9 %1\r"))
