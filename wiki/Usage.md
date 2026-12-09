@@ -110,7 +110,7 @@ Remote endpoints link URLs only, and so do local panes labelled or titled like `
 
 Starting with Apollo 0.1.1, you can open a web link without the mouse in [copy mode](Keybindings#copy-mode). As with Ctrl-click, the server can handle the link through an installed plugin. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
 
-With `apollo-server` 0.1.2, agents that send OSC 7501 can report their status directly; clearing the report returns control to existing hooks and screen detection. A status report alone does not recover an agent name after a restart. The companion also includes the updated Copilot CLI working and permission-prompt rules.
+Agents that send OSC 7501 can report their status directly. A `state=clear` report or a return to the idle shell ends that status. Repeated identical reports do not wake detection. On macOS and Linux, a recognized agent that is still running or suspended in the pane's background keeps its identity and matching name until its process exits or is replaced. Matching hooks can still supply its state; the foreground screen does not describe a background job. A status report alone does not recover an agent name after a restart. Copilot CLI detection pairs selection prompts with their footer controls and checks the bottom 14 lines for background-agent working status.
 
 ## Folder reporting
 

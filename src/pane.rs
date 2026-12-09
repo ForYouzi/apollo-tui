@@ -26,6 +26,8 @@ use crate::render_signal::RenderSignal;
 
 mod agent_detection;
 mod background_agent;
+#[cfg(all(test, unix))]
+mod status_handoff_tests;
 mod cursor;
 mod input;
 mod kitty_keyboard;
@@ -497,6 +499,7 @@ async fn report_self_reported_agent_shell_return(
     authority: u8,
     expected_known_agent: &Mutex<SyncedExpectedAgents>,
     agent_job: &mut AgentJobTracker,
+    batch_state: &mut ProgramStatusBatchState,
     pid: u32,
     now: std::time::Instant,
     last_check: &mut Option<std::time::Instant>,
@@ -554,14 +557,22 @@ async fn report_self_reported_agent_shell_return(
     } else {
         None
     };
-    let _ = state_events
+    if state_events
         .send(AppEvent::ReportedAgentShellReturned {
             pane_id,
             live_background_agent,
             observed_at: now,
         })
-        .await;
-    live_background_agent.is_some()
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    // Shell return changes the same authority as an OSC clear. Do not let a
+    // later inbox inherit the fallback from before that change was handled.
+    batch_state.last_forwarded_at = Some(batch_state.last_forwarded_at.map_or(now, |at| at.max(now)));
+    batch_state.pending_clear = Some(live_background_agent);
+    true
 }
 
 /// How long a batch waits for AppState to apply a forwarded clear before it
@@ -588,7 +599,7 @@ impl ProgramStatusBatchState {
         synced.sync_generation != self.last_synced_generation
             && self.last_forwarded_at.is_none_or(|forwarded| {
                 synced
-                    .applied_program_status_at
+                    .handled_status_at
                     .is_some_and(|applied| applied >= forwarded)
             })
     }
@@ -1241,7 +1252,7 @@ struct SyncedExpectedAgents {
     program_active: bool,
     expected: Option<Agent>,
     program_status_fallback: Option<Agent>,
-    applied_program_status_at: Option<std::time::Instant>,
+    handled_status_at: Option<std::time::Instant>,
     sync_generation: u64,
 }
 
@@ -1394,11 +1405,12 @@ fn spawn_basic_detection_task(
             let mut agent_changed = false;
             let mut agent = agent_presence.current_agent();
             let authority = detection_authority.load(Ordering::Acquire);
-            let seeded_background_agent = report_self_reported_agent_shell_return(
+            let shell_return_forwarded = report_self_reported_agent_shell_return(
                 &self_reported_agent_active,
                 authority,
                 &expected_known_agent,
                 &mut agent_job,
+                &mut program_status_batch,
                 pid,
                 now,
                 &mut last_self_reported_shell_check,
@@ -1406,7 +1418,7 @@ fn spawn_basic_detection_task(
                 pane_id,
             )
             .await;
-            if authority == DetectionAuthority::Program as u8 || seeded_background_agent {
+            if authority == DetectionAuthority::Program as u8 || shell_return_forwarded {
                 continue;
             }
             let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
@@ -3071,7 +3083,7 @@ impl PaneRuntime {
             program_active: authority == DetectionAuthority::Program,
             expected: handoff_expected,
             program_status_fallback: handoff_fallback,
-            applied_program_status_at: None,
+            handled_status_at: None,
             sync_generation: 1,
         }));
         let self_reported_agent_active = Arc::new(AtomicBool::new(
@@ -3169,7 +3181,7 @@ impl PaneRuntime {
             program_active: false,
             expected: initial_state.detected_agent,
             program_status_fallback: initial_state.detected_agent,
-            applied_program_status_at: None,
+            handled_status_at: None,
             sync_generation: 1,
         }));
         let self_reported_agent_active = Arc::new(AtomicBool::new(false));
@@ -3422,11 +3434,12 @@ impl PaneRuntime {
                     let pid = child_pid.load(Ordering::Acquire);
                     let mut agent = agent_presence.current_agent();
                     let authority = detection_authority_for_task.load(Ordering::Acquire);
-                    let seeded_background_agent = report_self_reported_agent_shell_return(
+                    let shell_return_forwarded = report_self_reported_agent_shell_return(
                         &self_reported_agent_active_for_task,
                         authority,
                         &expected_known_agent_for_task,
                         &mut agent_job,
+                        &mut program_status_batch,
                         pid,
                         now,
                         &mut last_self_reported_shell_check,
@@ -3441,7 +3454,7 @@ impl PaneRuntime {
                             render_notify.notify_one();
                         }
                     }
-                    if authority == DetectionAuthority::Program as u8 || seeded_background_agent {
+                    if authority == DetectionAuthority::Program as u8 || shell_return_forwarded {
                         continue;
                     }
                     let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
@@ -3793,6 +3806,14 @@ impl PaneRuntime {
     }
 
     pub(crate) fn sync_detection_authority(&self, terminal: &crate::terminal::TerminalState) {
+        self.sync_detection_authority_with_ack(terminal, None);
+    }
+
+    pub(crate) fn sync_detection_authority_with_ack(
+        &self,
+        terminal: &crate::terminal::TerminalState,
+        handled_at: Option<std::time::Instant>,
+    ) {
         let authority = if terminal.program_status_active() {
             DetectionAuthority::Program
         } else if terminal.full_lifecycle_hook_authority_active() {
@@ -3816,7 +3837,12 @@ impl PaneRuntime {
             expected.program_active = program_active;
             expected.expected = expected_agent;
             expected.program_status_fallback = program_status_fallback;
-            expected.applied_program_status_at = terminal.program_status_applied_at();
+            // Publish the acknowledgment and authority together. Rejected shell
+            // returns are handled too: their waiter must resume with unchanged state.
+            expected.handled_status_at = expected
+                .handled_status_at
+                .max(terminal.program_status_applied_at())
+                .max(handled_at);
             expected.sync_generation = expected.sync_generation.wrapping_add(1);
         }
         let previous = self
@@ -3832,6 +3858,16 @@ impl PaneRuntime {
         {
             self.detect_reset_notify.notify_one();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detection_event_handled_at_for_test(&self) -> Option<std::time::Instant> {
+        read_synced_expected_agents(&self.expected_known_agent).handled_status_at
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queue_program_status_for_test(&self, status: Option<crate::detect::ProgramStatus>) {
+        self.terminal.queue_program_status_reports(vec![status]);
     }
 
     #[cfg(test)]
@@ -7199,7 +7235,7 @@ mod tests {
         // AppState applied only clear@t1: its newer generation must not win.
         let stale = SyncedExpectedAgents {
             program_active: false,
-            applied_program_status_at: Some(t1),
+            handled_status_at: Some(t1),
             sync_generation: 2,
             ..Default::default()
         };
@@ -7207,7 +7243,7 @@ mod tests {
         // Once working@t2 is applied, the sync is current and is adopted.
         let current = SyncedExpectedAgents {
             program_active: true,
-            applied_program_status_at: Some(t2),
+            handled_status_at: Some(t2),
             sync_generation: 3,
             ..Default::default()
         };
@@ -7246,7 +7282,7 @@ mod tests {
             synced.program_active = false;
             synced.expected = Some(Agent::Amp);
             synced.program_status_fallback = Some(Agent::Amp);
-            synced.applied_program_status_at = Some(t_clear);
+            synced.handled_status_at = Some(t_clear);
             synced.sync_generation = 2;
         });
         sync_pending_clear(&shared, &mut batch).await;
@@ -7356,7 +7392,7 @@ mod tests {
             synced.program_active = false;
             synced.expected = Some(Agent::Amp);
             synced.program_status_fallback = Some(Agent::Amp);
-            synced.applied_program_status_at = Some(t_clear);
+            synced.handled_status_at = Some(t_clear);
             synced.sync_generation = 2;
         });
         terminal.queue_program_status_reports(vec![Some(crate::detect::ProgramStatus {

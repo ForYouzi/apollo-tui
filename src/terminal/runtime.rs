@@ -254,6 +254,24 @@ impl TerminalRuntime {
         self.0.sync_detection_authority(terminal);
     }
 
+    pub(crate) fn sync_detection_authority_with_ack(
+        &self,
+        terminal: &super::TerminalState,
+        handled_at: Option<std::time::Instant>,
+    ) {
+        self.0.sync_detection_authority_with_ack(terminal, handled_at);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detection_event_handled_at_for_test(&self) -> Option<std::time::Instant> {
+        self.0.detection_event_handled_at_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queue_program_status_for_test(&self, status: Option<crate::detect::ProgramStatus>) {
+        self.0.queue_program_status_for_test(status);
+    }
+
     #[cfg(test)]
     pub(crate) fn detection_authority_for_test(
         &self,

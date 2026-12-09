@@ -226,6 +226,7 @@ impl App {
                 .and_then(|terminal_id| self.terminal_runtimes.get(&terminal_id))
                 .is_some_and(|runtime| !runtime.accept_reported_shell_return(*observed_at))
             {
+                self.sync_pane_detection_authority_with_ack(*pane_id, Some(*observed_at));
                 return Vec::new();
             }
         }
@@ -382,6 +383,11 @@ impl App {
             } else {
                 None
             };
+        let detection_handled_at = match &ev {
+            AppEvent::ProgramStatusChanged { observed_at, .. }
+            | AppEvent::ReportedAgentShellReturned { observed_at, .. } => Some(*observed_at),
+            _ => None,
+        };
         let detection_pane = match &ev {
             AppEvent::ProgramStatusChanged { pane_id, .. }
             | AppEvent::ReportedAgentShellReturned { pane_id, .. }
@@ -428,7 +434,7 @@ impl App {
             }
         }
         if let Some(pane_id) = detection_pane {
-            self.sync_pane_detection_authority(pane_id);
+            self.sync_pane_detection_authority_with_ack(pane_id, detection_handled_at);
         }
         if terminal_cwd_reported {
             self.request_git_identity_refresh(Instant::now());
@@ -531,6 +537,14 @@ impl App {
     }
 
     fn sync_pane_detection_authority(&self, pane_id: crate::layout::PaneId) {
+        self.sync_pane_detection_authority_with_ack(pane_id, None);
+    }
+
+    fn sync_pane_detection_authority_with_ack(
+        &self,
+        pane_id: crate::layout::PaneId,
+        handled_at: Option<std::time::Instant>,
+    ) {
         let terminal_id = self
             .find_pane(pane_id)
             .map(|(_, pane)| pane.attached_terminal_id.clone())
@@ -548,7 +562,7 @@ impl App {
             self.state.terminals.get(&terminal_id),
             self.terminal_runtimes.get(&terminal_id),
         ) {
-            runtime.sync_detection_authority(terminal);
+            runtime.sync_detection_authority_with_ack(terminal, handled_at);
         }
     }
 
@@ -2816,6 +2830,37 @@ mod tests {
             )
             .await
             .expect("shell return from program authority should notify detection reset");
+            assert_eq!(
+                app.terminal_runtimes.get(&terminal_id).unwrap().detection_event_handled_at_for_test(),
+                Some(t2 + std::time::Duration::from_millis(10)),
+            );
+
+            // A newer PTY report rejects this shell observation before the
+            // AppState mutation. It must still acknowledge the waiter with
+            // the unchanged authority, for attached and detached panes alike.
+            if crate::brand::IS_APOLLO_SERVER {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                let rejected_at = std::time::Instant::now();
+                app.terminal_runtimes.get(&terminal_id).unwrap().queue_program_status_for_test(
+                    Some(crate::detect::ProgramStatus {
+                        state: AgentState::Working,
+                        agent: Some(Agent::Pi),
+                    }),
+                );
+                app.handle_internal_event(AppEvent::ReportedAgentShellReturned {
+                    pane_id,
+                    live_background_agent: Some(Agent::Amp),
+                    observed_at: rejected_at,
+                });
+                assert_eq!(
+                    app.terminal_runtimes.get(&terminal_id).unwrap().detection_authority_for_test(),
+                    (DetectionAuthority::Process, None, false),
+                );
+                assert_eq!(
+                    app.terminal_runtimes.get(&terminal_id).unwrap().detection_event_handled_at_for_test(),
+                    Some(rejected_at),
+                );
+            }
         }
     }
 }
