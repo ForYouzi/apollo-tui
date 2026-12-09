@@ -24,7 +24,7 @@ Check behavior against the commit being changed. Read English pages normally and
 7. Merge or release only when requested and authorized. Required checks must succeed on the exact reviewed head. Missing, pending, skipped, cancelled or failed checks block merge. Never bypass protection, disable gates or use an admin override.
 8. After merge, verify default-branch CI and Wiki publication for the merge SHA, then clean up. An unchanged Wiki can be a successful no-op. Report blockers plainly; avoid repeated status-only updates.
 
-Before remote writes, verify origin’s fetch/push URLs, `gh auth status`, the target repo and live account permission. Never push to `herdrdev/herdr`; contributors without write access use their own fork. PR approval does not authorize releases, tag moves or permission changes.
+Before remote writes, verify origin’s fetch/push URLs, `gh auth status`, the target repo and live account permission. Never push to the upstream repository; contributors without write access use their own fork. PR approval does not authorize releases, tag moves or permission changes.
 
 ## Verify and protect
 

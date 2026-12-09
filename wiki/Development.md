@@ -34,7 +34,7 @@ Start from current `origin/master`; use a separate worktree for concurrent work.
 
 PRs include scope, issue, commands run, outcomes and remaining limits, plus milestone and labels. Keep issues updated and distinguish local tests from hosted CI. A draft can request review; it is not release approval. Guide changes also go through a PR.
 
-Before remote writes, verify the fetch and push URLs, `gh auth status`, the target repo and live account permission. A local Git author name is not proof of permission. Never push to `herdrdev/herdr`. Merge or release only when the task requests it and the account has permission. Opening a PR does not authorize releases, tag moves or permission changes.
+Before remote writes, verify the fetch and push URLs, `gh auth status`, the target repo and live account permission. A local Git author name is not proof of permission. Never push to the upstream repository. Merge or release only when the task requests it and the account has permission. Opening a PR does not authorize releases, tag moves or permission changes.
 
 Wait for successful required checks on the exact reviewed head. Missing, pending, failed, cancelled or skipped required jobs block merge; an older head’s results do not carry over. Never bypass branch protection, disable a gate or use an admin override. After merge, verify default-branch CI and [Wiki Publication](Wiki-Publication) for the merge SHA, including its logged source SHA. An unchanged Wiki may be a successful no-op.
 
