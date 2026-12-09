@@ -1095,6 +1095,138 @@ fn agent_commands_work() {
 }
 
 #[test]
+fn explicit_agent_name_survives_workspace_switches_and_live_session_updates() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("apollo.sock");
+    let bin = base.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let pid_file = base.join("agent-pid");
+    let fake_claude = bin.join("claude");
+    fs::write(
+        &fake_claude,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > '{}'\nexport APOLLO_AGENT=claude\nwhile IFS= read -r line; do :; done\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
+    let apollo = spawn_apollo_with_config(
+        &config_home,
+        &runtime_dir,
+        &socket_path,
+        Some(&bin),
+        "onboarding = false\n[terminal]\ndefault_shell = \"/bin/sh\"\nshell_mode = \"non_login\"\n",
+    );
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let work = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", base.to_str().unwrap()],
+    );
+    let pane = work["result"]["root_pane"]["pane_id"].as_str().unwrap();
+    let work_id = work["result"]["workspace"]["workspace_id"]
+        .as_str()
+        .unwrap();
+    let away = run_cli_json(
+        &socket_path,
+        &[
+            "workspace",
+            "create",
+            "--cwd",
+            base.to_str().unwrap(),
+            "--no-focus",
+        ],
+    );
+    let away_id = away["result"]["workspace"]["workspace_id"]
+        .as_str()
+        .unwrap();
+    assert!(run_cli(
+        &socket_path,
+        &["pane", "run", pane, fake_claude.to_str().unwrap()]
+    )
+    .status
+    .success());
+    let pid = wait_for_pid_file(&pid_file, Duration::from_secs(5)).unwrap();
+    // Wait for process detection, not a sleep or a synthetic lifecycle authority.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let info = run_cli_json(&socket_path, &["pane", "get", pane]);
+        if info["result"]["pane"]["agent"] == "claude" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Claude process was not detected: {info}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let report = |session: &str, source: &str, seq: &str| {
+        let output = run_cli(
+            &socket_path,
+            &[
+                "pane",
+                "report-agent-session",
+                pane,
+                "--source",
+                "apollo:claude",
+                "--agent",
+                "claude",
+                "--agent-session-id",
+                session,
+                "--session-start-source",
+                source,
+                "--seq",
+                seq,
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    report("session-a", "startup", "1");
+    let name = "Agent Hello 中文";
+    let renamed = run_cli_json(&socket_path, &["agent", "rename", pane, name]);
+    assert_eq!(renamed["result"]["agent"]["name"], name);
+    let terminal_id = renamed["result"]["agent"]["terminal_id"].clone();
+
+    for (session, source, seq) in [
+        ("session-a", "compact", "2"),
+        ("session-b", "compact", "3"),
+        ("session-c", "resume", "4"),
+        ("session-d", "clear", "5"),
+    ] {
+        run_cli_json(&socket_path, &["workspace", "focus", away_id]);
+        report(session, source, seq);
+        for workspace in [away_id, work_id] {
+            run_cli_json(&socket_path, &["workspace", "focus", workspace]);
+            let agent = run_cli_json(&socket_path, &["agent", "get", pane]);
+            assert_eq!(agent["result"]["agent"]["name"], name, "{source}: {agent}");
+            assert_eq!(agent["result"]["agent"]["terminal_id"], terminal_id);
+            assert_eq!(agent["result"]["agent"]["agent_session"]["value"], session);
+            assert!(process_exists(pid), "the original agent must remain alive");
+        }
+    }
+    // Session metadata updates without a workspace switch obey the same rule.
+    report("session-e", "compact", "6");
+    assert_eq!(
+        run_cli_json(&socket_path, &["agent", "get", name])["result"]["agent"]["name"],
+        name
+    );
+    run_cli_json(&socket_path, &["agent", "rename", pane, "--clear"]);
+    report("session-f", "compact", "7");
+    assert!(
+        run_cli_json(&socket_path, &["agent", "get", pane])["result"]["agent"]["name"].is_null()
+    );
+    cleanup_spawned_apollo(apollo, base);
+}
+
+#[test]
 fn agent_wait_returns_immediately_for_unseen_done_agent() {
     let base = unique_test_dir();
     let config_home = base.join("config");
