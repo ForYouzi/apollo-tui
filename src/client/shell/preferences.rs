@@ -124,7 +124,7 @@ impl PaletteRecents {
     }
 }
 
-fn store_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+pub(super) fn store_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("invalid client shell state path: {}", path.display()))?;

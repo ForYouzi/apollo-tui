@@ -166,6 +166,12 @@ impl ClientShellState {
             })
             .cloned()
     }
+    // shortcut: only tests read this until tree projection (#71) uses it for folds.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn workspace_folded(&self, endpoint: &ClientEndpointId, workspace_id: &str) -> bool {
+        self.sidebar_memory
+            .is_folded(&endpoint.storage_key(), workspace_id)
+    }
     pub(super) fn fold_tree(&mut self, id: &TreeId, fold: bool, out: &mut ClientShellInput) {
         if !id.current(self) {
             return;
@@ -192,6 +198,15 @@ impl ClientShellState {
                     self.tree.folded.insert(id.clone());
                 } else {
                     self.tree.folded.remove(id);
+                }
+                if let ClientNavigatorTarget::Workspace {
+                    endpoint_id,
+                    workspace_id,
+                } = &id.target
+                {
+                    self.sidebar_memory
+                        .set_folded(&endpoint_id.storage_key(), workspace_id, fold);
+                    self.persist_sidebar_memory(out);
                 }
             }
             RowKind::Agent { .. } | RowKind::Terminal { .. } | RowKind::DetachedAgent { .. } => return,

@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "navigator_presentation.rs"]
 mod navigator_presentation;
+#[path = "sidebar_memory.rs"]
+mod sidebar_memory;
 #[path = "navigator_search.rs"]
 mod navigator_search;
 #[path = "workspace_navigation.rs"]

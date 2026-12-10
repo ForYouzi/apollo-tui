@@ -1024,6 +1024,7 @@ pub(crate) struct ClientShellState {
         Option<std::sync::mpsc::SyncSender<super::super::agent_rename::Submission>>,
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
     pub(super) palette_recents: preferences::PaletteRecents,
+    pub(super) sidebar_memory: super::sidebar_memory::SidebarMemory,
     pub(super) tree: tree::Tree,
     pub(in crate::client) launch_workspace: Option<(String, std::time::Instant)>,
     pub(super) navigator_frame: super::navigator_presentation::NavigatorFrame,
@@ -1223,6 +1224,15 @@ impl ClientShellState {
                     .preferences_path
                     .as_deref()
                     .map(preferences::PaletteRecents::load)
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            },
+            sidebar_memory: if config.apollo_ui {
+                config
+                    .preferences_path
+                    .as_deref()
+                    .map(super::sidebar_memory::SidebarMemory::load)
                     .unwrap_or_default()
             } else {
                 Default::default()

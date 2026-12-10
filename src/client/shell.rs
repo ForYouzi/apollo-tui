@@ -46,6 +46,7 @@ mod preferences;
 mod render;
 mod scroll;
 mod settings;
+mod sidebar_memory;
 mod state;
 mod surface_patch;
 mod tab_look;

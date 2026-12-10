@@ -209,6 +209,20 @@ impl ClientShellState {
         }
     }
 
+    /// Store changed sidebar memory. Call from input/event handlers, never from rendering.
+    pub(super) fn persist_sidebar_memory(&mut self, outcome: &mut ClientShellInput) {
+        if !self.sidebar_memory.take_dirty() || !self.config.apollo_ui {
+            return;
+        }
+        let Some(path) = self.config.preferences_path.as_deref() else {
+            return;
+        };
+        if let Err(error) = self.sidebar_memory.store(path) {
+            self.set_endpoint_error(error);
+            outcome.repaint = true;
+        }
+    }
+
     pub(crate) fn reload_client_config(&mut self) {
         self.apply_reloaded_client_config(crate::config::load_live_config_with_apollo_banner());
     }
