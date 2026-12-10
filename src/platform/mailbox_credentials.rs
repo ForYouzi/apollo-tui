@@ -1366,7 +1366,15 @@ Write-Output 'exact-private-dacl'
                 "D:(A;;FA;;;{user})",
             ] {
                 set_dacl(&path, dacl);
-                assert!(read_private(&path).is_err(), "accepted file DACL {dacl}");
+                if dacl == "D:P(A;OICI;FA;;;{user})" {
+                    // NTFS removes propagation flags from a non-container file.
+                    // Verify the stored ACL really is private before accepting it;
+                    // native descriptor tests still reject these flags when present.
+                    assert_exact_private_dacl(&path);
+                    assert_eq!(read_private(&path).unwrap(), CONTENTS);
+                } else {
+                    assert!(read_private(&path).is_err(), "accepted file DACL {dacl}");
+                }
                 set_dacl(&path, "D:P(A;;FA;;;{user})");
                 set_dacl(&parent, dacl);
                 assert!(read_private(&path).is_err(), "accepted parent DACL {dacl}");
