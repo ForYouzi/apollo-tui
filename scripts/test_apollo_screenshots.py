@@ -36,6 +36,11 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
         ]
         self.assertEqual(offenders, [])
 
+    def test_gallery_explicitly_sets_its_40_column_width(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        self.assertIn("/^[[]ui[]]$/a", text)
+        self.assertIn("sidebar_width = 40", text)
+
     def test_gallery_keeps_prior_scenes_and_adds_focus_scenes(self) -> None:
         loop = next(
             line for _, line in code_lines(SHOTS) if line.startswith("for name in ")

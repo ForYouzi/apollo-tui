@@ -71,6 +71,16 @@ fn config_check_with(bin: &str, root: &Path, config: &str) -> (Option<i32>, Stri
     )
 }
 
+#[test]
+fn default_config_prints_the_56_column_sidebar_and_valid_resize_bound() {
+    let root = temp_root("default-sidebar-width");
+    let output = run(env!("CARGO_BIN_EXE_apollo"), &root, &["--default-config"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("# sidebar_width = 56"), "{text}");
+    assert!(text.contains("# sidebar_max_width = 64"), "{text}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A PATH holding only an empty temp dir: no apollo, no curl.
 fn empty_path(root: &Path) -> PathBuf {
     let dir = root.join("empty-bin");

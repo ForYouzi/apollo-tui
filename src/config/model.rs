@@ -1225,9 +1225,9 @@ impl Default for WorktreesConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            sidebar_width: if crate::brand::IS_APOLLO { 40 } else { 26 },
+            sidebar_width: if crate::brand::IS_APOLLO { 56 } else { 26 },
             sidebar_min_width: 18,
-            sidebar_max_width: if crate::brand::IS_APOLLO { 48 } else { 36 },
+            sidebar_max_width: if crate::brand::IS_APOLLO { 64 } else { 36 },
             sidebar_start_collapsed: true,
             sidebar_collapsed_mode: SidebarCollapsedModeConfig::Hidden,
             mobile_width_threshold: DEFAULT_MOBILE_WIDTH_THRESHOLD,
@@ -1718,7 +1718,7 @@ cjk_ime_agents = ["claude", "codex"]
         let default_config = Config::default();
         assert_eq!(default_config.ui.sidebar_min_width, 18);
         let (width, max) = if crate::brand::IS_APOLLO {
-            (40, 48)
+            (56, 64)
         } else {
             (26, 36)
         };

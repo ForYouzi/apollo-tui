@@ -159,7 +159,10 @@ ln -s "$STOCK_REAL" "$T/rbin/apollo"
 
 {
     # This demo runs both endpoints on the capture machine. Never publish its real hostname.
-    sed 's/type = "session"/type = "text", text = "apollo"/' "$FIXTURE"
+    # Keep the documented narrow-layout gallery at 40 columns, independent of defaults.
+    sed -e 's/type = "session"/type = "text", text = "apollo"/' -e '/^[[]ui[]]$/a\
+sidebar_width = 40
+' "$FIXTURE"
     # Plain ssh: a managed config would place control sockets in /tmp/hssh-*.
     printf '\n[remote]\nmanage_ssh_config = false\n'
 } >"$AE_CONFIG"

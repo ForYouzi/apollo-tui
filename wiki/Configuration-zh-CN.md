@@ -27,7 +27,7 @@ bold = true
 
 `tab_style` 包含四个表：`active` `inactive` `activity` `bell`；胶囊标签的类型有 `session` `prefix` `datetime` `text` `zoom`。
 
-Apollo 的桌面侧栏展开时默认为 40 列，可在 18–48 列之间调整。可在 `[ui]` 中用 `sidebar_width`、`sidebar_min_width` 和 `sidebar_max_width` 覆盖这些值。已保存的手动宽度优先；按 `prefix+Ctrl+Home` 可恢复配置的宽度。
+Apollo 的桌面侧栏展开时默认为 56 列，可在 18–64 列之间调整。可在 `[ui]` 中用 `sidebar_width`、`sidebar_min_width` 和 `sidebar_max_width` 覆盖这些值。已保存的手动宽度优先；按 `prefix+Ctrl+Home` 可恢复配置的宽度。
 
 全新安装使用可移植的 dot-configs 设置：Ctrl+Q 前缀、Gruvbox 配色、底部标签栏、无窗格外边框或间隙，以及折叠隐藏的侧栏。已有设置会覆盖这些默认值，部分配置也一样。`apollo --default-config` 只打印内置设置，不修改文件。命令面板为 `prefix+p`，智能体重命名为 `prefix+a`，智能体切换为 `prefix+Up/Down`，标签页切换为 `prefix+Left/Right`。
 

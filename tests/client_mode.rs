@@ -477,13 +477,13 @@ fn client_sees_headless_startup_config_diagnostic() {
     wait_for_socket(&api_socket, Duration::from_secs(10));
     wait_for_socket(&client_socket, Duration::from_secs(10));
 
-    // Apollo's default right sidebar is 40 columns wide; use 120 columns so the
+    // Apollo's default right sidebar is 56 columns wide; use 136 columns so the
     // full diagnostic banner fits in the pane status area without truncation.
     let client = spawn_client_process_with_size_args_and_env(
         &config_home,
         &runtime_dir,
         &api_socket,
-        120,
+        136,
         24,
         &["client"],
         &[],
@@ -1043,8 +1043,9 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     let remote_runtime = base.join("remote-runtime");
     let remote_api = remote_runtime.join("apollo.sock");
     let remote_client = remote_runtime.join("apollo-client.sock");
-    // This lifecycle test observes and clicks both endpoint workspace lists.
-    let config = "onboarding = false\n[ui]\nsidebar_start_collapsed = false\n";
+    // Keep 40 pane columns for the unwrapped lifecycle markers at 80 columns.
+    // Default sidebar geometry is covered separately.
+    let config = "onboarding = false\n[ui]\nsidebar_start_collapsed = false\nsidebar_width = 40\n";
     let mut remote_server = spawn_server_with_config(
         &remote_config,
         &remote_runtime,
@@ -1361,13 +1362,14 @@ fn client_shell_detaches_restores_and_freshly_reattaches_to_current_state() {
     let api_socket = runtime_dir.join("apollo.sock");
     let client_socket = runtime_dir.join("apollo-client.sock");
 
-    // Pin the bytes sent below; this exercises detach/reattach, not default keys.
+    // Pin keys and sidebar geometry; this exercises detach/reattach and keeps
+    // output markers on one line in the 80-column fixture.
     let mut server = spawn_server_with_config(
         &config_home,
         &runtime_dir,
         &api_socket,
         &client_socket,
-        "onboarding = false\n[keys]\nprefix = 'ctrl+b'\ndetach = 'prefix+q'\n[ui]\nsidebar_start_collapsed = false\n",
+        "onboarding = false\n[keys]\nprefix = 'ctrl+b'\ndetach = 'prefix+q'\n[ui]\nsidebar_start_collapsed = false\nsidebar_width = 40\n",
     );
     wait_for_socket(&api_socket, Duration::from_secs(10));
     wait_for_socket(&client_socket, Duration::from_secs(10));

@@ -510,7 +510,9 @@ fn mobile_switcher_still_hides_the_entire_underlying_surface() {
 
 #[test]
 fn popup_terminal_keeps_own_graphics_and_hides_only_background_overlap() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    // Fix the geometry so the popup image overlaps the onboarding overlay.
+    let config = legacy_shell_config_with("[ui]\nsidebar_width = 40\n");
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface_with_popup());
     state.compose(106, 20).unwrap();

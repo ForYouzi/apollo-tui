@@ -2,6 +2,23 @@ use super::*;
 use crate::client::shell::render::sidebar::SidebarIcons;
 use ratatui::style::Color;
 
+#[test]
+fn sidebar_default_width_is_56_without_overrides_and_still_clamps_on_small_screens() {
+    if !crate::brand::IS_APOLLO {
+        return;
+    }
+    let config = crate::config::Config::default();
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+    shell.set_snapshot(Box::new(snapshot()));
+    shell.sidebar_collapsed = false;
+    shell.compose(160, 40).unwrap();
+    assert_eq!(shell.sidebar_width, 56);
+    assert_eq!(shell.layout(160, 40).sidebar.width, 56);
+    assert_eq!(shell.config.sidebar_max_width, 64);
+    let narrow = shell.layout(30, 20);
+    assert!(narrow.sidebar.width < 30);
+}
+
 const OPEN: &str = "\u{f07c}";
 const CLOSED: &str = "\u{f07b}";
 const ASCII: &str = "[apollo.ui.sidebar_icons]\nfolder_open = \"[-]\"\nfolder_closed = \"[+]\"\n";

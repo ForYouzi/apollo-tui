@@ -27,7 +27,7 @@ bold = true
 
 `tab_style` holds four tables, `active` `inactive` `activity` `bell`, and the pill types are `session` `prefix` `datetime` `text` `zoom`.
 
-The expanded Apollo sidebar defaults to 40 columns (resize bounds: 18–48). Set `sidebar_width`, `sidebar_min_width`, and `sidebar_max_width` under `[ui]` to override these. A saved manual width still takes precedence; `prefix+Ctrl+Home` resets it to your configured width.
+The expanded Apollo sidebar defaults to 56 columns (resize bounds: 18–64). Set `sidebar_width`, `sidebar_min_width`, and `sidebar_max_width` under `[ui]` to override these. A saved manual width still takes precedence; `prefix+Ctrl+Home` resets it to your configured width.
 
 Fresh installs use the portable dot-configs setup: Ctrl+Q prefix, Gruvbox colors, bottom tabs, no outer pane borders or gaps, and a collapsed hidden sidebar. Existing settings override these defaults, including partial configs. `apollo --default-config` prints the shipped setup without changing your file. The palette is `prefix+p`, agent rename is `prefix+a`, agents use `prefix+Up/Down`, and tabs use `prefix+Left/Right`.
 
