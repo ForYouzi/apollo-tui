@@ -94,16 +94,13 @@ link_detect = "urls_and_paths"   # off | urls | urls_and_paths
 host_hyperlinks = "always"       # links even with mouse capture on
 host_cwd = "osc7"                # tell the terminal the focused pane's folder (macOS, Linux)
 
-[apollo.ui.tab_icons]
-claude = ""
-copilot = ""
-default = ""
-
 [apollo.ui.tab_style.active]
 fg = "#141617"
 bg = "#83a598"
 bold = true
 ```
+
+Icons have built-in defaults. Add only the keys you want to override in `[apollo.ui.tab_icons]` or `[apollo.ui.sidebar_icons]`; omitted keys keep their defaults. See [Configuration](https://github.com/ForYouzi/apollo-tui/wiki/Configuration).
 
 The screenshots use this full config: [tests/fixtures/dot_configs_apollo.toml](tests/fixtures/dot_configs_apollo.toml).
 

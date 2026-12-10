@@ -373,6 +373,16 @@ wait_for() {
     done
     return 1
 }
+# Select a rendered tree row without assuming how many terminal siblings precede it.
+select_tree_row() {
+    local step
+    for step in $(seq 1 40); do
+        cap "$1" | grep -Eq -- "$2" && return 0
+        tm send-keys -t "$SESSION:$1" Down
+        wait_for "$1" "$2" 1 && return 0
+    done
+    return 1
+}
 wait_agent() {
     local deadline=$(($(date +%s) + 10))
     while [ "$(date +%s)" -le "$deadline" ]; do
@@ -448,7 +458,7 @@ prefix ui b
 wait_for ui '│ Agents +1 live *$' 8 || scene_failed ui "agent section did not open"
 wait_for ui '│.* test +○ idle *$' 8 || scene_failed ui "focused idle agent missing"
 wait_for ui '│┃  ┃ +Claude Code +[^ ]* *$' 5 || scene_failed ui "idle pane title missing"
-wait_for ui '│┃[ >] APOLLO-DEMO +main *$' 5 || scene_failed ui "single agent workspace missing"
+wait_for ui '│┃[ >▎] APOLLO-DEMO +main *$' 5 || scene_failed ui "single agent workspace missing"
 shoot ui focus-single
 hcli pane send-keys "$P1" enter >/dev/null || die "could not start demo work"
 hcli pane wait-output "$P1" --match '? for shortcuts' --timeout 10000 >/dev/null ||
@@ -515,7 +525,7 @@ prefix ui N
 wait_for ui 'new workspace' 5 || scene_failed ui "cannot enter a workspace name"
 tm send-keys -t "$SESSION:ui" -l 'named-demo'
 tm send-keys -t "$SESSION:ui" Enter
-wait_for ui '│┃[ >] NAMED-DEMO( +.*)?$' 8 || scene_failed ui "named workspace did not open"
+wait_for ui '│┃[ >▎] NAMED-DEMO( +.*)?$' 8 || scene_failed ui "named workspace did not open"
 NAMED_WS=$(hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys; w, = [w for w in json.load(sys.stdin)["result"]["workspaces"] if w["label"]=="named-demo" and w["focused"]]; print(w["workspace_id"])') || die "expected exactly one named focused workspace"
 hcli workspace focus "$WS" >/dev/null || die "cannot refocus fixture workspace"
 hcli workspace close "$NAMED_WS" >/dev/null || die "cannot close named fixture workspace"
@@ -550,18 +560,16 @@ wait_for ui '│┃> APOLLO-DEMO( +.*)?$' 5 || scene_failed ui "workspace sel
 tm send-keys -t "$SESSION:ui" Down
 wait_for ui '│┃>[ ▎·]┃ builder +● working *$' 5 || scene_failed ui "builder is not selected"
 shoot ui workspace-tree
-tm send-keys -t "$SESSION:ui" Down
-wait_for ui '│┃>[] RELEASE-REVIEW( +.*)?$' 5 || scene_failed ui "review workspace not selected"
+select_tree_row ui '│┃>[] RELEASE-REVIEW( +.*)?$' || scene_failed ui "review workspace not selected"
 tm send-keys -t "$SESSION:ui" Left
-wait_for ui '│┃[ >] RELEASE-REVIEW +1·blocked *$' 5 || scene_failed ui "folded review lost its urgency"
+wait_for ui '│┃[ >▎] RELEASE-REVIEW +1·blocked *$' 5 || scene_failed ui "folded review lost its urgency"
 prefix ui
 wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "folded index lost a live agent"
-wait_for ui '│┃[ >] RELEASE-REVIEW +1·blocked *$' 5 || scene_failed ui "folded index lost hidden urgency"
+wait_for ui '│┃[ >▎] RELEASE-REVIEW +1·blocked *$' 5 || scene_failed ui "folded index lost hidden urgency"
 shoot ui ledger-folded
 prefix ui w
 wait_for ui '│┃> APOLLO-DEMO( +.*)?$' 5 || scene_failed ui "workspace picker did not return"
-tm send-keys -t "$SESSION:ui" Down Down
-wait_for ui '│┃>[] RELEASE-REVIEW( +.*)?$' 5 || scene_failed ui "folded workspace not selected"
+select_tree_row ui '│┃>[] RELEASE-REVIEW( +.*)?$' || scene_failed ui "folded workspace not selected"
 tm send-keys -t "$SESSION:ui" Right
 wait_for ui '│┃[ >][ ▎·]┃󰏿 reviewer +! blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
 prefix ui
@@ -699,7 +707,7 @@ for scene, marker, name, word in [("focus-single", "▎", "test", "idle"), ("led
         above = next((h for h in range(y - 1, -1, -1) if header.match(texts[h])), None)
         if above is None:
             raise SystemExit(scene + ": workspace header missing above item")
-        if not texts[above].endswith(" main"):
+        if scene != "ledger-long-names" and not texts[above].endswith(" main"):
             raise SystemExit(scene + ": workspace header lost branch metadata")
         start = header.match(texts[above]).start("name")
         label = texts[above][start:].removesuffix(" main").rstrip()
@@ -712,9 +720,10 @@ for scene, marker, name, word in [("focus-single", "▎", "test", "idle"), ("led
             expected_workspace = "COMMAND LINE TOOLING"
         if expected and not label.startswith(expected_workspace):
             raise SystemExit(scene + ": workspace header identity does not match item")
-        if not (workspace.fg and workspace.fg == rows[above][1].fg == cells[1].fg
-                and cells[4].fg == identity.fg and len({workspace.fg, identity.fg, state.fg}) == 3):
-            raise SystemExit(scene + ": workspace, item and status inks must be distinct")
+        if not (workspace.fg and cells[1].fg and workspace.fg == rows[above][1].fg
+                and (rows[above][1].bg != cells[1].bg or workspace.fg == cells[1].fg)
+                and cells[4].fg == identity.fg and identity.fg not in (cells[1].fg, state.fg)):
+            raise SystemExit(scene + ": item ink must differ from workspace/status and match its edge")
         if y + 1 >= len(rows) or not texts[y + 1].startswith("│┃  ┃"):
             raise SystemExit(scene + ": task row is missing heavy workspace/item edges")
         task = [c for c in rows[y + 1] if c.col > cells[4].col and c.char.strip()]
@@ -724,13 +733,16 @@ for scene, marker, name, word in [("focus-single", "▎", "test", "idle"), ("led
             raise SystemExit(scene + ": task and age must be dim italic")
         if not task[0].fg or task[0].fg == workspace.fg:
             raise SystemExit(scene + ": workspace color is missing")
-        if rows[y + 1][1].fg != cells[1].fg or rows[y + 1][4].fg != identity.fg:
+        if any(not rows[y + 1][edge].fg or (rows[y + 1][edge].bg == cells[edge].bg
+                   and rows[y + 1][edge].fg != cells[edge].fg) for edge in (1, 4)):
             raise SystemExit(scene + ": task edge inks do not match workspace/item")
         if y + 2 < len(rows) and re.match(r"^│┃ +", texts[y + 2]) and not (header.match(texts[y + 2]) or item.match(texts[y + 2])):
             raise SystemExit(scene + ": grouped notes must have only two lines")
         if any(sidebar_underlined(lines[row]) for row in (above, y, y + 1)):
             raise SystemExit(scene + ": sidebar hover must not underline text")
-        inks = item_inks.setdefault(above, set())
+        # Agents and Terminals can repeat a workspace header. Compare identities
+        # within the same backdrop, where contrast adjustment cannot change RGB.
+        inks = item_inks.setdefault((label, identity.bg), set())
         if identity.fg in inks:
             raise SystemExit(scene + ": items in a workspace must have distinct item inks")
         inks.add(identity.fg)

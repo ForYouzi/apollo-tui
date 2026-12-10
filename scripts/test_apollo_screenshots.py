@@ -49,9 +49,9 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
 
     def test_capture_waits_match_layered_headers_and_item_markers(self) -> None:
         waits = {
-            message: pattern
-            for pattern, message in re.findall(
-                r"wait_for ui '([^']+)' \d+ .*?(?:scene_failed ui|die) \"([^\"]+)\"",
+            message: pattern or selected
+            for pattern, selected, message in re.findall(
+                r"(?:wait_for ui '([^']+)' \d+|select_tree_row ui '([^']+)').*?(?:scene_failed ui|die) \"([^\"]+)\"",
                 SHOTS.read_text(encoding="utf-8"),
             )
         }
@@ -78,11 +78,49 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
             "long label did not preserve state": "│┃ ▎┃ integration-…         ● working",
         }
         for message, row in examples.items():
-            with self.subTest(message=message):
+            variants = [row]
+            if row.startswith(("│┃ ", "│┃ ")):
+                variants += [row.replace("│┃ ", "│┃▎", 1), row.replace("│┃ ", "│┃>", 1)]
+            for variant in variants:
+                with self.subTest(message=message, row=variant):
+                    result = subprocess.run(
+                        ["grep", "-Eq", "--", waits[message]], input=variant + "\n", text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, waits[message])
+            if row.startswith(("│┃ ", "│┃ ", "│┃>", "│┃>")):
                 result = subprocess.run(
-                    ["grep", "-Eq", "--", waits[message]], input=row + "\n", text=True,
+                    ["grep", "-Eq", "--", waits[message]], input=row[:3] + " " + row[3:] + "\n", text=True,
                 )
-                self.assertEqual(result.returncode, 0, waits[message])
+                self.assertEqual(result.returncode, 1, "header has only one marker cell")
+
+    def test_workspace_selection_walks_past_terminal_rows_with_a_bound(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        helper = re.search(r"(?ms)^select_tree_row\(\) \{\n.*?^\}", text)
+        self.assertIsNotNone(helper, "capture navigation needs a bounded rendered-target walk")
+        script = r'''
+SESSION=shots
+row=0
+cap() {
+    case $row in
+        0) echo '┃>·┃ builder' ;;
+        1|2) echo '┃> ┃ terminal' ;;
+        3) echo '┃>folder RELEASE-REVIEW' ;;
+        *) echo '┃> unknown' ;;
+    esac
+}
+tm() { row=$((row + 1)); }
+wait_for() { cap "$1" | grep -Eq "$2"; }
+'''+ helper.group() + r'''
+select_tree_row ui 'RELEASE-REVIEW' || exit 10
+[ "$row" = 3 ] || exit 11
+row=0
+select_tree_row ui 'MISSING-WORKSPACE' && exit 12
+[ "$row" -le 40 ] || exit 13
+exit 0
+'''
+        result = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(text.count("select_tree_row ui '│┃>[] RELEASE-REVIEW"), 2)
 
     def test_script_never_names_the_real_apollo_config(self) -> None:
         offenders = [
@@ -200,9 +238,17 @@ class CaptureStyleTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_workspace_header_keeps_branch_metadata(self) -> None:
-        for scene in ["focus-single", "ledger-long-names"]:
+        for scene in ["focus-single", "ledger-overview"]:
             with self.subTest(scene=scene):
                 self.assert_rejected(scene, " main", "", "branch")
+
+    def test_truncated_long_workspace_header_may_drop_branch_but_not_identity(self) -> None:
+        path = self.out / "ledger-long-names.ansi"
+        path.write_text(path.read_text(encoding="utf-8").replace(" main", ""), encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_rejected("ledger-long-names", "COMMAND", "ANOTHER", "workspace header identity")
+        self.assert_rejected("ledger-long-names", "TOOLING", "tooling", "uppercase and bold")
 
     def test_focused_workspace_header_and_colour_operands_are_not_hover_underline(self) -> None:
         path = self.out / "workspace-tree.ansi"
@@ -254,6 +300,57 @@ class CaptureStyleTest(unittest.TestCase):
             with self.subTest(message=message, changed=changed):
                 self.assert_rejected("focus-single", original, changed, message)
         self.assert_rejected("ledger-long-names", "TOOLING", "tooling", "uppercase and bold")
+
+    def test_workspace_may_share_status_ink_but_item_identity_remains_distinct(self) -> None:
+        for path in self.out.glob("*.ansi"):
+            text = path.read_text(encoding="utf-8")
+            path.write_text(text.replace(";176m", ";220m").replace(";176;1m", ";220;1m"), encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_workspace_ink_can_adjust_to_selected_item_background(self) -> None:
+        path = self.out / "focus-preview.ansi"
+        text = path.read_text(encoding="utf-8").replace("38;5;176", "38;2;211;134;155")
+        rows = text.replace("48;5;235", "48;2;29;32;33").splitlines()
+        rows[1:] = [
+            row.replace("48;2;29;32;33", "48;2;60;56;54")
+            .replace("38;2;211;134;155", "38;2;213;141;161")
+            for row in rows[1:]
+        ]
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_rejected(
+            "focus-preview", "┃  RELEASE-REVIEW",
+            "┃  \x1b[38;2;213;141;161mRELEASE-REVIEW", "match its edge",
+        )
+
+    def test_task_edge_ink_comparison_accounts_for_background(self) -> None:
+        path = self.out / "focus-single.ansi"
+        text = path.read_text(encoding="utf-8").replace("38;5;176", "38;2;211;134;155")
+        rows = text.replace("48;5;235", "48;2;29;32;33").splitlines()
+        rows[-1] = rows[-1].replace("48;2;29;32;33", "48;2;60;56;54").replace(
+            "38;2;211;134;155", "38;2;213;141;161"
+        ).replace("38;5;111", "38;2;146;175;245")
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_repeated_workspace_headers_check_item_inks_across_agent_terminal_sections(self) -> None:
+        path = self.out / "ledger-overview.ansi"
+        repeated = ["│ Terminals", self.header("APOLLO-DEMO"), *self.item(" ", "sh", "idle", ">_", item_ink=117)]
+        path.write_text(
+            path.read_text(encoding="utf-8") + "\n".join(" " * 120 + row for row in repeated) + "\n",
+            encoding="utf-8",
+        )
+        original = "\n".join(" " * 120 + row for row in repeated[2:])
+        duplicate = original.replace(";117m", ";111m").replace(";117;1m", ";111;1m")
+        self.assert_rejected("ledger-overview", original, duplicate, "distinct item inks")
+        # RGB equality on different backdrops cannot establish an identity collision.
+        changed_backdrop = duplicate.replace("48;5;235", "48;2;60;56;54")
+        path.write_text(path.read_text(encoding="utf-8").replace(original, changed_backdrop), encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_sidebar_rejects_hover_underline_without_confusing_color_parameters(self) -> None:
         for sgr in ["4", "4:1", "21"]:

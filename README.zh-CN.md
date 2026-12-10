@@ -94,16 +94,13 @@ link_detect = "urls_and_paths"   # off | urls | urls_and_paths
 host_hyperlinks = "always"       # 开着鼠标捕获也发送链接
 host_cwd = "osc7"                # 把聚焦窗格的目录告诉终端（macOS、Linux）
 
-[apollo.ui.tab_icons]
-claude = ""
-copilot = ""
-default = ""
-
 [apollo.ui.tab_style.active]
 fg = "#141617"
 bg = "#83a598"
 bold = true
 ```
+
+图标自带默认值。在 `[apollo.ui.tab_icons]` 或 `[apollo.ui.sidebar_icons]` 中只填写要覆盖的键；未填写的键保留默认值。详见[配置](https://github.com/ForYouzi/apollo-tui/wiki/Configuration-zh-CN)。
 
 截图使用的完整配置见 [tests/fixtures/dot_configs_apollo.toml](tests/fixtures/dot_configs_apollo.toml)。
 

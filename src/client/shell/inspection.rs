@@ -151,13 +151,13 @@ mod tests {
             shell.inspect_sidebar_entry(&mut out);
             let Some(ClientShellOverlay::Inspection(view)) = shell.overlay.as_ref() else { panic!("agent inspection"); };
             let native_line = format!("Native session: {expected}");
-            assert!(view.lines.iter().any(|line| *line == native_line), "{:?}", view.lines);
+            assert!(view.lines.contains(&native_line), "{:?}", view.lines);
             assert!(!view.lines.iter().any(|line| line.contains("· reported:")), "{:?}", view.lines);
             shell.overlay = None;
             shell.tree.index_preview = Some(tree::TreeId::detached_agent(&shell.endpoints[0], "detached-one"));
             shell.inspect_sidebar_entry(&mut out);
             let Some(ClientShellOverlay::Inspection(view)) = shell.overlay.as_ref() else { panic!("detached inspection"); };
-            assert!(view.lines.iter().any(|line| *line == native_line), "{:?}", view.lines);
+            assert!(view.lines.contains(&native_line), "{:?}", view.lines);
             assert!(!view.lines.iter().any(|line| line.contains("· reported:")), "{:?}", view.lines);
         }
     }

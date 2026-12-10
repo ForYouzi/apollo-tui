@@ -284,7 +284,7 @@ class RepositoryWikiTest(unittest.TestCase):
         block = lambda kind, name: re.search(rf"pub {kind} {name} \{{(.*?)\n\}}", source, re.S).group(1)
         fields = lambda struct: dict(re.findall(r"pub (\w+): (.+),", block("struct", struct)))
         names = {"type"}
-        for struct in ("ApolloUiConfig", "ApolloTabStyles", "ApolloTabStyle", "ApolloPillConfig"):
+        for struct in ("ApolloUiConfig", "ApolloTabStyles", "ApolloTabStyle", "ApolloPillConfig", "SidebarIconsConfig"):
             names |= set(fields(struct)) - {"kind"}
         for enum in ("HostHyperlinksConfig", "HostCwdConfig", "LinkDetectConfig", "ApolloPillKind"):
             names |= {snake(v) for v in re.findall(r"^\s+([A-Z]\w*),", block("enum", enum), re.M)}
@@ -294,6 +294,10 @@ class RepositoryWikiTest(unittest.TestCase):
         # describe the Apollo client, not the server's unused client settings.
         for key, expr in re.findall(r"^ {12}(\w+): (.+)$", body, re.M):
             expr = expr.rstrip(",")
+            if key == "sidebar_icons":
+                self.assertEqual(expr, "SidebarIconsConfig::default()")
+                self.assertTrue(all(ty == "Option<String>" for ty in fields("SidebarIconsConfig").values()))
+                continue
             if m := re.fullmatch(r"(\w+Config)::default\(\)", expr):
                 keys[key] = '`"%s"`' % snake(re.search(r"#\[default\]\s*(\w+)", block("enum", m.group(1))).group(1))
             elif m := re.fullmatch(r'Some\("([^"]*)"\.into\(\)\)', expr):
@@ -318,7 +322,8 @@ class RepositoryWikiTest(unittest.TestCase):
         pill["format"] = '`"%s"`' % re.search(r'DEFAULT_DATETIME_FORMAT: &str = "([^"]+)"', pills).group(1)
         self.assertEqual(fields("ApolloPillConfig")["pad"], "i64")
         pill["pad"] = "`0`"
-        icons = re.search(r"tab_icons: if apollo \{\s*\[(.*?)\]", body, re.S).group(1)
+        self.assertIn("tab_icons: default_tab_icons()", body)
+        icons = re.search(r"fn default_tab_icons\(\).*?\n    \[(.*?)\]", source, re.S).group(1)
         icons = [f'`{agent} = "{icon}"`' for agent, icon in re.findall(r'\("([^"]+)", "([^"]+)"\)', icons)]
         for page in ("Configuration.md", "Configuration-zh-CN.md"):
             text = self.read(page)
@@ -326,6 +331,7 @@ class RepositoryWikiTest(unittest.TestCase):
             zh = page.endswith("-zh-CN.md")
             expected_keys = keys | {
                 "tab_icons": ("、" if zh else ", ").join(icons),
+                "sidebar_icons": "内置 Nerd Font 打开和关闭的文件夹图标，以及 `>_`" if zh else "built-in Nerd Font open and closed folders, and `>_`",
                 "tab_style": "下表中的颜色" if zh else "colors listed below",
                 "tab_bar_left": "一个带样式的 `session` 胶囊标签" if zh else "one styled `session` pill",
                 "tab_bar_right": "带样式的 `prefix` 和 `datetime` 胶囊标签" if zh else "styled `prefix` and `datetime` pills",
