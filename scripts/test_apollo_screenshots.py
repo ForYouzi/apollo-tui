@@ -8,8 +8,10 @@ stays in the temp dir and never reaches the output.
 from __future__ import annotations
 
 import getpass
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -45,6 +47,43 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
         }
         self.assertEqual(rendered, expected)
 
+    def test_capture_waits_match_layered_headers_and_item_markers(self) -> None:
+        waits = {
+            message: pattern
+            for pattern, message in re.findall(
+                r"wait_for ui '([^']+)' \d+ .*?(?:scene_failed ui|die) \"([^\"]+)\"",
+                SHOTS.read_text(encoding="utf-8"),
+            )
+        }
+        examples = {
+            "idle pane title missing": "│┃  ┃  Claude Code                    1s",
+            "single agent workspace missing": "│┃  APOLLO-DEMO                  main",
+            "scope action redirected input": "│┃ ▎┃ builder               ● working",
+            "cancel changed the original workspace": "│┃ ▎┃ builder               ● working",
+            "named workspace did not open": "│┃  NAMED-DEMO",
+            "fixture workspaces did not round-trip": "│┃ ▎┃ builder               ● working",
+            "reviewer not previewed in index": "│┃> ┃󰏿 reviewer              ! blocked",
+            "preview moved input focus": "│┃ ▎┃ builder               ● working",
+            "blocked reviewer is not pinned": "│┃ ▎┃󰏿 reviewer              ! blocked",
+            "builder not focused": "│┃ ▎┃ builder               ● working",
+            "builder is not the input pane": "│┃ ▎┃ builder               ● working",
+            "workspace selection is not visible": "│┃> APOLLO-DEMO                  main",
+            "builder is not selected": "│┃>·┃ builder               ● working",
+            "review workspace not selected": "│┃> RELEASE-REVIEW                main",
+            "folded review lost its urgency": "│┃  RELEASE-REVIEW           1·blocked",
+            "folded index lost hidden urgency": "│┃  RELEASE-REVIEW           1·blocked",
+            "workspace picker did not return": "│┃> APOLLO-DEMO                  main",
+            "folded workspace not selected": "│┃> RELEASE-REVIEW           1·blocked",
+            "unfold did not restore the reviewer": "│┃  ┃󰏿 reviewer              ! blocked",
+            "long label did not preserve state": "│┃ ▎┃ integration-…         ● working",
+        }
+        for message, row in examples.items():
+            with self.subTest(message=message):
+                result = subprocess.run(
+                    ["grep", "-Eq", "--", waits[message]], input=row + "\n", text=True,
+                )
+                self.assertEqual(result.returncode, 0, waits[message])
+
     def test_script_never_names_the_real_apollo_config(self) -> None:
         offenders = [
             f"{number}: {line.strip()}"
@@ -52,6 +91,174 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
             if REAL_CONFIG.search(line)
         ]
         self.assertEqual(offenders, [])
+
+
+class CaptureStyleTest(unittest.TestCase):
+    """Run the real embedded checker on ANSI cells, without starting a capture."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="apollo-shots-style-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.out = Path(self.temp.name)
+        for scene, marker, name, status in [
+            ("focus-single", "▎", "test", "idle"),
+            ("ledger-overview", "▎", "builder", "working"),
+            ("focus-preview", ">", "reviewer", "blocked"),
+            ("focus-blocked", "▎", "reviewer", "blocked"),
+            ("ledger-long-names", "▎", "integration-…", "working"),
+            ("workspace-tree", ">", "builder", "working"),
+        ]:
+            workspace = "RELEASE-REVIEW" if name == "reviewer" else "APOLLO-DEMO"
+            if scene == "ledger-long-names":
+                workspace = "COMMAND LINE TOOLING / RELEA…"
+            icon = "󰏿" if name == "reviewer" else ""
+            rows = [self.header(workspace), *self.item(marker, name, status, icon)]
+            if scene == "workspace-tree":
+                # The focused pinned card is deliberately still an ungrouped note.
+                rows[:0] = [
+                    "│ Focused pane",
+                    self.ink("▎  builder                 ● working", 111, "1"),
+                    "│    Checking CLI help",
+                    "│    apollo-demo",
+                    "│ workspaces",
+                ]
+                rows.extend(self.item(" ", "sh", "idle", ">_", item_ink=117))
+            (self.out / (scene + ".ansi")).write_text(
+                "\n".join(" " * 120 + row for row in rows) + "\n", encoding="utf-8"
+            )
+
+    @staticmethod
+    def ink(text: str, color: int, modifiers: str = "") -> str:
+        return f"\x1b[0;48;5;235;38;5;{color}{';' + modifiers if modifiers else ''}m{text}\x1b[0m"
+
+    def header(self, name: str) -> str:
+        return "│" + self.ink("┃  " + name, 176, "1") + " main"
+
+    def item(self, marker: str, name: str, status: str, icon: str, item_ink: int = 111) -> list[str]:
+        marks = "> " if marker == ">" else " " + marker
+        edge = self.ink("┃", 176) + marks + self.ink("┃", item_ink)
+        task_edge = self.ink("┃", 176) + "  " + self.ink("┃", item_ink)
+        glyph = {"idle": "○", "working": "●", "blocked": "!"}[status]
+        return [
+            "│" + edge + icon + " " + self.ink(name, item_ink, "1")
+            + " " * (24 - len(name) - len(icon)) + self.ink(glyph + " " + status, 220, "1"),
+            "│" + task_edge + " " * (len(icon) + 1)
+            + self.ink("Checking CLI help        1s", 250, "2;3"),
+        ]
+
+    def check_styles(self) -> subprocess.CompletedProcess:
+        script = SHOTS.read_text(encoding="utf-8").split("\n", 1)[1]
+        checker = script.split("<<'PYCOLORS'", 1)[1].split("\n", 1)[1].split("\nPYCOLORS", 1)[0]
+        return subprocess.run(
+            [sys.executable, "-I", "-c", checker, str(self.out), str(PROJECT_ROOT / "scripts" / "apollo-ansi-to-svg.py")],
+            capture_output=True, text=True,
+        )
+
+    def test_grouped_two_line_notes_find_header_above_and_ignore_pinned_details(self) -> None:
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for scene, label in [("focus-single", "test"), ("focus-preview", "reviewer"), ("workspace-tree", "builder")]:
+            self.assertIn(f"{scene}: {label} ", result.stdout)
+
+    def assert_rejected(self, scene: str, original: str, changed: str, message: str) -> None:
+        path = self.out / (scene + ".ansi")
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(original, text)
+        path.write_text(text.replace(original, changed, 1), encoding="utf-8")
+        try:
+            result = self.check_styles()
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(message, result.stderr)
+        finally:
+            path.write_text(text, encoding="utf-8")
+
+    def test_grouped_notes_reject_repeated_workspace_third_line(self) -> None:
+        for scene in ["focus-single", "workspace-tree"]:
+            with self.subTest(scene=scene):
+                path = self.out / (scene + ".ansi")
+                last = path.read_text(encoding="utf-8").splitlines()[-1]
+                self.assert_rejected(scene, last, last + "\n" + " " * 120 + "│┃     apollo-demo", "two lines")
+
+    def test_task_edges_keep_the_workspace_and_item_inks(self) -> None:
+        task = self.item("▎", "test", "idle", "")[1]
+        for old, new in [(self.ink("┃", 176), self.ink("┃", 111)), (self.ink("┃", 111), self.ink("┃", 176))]:
+            with self.subTest(edge=old):
+                self.assert_rejected("focus-single", task, task.replace(old, new), "task edge inks")
+
+    def test_every_identity_and_status_cell_is_bold(self) -> None:
+        for word in ["test", "idle"]:
+            with self.subTest(word=word):
+                self.assert_rejected("focus-single", word, word[0] + "\x1b[22m" + word[1:], "name or status styling")
+
+    def test_status_gap_need_not_be_bold_when_glyph_and_word_are(self) -> None:
+        path = self.out / "ledger-overview.ansi"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("● working", "●\x1b[22m \x1b[1mworking"),
+            encoding="utf-8",
+        )
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_workspace_header_keeps_branch_metadata(self) -> None:
+        for scene in ["focus-single", "ledger-long-names"]:
+            with self.subTest(scene=scene):
+                self.assert_rejected(scene, " main", "", "branch")
+
+    def test_focused_workspace_header_and_colour_operands_are_not_hover_underline(self) -> None:
+        path = self.out / "workspace-tree.ansi"
+        text = path.read_text(encoding="utf-8").replace("┃ ", "┃▎")
+        # The pane can underline text. RGB/256-colour operands are not SGR codes.
+        text = "\x1b[4mnormal pane\x1b[24m\n" + text.replace(
+            "Checking CLI help", "\x1b[38;2;4;21;4mChecking CLI help\x1b[38;5;4m"
+        )
+        path.write_text(text, encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_unavailable_terminal_status_is_still_validated(self) -> None:
+        path = self.out / "workspace-tree.ansi"
+        path.write_text(path.read_text(encoding="utf-8").replace("○ idle", "· unknown"), encoding="utf-8")
+        self.assert_rejected("workspace-tree", "unknown", "u\x1b[22mnknown", "name or status styling")
+
+    def test_all_grouped_terminal_notes_are_checked_and_have_distinct_ink(self) -> None:
+        row, task = self.item(" ", "sh", "idle", ">_", item_ink=117)
+        note = row + "\n" + " " * 120 + task
+        mutations = [
+            (note, note.replace(";117m", ";111m").replace(";117;1m", ";111;1m"), "distinct item inks"),
+            (row, row.replace(";117m", ";220m").replace(";117;1m", ";220;1m"), "name or status styling"),
+            (row, row.replace("┃", "│", 1), "heavy workspace/item edges"),
+            (task, task.replace("┃\x1b[0m   ", "┃\x1b[0m    "), "task does not align"),
+            (task, task.replace("2;3m", "3m"), "dim italic"),
+            (task, task.replace("2;3m", "2m"), "dim italic"),
+        ]
+        for original, changed, message in mutations:
+            with self.subTest(message=message):
+                self.assert_rejected("workspace-tree", original, changed, message)
+
+    def test_missing_terminal_edge_cannot_silently_skip_style_checks(self) -> None:
+        row = self.item(" ", "sh", "idle", ">_", item_ink=117)[0]
+        self.assert_rejected("workspace-tree", row, row.replace("┃", " ", 1), "heavy workspace/item edges")
+
+    def test_workspace_scene_requires_a_grouped_terminal(self) -> None:
+        rows = self.item(" ", "sh", "idle", ">_", item_ink=117)
+        note = "\n".join(" " * 120 + row for row in rows) + "\n"
+        self.assert_rejected("workspace-tree", note, "", "grouped terminal missing")
+
+    def test_header_identity_and_style_cover_the_whole_workspace_label(self) -> None:
+        for original, changed, message in [
+            ("APOLLO-DEMO", "WRONG-SPACE", "workspace header identity"),
+            ("APOLLO-DEMO", "A\x1b[22mPOLLO-DEMO", "uppercase and bold"),
+            ("APOLLO-DEMO", "A\x1b[3mPOLLO-DEMO", "uppercase and bold"),
+            ("APOLLO-DEMO", "A\x1b[38;5;111mPOLLO-DEMO", "uppercase and bold"),
+        ]:
+            with self.subTest(message=message, changed=changed):
+                self.assert_rejected("focus-single", original, changed, message)
+        self.assert_rejected("ledger-long-names", "TOOLING", "tooling", "uppercase and bold")
+
+    def test_sidebar_rejects_hover_underline_without_confusing_color_parameters(self) -> None:
+        for sgr in ["4", "4:1", "21"]:
+            with self.subTest(sgr=sgr):
+                self.assert_rejected("focus-single", "test", f"\x1b[{sgr}mtest\x1b[24m", "underline")
 
 
 class PrivacyGateTest(unittest.TestCase):
