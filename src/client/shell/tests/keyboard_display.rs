@@ -7,7 +7,22 @@ const RESET: &[u8] = b"\x02\x1b[1;5H";
 const SORT: &[u8] = b"\x02\x1b[17~";
 
 fn display(apollo: bool, config: &str, cols: u16) -> ClientShellState {
-    let cfg: Config = toml::from_str(config).unwrap();
+    let mut cfg = legacy_shell_config();
+    let overrides: toml::Value = toml::from_str(config).unwrap();
+    if let Some(ui) = overrides.get("ui").and_then(toml::Value::as_table) {
+        // These geometry cases need an expanded sidebar unless they explicitly hide it.
+        let parsed: Config = toml::from_str(config).unwrap();
+        cfg.ui = parsed.ui;
+        if !ui.contains_key("sidebar_start_collapsed") {
+            cfg.ui.sidebar_start_collapsed = false;
+        }
+        if !ui.contains_key("sidebar_collapsed_mode") {
+            cfg.ui.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Compact;
+        }
+    }
+    if overrides.get("keys").is_some() {
+        cfg.keys = toml::from_str::<Config>(config).unwrap().keys;
+    }
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, apollo));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
@@ -64,7 +79,7 @@ fn keyboard_display_resizes_by_one_clamps_and_resets_the_saved_override() {
         preferences::load(&path).unwrap().agent_panel_sort,
         Some(Priority)
     );
-    let cfg = ClientShellConfig::from_config_for(&Config::default(), true)
+    let cfg = ClientShellConfig::from_config_for(&legacy_shell_config(), true)
         .with_preferences_path(path.clone());
     assert_eq!(ClientShellState::new(cfg).config.agent_panel_sort, Priority);
     std::fs::remove_file(path).unwrap();
@@ -138,8 +153,10 @@ fn keyboard_display_respects_surface_modes_server_views_and_keybindings() {
 #[test]
 fn keyboard_display_requires_both_a_snapshot_and_a_composed_size() {
     for waiting_for_snapshot in [true, false] {
-        let mut state =
-            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+            &legacy_shell_config(),
+            true,
+        ));
         if waiting_for_snapshot {
             state.compose(106, 30).expect("waiting frame");
             assert!(state.snapshot.is_none() && state.last_composed_size == Some((106, 30)));

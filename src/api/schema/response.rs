@@ -286,6 +286,18 @@ pub enum ResponseResult {
         projection_revision: u64,
     },
     Ok {},
+    AgentResolved {
+        identity: super::agents::AgentIdentity,
+        native_name: Option<String>,
+    },
+    TeamMembers { members: Vec<crate::app::mailbox::MemberInfo> },
+    TeamMemberEnrolled {
+        member: crate::app::mailbox::MemberInfo,
+        credential: super::mailbox::SecretCredential,
+        expires_in_seconds: u64,
+    },
+    TeamMessage { receipt: crate::app::mailbox::MessageReceipt },
+    TeamMessages { messages: Vec<crate::app::mailbox::PolledMessage> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

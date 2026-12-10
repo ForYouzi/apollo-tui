@@ -34,6 +34,34 @@ fn params(args: &[&str]) -> serde_json::Value {
 }
 
 #[test]
+fn v022_agent_identity_commands_accept_explicit_metadata_only() {
+    assert!(parse(&["resolve", "Builder"]).is_ok());
+    assert!(parse(&["session-name", "Builder", "Native title", "--seq", "1"]).is_ok());
+    assert!(parse(&["session-name", "Builder", "--unavailable", "--seq", "2"]).is_ok());
+    assert!(parse(&["session-name", "Builder", "Native title"]).is_err());
+    assert!(parse(&["session-name", "Builder", "Native title", "--unavailable", "--seq", "2"]).is_err());
+}
+
+#[test]
+fn v022_agent_list_accepts_workspace_and_current_scopes() {
+    assert!(parse(&["list", "--workspace", "w1"]).is_ok());
+    assert!(parse(&["list", "--current"]).is_ok());
+    assert!(parse(&["list", "--current", "--workspace", "w1"]).is_err());
+    assert!(parse(&["list", "--workspace"]).is_err());
+    match parse(&["list", "--workspace", "w1"]).unwrap() {
+        Operation::List { workspace, current, .. } => {
+            assert_eq!(workspace.as_deref(), Some("w1"));
+            assert!(!current);
+        }
+        _ => panic!("expected list"),
+    }
+    match parse(&["list", "--current"]).unwrap() {
+        Operation::List { workspace, current, .. } => { assert!(workspace.is_none()); assert!(current); }
+        _ => panic!("expected list"),
+    }
+}
+
+#[test]
 fn end_of_options_addresses_flag_shaped_agents_verbatim() {
     for (argv, expected) in [
         (

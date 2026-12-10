@@ -375,6 +375,7 @@ impl ClientShellState {
                 self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette::default()));
             }
             RenameAgent => self.open_focused_agent_rename(out),
+            InspectSidebar => self.inspect_sidebar_entry(out),
             WorkspaceMenu => self.open_focused_context_menu(7),
             TabMenu => self.open_focused_context_menu(8),
             PaneMenu => self.open_focused_context_menu(9),

@@ -11,4 +11,5 @@ mod protocol;
 mod protocol_guard;
 mod sessions;
 mod surface;
+mod team_transport;
 mod workspace;

@@ -50,8 +50,22 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Err(ParseError::Io(error)) => return Err(error),
     };
     match operation {
-        Operation::List { json } => agent_list(json),
+        Operation::List { json, workspace, current } => agent_list(json, workspace, current),
         Operation::Get(params) => agent_get(params),
+        Operation::Resolve(params) => {
+            let response = optional_agent_request(Method::AgentResolve(params), "cli:agent:resolve")?;
+            super::print_response(&response)
+        }
+        Operation::SessionName { target, name, seq } => {
+            let resolved = optional_agent_request(Method::AgentResolve(AgentTarget { target }), "cli:agent:session-name:resolve")?;
+            if resolved.get("error").is_some() { return super::print_response(&resolved); }
+            let identity = match serde_json::from_value(resolved["result"]["identity"].clone()) {
+                Ok(identity) => identity,
+                Err(_) => return super::print_response(&cli_agent_error("cli:agent:session-name", "invalid_response", "server returned no valid identity")),
+            };
+            let response = optional_agent_request(Method::AgentReportSessionName(crate::api::schema::AgentReportSessionNameParams { identity, seq, name }), "cli:agent:session-name")?;
+            super::print_response(&response)
+        }
         Operation::Focus(params) => agent_focus(params),
         Operation::Read(params) => agent_read(params),
         Operation::SendKeys(params) => agent_send_keys(params),
@@ -349,14 +363,50 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     }
 }
 
-fn agent_list(json: bool) -> std::io::Result<i32> {
-    super::run_request(Ok((
-        Request {
-            id: "cli:agent:list".into(),
-            method: Method::AgentList(EmptyParams::default()),
-        },
-        json,
-    )))
+fn agent_list(json: bool, workspace: Option<String>, current: bool) -> std::io::Result<i32> {
+    let caller_pane_id = if current {
+        if super::target::is_remote()
+            || crate::session::explicit_session_requested()
+            || std::env::var("APOLLO_ENV").as_deref() != Ok("1")
+        {
+            return super::print_response(&cli_agent_error("cli:agent:list", "caller_context_unavailable",
+                "--current requires a local Apollo pane without a session override; use --workspace instead"));
+        }
+        let Some(pane) = super::target::caller_pane_id() else {
+            return super::print_response(&cli_agent_error("cli:agent:list", "caller_context_unavailable",
+                "the caller pane is unavailable; use --workspace instead"));
+        };
+        Some(pane)
+    } else { None };
+    let method = if workspace.is_some() || current {
+        Method::AgentListScoped(crate::api::schema::AgentListScopedParams {
+            workspace_id: workspace, caller_pane_id,
+        })
+    } else {
+        Method::AgentList(EmptyParams::default())
+    };
+    let request = Request { id: "cli:agent:list".into(), method };
+    let mut response = super::send_request(&request)?;
+    if matches!(request.method, Method::AgentListScoped(_)) {
+        normalize_optional_agent_error(&mut response);
+    }
+    super::list_output::print(&request.method, json, &response)
+}
+
+fn optional_agent_request(method: Method, id: &str) -> std::io::Result<serde_json::Value> {
+    let mut response = super::send_request(&Request { id: id.into(), method })?;
+    normalize_optional_agent_error(&mut response);
+    Ok(response)
+}
+
+fn normalize_optional_agent_error(response: &mut serde_json::Value) {
+    if matches!(response["error"]["code"].as_str(), Some("unsupported_method" | "not_implemented"))
+        || (response["error"]["code"] == "invalid_request"
+            && response["error"]["message"].as_str().is_some_and(|message| message.contains("unknown variant")))
+    {
+        response["error"]["code"] = "unsupported_feature".into();
+        response["error"]["message"] = "this server does not support the requested agent feature; no unscoped fallback was used".into();
+    }
 }
 
 fn agent_get(params: AgentTarget) -> std::io::Result<i32> {

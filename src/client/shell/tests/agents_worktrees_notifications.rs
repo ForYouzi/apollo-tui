@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
-    let config = ClientShellConfig::from_config_for(&Config::default(), false);
+    let config = ClientShellConfig::from_config_for(&legacy_shell_config(), false);
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
@@ -53,7 +53,7 @@ fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
 
 #[test]
 fn collapsed_workspace_jitter_remains_a_click() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.sidebar_collapsed = true;
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
@@ -93,7 +93,7 @@ fn collapsed_workspace_jitter_remains_a_click() {
 
 #[test]
 fn grouped_worktrees_render_parent_branch_and_indented_child() {
-    let config = ClientShellConfig::from_config_for(&Config::default(), false);
+    let config = ClientShellConfig::from_config_for(&legacy_shell_config(), false);
     let mut state = ClientShellState::new(config);
     let mut snapshot = snapshot();
     snapshot.workspaces[0].worktree = Some(ClientShellWorktree {
@@ -197,7 +197,7 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
         }
 
         let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-            &Config::default(),
+            &legacy_shell_config(),
             false,
         ));
         state.set_snapshot(Box::new(projected));
@@ -306,7 +306,7 @@ fn workspace_click_waits_for_release_and_drag_reorders_by_stable_id() {
         projected.workspaces.push(workspace);
     }
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         false,
     ));
     state.set_snapshot(Box::new(projected));
@@ -408,7 +408,7 @@ fn duplicate_repo_parent_drag_does_not_target_its_own_move_block() {
     duplicate.focused = false;
     projected.workspaces.extend([other, duplicate]);
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         false,
     ));
     state.set_snapshot(Box::new(projected));
@@ -474,7 +474,7 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
     projected.workspaces.extend([child, other]);
 
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         false,
     ));
     state.set_snapshot(Box::new(projected));
@@ -537,7 +537,7 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
     duplicate.focused = false;
     projected.workspaces.push(duplicate);
     state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         false,
     ));
     state.set_snapshot(Box::new(projected));
@@ -624,7 +624,7 @@ fn pane_cycle_last_and_agent_actions_resolve_to_stable_pane_ids() {
             focused: false,
         },
     ];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(initial.clone()));
 
     let mut cycle = ClientShellInput::default();
@@ -714,7 +714,7 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
             focused: false,
         },
     ];
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
     config.ui.status_indicators = crate::config::StatusIndicatorStyle::Symbols;
     config.ui.sidebar.agents.rows = vec![vec![crate::config::AgentSidebarToken::Agent]];
@@ -837,7 +837,7 @@ fn muted_agent_sidebar_rows_do_not_stack_terminal_faint() {
         focused: true,
     }];
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         false,
     ));
     state.set_snapshot(Box::new(projected));
@@ -860,7 +860,7 @@ fn muted_agent_sidebar_rows_do_not_stack_terminal_faint() {
 fn workspace_state_text_does_not_stack_terminal_faint() {
     use crate::config::SpaceSidebarToken;
 
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.sidebar.spaces.rows = vec![
         vec![SpaceSidebarToken::StateIcon, SpaceSidebarToken::Workspace],
         vec![SpaceSidebarToken::StateText],
@@ -942,7 +942,7 @@ fn active_agent_view_controls_sidebar_order_and_focus_indices() {
     projected.agent_view_label = Some("review".into());
     projected.agent_order = vec!["pane_2".into(), "pane_3".into()];
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         false,
     ));
     state.set_snapshot(Box::new(projected));
@@ -1016,7 +1016,7 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
         focused: true,
     });
     let config =
-        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+        ClientShellConfig::from_config(&legacy_shell_config()).with_preferences_path(path.clone());
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
@@ -1036,7 +1036,7 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     );
     assert!(click.actions.is_empty());
     let reloaded_config =
-        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+        ClientShellConfig::from_config(&legacy_shell_config()).with_preferences_path(path.clone());
     let reloaded = ClientShellState::new(reloaded_config);
     assert_eq!(
         reloaded.config.agent_panel_sort,
@@ -1055,7 +1055,7 @@ fn workspace_actions_preserve_selected_target_and_client_confirmation() {
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot));
     state.mode = ClientShellMode::Navigate;
     state.navigate_workspace_id = state.navigation_target(&ClientEndpointId::Local, "ws_2");
@@ -1122,7 +1122,7 @@ fn desktop_workspace_navigation_reveals_overflowing_selection() {
     }
     for apollo in [false, true] {
         let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-            &Config::default(),
+            &legacy_shell_config(),
             apollo,
         ));
         state.set_endpoint_snapshot_for_generation(
@@ -1136,6 +1136,16 @@ fn desktop_workspace_navigation_reveals_overflowing_selection() {
         state.handle_input_bytes(b"\x02w");
         let f = state.compose(106, 12).unwrap();
         present_shell_test_frame(&mut state, f);
+        if apollo {
+            let preview = state.handle_input_bytes(b"\x1b[B");
+            assert!(preview.actions.is_empty() && preview.requests.is_empty());
+            let frame = state.compose(106, 12).unwrap();
+            present_shell_test_frame(&mut state, frame);
+            assert!(matches!(state.tree.selected.as_ref().map(|id| &id.target),
+                Some(ClientNavigatorTarget::Pane { pane_id, .. }) if pane_id == "pane_1"));
+            assert_eq!(state.workspace_action_id(), None,
+                "the plain terminal is selectable but is not a workspace action target");
+        }
         for n in 2..=7 {
             state.handle_input_bytes(b"\x1b[B");
             let f = state.compose(106, 12).unwrap();
@@ -1152,7 +1162,7 @@ fn desktop_workspace_navigation_reveals_overflowing_selection() {
 
 #[test]
 fn named_workspace_overlay_targets_projected_source_workspace() {
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.prompt_new_workspace_name = true;
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
@@ -1195,7 +1205,7 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
     second.focused = false;
     snapshot.workspaces.push(second);
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         false,
     ));
     state.set_snapshot(Box::new(snapshot));
@@ -1252,7 +1262,7 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
 
 #[test]
 fn worktree_create_previews_the_endpoint_owned_checkout_path() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut prepare = ClientShellInput::default();
@@ -1315,7 +1325,7 @@ fn worktree_create_previews_the_endpoint_owned_checkout_path() {
 
 #[test]
 fn unavailable_worktree_create_does_not_wedge_the_overlay() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut prepare = ClientShellInput::default();
@@ -1345,7 +1355,7 @@ fn unavailable_worktree_create_does_not_wedge_the_overlay() {
 
 #[test]
 fn worktree_action_errors_expire_without_more_input() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
 
@@ -1376,7 +1386,7 @@ fn worktree_action_errors_expire_without_more_input() {
 
 #[test]
 fn worktree_prepare_rejection_notice_expires() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut prepare = ClientShellInput::default();
@@ -1410,7 +1420,7 @@ fn worktree_prepare_rejection_notice_expires() {
 
 #[test]
 fn worktree_open_filters_and_clicks_a_stable_public_entry() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut prepare = ClientShellInput::default();
@@ -1472,7 +1482,7 @@ fn worktree_remove_escalates_recoverable_failure_to_force_confirmation() {
             label: "repo".into(),
             is_linked_worktree: true,
         });
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
         state.set_snapshot(Box::new(snapshot));
         state.set_pane_surface(surface());
         let mut prepare = ClientShellInput::default();
@@ -1565,7 +1575,7 @@ fn worktree_remove_escalates_recoverable_failure_to_force_confirmation() {
 
 #[test]
 fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
-    let mut config = ClientShellConfig::from_config(&Config::default());
+    let mut config = ClientShellConfig::from_config(&legacy_shell_config());
     config.toast_delivery = crate::config::ToastDelivery::Apollo;
     config.toast_delay_seconds = 0;
     let mut state = ClientShellState::new(config);

@@ -919,6 +919,10 @@ impl ClientShellState {
                     );
                     return;
                 }
+                KeyCode::Char('i') => {
+                    self.inspect_sidebar_entry(outcome);
+                    return;
+                }
                 KeyCode::Char('r') => {
                     self.rename_tree_row(outcome);
                     return;

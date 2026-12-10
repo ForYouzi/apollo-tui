@@ -68,15 +68,14 @@ mod worktree;
 const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # Place this file at ~/.config/apollo/config.toml
 
-# Show first-run notification setup on startup.
-# Missing also shows onboarding; set false after you've chosen.
-# onboarding = true
+# Show first-run notification setup on startup (off by default).
+# onboarding = false
 
 [theme]
 # Built-in themes: catppuccin, terminal, tokyo-night, dracula, nord,
 #                  gruvbox, one-dark, solarized, kanagawa, rose-pine,
 #                  vesper
-# name = "catppuccin"
+# name = "gruvbox"
 
 # Follow host terminal light/dark appearance and switch Apollo UI themes.
 # Existing manual behavior is unchanged unless this is true.
@@ -87,13 +86,25 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # Override individual color tokens on top of the base theme.
 # Accepts: hex (#rrggbb), named colors, rgb(r,g,b), or panel_bg = "reset"
 # [theme.custom]
-# sidebar_bg = "#181825"
-# active_row_bg = "#1e1e2e"
-# selection_bg = "#313244"
-# panel_bg = "reset"
-# accent = "#f5c2e7"
-# red = "#ff6188"
-# green = "#a6e3a1"
+# accent = "#fabd2f"
+# panel_bg = "#141617"
+# sidebar_bg = "#141617"
+# active_row_bg = "#1d2021"
+# selection_bg = "#3c3836"
+# surface0 = "#3c3836"
+# surface1 = "#32302f"
+# surface_dim = "#1d2021"
+# overlay0 = "#928374"
+# overlay1 = "#d5c4a1"
+# text = "#cfbc97"
+# subtext0 = "#d5c4a1"
+# mauve = "#d3869b"
+# green = "#b8bb26"
+# yellow = "#fabd2f"
+# peach = "#fabd2f"
+# red = "#fb4934"
+# blue = "#83a598"
+# teal = "#8ec07c"
 
 # Layer appearance-specific overrides on top when auto_switch is enabled.
 # [theme.custom.light]
@@ -131,7 +142,7 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # manifest_check = true
 
 [keys]
-# Prefix key to enter prefix mode (default: "ctrl+b")
+# Prefix key to enter prefix mode (default: "ctrl+q")
 # Examples: "ctrl+b", "f12", "esc", "-"
 # Action bindings use explicit syntax: "prefix+n" requires the prefix;
 # "ctrl+alt+n" is a direct terminal-mode shortcut.
@@ -139,21 +150,21 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # Named punctuation such as minus, comma, ampersand, plus, and backtick is also accepted.
 # Most reliable direct bindings are ctrl+letter, function keys, and explicit modified chords.
 # alt+..., cmd/super, and punctuation-with-modifiers may depend on your terminal/tmux setup.
-# prefix = "ctrl+b"
+# prefix = "ctrl+q"
 
 # Prefix-mode actions
 # help = "prefix+?"
-# settings = "prefix+s"
-# detach = "prefix+q"
-# reload_config = "prefix+shift+r"
-# open_notification_target = "prefix+o"
-# workspace_picker = "prefix+w"
+# settings = "prefix+shift+s"
+# detach = "prefix+d"
+# reload_config = "prefix+r"
+# open_notification_target = "prefix+shift+o"
+# workspace_picker = ["prefix+w", "prefix+s"]
 # goto = "prefix+g"
 # new_workspace = "prefix+shift+n"
 # new_worktree = "prefix+shift+g"
 # open_worktree = ""    # optional, unset by default
 # remove_worktree = ""  # optional, unset by default; opens confirmation
-# rename_workspace = "prefix+shift+w"
+# rename_workspace = ["prefix+$", "prefix+shift+w"]
 # close_workspace = "prefix+shift+d"
 # previous_workspace = "" # optional, unset by default
 # next_workspace = ""     # optional, unset by default
@@ -162,14 +173,14 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9"
 # remote_image_paste = "ctrl+v" # only active in apollo --remote; empty disables raw-key image paste
 # new_tab = "prefix+c"
-# rename_tab = "prefix+shift+t"
-# previous_tab = "prefix+p"
-# next_tab = "prefix+n"
+# rename_tab = ["prefix+n", "prefix+,"]
+# previous_tab = "prefix+left"
+# next_tab = "prefix+right"
 # move_tab_previous = ""   # optional, e.g. "alt+shift+left" moves the tab toward the front
 # move_tab_next = ""       # optional, e.g. "alt+shift+right" moves the tab toward the back
 # switch_tab = "prefix+1..9"
 # switch_workspace = ""   # optional indexed binding, e.g. "prefix+shift+1..9"
-# close_tab = "prefix+shift+x"
+# close_tab = ["prefix+&", "prefix+shift+x"]
 # rename_pane = "prefix+shift+p"
 # edit_scrollback = "prefix+e"
 # clear_pane = ""                  # unbound; e.g. "prefix+ctrl+k"
@@ -177,18 +188,23 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # focus_pane_down = "prefix+j"
 # focus_pane_up = "prefix+k"
 # focus_pane_right = "prefix+l"
-# cycle_pane_next = "prefix+tab"
+# swap_pane_left = "prefix+alt+h"
+# swap_pane_down = "prefix+alt+j"
+# swap_pane_up = "prefix+alt+k"
+# swap_pane_right = "prefix+alt+l"
+# cycle_pane_next = "prefix+o"
 # cycle_pane_previous = "prefix+shift+tab"
-# last_pane = ""          # optional, unset by default; bind e.g. "prefix+tab" for global back-and-forth
-# split_vertical = "prefix+v"
+# last_pane = ["prefix+tab", "prefix+;"]
+# copy_mode = ["prefix+v", "prefix+["]
+# split_vertical = "prefix+|"
 # split_horizontal = "prefix+minus"
 # close_pane = "prefix+x"
 # zoom = "prefix+z"       # legacy alias: fullscreen
-# resize_mode = "prefix+r"
-# resize_pane_left = ""   # optional, e.g. "ctrl+shift+alt+left" resizes without entering resize mode
-# resize_pane_down = ""   # optional, e.g. "ctrl+shift+alt+down"
-# resize_pane_up = ""     # optional, e.g. "ctrl+shift+alt+up"
-# resize_pane_right = ""  # optional, e.g. "ctrl+shift+alt+right"
+# resize_mode = "prefix+shift+r"
+# resize_pane_left = "prefix+H"
+# resize_pane_down = "prefix+J"
+# resize_pane_up = "prefix+K"
+# resize_pane_right = "prefix+L"
 # toggle_sidebar = "prefix+b"
 
 # Navigate-mode movement. These local shortcuts win while navigate mode is open.
@@ -243,10 +259,10 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # sidebar_max_width = 36
 
 # Start with the sidebar collapsed. Changes take effect on the next launch.
-# sidebar_start_collapsed = false
+# sidebar_start_collapsed = true
 
 # Collapsed sidebar presentation: "compact" keeps the narrow status rail, "hidden" uses zero width.
-# sidebar_collapsed_mode = "compact"
+# sidebar_collapsed_mode = "hidden"
 
 # Terminal width at or below which Apollo uses the mobile single-column layout.
 # Increase this for foldables, tablets, or wide phone terminals.
@@ -284,7 +300,7 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 
 # Ask for a tab name before creating a new tab.
 # Set false to create tabs immediately with generated names.
-# prompt_new_tab_name = true
+# prompt_new_tab_name = false
 
 # Ask for a workspace name before interactive creation.
 # prompt_new_workspace_name = false
@@ -297,14 +313,14 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 
 # Draw borders along the outside edge of the pane area.
 # Disable for tmux-style internal splitters without an outside frame.
-# pane_outer_borders = true
+# pane_outer_borders = false
 
 # Draw interactive scrollbars beside terminal panes.
 # Set false to reclaim the scrollbar column and keep it out of terminal-native selections.
 # pane_scrollbars = true
 
 # Keep split panes visually separated instead of sharing divider borders.
-# pane_gaps = true
+# pane_gaps = false
 
 # Show detected/reported agent labels in split pane borders when no manual pane name is set.
 # show_agent_labels_on_pane_borders = false
@@ -314,12 +330,12 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # hide_tab_bar_when_single_tab = false
 
 # Desktop tab row placement: "top" or "bottom".
-# tab_bar_position = "top"
+# tab_bar_position = "bottom"
 
 # Ordered status entries at the right edge of the desktop tab bar.
 # Supported types: zoom, hostname, datetime, text, and command.
 # Hostname, datetime, and command entries resolve on the Apollo server.
-# tab_bar_right = []
+# tab_bar_right = [{ type = "zoom" }, { type = "datetime", format = "%H:%M" }]
 # tab_bar_right_separator = " "
 
 # Title Apollo writes to the terminal it runs in, which is what window managers
@@ -442,6 +458,46 @@ pane_history = false
 # Maximum scrollback buffer size in bytes retained per pane terminal.
 # Matches Ghostty's default scrollback-limit behavior.
 # scrollback_limit_bytes = 10000000
+
+# Apollo client-only settings; apollo-server does not read this section.
+# [apollo.ui]
+# command_palette_key = "prefix+p"
+# rename_agent_key = "prefix+a"
+# sidebar_side = "right"
+# host_hyperlinks = "always"
+# host_cwd = "osc7"
+# link_detect = "urls_and_paths"
+# tab_label = " {icon} {name}{zoom} "
+# tab_zoom_text = " ZOOM"
+# tab_caps = ["", ""]
+# tab_separator = " "
+# tab_bar_new_tab_button = false
+# tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
+# tab_bar_right = [{ type = "prefix", text = "PREFIX", fg = "#d5c4a1", bg = "#141617" }, { type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
+
+# [apollo.ui.tab_icons]
+# claude = ""
+# copilot = ""
+# default = ""
+
+# [apollo.ui.tab_style.active]
+# fg = "#141617"
+# bg = "#83a598"
+# bold = true
+
+# [apollo.ui.tab_style.inactive]
+# fg = "#928374"
+# bg = "#141617"
+
+# [apollo.ui.tab_style.activity]
+# fg = "#fb4934"
+# bg = "#141617"
+# bold = true
+
+# [apollo.ui.tab_style.bell]
+# fg = "#141617"
+# bg = "#fb4934"
+# bold = true
 "##;
 
 // Bundled at build time so the printed skill always matches this binary's release.
@@ -701,7 +757,10 @@ fn main() -> io::Result<()> {
                 "apollo status [server|client]",
                 "Show local client and running server status",
             ),
-            ("apollo update", "Print the installer command; do not install anything"),
+            (
+                "apollo update",
+                "Print the installer command; do not install anything",
+            ),
             (
                 "apollo completion zsh",
                 "Generate shell completions for zsh",
@@ -926,6 +985,33 @@ mod tests {
         ] {
             assert!(parse(&args).is_err());
         }
+    }
+
+    #[test]
+    fn shipped_default_config_text_matches_managed_values_and_effective_defaults() {
+        let printed = config::config_with_apollo_for_test(DEFAULT_CONFIG);
+        let managed = config::config_with_apollo_for_test(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/dot_configs_apollo.toml"
+        )));
+        for expected in [config::Config::default(), managed] {
+            assert_eq!(printed.onboarding, expected.onboarding);
+            assert_eq!(printed.prefix_keys(), expected.prefix_keys());
+            assert_eq!(
+                format!("{:?}", printed.keybinds()),
+                format!("{:?}", expected.keybinds())
+            );
+            assert_eq!(
+                format!("{:?}", printed.theme),
+                format!("{:?}", expected.theme)
+            );
+            assert_eq!(format!("{:?}", printed.ui), format!("{:?}", expected.ui));
+            if brand::IS_APOLLO {
+                assert_eq!(printed.apollo.ui, expected.apollo.ui);
+            }
+        }
+        assert!(printed.collect_diagnostics().is_empty());
+        assert!(printed.apollo.ui.diagnostics().is_empty());
     }
 
     #[test]

@@ -328,8 +328,8 @@ mod tests {
                     "panes",
                     vec![
                         entry("prefix+f2 / ctrl+f3", "swap pane left"),
-                        entry("prefix+shift+j", "swap pane down"),
-                        entry("prefix+shift+k", "swap pane up"),
+                        entry("prefix+alt+j", "swap pane down"),
+                        entry("prefix+alt+k", "swap pane up"),
                         entry("unset", "swap pane right"),
                     ]
                 )]

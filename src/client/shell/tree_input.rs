@@ -194,7 +194,7 @@ impl ClientShellState {
                     self.tree.folded.remove(id);
                 }
             }
-            RowKind::Agent { .. } | RowKind::DetachedAgent { .. } => return,
+            RowKind::Agent { .. } | RowKind::Terminal { .. } | RowKind::DetachedAgent { .. } => return,
         }
         self.tree.dirty = true;
         out.repaint = true;

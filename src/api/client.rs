@@ -116,7 +116,7 @@ impl ApiClient {
                 protocol: Some(protocol),
                 capabilities,
             }),
-            result => Err(ApiClientError::UnexpectedResult(format!("{result:?}"))),
+            _ => Err(ApiClientError::UnexpectedResult("expected server status".into())),
         }
     }
 
@@ -225,7 +225,7 @@ fn read_json_line<T: DeserializeOwned>(reader: &mut impl BufRead) -> Result<T, A
     if read == 0 || line.trim().is_empty() {
         return Err(ApiClientError::EmptyResponse);
     }
-    serde_json::from_str(&line).map_err(ApiClientError::Json)
+    serde_json::from_str(&line).map_err(|_| ApiClientError::UnexpectedResult("invalid API response".into()))
 }
 
 #[derive(serde::Deserialize)]
@@ -238,7 +238,9 @@ enum WireResponse {
 pub(crate) fn parse_response_value(
     value: serde_json::Value,
 ) -> Result<SuccessResponse, ApiClientError> {
-    match serde_json::from_value(value)? {
+    let decoded = serde_json::from_value(value)
+        .map_err(|_| ApiClientError::UnexpectedResult("invalid API response".into()))?;
+    match decoded {
         WireResponse::Success(response) => Ok(*response),
         WireResponse::Error(response) => Err(ApiClientError::ErrorResponse(response)),
     }
@@ -247,6 +249,16 @@ pub(crate) fn parse_response_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mailbox_malformed_responses_never_echo_private_values() {
+        let secret = "private-body-or-credential";
+        let mut reader = std::io::Cursor::new(format!("{{\"result\":\"{secret}\"}}\n"));
+        let error = read_json_line::<SuccessResponse>(&mut reader).unwrap_err();
+        assert!(!format!("{error:?} {error}").contains(secret));
+        let error = parse_response_value(serde_json::json!({"result":{"type":secret,"body":secret}})).unwrap_err();
+        assert!(!format!("{error:?} {error}").contains(secret));
+    }
 
     #[test]
     fn local_session_target_resolves_named_session_socket() {

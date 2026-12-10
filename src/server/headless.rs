@@ -345,7 +345,7 @@ impl HeadlessServer {
         let server_keybindings = app_keybindings(&app);
         let headless_size = app.state.headless_size;
         let (server_config_diagnostic, server_config_diagnostic_without_keybindings) =
-            server_config_diagnostic_summaries(config_diagnostics);
+            server_diagnostics_with_recovery(config_diagnostics, app.session_recovery_diagnostic.as_deref());
         #[cfg(not(unix))]
         let _ = api_tx;
         Ok(Self {
@@ -873,7 +873,7 @@ impl HeadlessServer {
         self.server_keybindings = app_keybindings(&self.app);
         self.headless_size = self.app.state.headless_size;
         let (server_config_diagnostic, server_config_diagnostic_without_keybindings) =
-            server_config_diagnostic_summaries(&report.diagnostics);
+            server_diagnostics_with_recovery(&report.diagnostics, self.app.session_recovery_diagnostic.as_deref());
         self.server_config_diagnostic = server_config_diagnostic;
         self.server_config_diagnostic_without_keybindings =
             server_config_diagnostic_without_keybindings;
@@ -2008,6 +2008,7 @@ impl HeadlessServer {
                     }
                 };
                 connection.shell_location = Some(location);
+                connection.shell_command_keys = std::sync::Arc::new(crate::server::client_shell::command_change_keys(&self.app));
                 connection.shell_snapshot = Some(seed_snapshot);
                 connection.shell_agent_completions = Some(completion_projection);
                 connection.shell_agent_view = agent_view;
@@ -3279,6 +3280,9 @@ impl HeadlessServer {
         }
         let mut changed = false;
 
+        if self.app.mailbox_deadline.is_some_and(|deadline| now >= deadline) {
+            self.app.sweep_mailbox(now);
+        }
         // No resize polling needed — server has no terminal.
         // Client resize messages drive size changes instead.
 
@@ -3288,7 +3292,7 @@ impl HeadlessServer {
             .is_some_and(|deadline| now >= deadline)
         {
             self.app.config_diagnostic_deadline = None;
-            self.app.state.config_diagnostic = None;
+            self.app.state.config_diagnostic = self.app.session_recovery_diagnostic.clone();
             changed = true;
         }
 
@@ -3456,6 +3460,14 @@ fn sanitize_notification_text(value: &str, max_chars: usize) -> Option<String> {
     }
     let sanitized = sanitized.trim().to_string();
     (!sanitized.is_empty()).then_some(sanitized)
+}
+
+fn server_diagnostics_with_recovery(diagnostics: &[String], recovery: Option<&str>) -> (Option<String>, Option<String>) {
+    let (all, without_keys) = server_config_diagnostic_summaries(diagnostics);
+    (
+        crate::app::with_recovery_diagnostic(all, recovery),
+        crate::app::with_recovery_diagnostic(without_keys, recovery),
+    )
 }
 
 fn server_config_diagnostic_summaries(diagnostics: &[String]) -> (Option<String>, Option<String>) {

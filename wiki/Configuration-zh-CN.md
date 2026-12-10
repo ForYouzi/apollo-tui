@@ -29,43 +29,58 @@ bold = true
 
 Apollo 的桌面侧栏展开时默认为 40 列，可在 18–48 列之间调整。可在 `[ui]` 中用 `sidebar_width`、`sidebar_min_width` 和 `sidebar_max_width` 覆盖这些值。已保存的手动宽度优先；按 `prefix+Ctrl+Home` 可恢复配置的宽度。
 
+全新安装使用可移植的 dot-configs 设置：Ctrl+Q 前缀、Gruvbox 配色、底部标签栏、无窗格外边框或间隙，以及折叠隐藏的侧栏。已有设置会覆盖这些默认值，部分配置也一样。`apollo --default-config` 只打印内置设置，不修改文件。命令面板为 `prefix+p`，智能体重命名为 `prefix+a`，智能体切换为 `prefix+Up/Down`，标签页切换为 `prefix+Left/Right`。
+
+省略 `[theme]` 或将其留空时，使用 `name = "gruvbox"`、`auto_switch = false` 和参考配置中的自定义配色。未显式设置 `name` 且关闭自动切换时，部分 `[theme.custom]` 只覆盖列出的颜色；省略的颜色保留内置自定义配色。空的自定义表会保留全部内置颜色。将颜色设为 `"reset"` 可使用宿主终端的默认颜色。
+
+显式设置 `name`（包括 `"gruvbox"`）时，使用该内置主题自己的颜色，除非同时提供 `[theme.custom]`。设置 `auto_switch = true` 也会停用内置自定义配色，即使没有显式设置主题名，以免深色配色覆盖浅色主题。在这两种情况下，只有列出的自定义颜色会覆盖所选基础主题。Apollo 的标签页和胶囊标签颜色由独立的 `[apollo.ui]` 设置控制。
+
 ## 键
 
 | 键 | 取值 | 默认值 |
 | --- | --- | --- |
 | `sidebar_side` | 桌面侧边栏的位置：`"right"` 或 `"left"`。无效值会触发警告并回退到右侧。 | `"right"` |
-| `host_hyperlinks` | `"without_mouse_capture"` 只在鼠标捕获关闭时把链接发给终端；`"always"` 在开着鼠标捕获时也发送 | `"without_mouse_capture"` |
+| `host_hyperlinks` | `"without_mouse_capture"` 只在鼠标捕获关闭时把链接发给终端；`"always"` 在开着鼠标捕获时也发送 | `"always"` |
 | `rename_agent_key` | 为智能体重命名的前缀快捷键。空字符串只禁用快捷键；无效组合会触发警告并回退到默认值。已占用的快捷键和命令面板快捷键优先。 | `"prefix+a"` |
 | `command_palette_key` | 命令面板的前缀快捷键。空字符串会禁用它；无效的快捷键会触发警告并回退到默认值。 | `"prefix+p"` |
-| `link_detect` | `"off"`、`"urls"`，或 `"urls_and_paths"`（网址以及本机上存在的文件路径） | `"off"` |
-| `host_cwd` | `"off"`，或 `"osc7"`：报告聚焦的本地窗格的目录（macOS 和 Linux） | `"off"` |
-| `tab_label` | 模板，可用 `{number}`、`{icon}`、`{name}`、`{zoom}` 和 `{status}`；不设置时显示自动名称、位置和放大标记 | — |
+| `link_detect` | `"off"`、`"urls"`，或 `"urls_and_paths"`（网址以及本机上存在的文件路径） | `"urls_and_paths"` |
+| `host_cwd` | `"off"`，或 `"osc7"`：报告聚焦的本地窗格的目录（macOS 和 Linux） | `"osc7"` |
+| `tab_label` | 模板，可用 `{number}`、`{icon}`、`{name}`、`{zoom}` 和 `{status}` | `" {icon} {name}{zoom} "` |
 | `tab_zoom_text` | 标签页被放大时 `{zoom}` 展开成的文本 | `" ZOOM"` |
-| `tab_caps` | 两个字符串：画在每个标签页左右两侧的端帽 | — |
+| `tab_caps` | 两个字符串：画在每个标签页左右两侧的端帽 | `["", ""]` |
 | `tab_separator` | 标签页之间的文本 | `" "` |
-| `tab_bar_new_tab_button` | 显示 `+` 新建标签页按钮 | `true` |
-| `tab_icons` | CLI 类型到图标的表，也覆盖笔记中该 CLI 的图标（空字符串表示隐藏）。`default` 用于没有已知智能体的标签页 | — |
-| `tab_style` | `active`、`inactive`、`activity` 和 `bell` 四个表；见标签页样式 | — |
-| `tab_bar_left` | 画在标签页左侧的胶囊标签；见胶囊标签 | — |
-| `tab_bar_right` | 画在标签页右侧的胶囊标签；设置后会取代服务器右侧的状态段 | — |
+| `tab_bar_new_tab_button` | 显示 `+` 新建标签页按钮 | `false` |
+| `tab_icons` | CLI 类型到图标的表，也覆盖笔记中该 CLI 的图标（空字符串表示隐藏）。`default` 用于没有已知智能体的标签页 | `claude = ""`、`copilot = ""`、`default = ""` |
+| `tab_style` | `active`、`inactive`、`activity` 和 `bell` 四个表；见标签页样式 | 下表中的颜色 |
+| `tab_bar_left` | 画在标签页左侧的胶囊标签；见胶囊标签 | 一个带样式的 `session` 胶囊标签 |
+| `tab_bar_right` | 画在标签页右侧的胶囊标签，取代服务器右侧的状态段 | 带样式的 `prefix` 和 `datetime` 胶囊标签 |
 
-标签模板的占位符见[用法](Usage-zh-CN#标签页)，链接见[用法](Usage-zh-CN#链接)。
+标签模板的占位符见[用法](Usage-zh-CN#标签页)，链接见[用法](Usage-zh-CN#链接)。默认端帽和图标需要字体包含对应字形。设置 `tab_caps = ["", ""]` 可移除端帽。提供 `tab_icons` 表时，会替换默认映射；将图标字符串设为空可隐藏对应图标。
 
 ## 标签页样式
 
-`[apollo.ui.tab_style.active]`、`inactive`、`activity` 和 `bell` 每个都接受这些键：
+`[apollo.ui.tab_style.active]`、`inactive`、`activity` 和 `bell` 都接受 `fg`（文字颜色）、`bg`（背景颜色）和 `bold`（`true` 或 `false`）。省略的表和字段使用以下默认值：
 
-| 键 | 取值 | 默认值 |
-| --- | --- | --- |
-| `fg` | 文字颜色 | — |
-| `bg` | 背景颜色 | — |
-| `bold` | `true` 或 `false` | — |
+| 表 | `fg` | `bg` | `bold` |
+| --- | --- | --- | --- |
+| `active` | `"#141617"` | `"#83a598"` | `true` |
+| `inactive` | `"#928374"` | `"#141617"` | 未设置 |
+| `activity` | `"#fb4934"` | `"#141617"` | `true` |
+| `bell` | `"#141617"` | `"#fb4934"` | `true` |
 
-聚焦的标签页使用 `active`。其他标签页使用 `inactive`，其智能体被阻塞时再叠加 `bell`，工作中时叠加 `activity`。未设置的键沿用下一层的设置。Apollo 的非活动标签页默认使用主题的 teal 色，显式指定的颜色优先。`{status}` 标记在被阻塞时使用 `bell` 的 `bg`，工作中时使用 `activity` 的 `fg`；不设置时分别为红色和黄色。
+聚焦的标签页使用 `active`。其他标签页使用 `inactive`，其智能体被阻塞时再叠加 `bell`，工作中时叠加 `activity`。部分样式表只修改列出的字段。例如，只设置 `active.fg` 会保留默认的蓝色背景和粗体文字。使用 `bold = false` 可关闭粗体，使用 `fg = "reset"` 或 `bg = "reset"` 可采用宿主终端的默认颜色。`{status}` 标记在被阻塞时使用 `bell` 的 `bg`，工作中时使用 `activity` 的 `fg`。两者默认均为 `#fb4934`。
 
 ## 胶囊标签
 
-`tab_bar_left` 和 `tab_bar_right` 是胶囊标签的列表。每个胶囊标签接受这些键：
+`tab_bar_left` 和 `tab_bar_right` 是胶囊标签的列表。提供列表时，会替换该侧的默认值；`[]` 移除该侧的胶囊标签。两个右侧列表都未设置时，Apollo 显示下表中的默认客户端胶囊标签。如果显式设置了 `[ui].tab_bar_right`，但省略 `[apollo.ui].tab_bar_right`，则显示服务器的状态段，空列表也会生效。两个列表都显式设置时，Apollo 列表优先；`[]` 会隐藏右侧内容，而不是恢复服务器的状态段。这些规则适用于启动和重载。
+
+| 位置 | 类型 | 文字或格式 | `fg` | `bg` | `bold` | `pad` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 左侧 | `session` | 主机名 | `"#141617"` | `"#fabd2f"` | `true` | `1` |
+| 右侧第一个 | `prefix` | `text = "PREFIX"` | `"#d5c4a1"` | `"#141617"` | 未设置 | `0` |
+| 右侧第二个 | `datetime` | `format = "%H:%M"` | `"#d5c4a1"` | `"#141617"` | 未设置 | `1` |
+
+自定义胶囊标签接受以下键。下表的字段默认值适用于新定义的胶囊标签，不是上面的内置列表：
 
 | 键 | 取值 | 默认值 |
 | --- | --- | --- |
@@ -89,4 +104,4 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–48 列之间调整
 
 ## 参考配置
 
-[tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml) 是 README 截图所用的完整配置，设置了每个 `[apollo.ui]` 表。
+[tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml) 记录了 Apollo 内置默认值和 README 截图使用的可移植 dot-configs 设置，包括自定义配色、快捷键和 `[apollo.ui]` 表。测试会将其与启动和重载时的默认值比较。

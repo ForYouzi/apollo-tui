@@ -1,5 +1,5 @@
-# The apollo TUI config dot-configs install.sh generates (apollo_tui_generate)
-# from its Apollo theme, byte for byte below this header. apollo tab tests use it.
+# Portable Apollo config from dot-configs at 87a54dc.
+# Values below match config/apollo/config.toml at that commit.
 onboarding = false
 
 [ui]
@@ -21,7 +21,9 @@ split_horizontal = "prefix+minus"
 copy_mode = ["prefix+v", "prefix+["]
 rename_tab = ["prefix+n", "prefix+,"]
 next_tab = "prefix+right"
-previous_tab = ["prefix+left", "prefix+p"]
+previous_tab = ["prefix+left"]
+next_agent = "prefix+down"
+previous_agent = ["prefix+up"]
 last_pane = ["prefix+tab", "prefix+;"]
 cycle_pane_next = "prefix+o"
 open_notification_target = "prefix+shift+o"
@@ -65,14 +67,14 @@ blue = "#83a598"
 teal = "#8ec07c"
 
 [apollo.ui]
-command_palette_key = "prefix+p"
-sidebar_side = "right"
-rename_agent_key = "prefix+a"
 host_hyperlinks = "always"
+host_cwd = "osc7"
 link_detect = "urls_and_paths"
+command_palette_key = "prefix+p"
+rename_agent_key = "prefix+a"
 tab_label = " {icon} {name}{zoom} "
 tab_zoom_text = " ZOOM"
-tab_caps = ["\ue0ba", "\ue0bc"]
+tab_caps = ["", ""]
 tab_separator = " "
 tab_bar_new_tab_button = false
 tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
@@ -89,8 +91,8 @@ bg = "#83a598"
 bold = true
 
 [apollo.ui.tab_style.inactive]
-fg = "#8ec07c"
-bg = "#1d2021"
+fg = "#928374"
+bg = "#141617"
 
 [apollo.ui.tab_style.activity]
 fg = "#fb4934"

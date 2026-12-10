@@ -206,6 +206,55 @@ cli_params! {
     }
 }
 
+/// A current recipient identity; display names are deliberately excluded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentIdentity {
+    pub server_id: String,
+    pub terminal_id: String,
+    pub incarnation: u64,
+    pub agent: String,
+    pub session_kind: crate::agent_resume::AgentSessionRefKind,
+    pub session_value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentValidateParams {
+    pub identity: AgentIdentity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentReportSessionNameParams {
+    pub identity: AgentIdentity,
+    pub seq: u64,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentDetails {
+    #[serde(default)]
+    pub native_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalCommandStatus { Running, Last, Unavailable }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TerminalCommandInfo {
+    pub state: TerminalCommandStatus,
+    pub executable: Option<String>,
+    pub elapsed_ms: u64,
+}
+
+/// Atomic workspace discovery, separate from the frozen unfiltered method.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentListScopedParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_pane_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentInfo {
     pub terminal_id: String,
@@ -231,6 +280,10 @@ pub struct AgentInfo {
     pub tokens: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<AgentSessionInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_session_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<AgentIdentity>,
     pub workspace_id: String,
     pub tab_id: String,
     pub pane_id: String,
@@ -280,6 +333,8 @@ pub struct DetachedAgentInfo {
     pub origin_pane_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<AgentSessionInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_session_name: Option<String>,
     pub detached_at_unix_ms: u64,
 }
 

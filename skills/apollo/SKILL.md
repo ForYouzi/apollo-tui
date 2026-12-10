@@ -54,7 +54,7 @@ Choose the primitive that matches the job:
 
 A pane exists whether or not it contains an agent. `agent start` requires an existing available shell pane and never creates, splits, or moves layout. Use pane commands for ordinary processes. Use agent commands when Apollo must validate agent identity or interpret `idle`, `working`, `blocked`, `done`, and `unknown` lifecycle states.
 
-Agent commands accept either a unique live agent name or the pane ID currently hosting that agent. They do not accept terminal IDs or bare agent-kind labels. Names must match `[a-z][a-z0-9_-]{0,31}` and be unique among live agents. A name follows the current pane occupant and is cleared when that agent exits, is released, or is replaced. Suspending an agent with Ctrl+Z and running a non-agent command preserves its identity while the exact process remains alive. This does not preserve the original identity across another recognized agent taking over. A retained identity does not mean the agent is in the foreground; inspect the pane before sending input.
+Agent commands accept either a unique live agent name or the pane ID currently hosting that agent. They do not accept terminal IDs or bare agent-kind labels. Apollo custom names are exact, case-sensitive, nonblank single lines of at most 1024 UTF-8 bytes; spaces, punctuation and Unicode are allowed, but control characters and pane IDs are not. Names must be unique among live named agents. A name follows the current pane occupant and is cleared when that agent exits, is released, or is replaced. Suspending an agent with Ctrl+Z and running a non-agent command preserves its identity while the exact process remains alive. This does not preserve the original identity across another recognized agent taking over. A retained identity does not mean the agent is in the foreground; inspect the pane before sending input.
 
 `idle` and `done` normally indicate the agent is ready for input; neither guarantees that an unfamiliar approval dialog was recognized or that a retained agent is in the foreground. The CLI/API uses the server's seen state to distinguish them; explicit focus commands mark the target seen, while reads do not. Each TUI client tracks viewed completions independently, so its Done badge can differ from the CLI or another client's badge. Antigravity and Grok can be idle while background tasks or subagents keep running, so a settled-state wait is not proof those jobs have finished. `blocked` means Apollo recognized an approval or question UI. `unknown` means an agent is present but Apollo cannot classify it confidently; it does not prove completion.
 
@@ -83,8 +83,10 @@ apollo workspace list
 apollo tab list --workspace "$APOLLO_WORKSPACE_ID"
 apollo pane current --current
 apollo pane list --workspace "$APOLLO_WORKSPACE_ID"
-apollo agent list
+apollo agent list --current
 ```
+
+For “list agents in this workspace,” always use `agent list --current`, or `agent list --workspace <verified-workspace-id>` for an explicit scope. Never substitute a global native harness session list. A missing caller context or unsupported server is an error, not permission to fall back to all agents. With no scope flags, `agent list` intentionally lists the whole selected server. Apollo custom names are the primary agent names; native session names are separate optional metadata.
 
 Creation responses expose the IDs to use next. `workspace create` returns `.result.workspace`, `.result.tab`, and `.result.root_pane`. `tab create` returns `.result.tab` and `.result.root_pane`. `pane split` returns the new pane as `.result.pane`.
 

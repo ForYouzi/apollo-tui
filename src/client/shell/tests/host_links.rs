@@ -47,7 +47,7 @@ fn sized_surface(lines: &[&str], width: u16, height: u16) -> PaneSurfaceFrame {
 }
 
 fn client(first: &str, link_detect: LinkDetectConfig, capture: bool) -> ClientState {
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     shell.set_snapshot(Box::new(snapshot()));
     shell.set_pane_surface(wide_surface(first));
     let mut client = ClientState::test_new();
@@ -58,6 +58,8 @@ fn client(first: &str, link_detect: LinkDetectConfig, capture: bool) -> ClientSt
         &mut client,
         &ApolloUiConfig {
             link_detect,
+            host_hyperlinks: HostHyperlinksConfig::WithoutMouseCapture,
+            host_cwd: crate::config::HostCwdConfig::Off,
             ..Default::default()
         },
         true,
@@ -266,7 +268,7 @@ fn text_under_an_overlay_is_not_linked() {
 /// ignore `[apollo.ui]` entirely, so it sends no host OSC 8 under capture.
 #[test]
 fn only_the_apollo_bin_applies_apollo_ui() {
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     shell.set_snapshot(Box::new(snapshot()));
     let mut surface = wide_surface(&format!("{URL} plain"));
     surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
@@ -495,7 +497,7 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
 
     let mut off = client("hello", LinkDetectConfig::Off, false);
     with_server(&mut off);
-    assert_eq!(osc7(&round(&mut off)), 0, "off by default");
+    assert_eq!(osc7(&round(&mut off)), 0, "explicit off emits no OSC 7");
 
     let mut on = client("hello", LinkDetectConfig::Off, false);
     with_server(&mut on);

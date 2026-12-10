@@ -1228,6 +1228,58 @@
     },
     "request": {
       "$defs": {
+        "AgentIdentity": {
+          "description": "A current recipient identity; display names are deliberately excluded.",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "incarnation": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "server_id": {
+              "type": "string"
+            },
+            "session_kind": {
+              "$ref": "#/schemas/request/$defs/AgentSessionRefKind"
+            },
+            "session_value": {
+              "type": "string"
+            },
+            "terminal_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "server_id",
+            "terminal_id",
+            "incarnation",
+            "agent",
+            "session_kind",
+            "session_value"
+          ],
+          "type": "object"
+        },
+        "AgentListScopedParams": {
+          "description": "Atomic workspace discovery, separate from the frozen unfiltered method.",
+          "properties": {
+            "caller_pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workspace_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "AgentPromptParams": {
           "properties": {
             "target": {
@@ -1363,6 +1415,29 @@
           ],
           "type": "object"
         },
+        "AgentReportSessionNameParams": {
+          "properties": {
+            "identity": {
+              "$ref": "#/schemas/request/$defs/AgentIdentity"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "seq": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "identity",
+            "seq"
+          ],
+          "type": "object"
+        },
         "AgentSendKeysParams": {
           "properties": {
             "keys": {
@@ -1380,6 +1455,13 @@
             "keys"
           ],
           "type": "object"
+        },
+        "AgentSessionRefKind": {
+          "enum": [
+            "id",
+            "path"
+          ],
+          "type": "string"
         },
         "AgentStartParams": {
           "properties": {
@@ -1433,6 +1515,17 @@
           },
           "required": [
             "target"
+          ],
+          "type": "object"
+        },
+        "AgentValidateParams": {
+          "properties": {
+            "identity": {
+              "$ref": "#/schemas/request/$defs/AgentIdentity"
+            }
+          },
+          "required": [
+            "identity"
           ],
           "type": "object"
         },
@@ -4418,6 +4511,138 @@
           ],
           "type": "object"
         },
+        "TeamAck": {
+          "properties": {
+            "credential": {
+              "type": "string"
+            },
+            "message_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "credential",
+            "message_id"
+          ],
+          "type": "object"
+        },
+        "TeamEnroll": {
+          "properties": {
+            "alias": {
+              "type": "string"
+            },
+            "expected_identity": {
+              "$ref": "#/schemas/request/$defs/AgentIdentity"
+            },
+            "team": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "team",
+            "alias",
+            "expected_identity"
+          ],
+          "type": "object"
+        },
+        "TeamPoll": {
+          "properties": {
+            "credential": {
+              "type": "string"
+            },
+            "limit": {
+              "format": "uint",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "credential"
+          ],
+          "type": "object"
+        },
+        "TeamRevoke": {
+          "properties": {
+            "member_id": {
+              "type": "string"
+            },
+            "team": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "team",
+            "member_id"
+          ],
+          "type": "object"
+        },
+        "TeamSend": {
+          "properties": {
+            "body": {
+              "type": "string"
+            },
+            "credential": {
+              "type": "string"
+            },
+            "expected_identity": {
+              "$ref": "#/schemas/request/$defs/AgentIdentity"
+            },
+            "idempotency_key": {
+              "type": "string"
+            },
+            "to": {
+              "description": "Absent only for a retry of an existing idempotency key.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ttl_seconds": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "credential",
+            "expected_identity",
+            "idempotency_key",
+            "body"
+          ],
+          "type": "object"
+        },
+        "TeamSendLookup": {
+          "properties": {
+            "credential": {
+              "type": "string"
+            },
+            "idempotency_key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "credential",
+            "idempotency_key"
+          ],
+          "type": "object"
+        },
+        "TeamTarget": {
+          "properties": {
+            "team": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "team"
+          ],
+          "type": "object"
+        },
         "ToastApolloPosition": {
           "enum": [
             "top-left",
@@ -6437,6 +6662,214 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.list_scoped",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentListScopedParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.resolve",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.validate",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentValidateParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.report_session_name",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentReportSessionNameParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "team.create",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TeamTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "team.members",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TeamTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "team.enroll",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TeamEnroll"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "team.revoke",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TeamRevoke"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "team.delete",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TeamTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "team.send.lookup",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TeamSendLookup"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "team.send",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TeamSend"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "team.poll",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TeamPoll"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "team.ack",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TeamAck"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -6665,6 +7098,40 @@
     },
     "success_response": {
       "$defs": {
+        "AgentIdentity": {
+          "description": "A current recipient identity; display names are deliberately excluded.",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "incarnation": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "server_id": {
+              "type": "string"
+            },
+            "session_kind": {
+              "$ref": "#/schemas/success_response/$defs/AgentSessionRefKind"
+            },
+            "session_value": {
+              "type": "string"
+            },
+            "terminal_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "server_id",
+            "terminal_id",
+            "incarnation",
+            "agent",
+            "session_kind",
+            "session_value"
+          ],
+          "type": "object"
+        },
         "AgentInfo": {
           "properties": {
             "agent": {
@@ -6716,6 +7183,16 @@
                 "null"
               ]
             },
+            "identity": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/AgentIdentity"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "interactive_ready": {
               "type": "boolean"
             },
@@ -6723,6 +7200,12 @@
               "type": "boolean"
             },
             "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "native_session_name": {
               "type": [
                 "string",
                 "null"
@@ -6953,6 +7436,12 @@
               ]
             },
             "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "native_session_name": {
               "type": [
                 "string",
                 "null"
@@ -7975,6 +8464,59 @@
               "type": "object"
             }
           ]
+        },
+        "MemberInfo": {
+          "properties": {
+            "current_alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "identity": {
+              "$ref": "#/schemas/success_response/$defs/AgentIdentity"
+            },
+            "member_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "member_id",
+            "identity"
+          ],
+          "type": "object"
+        },
+        "MessageReceipt": {
+          "properties": {
+            "message_id": {
+              "type": "string"
+            },
+            "recipient_identity": {
+              "$ref": "#/schemas/success_response/$defs/AgentIdentity"
+            },
+            "recipient_member_id": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/schemas/success_response/$defs/MessageStatus"
+            }
+          },
+          "required": [
+            "message_id",
+            "recipient_member_id",
+            "recipient_identity",
+            "status"
+          ],
+          "type": "object"
+        },
+        "MessageStatus": {
+          "enum": [
+            "queued",
+            "acked",
+            "expired",
+            "revoked"
+          ],
+          "type": "string"
         },
         "NotificationShowReason": {
           "enum": [
@@ -9336,6 +9878,37 @@
           ],
           "type": "string"
         },
+        "PolledMessage": {
+          "properties": {
+            "body": {
+              "type": "string"
+            },
+            "message_id": {
+              "type": "string"
+            },
+            "remaining_ttl_secs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sender_alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sender_identity": {
+              "$ref": "#/schemas/success_response/$defs/AgentIdentity"
+            }
+          },
+          "required": [
+            "message_id",
+            "sender_identity",
+            "body",
+            "remaining_ttl_secs"
+          ],
+          "type": "object"
+        },
         "PopupSize": {
           "oneOf": [
             {
@@ -10656,6 +11229,108 @@
               },
               "required": [
                 "type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "identity": {
+                  "$ref": "#/schemas/success_response/$defs/AgentIdentity"
+                },
+                "native_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "const": "agent_resolved",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "identity"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "members": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/MemberInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "team_members",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "members"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "credential": {
+                  "type": "string"
+                },
+                "expires_in_seconds": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "member": {
+                  "$ref": "#/schemas/success_response/$defs/MemberInfo"
+                },
+                "type": {
+                  "const": "team_member_enrolled",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "member",
+                "credential",
+                "expires_in_seconds"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "receipt": {
+                  "$ref": "#/schemas/success_response/$defs/MessageReceipt"
+                },
+                "type": {
+                  "const": "team_message",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "receipt"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "messages": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PolledMessage"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "team_messages",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "messages"
               ],
               "type": "object"
             }

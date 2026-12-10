@@ -56,10 +56,9 @@ pub(crate) fn canonical_theme_name(name: &str) -> Option<&'static str> {
 /// accent = "#f5c2e7"
 /// red = "#ff6188"
 /// ```
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone)]
 pub struct ThemeConfig {
-    /// Built-in theme name. Default: "catppuccin".
+    /// Built-in theme name. Default: "gruvbox".
     pub name: Option<String>,
     /// Follow host terminal light/dark appearance and switch between theme names.
     pub auto_switch: bool,
@@ -69,6 +68,73 @@ pub struct ThemeConfig {
     pub light_name: Option<String>,
     /// Custom overrides — applied on top of the selected base theme.
     pub custom: Option<CustomThemeColors>,
+}
+
+impl<'de> Deserialize<'de> for ThemeConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct ThemeOverrides {
+            name: Option<String>,
+            auto_switch: bool,
+            dark_name: Option<String>,
+            light_name: Option<String>,
+            custom: Option<CustomThemeColors>,
+        }
+
+        let overrides = ThemeOverrides::deserialize(deserializer)?;
+        let defaults = Self::default();
+        // Explicit themes and automatic light/dark switching use their built-in
+        // colors. Otherwise partial custom colors overlay the shipped palette.
+        let custom = if overrides.name.is_some() || overrides.auto_switch {
+            overrides.custom
+        } else {
+            match (overrides.custom, defaults.custom) {
+                (Some(custom), Some(defaults)) => Some(custom.with_defaults(defaults)),
+                (custom, defaults) => custom.or(defaults),
+            }
+        };
+        Ok(Self {
+            name: overrides.name.or(defaults.name),
+            auto_switch: overrides.auto_switch,
+            dark_name: overrides.dark_name,
+            light_name: overrides.light_name,
+            custom,
+        })
+    }
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self {
+            name: Some("gruvbox".into()),
+            auto_switch: false,
+            dark_name: None,
+            light_name: None,
+            custom: Some(CustomThemeColors {
+                accent: Some("#fabd2f".into()),
+                panel_bg: Some("#141617".into()),
+                sidebar_bg: Some("#141617".into()),
+                active_row_bg: Some("#1d2021".into()),
+                selection_bg: Some("#3c3836".into()),
+                surface0: Some("#3c3836".into()),
+                surface1: Some("#32302f".into()),
+                surface_dim: Some("#1d2021".into()),
+                overlay0: Some("#928374".into()),
+                overlay1: Some("#d5c4a1".into()),
+                text: Some("#cfbc97".into()),
+                subtext0: Some("#d5c4a1".into()),
+                mauve: Some("#d3869b".into()),
+                green: Some("#b8bb26".into()),
+                yellow: Some("#fabd2f".into()),
+                peach: Some("#fabd2f".into()),
+                red: Some("#fb4934".into()),
+                blue: Some("#83a598".into()),
+                teal: Some("#8ec07c".into()),
+                ..CustomThemeColors::default()
+            }),
+        }
+    }
 }
 
 impl ThemeConfig {
@@ -123,6 +189,34 @@ pub struct CustomThemeColors {
     pub light: Option<ModeThemeColors>,
     /// Overrides applied when `auto_switch` selects a dark appearance.
     pub dark: Option<ModeThemeColors>,
+}
+
+impl CustomThemeColors {
+    fn with_defaults(self, defaults: Self) -> Self {
+        Self {
+            accent: self.accent.or(defaults.accent),
+            panel_bg: self.panel_bg.or(defaults.panel_bg),
+            sidebar_bg: self.sidebar_bg.or(defaults.sidebar_bg),
+            active_row_bg: self.active_row_bg.or(defaults.active_row_bg),
+            selection_bg: self.selection_bg.or(defaults.selection_bg),
+            surface0: self.surface0.or(defaults.surface0),
+            surface1: self.surface1.or(defaults.surface1),
+            surface_dim: self.surface_dim.or(defaults.surface_dim),
+            overlay0: self.overlay0.or(defaults.overlay0),
+            overlay1: self.overlay1.or(defaults.overlay1),
+            text: self.text.or(defaults.text),
+            subtext0: self.subtext0.or(defaults.subtext0),
+            mauve: self.mauve.or(defaults.mauve),
+            green: self.green.or(defaults.green),
+            yellow: self.yellow.or(defaults.yellow),
+            red: self.red.or(defaults.red),
+            blue: self.blue.or(defaults.blue),
+            teal: self.teal.or(defaults.teal),
+            peach: self.peach.or(defaults.peach),
+            light: self.light.or(defaults.light),
+            dark: self.dark.or(defaults.dark),
+        }
+    }
 }
 
 /// Per-token color overrides for one auto-switch appearance.
@@ -494,10 +588,13 @@ active_row_bg = "#131415"
     #[test]
     fn theme_defaults_when_missing() {
         let config: Config = toml::from_str("").unwrap();
-        assert!(config.theme.name.is_none());
+        assert_eq!(config.theme.name.as_deref(), Some("gruvbox"));
         assert!(!config.theme.auto_switch);
         assert!(config.theme.dark_name.is_none());
         assert!(config.theme.light_name.is_none());
-        assert!(config.theme.custom.is_none());
+        assert_eq!(
+            config.theme.custom.as_ref().unwrap().accent.as_deref(),
+            Some("#fabd2f")
+        );
     }
 }

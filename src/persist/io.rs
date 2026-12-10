@@ -91,44 +91,104 @@ pub fn clear_history() {
     }
 }
 
+/// Loading a recovery copy does not mean the primary was accepted for replacement.
+#[derive(Default)]
+pub(crate) struct SessionLoad {
+    pub(crate) snapshot: Option<SessionSnapshot>,
+    pub(crate) protect_unloaded: bool,
+    pub(crate) writes_blocked: bool,
+    pub(crate) diagnostic: Option<String>,
+}
+
+#[cfg(test)]
 pub fn load() -> Option<SessionSnapshot> {
+    load_with_provenance().snapshot
+}
+
+pub(crate) fn load_with_provenance() -> SessionLoad {
     let path = session_path();
-    let content = match std::fs::read_to_string(&path) {
-        Ok(content) => content,
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             tracing::info!(
                 event = "persist.restore", subsystem = "persist", outcome = "missing",
                 path = %path.display(), "session file is missing"
             );
-            return None;
+            // An intentional clear leaves recovery copies. Never resurrect them here.
+            return SessionLoad {
+                protect_unloaded: true,
+                ..SessionLoad::default()
+            };
         }
         Err(err) => {
             warn!(
                 event = "persist.restore", subsystem = "persist", outcome = "read_error",
-                path = %path.display(), err = %err, "failed to read session file"
+                path = %path.display(), err = %err, "failed to read session file; session writes disabled"
             );
-            return None;
+            return SessionLoad {
+                protect_unloaded: true,
+                writes_blocked: true,
+                diagnostic: Some(format!("Could not read saved session {}: {err}. Session saves are disabled until restart.", path.display())),
+                ..SessionLoad::default()
+            };
         }
     };
-    match parse_snapshot(&content) {
-        Ok(snapshot) => Some(snapshot),
-        Err(err) => {
-            if let Some(version) = snapshot_file_version(&content) {
-                if version > SNAPSHOT_VERSION {
-                    warn!(
-                        event = "persist.restore", subsystem = "persist", outcome = "unsupported_version",
-                        path = %path.display(), file_version = version, supported = SNAPSHOT_VERSION,
-                        "session file is from a newer apollo version, ignoring"
-                    );
-                    return None;
-                }
-            }
+    if let Ok(content) = std::str::from_utf8(&bytes) {
+        if snapshot_file_version(content).is_some_and(|version| version > SNAPSHOT_VERSION) {
             warn!(
-                event = "persist.restore", subsystem = "persist", outcome = "parse_error",
-                path = %path.display(), err = %err, "failed to parse session file, ignoring"
+                event = "persist.restore", subsystem = "persist", outcome = "unsupported_version",
+                path = %path.display(), supported = SNAPSHOT_VERSION,
+                "session file is from a newer apollo version; session writes disabled"
             );
-            None
+            return SessionLoad {
+                protect_unloaded: true,
+                writes_blocked: true,
+                diagnostic: Some(format!("Saved session {} needs a newer Apollo version. Recovery and session saves are disabled to prevent a downgrade.", path.display())),
+                ..SessionLoad::default()
+            };
         }
+        if let Ok(snapshot) = parse_snapshot(content) {
+            return SessionLoad {
+                snapshot: Some(snapshot),
+                ..SessionLoad::default()
+            };
+        }
+    }
+    let mut candidates = Vec::new();
+    for directory in ["session-snapshots", "session-backups"] {
+        let directory = path.with_file_name(directory);
+        match super::writer::recovery_files(&directory) {
+            Ok(files) => candidates.extend(files),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                warn!(event = "persist.restore", subsystem = "persist", outcome = "recovery_read_error", path = %directory.display(), err = %err, "cannot inspect session recovery directory")
+            }
+        }
+    }
+    candidates.sort();
+    for (_, candidate) in candidates.into_iter().rev() {
+        let Ok(content) = std::fs::read_to_string(&candidate) else {
+            continue;
+        };
+        let Ok(snapshot) = parse_snapshot(&content) else {
+            continue;
+        };
+        warn!(event = "persist.restore", subsystem = "persist", outcome = "recovered",
+            path = %path.display(), recovery_path = %candidate.display(),
+            "restored saved session from recovery copy; corrupt primary remains protected");
+        return SessionLoad {
+            snapshot: Some(snapshot),
+            protect_unloaded: true,
+            writes_blocked: false,
+            diagnostic: Some(format!("Recovered saved session from {} because {} is corrupt. The corrupt primary will be preserved before replacement.", candidate.display(), path.display())),
+        };
+    }
+    warn!(event = "persist.restore", subsystem = "persist", outcome = "parse_error",
+        path = %path.display(), "saved session is corrupt and no usable recovery copy was found");
+    SessionLoad {
+        protect_unloaded: true,
+        diagnostic: Some(format!("Saved session {} is corrupt; no usable recovery copy was found. The original will be preserved before replacement.", path.display())),
+        ..SessionLoad::default()
     }
 }
 
@@ -219,6 +279,170 @@ mod tests {
             }],
             detached_agents: std::collections::HashMap::new(),
         }
+    }
+
+    struct RecoveryFixture {
+        root: PathBuf,
+        previous_config: Option<std::ffi::OsString>,
+        previous_session: Option<std::ffi::OsString>,
+    }
+
+    impl RecoveryFixture {
+        fn new() -> Self {
+            let root = temp_session_path("restart63")
+                .parent()
+                .unwrap()
+                .to_path_buf();
+            std::fs::create_dir_all(&root).unwrap();
+            let previous_config = std::env::var_os("XDG_CONFIG_HOME");
+            let previous_session = std::env::var_os(crate::session::SESSION_ENV_VAR);
+            std::env::set_var("XDG_CONFIG_HOME", &root);
+            std::env::set_var(crate::session::SESSION_ENV_VAR, "restart63-current");
+            std::fs::create_dir_all(session_path().parent().unwrap()).unwrap();
+            Self {
+                root,
+                previous_config,
+                previous_session,
+            }
+        }
+
+        fn candidate(&self, directory: &str, timestamp: u128, selected: usize) -> PathBuf {
+            let path = session_path()
+                .with_file_name(directory)
+                .join(format!("session-{timestamp:039}-1-0.json"));
+            let mut snapshot = empty_snapshot();
+            snapshot.selected = selected;
+            save_to_path(&path, &snapshot).unwrap();
+            path
+        }
+    }
+
+    impl Drop for RecoveryFixture {
+        fn drop(&mut self) {
+            for (name, value) in [
+                ("XDG_CONFIG_HOME", self.previous_config.take()),
+                (
+                    crate::session::SESSION_ENV_VAR,
+                    self.previous_session.take(),
+                ),
+            ] {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn restart63_corrupt_and_invalid_utf8_primary_recover_newest_valid_candidate() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let fixture = RecoveryFixture::new();
+        fixture.candidate("session-snapshots", 10, 10);
+        let expected = fixture.candidate("session-backups", 20, 20);
+        let bad = fixture.candidate("session-snapshots", 30, 30);
+        std::fs::write(bad, b"invalid snapshot").unwrap();
+        let future = fixture.candidate("session-backups", 40, 40);
+        std::fs::write(
+            future,
+            br#"{"version":999,"workspaces":[],"active":null,"selected":40}"#,
+        )
+        .unwrap();
+        for original in [b"{broken json".as_slice(), b"invalid utf8 \xff".as_slice()] {
+            std::fs::write(session_path(), original).unwrap();
+            let recovered = load().expect("recover valid saved layout after primary corruption");
+            assert_eq!(recovered.selected, 20);
+            assert_eq!(
+                std::fs::read(session_path()).unwrap(),
+                original,
+                "load never replaces corrupt bytes"
+            );
+            assert!(expected.exists());
+        }
+    }
+
+    #[test]
+    fn restart63_recovery_orders_both_directories_by_timestamp_then_path() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let fixture = RecoveryFixture::new();
+        let backup = fixture.candidate("session-backups", 30, 1);
+        let snapshot = fixture.candidate("session-snapshots", 30, 2);
+        std::fs::write(session_path(), b"broken").unwrap();
+        let expected = if snapshot > backup { 2 } else { 1 };
+        assert_eq!(
+            load().expect("matching recovery candidates").selected,
+            expected
+        );
+        fixture.candidate("session-backups", 31, 3);
+        assert_eq!(
+            load().unwrap().selected,
+            3,
+            "timestamp outranks directory name"
+        );
+    }
+
+    #[test]
+    fn restart63_recovery_never_resurrects_clear_or_crosses_named_session() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let fixture = RecoveryFixture::new();
+        fixture.candidate("session-snapshots", 10, 10);
+        std::fs::write(session_path(), b"broken").unwrap();
+        assert_eq!(load().expect("current named session recovers").selected, 10);
+        std::fs::remove_file(session_path()).unwrap();
+        assert!(
+            load().is_none(),
+            "intentional clear must not resurrect backups"
+        );
+        std::env::set_var(crate::session::SESSION_ENV_VAR, "restart63-other");
+        std::fs::create_dir_all(session_path().parent().unwrap()).unwrap();
+        std::fs::write(session_path(), b"broken other session").unwrap();
+        assert!(
+            load().is_none(),
+            "another named session's backups are not candidates"
+        );
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+        std::fs::write(session_path(), b"broken default session").unwrap();
+        assert!(
+            load().is_none(),
+            "default session cannot recover from named-session backups"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart63_recovery_skips_symlink_files_directories_and_nonregular_candidates() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let fixture = RecoveryFixture::new();
+        fixture.candidate("session-backups", 10, 10);
+        let external = fixture.root.join("outside-candidate-directory");
+        std::fs::create_dir(&external).unwrap();
+        let mut other = empty_snapshot();
+        other.selected = 99;
+        let external_file = external.join(format!("session-{:039}-1-0.json", 99));
+        save_to_path(&external_file, &other).unwrap();
+        let linked = session_path()
+            .with_file_name("session-backups")
+            .join(format!("session-{:039}-1-0.json", 98));
+        std::os::unix::fs::symlink(&external_file, linked).unwrap();
+        std::fs::create_dir(
+            session_path()
+                .with_file_name("session-backups")
+                .join(format!("session-{:039}-1-0.json", 97)),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            &external,
+            session_path().with_file_name("session-snapshots"),
+        )
+        .unwrap();
+        std::fs::write(session_path(), b"broken").unwrap();
+        assert_eq!(
+            load()
+                .expect("regular local backup remains usable")
+                .selected,
+            10
+        );
     }
 
     #[test]

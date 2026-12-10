@@ -5,6 +5,7 @@ mod agents;
 mod env;
 mod integrations;
 mod layouts;
+mod mailbox;
 mod panes;
 pub(crate) mod plugins;
 pub(super) mod responses;
@@ -399,6 +400,7 @@ impl App {
             | AppEvent::HookAgentReleased { pane_id, .. } => Some(*pane_id),
             _ => None,
         };
+        let terminal_command_reported = matches!(ev, AppEvent::TerminalCommandObserved { .. });
         let terminal_cwd_reported = matches!(ev, AppEvent::TerminalCwdReported { .. });
         let previous_toast = self.state.toast.clone();
         let mut pane_updates = self.handle_terminal_alias_event(ev);
@@ -436,6 +438,10 @@ impl App {
         if let Some(pane_id) = detection_pane {
             self.sync_pane_detection_authority_with_ack(pane_id, detection_handled_at);
         }
+        if terminal_command_reported {
+            self.render_dirty.request_generic();
+            self.render_notify.notify_one();
+        }
         if terminal_cwd_reported {
             self.request_git_identity_refresh(Instant::now());
             self.render_dirty.request_generic();
@@ -466,6 +472,9 @@ impl App {
 
         self.sync_toast_deadline(previous_toast);
         self.shutdown_detached_terminal_runtimes();
+        if !self.mailbox.is_empty() {
+            self.sweep_mailbox(Instant::now());
+        }
         pane_updates.extend(worktree_restore_updates);
         pane_updates
     }
@@ -1185,7 +1194,16 @@ impl App {
             Method::TabDetachClose(params) => {
                 return self.handle_tab_detach_close(request.id, params);
             }
+            method @ (Method::TeamCreate(_) | Method::TeamMembers(_) | Method::TeamEnroll(_)
+                | Method::TeamRevoke(_) | Method::TeamDelete(_) | Method::TeamSendLookup(_)
+                | Method::TeamSend(_) | Method::TeamPoll(_) | Method::TeamAck(_)) => {
+                return self.handle_team_request(request.id, method);
+            }
             Method::AgentList(_) => return self.handle_agent_list(request.id),
+            Method::AgentListScoped(params) => return self.handle_agent_list_scoped(request.id, params),
+            Method::AgentResolve(params) => return self.handle_agent_resolve(request.id, params),
+            Method::AgentValidate(params) => return self.handle_agent_validate(request.id, params),
+            Method::AgentReportSessionName(params) => return self.handle_agent_report_session_name(request.id, params),
             Method::AgentGet(target) => return self.handle_agent_get(request.id, target),
             Method::AgentFocus(target) => return self.handle_agent_focus(request.id, target),
             Method::AgentRename(params) => return self.handle_agent_rename(request.id, params),

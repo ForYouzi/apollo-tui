@@ -177,6 +177,8 @@ pub(crate) struct ClientConnection {
     pub(crate) shell_location: Option<ClientShellLocation>,
     /// Last coherent shell replacement sent to this client.
     pub(crate) shell_snapshot: Option<crate::protocol::endpoint::EndpointSnapshot>,
+    /// Stable command identities paired with the last sent metadata sample.
+    pub(crate) shell_command_keys: std::sync::Arc<crate::server::client_shell::CommandChangeKeys>,
     pub(crate) shell_agent_completions: Option<crate::protocol::endpoint::EndpointAgentCompletions>,
     /// View policy paired with the last coherent shell replacement.
     pub(crate) shell_agent_view: Option<crate::api::schema::AgentViewSetParams>,
@@ -247,6 +249,7 @@ impl ClientConnection {
             staged_clipboard_files: Vec::new(),
             shell_location: None,
             shell_snapshot: None,
+            shell_command_keys: std::sync::Arc::default(),
             shell_agent_completions: None,
             shell_agent_view: None,
             shell_projection_revision: 0,
@@ -257,6 +260,19 @@ impl ClientConnection {
             shell_uses_endpoint_keybindings: false,
             writer,
         }
+    }
+
+    pub(crate) fn shell_metadata_changed(
+        &self,
+        candidate: &crate::protocol::endpoint::EndpointSnapshot,
+        command_keys: &crate::server::client_shell::CommandChangeKeys,
+    ) -> bool {
+        self.shell_command_keys.as_ref() != command_keys
+            || self.shell_snapshot.as_ref().is_none_or(|previous| {
+                !crate::server::client_shell::same_metadata_except_running_elapsed(
+                    previous, candidate,
+                )
+            })
     }
 
     pub(crate) fn request_repaint(&mut self) {

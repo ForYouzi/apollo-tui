@@ -77,7 +77,7 @@ fn local_navigation_highlight_stays_visible_with_terminal_theme() {
 
     for compact in [false, true] {
         for selection_bg in [Color::Reset, Color::Rgb(70, 63, 93)] {
-            let mut config = ClientShellConfig::from_config_for(&Config::default(), false);
+            let mut config = ClientShellConfig::from_config_for(&legacy_shell_config(), false);
             config.palette = Palette::terminal();
             config.palette.selection_bg = selection_bg;
             let expected_bg = if selection_bg == Color::Reset {
@@ -589,7 +589,7 @@ fn aggregate_navigation_reveals_overflow_and_preserves_order() {
 
 fn local_navigation_state(compact: bool) -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         false,
     ));
     state.config.palette = Palette::terminal();
@@ -873,7 +873,7 @@ fn directional_pane_focus_releases_an_accepted_workspace_highlight() {
 
 #[test]
 fn direct_agent_focus_repaints_when_releasing_a_workspace_highlight() {
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.keys.focus_agent = crate::config::BindingConfig::one("ctrl+alt+1");
     let mut projected = workspaces(3);
     projected.agents.push(agent("agent", AgentStatus::Idle, 1));
@@ -992,7 +992,7 @@ fn kitty_ctrl_bracket_leaves_navigation_like_esc() {
 
 #[test]
 fn configured_ctrl_bracket_navigate_binding_wins_over_cancel() {
-    let config: Config = toml::from_str("[keys]\nnavigate_workspace_down = \"ctrl+[\"\n").unwrap();
+    let config = legacy_shell_config_with("[keys]\nnavigate_workspace_down = \"ctrl+[\"\n");
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
     state.set_snapshot(Box::new(workspaces(3)));
     state.set_pane_surface(surface());

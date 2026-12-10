@@ -3,6 +3,71 @@ use ratatui::layout::Rect;
 use crate::app;
 use crate::protocol::{self, FrameData};
 
+pub(crate) type CommandChangeKeys =
+    std::collections::BTreeMap<String, crate::terminal::command::CommandChangeKey>;
+
+/// One state-only key map per render pass, shared by every attached client.
+pub(crate) fn command_change_keys(app: &app::App) -> CommandChangeKeys {
+    let mut keys = CommandChangeKeys::new();
+    for (workspace_index, workspace) in app.state.workspaces.iter().enumerate() {
+        for tab in &workspace.tabs {
+            for (pane_id, pane) in &tab.panes {
+                let Some(terminal) = app.state.terminals.get(&pane.attached_terminal_id) else {
+                    continue;
+                };
+                if terminal.is_agent_terminal() {
+                    continue;
+                }
+                if let Some(public_id) = app.public_pane_id(workspace_index, *pane_id) {
+                    keys.insert(public_id, terminal.command.change_key());
+                }
+            }
+        }
+    }
+    keys
+}
+
+/// Compare metadata without allocating or changing the fresh candidate's sample.
+/// Call only after stable command keys match, so same-name replacements still send.
+pub(super) fn same_metadata_except_running_elapsed(
+    previous: &protocol::endpoint::EndpointSnapshot,
+    candidate: &protocol::endpoint::EndpointSnapshot,
+) -> bool {
+    if previous.core != candidate.core {
+        return false;
+    }
+    match (&previous.session_facts, &candidate.session_facts) {
+        (None, None) => true,
+        (Some(previous), Some(candidate)) => {
+            // Destructure exhaustively so future facts cannot silently evade comparison.
+            let protocol::endpoint::SessionFacts {
+                hostname,
+                tab_focus,
+                detached_agents,
+                agent_details,
+                terminal_commands,
+            } = previous;
+            hostname == &candidate.hostname
+                && tab_focus == &candidate.tab_focus
+                && detached_agents == &candidate.detached_agents
+                && agent_details == &candidate.agent_details
+                && terminal_commands.len() == candidate.terminal_commands.len()
+                && terminal_commands
+                    .iter()
+                    .zip(&candidate.terminal_commands)
+                    .all(|((pane, previous), (candidate_pane, candidate))| {
+                        pane == candidate_pane
+                            && previous.state == candidate.state
+                            && previous.executable == candidate.executable
+                            && (previous.state
+                                == crate::api::schema::TerminalCommandStatus::Running
+                                || previous.elapsed_ms == candidate.elapsed_ms)
+                    })
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 pub(super) fn snapshot(
     app: &app::App,
@@ -27,6 +92,7 @@ pub(super) fn snapshot_with_completions(
     protocol::endpoint::EndpointAgentCompletions,
 ) {
     let snapshot = app.session_metadata_snapshot();
+    let command_sample_at = std::time::Instant::now();
     let session_facts = crate::brand::IS_APOLLO_SERVER.then(|| protocol::endpoint::SessionFacts {
         hostname: protocol::endpoint::local_hostname().map(str::to_owned),
         tab_focus: snapshot
@@ -35,6 +101,31 @@ pub(super) fn snapshot_with_completions(
             .map(|layout| (layout.tab_id, layout.focused_pane_id))
             .collect(),
         detached_agents: app.collect_detached_agent_infos_for_snapshot(),
+        agent_details: snapshot
+            .agents
+            .iter()
+            .map(|agent| {
+                (
+                    agent.pane_id.clone(),
+                    crate::api::schema::AgentDetails {
+                        native_name: agent.native_session_name.clone(),
+                    },
+                )
+            })
+            .collect(),
+        terminal_commands: snapshot
+            .panes
+            .iter()
+            .filter_map(|pane| {
+                let terminal = app.state.terminals.get(pane.terminal_id.as_str())?;
+                (!terminal.is_agent_terminal()).then(|| {
+                    (
+                        pane.pane_id.clone(),
+                        terminal.command.snapshot(command_sample_at),
+                    )
+                })
+            })
+            .collect(),
     });
     let completions = protocol::endpoint::EndpointAgentCompletions {
         boot_id: boot_id.to_owned(),
@@ -645,6 +736,163 @@ fn split_hit_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn command_metadata_elapsed_only_is_stable_and_sent_samples_remain_fresh() {
+        use crate::terminal::command::CommandObservation;
+        use std::time::{Duration, Instant};
+
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut config = crate::config::Config::default();
+        config.ui.tab_bar_right.clear();
+        let mut app = crate::app::App::new(
+            &config,
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("command")];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+        let terminal_id = app.state.terminals.keys().next().unwrap().clone();
+        let start = Instant::now();
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .command
+            .observe(CommandObservation::from_process(99, "sleep"), start);
+        let sample = |app: &crate::app::App, seconds| {
+            let mut snapshot = snapshot_with_completions(app, "boot", 1, None, None).0;
+            // Supply a deterministic sample on both binaries, independent of server branding.
+            let command = app.state.terminals[&terminal_id]
+                .command
+                .snapshot(start + Duration::from_secs(seconds));
+            let pane_id = snapshot.core.panes[0].pane_id.clone();
+            snapshot
+                .session_facts
+                .get_or_insert_with(Default::default)
+                .terminal_commands
+                .insert(pane_id, command);
+            snapshot
+        };
+        let client = || {
+            crate::server::clients::ClientConnection::new(
+                (80, 24),
+                crate::kitty_graphics::HostCellSize::default(),
+                1,
+                crate::protocol::RenderEncoding::SemanticFrame,
+                None,
+            )
+        };
+        let mut connected = client();
+        let keys = std::sync::Arc::new(command_change_keys(&app));
+        let first = sample(&app, 1);
+        assert!(connected.shell_metadata_changed(&first, &keys));
+        connected.shell_snapshot = Some(first);
+        connected.shell_command_keys = keys.clone();
+
+        let mut later = sample(&app, 5);
+        assert!(
+            !connected.shell_metadata_changed(&later, &keys),
+            "elapsed alone must not replace metadata"
+        );
+        assert_eq!(
+            later
+                .session_facts
+                .as_ref()
+                .unwrap()
+                .terminal_commands
+                .values()
+                .next()
+                .unwrap()
+                .elapsed_ms,
+            5000
+        );
+        later.core.config_diagnostic = Some("unrelated metadata".into());
+        assert!(connected.shell_metadata_changed(&later, &keys));
+        let encoded = crate::protocol::endpoint::snapshot_message(&later).unwrap();
+        let crate::protocol::ServerMessage::EndpointControl { data, .. } = encoded else {
+            panic!("expected endpoint metadata");
+        };
+        let sent: crate::protocol::endpoint::EndpointSnapshot =
+            serde_json::from_str(&data).unwrap();
+        assert_eq!(
+            sent.session_facts
+                .unwrap()
+                .terminal_commands
+                .values()
+                .next()
+                .unwrap()
+                .elapsed_ms,
+            5000,
+            "an unrelated update sends the fresh sample"
+        );
+
+        let attached_late = sample(&app, 20);
+        assert!(client().shell_metadata_changed(&attached_late, &keys));
+        assert_eq!(
+            attached_late
+                .session_facts
+                .as_ref()
+                .unwrap()
+                .terminal_commands
+                .values()
+                .next()
+                .unwrap()
+                .elapsed_ms,
+            20_000,
+            "late attachment must not restart elapsed time"
+        );
+
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .command
+            .observe(
+                CommandObservation::from_process(100, "sleep"),
+                start + Duration::from_secs(4),
+            );
+        let replacement = sample(&app, 5);
+        assert_eq!(
+            replacement,
+            connected.shell_snapshot.as_ref().unwrap().clone(),
+            "same executable and elapsed can hide a process replacement"
+        );
+        let replacement_keys = std::sync::Arc::new(command_change_keys(&app));
+        assert_ne!(replacement_keys, keys);
+        assert!(connected.shell_metadata_changed(&replacement, &replacement_keys));
+        connected.shell_snapshot = Some(replacement);
+        connected.shell_command_keys = replacement_keys;
+
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .command
+            .observe(CommandObservation::Shell, start + Duration::from_secs(6));
+        let completed = sample(&app, 7);
+        let completed_keys = std::sync::Arc::new(command_change_keys(&app));
+        assert!(connected.shell_metadata_changed(&completed, &completed_keys));
+        connected.shell_snapshot = Some(completed);
+        connected.shell_command_keys = completed_keys.clone();
+        let mut corrupted_last = sample(&app, 8);
+        corrupted_last
+            .session_facts
+            .as_mut()
+            .unwrap()
+            .terminal_commands
+            .values_mut()
+            .next()
+            .unwrap()
+            .elapsed_ms += 1;
+        assert!(
+            connected.shell_metadata_changed(&corrupted_last, &completed_keys),
+            "only Running elapsed can be ignored"
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn snapshot_metadata_skips_scroll_reads_and_preserves_public_session_data() {

@@ -127,6 +127,18 @@ pub(crate) struct SessionFacts {
     pub(crate) tab_focus: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) detached_agents: Vec<crate::api::schema::DetachedAgentInfo>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
+    pub(crate) agent_details: std::collections::BTreeMap<String, crate::api::schema::AgentDetails>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
+    pub(crate) terminal_commands: std::collections::BTreeMap<String, crate::api::schema::TerminalCommandInfo>,
+}
+
+fn decode_optional_map<'de, D, T>(deserializer: D) -> Result<std::collections::BTreeMap<String, T>, D::Error>
+where D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_object().into_iter().flatten().filter_map(|(key, value)| {
+        serde_json::from_value(value.clone()).ok().map(|value| (key.clone(), value))
+    }).collect())
 }
 
 // A malformed optional extension cannot turn an otherwise compatible server away.
@@ -394,6 +406,7 @@ mod tests {
             hostname: Some("build01.example".into()),
             tab_focus: [("t1".into(), "p1".into())].into(),
             detached_agents: Vec::new(),
+            ..Default::default()
         });
         let ServerMessage::EndpointControl { data, .. } = snapshot_message(&message).unwrap()
         else {
@@ -420,6 +433,29 @@ mod tests {
         let bad: EndpointSnapshot = serde_json::from_value(json).unwrap();
         assert!(bad.session_facts.is_none());
         assert_eq!(bad.core, message.core);
+    }
+
+    #[test]
+    fn v022_optional_metadata_maps_discard_bad_entries_without_losing_session_facts() {
+        let old = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/endpoint-snapshot-v1.json"));
+        let mut value: serde_json::Value = serde_json::from_str(old).unwrap();
+        value["session_facts"] = serde_json::json!({
+            "hostname":"build01", "tab_focus":{"t1":"p1"},
+            "agent_details":{"p1":{"native_name":"Native"}, "bad":{"native_name":42}},
+            "terminal_commands":{"p2":{"state":"running","executable":"cargo","elapsed_ms":5}, "bad":{"state":"future"}}
+        });
+        let decoded: EndpointSnapshot = serde_json::from_value(value.clone()).unwrap();
+        let facts = decoded.session_facts.unwrap();
+        assert_eq!(facts.hostname.as_deref(), Some("build01"));
+        assert_eq!(facts.tab_focus["t1"], "p1");
+        assert_eq!(facts.agent_details.len(), 1);
+        assert_eq!(facts.terminal_commands.len(), 1);
+        value["session_facts"]["agent_details"] = serde_json::json!(42);
+        let decoded: EndpointSnapshot = serde_json::from_value(value).unwrap();
+        let facts = decoded.session_facts.unwrap();
+        assert!(facts.agent_details.is_empty());
+        assert_eq!(facts.tab_focus["t1"], "p1");
+        assert_eq!(facts.terminal_commands.len(), 1);
     }
 
     #[test]

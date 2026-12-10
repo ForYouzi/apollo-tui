@@ -68,7 +68,7 @@ fn add_main_image(
 fn failed_direct_ack_composition_restores_graphics_for_inline_retry() {
     use crate::kitty_graphics::surface::host_image_id;
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     let mut pane = surface();
     let (mut asset, mut placement) = image(
@@ -147,7 +147,7 @@ fn notifications_and_clipboard_feedback_only_cover_their_drawn_corners() {
             Toast::BottomRight,
         ] {
             let mut state =
-                ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+                ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
             state.sidebar_collapsed = true;
             state.set_snapshot(Box::new(snapshot()));
             state.set_pane_surface(surface());
@@ -179,7 +179,7 @@ fn notifications_and_clipboard_feedback_only_cover_their_drawn_corners() {
             Clipboard::BottomRight,
         ] {
             let mut state =
-                ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+                ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
             state.sidebar_collapsed = true;
             state.config.clipboard_toast_position = position;
             state.set_snapshot(Box::new(snapshot()));
@@ -209,7 +209,7 @@ fn notifications_and_clipboard_feedback_only_cover_their_drawn_corners() {
 
 #[test]
 fn endpoint_notice_and_multiline_diagnostic_cover_the_actual_rows() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.visible_endpoint_notice = Some(ClientVisibleEndpointNotice {
@@ -238,7 +238,7 @@ fn endpoint_notice_and_multiline_diagnostic_cover_the_actual_rows() {
 
 #[test]
 fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
-    let palette = ClientShellConfig::from_config(&Config::default()).palette;
+    let palette = ClientShellConfig::from_config(&legacy_shell_config()).palette;
     let overlays = vec![
         ClientShellOverlay::Onboarding,
         ClientShellOverlay::ProductAnnouncement(crate::app::state::ProductAnnouncementState {
@@ -336,7 +336,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
         }),
     ];
     for overlay in overlays {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
         state.set_snapshot(Box::new(snapshot()));
         state.set_pane_surface(surface());
         state.compose(106, 40).unwrap();
@@ -421,7 +421,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
 
 #[test]
 fn selection_copy_cursor_and_search_hide_only_the_highlighted_images() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     let layout = state.layout(106, 20);
     let mut surface = surface();
@@ -478,7 +478,7 @@ fn selection_copy_cursor_and_search_hide_only_the_highlighted_images() {
 
 #[test]
 fn mobile_switcher_still_hides_the_entire_underlying_surface() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     let layout = state.layout(40, 24);
     let point = (layout.pane_surface.x, layout.pane_surface.y);
@@ -510,7 +510,7 @@ fn mobile_switcher_still_hides_the_entire_underlying_surface() {
 
 #[test]
 fn popup_terminal_keeps_own_graphics_and_hides_only_background_overlap() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface_with_popup());
     state.compose(106, 20).unwrap();
@@ -569,7 +569,7 @@ fn popup_terminal_keeps_own_graphics_and_hides_only_background_overlap() {
 fn palette_narrow_rows_keep_the_reason_and_bound_key_visible() {
     for width in [40, 64, 66, 68, 70, 80, 106] {
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
         shell.set_endpoint_snapshot_for_generation(
             &ClientEndpointId::Local,
             1,
@@ -625,7 +625,7 @@ fn palette_narrow_rows_keep_the_reason_and_bound_key_visible() {
 #[test]
 fn palette_mouse_dismisses_at_presented_footer_or_outside_even_when_empty() {
     let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     shell.set_pane_surface(surface());
     let click = |x, y| {
@@ -674,7 +674,7 @@ fn palette_mouse_dismisses_at_presented_footer_or_outside_even_when_empty() {
 fn sidebar_side_aligns_image_and_cursor_with_the_same_pane_origin() {
     for side in ["left", "right"] {
         let cfg = crate::config::config_with_apollo_for_test(&format!(
-            "[apollo.ui]\nsidebar_side={side:?}"
+            "[ui]\nsidebar_start_collapsed=false\ntab_bar_position='top'\n[apollo.ui]\nsidebar_side={side:?}"
         ));
         let expected_x = if side == "left" {
             cfg.ui.sidebar_width

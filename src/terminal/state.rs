@@ -183,6 +183,10 @@ pub struct TerminalState {
     agent_name_owner: Option<AgentNameOwner>,
     // Only accepted live reports can supply the native reference for a new name.
     live_name_owner: Option<AgentNameOwner>,
+    agent_incarnation: u64,
+    native_session_name: Option<String>,
+    native_session_name_seq: Option<u64>,
+    pub(crate) command: crate::terminal::command::CommandState,
     dormant_alias: Option<UnmanagedAlias>,
     recovered_name: bool,
     imported_legacy_name: bool,
@@ -231,6 +235,10 @@ impl TerminalState {
             agent_name: None,
             agent_name_owner: None,
             live_name_owner: None,
+            agent_incarnation: 0,
+            native_session_name: None,
+            native_session_name_seq: None,
+            command: crate::terminal::command::CommandState::default(),
             dormant_alias: None,
             recovered_name: false,
             imported_legacy_name: false,
@@ -544,7 +552,7 @@ impl TerminalState {
                         });
                     if conflicting_non_newer_hook {
                         self.hook_authority = None;
-                        self.live_name_owner = None;
+                        self.retire_live_identity();
                         self.set_reported_resume(None);
                     }
                 }
@@ -565,6 +573,7 @@ impl TerminalState {
         self.reconcile_program_status_name();
         let agent_released = status.is_none() && self.effective_agent_label().is_none();
         if agent_released {
+            self.retire_live_identity();
             self.clear_agent_name();
         }
         Some(TerminalStateMutation {
@@ -744,15 +753,27 @@ impl TerminalState {
             };
         }
         self.detected_agent = if program_exited { None } else { agent };
+        // Losing or changing the observed owner cannot leave a live recipient
+        // claim available for a later same-kind process to resurrect.
+        if !newer_custom_authority
+            && previous_detected_agent.is_some()
+            && self.detected_agent != previous_detected_agent
+            && self.live_name_owner.as_ref().is_some_and(|owner| {
+                crate::detect::parse_agent_label(&owner.agent_label) == previous_detected_agent
+            })
+        {
+            self.retire_live_identity();
+        }
         if process_exited
             && !newer_custom_authority
             && (program_exited
+                || agent.is_none()
                 || self
                     .live_name_owner
                     .as_ref()
                     .is_some_and(|o| crate::detect::parse_agent_label(&o.agent_label) == agent))
         {
-            self.live_name_owner = None;
+            self.retire_live_identity();
         }
         if process_exited || agent != Some(Agent::Codex) || fallback_state == AgentState::Blocked {
             self.codex_prompt_ready = false;
@@ -2176,7 +2197,7 @@ impl TerminalState {
             self.forget_reported_resume_of(&authority.source, &authority.agent_label);
         }
         self.persisted_agent_session = None;
-        self.live_name_owner = None;
+        self.retire_live_identity();
         Some(TerminalStateMutation {
             effective_state_change: self.recompute_effective_state(
                 previous_agent_label,
@@ -2239,7 +2260,7 @@ impl TerminalState {
             self.clear_agent_name();
         }
         self.hook_authority = None;
-        self.live_name_owner = None;
+        self.retire_live_identity();
         self.forget_reported_resume_of(source, agent_label);
         if !preserve_foreign_persisted_session {
             self.persisted_agent_session = None;
@@ -2344,7 +2365,7 @@ impl TerminalState {
             self.reset_program_status_at(observed_at);
         }
         self.hook_authority = None;
-        self.live_name_owner = None;
+        self.retire_live_identity();
         self.set_reported_resume(None);
         self.reset_process_detection();
         if !self.program_status_active() {
@@ -2645,6 +2666,50 @@ impl TerminalState {
         self.recovered_name && self.agent_name.is_some()
     }
 
+    pub(crate) fn verified_agent_identity(&self, server_id: &str) -> Option<crate::api::schema::AgentIdentity> {
+        let owner = self.live_name_owner.as_ref()?;
+        let reference = owner.session_ref.as_ref()?;
+        if self.restore_error.is_some() || self.pending_agent_resume_plan.is_some()
+            || self.effective_agent_label() != Some(owner.agent_label.as_str())
+            || !self.session_ref_is_current(reference)
+        { return None; }
+        Some(crate::api::schema::AgentIdentity {
+            server_id: server_id.into(), terminal_id: self.id.to_string(),
+            incarnation: self.agent_incarnation, agent: owner.agent_label.clone(),
+            session_kind: reference.kind, session_value: reference.value.clone(),
+        })
+    }
+
+    pub(crate) fn native_session_name(&self) -> Option<&str> {
+        self.verified_agent_identity("")?;
+        self.native_session_name.as_deref()
+    }
+
+    pub(crate) fn report_native_session_name(
+        &mut self, identity: &crate::api::schema::AgentIdentity, server_id: &str,
+        seq: u64, name: Option<String>,
+    ) -> Result<(), &'static str> {
+        if self.verified_agent_identity(server_id).as_ref() != Some(identity) {
+            return Err("stale_identity");
+        }
+        if self.native_session_name_seq.is_some_and(|previous| seq <= previous) {
+            return Err("stale_report");
+        }
+        if name.as_ref().is_some_and(|name| name.len() > 1024 || name.chars().any(|c|
+            c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')))
+        { return Err("invalid_params"); }
+        self.native_session_name = name;
+        self.native_session_name_seq = Some(seq);
+        self.revision = self.revision.wrapping_add(1);
+        Ok(())
+    }
+
+    fn retire_live_identity(&mut self) {
+        self.live_name_owner = None;
+        self.native_session_name = None;
+        self.native_session_name_seq = None;
+    }
+
     /// Apply fresh owner evidence only after the report or probe is accepted.
     fn observe_alias_owner(
         &mut self,
@@ -2668,6 +2733,14 @@ impl TerminalState {
             if !self.live_name_owner.as_ref().is_some_and(|live| {
                 live.agent_label == owner && live.session_ref.as_ref() == Some(reference)
             }) {
+                // A new accepted native owner cannot inherit title reports or queued recipients.
+                let Some(next) = self.agent_incarnation.checked_add(1) else {
+                    self.retire_live_identity();
+                    return;
+                };
+                self.agent_incarnation = next;
+                self.native_session_name = None;
+                self.native_session_name_seq = None;
                 self.live_name_owner = Some(AgentNameOwner {
                     agent_label: owner.to_owned(),
                     session_ref: Some(reference.clone()),
@@ -2678,7 +2751,7 @@ impl TerminalState {
             .as_ref()
             .is_some_and(|o| o.agent_label != owner)
         {
-            self.live_name_owner = None;
+            self.retire_live_identity();
         }
         // A contradictory offer can retire a restored claim, but it cannot
         // bind or displace an explicit name until the reference is affirmed.
@@ -2956,7 +3029,7 @@ impl TerminalState {
     }
 
     pub fn clear_agent_runtime_identity_after_respawn(&mut self) {
-        self.live_name_owner = None;
+        self.retire_live_identity();
         self.reset_program_status_at(Instant::now());
         self.reset_process_detection();
         self.hook_authority = None;
@@ -3121,6 +3194,184 @@ mod tests {
             agent: agent_label.into(),
             session_ref,
         });
+    }
+
+    #[test]
+    fn v022_verified_identity_requires_live_reference_and_rotates_after_exit() {
+        if !crate::brand::IS_APOLLO_SERVER { return; }
+        for (agent, label) in [(Agent::Claude, "claude"), (Agent::GithubCopilot, "copilot")] {
+            let mut terminal = test_terminal();
+            let reference = crate::agent_resume::AgentSessionRef::id("native-one").unwrap();
+            terminal.set_detected_state(Some(agent), AgentState::Idle);
+            terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+                source: format!("apollo:{label}"), agent: label.into(), session_ref: reference.clone(),
+            });
+            assert!(terminal.verified_agent_identity("server-one").is_none());
+            assert!(terminal.set_agent_session_ref_for_session_start(
+                format!("apollo:{label}"), label.into(), Some(reference.clone()), Some(1), Some("startup".into()),
+            ).is_some());
+            let identity = terminal.verified_agent_identity("server-one").expect("live identity");
+            terminal.set_agent_name("Builder".into());
+            assert_eq!(terminal.verified_agent_identity("server-one"), Some(identity.clone()));
+            terminal.report_native_session_name(&identity, "server-one", 1, Some("Native title".into())).unwrap();
+            assert_eq!(terminal.native_session_name(), Some("Native title"));
+            assert!(terminal.report_native_session_name(&identity, "server-one", 1, Some("stale".into())).is_err());
+            terminal.set_detected_state_with_screen_signals_at(Some(agent), AgentState::Unknown,
+                false, false, false, true, Instant::now());
+            assert!(terminal.verified_agent_identity("server-one").is_none());
+            assert!(terminal.native_session_name().is_none());
+            terminal.set_detected_state(Some(agent), AgentState::Idle);
+            assert!(terminal.set_agent_session_ref_for_session_start(
+                format!("apollo:{label}"), label.into(), Some(reference), Some(2), Some("startup".into()),
+            ).is_some());
+            let replacement = terminal.verified_agent_identity("server-one").unwrap();
+            assert_ne!(replacement.incarnation, identity.incarnation);
+            assert!(terminal.report_native_session_name(&identity, "server-one", 2, Some("wrong session".into())).is_err());
+        }
+    }
+
+    #[test]
+    fn v022_identity_audit_in_place_session_value_change_retires_recipient_and_native_name() {
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+        let mut terminal = test_terminal();
+        let initial = crate::agent_resume::AgentSessionRef::id("native-before").unwrap();
+        anchor_full_lifecycle_session(
+            &mut terminal, Agent::Claude, "apollo:claude", "claude", initial.clone(),
+        );
+        assert!(terminal.set_agent_session_ref_for_session_start(
+            "apollo:claude".into(), "claude".into(), Some(initial), Some(1), Some("startup".into()),
+        ).is_some());
+        terminal.set_agent_name("Builder".into());
+        let before = terminal.verified_agent_identity("server").unwrap();
+        terminal.report_native_session_name(&before, "server", 7, Some("Old title".into())).unwrap();
+        assert_eq!(terminal.native_session_name(), Some("Old title"));
+
+        let replacement = crate::agent_resume::AgentSessionRef::id("native-after").unwrap();
+        let mutation = terminal.set_agent_session_ref_for_session_start(
+            "apollo:claude".into(), "claude".into(), Some(replacement.clone()), Some(2), Some("clear".into()),
+        ).expect("accepted in-place session replacement");
+        assert!(mutation.session_ref_changed);
+        assert!(!mutation.agent_released);
+        let after = terminal.verified_agent_identity("server").unwrap();
+        assert_eq!(after.server_id, before.server_id);
+        assert_eq!(after.terminal_id, before.terminal_id);
+        assert_eq!(after.agent, before.agent);
+        assert_eq!(after.session_kind, before.session_kind);
+        assert_eq!(after.session_value, replacement.value);
+        assert_ne!(after.session_value, before.session_value);
+        assert_ne!(after.incarnation, before.incarnation);
+        assert_eq!(terminal.agent_name.as_deref(), Some("Builder"));
+        assert_eq!(terminal.native_session_name(), None);
+        assert_eq!(terminal.native_session_name, None);
+        assert_eq!(terminal.native_session_name_seq, None);
+        assert_eq!(terminal.report_native_session_name(&before, "server", 8, Some("Stale title".into())), Err("stale_identity"));
+        assert_eq!(terminal.verified_agent_identity("server"), Some(after.clone()));
+        assert_eq!(terminal.native_session_name(), None);
+        terminal.report_native_session_name(&after, "server", 1, Some("New title".into())).unwrap();
+        assert_eq!(terminal.native_session_name(), Some("New title"));
+    }
+
+    #[test]
+    fn v022_identity_audit_supported_id_to_path_change_retires_recipient_and_native_name() {
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+        let mut terminal = test_terminal();
+        let value = test_session_path("pi-identity-kind.jsonl");
+        let initial = crate::agent_resume::AgentSessionRef::id(value.clone()).unwrap();
+        let replacement = crate::agent_resume::AgentSessionRef::path(value).unwrap();
+        assert!(crate::agent_resume::plan("apollo:pi", "pi", &initial).is_some());
+        assert!(crate::agent_resume::plan("apollo:pi", "pi", &replacement).is_some());
+        anchor_full_lifecycle_session(
+            &mut terminal, Agent::Pi, "apollo:pi", "pi", initial.clone(),
+        );
+        assert!(terminal.set_agent_session_ref_for_session_start(
+            "apollo:pi".into(), "pi".into(), Some(initial), Some(1), Some("startup".into()),
+        ).is_some());
+        terminal.set_agent_name("Builder".into());
+        let before = terminal.verified_agent_identity("server").unwrap();
+        terminal.report_native_session_name(&before, "server", 7, Some("Old title".into())).unwrap();
+        assert_eq!(terminal.native_session_name(), Some("Old title"));
+
+        let mutation = terminal.set_agent_session_ref_for_session_start(
+            "apollo:pi".into(), "pi".into(), Some(replacement), Some(2), Some("resume".into()),
+        ).expect("Pi accepts an in-place ID-to-path replacement");
+        assert!(mutation.session_ref_changed);
+        assert!(!mutation.agent_released);
+        let after = terminal.verified_agent_identity("server").unwrap();
+        assert_eq!(after.server_id, before.server_id);
+        assert_eq!(after.terminal_id, before.terminal_id);
+        assert_eq!(after.agent, before.agent);
+        assert_eq!(before.session_kind, crate::agent_resume::AgentSessionRefKind::Id);
+        assert_eq!(after.session_kind, crate::agent_resume::AgentSessionRefKind::Path);
+        assert_eq!(after.session_value, before.session_value, "only the reference kind changes");
+        assert_ne!(after.incarnation, before.incarnation);
+        assert_eq!(terminal.agent_name.as_deref(), Some("Builder"));
+        assert_eq!(terminal.native_session_name(), None);
+        assert_eq!(terminal.native_session_name, None);
+        assert_eq!(terminal.native_session_name_seq, None);
+        assert_eq!(terminal.report_native_session_name(&before, "server", 8, Some("Stale title".into())), Err("stale_identity"));
+        assert_eq!(terminal.verified_agent_identity("server"), Some(after.clone()));
+        assert_eq!(terminal.native_session_name(), None);
+        terminal.report_native_session_name(&after, "server", 1, Some("Path title".into())).unwrap();
+        assert_eq!(terminal.native_session_name(), Some("Path title"));
+    }
+
+    #[test]
+    fn v022_retired_program_or_detection_cannot_resurrect_native_identity() {
+        if !crate::brand::IS_APOLLO_SERVER { return; }
+        for program in [false, true] {
+            let mut terminal = test_terminal();
+            terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
+            terminal.set_agent_session_ref("apollo:codex".into(), "codex".into(),
+                crate::agent_resume::AgentSessionRef::id("old-session"), Some(1));
+            let identity = terminal.verified_agent_identity("server").unwrap();
+            terminal.report_native_session_name(&identity, "server", 1, Some("old title".into())).unwrap();
+            if program {
+                terminal.set_program_status_at(Some(ProgramStatus { agent: Some(Agent::Codex), state: AgentState::Working }), Instant::now());
+                terminal.set_program_status_at(None, Instant::now());
+            } else {
+                terminal.set_detected_state_with_screen_signals_at(None, AgentState::Unknown,
+                    false, false, false, false, Instant::now());
+            }
+            assert!(terminal.verified_agent_identity("server").is_none());
+            terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
+            assert!(terminal.verified_agent_identity("server").is_none(), "retired identity resurrected program={program}");
+            assert!(terminal.native_session_name().is_none());
+        }
+    }
+
+    #[test]
+    fn v022_old_process_clear_preserves_newer_custom_hook_identity() {
+        if !crate::brand::IS_APOLLO_SERVER { return; }
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
+        terminal.set_hook_authority_with_session_ref("custom:assistant".into(), "custom-assistant".into(),
+            AgentState::Working, None, crate::agent_resume::AgentSessionRef::id("custom-live"), Some(1));
+        let identity = terminal.verified_agent_identity("server").expect("custom hook live identity");
+        terminal.set_detected_state_with_screen_signals_at(None, AgentState::Unknown,
+            false, false, false, false, now);
+        assert_eq!(terminal.verified_agent_identity("server"), Some(identity));
+    }
+
+    #[test]
+    fn v022_native_name_rejects_controls_and_keeps_empty_distinct() {
+        if !crate::brand::IS_APOLLO_SERVER { return; }
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        terminal.set_agent_session_ref_for_session_start("apollo:claude".into(), "claude".into(),
+            crate::agent_resume::AgentSessionRef::id("native"), Some(1), Some("startup".into()));
+        let identity = terminal.verified_agent_identity("server").unwrap();
+        for name in ["\u{001b}[31mred".to_owned(), "two\nlines".into(), "\u{202e}hidden".into(), "x".repeat(1025)] {
+            assert!(terminal.report_native_session_name(&identity, "server", 1, Some(name)).is_err());
+        }
+        terminal.report_native_session_name(&identity, "server", 1, Some(String::new())).unwrap();
+        assert_eq!(terminal.native_session_name(), Some(""));
+        terminal.report_native_session_name(&identity, "server", 2, None).unwrap();
+        assert_eq!(terminal.native_session_name(), None);
     }
 
     #[test]

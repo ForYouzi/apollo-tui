@@ -64,7 +64,7 @@ fn current_workspace_view() -> crate::api::schema::AgentViewSetParams {
 
 fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         false,
     ));
     let profile = remote_profile();
@@ -539,7 +539,7 @@ fn state_with_scrollable_agents() -> (ClientShellState, ClientEndpointId) {
 #[test]
 fn sidebar_side_keeps_a_recovery_machine_clickable_with_no_snapshot_or_surface() {
     for (side, stock) in [("left", true), ("left", false), ("right", false)] {
-        let config = crate::config::config_with_apollo_for_test(&format!(
+        let config = legacy_shell_config_with(&format!(
             "[apollo.ui]\nsidebar_side={side:?}"
         ));
         let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, !stock));
@@ -552,19 +552,20 @@ fn sidebar_side_keeps_a_recovery_machine_clickable_with_no_snapshot_or_surface()
         assert!(shell.receive_endpoint_unavailable("Local is not available".into()));
         let frame = shell.compose(106, 30).unwrap();
         let displayed = frame_rows(&frame);
-        present_shell_test_frame(&mut shell, frame);
         let sidebar = shell.layout(106, 30).sidebar;
         let hit = shell
             .hits
             .machines
             .iter()
             .find(|row| row.endpoint_id == id)
-            .unwrap()
-            .rect;
+            .unwrap();
+        let point = cell_symbol_position(&frame, hit.rect, "Build");
+        assert!(!contains(hit.collapse_toggle, point), "recovery clicks the machine name, not its fold control");
+        present_shell_test_frame(&mut shell, frame);
         let result = shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: hit.x + 4,
-            row: hit.y,
+            column: point.0,
+            row: point.1,
             modifiers: KeyModifiers::NONE,
         })]);
         assert!(
@@ -982,7 +983,7 @@ fn live_catalog_active_removal_does_not_retain_remote_projection_or_input() {
 fn machine_navigation_does_not_require_a_local_snapshot_or_surface() {
     for (cols, rows) in [(100, 28), (36, 18)] {
         let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-            &Config::default(),
+            &legacy_shell_config(),
             false,
         ));
         let profile = remote_profile();
@@ -1512,7 +1513,7 @@ fn aggregate_agents_use_configured_rows_machine_token_and_status_colors() {
     use crate::api::schema::AgentStatus;
     use crate::config::{AgentSidebarToken, StatusIndicatorStyle};
 
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.status_indicators = StatusIndicatorStyle::Symbols;
     config.ui.sidebar.agents.rows = vec![vec![
         AgentSidebarToken::StateIcon,
@@ -1576,7 +1577,7 @@ fn current_workspace_agent_view_excludes_same_workspace_id_on_other_machine() {
     use crate::api::schema::AgentStatus;
     use crate::config::AgentSidebarToken;
 
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
@@ -1642,7 +1643,7 @@ fn current_workspace_or_blocked_keeps_foreign_attention_only() {
     };
     use crate::config::AgentSidebarToken;
 
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
@@ -1712,7 +1713,7 @@ fn selected_default_view_ignores_inactive_endpoint_projection() {
     };
     use crate::config::AgentSidebarToken;
 
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
@@ -1763,7 +1764,7 @@ fn selected_default_view_ignores_inactive_endpoint_projection() {
 
 #[test]
 fn newer_snapshot_does_not_reuse_stale_agent_view_projection() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     let mut local = snapshot();
     local.agent_view_label = Some("current space".into());
     state.set_snapshot(Box::new(local.clone()));
@@ -1809,7 +1810,7 @@ fn legacy_custom_views_keep_v1_per_endpoint_projection() {
     use crate::api::schema::AgentStatus;
     use crate::config::AgentSidebarToken;
 
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
@@ -1854,7 +1855,7 @@ fn selected_custom_sort_orders_rendering_and_indexed_navigation() {
     };
     use crate::config::AgentSidebarToken;
 
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
@@ -1921,7 +1922,7 @@ fn selected_position_sort_uses_public_tab_and_pane_numbers() {
         AgentViewSortOrder,
     };
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     let mut selected = snapshot();
     selected.agent_view_label = Some("positions".into());
 
@@ -1986,7 +1987,7 @@ fn aggregate_priority_uses_client_observed_recency_across_machines() {
     use crate::api::schema::AgentStatus;
     use crate::config::AgentSidebarToken;
 
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
@@ -2812,7 +2813,7 @@ fn navigator_uses_machine_parents_only_for_federated_clients() {
         assert_eq!(prefix, expected, "{target:?}");
     }
 
-    let mut local = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut local = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     local.set_snapshot(Box::new(snapshot()));
     local.set_pane_surface(surface());
     let frame = local.compose(100, 28).expect("local-only sidebar");
@@ -3361,7 +3362,7 @@ fn rename_snapshot() -> ClientShellSnapshot {
 fn apollo_rename_agent_key_and_palette_open_the_same_name_prompt() {
     for (apollo, palette) in [(false, false), (true, false), (true, true)] {
         let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
-            &Config::default(),
+            &legacy_shell_config(),
             apollo,
         ));
         let (_peer, snap) = rename_fixture(&mut shell);
@@ -3407,7 +3408,7 @@ fn apollo_rename_agent_key_and_palette_open_the_same_name_prompt() {
 #[test]
 fn rename_agent_editor_cannot_resume_after_local_lease_was_retired() {
     let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
     let (_peer, snap) = rename_fixture(&mut shell);
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snap));
     shell.handle_input_bytes(b"\x02a");
@@ -3427,7 +3428,7 @@ fn rename_agent_editor_cannot_resume_after_local_lease_was_retired() {
 #[test]
 fn rename_agent_without_local_peer_proof_only_notifies() {
     let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
     let mut s = snapshot();
     s.agents.push(agent("known", AgentStatus::Working, 1));
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(s));
@@ -3459,7 +3460,7 @@ fn rename_agent_editor_rejects_replaced_or_ambiguous_targets_but_not_focus_chang
     ] {
         let local = ClientEndpointId::Local;
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
         let (_peer, mut snap) = rename_fixture(&mut shell);
         shell.set_endpoint_snapshot_for_generation(&local, 1, Box::new(snap.clone()));
         shell.handle_input_bytes(b"\x02a");
@@ -3508,7 +3509,7 @@ fn rename_agent_editor_rejects_replaced_or_ambiguous_targets_but_not_focus_chang
 #[test]
 fn rename_agent_server_error_keeps_text_and_late_results_do_not_capture_input_or_save_recents() {
     let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
     let (_peer, mut snap) = rename_fixture(&mut shell);
     let mut other = snap.agents[0].clone();
     other.pane_id = "w1:p2".into();
@@ -3593,7 +3594,7 @@ fn rename_agent_ssh_projection_and_direct_bridge_cannot_use_proven_local_session
         "bridge-server-keys",
     ] {
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
         let (_peer, snap) = rename_fixture(&mut shell);
         let remote = remote_profile();
         let ssh = ClientEndpointId::Ssh(remote.id.clone());
@@ -3634,7 +3635,7 @@ fn rename_agent_ssh_projection_and_direct_bridge_cannot_use_proven_local_session
 #[test]
 fn rename_agent_does_not_open_from_an_outdated_active_projection() {
     let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
     let (_peer, mut snap) = rename_fixture(&mut shell);
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snap.clone()));
     snap.revision += 1;
@@ -3704,7 +3705,7 @@ fn rename_agent_effective_chord_respects_kitty_shift_prefix_escape_and_palette_p
         ("prefix+esc", "", b"\x02\x1b", "", None),
         ("", "", b"\x02a", "", None),
     ] {
-        let config = crate::config::config_with_apollo_for_test(&format!(
+        let config = legacy_shell_config_with(&format!(
             "[apollo.ui]\nrename_agent_key={key:?}\n{extra}"
         ));
         let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
@@ -3753,7 +3754,7 @@ fn rename_agent_requires_a_snapshot_generation_and_nonempty_boot() {
     let local = ClientEndpointId::Local;
     for missing in ["snapshot", "boot", "generation"] {
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
         let (_peer, mut snap) = rename_fixture(&mut shell);
         match missing {
             "boot" => {
@@ -3810,7 +3811,7 @@ async fn rename_dispatch_verifies_real_registry_before_sending_to_the_stock_work
         registry.bind_rename_session(Some(session.clone()));
         let (events, mut replies) = tokio::sync::mpsc::channel(1);
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
         shell.rename_session = Some(session);
         shell.rename_worker = Some(lane::spawn(events).unwrap());
         let mut snap = rename_snapshot();
@@ -3991,7 +3992,7 @@ fn tree_rename_dispatches_only_the_displayed_nonfocused_local_agent() {
         }
     }
     let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
     shell.sidebar_width = 32;
     let (_peer, mut snap) = rename_fixture(&mut shell);
     let mut second_pane = snap.panes[0].clone();

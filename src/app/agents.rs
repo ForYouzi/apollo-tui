@@ -152,6 +152,7 @@ impl App {
             origin_tab_label: detached.origin_tab_label.clone(),
             origin_pane_id: detached.origin_public_pane_id.clone(),
             agent_session: super::creation::terminal_agent_session_info(terminal),
+            native_session_name: terminal.native_session_name().map(str::to_owned),
             detached_at_unix_ms: detached.detached_at_unix_ms,
         })
     }
@@ -627,6 +628,8 @@ impl App {
             state_labels: pane.state_labels,
             tokens: pane.tokens,
             agent_session: pane.agent_session,
+            native_session_name: terminal.native_session_name().map(str::to_owned),
+            identity: terminal.verified_agent_identity(&self.agent_server_id),
             workspace_id: pane.workspace_id,
             tab_id: pane.tab_id,
             pane_id: pane.pane_id,
@@ -693,6 +696,8 @@ impl App {
                     state_labels: presentation.state_labels,
                     tokens: term.metadata_tokens.values(),
                     agent_session: super::creation::terminal_agent_session_info(term),
+                    native_session_name: term.native_session_name().map(str::to_owned),
+                    identity: term.verified_agent_identity(&self.agent_server_id),
                     workspace_id: detached
                         .origin_workspace_id
                         .clone()

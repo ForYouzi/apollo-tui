@@ -113,6 +113,7 @@ pub(crate) struct IndexedSpec {
 pub(crate) enum ApolloCommand {
     Palette,
     RenameAgent,
+    InspectSidebar,
     WorkspaceMenu,
     TabMenu,
     PaneMenu,
@@ -208,6 +209,7 @@ commands! {
     @apollo
     command_palette, Palette, "Global", "command palette", "prefix+p", "prefix mode";
     rename_agent, RenameAgent, "Agents", "Rename agent", "prefix+a", "verified Local agent";
+    inspect_sidebar, InspectSidebar, "Sidebar", "Inspect sidebar entry", "prefix+i", "selected or focused pane";
     workspace_menu, WorkspaceMenu, "Workspaces", "workspace menu", "prefix+f7", "focused workspace";
     tab_menu, TabMenu, "Tabs", "tab menu", "prefix+f8", "focused tab";
     pane_menu, PaneMenu, "Panes", "pane menu", "prefix+f9", "focused pane";
@@ -353,6 +355,13 @@ mod tests {
             resolve_prefix_binding(
                 &keybinds,
                 &TerminalKey::new(KeyCode::Char('k'), KeyModifiers::SHIFT)
+            ),
+            Some(KeybindMatch::Action(KeybindAction::ResizePaneUp))
+        ));
+        assert!(matches!(
+            resolve_prefix_binding(
+                &keybinds,
+                &TerminalKey::new(KeyCode::Char('k'), KeyModifiers::ALT)
             ),
             Some(KeybindMatch::Action(KeybindAction::SwapPaneUp))
         ));

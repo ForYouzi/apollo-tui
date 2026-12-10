@@ -16,6 +16,7 @@ Apollo 是面向编码智能体的 tmux 风格终端工作区：由 `apollo` 客
 - [安装](Install-zh-CN)
 - [快捷键](Keybindings-zh-CN)
 - [远程](Remote-zh-CN)
+- [团队](Teams-zh-CN)
 - [用法](Usage-zh-CN)
 - [Wiki 发布](Wiki-Publication-zh-CN)
 <!-- END GENERATED: pages -->

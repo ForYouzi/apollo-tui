@@ -4,6 +4,7 @@
 
 [ui]
 tab_bar_position = "bottom"
+sidebar_start_collapsed = false
 
 [apollo.ui]
 command_palette_key = "prefix+p"

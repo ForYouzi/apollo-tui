@@ -9,6 +9,7 @@
 - [Configuration](Configuration)
 - [Keybindings](Keybindings)
 - [Remote](Remote)
+- [Teams](Teams)
 
 **Build and contribute**
 
@@ -28,6 +29,7 @@
 - [配置](Configuration-zh-CN)
 - [快捷键](Keybindings-zh-CN)
 - [远程](Remote-zh-CN)
+- [团队](Teams-zh-CN)
 
 **构建与贡献**
 

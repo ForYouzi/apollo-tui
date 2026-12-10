@@ -25,11 +25,13 @@ Other server commands, such as `apollo server stop`, pass through to the running
 
 ## Workspace tree
 
-The desktop sidebar lists **Agents**, then **Terminals**. An agent card shows the CLI icon, bold name and status, a dim italic task and age, and the workspace name. If no task is reported, it says `No task reported`. Each plain terminal has one `>_` row with its label or folder and its workspace. An agent never appears again as a terminal. Workspace colors match across both sections; the workspace name is visible without color. `▎` marks the pane receiving input. `>` previews an agent without moving keyboard input. Disconnected machines show their connection state, not stale panes.
+The desktop sidebar lists **Agents**, then **Terminals**. Neutral workspace headers and colored left edges group both sections. An agent has three lines: Apollo name and status, native session name and age, then workspace. Unavailable native metadata says `Session name unavailable`; an explicitly empty native name says `Unnamed session`. Plain terminals also have three lines: name and status, command and duration, then workspace. An agent never appears again as a plain terminal. Workspace colors match across both views; status keeps its own icon and word. Input-focus and preview markers remain separate from the colored edge. Disconnected machines show connection state, not stale panes.
+
+Terminal commands come from existing process observations and show only a safe executable name, never arguments or shell history. `Running:` is currently observed; `Last:` is the most recently observed completed command, with its frozen duration. `Command unavailable` means no reliable observation. Failed probes never imply completion. Short commands and shell builtins may finish between probes and are not a complete command history. Press `prefix+i`, select `Inspect sidebar entry` in the palette, or press `i` on a management-tree row to inspect full safe values without changing input focus.
 
 To show just one workspace in a window, right-click its workspace label and choose `Focus workspace`, or choose `Focus workspace` from the command palette for the current workspace. The filter applies to both sections. Tabs follow that window's active workspace. Click `All workspaces` in the header or choose it from the palette to remove the filter. If the workspace closes, the window shows a notice and returns to all workspaces. The choice is local to this window, not a saved session setting. Previous/next agent shortcuts (`prefix+Up` / `prefix+Down`) wrap among agents in this workspace; indexed agent bindings also count only these agents.
 
-While focus is pending, Apollo does not send typing or paste to the previous pane. Press `Esc` to cancel, or use your detach binding (default `prefix+q`). If focus cannot be confirmed, the window shows a notice instead of staying locked. Select `All workspaces` before following a notification outside this workspace or opening a worktree that changes focus.
+While focus is pending, Apollo does not send typing or paste to the previous pane. Press `Esc` to cancel, or use your detach binding (default `prefix+d`). If focus cannot be confirmed, the window shows a notice instead of staying locked. Select `All workspaces` before following a notification outside this workspace or opening a worktree that changes focus.
 
 To open two windows on the same local server, run one command in each terminal, using existing workspace IDs or exact, unique names:
 
@@ -38,9 +40,9 @@ apollo --workspace 'Build team'
 apollo --workspace w2
 ```
 
-Press `prefix+w` or click `workspaces` to open the management tree. Workspace labels and child branches use the same workspace colors as the Agents sidebar. Agent status keeps its own icon and word; focus and preview markers remain visible without color. Here, `├─` joins an agent to its workspace and `└─` marks the last child. Agent states line up on the right so you can scan for `blocked` without moving focus. With several machines, each machine has its own branch. Priority order affects siblings, not the order of workspaces. Workspace rows show the reported branch and ahead/behind counts on the right when there is room. A folded machine or workspace shows the total number of agents and the most urgent state. A summary such as `2 agents · blocked` (or `2·blocked` on a workspace row) means at least one of the two needs attention, not necessarily both. An offline machine stays visible, but its workspace and agent rows are hidden. An agent whose reported workspace is missing appears under its machine with a warning and cannot receive focus.
+Press `prefix+w` or click `workspaces` to open the management view of the same sidebar. Machines contain workspace bands; agents and plain terminals use the same three-line entries as the everyday view. Neutral headers and continuous colored edges replace nested branch guides. Workspace colors and status alignment match both views. Priority order affects siblings, not workspace order. Everyday priority and custom-view order are preserved by adding a band to each contiguous workspace run. Workspace headers fold without redirecting input. When space permits, headers show reported branch and ahead/behind counts. Folded groups summarize agent count and urgency. Offline machines remain visible without stale children; an agent with a missing workspace has a warning and cannot receive focus.
 
-In the management tree at 25 columns or wider, a second line shows the terminal title or tab label and the observed age. At narrower widths the name and urgency take precedence; an ellipsis marks a clipped name. `blocked` means the agent needs attention. Elapsed minutes are measured by this client: `≥3m` means the client first saw that state three minutes ago; `3m` means it observed the transition. A reconnect starts a new observation.
+Both views retain three identity lines when height permits. Narrow rows reserve status and time first, then clip names by terminal cells. An ellipsis marks clipped text; inspection shows the full safe value. `blocked` means the agent needs attention. Elapsed minutes are measured by this client: `≥3m` means the client first saw that state three minutes ago; `3m` means it observed the transition. A reconnect starts a new observation.
 
 ## Agent names
 
@@ -55,7 +57,13 @@ apollo agent get 'Agent Hello'
 
 If a target or new name looks like an option, put `--` **before the target**. For example, `apollo agent rename -- w1:p2 --clear` names the agent `--clear`; `apollo agent rename -- --clear New` renames that same agent to `New`. To remove its name instead, use `apollo agent rename w1:p2 --clear` (no separator). For a terminal command where a name overlaps a terminal ID or agent kind, use the pane ID to select the intended agent.
 
-Use `apollo agent list` to find an agent’s pane ID. Run `apollo agent rename <pane-id> reviewer` to name it or `apollo agent rename <pane-id> --clear` to remove its name. Other clients connected to the same server see the change.
+Use `apollo agent list --workspace <id>` to list only one workspace, or `apollo agent list --current` from an Apollo pane to use that pane's live workspace. `--current` rejects missing caller context, remote targets and explicit session overrides. It follows moved panes instead of trusting an inherited workspace ID. A valid empty workspace returns no agents. Without either flag, the list remains global. JSON and table output use the same filter. Detached agents match their recorded origin workspace.
+
+Run `apollo agent rename <pane-id> reviewer` to name an agent or `apollo agent rename <pane-id> --clear` to remove its name. Other clients connected to the same server see the change. The Apollo alias and native session name are separate; neither overwrites the other.
+
+`apollo agent resolve 'reviewer'` returns the accepted live server, terminal, incarnation and native session identity. Missing live evidence fails instead of trusting a restored reference. Renaming an alias preserves this identity; process or native-session replacement invalidates it. Resolution is not message delivery.
+
+A trusted integration can report a known native title with `apollo agent session-name reviewer 'Native title' --seq 1`, or mark it unavailable with `--unavailable --seq 2`. The sequence must increase for that identity. Empty text means an unnamed native session. This reports metadata only; it does not rename Claude Code or Copilot, read private transcripts, or make a message arrive. Providers without a supported title source display `Session name unavailable`.
 
 A name you assign to a live agent stays unchanged when you switch workspaces or that agent starts, clears, resumes or compacts a native conversation in the same terminal. Accepted session updates also update the saved name's session reference. Explicit rename or clear still works. A confirmed agent exit or replacement by another agent kind releases the name.
 
@@ -71,7 +79,7 @@ After a cold restart, a saved unmanaged alias stays hidden until a live agent of
 - `{zoom}`: `tab_zoom_text` on a zoomed tab, else nothing. A template without `{zoom}` gets it appended at the end;
 - `{status}`: `!` when the tab's agent is blocked, `*` while it works, a space otherwise.
 
-Without a template, Apollo shows the name, position and zoom marker. A named agent in another split does not lend its name to a focused shell. On older servers without per-tab focus, an ambiguous split uses a folder instead. When a tab has no usable folder, Apollo uses the workspace’s starting folder, then `Tab`. See [Configuration](Configuration) for every tab key.
+The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+` new-tab button. A named agent in another split does not lend its name to a focused shell. On older servers without per-tab focus, an ambiguous split uses a folder instead. When a tab has no usable folder, Apollo uses the workspace’s starting folder, then `Tab`. See [Configuration](Configuration) for every tab key.
 
 ## Background agents
 
@@ -102,13 +110,13 @@ Saved sessions preserve detached agents alongside open workspaces, including whe
 
 `link_detect` makes plain text in panes clickable:
 
-- `off` (the default): no detected links;
+- `off`: no detected links;
 - `urls`: URLs;
-- `urls_and_paths`: URLs, and file paths that exist on this machine.
+- `urls_and_paths` (the default): URLs, and file paths that exist on this machine.
 
-Remote endpoints link URLs only, and so do local panes labelled or titled like `ssh`, `mosh`, `et` or `sshpass`. The server does not report a plain pane's foreground command, so an untitled ssh session inside a local pane can still link a printed path to a local file with the same name.
+Remote endpoints link URLs only, and so do local panes labelled or titled like `ssh`, `mosh`, `et` or `sshpass`. Link detection does not use the sidebar's best-effort command summary, so an untitled ssh session inside a local pane can still link a printed path to a local file with the same name.
 
-`host_hyperlinks` decides when links reach your terminal: `without_mouse_capture` (the default) sends them only while mouse capture is off; `always` sends them with mouse capture on too.
+`host_hyperlinks` decides when links reach your terminal: `without_mouse_capture` sends them only while mouse capture is off; `always` (the default) sends them with mouse capture on too.
 
 Starting with Apollo 0.1.1, you can open a web link without the mouse in [copy mode](Keybindings#copy-mode). As with Ctrl-click, the server can handle the link through an installed plugin. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
 
@@ -118,7 +126,7 @@ Agents that send OSC 7501 can report their status directly. A `state=clear` repo
 
 With `host_cwd = "osc7"`, apollo reports the focused local pane's folder to your terminal as OSC 7 (`ESC ] 7 ; file://...`) when the folder changes or focus moves, so new terminal tabs and splits start there. The folder is the pane's foreground process folder as the operating system reports it.
 
-Before sending, apollo asks the server which programs run in the pane. Nothing is sent while a remote shell runs there, inside an SSH login, for remote endpoints, or for panes labelled as a remote shell. It works on macOS and Linux only. The default is `off`.
+Before sending, apollo asks the server which programs run in the pane. Nothing is sent while a remote shell runs there, inside an SSH login, for remote endpoints, or for panes labelled as a remote shell. It works on macOS and Linux only. The default is `osc7`; set `host_cwd = "off"` to disable it.
 
 ## Config banner
 

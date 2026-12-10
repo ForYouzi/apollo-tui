@@ -70,6 +70,28 @@ The zip contains exactly two top-level executables. Expect `apollo 0.2.0 (<commi
 
 Choose an unused session name in place of `NAME`. Run `apollo-server --session NAME server` in one terminal and `apollo --session NAME` in another. This starts a separate listener without disturbing other sessions. Without an explicit start, `apollo --session NAME` follows the local selection rules above.
 
+## Restart and recovery
+
+### What returns
+
+After a server stop, crash, or machine restart, run `apollo --session NAME` with the same session name. If no compatible listener is running, Apollo starts its matching local server and restores that session's saved workspaces, tabs, pane layout, working directories, labels, and detached agents. This is on-demand restore, not a boot service that starts every saved session. Detaching a client while its server stays alive leaves the existing processes running.
+
+A restarted server creates fresh shell and agent processes; it cannot restore process memory or unsaved work. `[session].resume_agents_on_restore` defaults to `true`. Supported agents with saved native session references can reopen their own conversations, including `claude --resume <id>` and `copilot --resume=<id>`. This requires the provider's executable and saved conversation to remain available. Set the option to `false` to disable automatic agent resume.
+
+Saved Apollo agent names and aliases are not proof that an agent is running. Aliases become active only after matching live agent evidence confirms their owner and any saved native session reference. Native session titles remain unavailable until the current agent reports them. A missing working directory or shell leaves an unavailable pane with an error; a missing provider or failed resume command reports its error in that pane. Apollo does not substitute an unrelated conversation. Other restored panes remain usable.
+
+### Checkpoints
+
+The first unsaved session change schedules a save to begin after five seconds. Continuous changes do not push that deadline back. This is a save-start target, not a disk-completion guarantee; an in-progress save or I/O delay can take longer. A clean server stop waits for an in-progress save and synchronously saves the latest state before exit, or keeps the final pane-exit checkpoint if nothing changed afterward. Save errors are logged.
+
+A forced kill or power loss can recover only the last completed checkpoint. Changes since that checkpoint, process memory, and unsaved provider data can be lost. Save important work in the tools running inside the panes; Apollo's layout snapshot does not replace their backups.
+
+### Damaged snapshots
+
+When `session.json` is corrupt, Apollo looks for the newest valid supported copy in `session-snapshots` and `session-backups` under that same session directory. It does not search other named sessions. Recovery leaves the corrupt primary in place until the writer preserves it before replacement. If preservation fails, the writer does not overwrite it. Without a usable copy, Apollo shows a notice and protects the original before any later replacement.
+
+A missing `session.json` does not trigger backup recovery, so an intentionally cleared session is not brought back. A primary snapshot from a newer format, or a read error other than a missing file, blocks both recovery and session writes for that server run. The client shows a recovery or protection notice. Keep the affected files, resolve the version or access problem, and restart the same session when safe; stopping it ends its live processes. Do not delete the primary or copy another session's files over it to dismiss the notice.
+
 ## Switch or roll back
 
 - Save work inside every pane. From a separate terminal, use `apollo session list --json` to check the exact name, `running` flag and `session_dir`. Back up `session.json` and `session-history.json` if present from that directory to a private directory outside the session. Keep a copy of the active config and the previous release. Do not copy sockets. A snapshot is not a backup of live processes or conversations.

@@ -9,6 +9,7 @@ use super::{SessionHistorySnapshot, SessionSnapshot};
 pub(crate) struct SessionWriter {
     path: PathBuf,
     protect_unloaded: bool,
+    writes_blocked: bool,
 }
 
 impl SessionWriter {
@@ -16,7 +17,14 @@ impl SessionWriter {
         Self {
             path: super::io::session_path(),
             protect_unloaded,
+            writes_blocked: false,
         }
+    }
+
+    pub(crate) fn from_load(load: &super::io::SessionLoad) -> Self {
+        let mut writer = Self::new(load.protect_unloaded);
+        writer.writes_blocked = load.writes_blocked;
+        writer
     }
 
     fn preserve_unloaded(&mut self) -> io::Result<()> {
@@ -26,8 +34,8 @@ impl SessionWriter {
         Ok(())
     }
 
-    fn preserve_snapshot_history(&self) {
-        if let Err(err) = preserve_snapshot_history(&self.path) {
+    fn preserve_snapshot_history(&self, prune: bool) {
+        if let Err(err) = preserve_snapshot_history(&self.path, prune) {
             tracing::warn!(
                 event = "persist.snapshot", outcome = "error", path = %self.path.display(),
                 err = %err, "failed to preserve session snapshot"
@@ -40,8 +48,11 @@ impl SessionWriter {
         snapshot: &SessionSnapshot,
         history: Option<&SessionHistorySnapshot>,
     ) {
+        if self.writes_blocked {
+            return;
+        }
         let result = self.preserve_unloaded().and_then(|()| {
-            self.preserve_snapshot_history();
+            self.preserve_snapshot_history(false);
             super::io::save_to_path(&self.path, snapshot)
         });
         if let Err(err) = result {
@@ -50,7 +61,8 @@ impl SessionWriter {
         }
         // Optional history failure must not reclassify our committed layout as unloaded.
         self.protect_unloaded = false;
-        self.preserve_snapshot_history();
+        self.preserve_snapshot_history(true);
+        self.prune_committed_recovery();
         let history_path = self.path.with_file_name("session-history.json");
         if let Err(err) = super::io::save_history_to_path(&history_path, history) {
             crate::logging::session_save_failed(&history_path, &err.to_string());
@@ -59,8 +71,11 @@ impl SessionWriter {
     }
 
     pub(crate) fn clear(&mut self) {
+        if self.writes_blocked {
+            return;
+        }
         let result = self.preserve_unloaded().and_then(|()| {
-            self.preserve_snapshot_history();
+            self.preserve_snapshot_history(false);
             super::io::clear_path(&self.path)
         });
         if let Err(err) = result {
@@ -71,14 +86,34 @@ impl SessionWriter {
         if let Err(err) = super::io::clear_path(&history_path) {
             crate::logging::session_clear_failed(&history_path, &err.to_string());
         }
+        self.prune_committed_recovery();
         crate::logging::session_cleared(&self.path);
+    }
+
+    fn prune_committed_recovery(&self) {
+        for (directory, keep) in [
+            ("session-backups", 3),
+            ("session-snapshots", SNAPSHOT_LIMIT),
+        ] {
+            let directory = self.path.with_file_name(directory);
+            let result = recovery_files(&directory).and_then(|files| {
+                // prune_backups reserves one slot for a new copy; these files already include it.
+                prune_backups(&files, keep + 1)
+            });
+            if let Err(err) = result {
+                if err.kind() != io::ErrorKind::NotFound {
+                    tracing::warn!(event = "persist.backup", subsystem = "persist", outcome = "prune_error",
+                        path = %directory.display(), err = %err, "failed to prune committed session recovery copies");
+                }
+            }
+        }
     }
 }
 
 const SNAPSHOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 const SNAPSHOT_LIMIT: usize = 48;
 
-fn preserve_snapshot_history(path: &Path) -> io::Result<()> {
+fn preserve_snapshot_history(path: &Path, prune: bool) -> io::Result<()> {
     let directory = path.with_file_name("session-snapshots");
     let existing = match recovery_files(&directory) {
         Ok(files) => files,
@@ -117,15 +152,19 @@ fn preserve_snapshot_history(path: &Path) -> io::Result<()> {
             }
         }
     }
-    preserve_existing_in(path, "session-snapshots", SNAPSHOT_LIMIT)?;
+    preserve_existing_in(path, "session-snapshots", prune.then_some(SNAPSHOT_LIMIT))?;
     Ok(())
 }
 
 fn preserve_existing(path: &Path) -> io::Result<bool> {
-    preserve_existing_in(path, "session-backups", 3)
+    preserve_existing_in(path, "session-backups", None)
 }
 
-fn preserve_existing_in(path: &Path, directory_name: &str, keep: usize) -> io::Result<bool> {
+fn preserve_existing_in(
+    path: &Path,
+    directory_name: &str,
+    keep: Option<usize>,
+) -> io::Result<bool> {
     let mut source = match File::open(path) {
         Ok(file) => file,
         // Recheck on the next mutation until a fresh session is actually saved.
@@ -169,15 +208,17 @@ fn preserve_existing_in(path: &Path, directory_name: &str, keep: usize) -> io::R
             backup_path = %backup.display(),
             "preserved session recovery copy"
         );
-        if let Err(err) = prune_backups(&older, keep) {
-            if directory_name == "session-snapshots" {
-                std::fs::remove_file(&backup)?;
-                return Err(err);
+        if let Some(keep) = keep {
+            if let Err(err) = prune_backups(&older, keep) {
+                if directory_name == "session-snapshots" {
+                    std::fs::remove_file(&backup)?;
+                    return Err(err);
+                }
+                tracing::warn!(
+                    event = "persist.backup", subsystem = "persist", outcome = "prune_error",
+                    path = %directory.display(), err = %err, "failed to prune session recovery copies"
+                );
             }
-            tracing::warn!(
-                event = "persist.backup", subsystem = "persist", outcome = "prune_error",
-                path = %directory.display(), err = %err, "failed to prune session recovery copies"
-            );
         }
         return Ok(true);
     }
@@ -220,7 +261,13 @@ fn copy_recovery(source: &mut impl io::Read, backup: &Path) -> io::Result<()> {
     result
 }
 
-fn recovery_files(directory: &Path) -> io::Result<Vec<(u128, PathBuf)>> {
+pub(super) fn recovery_files(directory: &Path) -> io::Result<Vec<(u128, PathBuf)>> {
+    // Recovery copies belong only to this session directory, never a linked directory.
+    if !std::fs::symlink_metadata(directory)?.file_type().is_dir() {
+        return Err(io::Error::other(
+            "session recovery path is not a regular directory",
+        ));
+    }
     let mut files = Vec::new();
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
@@ -287,6 +334,7 @@ mod tests {
         SessionWriter {
             path: directory.join("session.json"),
             protect_unloaded,
+            writes_blocked: false,
         }
     }
 
@@ -318,6 +366,50 @@ mod tests {
     }
 
     #[test]
+    fn restart63_failed_primary_commit_keeps_all_existing_recovery_sources() {
+        let mut writer = writer(true);
+        let original = b"corrupt primary \xff";
+        std::fs::write(&writer.path, original).unwrap();
+        let directory = writer.path.with_file_name("session-backups");
+        std::fs::create_dir(&directory).unwrap();
+        let mut sources = Vec::new();
+        for timestamp in 1..=3 {
+            let path = directory.join(format!("session-{timestamp:039}-1-0.json"));
+            super::super::io::save_to_path(&path, &snapshot()).unwrap();
+            sources.push((path.clone(), std::fs::read(path).unwrap()));
+        }
+        // Force a real filesystem failure after preservation but before primary replacement.
+        let pending = writer.path.with_extension("json.tmp");
+        std::fs::create_dir(&pending).unwrap();
+        writer.save(&snapshot(), None);
+        let preserved = sources
+            .iter()
+            .all(|(path, bytes)| std::fs::read(path).ok().as_ref() == Some(bytes));
+        let primary = std::fs::read(&writer.path).unwrap();
+        let exact_backup = backups(&writer).iter().any(|bytes| bytes == original);
+        std::fs::remove_dir(&pending).unwrap();
+        writer.save(&snapshot(), None);
+        let retained_after_commit = backups(&writer).len();
+        let saved: SessionSnapshot =
+            serde_json::from_slice(&std::fs::read(&writer.path).unwrap()).unwrap();
+        std::fs::remove_dir_all(writer.path.parent().unwrap()).unwrap();
+        assert!(
+            preserved,
+            "failed replacement must not prune a potential recovery source"
+        );
+        assert_eq!(primary, original);
+        assert!(
+            exact_backup,
+            "corrupt bytes must be durable before overwrite"
+        );
+        assert_eq!(
+            retained_after_commit, 3,
+            "retention applies after successful primary commit"
+        );
+        assert_eq!(saved.version, snapshot().version);
+    }
+
+    #[test]
     fn snapshot_survives_exit_bursts_clears_and_writer_restarts() {
         let mut writer = writer(false);
         let original = snapshot();
@@ -332,6 +424,7 @@ mod tests {
             writer = SessionWriter {
                 path: writer.path.clone(),
                 protect_unloaded: false,
+                writes_blocked: false,
             };
         }
         writer.clear();
@@ -415,6 +508,7 @@ mod tests {
         writer = SessionWriter {
             path: writer.path.clone(),
             protect_unloaded: false,
+            writes_blocked: false,
         };
         changed.workspaces[0].custom_name = Some("after restart".into());
         writer.save(&changed, None);

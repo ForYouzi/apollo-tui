@@ -18,7 +18,7 @@ pub(in crate::client::shell) enum RosterEntry {
         String,
         Option<Age>,
     ),
-    Terminal(RosterPane),
+    Terminal(RosterPane, TerminalDetail),
     Terminals,
     DetachedHeader,
     DetachedAgent {
@@ -27,6 +27,8 @@ pub(in crate::client::shell) enum RosterEntry {
         label: String,
         cli: Option<crate::detect::Agent>,
         status: AgentStatus,
+        detail: String,
+        workspace: String,
     },
     Empty(&'static str),
     Management(usize),
@@ -34,7 +36,7 @@ pub(in crate::client::shell) enum RosterEntry {
 impl RosterEntry {
     pub(in crate::client::shell) fn pane(&self) -> Option<&RosterPane> {
         match self {
-            Self::Agent(p, ..) | Self::Terminal(p) => Some(p),
+            Self::Agent(p, ..) | Self::Terminal(p, ..) => Some(p),
             _ => None,
         }
     }
@@ -59,7 +61,8 @@ pub(super) fn workspace_inks(endpoints: &[ClientShellEndpoint]) -> HashMap<(usiz
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             for workspace in &snapshot.workspaces {
                 let ink = inks.len() % 4;
-                inks.entry((index, workspace.workspace_id.as_str())).or_insert(ink);
+                inks.entry((index, workspace.workspace_id.as_str()))
+                    .or_insert(ink);
             }
         }
     }
@@ -138,24 +141,11 @@ impl Roster {
                 {
                     continue;
                 }
-                let name = p
-                    .label
-                    .as_deref()
-                    .filter(|v| !v.trim().is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        p.foreground_cwd
-                            .as_deref()
-                            .and_then(|cwd| tab_look::folder_name(cwd, None))
-                    })
-                    .or_else(|| {
-                        p.cwd
-                            .as_deref()
-                            .and_then(|cwd| tab_look::folder_name(cwd, None))
-                    })
-                    .unwrap_or_else(|| p.pane_id.clone());
                 let id = TreeId::pane(e, &p.pane_id, &p.workspace_id, &p.tab_id, true);
-                terminals.push(RosterEntry::Terminal(pane(e, id, ws, name, ink)));
+                terminals.push(RosterEntry::Terminal(
+                    pane(e, id, ws, terminal_name(p), ink),
+                    TerminalDetail::from_endpoint(e, &p.pane_id),
+                ));
             }
         }
         for row in agents {
@@ -168,19 +158,7 @@ impl Roster {
             let Some(&(ws, ink)) = workspaces.get(&(i, a.workspace_id.as_str())) else {
                 continue;
             };
-            let tab = tabs
-                .get(&(i, a.tab_id.as_str()))
-                .filter(|t| t.workspace_id == a.workspace_id);
-            let detail = [
-                a.terminal_title_stripped.as_deref(),
-                a.terminal_title.as_deref(),
-                tab.filter(|t| t.custom_label || t.label.parse::<usize>().is_err())
-                    .map(|t| t.label.as_str()),
-            ]
-            .into_iter()
-            .flatten()
-            .find(|v| !v.trim().is_empty())
-            .unwrap_or("No task reported");
+            let detail = native_name(e, &a.pane_id);
             out.rows.push(RosterEntry::Agent(
                 pane(e, TreeId::agent(e, a), ws, agent_label(a).into(), ink),
                 cli_kind(a),
@@ -281,6 +259,8 @@ impl Roster {
                         label: detached_agent_label(agent).into(),
                         cli: detached_cli_kind(agent),
                         status: parse_detached_status(&agent.agent_status),
+                        detail: session_name(agent.native_session_name.as_deref()).into(),
+                        workspace: detached_workspace(e, agent).into(),
                     });
                 }
             }
@@ -294,7 +274,12 @@ impl Roster {
             .rows
             .iter()
             .map(|r| {
-                if matches!(r, RosterEntry::Agent(..)) {
+                if matches!(
+                    r,
+                    RosterEntry::Agent(..)
+                        | RosterEntry::Terminal(..)
+                        | RosterEntry::DetachedAgent { .. }
+                ) {
                     3
                 } else {
                     1
@@ -341,21 +326,40 @@ impl Roster {
                 _ => {}
             }
         }
-        if controls.is_empty() {
-            return;
+        let workspace_rows: HashMap<_, _> = management
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row.kind, RowKind::Workspace { .. }))
+            .map(|(index, row)| (&row.id, index))
+            .collect();
+        let mut previous = None;
+        for row in std::mem::take(&mut self.rows) {
+            if let Some(pane) = row.pane() {
+                if folded_machines.contains(pane.id.target.endpoint())
+                    || collapsed.contains(&pane.workspace)
+                {
+                    continue;
+                }
+                // Decorate runs after sorting: never regroup a priority/custom view.
+                if previous.as_ref() != Some(&pane.workspace) {
+                    if let Some(&index) = workspace_rows.get(&pane.workspace) {
+                        controls.push(RosterEntry::Management(index));
+                    }
+                    previous = Some(pane.workspace.clone());
+                }
+            } else {
+                previous = None;
+            }
+            controls.push(row);
         }
-        self.rows.retain(|row| {
-            row.pane().is_none_or(|p| {
-                !folded_machines.contains(p.id.target.endpoint())
-                    && !collapsed.contains(&p.workspace)
-            })
-        });
-        self.rows.splice(..0, controls);
+        self.rows = controls;
         self.heights = self
             .rows
             .iter()
             .map(|r| match r {
-                RosterEntry::Agent(..) => 3,
+                RosterEntry::Agent(..)
+                | RosterEntry::Terminal(..)
+                | RosterEntry::DetachedAgent { .. } => 3,
                 RosterEntry::Management(i) => heights[*i],
                 _ => 1,
             })

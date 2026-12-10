@@ -13,7 +13,7 @@ fn tab_overflow_controls_scroll_the_client_owned_tab_bar() {
         focused: false,
         agent_status: AgentStatus::Idle,
     }));
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot));
     state.set_pane_surface(surface());
     state.compose(80, 20).expect("overflow tab bar");
@@ -73,7 +73,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
             agent_status: AgentStatus::Idle,
         })
         .collect();
-    let mut cfg = Config::default();
+    let mut cfg = legacy_shell_config();
     cfg.ui.sidebar_width = 26;
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&cfg));
     for number in [8, 7, 8] {
@@ -162,7 +162,7 @@ fn focused_workspace_change_reveals_new_workspace_in_full_sidebar() {
         .collect();
 
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         false,
     ));
     state.set_snapshot(Box::new(initial));
@@ -198,7 +198,9 @@ fn focused_workspace_change_reveals_new_workspace_in_full_sidebar() {
 
 #[test]
 fn client_owned_sidebar_dividers_resize_live() {
-    let left = crate::config::config_with_apollo_for_test("[apollo.ui]\nsidebar_side='left'");
+    let left = crate::config::config_with_apollo_for_test(
+        "[ui]\nsidebar_start_collapsed=false\n[apollo.ui]\nsidebar_side='left'",
+    );
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&left, false));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
@@ -302,7 +304,7 @@ fn client_owned_sidebar_dividers_resize_live() {
 
 #[test]
 fn context_menus_capture_stable_targets_and_route_actions() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.compose(106, 20).expect("composed frame");
@@ -385,7 +387,7 @@ fn context_menus_capture_stable_targets_and_route_actions() {
 
 #[test]
 fn global_menu_keyboard_opens_without_a_launcher_and_reaches_release_notes() {
-    let mut cfg = Config::default();
+    let mut cfg = legacy_shell_config();
     cfg.ui.sidebar_start_collapsed = true;
     cfg.ui.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, true));
@@ -434,7 +436,11 @@ fn global_menu_keyboard_is_an_apollo_only_unmodified_fallback() {
             true,
         ),
     ] {
-        let cfg: Config = toml::from_str(keys).expect("fixture config");
+        let cfg = if keys.is_empty() {
+            legacy_shell_config()
+        } else {
+            toml::from_str(keys).expect("fixture config")
+        };
         let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, apollo));
         state.set_snapshot(Box::new(snapshot()));
         state.set_pane_surface(surface());
@@ -443,8 +449,10 @@ fn global_menu_keyboard_is_an_apollo_only_unmodified_fallback() {
         assert!(outcome.requests.is_empty());
         assert!(state.overlay.is_none());
     }
-    let mut state =
-        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &legacy_shell_config(),
+        true,
+    ));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     for bare in [&b"\x1b[21~"[..], &b"\x1b[21;2~"[..]] {
@@ -459,8 +467,10 @@ fn global_menu_keyboard_is_an_apollo_only_unmodified_fallback() {
 
 #[test]
 fn global_menu_keyboard_requires_a_snapshot_and_preserves_copy_mode() {
-    let mut state =
-        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &legacy_shell_config(),
+        true,
+    ));
     state.mode = ClientShellMode::Prefix;
     let before_attach = state.handle_input_bytes(b"\x1b[21~");
     assert!(state.overlay.is_none() && before_attach.requests.is_empty());
@@ -487,7 +497,7 @@ fn global_menu_keyboard_requires_a_snapshot_and_preserves_copy_mode() {
 
 #[test]
 fn global_menu_opens_from_sidebar_and_routes_client_actions() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.compose(106, 30).expect("shell frame");
@@ -537,7 +547,7 @@ fn global_menu_opens_from_sidebar_and_routes_client_actions() {
 
 #[test]
 fn new_tab_overlay_owns_text_cursor_and_submits_public_api_request() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut open = ClientShellInput::default();
@@ -583,7 +593,7 @@ fn new_tab_overlay_owns_text_cursor_and_submits_public_api_request() {
 
 #[test]
 fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_close() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut close = ClientShellInput::default();
@@ -646,9 +656,9 @@ fn apollo_sidebar_side_moves_both_rendered_chrome_and_input_geometry() {
         (true, "right", true),
     ] {
         let source = if setting.is_empty() {
-            String::new()
+            "[ui]\nsidebar_start_collapsed=false".to_owned()
         } else {
-            format!("[apollo.ui]\nsidebar_side={setting:?}")
+            format!("[ui]\nsidebar_start_collapsed=false\n[apollo.ui]\nsidebar_side={setting:?}")
         };
         let config = crate::config::config_with_apollo_for_test(&source);
         let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, apollo));
@@ -711,7 +721,9 @@ fn apollo_sidebar_side_moves_both_rendered_chrome_and_input_geometry() {
 
 #[test]
 fn sidebar_side_reload_moves_the_disconnected_catalog_without_switching_endpoints() {
-    let left = crate::config::config_with_apollo_for_test("[apollo.ui]\nsidebar_side='left'");
+    let left = crate::config::config_with_apollo_for_test(
+        "[ui]\nsidebar_start_collapsed=false\n[apollo.ui]\nsidebar_side='left'",
+    );
     let width = left.ui.sidebar_width;
     let right_x = 106 - width;
     let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&left, true));
@@ -725,7 +737,7 @@ fn sidebar_side_reload_moves_the_disconnected_catalog_without_switching_endpoint
             Some(v) => crate::config::config_with_apollo_for_test(&format!(
                 "[apollo.ui]\nsidebar_side={v:?}"
             )),
-            None => Config::default(),
+            None => legacy_shell_config(),
         };
         shell
             .config
@@ -754,7 +766,7 @@ fn sidebar_side_does_not_mirror_the_full_width_recovery_catalog() {
     for (width, hidden) in [(31, false), (106, true)] {
         let build = |apollo| {
             let mut s = ClientShellState::new(ClientShellConfig::from_config_for(
-                &Config::default(),
+                &legacy_shell_config(),
                 apollo,
             ));
             s.sidebar_collapsed = hidden;
@@ -781,7 +793,10 @@ fn sidebar_side_does_not_mirror_the_full_width_recovery_catalog() {
 fn sidebar_side_keeps_hidden_and_mobile_panes_at_column_zero() {
     for (setting, right) in [("left", false), ("right", true), ("top", true)] {
         for bottom in [false, true] {
-            let source=format!("[ui]\nsidebar_width=31\ntab_bar_position={:?}\n[apollo.ui]\nsidebar_side={setting:?}", if bottom {"bottom"} else {"top"});
+            let source = format!(
+                "[ui]\nsidebar_start_collapsed=false\nsidebar_width=31\ntab_bar_position={:?}\n[apollo.ui]\nsidebar_side={setting:?}",
+                if bottom { "bottom" } else { "top" }
+            );
             let config = crate::config::config_with_apollo_for_test(&source);
             let mut shell =
                 ClientShellState::new(ClientShellConfig::from_config_for(&config, true));

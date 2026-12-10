@@ -14,7 +14,9 @@ impl App {
     pub(super) fn schedule_session_save(&mut self) {
         if self.policy.persist_session {
             self.pane_exit_checkpoint_pending = false;
-            self.session_save_deadline = Some(Instant::now() + SESSION_SAVE_DEBOUNCE);
+            // Bound save latency from the first dirty event, even during continuous edits.
+            self.session_save_deadline
+                .get_or_insert_with(|| Instant::now() + SESSION_SAVE_DEBOUNCE);
         }
     }
 
@@ -152,8 +154,6 @@ fn run_session_save_job(
     };
     match job {
         SessionSaveJob::Clear => writer.clear(),
-        SessionSaveJob::Save { snapshot, history } => {
-            writer.save(&snapshot, history.as_deref())
-        }
+        SessionSaveJob::Save { snapshot, history } => writer.save(&snapshot, history.as_deref()),
     }
 }

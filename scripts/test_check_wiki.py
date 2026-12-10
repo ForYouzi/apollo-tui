@@ -290,26 +290,63 @@ class RepositoryWikiTest(unittest.TestCase):
             names |= {snake(v) for v in re.findall(r"^\s+([A-Z]\w*),", block("enum", enum), re.M)}
         keys = {}
         body = re.search(r"impl Default for ApolloUiConfig \{(.*?)\n\}", source, re.S).group(1)
-        for key, expr in re.findall(r"^\s+(\w+): (.+),$", body, re.M):
+        # Only the Self fields, not the nested default pills. Conditional values
+        # describe the Apollo client, not the server's unused client settings.
+        for key, expr in re.findall(r"^ {12}(\w+): (.+)$", body, re.M):
+            expr = expr.rstrip(",")
             if m := re.fullmatch(r"(\w+Config)::default\(\)", expr):
                 keys[key] = '`"%s"`' % snake(re.search(r"#\[default\]\s*(\w+)", block("enum", m.group(1))).group(1))
             elif m := re.fullmatch(r'Some\("([^"]*)"\.into\(\)\)', expr):
                 keys[key] = f'`"{m.group(1)}"`'
             elif m := re.fullmatch(r'"(.*)"\.to_string\(\)', expr):
                 keys[key] = f'`"{m.group(1)}"`'
-            else:
-                keys[key] = f"`{expr}`" if expr in ("true", "false") else "—"
-        style = {f: "—" for f, ty in fields("ApolloTabStyle").items() if ty.startswith("Option<")}
+            elif m := re.fullmatch(r'apollo\.then\(\|\| "([^"]*)"\.into\(\)\)', expr):
+                keys[key] = f'`"{m.group(1)}"`'
+            elif m := re.fullmatch(r'apollo\.then\(\|\| (\[.*\])\)', expr):
+                keys[key] = f'`{m.group(1).replace(".into()", "")}`'
+            elif m := re.search(rf"{key}: if apollo \{{\s*\w+Config::(\w+)", body):
+                keys[key] = '`"%s"`' % snake(m.group(1))
+            elif expr == "!apollo":
+                keys[key] = "`false`"
+            elif key not in ("tab_icons", "tab_style", "tab_bar_left", "tab_bar_right"):
+                self.fail(f"unhandled Apollo default: {key} = {expr}")
+        style_body = re.search(r"impl Default for ApolloTabStyles \{(.*?)\n\}", source, re.S).group(1)
+        styles = dict(re.findall(r"(\w+): ApolloTabStyle \{(.*?)\n\s*\}", style_body, re.S))
+        self.assertEqual(set(styles), set(fields("ApolloTabStyles")))
+        self.assertEqual(list(fields("ApolloTabStyle")), ["fg", "bg", "bold"])
         pill = {f: "—" for f, ty in fields("ApolloPillConfig").items() if ty.startswith("Option<")}
         pill["format"] = '`"%s"`' % re.search(r'DEFAULT_DATETIME_FORMAT: &str = "([^"]+)"', pills).group(1)
         self.assertEqual(fields("ApolloPillConfig")["pad"], "i64")
         pill["pad"] = "`0`"
+        icons = re.search(r"tab_icons: if apollo \{\s*\[(.*?)\]", body, re.S).group(1)
+        icons = [f'`{agent} = "{icon}"`' for agent, icon in re.findall(r'\("([^"]+)", "([^"]+)"\)', icons)]
         for page in ("Configuration.md", "Configuration-zh-CN.md"):
             text = self.read(page)
             self.assertEqual(sorted(n for n in names if not re.search(rf'`"?{n}"?`', text)), [], page)
-            rows = [dict(re.findall(r"^\| `(\w+)` \|.*\| ([^|]*?) \|$", part, re.M)) for part in text.split("\n## ")]
-            for section, expected in ((2, keys), (3, style), (4, pill)):
+            zh = page.endswith("-zh-CN.md")
+            expected_keys = keys | {
+                "tab_icons": ("、" if zh else ", ").join(icons),
+                "tab_style": "下表中的颜色" if zh else "colors listed below",
+                "tab_bar_left": "一个带样式的 `session` 胶囊标签" if zh else "one styled `session` pill",
+                "tab_bar_right": "带样式的 `prefix` 和 `datetime` 胶囊标签" if zh else "styled `prefix` and `datetime` pills",
+            }
+            self.assertEqual(set(expected_keys), set(fields("ApolloUiConfig")))
+            parts = text.split("\n## ")
+            rows = [dict(re.findall(r"^\| `(\w+)` \|.*\| ([^|]*?) \|$", part, re.M)) for part in parts]
+            for section, expected in ((2, expected_keys), (4, pill)):
                 self.assertEqual({k: rows[section].get(k) for k in expected}, expected, f"{page} section {section}")
+            style_rows = dict((name, (fg, bg, bold)) for name, fg, bg, bold in re.findall(
+                r"^\| `(\w+)` \| (.*?) \| (.*?) \| (.*?) \|$", parts[3], re.M))
+            for name, values in styles.items():
+                expected = []
+                for field in fields("ApolloTabStyle"):
+                    expr = re.search(rf"{field}: (.*),", values).group(1)
+                    if expr == "None":
+                        expected.append("未设置" if zh else "unset")
+                    else:
+                        value = re.fullmatch(r"Some\((.*)\)", expr).group(1).replace(".into()", "")
+                        expected.append(f"`{value}`")
+                self.assertEqual(style_rows.get(name), tuple(expected), f"{page} {name}")
 
     def test_keybindings_pages_share_one_generated_table(self) -> None:
         begin, end = "<!-- BEGIN GENERATED: keybindings -->", "<!-- END GENERATED: keybindings -->"

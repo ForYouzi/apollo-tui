@@ -557,6 +557,12 @@ impl HeadlessServer {
             }
         }
 
+        let command_keys = render_targets
+            .iter()
+            .any(|(_, _, _, _, mode)| matches!(mode, ClientConnectionMode::ClientShell))
+            .then(|| {
+                std::sync::Arc::new(crate::server::client_shell::command_change_keys(&self.app))
+            });
         let mut broken_clients: Vec<u64> = Vec::new();
         for (client_id, (cols, rows), cell_size, _is_foreground, mode) in render_targets {
             #[cfg(unix)]
@@ -645,7 +651,8 @@ impl HeadlessServer {
                     self.server_config_diagnostic_without_keybindings.clone()
                 };
                 candidate.core.revision = client.shell_projection_revision;
-                if client.shell_snapshot.as_ref() != Some(&candidate)
+                let command_keys = command_keys.as_ref().expect("shell command keys collected");
+                if client.shell_metadata_changed(&candidate, command_keys)
                     || client.shell_agent_completions.as_ref() != Some(&completions)
                     || client.shell_agent_view != agent_view
                 {
@@ -726,6 +733,7 @@ impl HeadlessServer {
                         continue;
                     }
                     client.shell_snapshot = Some(candidate);
+                    client.shell_command_keys = command_keys.clone();
                     client.shell_agent_completions = Some(completions);
                     client.shell_agent_view = agent_view;
                 }
