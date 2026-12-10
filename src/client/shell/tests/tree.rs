@@ -2602,7 +2602,9 @@ fn begin_test_pin(s: &mut ClientShellState, ws: &str) -> ClientShellInput {
 
 #[test]
 fn workspace_pin_agent_navigation_filters_before_wrapping_and_indexing() {
-    use crate::input::KeybindAction::{FocusAgent, NextAgent, PreviousAgent};
+    use crate::input::KeybindAction::{
+        FocusAgent, NextAgent, NextAgentOnly, PreviousAgent, PreviousAgentOnly,
+    };
 
     for multi in [false, true] {
         let mut s = populated_tree_shell();
@@ -2625,6 +2627,8 @@ fn workspace_pin_agent_navigation_filters_before_wrapping_and_indexing() {
             ("pane_1", NextAgent, "alpha-child"),
             ("pane_1", PreviousAgent, "alpha-child"),
             ("alpha-child", PreviousAgent, "pane_1"),
+            ("alpha-child", NextAgentOnly, "pane_1"),
+            ("pane_1", PreviousAgentOnly, "alpha-child"),
             ("pane_1", FocusAgent(1), "alpha-child"),
         ] {
             let mut snap = s.snapshot.clone().unwrap();
@@ -2647,11 +2651,22 @@ fn workspace_pin_agent_navigation_filters_before_wrapping_and_indexing() {
         } else {
             s.project_binding_method(FocusAgent(2)).is_none()
         });
+        // Dropping alpha-child from agents leaves it as a plain terminal in ws_1:
+        // NextAgent/PreviousAgent step to it (staying inside ws_1), while agent-only stays on pane_1.
         let mut snap = s.snapshot.clone().unwrap();
         snap.agents.retain(|a| a.pane_id != "alpha-child");
         snap.focused_pane_id = Some("pane_1".into());
         s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
         for action in [NextAgent, PreviousAgent] {
+            if multi {
+                assert_eq!(s.relative_endpoint_target(action), Some((ClientEndpointId::Local,
+                    ClientEndpointFocusTarget::Pane("alpha-child".into()))));
+            } else {
+                assert!(matches!(s.project_binding_method(action),
+                    Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == "alpha-child"));
+            }
+        }
+        for action in [NextAgentOnly, PreviousAgentOnly] {
             if multi {
                 assert_eq!(s.relative_endpoint_target(action), Some((ClientEndpointId::Local,
                     ClientEndpointFocusTarget::Pane("pane_1".into()))));
@@ -2662,6 +2677,16 @@ fn workspace_pin_agent_navigation_filters_before_wrapping_and_indexing() {
         }
         let mut snap = s.snapshot.clone().unwrap();
         snap.agents.retain(|a| a.workspace_id != "ws_1");
+        s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        for action in [NextAgentOnly, PreviousAgentOnly] {
+            assert!(if multi {
+                s.relative_endpoint_target(action).is_none()
+            } else {
+                s.project_binding_method(action).is_none()
+            });
+        }
+        let mut snap = s.snapshot.clone().unwrap();
+        snap.panes.retain(|p| p.workspace_id != "ws_1");
         s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
         for action in [NextAgent, PreviousAgent] {
             assert!(if multi {
@@ -3180,3 +3205,147 @@ fn workspace_pin_scopes_detached_agent_reattach_and_rejects_cross_workspace_focu
     ));
     assert_eq!(allowed_nofocus.actions.len(), 1);
 }
+
+#[test]
+fn prefix_arrows_cycle_agents_and_terminals_skip_folded_and_reveal_target() {
+    use crate::input::KeybindAction::{NextAgent, PreviousAgent};
+
+    let mut s = populated_tree_shell();
+    // populated_tree_shell has:
+    //   ws_1: agent alpha-child, terminal pane_1
+    //   ws_2: agent pane_2
+    //   ws_3: terminal pane_3
+    // Everyday sidebar drawn order: alpha-child, pane_2, pane_1, pane_3.
+    show_tree(&mut s, 120, 40);
+    let expected_order = ["alpha-child", "pane_2", "pane_1", "pane_3"];
+    for (idx, &from) in expected_order.iter().enumerate() {
+        let mut snap = s.snapshot.clone().unwrap();
+        snap.focused_pane_id = Some(from.into());
+        s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        let next_expected = expected_order[(idx + 1) % expected_order.len()];
+        let prev_expected = expected_order[(idx + expected_order.len() - 1) % expected_order.len()];
+        assert!(
+            matches!(
+                s.project_binding_method(NextAgent),
+                Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == next_expected
+            ),
+            "NextAgent from {from} should target {next_expected}, got {:?}",
+            s.project_binding_method(NextAgent)
+        );
+        assert!(
+            matches!(
+                s.project_binding_method(PreviousAgent),
+                Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == prev_expected
+            ),
+            "PreviousAgent from {from} should target {prev_expected}, got {:?}",
+            s.project_binding_method(PreviousAgent)
+        );
+    }
+
+    // Folding ws_2 skips pane_2.
+    let ws2_id = s
+        .tree
+        .rows
+        .iter()
+        .find(|r| {
+            matches!(&r.id.target, ClientNavigatorTarget::Workspace { workspace_id, .. } if workspace_id == "ws_2")
+        })
+        .unwrap()
+        .id
+        .clone();
+    let mut out = ClientShellInput::default();
+    s.fold_tree(&ws2_id, true, &mut out);
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.focused_pane_id = Some("alpha-child".into());
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    assert!(
+        matches!(
+            s.project_binding_method(NextAgent),
+            Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == "pane_1"
+        ),
+        "folded ws_2 must be skipped: {:?}",
+        s.project_binding_method(NextAgent)
+    );
+
+    // Unfold ws_2 and verify offscreen terminal reveal updates workspace_scroll.
+    let mut out = ClientShellInput::default();
+    s.fold_tree(&ws2_id, false, &mut out);
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.focused_pane_id = Some("pane_1".into());
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    s.workspace_scroll = 0;
+    s.compose(120, 10).unwrap();
+    assert!(
+        !s.hits
+            .tree_rows
+            .iter()
+            .any(|(_, id)| matches!(&id.target, ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_3")),
+        "pane_3 starts offscreen in a short viewport"
+    );
+    let method = s.endpoint_method_for_action(NextAgent);
+    assert!(matches!(
+        method,
+        Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == "pane_3"
+    ));
+    s.compose(120, 10).unwrap();
+    assert!(
+        s.hits
+            .tree_rows
+            .iter()
+            .any(|(_, id)| matches!(&id.target, ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_3")),
+        "cycling to an offscreen terminal must reveal it in workspace_scroll"
+    );
+}
+
+#[test]
+fn agent_only_palette_commands_skip_terminals_are_unbound_and_bindable() {
+    use crate::input::KeybindAction::{NextAgentOnly, PreviousAgentOnly};
+
+    // Unbound by default, bindable via [keys].
+    let default_keys = Config::default().keybinds();
+    assert!(default_keys.next_agent_only.bindings.is_empty());
+    assert!(default_keys.previous_agent_only.bindings.is_empty());
+
+    let custom: Config = toml::from_str(
+        "[keys]\nnext_agent_only = 'prefix+alt+n'\nprevious_agent_only = 'prefix+alt+p'\n",
+    )
+    .unwrap();
+    assert!(custom.collect_diagnostics().is_empty());
+    let kb = custom.keybinds();
+    assert!(matches!(
+        crate::input::resolve_prefix_binding(
+            &kb,
+            &crate::input::TerminalKey::new(KeyCode::Char('n'), KeyModifiers::ALT)
+        ),
+        Some(crate::input::KeybindMatch::Action(NextAgentOnly))
+    ));
+    assert!(matches!(
+        crate::input::resolve_prefix_binding(
+            &kb,
+            &crate::input::TerminalKey::new(KeyCode::Char('p'), KeyModifiers::ALT)
+        ),
+        Some(crate::input::KeybindMatch::Action(PreviousAgentOnly))
+    ));
+
+    // With agents and terminals present, NextAgentOnly/PreviousAgentOnly skip terminals.
+    let mut s = populated_tree_shell();
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.focused_pane_id = Some("alpha-child".into());
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    assert!(matches!(
+        s.project_binding_method(NextAgentOnly),
+        Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == "pane_2"
+    ));
+    assert!(matches!(
+        s.project_binding_method(PreviousAgentOnly),
+        Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == "pane_2"
+    ));
+
+    // Management view follows workspace-grouped order: ws_1 agent, ws_1 terminal, ws_2 agent, ws_3 terminal.
+    preview_tree(&mut s, 0);
+    assert!(matches!(
+        s.project_binding_method(crate::input::KeybindAction::NextAgent),
+        Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == "pane_1"
+    ));
+}
+

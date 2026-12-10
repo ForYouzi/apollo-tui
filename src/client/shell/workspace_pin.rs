@@ -160,6 +160,336 @@ impl ClientShellState {
         agents
     }
 
+    /// Return sidebar cycle targets in drawn top-to-bottom order, skipping
+    /// offline/collapsed machines and folded workspaces.
+    pub(super) fn sidebar_cycle_targets(
+        &self,
+        include_terminals: bool,
+    ) -> Vec<(ClientEndpointId, String)> {
+        if !self.config.apollo_ui {
+            let mut targets = super::aggregate_navigation::online_agent_targets(
+                &self.endpoints,
+                &self.active_endpoint_id,
+                self.config.agent_panel_sort,
+            );
+            if self.tree.pin.is_some() {
+                targets.retain(|target| {
+                    self.pin_allows_target(
+                        &target.endpoint_id,
+                        &ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
+                    )
+                });
+            }
+            return targets
+                .into_iter()
+                .map(|t| (t.endpoint_id, t.pane_id))
+                .collect();
+        }
+
+        let pin = self.tree.pin.as_ref();
+        let scoped_endpoint = pin.map_or(&self.active_endpoint_id, |p| &p.endpoint_id);
+        let workspace_only = self.tree.workspace_only || pin.is_some();
+        let scope_ws_id = self
+            .endpoints
+            .iter()
+            .find(|e| {
+                &e.endpoint_id == scoped_endpoint
+                    && workspace_only
+                    && e.status == ClientEndpointStatus::Online
+            })
+            .and_then(|e| {
+                let s = e.snapshot.as_deref()?;
+                let id = pin
+                    .map(|p| p.workspace_id.as_str())
+                    .or(s.focused_workspace_id.as_deref())?;
+                s.workspaces
+                    .iter()
+                    .find(|w| w.workspace_id == id)
+                    .map(|w| w.workspace_id.as_str())
+            });
+        let in_scope = |endpoint: &ClientEndpointId, ws: &str| {
+            !workspace_only || (endpoint == scoped_endpoint && scope_ws_id == Some(ws))
+        };
+
+        let empty_groups = HashSet::new();
+        let mut hidden_workspaces: HashSet<(usize, &str)> = HashSet::new();
+        let mut shown_by_endpoint: Vec<Vec<usize>> = Vec::with_capacity(self.endpoints.len());
+        for (i, e) in self.endpoints.iter().enumerate() {
+            let Some(s) = e
+                .snapshot
+                .as_deref()
+                .filter(|_| e.status == ClientEndpointStatus::Online)
+            else {
+                shown_by_endpoint.push(Vec::new());
+                continue;
+            };
+            if self.collapsed_endpoints.contains(&e.endpoint_id) {
+                for w in &s.workspaces {
+                    hidden_workspaces.insert((i, w.workspace_id.as_str()));
+                }
+                shown_by_endpoint.push(Vec::new());
+                continue;
+            }
+            let groups = self
+                .collapsed_groups_for_endpoint(&e.endpoint_id)
+                .unwrap_or(&empty_groups);
+            let linked_groups: HashSet<&str> = s
+                .workspaces
+                .iter()
+                .filter_map(|w| {
+                    w.worktree
+                        .as_ref()
+                        .filter(|wt| wt.is_linked_worktree)
+                        .map(|wt| wt.key.as_str())
+                })
+                .collect();
+            let shown_entries = render::workspace_entries(s, groups);
+            let shown_indices: HashSet<usize> =
+                shown_entries.iter().map(|entry| entry.index).collect();
+            for (ws_idx, w) in s.workspaces.iter().enumerate() {
+                if !shown_indices.contains(&ws_idx) {
+                    hidden_workspaces.insert((i, w.workspace_id.as_str()));
+                }
+            }
+            let mut visible = Vec::new();
+            for entry in shown_entries {
+                let w = &s.workspaces[entry.index];
+                if !in_scope(&e.endpoint_id, &w.workspace_id) {
+                    continue;
+                }
+                let target = tree::TreeId::new(
+                    e,
+                    ClientNavigatorTarget::Workspace {
+                        endpoint_id: e.endpoint_id.clone(),
+                        workspace_id: w.workspace_id.clone(),
+                    },
+                );
+                let group = w
+                    .worktree
+                    .as_ref()
+                    .filter(|t| !t.is_linked_worktree && linked_groups.contains(t.key.as_str()))
+                    .map(|t| t.key.as_str());
+                let parent_folded = entry.indented
+                    && w.worktree
+                        .as_ref()
+                        .is_some_and(|wt| groups.contains(&wt.key));
+                let folded = self.tree.folded.contains(&target)
+                    || self.workspace_folded(&e.endpoint_id, &w.workspace_id)
+                    || group.is_some_and(|k| groups.contains(k));
+                if folded || parent_folded {
+                    hidden_workspaces.insert((i, w.workspace_id.as_str()));
+                } else {
+                    visible.push(entry.index);
+                }
+            }
+            shown_by_endpoint.push(visible);
+        }
+
+        let active = self
+            .endpoints
+            .iter()
+            .find(|e| e.endpoint_id == self.active_endpoint_id);
+        let view = aggregate_navigation::active_agent_view(active);
+        let server_sorted = matches!(view, Some(Ok(Some(v))) if !v.sort.is_empty());
+        let legacy = !matches!(view, Some(Ok(_)));
+        let agent_rows = aggregate_navigation::aggregate_agent_rows(
+            &self.endpoints,
+            &self.active_endpoint_id,
+            crate::config::AgentPanelSortConfig::Spaces,
+        );
+
+        let mut out = Vec::new();
+        if self.tree_selecting() {
+            // Management view draws each visible workspace's agents, then its terminals.
+            let mut children: HashMap<(usize, &str), Vec<_>> = HashMap::new();
+            for row in agent_rows {
+                if row.endpoint.stale()
+                    || hidden_workspaces.contains(&(
+                        row.endpoint.endpoint_index,
+                        row.agent.workspace_id.as_str(),
+                    ))
+                    || !in_scope(row.endpoint.endpoint_id, &row.agent.workspace_id)
+                {
+                    continue;
+                }
+                children
+                    .entry((
+                        row.endpoint.endpoint_index,
+                        row.agent.workspace_id.as_str(),
+                    ))
+                    .or_default()
+                    .push(row);
+            }
+            if self.config.agent_panel_sort == crate::config::AgentPanelSortConfig::Priority
+                && !server_sorted
+            {
+                for ((i, _), bucket) in &mut children {
+                    if legacy
+                        && self.endpoints[*i]
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|s| s.agent_view_label.is_some())
+                    {
+                        continue;
+                    }
+                    bucket.sort_by_key(|r| {
+                        (
+                            std::cmp::Reverse(status_priority(r.agent.agent_status)),
+                            std::cmp::Reverse(r.recency),
+                        )
+                    });
+                }
+            }
+            for (i, e) in self.endpoints.iter().enumerate() {
+                let Some(s) = e
+                    .snapshot
+                    .as_deref()
+                    .filter(|_| e.status == ClientEndpointStatus::Online)
+                else {
+                    continue;
+                };
+                let tabs: HashMap<&str, &str> = s
+                    .tabs
+                    .iter()
+                    .map(|t| (t.tab_id.as_str(), t.workspace_id.as_str()))
+                    .collect();
+                let occupied: HashSet<&str> =
+                    s.agents.iter().map(|a| a.pane_id.as_str()).collect();
+                for &ws_idx in &shown_by_endpoint[i] {
+                    let w = &s.workspaces[ws_idx];
+                    if let Some(bucket) = children.remove(&(i, w.workspace_id.as_str())) {
+                        for row in bucket {
+                            out.push((e.endpoint_id.clone(), row.agent.pane_id.clone()));
+                        }
+                    }
+                    if include_terminals {
+                        for pane in &s.panes {
+                            if pane.workspace_id == w.workspace_id
+                                && !occupied.contains(pane.pane_id.as_str())
+                                && tabs.get(pane.tab_id.as_str()) == Some(&w.workspace_id.as_str())
+                            {
+                                out.push((e.endpoint_id.clone(), pane.pane_id.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+
+        // Everyday sidebar draws Agents first (grouped or priority), then Terminals.
+        let mut visible_agents: Vec<_> = agent_rows
+            .into_iter()
+            .filter(|row| {
+                !row.endpoint.stale()
+                    && !hidden_workspaces.contains(&(
+                        row.endpoint.endpoint_index,
+                        row.agent.workspace_id.as_str(),
+                    ))
+                    && in_scope(row.endpoint.endpoint_id, &row.agent.workspace_id)
+                    && self.endpoints[row.endpoint.endpoint_index]
+                        .snapshot
+                        .as_deref()
+                        .is_some_and(|s| {
+                            s.workspaces
+                                .iter()
+                                .any(|w| w.workspace_id == row.agent.workspace_id)
+                        })
+            })
+            .collect();
+        if !server_sorted
+            && self.config.agent_panel_sort == crate::config::AgentPanelSortConfig::Spaces
+        {
+            let order: HashMap<(usize, &str), (usize, usize)> = self
+                .endpoints
+                .iter()
+                .enumerate()
+                .flat_map(|(i, e)| {
+                    e.snapshot.iter().flat_map(move |s| {
+                        s.workspaces
+                            .iter()
+                            .enumerate()
+                            .map(move |(j, w)| ((i, w.workspace_id.as_str()), (i, j)))
+                    })
+                })
+                .collect();
+            visible_agents.sort_by_key(|row| {
+                order.get(&(
+                    row.endpoint.endpoint_index,
+                    row.agent.workspace_id.as_str(),
+                ))
+            });
+        }
+        if self.config.agent_panel_sort == crate::config::AgentPanelSortConfig::Priority
+            && !visible_agents
+                .iter()
+                .any(|r| r.endpoint.snapshot.agent_view_label.is_some())
+            && !server_sorted
+        {
+            visible_agents
+                .sort_by_key(|row| std::cmp::Reverse(status_priority(row.agent.agent_status)));
+        }
+        for row in visible_agents {
+            out.push((
+                row.endpoint.endpoint_id.clone(),
+                row.agent.pane_id.clone(),
+            ));
+        }
+        if include_terminals {
+            for (i, e) in self.endpoints.iter().enumerate() {
+                let Some(s) = e
+                    .snapshot
+                    .as_deref()
+                    .filter(|_| e.status == ClientEndpointStatus::Online)
+                else {
+                    continue;
+                };
+                if workspace_only && &e.endpoint_id != scoped_endpoint {
+                    continue;
+                }
+                let tabs: HashMap<&str, &str> = s
+                    .tabs
+                    .iter()
+                    .map(|t| (t.tab_id.as_str(), t.workspace_id.as_str()))
+                    .collect();
+                let occupied: HashSet<&str> =
+                    s.agents.iter().map(|a| a.pane_id.as_str()).collect();
+                let valid_ws: HashSet<&str> = s
+                    .workspaces
+                    .iter()
+                    .map(|w| w.workspace_id.as_str())
+                    .collect();
+                for pane in &s.panes {
+                    if occupied.contains(pane.pane_id.as_str())
+                        || !valid_ws.contains(pane.workspace_id.as_str())
+                        || hidden_workspaces.contains(&(i, pane.workspace_id.as_str()))
+                        || !in_scope(&e.endpoint_id, &pane.workspace_id)
+                        || tabs.get(pane.tab_id.as_str()) != Some(&pane.workspace_id.as_str())
+                    {
+                        continue;
+                    }
+                    out.push((e.endpoint_id.clone(), pane.pane_id.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn single_endpoint_cycle_pane_ids(
+        &self,
+        snapshot: &ClientShellSnapshot,
+        include_terminals: bool,
+    ) -> Vec<String> {
+        if !self.config.apollo_ui {
+            return self.scoped_agent_pane_ids(snapshot);
+        }
+        self.sidebar_cycle_targets(include_terminals)
+            .into_iter()
+            .filter(|(endpoint, _)| endpoint == &self.active_endpoint_id)
+            .map(|(_, pane_id)| pane_id)
+            .collect()
+    }
+
     pub(super) fn pin_allows_target(
         &self,
         endpoint: &ClientEndpointId,

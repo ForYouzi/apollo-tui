@@ -24,7 +24,7 @@ pub(crate) struct TreeId {
     parent: Option<Box<(String, String)>>,
 }
 impl TreeId {
-    fn new(e: &ClientShellEndpoint, target: ClientNavigatorTarget) -> Self {
+    pub(super) fn new(e: &ClientShellEndpoint, target: ClientNavigatorTarget) -> Self {
         Self {
             target,
             boot: e.snapshot.as_ref().map(|s| s.boot_id.clone()),

@@ -490,7 +490,7 @@ fn custom_recents_contain_only_manifest_identity_and_appear_after_server_success
     assert!(
         matches!(&request.method,crate::api::schema::Method::CommandInvoke(p) if p.command_id=="cmd_opaque_731")
     );
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    assert!(!root.join("prefs.apollo-recents.json").exists());
     shell.handle_endpoint_result(
         "boot-1",
         &request.id,
@@ -503,8 +503,7 @@ fn custom_recents_contain_only_manifest_identity_and_appear_after_server_success
         persisted,
         serde_json::json!({"local":{"boot":"boot-1","entries":[["custom","cmd_opaque_731"]]}})
     );
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(root).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

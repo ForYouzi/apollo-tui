@@ -127,6 +127,8 @@ impl ClientShellState {
                 | KeybindAction::NextWorkspace
                 | KeybindAction::PreviousAgent
                 | KeybindAction::NextAgent
+                | KeybindAction::PreviousAgentOnly
+                | KeybindAction::NextAgentOnly
                 | KeybindAction::FocusAgent(_)
         ) {
             return false;
@@ -226,57 +228,61 @@ impl ClientShellState {
         }
         if matches!(
             action,
-            KeybindAction::PreviousAgent | KeybindAction::NextAgent | KeybindAction::FocusAgent(_)
+            KeybindAction::PreviousAgent
+                | KeybindAction::NextAgent
+                | KeybindAction::PreviousAgentOnly
+                | KeybindAction::NextAgentOnly
+                | KeybindAction::FocusAgent(_)
         ) {
-            let mut agents = super::aggregate_navigation::online_agent_targets(
-                &self.endpoints,
-                &self.active_endpoint_id,
-                self.config.agent_panel_sort,
-            );
-            // Scope the ring before selecting an index; rejecting an outside
-            // candidate afterwards would leave focus stuck at the boundary.
-            if self.tree.pin.is_some() {
-                agents.retain(|target| {
-                    self.pin_allows_target(
-                        &target.endpoint_id,
-                        &ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
-                    )
-                });
+            if let KeybindAction::FocusAgent(index) = action {
+                let mut agents = super::aggregate_navigation::online_agent_targets(
+                    &self.endpoints,
+                    &self.active_endpoint_id,
+                    self.config.agent_panel_sort,
+                );
+                if self.tree.pin.is_some() {
+                    agents.retain(|target| {
+                        self.pin_allows_target(
+                            &target.endpoint_id,
+                            &ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
+                        )
+                    });
+                }
+                let target = agents.get(index)?;
+                return Some((
+                    target.endpoint_id.clone(),
+                    ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
+                ));
             }
-            if agents.is_empty() {
+            let include_terminals = matches!(
+                action,
+                KeybindAction::PreviousAgent | KeybindAction::NextAgent
+            );
+            let targets = self.sidebar_cycle_targets(include_terminals);
+            if targets.is_empty() {
                 return None;
             }
-            let next = match action {
-                KeybindAction::FocusAgent(index) => {
-                    if index >= agents.len() {
-                        return None;
-                    }
-                    index
-                }
-                KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
-                    let focused = self
-                        .snapshot
-                        .as_deref()
-                        .and_then(|snapshot| snapshot.focused_pane_id.as_deref());
-                    let current = agents.iter().position(|target| {
-                        target.endpoint_id == self.active_endpoint_id
-                            && Some(target.pane_id.as_str()) == focused
-                    });
-                    match (current, action) {
-                        (Some(index), KeybindAction::PreviousAgent) => {
-                            (index + agents.len() - 1) % agents.len()
-                        }
-                        (Some(index), KeybindAction::NextAgent) => (index + 1) % agents.len(),
-                        (None, KeybindAction::PreviousAgent) => agents.len() - 1,
-                        _ => 0,
-                    }
-                }
-                _ => unreachable!("endpoint agent navigation"),
+            let focused = self
+                .snapshot
+                .as_deref()
+                .and_then(|snapshot| snapshot.focused_pane_id.as_deref());
+            let current = targets.iter().position(|(endpoint_id, pane_id)| {
+                endpoint_id == &self.active_endpoint_id && Some(pane_id.as_str()) == focused
+            });
+            let previous = matches!(
+                action,
+                KeybindAction::PreviousAgent | KeybindAction::PreviousAgentOnly
+            );
+            let next = match (current, previous) {
+                (Some(index), true) => (index + targets.len() - 1) % targets.len(),
+                (Some(index), false) => (index + 1) % targets.len(),
+                (None, true) => targets.len() - 1,
+                (None, false) => 0,
             };
-            let target = &agents[next];
+            let (endpoint_id, pane_id) = &targets[next];
             return Some((
-                target.endpoint_id.clone(),
-                ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
+                endpoint_id.clone(),
+                ClientEndpointFocusTarget::Pane(pane_id.clone()),
             ));
         }
         None

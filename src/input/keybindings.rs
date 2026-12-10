@@ -32,6 +32,8 @@ pub(crate) enum KeybindAction {
     NextWorkspace,
     PreviousAgent,
     NextAgent,
+    PreviousAgentOnly,
+    NextAgentOnly,
     NewTab,
     RenameTab,
     PreviousTab,
@@ -164,8 +166,10 @@ commands! {
     close_workspace, CloseWorkspace, "Workspaces", "close workspace";
     previous_workspace, PreviousWorkspace, "Workspaces", "previous workspace";
     next_workspace, NextWorkspace, "Workspaces", "next workspace";
-    previous_agent, PreviousAgent, "Agents", "previous agent";
-    next_agent, NextAgent, "Agents", "next agent";
+    previous_agent_only, PreviousAgentOnly, "Agents", "previous agent";
+    next_agent_only, NextAgentOnly, "Agents", "next agent";
+    previous_agent, PreviousAgent, "Agents", "previous agent or terminal";
+    next_agent, NextAgent, "Agents", "next agent or terminal";
     new_tab, NewTab, "Tabs", "new tab";
     rename_tab, RenameTab, "Tabs", "rename tab";
     previous_tab, PreviousTab, "Tabs", "previous tab";

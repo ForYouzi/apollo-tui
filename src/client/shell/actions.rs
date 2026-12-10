@@ -1105,14 +1105,20 @@ impl ClientShellState {
         }
         if matches!(
             action,
-            crate::input::KeybindAction::NextAgent | crate::input::KeybindAction::PreviousAgent
+            crate::input::KeybindAction::NextAgent
+                | crate::input::KeybindAction::PreviousAgent
+                | crate::input::KeybindAction::NextAgentOnly
+                | crate::input::KeybindAction::PreviousAgentOnly
         ) {
             if let crate::api::schema::Method::PaneFocus(t) = &method {
-                if !self.hits.agents.iter().any(|(_, id)| id == &t.pane_id) {
+                if self.config.apollo_ui {
+                    let active = self.active_endpoint_id.clone();
+                    self.reveal_endpoint_agent(&active, &t.pane_id, self.hits.agent_body.height);
+                } else if !self.hits.agents.iter().any(|(_, id)| id == &t.pane_id) {
                     if let Some(pos) = self.snapshot.as_ref().and_then(|s| {
                         self.scoped_agent_pane_ids(s)
-                        .iter()
-                        .position(|id| id == &t.pane_id)
+                            .iter()
+                            .position(|id| id == &t.pane_id)
                     }) {
                         self.agent_scroll = pos.min(self.hits.agent_max_scroll);
                     }
@@ -1160,24 +1166,32 @@ impl ClientShellState {
                     pane_id: agents.get(index)?.clone(),
                 }))
             }
-            KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
-                let agents = self.scoped_agent_pane_ids(snapshot);
-                if agents.is_empty() {
+            KeybindAction::PreviousAgent
+            | KeybindAction::NextAgent
+            | KeybindAction::PreviousAgentOnly
+            | KeybindAction::NextAgentOnly => {
+                let include_terminals = matches!(
+                    action,
+                    KeybindAction::PreviousAgent | KeybindAction::NextAgent
+                );
+                let targets = self.single_endpoint_cycle_pane_ids(snapshot, include_terminals);
+                if targets.is_empty() {
                     return None;
                 }
-                let current = agents.iter().position(|pane_id| {
+                let current = targets.iter().position(|pane_id| {
                     Some(pane_id.as_str()) == snapshot.focused_pane_id.as_deref()
                 });
-                let next = match (current, action) {
-                    (Some(current), KeybindAction::PreviousAgent) => {
-                        (current + agents.len() - 1) % agents.len()
-                    }
-                    (Some(current), KeybindAction::NextAgent) => (current + 1) % agents.len(),
-                    (None, KeybindAction::PreviousAgent) => agents.len() - 1,
-                    (None, KeybindAction::NextAgent) => 0,
-                    _ => unreachable!("relative agent action"),
+                let previous = matches!(
+                    action,
+                    KeybindAction::PreviousAgent | KeybindAction::PreviousAgentOnly
+                );
+                let next = match (current, previous) {
+                    (Some(current), true) => (current + targets.len() - 1) % targets.len(),
+                    (Some(current), false) => (current + 1) % targets.len(),
+                    (None, true) => targets.len() - 1,
+                    (None, false) => 0,
                 };
-                let pane_id = agents[next].clone();
+                let pane_id = targets[next].clone();
                 Some(Method::PaneFocus(PaneTarget { pane_id }))
             }
             KeybindAction::SwitchWorkspace(index) => {

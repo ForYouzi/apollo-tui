@@ -63,7 +63,12 @@ impl ClientShellState {
             let relative = self.multi_endpoint_active()
                 && matches!(
                     spec.action,
-                    PreviousWorkspace | NextWorkspace | NextAgent | PreviousAgent
+                    PreviousWorkspace
+                        | NextWorkspace
+                        | NextAgent
+                        | PreviousAgent
+                        | NextAgentOnly
+                        | PreviousAgentOnly
                 );
             let dest = if relative {
                 self.relative_endpoint_target(spec.action)
@@ -144,7 +149,11 @@ impl ClientShellState {
                 }
                 LastPane if row.projected.is_none() => Some("no previous pane"),
                 MoveTabPrevious | MoveTabNext if row.projected.is_none() => Some("no other tab"),
-                PreviousAgent | NextAgent if row.projected.is_none() => Some("no available target"),
+                PreviousAgent | NextAgent | PreviousAgentOnly | NextAgentOnly
+                    if row.projected.is_none() =>
+                {
+                    Some("no available target")
+                }
                 _ => None,
             };
             rows.push(row);
