@@ -145,6 +145,15 @@ class DocsGateTest(unittest.TestCase):
 
 
 class GuidanceTest(unittest.TestCase):
+    def test_project_uses_claude_cli_without_unused_editor_or_upstream_policy_files(self) -> None:
+        for name in (".zed/settings.json", ".pi/extensions/github-issues-autocomplete",
+                     ".agents/skills/apollo-throwaway-repro", ".github/APPROVED_CONTRIBUTORS",
+                     ".github/MAINTAINERS", "assets/sponsors"):
+            self.assertFalse((PROJECT_ROOT / name).exists(), name)
+        for name in ("CLAUDE.md", "AGENTS.md", "LICENSE", "NOTICE", "install.sh", "install.ps1",
+                     "src/integration/assets/pi/apollo-agent-state.ts", "skills/apollo/SKILL.md"):
+            self.assertTrue((PROJECT_ROOT / name).is_file(), name)
+
     def test_readmes_document_the_paired_download_and_named_runtime(self) -> None:
         for name in READMES:
             text = (PROJECT_ROOT / name).read_text(encoding="utf-8")
