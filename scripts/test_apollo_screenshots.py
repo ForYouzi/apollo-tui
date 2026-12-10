@@ -352,6 +352,46 @@ class CaptureStyleTest(unittest.TestCase):
         result = self.check_styles()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_workspace_edge_cannot_change_from_mauve_to_green_on_another_backdrop(self) -> None:
+        for scene in ["focus-preview", "ledger-overview"]:
+            with self.subTest(scene=scene):
+                path = self.out / (scene + ".ansi")
+                text = path.read_text(encoding="utf-8").replace("38;5;176", "38;2;211;134;155")
+                rows = text.replace("48;5;235", "48;2;29;32;33").splitlines()
+                rows[1:] = [row.replace("48;2;29;32;33", "48;2;60;56;54") for row in rows[1:]]
+                path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+                note = "\n".join(rows[1:])
+                self.assert_rejected(
+                    scene, note, note.replace("38;2;211;134;155", "38;2;184;187;38"), "match its edge",
+                )
+
+    def test_task_edges_preserve_hue_across_backgrounds(self) -> None:
+        path = self.out / "focus-single.ansi"
+        rows = path.read_text(encoding="utf-8").splitlines()
+        rows[-1] = rows[-1].replace("48;5;235", "48;2;60;56;54")
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        for edge in [176, 111]:
+            for ink in ["38;2;184;187;38", "38;2;180;180;180"]:
+                with self.subTest(edge=edge, ink=ink):
+                    self.assert_rejected(
+                        "focus-single", rows[-1], rows[-1].replace(f"38;5;{edge}", ink), "task edge inks",
+                    )
+
+    def test_achromatic_workspace_ink_cannot_turn_chromatic_on_another_backdrop(self) -> None:
+        path = self.out / "focus-single.ansi"
+        rows = path.read_text(encoding="utf-8").replace("38;5;176", "38;2;128;128;128").splitlines()
+        rows[1:] = [
+            row.replace("48;5;235", "48;2;60;56;54").replace("38;2;128;128;128", "38;2;180;180;180")
+            for row in rows[1:]
+        ]
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        note = "\n".join(rows[1:])
+        self.assert_rejected(
+            "focus-single", note, note.replace("38;2;180;180;180", "38;2;180;0;0"), "match its edge",
+        )
+
     def test_sidebar_rejects_hover_underline_without_confusing_color_parameters(self) -> None:
         for sgr in ["4", "4:1", "21"]:
             with self.subTest(sgr=sgr):

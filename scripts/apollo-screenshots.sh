@@ -651,11 +651,26 @@ done
 "$PYTHON_BIN" -I "$RENDER" "$OUT/links.ansi" "$OUT/links-plain.svg" || die "render links-plain failed"
 privacy_check "$OUT" || exit 1
 "$PYTHON_BIN" -I - "$OUT" "$RENDER" <<'PYCOLORS' || die "focus gallery failed ANSI style verification"
-import pathlib, re, runpy, sys
+import colorsys, pathlib, re, runpy, sys
 renderer = runpy.run_path(sys.argv[2])
 parse, width = renderer["parse_line"], renderer["char_width"]
 item = re.compile(r"^│(?P<outer>[┃│▏ ])(?P<select>[ >])(?P<focus>[ ▎·])(?P<inner>[┃│▏ ])(?P<icon>|󰏿|>_) (?P<name>.+?) +[○●!▶·] (?P<status>idle|working|blocked|running|unknown|done)$")
 header = re.compile(r"^│┃[ >▎][] (?P<name>\S+)")
+
+def same_ink(a, b):
+    if not a.fg or not b.fg:
+        return False
+    if a.bg == b.bg or a.fg == b.fg:
+        return a.fg == b.fg
+    rgb = [tuple(int(c.fg[i:i + 2], 16) / 255 for i in (1, 3, 5)) for c in (a, b)]
+    # Contrast adjustment preserves hue; allow three degrees for channel rounding.
+    # Gray has no hue, so it may only match another gray across backdrops.
+    gray = [max(c) == min(c) for c in rgb]
+    if any(gray):
+        return all(gray)
+    hues = [colorsys.rgb_to_hsv(*c)[0] for c in rgb]
+    delta = abs(hues[0] - hues[1])
+    return min(delta, 1 - delta) <= 3 / 360
 
 # The SVG parser intentionally ignores SGR underline; inspect only this modifier
 # here, using its cells/widths and skipping colour operands (which can be 4/21).
@@ -721,7 +736,7 @@ for scene, marker, name, word in [("focus-single", "▎", "test", "idle"), ("led
         if expected and not label.startswith(expected_workspace):
             raise SystemExit(scene + ": workspace header identity does not match item")
         if not (workspace.fg and cells[1].fg and workspace.fg == rows[above][1].fg
-                and (rows[above][1].bg != cells[1].bg or workspace.fg == cells[1].fg)
+                and same_ink(rows[above][1], cells[1])
                 and cells[4].fg == identity.fg and identity.fg not in (cells[1].fg, state.fg)):
             raise SystemExit(scene + ": item ink must differ from workspace/status and match its edge")
         if y + 1 >= len(rows) or not texts[y + 1].startswith("│┃  ┃"):
@@ -733,8 +748,7 @@ for scene, marker, name, word in [("focus-single", "▎", "test", "idle"), ("led
             raise SystemExit(scene + ": task and age must be dim italic")
         if not task[0].fg or task[0].fg == workspace.fg:
             raise SystemExit(scene + ": workspace color is missing")
-        if any(not rows[y + 1][edge].fg or (rows[y + 1][edge].bg == cells[edge].bg
-                   and rows[y + 1][edge].fg != cells[edge].fg) for edge in (1, 4)):
+        if any(not same_ink(cells[edge], rows[y + 1][edge]) for edge in (1, 4)):
             raise SystemExit(scene + ": task edge inks do not match workspace/item")
         if y + 2 < len(rows) and re.match(r"^│┃ +", texts[y + 2]) and not (header.match(texts[y + 2]) or item.match(texts[y + 2])):
             raise SystemExit(scene + ": grouped notes must have only two lines")

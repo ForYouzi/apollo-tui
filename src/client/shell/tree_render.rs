@@ -81,14 +81,27 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 
 /// Four item colors that never repeat a workspace or status ink on this backdrop.
 fn item_inks(candidates: [Color; 4], taken: &[Color], bg: Color) -> [Color; 4] {
-    let fallbacks = [
-        Color::Blue,
-        Color::LightBlue,
-        Color::LightMagenta,
-        Color::Magenta,
-        Color::LightCyan,
-        Color::White,
-    ];
+    let fallbacks = if candidates.iter().all(|c| matches!(c, Color::Rgb(..))) {
+        // RGB themes must not escape contrast adjustment through host-defined
+        // ANSI colors when several of their accents coincide.
+        [
+            Color::Rgb(80, 120, 255),
+            Color::Rgb(150, 180, 255),
+            Color::Rgb(240, 140, 220),
+            Color::Rgb(170, 80, 200),
+            Color::Rgb(80, 210, 230),
+            Color::Rgb(210, 210, 210),
+        ]
+    } else {
+        [
+            Color::Blue,
+            Color::LightBlue,
+            Color::LightMagenta,
+            Color::Magenta,
+            Color::LightCyan,
+            Color::White,
+        ]
+    };
     let mut picked = Vec::with_capacity(4);
     for color in candidates
         .into_iter()
@@ -856,6 +869,41 @@ impl TreeView<'_> {
                 buffer.set_style(badge, Style::default().bg(bg));
             }
             hits.tree_rows.push((rect, row.id.clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod item_color_tests {
+    use super::*;
+
+    #[test]
+    fn rgb_themes_keep_every_item_slot_rgb_distinct_and_readable() {
+        for &name in crate::config::THEME_NAMES {
+            let mut palette = Palette::from_name(name).unwrap();
+            if !matches!(palette.panel_bg, Color::Rgb(..)) {
+                continue;
+            }
+            // Built-in sidebars inherit the host background; use the theme's
+            // explicit panel backdrop so every state has measurable contrast.
+            palette.sidebar_bg = palette.panel_bg;
+            let mut highlights = TreeHighlights::default();
+            highlights.refresh(&palette);
+            for (state, colors) in [
+                ("normal", highlights.normal),
+                ("focused", highlights.focused),
+                ("selected", highlights.selected),
+                ("hovered", highlights.hovered),
+            ] {
+                let bg = colors.row.bg.unwrap_or(palette.sidebar_bg);
+                for (slot, &ink) in colors.item_inks.iter().enumerate() {
+                    assert!(matches!(ink, Color::Rgb(..)), "{name}/{state}/{slot}: {ink:?}");
+                    assert!(contrast(ink, bg).unwrap() >= 4.5, "{name}/{state}/{slot}: {ink:?} on {bg:?}");
+                    assert!(!colors.status.contains(&ink), "{name}/{state}/{slot}: status collision");
+                    assert!(!colors.workspace_inks.contains(&ink), "{name}/{state}/{slot}: workspace collision");
+                    assert!(!colors.item_inks[..slot].contains(&ink), "{name}/{state}/{slot}: duplicate");
+                }
+            }
         }
     }
 }
