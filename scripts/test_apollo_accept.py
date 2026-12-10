@@ -47,6 +47,34 @@ def process_gone(pid: int) -> bool:
 
 
 class AcceptScriptGrepTest(unittest.TestCase):
+    def test_workspace_header_waits_match_uppercase_folder_rows(self) -> None:
+        text = ACCEPT.read_text(encoding="utf-8")
+        samples = {
+            "no presented workspace preview": "│┃> TREE-ALPHA",
+            "could not preview other workspace": "│┃> TREE-BETA",
+            "child was not visibly selected": "│┃> ┃󰏿 ink-agent ! blocked",
+        }
+        for message, row in samples.items():
+            line = next(line for line in text.splitlines() if message in line)
+            pattern = re.search(r"wait_for tree '([^']+)'", line).group(1)
+            result = subprocess.run(
+                ["grep", "-Eq", "--", pattern], input=row + "\n", encoding="utf-8",
+                env={**os.environ, "LC_ALL": "C.UTF-8"},
+            )
+            self.assertEqual(result.returncode, 0, f"{message}: {pattern}")
+
+    def test_reorder_frame_checks_folder_headers_without_changing_server_labels(self) -> None:
+        text = ACCEPT.read_text(encoding="utf-8")
+        function = re.search(r"(?ms)^reorder_frame_matches\(\) \{\n.*?^\}", text).group()
+        fixture = "│ workspaces grouped\n│┃▎ ORDER-A\n│┃  ┃>_ shell\n│┃> ORDER-B\n"
+        script = 'cap() { printf "%s" "$FRAME"; }\n' + function + '\nreorder_frame_matches "$1"\n'
+        for order, expected in [("order-A,order-B", 0), ("order-B,order-A", 1)]:
+            result = subprocess.run(
+                [BASH, "-c", script, "fixture", order], capture_output=True, encoding="utf-8",
+                env={**os.environ, "LC_ALL": "C.UTF-8", "FRAME": fixture},
+            )
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
     def test_explicit_companion_is_required_to_exist_before_startup(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             missing = str(Path(root) / "apollo-server")
