@@ -22,7 +22,7 @@ cargo nextest run --locked --features apollo
 cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 ```
 
-托管 CI 中，`check` 任务在 Intel macOS 和 Windows 上限时 45 分钟，在 Linux 上限时 15 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。
+托管 CI 中，`check` 任务在 Intel macOS 和 Windows 上限时 45 分钟，在 Linux 上限时 15 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。两个 Windows 任务都会安装固定版本 `6.0.0.20250209` 的 Chocolatey `unzip`，并在安装 Rust 工具前通过 Bash 验证它。
 
 在 Unix 上，`just check` 包含 Windows 交叉检查。通过 `LIBGHOSTTY_VT_WINDOWS_LIBC` 使用已有 SDK，或在许可证持有人同意后运行 `just setup-windows-cross`。不得擅自接受许可证或安装共享工具链。交叉编译不能代替原生运行测试。每台机器同时只运行一个大型 Cargo 检查，并避免并行工作树覆盖相同的目标二进制文件。
 

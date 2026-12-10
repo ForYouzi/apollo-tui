@@ -22,7 +22,7 @@ cargo nextest run --locked --features apollo
 cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 ```
 
-Hosted CI gives the `check` job 45 minutes on Intel macOS and Windows, and 15 minutes on Linux. The budget includes smoke tests and cache uploads. All test and failure gates still apply.
+Hosted CI gives the `check` job 45 minutes on Intel macOS and Windows, and 15 minutes on Linux. The budget includes smoke tests and cache uploads. All test and failure gates still apply. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before installing Rust tools.
 
 On Unix, `just check` includes the Windows cross-check. Use an existing SDK through `LIBGHOSTTY_VT_WINDOWS_LIBC`, or run `just setup-windows-cross` with the license holder’s approval. Do not silently accept licenses or install shared toolchains. A cross-build is not a native runtime test. Run only one heavy Cargo gate per machine, and do not let simultaneous worktrees overwrite the same target binaries.
 
