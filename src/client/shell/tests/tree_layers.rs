@@ -19,6 +19,205 @@ fn sidebar_default_width_is_56_without_overrides_and_still_clamps_on_small_scree
     assert!(narrow.sidebar.width < 30);
 }
 
+#[test]
+fn grouped_item_gap_separates_blocks_without_a_third_detail_line_or_hit() {
+    for management in [false, true] {
+        let mut shell = populated_tree_shell();
+        let mut snap = shell.snapshot.clone().unwrap();
+        snap.agents.push(agent("builder", AgentStatus::Working, 9));
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        if management {
+            preview_tree(&mut shell, 0);
+        }
+        let frame = shell.compose(120, 40).unwrap();
+        let buffer = frame.to_ratatui_buffer().unwrap();
+        let mut items = [item_row(&shell, "alpha-child").unwrap(), item_row(&shell, "pane_1").unwrap()];
+        items.sort_by_key(|r| r.y);
+        let [first, second] = items;
+        assert_eq!((first.height, second.height), (2, 2));
+        assert_eq!(second.y, first.bottom() + 1, "management={management}");
+        let gap_y = first.bottom();
+        assert_eq!(buffer[(first.x, gap_y)].symbol(), "┃");
+        // alpha-child is unfocused; its normal edge is also the gap's edge.
+        let normal = item_row(&shell, "alpha-child").unwrap();
+        assert_eq!(buffer[(first.x, gap_y)].fg, buffer[(normal.x, normal.y)].fg);
+        for x in first.x..first.right() {
+            assert_eq!(buffer[(x, gap_y)].bg, shell.config.palette.sidebar_bg);
+        }
+        for x in first.x + 1..first.right() {
+            assert_eq!(buffer[(x, gap_y)].symbol(), " ", "gap contains detail or inner edge");
+        }
+        assert!(shell.hits.tree_rows.iter().all(|(r, _)| !(r.y <= gap_y && gap_y < r.bottom())));
+    }
+}
+
+#[test]
+fn grouped_item_gaps_keep_reveal_and_footer_bounds_in_short_views() {
+    for management in [false, true] {
+        let mut shell = populated_tree_shell();
+        let mut snap = shell.snapshot.clone().unwrap();
+        for i in 0..15 {
+            let mut worker = snap.agents[1].clone();
+            worker.name = Some(format!("gap-worker-{i}"));
+            worker.pane_id = format!("gap-{i}");
+            snap.agents.push(worker);
+        }
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        if management { preview_tree(&mut shell, 0); }
+        shell.compose(120, 12).unwrap();
+        assert!(item_row(&shell, "gap-14").is_none());
+        shell.reveal_endpoint_agent(&ClientEndpointId::Local, "gap-14", shell.hits.agent_body.height);
+        shell.compose(120, 12).unwrap();
+        let target = item_row(&shell, "gap-14").expect("gap-aware reveal reaches last item");
+        assert_eq!(target.height, 2);
+        // Exercise both existing reveal paths, not only reveal_endpoint_agent.
+        shell.workspace_scroll = 0;
+        if management {
+            shell.tree.selected = shell.tree.rows.iter().find(|row| matches!(&row.id.target,
+                ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "gap-14")).map(|row| row.id.clone());
+            shell.reveal_navigation_workspace = true;
+        } else {
+            shell.tree.index_preview = None;
+            shell.preview_index_agent(true);
+        }
+        shell.compose(120, 12).unwrap();
+        let selected = if management { shell.tree.selected.as_ref() } else { shell.tree.index_preview.as_ref() }.unwrap();
+        assert!(shell.hits.tree_rows.iter().any(|(rect, id)| id == selected && rect.height == 2));
+        if !management {
+            shell.workspace_scroll = 0;
+            shell.reveal_navigation_workspace = true;
+            shell.compose(120, 12).unwrap();
+            let selected = shell.tree.index_preview.as_ref().unwrap();
+            assert!(shell.hits.tree_rows.iter().any(|(rect, id)| id == selected && rect.height == 2));
+        }
+        for height in 1..=13 {
+            let buf = shell.compose(120, height).unwrap().to_ratatui_buffer().unwrap();
+            let body = shell.hits.workspace_body;
+            for (hit, _) in &shell.hits.tree_rows {
+                assert_eq!(hit.intersection(body), *hit, "management={management}, height={height}");
+            }
+            if !body.is_empty() {
+                for x in body.x..body.right() {
+                    assert_ne!(buf[(x, body.bottom())].symbol(), "┃", "footer contains a scope edge");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn grouped_item_gap_is_not_drawn_after_the_last_visible_item() {
+    for management in [false, true] {
+        let mut shell = populated_tree_shell();
+        let mut snap = shell.snapshot.clone().unwrap();
+        snap.agents.push(agent("builder", AgentStatus::Working, 9));
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        if management { preview_tree(&mut shell, 0); }
+        let mut checked = false;
+        for height in 7..24 {
+            shell.workspace_scroll = 0;
+            shell.reveal_navigation_workspace = false;
+            let buf = shell.compose(120, height).unwrap().to_ratatui_buffer().unwrap();
+            let body = shell.hits.workspace_body;
+            let Some(metrics) = shell.hits.workspace_scroll_metrics else { continue };
+            let end = shell.workspace_scroll + metrics.viewport_rows;
+            if end == 0 || shell.tree.view_gaps(!management)[end - 1] == 0 { continue; }
+            let bottom = shell.hits.tree_rows.iter().map(|(r, _)| r.bottom()).max().unwrap();
+            if bottom < body.bottom() {
+                checked = true;
+                assert_eq!(buf[(body.x, bottom)].symbol(), " ", "dangling edge: management={management}, height={height}");
+            }
+        }
+        assert!(checked, "fixture must exercise clipped siblings in both views");
+    }
+}
+
+#[test]
+fn grouped_item_gaps_follow_sorted_siblings_not_section_or_endpoint_boundaries() {
+    use crate::protocol::endpoint::{EndpointSnapshot, SessionFacts};
+    use crate::client::shell::tree::RosterEntry;
+    for custom in [false, true] {
+        let mut shell = populated_tree_shell();
+        shell.config.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+        let mut snap = shell.snapshot.clone().unwrap();
+        snap.agents.push(agent("builder", AgentStatus::Blocked, 9));
+        let mut terminal = snap.panes[0].clone();
+        terminal.pane_id = "plain-two".into();
+        terminal.focused = false;
+        snap.panes.push(terminal);
+        if custom {
+            snap.agent_view_label = Some("manual".into());
+            snap.agent_order = vec!["pane_2".into(), "alpha-child".into(), "pane_1".into()];
+        }
+        let profile = remote_profile();
+        let remote = ClientEndpointId::Ssh(profile.id.clone());
+        shell.set_endpoint_catalog(&[profile]);
+        shell.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+        shell.set_endpoint_snapshot_for_generation(&remote, 2, snap.clone());
+        shell.install_endpoint_snapshot(&ClientEndpointId::Local, 1, EndpointSnapshot {
+            core: *snap,
+            session_facts: Some(SessionFacts {
+                detached_agents: vec![test_detached_agent("bg-1", "background", Some("ws_1"))],
+                ..Default::default()
+            }),
+        }, true);
+        shell.compose(120, 100).unwrap();
+        let roster = &shell.tree.roster;
+        let mut local_agents = Vec::new();
+        let mut saw_detached = false;
+        let mut saw_terminals = false;
+        for (i, row) in roster.rows.iter().enumerate() {
+            let gap = roster.gaps[i];
+            if let RosterEntry::Agent(pane, ..) = row {
+                if pane.id.target.endpoint().is_local() {
+                    if let ClientNavigatorTarget::Pane { pane_id, .. } = &pane.id.target {
+                        local_agents.push((pane_id.as_str(), gap));
+                    }
+                }
+            }
+            saw_detached |= matches!(row, RosterEntry::DetachedAgent { .. });
+            saw_terminals |= matches!(row, RosterEntry::Terminals);
+            let siblings = row.pane().zip(roster.rows.get(i + 1).and_then(RosterEntry::pane));
+            if let Some((a, b)) = siblings {
+                assert_eq!(gap, u16::from(a.workspace == b.workspace));
+                if a.workspace == b.workspace {
+                    let a = shell.hits.tree_rows.iter().find(|(_, id)| id == &a.id).unwrap().0;
+                    let b = shell.hits.tree_rows.iter().find(|(_, id)| id == &b.id).unwrap().0;
+                    assert_eq!(b.y, a.bottom() + 1);
+                }
+            } else {
+                assert_eq!(gap, 0, "no gap beside headers, sections or detached agents");
+            }
+        }
+        assert!(saw_detached && saw_terminals);
+        let expected = if custom {
+            vec![("pane_2", 0), ("alpha-child", 1), ("pane_1", 0)]
+        } else {
+            vec![("alpha-child", 1), ("pane_1", 0), ("pane_2", 0)]
+        };
+        assert_eq!(local_agents, expected, "custom={custom}");
+        preview_tree(&mut shell, 0);
+        shell.compose(120, 100).unwrap();
+        for (i, row) in shell.tree.rows.iter().enumerate() {
+            let gap = shell.tree.view_gaps(false)[i];
+            let scope = |target: &ClientNavigatorTarget| match target {
+                ClientNavigatorTarget::Pane { endpoint_id, pane_id } => {
+                    let workspace = match pane_id.as_str() {
+                        "pane_1" | "alpha-child" | "plain-two" => "ws_1",
+                        "pane_2" => "ws_2",
+                        "pane_3" => "ws_3",
+                        _ => return None, // Detached agents are not grouped items.
+                    };
+                    Some((endpoint_id.clone(), workspace))
+                }
+                _ => None,
+            };
+            let siblings = scope(&row.id.target).zip(shell.tree.rows.get(i + 1).and_then(|r| scope(&r.id.target)));
+            assert_eq!(gap, u16::from(siblings.is_some_and(|(a, b)| a == b)));
+        }
+    }
+}
+
 const OPEN: &str = "\u{f07c}";
 const CLOSED: &str = "\u{f07b}";
 const ASCII: &str = "[apollo.ui.sidebar_icons]\nfolder_open = \"[-]\"\nfolder_closed = \"[+]\"\n";

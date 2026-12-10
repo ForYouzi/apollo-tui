@@ -318,6 +318,7 @@ pub(super) struct Tree {
     pub(super) rows: Vec<TreeRow>,
     heights: Vec<u16>,
     compact_heights: Vec<u16>,
+    gaps: Vec<u16>,
     pub focus: Option<FocusPane>,
     pub workspace_only: bool,
     pub(super) pin: Option<WorkspaceNavigationTarget>,
@@ -348,6 +349,9 @@ impl Tree {
             return self.heights(width);
         }
         &self.roster.heights
+    }
+    pub(super) fn view_gaps(&self, index: bool) -> &[u16] {
+        if index { &self.roster.gaps } else { &self.gaps }
     }
     pub(super) fn age(&self, id: &ClientEndpointId, pane: &str) -> Option<Age> {
         self.times.get(id)?.get(pane)
@@ -811,6 +815,15 @@ impl ClientShellState {
         }) {
             self.tree.index_preview = None;
         }
+        self.tree.gaps = rows.iter().enumerate().map(|(i, row)| {
+            u16::from(rows.get(i + 1).is_some_and(|next| {
+                row.item_ink.is_some() && next.item_ink.is_some()
+                    && row.workspace_ink.is_some() && next.workspace_ink.is_some()
+                    && row.id.target.endpoint() == next.id.target.endpoint()
+                    && row.id.parent.as_ref().zip(next.id.parent.as_ref())
+                        .is_some_and(|(a, b)| a.0 == b.0)
+            }))
+        }).collect();
         self.tree.roster = roster;
         self.tree.rows = rows;
         self.tree.heights = heights;

@@ -480,6 +480,7 @@ impl TreeView<'_> {
             return;
         }
         let heights = tree.view_heights(body.width, index);
+        let gaps = tree.view_gaps(index);
         if self.reveal {
             let target = if self.selecting {
                 tree.rows
@@ -494,10 +495,10 @@ impl TreeView<'_> {
             };
             if let Some(i) = target {
                 *scroll =
-                    scroll::list_scroll_start_to_reveal(heights, &[], body.height, *scroll, i);
+                    scroll::list_scroll_start_to_reveal(heights, gaps, body.height, *scroll, i);
             }
         }
-        let metrics = scroll::list_scroll_metrics(heights, &[], body.height, *scroll);
+        let metrics = scroll::list_scroll_metrics(heights, gaps, body.height, *scroll);
         *scroll = metrics.max_offset_from_bottom - metrics.offset_from_bottom;
         hits.workspace_max_scroll = metrics.max_offset_from_bottom;
         hits.workspace_scroll_metrics = Some(metrics);
@@ -519,7 +520,19 @@ impl TreeView<'_> {
                 body.width - u16::from(bar),
                 height.min(body.height),
             );
-            y += rect.height;
+            y = y.saturating_add(rect.height);
+            let gap = gaps.get(i).copied().unwrap_or(0).min(body.bottom().saturating_sub(y));
+            if gap > 0 && i + 1 < *scroll + metrics.viewport_rows {
+                let ink = if index {
+                    tree.roster.rows[i].pane().map(|pane| pane.ink)
+                } else {
+                    tree.rows[i].workspace_ink
+                };
+                if let Some(ink) = ink {
+                    draw_workspace_edge(buffer, Rect::new(body.x, y, rect.width, gap), tree.highlights.normal, ink);
+                }
+                y = y.saturating_add(gap);
+            }
             let row = if index {
                 match &tree.roster.rows[i] {
                     RosterEntry::Management(index) => &tree.rows[*index],

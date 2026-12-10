@@ -107,7 +107,7 @@ impl ClientShellState {
                 }
                 self.workspace_scroll = scroll::list_scroll_start_to_reveal(
                     tree.view_heights(self.hits.workspace_body.width, true),
-                    &[],
+                    tree.view_gaps(true),
                     self.hits.workspace_body.height,
                     self.workspace_scroll,
                     pos,

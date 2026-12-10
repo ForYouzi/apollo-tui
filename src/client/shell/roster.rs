@@ -47,6 +47,7 @@ impl RosterEntry {
 pub(in crate::client::shell) struct Roster {
     pub rows: Vec<RosterEntry>,
     pub heights: Vec<u16>,
+    pub gaps: Vec<u16>,
     pub agents: usize,
     pub terminals: usize,
     pub detached_agents: usize,
@@ -405,6 +406,10 @@ impl Roster {
             controls.push(row);
         }
         self.rows = controls;
+        self.gaps = self.rows.iter().enumerate().map(|(i, row)| {
+            u16::from(row.pane().zip(self.rows.get(i + 1).and_then(RosterEntry::pane))
+                .is_some_and(|(a, b)| a.workspace == b.workspace))
+        }).collect();
         self.heights = self
             .rows
             .iter()
