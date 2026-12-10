@@ -353,8 +353,9 @@ remote_env_run() {
 # signals only the pids recorded at spawn time.
 # shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
 stop_servers() {
-    [ -S "$RHOME/.config/apollo/apollo.sock" ] &&
+    if [ -S "$RHOME/.config/apollo/apollo.sock" ] || [ -S "$RHOME/.config/apollo-dev/apollo.sock" ]; then
         remote_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
+    fi
     [ -S "$AE_SOCKET" ] && apollo_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
 }
 APOLLO_ENV_STOP_HOOK=stop_servers

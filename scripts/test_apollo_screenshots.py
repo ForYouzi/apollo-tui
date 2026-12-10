@@ -11,6 +11,7 @@ import getpass
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,32 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
             if not match.group("rest").startswith(ISOLATED_SOCKET)
         ]
         self.assertEqual(offenders, [])
+
+    @unittest.skipIf(os.name == "nt", "capture cleanup uses Unix sockets")
+    def test_capture_cleanup_stops_stable_and_development_remote_servers(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        cleanup = "stop_servers() {" + text.split("stop_servers() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+        for channel in ("apollo", "apollo-dev", None):
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory(prefix="ast-", dir="/tmp") as root:
+                root = Path(root)
+                remote = root / "r"
+                calls = root / "calls"
+                local_path = root / "local.sock"
+                with socket.socket(socket.AF_UNIX) as local, socket.socket(socket.AF_UNIX) as server:
+                    local.bind(str(local_path))
+                    if channel:
+                        address = remote / ".config" / channel / "apollo.sock"
+                        address.parent.mkdir(parents=True)
+                        server.bind(str(address))
+                    script = '''remote_env_run() { printf 'remote:%s\\n' "$*" >> "$CALLS"; }
+apollo_env_run() { printf 'local:%s\\n' "$*" >> "$CALLS"; }
+''' + cleanup + "stop_servers"
+                    result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8",
+                        env={**os.environ, "RHOME": str(remote), "AE_SOCKET": str(local_path),
+                             "STOCK_REAL": "fixture", "CALLS": str(calls)})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                expected = (["remote:fixture server stop"] if channel else []) + ["local:fixture server stop"]
+                self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), expected)
 
     def test_gallery_explicitly_sets_its_40_column_width(self) -> None:
         text = SHOTS.read_text(encoding="utf-8")
