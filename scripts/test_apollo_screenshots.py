@@ -8,6 +8,7 @@ stays in the temp dir and never reaches the output.
 from __future__ import annotations
 
 import getpass
+import os
 import re
 import shutil
 import subprocess
@@ -86,16 +87,22 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
                 with self.subTest(message=message, row=variant):
                     result = subprocess.run(
                         ["grep", "-Eq", "--", waits[message]], input=variant + "\n", encoding="utf-8",
+                        env={**os.environ, "LC_ALL": "C.UTF-8"},
                     )
                     self.assertEqual(result.returncode, 0, waits[message])
             if row.startswith(("│┃ ", "│┃ ", "│┃>", "│┃>")):
                 result = subprocess.run(
                     ["grep", "-Eq", "--", waits[message]], input=row[:3] + " " + row[3:] + "\n", encoding="utf-8",
+                    env={**os.environ, "LC_ALL": "C.UTF-8"},
                 )
                 self.assertEqual(result.returncode, 1, "header has only one marker cell")
 
     def test_unicode_capture_waits_do_not_depend_on_windows_pipe_encoding(self) -> None:
         with mock.patch("subprocess._text_encoding", return_value="cp1252"):
+            self.test_capture_waits_match_layered_headers_and_item_markers()
+
+    def test_unicode_capture_waits_do_not_depend_on_parent_c_locale(self) -> None:
+        with mock.patch.dict(os.environ, {"LC_ALL": "C", "LANG": "C"}):
             self.test_capture_waits_match_layered_headers_and_item_markers()
 
     def test_workspace_selection_walks_past_terminal_rows_with_a_bound(self) -> None:
