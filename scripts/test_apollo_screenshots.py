@@ -53,6 +53,51 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
         self.assertIn("/^[[]ui[]]$/a", text)
         self.assertIn("sidebar_width = 40", text)
 
+    def test_capture_requires_st_helens_faces_and_stages_them_privately(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        preflight = text.split("# Resolve the fonts before isolation.", 1)[1].split("\n", 1)[1].split("# --- isolated world", 1)[0]
+        staging = text.split('guard_dir "$T/render-fonts"', 1)[1].split('cat >"$T/render-fonts.conf"', 1)[0]
+        styles = ["Regular", "Bold", "Italic", "Bold Italic"]
+        for substitute in ["", "family", "icons", *styles]:
+            with self.subTest(substitute=substitute), tempfile.TemporaryDirectory(prefix="apollo-font-check-") as root:
+                # Invoke the actual shell preflight against a fake font matcher.
+                # No installed fonts or shared cache is needed by CI.
+                script = r'''
+set -e
+fc-match() {
+    local format="$2" pattern="$3" family style file
+    if [[ "$pattern" == Symbols* ]]; then
+        family='Symbols Nerd Font Mono'; style='Regular'; file=icons
+        [ "$SUBSTITUTE" != icons ] || family=Fallback
+    else
+        family='Rec Mono St.Helens'; style="${pattern#*:style=}"; file="$style"
+        [ "$SUBSTITUTE" != family ] || family=Fallback
+        [ "$SUBSTITUTE" != "$style" ] || style=Fallback
+    fi
+    case "$format" in
+        '%{family}') printf '%s' "$family" ;;
+        '%{style}') printf '%s' "$style" ;;
+        '%{family}|%{style}') printf '%s|%s' "$family" "$style" ;;
+        '%{file}') printf '%s/%s.ttf' "$T" "$file" ;;
+        *) exit 70 ;;
+    esac
+}
+die() { echo "$*" >&2; exit 2; }
+guard_dir() { mkdir -p "$1"; }
+''' + preflight + '\nguard_dir "$T/render-fonts"\n' + staging
+                for face in ["icons", *styles]:
+                    Path(root, face + ".ttf").write_bytes(face.encode("ascii"))
+                result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8",
+                    env={**os.environ, "T": Path(root).as_posix(), "SUBSTITUTE": substitute})
+                if substitute:
+                    self.assertNotEqual(result.returncode, 0, "font substitution must fail")
+                    self.assertIn("Symbols Nerd Font Mono" if substitute == "icons" else "Rec Mono St.Helens", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    staged = {p.name: p.read_bytes() for p in Path(root, "render-fonts").iterdir()}
+                    self.assertEqual(staged, {"icons.ttf": b"icons", "text.ttf": b"Regular", "bold.ttf": b"Bold",
+                                              "italic.ttf": b"Italic", "bold-italic.ttf": b"Bold Italic"})
+
     def test_gallery_keeps_prior_scenes_and_adds_focus_scenes(self) -> None:
         loop = next(
             line for _, line in code_lines(SHOTS) if line.startswith("for name in ")
@@ -270,6 +315,17 @@ pathlib.Path.read_text = _legacy_read_text
             self.assertIn(message, result.stderr)
         finally:
             path.write_text(text, encoding="utf-8")
+
+    def test_grouped_items_allow_a_blank_workspace_edge_gap(self) -> None:
+        path = self.out / "workspace-tree.ansi"
+        terminal = " " * 120 + self.item(" ", "sh", "idle", ">_", item_ink=117)[0]
+        text = path.read_text(encoding="utf-8")
+        gap = " " * 120 + "│" + self.ink("┃", 176)
+        path.write_text(text.replace(terminal, gap + "\n" + terminal), encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_rejected("workspace-tree", gap + "\n", gap + " apollo-demo\n", "two lines")
+        self.assert_rejected("workspace-tree", gap + "\n", gap.replace(self.ink("┃", 176), self.ink("┃", 111)) + "\n", "gap edge ink")
 
     def test_grouped_notes_reject_repeated_workspace_third_line(self) -> None:
         for scene in ["focus-single", "workspace-tree"]:

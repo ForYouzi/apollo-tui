@@ -26,7 +26,7 @@ cargo build --release --locked --features apollo --bin apollo --bin apollo-serve
 
 在 Unix 上，`just check` 包含 Windows 交叉检查。通过 `LIBGHOSTTY_VT_WINDOWS_LIBC` 使用已有 SDK，或在许可证持有人同意后运行 `just setup-windows-cross`。不得擅自接受许可证或安装共享工具链。交叉编译不能代替原生运行测试。每台机器同时只运行一个大型 Cargo 检查，并避免并行工作树覆盖相同的目标二进制文件。
 
-涉及用户可见行为时，在临时会话中运行真实 CLI 或 TUI、Apollo 功能测试以及匹配的可执行文件对。`scripts/apollo-accept.sh` 和 `scripts/apollo-screenshots.sh` 使用 `scripts/apollo-env.sh`；每次 tmux 调用都通过私有 socket 上的 `tm`。不要修改操作者的配置、socket、SSH 文件、tmux 服务或 launchd 任务。受版本管理的截图必须由捕获脚本生成，通过隐私检查后才能复制图片。
+涉及用户可见行为时，在临时会话中运行真实 CLI 或 TUI、Apollo 功能测试以及匹配的可执行文件对。`scripts/apollo-accept.sh` 和 `scripts/apollo-screenshots.sh` 使用 `scripts/apollo-env.sh`；每次 tmux 调用都通过私有 socket 上的 `tm`。不要修改操作者的配置、socket、SSH 文件、tmux 服务或 launchd 任务。受版本管理的截图必须由捕获脚本生成，通过隐私检查后才能复制图片。演示文字使用 Rec Mono St.Helens 的常规、粗体、斜体和粗斜体，单元格宽度为 0.6 em。私用区图标使用 Symbols Nerd Font Mono。脚本要求已安装这些字形，并将副本放入临时目录。在 macOS 上，光栅化程序使用 CoreText，并为这些字体缺少的符号使用系统后备字体；Fontconfig 文件不会隔离 CoreText。检查最终 PNG，确认没有缺字。
 
 ## 审查与合并
 

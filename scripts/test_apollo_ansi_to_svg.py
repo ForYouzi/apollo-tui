@@ -76,7 +76,7 @@ class SvgTest(unittest.TestCase):
         rects = list(root.iter(f"{SVG_NS}rect"))
         self.assertEqual(rects[0].get("fill"), "#141617")
         text = root.find(f"{SVG_NS}text")
-        self.assertIn("'FiraCode Nerd Font', 'JetBrainsMono Nerd Font', monospace", text.get("font-family"))
+        self.assertEqual("'Rec Mono St.Helens', monospace", text.get("font-family"))
         spans = text.findall(f"{SVG_NS}tspan")
         self.assertEqual([s.text for s in spans], ["ab", " c<&"])
         self.assertEqual(spans[0].get("font-weight"), "bold")
@@ -97,11 +97,10 @@ class SvgTest(unittest.TestCase):
         self.assertIsNone(spans[2].get("fill-opacity"))
         self.assertIsNone(spans[3].get("font-style"))
 
-    def test_cell_width_is_the_fira_code_advance(self) -> None:
+    def test_cell_width_is_the_st_helens_advance(self) -> None:
         # rsvg-convert ignores per-character x lists and lays a run out at the
-        # font's own advance, so the grid's cell must be FiraCode's advance
-        # (1200 of 1950 units per em), not the generic 0.6 em.
-        self.assertAlmostEqual(self.m.CELL_W, self.m.FONT_SIZE * 1200 / 1950)
+        # font's own advance: St.Helens uses 600 of 1000 units per em in all faces.
+        self.assertAlmostEqual(self.m.CELL_W, self.m.FONT_SIZE * 600 / 1000)
         root = self.render("x" * 160)
         self.assertAlmostEqual(float(root.get("width")), 2 * self.m.PAD + 160 * self.m.CELL_W, places=1)
 

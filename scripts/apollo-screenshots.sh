@@ -120,18 +120,27 @@ FC_MATCH=$(command -v fc-match) || die "fontconfig is required for the capture f
 icon_face='Symbols Nerd Font Mono'
 [ "$("$FC_MATCH" -f '%{family}' "$icon_face:charset=f03ff")" = "$icon_face" ] || die "install Symbols Nerd Font Mono with the Pi glyph"
 icon_font=$("$FC_MATCH" -f '%{file}' "$icon_face:charset=f03ff") || die "cannot resolve icon font"
-text_font=$("$FC_MATCH" -f '%{file}' 'FiraCode Nerd Font:style=Regular') || die "cannot resolve text font"
-bold_font=$("$FC_MATCH" -f '%{file}' 'FiraCode Nerd Font:style=Bold') || die "cannot resolve bold font"
+text_face='Rec Mono St.Helens'
+for face_style in Regular Bold Italic 'Bold Italic'; do
+    [ "$("$FC_MATCH" -f '%{family}|%{style}' "$text_face:style=$face_style")" = "$text_face|$face_style" ] || die "install $text_face ($face_style) for capture text"
+done
+text_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Regular") || die "cannot resolve text font"
+bold_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Bold") || die "cannot resolve bold font"
+italic_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Italic") || die "cannot resolve italic font"
+bold_italic_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Bold Italic") || die "cannot resolve bold italic font"
 
 # --- isolated world under $T --------------------------------------------------
 apollo_env_init
-# Only these font files enter the private rasterizer environment. Do not expose
-# the caller's font paths in distributable SVGs, or write a user font cache.
+# Stage text/icon faces for Fontconfig renderers. macOS CoreText also uses
+# installed system fallback for non-PUA symbols. Never expose source font paths
+# in distributable SVGs or write a user font cache.
 guard_dir "$T/render-fonts"
 guard_dir "$T/render-font-cache"
 cp "$icon_font" "$T/render-fonts/icons.ttf" || die "cannot stage capture icons"
 cp "$text_font" "$T/render-fonts/text.ttf" || die "cannot stage capture text face"
 cp "$bold_font" "$T/render-fonts/bold.ttf" || die "cannot stage capture bold face"
+cp "$italic_font" "$T/render-fonts/italic.ttf" || die "cannot stage capture italic face"
+cp "$bold_italic_font" "$T/render-fonts/bold-italic.ttf" || die "cannot stage capture bold italic face"
 cat >"$T/render-fonts.conf" <<FONTS
 <?xml version="1.0"?><fontconfig><dir>$T/render-fonts</dir><cachedir>$T/render-font-cache</cachedir></fontconfig>
 FONTS
@@ -753,8 +762,11 @@ for scene, marker, name, word in [("focus-single", "▎", "test", "idle"), ("led
             raise SystemExit(scene + ": workspace color is missing")
         if any(not same_ink(cells[edge], rows[y + 1][edge]) for edge in (1, 4)):
             raise SystemExit(scene + ": task edge inks do not match workspace/item")
-        if y + 2 < len(rows) and re.match(r"^│┃ +", texts[y + 2]) and not (header.match(texts[y + 2]) or item.match(texts[y + 2])):
-            raise SystemExit(scene + ": grouped notes must have only two lines")
+        if y + 2 < len(rows):
+            if texts[y + 2] == "│┃" and not same_ink(cells[1], rows[y + 2][1]):
+                raise SystemExit(scene + ": gap edge ink does not match workspace")
+            if re.match(r"^│┃ +", texts[y + 2]) and not (header.match(texts[y + 2]) or item.match(texts[y + 2])):
+                raise SystemExit(scene + ": grouped notes must have only two lines")
         if any(sidebar_underlined(lines[row]) for row in (above, y, y + 1)):
             raise SystemExit(scene + ": sidebar hover must not underline text")
         # Agents and Terminals can repeat a workspace header. Compare identities
