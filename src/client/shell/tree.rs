@@ -10,7 +10,7 @@ pub(super) use roster::{Roster, RosterEntry};
 #[path = "pane_details.rs"]
 pub(super) mod pane_details;
 pub(super) use pane_details::TerminalDetail;
-use pane_details::{detached_workspace, native_name, session_name, terminal_name};
+use pane_details::{agent_detail, detached_detail, detached_workspace, terminal_name};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TreeId {
@@ -241,7 +241,7 @@ impl FocusPane {
             .is_none()
             .then(|| TerminalDetail::from_endpoint(endpoint, pane_id));
         let detail = terminal.as_ref().map_or_else(
-            || native_name(endpoint, pane_id).to_owned(),
+            || agent.map_or("", |agent| agent_detail(endpoint, agent)).to_owned(),
             |detail| detail.text.clone(),
         );
         Some(Self {
@@ -713,7 +713,7 @@ impl ClientShellState {
                         folded: None,
                         workspace_ink,
                         kind: RowKind::Agent {
-                            detail: native_name(e, &a.pane_id).into(),
+                            detail: agent_detail(e, a).into(),
                             age: self.tree.age(id, &a.pane_id),
                             cli: cli_kind(a),
                             workspace: w.label.clone(),
@@ -763,7 +763,7 @@ impl ClientShellState {
                         workspace_ink: None,
                         kind: RowKind::DetachedAgent {
                             terminal_id: detached.terminal_id.clone(),
-                            detail: session_name(detached.native_session_name.as_deref()).into(),
+                            detail: detached_detail(detached).into(),
                             workspace: detached_workspace(e, detached).into(),
                             cli: detached_cli_kind(detached),
                         },

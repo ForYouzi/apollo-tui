@@ -13,6 +13,61 @@ pub(in crate::client::shell) fn native_name<'a>(endpoint: &'a ClientShellEndpoin
     )
 }
 
+/// The first reported name that is neither blank nor the row's own label.
+fn reported<'a>(label: &str, candidates: &[Option<&'a str>]) -> Option<&'a str> {
+    candidates
+        .iter()
+        .flatten()
+        .copied()
+        .find(|name| !name.trim().is_empty() && name.trim() != label.trim())
+}
+
+/// A reported name shown only when the native session name is missing.
+pub(in crate::client::shell) fn agent_fallback<'a>(
+    endpoint: &ClientShellEndpoint,
+    agent: &'a crate::protocol::ClientShellAgent,
+) -> Option<&'a str> {
+    let native = endpoint
+        .facts
+        .as_deref()
+        .and_then(|facts| facts.agent_details.get(&agent.pane_id))
+        .and_then(|details| details.native_name.as_deref());
+    native.is_none().then(|| {
+        reported(
+            agent_label(agent),
+            &[
+                agent.title.as_deref(),
+                agent.terminal_title_stripped.as_deref(),
+                agent.terminal_title.as_deref(),
+            ],
+        )
+    })?
+}
+
+pub(in crate::client::shell) fn agent_detail<'a>(
+    endpoint: &'a ClientShellEndpoint,
+    agent: &'a crate::protocol::ClientShellAgent,
+) -> &'a str {
+    agent_fallback(endpoint, agent).unwrap_or_else(|| native_name(endpoint, &agent.pane_id))
+}
+
+/// Detached agents carry no terminal titles, so only `title` can stand in.
+pub(in crate::client::shell) fn detached_fallback(
+    agent: &crate::api::schema::DetachedAgentInfo,
+) -> Option<&str> {
+    agent
+        .native_session_name
+        .is_none()
+        .then(|| reported(detached_agent_label(agent), &[agent.title.as_deref()]))?
+}
+
+pub(in crate::client::shell) fn detached_detail(
+    agent: &crate::api::schema::DetachedAgentInfo,
+) -> &str {
+    detached_fallback(agent)
+        .unwrap_or_else(|| session_name(agent.native_session_name.as_deref()))
+}
+
 pub(in crate::client::shell) fn session_name(name: Option<&str>) -> &str {
     match name {
         None => "Session name unavailable",

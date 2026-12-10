@@ -505,7 +505,7 @@ fn apollo_tree_rich_row_and_fold_keep_urgency_and_detail() {
     let mut s = populated_tree_shell();
     preview_tree(&mut s, 0);
     let text = show_tree(&mut s, 120, 40);
-    for value in ["Session name", "blocked", "≥0m"] {
+    for value in ["checking tests", "blocked", "≥0m"] {
         assert!(text.contains(value), "missing {value}");
     }
     let out = s.handle_input_bytes(b"\x1b[D");
@@ -517,7 +517,7 @@ fn apollo_tree_rich_row_and_fold_keep_urgency_and_detail() {
         .any(|r| r.contains("alpha-space") && r.contains("1·blocked")));
     assert!(folded.contains("review-beta"));
     s.handle_input_bytes(b"\x1b[C");
-    assert!(show_tree(&mut s, 120, 40).contains("Session name"));
+    assert!(show_tree(&mut s, 120, 40).contains("checking tests"));
 }
 
 #[test]
@@ -847,8 +847,7 @@ fn apollo_tree_wide_unicode_and_hover_do_not_obscure_keyboard_and_server_markers
                     && rows[rect.y as usize].contains("👩‍💻")
                     && rows[rect.y as usize].contains("blocked")
             );
-            assert!(rows[rect.y as usize + 1].contains("Session name"));
-            assert!(!rows[rect.y as usize + 1].contains("fallback title"));
+            assert!(rows[rect.y as usize + 1].contains("fallback title"));
         }
     }
 }
@@ -1559,7 +1558,7 @@ fn tree_child_icon_and_three_text_lines_read_as_banded_without_color() {
         assert!(col("▏") < col("*"), "the workspace edge leads into the CLI icon");
         assert!(col("*") < col("墨"));
         if width > 24 {
-            assert_eq!(col("墨"), cell_symbol_position(&frame, child, "Session").0, "align native detail with the child name");
+            assert_eq!(col("墨"), cell_symbol_position(&frame, child, "checking").0, "align session detail with the child name");
         }
         let agent_y = cell_symbol_position(&frame, sidebar, "墨").1;
         let badge_x = if width > 24 { col("blocked") } else { col("!") };
@@ -2066,13 +2065,8 @@ fn notebook_aligns_renamed_agent_task_and_colored_workspace_in_terminal_cells() 
         let frame = shell.compose(120, 30).unwrap();
         let buf = frame.to_ratatui_buffer().unwrap();
         for (pane, name, task, workspace) in [
-            ("pane_1", "builder", "Session name unavailable", "alpha-space"),
-            (
-                "alpha-child",
-                "alpha-agent",
-                "Session name unavailable",
-                "alpha-space",
-            ),
+            ("pane_1", "builder", "packing crates", "alpha-space"),
+            ("alpha-child", "alpha-agent", "checking tests", "alpha-space"),
         ] {
             let rect = shell.hits.tree_rows.iter().find(|(_,id)| matches!(&id.target, ClientNavigatorTarget::Pane{pane_id,..} if pane_id == pane)).unwrap().0;
             let y = rect.y;
@@ -2344,7 +2338,7 @@ fn notebook_review_narrow_entries_keep_task_and_workspace_under_the_name() {
     let x = (row.x..row.right())
         .find(|&x| buf[(x, row.y)].symbol() == "a")
         .unwrap();
-    assert_eq!(buf[(x, row.y + 1)].symbol(), "S");
+    assert_eq!(buf[(x, row.y + 1)].symbol(), "c");
     assert_eq!(buf[(x, row.y + 2)].symbol(), "a");
 }
 
@@ -2379,7 +2373,7 @@ fn mixed_notebook_lists_agents_then_each_plain_terminal_once() {
     let agent = pane_hit("alpha-child");
     let terminal = pane_hit("pane_1");
     assert_eq!((agent.height, terminal.height), (3, 3));
-    assert!(buf[cell_symbol_position(&frame, agent, "Session name")]
+    assert!(buf[cell_symbol_position(&frame, agent, "checking tests")]
         .modifier
         .contains(Modifier::DIM | Modifier::ITALIC));
     assert!(buf[at("build shell")].modifier.contains(Modifier::BOLD));

@@ -158,7 +158,7 @@ impl Roster {
             let Some(&(ws, ink)) = workspaces.get(&(i, a.workspace_id.as_str())) else {
                 continue;
             };
-            let detail = native_name(e, &a.pane_id);
+            let detail = agent_detail(e, a);
             out.rows.push(RosterEntry::Agent(
                 pane(e, TreeId::agent(e, a), ws, agent_label(a).into(), ink),
                 cli_kind(a),
@@ -259,7 +259,7 @@ impl Roster {
                         label: detached_agent_label(agent).into(),
                         cli: detached_cli_kind(agent),
                         status: parse_detached_status(&agent.agent_status),
-                        detail: session_name(agent.native_session_name.as_deref()).into(),
+                        detail: detached_detail(agent).into(),
                         workspace: detached_workspace(e, agent).into(),
                     });
                 }

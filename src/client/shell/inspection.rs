@@ -18,7 +18,8 @@ impl ClientShellState {
             let Some(agent) = endpoint.facts.as_deref().and_then(|facts| facts.detached_agents.iter().find(|agent| &agent.terminal_id == pane_id)) else { return; };
             let lines = vec!["Sidebar details (snapshot)".into(), String::new(),
                 format!("Apollo name: {}", agent.name.as_deref().unwrap_or("Unnamed agent")),
-                format!("Native session: {}", tree::pane_details::session_name(agent.native_session_name.as_deref())),
+                format!("Native session: {}{}", tree::pane_details::session_name(agent.native_session_name.as_deref()),
+                    reported_suffix(tree::pane_details::detached_fallback(agent))),
                 format!("Workspace: {}", tree::pane_details::detached_workspace(endpoint, agent)),
                 format!("Terminal: {}", agent.terminal_id)];
             self.open_inspection_lines(lines, out);
@@ -32,7 +33,8 @@ impl ClientShellState {
         let mut lines = vec!["Sidebar details (snapshot)".to_owned(), String::new()];
         if let Some(agent) = agent {
             lines.push(format!("Apollo name: {}", agent.name.as_deref().unwrap_or("Unnamed agent")));
-            lines.push(format!("Native session: {}", tree::pane_details::native_name(endpoint, pane_id)));
+            lines.push(format!("Native session: {}{}", tree::pane_details::native_name(endpoint, pane_id),
+                reported_suffix(tree::pane_details::agent_fallback(endpoint, agent))));
         } else {
             lines.push(format!("Terminal: {}", tree::pane_details::terminal_name(pane)));
             lines.push(tree::TerminalDetail::from_endpoint(endpoint, pane_id).text);
@@ -51,6 +53,10 @@ impl ClientShellState {
         self.overlay = Some(ClientShellOverlay::Inspection(Inspection { lines, scroll: 0 }));
         out.repaint = true;
     }
+}
+
+fn reported_suffix(fallback: Option<&str>) -> String {
+    fallback.map_or_else(String::new, |name| format!(" · reported: {name}"))
 }
 
 #[cfg(test)]
@@ -84,6 +90,38 @@ mod tests {
         let Some(ClientShellOverlay::Inspection(view)) = shell.overlay.as_ref() else { panic!("detached inspection"); };
         assert!(view.lines.iter().any(|line| line.contains("Native background")));
         assert!(out.actions.is_empty());
+    }
+
+    #[test]
+    fn inspection_keeps_native_session_and_notes_the_reported_fallback() {
+        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&crate::config::Config::default(), true));
+        let mut snapshot = super::super::tests::snapshot();
+        snapshot.agents.push(crate::protocol::ClientShellAgent {
+            pane_id: "pane_1".into(), workspace_id: "ws_1".into(), tab_id: "tab_1".into(),
+            name: Some("builder".into()), display_agent: None, agent: Some("claude".into()),
+            title: Some("Fix login".into()), terminal_title: None, terminal_title_stripped: None,
+            agent_status: crate::api::schema::AgentStatus::Working, state_change_seq: 1,
+            state_labels: Vec::new(), tokens: Vec::new(), focused: true,
+        });
+        let mut facts = crate::protocol::endpoint::SessionFacts::default();
+        facts.detached_agents.push(crate::api::schema::DetachedAgentInfo {
+            terminal_id: "detached-one".into(), name: Some("Background agent".into()), agent: Some("claude".into()),
+            display_agent: None, title: Some("Reported bg".into()), agent_status: "working".into(), cwd: "/repo".into(),
+            origin_workspace_id: Some("ws_1".into()), origin_tab_label: None, origin_pane_id: None,
+            agent_session: None, native_session_name: None, detached_at_unix_ms: 0,
+        });
+        shell.install_endpoint_snapshot(&ClientEndpointId::Local, 1, crate::protocol::endpoint::EndpointSnapshot { core: snapshot, session_facts: Some(facts) }, true);
+        shell.sidebar_collapsed = false;
+        let _ = shell.compose(110, 30);
+        let mut out = ClientShellInput::default();
+        shell.inspect_sidebar_entry(&mut out);
+        let Some(ClientShellOverlay::Inspection(view)) = shell.overlay.as_ref() else { panic!("agent inspection"); };
+        assert!(view.lines.iter().any(|line| line == "Native session: Session name unavailable · reported: Fix login"), "{:?}", view.lines);
+        shell.overlay = None;
+        shell.tree.index_preview = Some(tree::TreeId::detached_agent(&shell.endpoints[0], "detached-one"));
+        shell.inspect_sidebar_entry(&mut out);
+        let Some(ClientShellOverlay::Inspection(view)) = shell.overlay.as_ref() else { panic!("detached inspection"); };
+        assert!(view.lines.iter().any(|line| line == "Native session: Session name unavailable · reported: Reported bg"), "{:?}", view.lines);
     }
 
     #[test]
