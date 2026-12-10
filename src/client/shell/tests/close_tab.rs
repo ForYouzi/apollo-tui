@@ -11,7 +11,7 @@ fn close_state(confirm: bool, tab_count: usize) -> ClientShellState {
         tab.focused = false;
         projected.tabs.push(tab);
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.config.confirm_close = confirm;
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
@@ -310,7 +310,7 @@ fn last_tab_close_preserves_parent_group_and_linked_workspace_scope() {
 #[test]
 fn tab_context_menu_offers_keep_agents_and_sidebar_reattaches_detached_agents() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         true,
     ));
     let mut projected = snapshot();
@@ -342,6 +342,7 @@ fn tab_context_menu_offers_keep_agents_and_sidebar_reattaches_detached_agents() 
         origin_tab_label: Some("1".into()),
         origin_pane_id: Some("pane_2".into()),
         agent_session: None,
+        native_session_name: None,
         detached_at_unix_ms: 1234,
     };
     state.install_endpoint_snapshot(
@@ -353,6 +354,7 @@ fn tab_context_menu_offers_keep_agents_and_sidebar_reattaches_detached_agents() 
                 hostname: None,
                 tab_focus: Default::default(),
                 detached_agents: vec![detached],
+                ..Default::default()
             }),
         },
         true,

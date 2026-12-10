@@ -257,8 +257,10 @@ cli_projection! {
 }
 
 pub(crate) enum Operation {
-    List { json: bool },
+    List { json: bool, workspace: Option<String>, current: bool },
     Get(AgentTarget),
+    Resolve(AgentTarget),
+    SessionName { target: String, name: Option<String>, seq: u64 },
     Focus(AgentTarget),
     Read(AgentReadParams),
     SendKeys(AgentSendKeysParams),
@@ -281,8 +283,21 @@ pub(crate) fn command() -> Command {
     Command::new("agent")
         .about("Control and inspect agent panes")
         .subcommand_required(true)
-        .subcommand(leaf("list", crate::cli::list_output::arguments(Vec::new()), "List agents"))
+        .subcommand(leaf("list", crate::cli::list_output::arguments(vec![
+            clap::Arg::new("workspace").long("workspace").value_name("ID").conflicts_with("current")
+                .help("List only agents in this workspace"),
+            clap::Arg::new("current").long("current").action(clap::ArgAction::SetTrue)
+                .help("List only agents in the caller pane's live workspace"),
+        ]), "List agents"))
         .subcommand(leaf("get", TargetProjection::arguments(), "Show an agent"))
+        .subcommand(leaf("resolve", TargetProjection::arguments(), "Resolve an alias to its accepted live native session"))
+        .subcommand(Command::new("session-name")
+            .about("Report a known native session name without changing the Apollo alias")
+            .arg(clap::Arg::new("target").required(true).index(1))
+            .arg(clap::Arg::new("name").index(2).conflicts_with("unavailable"))
+            .arg(clap::Arg::new("unavailable").long("unavailable").action(clap::ArgAction::SetTrue))
+            .arg(clap::Arg::new("seq").long("seq").required(true).value_parser(clap::value_parser!(u64)))
+            .group(ArgGroup::new("native-name").args(["name", "unavailable"]).required(true)))
         .subcommand(leaf("focus", TargetProjection::arguments(), "Focus an agent"))
         .subcommand(leaf("read", AgentReadProjection::arguments(), "Read agent terminal output")
             .override_usage("apollo agent read <TARGET> [OPTIONS]"))
@@ -320,8 +335,16 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
     Ok(match name {
         "list" => Operation::List {
             json: crate::cli::list_output::json_requested(matches),
+            workspace: matches.get_one::<String>("workspace").cloned(),
+            current: matches.get_flag("current"),
         },
         "get" => Operation::Get(TargetProjection::from_matches(matches)?),
+        "resolve" => Operation::Resolve(TargetProjection::from_matches(matches)?),
+        "session-name" => Operation::SessionName {
+            target: matches.get_one::<String>("target").cloned().ok_or_else(|| ParseError::Usage("missing target".into()))?,
+            name: matches.get_one::<String>("name").cloned(),
+            seq: *matches.get_one::<u64>("seq").ok_or_else(|| ParseError::Usage("missing sequence".into()))?,
+        },
         "focus" => Operation::Focus(TargetProjection::from_matches(matches)?),
         "read" => {
             let mut params = AgentReadProjection::from_matches(matches)?;

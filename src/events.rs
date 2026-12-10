@@ -89,6 +89,12 @@ pub enum AppEvent {
         agent: Agent,
         observed_at: Instant,
     },
+    /// An existing process probe observed a changed foreground executable or shell.
+    TerminalCommandObserved {
+        pane_id: PaneId,
+        observation: crate::terminal::command::CommandObservation,
+        observed_at: Instant,
+    },
     /// The current Codex input screen is visible during managed startup.
     CodexPromptObserved { pane_id: PaneId, ready: bool },
     /// Fallback detector state changed in a pane.

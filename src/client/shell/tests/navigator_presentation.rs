@@ -37,7 +37,7 @@ fn present(client: &mut ClientState, cols: u16) {
 
 fn two_panes(apollo: bool) -> ClientState {
     let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         apollo,
     ));
     let mut projected = snapshot();
@@ -894,7 +894,7 @@ fn palette_worktree_preparation_does_not_authorize_submission_on_a_replacement_c
 #[test]
 fn palette_enter_does_not_retarget_after_a_selected_tab_is_removed_and_repainted() {
     let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
     let mut s = snapshot();
     for name in ["orchid", "cedar"] {
         let mut t = s.tabs[0].clone();
@@ -927,7 +927,7 @@ fn palette_enter_does_not_retarget_after_a_selected_tab_is_removed_and_repainted
 fn palette_custom_command_rechecks_manifest_type_and_binding_at_final_enqueue() {
     for change in ["binding", "type", "unchanged"] {
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
         let mut snap = snapshot();
         snap.commands.push(crate::protocol::ClientShellCommand {
             command_id: "cmd_same".into(),
@@ -1178,7 +1178,7 @@ fn apollo_tree_queued_workspace_mutation_is_not_written_after_target_changes() {
         show_tree(&mut shell, 120, 40);
         if key == "D" {
             shell.config.confirm_close = true;
-            for _ in 0..2 {
+            for _ in 0..3 {
                 shell.handle_input_bytes(b"\x1b[B");
                 show_tree(&mut shell, 120, 40);
             }

@@ -354,7 +354,7 @@ command = "lazygit"
         assert!(profile.contains("[keys]"));
         assert!(profile.contains("prefix = \"ctrl+a\""));
         assert!(profile.contains("new_tab = \"prefix+t\""));
-        assert!(profile.contains("next_tab = \"prefix+n\""));
+        assert!(profile.contains("next_tab = \"prefix+right\""));
         assert!(!profile.contains("lazygit"));
         assert!(!profile.contains("command ="));
         assert!(!profile.contains("[[keys.command]]"));
@@ -373,7 +373,7 @@ prefix = "ctrl+"
         let profile = config.local_keybindings_profile_toml().unwrap();
         let keybinds = keybindings_from_profile_toml(&profile).unwrap();
 
-        assert!(profile.contains("prefix = \"ctrl+b\""));
+        assert!(profile.contains("prefix = \"ctrl+q\""));
         assert_eq!(keybinds.prefix, config.prefix_keys());
     }
 
@@ -441,7 +441,7 @@ zoom = "prefix+?"
         let config: Config = toml::from_str(
             r#"
 [keys]
-prefix = "n"
+prefix = "right"
 "#,
         )
         .unwrap();
@@ -449,8 +449,8 @@ prefix = "n"
         let profile = config.local_keybindings_profile_toml().unwrap();
         let round_tripped: Config = toml::from_str(&profile).unwrap();
 
-        assert!(profile.contains("prefix = \"n\""));
-        assert!(!profile.contains("next_tab = \"prefix+n\""));
+        assert!(profile.contains("prefix = \"right\""));
+        assert!(!profile.contains("next_tab = \"prefix+right\""));
         assert!(round_tripped.keybinds().next_tab.bindings.is_empty());
     }
 
@@ -506,7 +506,7 @@ tabs = "bogus"
         let config: Config = toml::from_str(
             r#"
 [[keys.command]]
-key = "prefix+n"
+key = "prefix+right"
 command = "echo next"
 "#,
         )

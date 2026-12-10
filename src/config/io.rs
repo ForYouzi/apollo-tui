@@ -952,7 +952,10 @@ fn apollo_live(
 #[cfg(test)]
 pub(crate) fn config_with_apollo_for_test(content: &str) -> Config {
     let mut config: Config = toml::from_str(content).expect("stock sections parse");
-    let root: ApolloRoot = toml::from_str(content).expect("[apollo] parses");
+    let mut root: ApolloRoot = toml::from_str(content).expect("[apollo] parses");
+    if check_apollo_shapes(content).expect("[apollo] has valid shapes") {
+        root.apollo.ui.tab_bar_right = None;
+    }
     config.apollo = root.apollo;
     config
 }
@@ -961,16 +964,28 @@ fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str
     loaded.diagnostics.retain(|diagnostic| {
         diagnostic != STOCK_APOLLO_SECTION_DIAGNOSTIC && diagnostic != STOCK_APOLLO_KEY_DIAGNOSTIC
     });
-    if let Err(err) = check_apollo_shapes(content) {
-        warn!(err = %err, "apollo config error; {fallback}");
-        loaded
-            .diagnostics
-            .push(format!("invalid apollo config: {err}; {fallback}"));
-        loaded.invalid_sections.push("apollo".to_string());
-        return;
-    }
+    let inherit_stock_right = match check_apollo_shapes(content) {
+        Ok(inherit) => {
+            inherit
+                && !loaded
+                    .invalid_sections
+                    .iter()
+                    .any(|section| section == "ui")
+        }
+        Err(err) => {
+            warn!(err = %err, "apollo config error; {fallback}");
+            loaded
+                .diagnostics
+                .push(format!("invalid apollo config: {err}; {fallback}"));
+            loaded.invalid_sections.push("apollo".to_string());
+            return;
+        }
+    };
     match deserialize_with_ignored::<ApolloRoot, _>(toml::Deserializer::new(content)) {
-        Ok((root, ignored_keys)) => {
+        Ok((mut root, ignored_keys)) => {
+            if inherit_stock_right {
+                root.apollo.ui.tab_bar_right = None;
+            }
             loaded.diagnostics.extend(unknown_config_key_diagnostics(
                 ignored_keys
                     .into_iter()
@@ -1038,17 +1053,22 @@ fn is_toml_syntax_error(content: &str) -> bool {
 }
 
 /// Reject a wrong-shaped `[apollo]` value before serde sees it: serde would
-/// otherwise fill a struct from a sequence by position.
-fn check_apollo_shapes(content: &str) -> Result<(), String> {
+/// otherwise fill a struct from a sequence by position. Also report whether an
+/// explicit stock right bar should replace the default client pills.
+fn check_apollo_shapes(content: &str) -> Result<bool, String> {
     let Ok(document) = content.parse::<toml_edit::DocumentMut>() else {
-        return Ok(());
+        return Ok(false);
     };
+    let stock_right_is_explicit = document
+        .get("ui")
+        .and_then(toml_edit::Item::as_table_like)
+        .is_some_and(|ui| ui.get("tab_bar_right").is_some());
     let Some(apollo) = document.get("apollo") else {
-        return Ok(());
+        return Ok(stock_right_is_explicit);
     };
     let apollo = expect_table(apollo, "apollo")?;
     let Some(ui) = apollo.get("ui") else {
-        return Ok(());
+        return Ok(stock_right_is_explicit);
     };
     let ui = expect_table(ui, "apollo.ui")?;
     if let Some(icons) = ui.get("tab_icons") {
@@ -1067,7 +1087,7 @@ fn check_apollo_shapes(content: &str) -> Result<(), String> {
             expect_array_of_tables(pills, &format!("apollo.ui.{side}"))?;
         }
     }
-    Ok(())
+    Ok(stock_right_is_explicit && ui.get("tab_bar_right").is_none())
 }
 
 fn expect_table<'a>(
@@ -2329,6 +2349,411 @@ fg = "nope"
             loaded.diagnostics
         );
         assert_eq!(loaded.config.apollo.ui.tab_bar_left[0].pad, 65536);
+    }
+
+    const MANAGED_DEFAULTS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/dot_configs_apollo.toml"
+    ));
+
+    fn assert_managed_defaults(config: &Config, expected: &Config) {
+        assert_eq!(config.onboarding, expected.onboarding);
+        assert_eq!(config.prefix_keys(), expected.prefix_keys());
+        assert_eq!(
+            format!("{:?}", config.keybinds()),
+            format!("{:?}", expected.keybinds())
+        );
+        assert_eq!(
+            format!("{:?}", config.theme),
+            format!("{:?}", expected.theme)
+        );
+        assert_eq!(format!("{:?}", config.ui), format!("{:?}", expected.ui));
+        if crate::brand::IS_APOLLO {
+            assert_eq!(config.apollo.ui, expected.apollo.ui);
+        }
+        assert!(config.collect_diagnostics().is_empty());
+        assert!(config.apollo.ui.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn shipped_defaults_match_managed_config_at_startup_and_reload() {
+        let expected = startup_load(MANAGED_DEFAULTS);
+        assert!(
+            expected.diagnostics.is_empty(),
+            "{:?}",
+            expected.diagnostics
+        );
+        assert!(expected.invalid_sections.is_empty());
+        assert_managed_defaults(&Config::default(), &expected.config);
+        for content in ["", "[ui]\n[keys]\n[theme]\n[apollo.ui]\n"] {
+            for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+                assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+                assert!(loaded.invalid_sections.is_empty());
+                assert_managed_defaults(&loaded.config, &expected.config);
+            }
+        }
+    }
+
+    #[test]
+    fn shipped_defaults_keep_partial_overrides_at_startup_and_reload() {
+        let content = r##"
+onboarding = true
+[ui]
+sidebar_start_collapsed = false
+pane_outer_borders = true
+pane_gaps = true
+prompt_new_tab_name = true
+[keys]
+prefix = "ctrl+a"
+previous_tab = "prefix+p"
+next_agent = []
+[theme.custom]
+accent = "#123456"
+[apollo.ui]
+command_palette_key = ""
+rename_agent_key = "prefix+f12"
+host_cwd = "off"
+host_hyperlinks = "without_mouse_capture"
+link_detect = "off"
+tab_bar_left = []
+tab_bar_right = []
+tab_bar_new_tab_button = true
+[apollo.ui.tab_style.active]
+fg = "#abcdef"
+bold = false
+"##;
+        for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+            assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+            assert!(loaded.invalid_sections.is_empty());
+            let config = loaded.config;
+            assert!(config.should_show_onboarding());
+            assert!(!config.ui.sidebar_start_collapsed);
+            assert!(config.ui.pane_outer_borders);
+            assert!(config.ui.pane_gaps);
+            assert!(config.ui.prompt_new_tab_name);
+            assert_eq!(
+                config.prefix_keys(),
+                vec![super::super::parse_key_combo("ctrl+a").unwrap()]
+            );
+            assert_eq!(config.keybinds().previous_tab.labels(), ["prefix+p"]);
+            assert!(config.keybinds().next_agent.bindings.is_empty());
+            assert!(config.keys.key_field_is_user_configured("previous_tab"));
+            assert!(!config.keys.key_field_is_user_configured("reload_config"));
+            assert_eq!(
+                config.theme.custom.as_ref().unwrap().accent.as_deref(),
+                Some("#123456")
+            );
+            let ui = &config.apollo.ui;
+            assert_eq!(ui.effective_palette_combo(), None);
+            assert_eq!(
+                ui.effective_rename_combo(),
+                super::super::apollo_prefix_combo("prefix+f12")
+            );
+            assert_eq!(ui.host_cwd, super::super::HostCwdConfig::Off);
+            assert_eq!(
+                ui.host_hyperlinks,
+                super::super::HostHyperlinksConfig::WithoutMouseCapture
+            );
+            assert_eq!(ui.link_detect, super::super::LinkDetectConfig::Off);
+            assert!(ui.tab_bar_left.is_empty());
+            assert_eq!(ui.tab_bar_right, Some(Vec::new()));
+            assert!(ui.tab_bar_new_tab_button);
+            assert_eq!(ui.tab_style.active.fg.as_deref(), Some("#abcdef"));
+            assert_eq!(ui.tab_style.active.bold, Some(false));
+            // Missing siblings still use the shipped defaults, not the old profile.
+            assert_eq!(config.theme.name.as_deref(), Some("gruvbox"));
+            assert_eq!(
+                config.ui.tab_bar_position,
+                super::super::TabBarPositionConfig::Bottom
+            );
+            assert_eq!(
+                config.ui.sidebar_collapsed_mode,
+                super::super::SidebarCollapsedModeConfig::Hidden
+            );
+            assert_eq!(config.keybinds().reload_config.labels(), ["prefix+r"]);
+            assert_eq!(config.keybinds().next_tab.labels(), ["prefix+right"]);
+            if crate::brand::IS_APOLLO {
+                assert_eq!(ui.tab_label.as_deref(), Some(" {icon} {name}{zoom} "));
+                assert_eq!(ui.tab_style.inactive.fg.as_deref(), Some("#928374"));
+            }
+        }
+    }
+
+    #[test]
+    fn shipped_defaults_preserve_explicit_theme_and_client_overrides() {
+        let content = r##"
+[theme]
+name = "terminal"
+auto_switch = true
+dark_name = "nord"
+light_name = "gruvbox-light"
+[theme.custom]
+text = "#abcdef"
+[ui]
+tab_bar_position = "top"
+sidebar_collapsed_mode = "compact"
+tab_bar_right = []
+[apollo.ui]
+tab_label = "{name}"
+tab_caps = ["", ""]
+tab_separator = "|"
+tab_zoom_text = "!"
+[apollo.ui.tab_icons]
+default = "T"
+"##;
+        for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+            assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+            let config = loaded.config;
+            assert_eq!(config.theme.name.as_deref(), Some("terminal"));
+            assert!(config.theme.auto_switch);
+            assert_eq!(config.theme.dark_name.as_deref(), Some("nord"));
+            assert_eq!(config.theme.light_name.as_deref(), Some("gruvbox-light"));
+            assert_eq!(
+                config.theme.custom.as_ref().unwrap().text.as_deref(),
+                Some("#abcdef")
+            );
+            assert_eq!(
+                config.ui.tab_bar_position,
+                super::super::TabBarPositionConfig::Top
+            );
+            assert_eq!(
+                config.ui.sidebar_collapsed_mode,
+                super::super::SidebarCollapsedModeConfig::Compact
+            );
+            assert!(config.ui.tab_bar_right.is_empty());
+            assert_eq!(config.apollo.ui.tab_label.as_deref(), Some("{name}"));
+            assert_eq!(
+                config.apollo.ui.tab_caps,
+                Some([String::new(), String::new()])
+            );
+            assert_eq!(config.apollo.ui.tab_separator, "|");
+            assert_eq!(config.apollo.ui.tab_zoom_text, "!");
+            assert_eq!(config.apollo.ui.tab_icons["default"], "T");
+            assert_eq!(
+                config.prefix_keys(),
+                vec![super::super::parse_key_combo("ctrl+q").unwrap()]
+            );
+        }
+    }
+
+    #[test]
+    fn shipped_defaults_partial_theme_colors_keep_unspecified_tokens() {
+        for (content, accent, panel_bg) in [
+            ("[theme.custom]\naccent = '#123456'\n", "#123456", "#141617"),
+            ("[theme.custom]\n", "#fabd2f", "#141617"),
+            ("[theme.custom]\npanel_bg = 'reset'\n", "#fabd2f", "reset"),
+        ] {
+            let mut expected = Config::default().theme.custom.unwrap();
+            expected.accent = Some(accent.into());
+            expected.panel_bg = Some(panel_bg.into());
+            for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+                assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+                assert_eq!(
+                    format!("{:?}", loaded.config.theme.custom.unwrap()),
+                    format!("{expected:?}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shipped_defaults_auto_switch_without_name_keeps_builtin_colors() {
+        for loaded in [
+            startup_load("[theme]\nauto_switch = true\n"),
+            live_apollo("[theme]\nauto_switch = true\n").unwrap(),
+        ] {
+            assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+            assert!(loaded.config.theme.auto_switch);
+            assert_eq!(loaded.config.theme.name.as_deref(), Some("gruvbox"));
+            assert!(
+                loaded.config.theme.custom.is_none(),
+                "shipped dark colors must not override the light sibling"
+            );
+        }
+        let content = "[theme]\nauto_switch = true\n[theme.custom]\naccent = '#123456'\n[theme.custom.light]\ntext = '#654321'\n";
+        for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+            assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+            let custom = loaded.config.theme.custom.unwrap();
+            assert_eq!(custom.accent.as_deref(), Some("#123456"));
+            assert!(custom.panel_bg.is_none());
+            assert_eq!(custom.light.unwrap().text.as_deref(), Some("#654321"));
+        }
+    }
+
+    #[test]
+    fn shipped_defaults_partial_tab_styles_keep_unspecified_fields() {
+        if !crate::brand::IS_APOLLO {
+            return;
+        }
+        let content = "[apollo.ui.tab_style.active]\nfg = '#123456'\n[apollo.ui.tab_style.inactive]\n[apollo.ui.tab_style.activity]\nbold = false\n[apollo.ui.tab_style.bell]\nbg = 'reset'\n";
+        let mut expected = Config::default().apollo.ui.tab_style;
+        expected.active.fg = Some("#123456".into());
+        expected.activity.bold = Some(false);
+        expected.bell.bg = Some("reset".into());
+        for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+            assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+            assert_eq!(loaded.config.apollo.ui.tab_style, expected);
+        }
+    }
+
+    #[test]
+    fn shipped_defaults_explicit_stock_right_entries_override_only_default_pills() {
+        if !crate::brand::IS_APOLLO {
+            return;
+        }
+        for entries in ["[]", "[{ type = 'text', text = 'custom status' }]"] {
+            for apollo_section in ["", "[apollo.ui]\ntab_separator = ' | '\n"] {
+                let content = format!("[ui]\ntab_bar_right = {entries}\n{apollo_section}");
+                let expected: Config = toml::from_str(&content).unwrap();
+                for loaded in [startup_load(&content), live_apollo(&content).unwrap()] {
+                    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+                    assert_eq!(loaded.config.ui.tab_bar_right, expected.ui.tab_bar_right);
+                    assert_eq!(
+                        loaded.config.apollo.ui.tab_bar_right, None,
+                        "explicit stock entries must not be hidden by default client pills"
+                    );
+                }
+            }
+            for pills in ["[]", "[{ type = 'text', text = 'client status' }]"] {
+                let content = format!(
+                    "[ui]\ntab_bar_right = {entries}\n[apollo.ui]\ntab_bar_right = {pills}\n"
+                );
+                let expected = config_with_apollo_for_test(&content);
+                for loaded in [startup_load(&content), live_apollo(&content).unwrap()] {
+                    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+                    assert_eq!(
+                        loaded.config.apollo.ui.tab_bar_right,
+                        expected.apollo.ui.tab_bar_right
+                    );
+                    assert!(loaded.config.apollo.ui.tab_bar_right.is_some());
+                }
+            }
+        }
+        for content in ["", "[ui]\n[apollo.ui]\n"] {
+            for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+                assert_eq!(
+                    loaded.config.apollo.ui.tab_bar_right,
+                    Config::default().apollo.ui.tab_bar_right
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shipped_defaults_explicit_light_theme_without_auto_switch_keeps_its_palette() {
+        for (name, base) in [
+            ("gruvbox-light", crate::app::state::Palette::gruvbox_light()),
+            (
+                "catppuccin-latte",
+                crate::app::state::Palette::catppuccin_latte(),
+            ),
+        ] {
+            for custom in [false, true] {
+                let mut content = format!("[theme]\nname = '{name}'\n");
+                let mut expected = base.clone();
+                if custom {
+                    content.push_str("[theme.custom]\naccent = '#123456'\n");
+                    expected = expected.with_overrides(&super::super::CustomThemeColors {
+                        accent: Some("#123456".into()),
+                        ..Default::default()
+                    });
+                }
+                for loaded in [startup_load(&content), live_apollo(&content).unwrap()] {
+                    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+                    assert!(loaded.invalid_sections.is_empty());
+                    assert_eq!(loaded.config.theme.name.as_deref(), Some(name));
+                    assert!(!loaded.config.theme.auto_switch);
+                    if custom {
+                        let colors = loaded.config.theme.custom.as_ref().unwrap();
+                        assert_eq!(colors.accent.as_deref(), Some("#123456"));
+                        assert!(
+                            colors.panel_bg.is_none(),
+                            "partial override must not inject the shipped dark background"
+                        );
+                    } else {
+                        assert!(loaded.config.theme.custom.is_none());
+                    }
+                    assert_eq!(
+                        crate::app::client_palette_from_config(&loaded.config),
+                        expected,
+                        "name={name}, custom={custom}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shipped_defaults_do_not_recolor_an_explicit_named_theme() {
+        for content in [
+            "[theme]\nname = 'terminal'\n",
+            "[theme]\nname = 'nord'\nauto_switch = true\n",
+        ] {
+            for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+                assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+                assert!(
+                    loaded.config.theme.custom.is_none(),
+                    "explicit built-in theme must keep its own colors"
+                );
+                assert_eq!(
+                    loaded.config.keybinds().reload_config.labels(),
+                    ["prefix+r"]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shipped_defaults_keep_managed_keybindings_without_palette_conflicts() {
+        let config = Config::default();
+        assert!(config.collect_diagnostics().is_empty());
+        let keys = config.keybinds();
+        for (binding, expected) in [
+            (&keys.previous_tab, vec!["prefix+left"]),
+            (&keys.next_tab, vec!["prefix+right"]),
+            (&keys.previous_agent, vec!["prefix+up"]),
+            (&keys.next_agent, vec!["prefix+down"]),
+            (&keys.copy_mode, vec!["prefix+v", "prefix+["]),
+            (&keys.split_vertical, vec!["prefix+|"]),
+            (&keys.split_horizontal, vec!["prefix+minus"]),
+            (&keys.rename_tab, vec!["prefix+n", "prefix+,"]),
+            (&keys.last_pane, vec!["prefix+tab", "prefix+;"]),
+            (&keys.cycle_pane_next, vec!["prefix+o"]),
+            (&keys.open_notification_target, vec!["prefix+shift+o"]),
+            (&keys.reload_config, vec!["prefix+r"]),
+            (&keys.resize_mode, vec!["prefix+shift+r"]),
+            (&keys.resize_pane_left, vec!["prefix+H"]),
+            (&keys.resize_pane_down, vec!["prefix+J"]),
+            (&keys.resize_pane_up, vec!["prefix+K"]),
+            (&keys.resize_pane_right, vec!["prefix+L"]),
+            (&keys.swap_pane_left, vec!["prefix+alt+h"]),
+            (&keys.swap_pane_down, vec!["prefix+alt+j"]),
+            (&keys.swap_pane_up, vec!["prefix+alt+k"]),
+            (&keys.swap_pane_right, vec!["prefix+alt+l"]),
+            (&keys.detach, vec!["prefix+d"]),
+            (&keys.close_tab, vec!["prefix+&", "prefix+shift+x"]),
+            (&keys.rename_workspace, vec!["prefix+$", "prefix+shift+w"]),
+            (&keys.workspace_picker, vec!["prefix+w", "prefix+s"]),
+            (&keys.settings, vec!["prefix+shift+s"]),
+        ] {
+            let expected = expected.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(
+                binding,
+                &super::super::ActionKeybinds::from_labels(&expected).unwrap()
+            );
+            for reserved in ["prefix+p", "prefix+a"] {
+                let combo = super::super::apollo_prefix_combo(reserved).unwrap();
+                assert!(!binding.matches_prefix(&crossterm::event::KeyEvent::new(combo.0, combo.1)));
+            }
+        }
+        assert_eq!(
+            config.apollo.ui.effective_palette_combo(),
+            super::super::apollo_prefix_combo("prefix+p")
+        );
+        assert_eq!(
+            config.apollo.ui.effective_rename_combo(),
+            super::super::apollo_prefix_combo("prefix+a")
+        );
     }
 
     #[test]

@@ -5,7 +5,11 @@ const DOWN: &[u8] = b"\x02\x1b[1;2B";
 type Item<'a> = (&'a str, Option<(&'a str, bool)>);
 
 fn fixture(items: &[Item<'_>], focus: &str, apollo: bool, config: &str) -> ClientShellState {
-    let cfg: Config = toml::from_str(config).expect("test config");
+    let cfg = if config.is_empty() {
+        legacy_shell_config()
+    } else {
+        toml::from_str(config).expect("test config")
+    };
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, apollo));
     let mut snap = snapshot();
     let base = snap.workspaces[0].clone();

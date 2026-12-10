@@ -1478,6 +1478,15 @@ impl AppState {
 
     pub fn handle_app_event(&mut self, event: AppEvent) -> Vec<PaneStateUpdate> {
         match event {
+            AppEvent::TerminalCommandObserved { pane_id, observation, observed_at } => {
+                self.update_terminal_state(pane_id, |terminal| {
+                    if terminal.command.observe(observation, observed_at) {
+                        terminal.revision = terminal.revision.wrapping_add(1);
+                    }
+                    None
+                });
+                Vec::new()
+            }
             AppEvent::PaneDied { pane_id, .. } => {
                 self.handle_pane_died(pane_id);
                 Vec::new()

@@ -1042,8 +1042,15 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     let remote_runtime = base.join("remote-runtime");
     let remote_api = remote_runtime.join("apollo.sock");
     let remote_client = remote_runtime.join("apollo-client.sock");
-    let mut remote_server =
-        spawn_server(&remote_config, &remote_runtime, &remote_api, &remote_client);
+    // This lifecycle test observes and clicks both endpoint workspace lists.
+    let config = "onboarding = false\n[ui]\nsidebar_start_collapsed = false\n";
+    let mut remote_server = spawn_server_with_config(
+        &remote_config,
+        &remote_runtime,
+        &remote_api,
+        &remote_client,
+        config,
+    );
     wait_for_socket(&remote_api, Duration::from_secs(10));
     wait_for_socket(&remote_client, Duration::from_secs(10));
     let created = send_json_request(
@@ -1058,11 +1065,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     send_pane_shell_command(&remote_api, remote_pane, "printf 'REMOTE_INITIAL_FRAME\\n'");
 
     fs::create_dir_all(config_home.join(app_dir_name())).unwrap();
-    fs::write(
-        config_home.join(app_dir_name()).join("config.toml"),
-        "onboarding = false\n",
-    )
-    .unwrap();
+    fs::write(config_home.join(app_dir_name()).join("config.toml"), config).unwrap();
     let catalog_dir = runtime_dir
         .join("state")
         .join(app_dir_name())
@@ -1157,7 +1160,13 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         );
     }
 
-    let mut local = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
+    let mut local = spawn_server_with_config(
+        &config_home,
+        &runtime_dir,
+        &api_socket,
+        &client_socket,
+        config,
+    );
     wait_for_socket(&api_socket, Duration::from_secs(10));
     let created = send_json_request(
         &api_socket,
@@ -1192,7 +1201,13 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     );
     assert!(client.child.try_wait().unwrap().is_none());
 
-    let restarted = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
+    let restarted = spawn_server_with_config(
+        &config_home,
+        &runtime_dir,
+        &api_socket,
+        &client_socket,
+        config,
+    );
     wait_for_socket(&api_socket, Duration::from_secs(10));
     let created = send_json_request(
         &api_socket,
@@ -1344,7 +1359,14 @@ fn client_shell_detaches_restores_and_freshly_reattaches_to_current_state() {
     let api_socket = runtime_dir.join("apollo.sock");
     let client_socket = runtime_dir.join("apollo-client.sock");
 
-    let mut server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
+    // Pin the bytes sent below; this exercises detach/reattach, not default keys.
+    let mut server = spawn_server_with_config(
+        &config_home,
+        &runtime_dir,
+        &api_socket,
+        &client_socket,
+        "onboarding = false\n[keys]\nprefix = 'ctrl+b'\ndetach = 'prefix+q'\n[ui]\nsidebar_start_collapsed = false\n",
+    );
     wait_for_socket(&api_socket, Duration::from_secs(10));
     wait_for_socket(&client_socket, Duration::from_secs(10));
 

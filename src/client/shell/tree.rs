@@ -7,6 +7,10 @@ use tree_age::{Age, Ages};
 #[path = "roster.rs"]
 mod roster;
 pub(super) use roster::{Roster, RosterEntry};
+#[path = "pane_details.rs"]
+pub(super) mod pane_details;
+pub(super) use pane_details::TerminalDetail;
+use pane_details::{detached_workspace, native_name, session_name, terminal_name};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TreeId {
@@ -153,13 +157,6 @@ fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
     matches.next().is_none().then_some(first)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum BranchGuide {
-    Sibling,
-    Last,
-    Unattached,
-}
-
 pub(super) enum RowKind {
     Machine {
         index: usize,
@@ -172,13 +169,20 @@ pub(super) enum RowKind {
         git: String,
     },
     Agent {
-        guide: BranchGuide,
-
         detail: String,
         age: Option<Age>,
+        cli: Option<crate::detect::Agent>,
+        workspace: String,
+    },
+    Terminal {
+        detail: TerminalDetail,
+        workspace: String,
     },
     DetachedAgent {
         terminal_id: String,
+        detail: String,
+        workspace: String,
+        cli: Option<crate::detect::Agent>,
     },
 }
 pub(super) struct TreeRow {
@@ -200,6 +204,7 @@ pub(super) struct FocusPane {
     pub cli: Option<crate::detect::Agent>,
     pub status: Option<AgentStatus>,
     pub age: Option<Age>,
+    pub terminal: Option<TerminalDetail>,
 }
 
 impl FocusPane {
@@ -230,19 +235,15 @@ impl FocusPane {
             return None;
         }
         let name = agent
-            .map(agent_label)
-            .unwrap_or_else(|| pane.label.as_deref().unwrap_or("Pane"));
-        let detail = agent
-            .and_then(|a| {
-                [
-                    a.terminal_title_stripped.as_deref(),
-                    a.terminal_title.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .find(|v| !v.trim().is_empty())
-            })
-            .unwrap_or(&tab.label);
+            .map(|agent| agent_label(agent).to_owned())
+            .unwrap_or_else(|| terminal_name(pane));
+        let terminal = agent
+            .is_none()
+            .then(|| TerminalDetail::from_endpoint(endpoint, pane_id));
+        let detail = terminal.as_ref().map_or_else(
+            || native_name(endpoint, pane_id).to_owned(),
+            |detail| detail.text.clone(),
+        );
         Some(Self {
             id: TreeId::pane(
                 endpoint,
@@ -251,13 +252,14 @@ impl FocusPane {
                 &tab.tab_id,
                 agent.is_none(),
             ),
-            name: name.into(),
-            task: detail.into(),
+            name,
+            task: detail,
             workspace_label: ws.label.clone(),
             workspace_ink: None,
             cli: agent.and_then(cli_kind),
             status: agent.map(|a| a.agent_status),
             age: agent.and_then(|_| tree.age(&endpoint.endpoint_id, pane_id)),
+            terminal,
         })
     }
 }
@@ -435,7 +437,9 @@ impl ClientShellState {
         );
         let workspace_inks = roster::workspace_inks(&self.endpoints);
         if let Some(focus) = focus.as_mut() {
-            focus.workspace_ink = self.endpoints.iter()
+            focus.workspace_ink = self
+                .endpoints
+                .iter()
                 .position(|e| e.endpoint_id == self.active_endpoint_id)
                 .zip(focus.id.parent.as_ref())
                 .and_then(|(i, parent)| workspace_inks.get(&(i, parent.0.as_str())).copied());
@@ -554,21 +558,40 @@ impl ClientShellState {
                     folded: None,
                     workspace_ink: None,
                     kind: RowKind::Agent {
-                        guide: BranchGuide::Unattached,
-
                         detail: "missing workspace".into(),
                         age: None,
+                        cli: cli_kind(agent),
+                        workspace: String::new(),
                     },
                 });
                 heights.push(2);
                 compact_heights.push(2);
             }
             let groups = self.collapsed_groups_for_endpoint(id).unwrap_or(&empty);
-            let tabs = s
+            let tabs: HashMap<_, _> = s
                 .tabs
                 .iter()
-                .map(|t| (t.tab_id.as_str(), t.label.as_str()))
-                .collect::<HashMap<_, _>>();
+                .map(|tab| (tab.tab_id.as_str(), tab))
+                .collect();
+            // Every detected agent occupies its pane, even when a custom view hides it.
+            let occupied: HashSet<_> = s
+                .agents
+                .iter()
+                .map(|agent| agent.pane_id.as_str())
+                .collect();
+            let mut plain = HashMap::<&str, Vec<_>>::new();
+            for pane in &s.panes {
+                if !occupied.contains(pane.pane_id.as_str())
+                    && tabs
+                        .get(pane.tab_id.as_str())
+                        .is_some_and(|tab| tab.workspace_id == pane.workspace_id)
+                {
+                    plain
+                        .entry(pane.workspace_id.as_str())
+                        .or_default()
+                        .push(pane);
+                }
+            }
             let mut summaries = HashMap::<&str, (usize, AgentStatus)>::new();
             for w in &s.workspaces {
                 if let Some(wt) = w.worktree.as_ref().filter(|t| t.is_linked_worktree) {
@@ -614,6 +637,7 @@ impl ClientShellState {
                 let agents = children
                     .remove(&(i, w.workspace_id.as_str()))
                     .unwrap_or_default();
+                let terminals = plain.remove(w.workspace_id.as_str()).unwrap_or_default();
                 let (mut count, mut status) = group
                     .as_ref()
                     .and_then(|k| summaries.get(k.as_str()).copied())
@@ -660,7 +684,9 @@ impl ClientShellState {
                     label: label.into(),
                     depth,
                     focused: active && w.focused,
-                    folded: (!parent_folded && (count > 0 || group.is_some())).then_some(fold),
+                    folded: (!parent_folded
+                        && (count > 0 || !terminals.is_empty() || group.is_some()))
+                    .then_some(fold),
                     workspace_ink,
                     kind: RowKind::Workspace {
                         group,
@@ -675,40 +701,46 @@ impl ClientShellState {
                 if fold || parent_folded {
                     continue;
                 }
-                let child_count = agents.len();
-                for (child, row) in agents.into_iter().enumerate() {
+                for row in agents {
                     let a = row.agent;
-                    let name = agent_label(a);
-                    let detail = [
-                        a.terminal_title_stripped.as_deref(),
-                        a.terminal_title.as_deref(),
-                        tabs.get(a.tab_id.as_str()).copied(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .find(|v| !v.trim().is_empty())
-                    .unwrap_or("");
+                    let agent_id = TreeId::agent(e, a);
                     rows.push(TreeRow {
-                        id: TreeId::agent(e, a),
-                        label: name.into(),
+                        focused: focus.as_ref().is_some_and(|focus| focus.id == agent_id),
+                        id: agent_id,
+                        label: agent_label(a).into(),
                         depth: depth + 1,
-                        focused: active && a.focused,
                         status: a.agent_status,
                         folded: None,
                         workspace_ink,
                         kind: RowKind::Agent {
-                            guide: if child + 1 == child_count {
-                                BranchGuide::Last
-                            } else {
-                                BranchGuide::Sibling
-                            },
-
-                            detail: detail.into(),
+                            detail: native_name(e, &a.pane_id).into(),
                             age: self.tree.age(id, &a.pane_id),
+                            cli: cli_kind(a),
+                            workspace: w.label.clone(),
                         },
                     });
-                    heights.push(2);
-                    compact_heights.push(1);
+                    heights.push(3);
+                    compact_heights.push(3);
+                }
+                for pane in terminals {
+                    let pane_id =
+                        TreeId::pane(e, &pane.pane_id, &pane.workspace_id, &pane.tab_id, true);
+                    let detail = TerminalDetail::from_endpoint(e, &pane.pane_id);
+                    rows.push(TreeRow {
+                        focused: focus.as_ref().is_some_and(|focus| focus.id == pane_id),
+                        id: pane_id,
+                        label: terminal_name(pane),
+                        depth: depth + 1,
+                        status: detail.status(),
+                        folded: None,
+                        workspace_ink,
+                        kind: RowKind::Terminal {
+                            detail,
+                            workspace: w.label.clone(),
+                        },
+                    });
+                    heights.push(3);
+                    compact_heights.push(3);
                 }
             }
             if let Some(facts) = e.facts.as_deref() {
@@ -731,10 +763,13 @@ impl ClientShellState {
                         workspace_ink: None,
                         kind: RowKind::DetachedAgent {
                             terminal_id: detached.terminal_id.clone(),
+                            detail: session_name(detached.native_session_name.as_deref()).into(),
+                            workspace: detached_workspace(e, detached).into(),
+                            cli: detached_cli_kind(detached),
                         },
                     });
-                    heights.push(1);
-                    compact_heights.push(1);
+                    heights.push(3);
+                    compact_heights.push(3);
                 }
             }
         }

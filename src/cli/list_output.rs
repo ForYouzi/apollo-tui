@@ -37,7 +37,7 @@ struct Table {
 impl Table {
     fn for_method(method: &Method) -> Option<Self> {
         let (kind, rows, columns) = match method {
-            Method::AgentList(_) => (
+            Method::AgentList(_) | Method::AgentListScoped(_) => (
                 "agent_list",
                 "agents",
                 [

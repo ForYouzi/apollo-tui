@@ -295,6 +295,33 @@ esac
     expect(smoke.run).toContain("windows_smoke_conpty_path.ps1");
   });
 
+  test("Windows CI provisions and verifies unzip before installing Rust tools", () => {
+    const ci = load("ci").jobs;
+    for (const name of ["check", "apollo"]) {
+      const steps = ci[name].steps;
+      const installAt = steps.findIndex((s: any) => s.name === "Install Windows archive tools");
+      const probeAt = steps.findIndex((s: any) => s.name === "Verify Windows archive tools");
+      const rustAt = steps.findIndex((s: any) => s.uses?.startsWith("taiki-e/install-action@"));
+      expect(installAt, name).toBeGreaterThanOrEqual(0);
+      expect(probeAt, name).toBeGreaterThan(installAt);
+      expect(rustAt, name).toBeGreaterThan(probeAt);
+      const install = steps[installAt], probe = steps[probeAt];
+      for (const step of [install, probe]) {
+        expect(step.if).toBe("matrix.kind == 'windows'");
+        expect(step["continue-on-error"]).toBeUndefined();
+      }
+      expect(install.shell).toBe("pwsh");
+      expect(install.run).toContain("choco install unzip --version=6.0.0.20250209 --yes --no-progress");
+      expect(install.run).toContain("if ($LASTEXITCODE -ne 0) { throw");
+      expect(install.run).toContain('$env:ChocolateyInstall "bin"');
+      expect(install.run).toContain("$env:GITHUB_PATH");
+      expect(probe.shell).toBe("bash");
+      expect(probe.run).toContain("set -euo pipefail");
+      expect(probe.run).toContain("command -v unzip");
+      expect(probe.run).toContain("unzip -v");
+    }
+  });
+
   test("hosted CI lints, builds and tests both roles on all three OSes and runs standalone acceptance", () => {
     const ci = load("ci").jobs;
     for (const job of [ci.check, ci.apollo])

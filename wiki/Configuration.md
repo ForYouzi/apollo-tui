@@ -29,43 +29,58 @@ bold = true
 
 The expanded Apollo sidebar defaults to 40 columns (resize bounds: 18–48). Set `sidebar_width`, `sidebar_min_width`, and `sidebar_max_width` under `[ui]` to override these. A saved manual width still takes precedence; `prefix+Ctrl+Home` resets it to your configured width.
 
+Fresh installs use the portable dot-configs setup: Ctrl+Q prefix, Gruvbox colors, bottom tabs, no outer pane borders or gaps, and a collapsed hidden sidebar. Existing settings override these defaults, including partial configs. `apollo --default-config` prints the shipped setup without changing your file. The palette is `prefix+p`, agent rename is `prefix+a`, agents use `prefix+Up/Down`, and tabs use `prefix+Left/Right`.
+
+An absent or empty `[theme]` uses `name = "gruvbox"`, `auto_switch = false`, and the custom palette in the reference config. Without an explicit `name`, and with auto-switch off, a partial `[theme.custom]` overrides only its listed tokens; omitted tokens keep the shipped custom colors. An empty custom table keeps all of them. Set a color to `"reset"` to use the host terminal's default color.
+
+Setting `name` explicitly, including `"gruvbox"`, uses that built-in theme's own colors unless you also supply `[theme.custom]`. Setting `auto_switch = true` also leaves out the shipped custom palette, even without an explicit name, so its dark colors do not cover the light theme. In either case, only your listed custom tokens override the selected base theme. Apollo's tab and pill colors are separate `[apollo.ui]` settings.
+
 ## Keys
 
 | Key | Values | Default |
 | --- | --- | --- |
 | `sidebar_side` | Desktop sidebar edge: `"right"` or `"left"`. Invalid values warn and fall back to the right. | `"right"` |
-| `host_hyperlinks` | `"without_mouse_capture"` sends links to your terminal only while mouse capture is off; `"always"` sends them with it on too | `"without_mouse_capture"` |
+| `host_hyperlinks` | `"without_mouse_capture"` sends links to your terminal only while mouse capture is off; `"always"` sends them with it on too | `"always"` |
 | `rename_agent_key` | Prefix shortcut for Rename agent. An empty string disables only the shortcut; an invalid chord warns and uses the default. Occupied bindings and the palette opener take precedence. | `"prefix+a"` |
 | `command_palette_key` | A prefix shortcut for the command palette. An empty string disables it; an invalid shortcut warns and falls back to the default. | `"prefix+p"` |
-| `link_detect` | `"off"`, `"urls"`, or `"urls_and_paths"` for URLs and file paths that exist on this machine | `"off"` |
-| `host_cwd` | `"off"`, or `"osc7"` to report the focused local pane's folder (macOS and Linux) | `"off"` |
-| `tab_label` | template with `{number}`, `{icon}`, `{name}`, `{zoom}` and `{status}`; unset shows the automatic name, position and zoom | — |
+| `link_detect` | `"off"`, `"urls"`, or `"urls_and_paths"` for URLs and file paths that exist on this machine | `"urls_and_paths"` |
+| `host_cwd` | `"off"`, or `"osc7"` to report the focused local pane's folder (macOS and Linux) | `"osc7"` |
+| `tab_label` | template with `{number}`, `{icon}`, `{name}`, `{zoom}` and `{status}` | `" {icon} {name}{zoom} "` |
 | `tab_zoom_text` | what `{zoom}` expands to on a zoomed tab | `" ZOOM"` |
-| `tab_caps` | two strings: the left and right caps drawn around each tab | — |
+| `tab_caps` | two strings: the left and right caps drawn around each tab | `["", ""]` |
 | `tab_separator` | text between tabs | `" "` |
-| `tab_bar_new_tab_button` | show the `+` new-tab button | `true` |
-| `tab_icons` | maps CLI kind to icon; overrides the notebook mark for that CLI (empty hides it). `default` covers tabs with no known agent | — |
-| `tab_style` | tables `active`, `inactive`, `activity` and `bell`; see Tab styles | — |
-| `tab_bar_left` | pills drawn left of the tabs; see Pills | — |
-| `tab_bar_right` | pills drawn right of the tabs; when set, they replace the server's right-hand segments | — |
+| `tab_bar_new_tab_button` | show the `+` new-tab button | `false` |
+| `tab_icons` | maps CLI kind to icon; overrides the notebook mark for that CLI (empty hides it). `default` covers tabs with no known agent | `claude = ""`, `copilot = ""`, `default = ""` |
+| `tab_style` | tables `active`, `inactive`, `activity` and `bell`; see Tab styles | colors listed below |
+| `tab_bar_left` | pills drawn left of the tabs; see Pills | one styled `session` pill |
+| `tab_bar_right` | pills drawn right of the tabs; replaces the server's right-hand segments | styled `prefix` and `datetime` pills |
 
-See [Usage](Usage#tabs) for the label tokens and [Usage](Usage#links) for links.
+See [Usage](Usage#tabs) for the label tokens and [Usage](Usage#links) for links. The default caps and icons need a font with those glyphs. Set `tab_caps = ["", ""]` to remove the caps. A supplied `tab_icons` table replaces the default map; use empty icon strings to hide its icons.
 
 ## Tab styles
 
-Each of `[apollo.ui.tab_style.active]`, `inactive`, `activity` and `bell` takes these keys:
+Each of `[apollo.ui.tab_style.active]`, `inactive`, `activity` and `bell` accepts `fg` (text color), `bg` (background color), and `bold` (`true` or `false`). Omitted tables and fields use these defaults:
 
-| Key | Values | Default |
-| --- | --- | --- |
-| `fg` | text colour | — |
-| `bg` | background colour | — |
-| `bold` | `true` or `false` | — |
+| Table | `fg` | `bg` | `bold` |
+| --- | --- | --- | --- |
+| `active` | `"#141617"` | `"#83a598"` | `true` |
+| `inactive` | `"#928374"` | `"#141617"` | unset |
+| `activity` | `"#fb4934"` | `"#141617"` | `true` |
+| `bell` | `"#141617"` | `"#fb4934"` | `true` |
 
-The focused tab takes `active`. Other tabs take `inactive`, then `bell` while their agent is blocked or `activity` while it works. Unset keys fall through to the layer below. Apollo uses the theme’s teal for inactive text unless its color is set explicitly. The `{status}` mark uses `bell` `bg` when blocked and `activity` `fg` when working, red and yellow when unset.
+The focused tab takes `active`. Other tabs take `inactive`, then `bell` while their agent is blocked or `activity` while it works. A partial style table changes only its listed fields. For example, setting only `active.fg` keeps the default blue background and bold text. Use `bold = false` to turn bold off, or `fg = "reset"` / `bg = "reset"` for the host terminal's default colors. The `{status}` mark uses `bell` `bg` when blocked and `activity` `fg` when working. Both default to `#fb4934`.
 
 ## Pills
 
-`tab_bar_left` and `tab_bar_right` are lists of pills. Each pill takes these keys:
+`tab_bar_left` and `tab_bar_right` are lists of pills. A supplied list replaces that side's defaults; `[]` removes its pills. With neither right-side list set, Apollo shows the default client pills below. An explicit `[ui].tab_bar_right` instead shows the server's segments, including an empty list, if `[apollo.ui].tab_bar_right` is omitted. When both are explicit, the Apollo list wins; `[]` hides the right-side content rather than restoring the server's segments. These rules apply at startup and on reload.
+
+| Side | Type | Text or format | `fg` | `bg` | `bold` | `pad` |
+| --- | --- | --- | --- | --- | --- | --- |
+| left | `session` | hostname | `"#141617"` | `"#fabd2f"` | `true` | `1` |
+| right, first | `prefix` | `text = "PREFIX"` | `"#d5c4a1"` | `"#141617"` | unset | `0` |
+| right, second | `datetime` | `format = "%H:%M"` | `"#d5c4a1"` | `"#141617"` | unset | `1` |
+
+Each pill you define accepts these keys. Field defaults below apply to new pills, not to the shipped list above:
 
 | Key | Values | Default |
 | --- | --- | --- |
@@ -89,4 +104,4 @@ Unset colours keep the stock look.
 
 ## Reference config
 
-[tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml) is the full config the README screenshots use. It sets every `[apollo.ui]` table.
+[tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml) records the portable dot-configs settings used for Apollo's shipped defaults and README screenshots. It includes the custom palette, keybindings, and `[apollo.ui]` tables. Tests compare it with startup and reload defaults.

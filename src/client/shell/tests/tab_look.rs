@@ -12,6 +12,35 @@ pub(super) fn dot_configs_config() -> Config {
     crate::config::config_with_apollo_for_test(super::DOT_CONFIGS_APOLLO)
 }
 
+/// Explicit unstyled inputs for layout/fallback tests, independent of shipped defaults.
+pub(super) fn unstyled_tab_look() -> TabLook {
+    TabLook {
+        label: None,
+        zoom_text: " ZOOM".into(),
+        icons: Default::default(),
+        active: TabLookStyle::default(),
+        inactive: TabLookStyle::default(),
+        activity: TabLookStyle::default(),
+        bell: TabLookStyle::default(),
+        caps: None,
+        separator: " ".into(),
+        new_tab_button: true,
+        home: None,
+        local: true,
+        titles: None,
+    }
+}
+
+/// Geometry tests opt out of default pills and keep the original available tab width.
+fn layout_config() -> Config {
+    let mut config = Config::default();
+    config.ui.sidebar_start_collapsed = false;
+    config.ui.tab_bar_position = TabBarPositionConfig::Top;
+    config.apollo.ui.tab_bar_left.clear();
+    config.apollo.ui.tab_bar_right = None;
+    config
+}
+
 fn palette() -> Palette {
     ClientShellConfig::from_config(&Config::default()).palette
 }
@@ -199,7 +228,7 @@ fn u3_folder_name_vectors() {
 fn template_tokens_number_name_zoom() {
     let look = TabLook {
         label: Some("{number}:{name}{zoom}".into()),
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
     let mut projected = snapshot();
     let work = ClientShellTab {
@@ -236,7 +265,7 @@ fn template_tokens_number_name_zoom() {
 fn template_label_takes_its_exact_width_plus_caps() {
     let mut look = TabLook {
         label: Some("{number}".into()),
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
     let projected = snapshot();
     let one = tab(1, "1");
@@ -244,7 +273,7 @@ fn template_label_takes_its_exact_width_plus_caps() {
     look.caps = Some(["\u{e0ba}".into(), "\u{e0bc}".into()]);
     assert_eq!(look.width(&one, &projected), 3);
     assert_eq!(
-        TabLook::default().width(&one, &projected),
+        unstyled_tab_look().width(&one, &projected),
         MIN_TAB_WIDTH,
         "the stock label keeps its padding and minimum"
     );
@@ -263,7 +292,7 @@ fn stock_tab_label(tab: &ClientShellTab) -> String {
 fn default_label_is_stock_for_every_golden_tab() {
     let state = super::tab_golden::tab_state(12, true, TabBarPositionConfig::Top);
     let projected = state.snapshot.as_deref().expect("golden snapshot");
-    let look = TabLook::default();
+    let look = unstyled_tab_look();
     assert_eq!(projected.tabs.len(), 12);
     for tab in &projected.tabs {
         assert_eq!(look.label(tab, projected), stock_tab_label(tab), "{tab:?}");
@@ -298,8 +327,8 @@ fn from_ui_reads_the_dot_configs_contract() {
     assert_eq!(
         look.inactive,
         TabLookStyle {
-            fg: Some(rgb(0x8ec07c)),
-            bg: Some(rgb(0x1d2021)),
+            fg: Some(rgb(0x928374)),
+            bg: Some(rgb(0x141617)),
             bold: None,
         }
     );
@@ -311,11 +340,18 @@ fn from_ui_reads_the_dot_configs_contract() {
 fn default_look_is_the_default_apollo_ui() {
     let look = TabLook::default();
     assert_eq!(look, TabLook::from_ui(&Config::default().apollo.ui));
-    assert_eq!(look.label, None);
-    assert_eq!(look.caps, None);
     assert_eq!(look.separator, " ");
-    assert!(look.new_tab_button);
-    assert_eq!(look.active, TabLookStyle::default());
+    if crate::brand::IS_APOLLO {
+        assert_eq!(look, TabLook::from_ui(&dot_configs_config().apollo.ui));
+        assert_eq!(look.label.as_deref(), Some(" {icon} {name}{zoom} "));
+        assert_eq!(look.caps, Some(["\u{e0ba}".into(), "\u{e0bc}".into()]));
+        assert!(!look.new_tab_button);
+    } else {
+        assert_eq!(look.label, None);
+        assert_eq!(look.caps, None);
+        assert!(look.new_tab_button);
+        assert_eq!(look.active, TabLookStyle::default());
+    }
 }
 
 #[test]
@@ -341,7 +377,7 @@ fn precedence_and_field_fallback() {
             bg: None,
             bold: Some(false),
         },
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
     let palette = palette();
     let focused = ClientShellTab {
@@ -379,7 +415,7 @@ fn precedence_and_field_fallback() {
 fn shaped_inactive_tab_is_visible_without_overriding_custom_ink() {
     let mut look = TabLook {
         caps: Some([String::new(), String::new()]),
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
     let palette = palette();
     let inactive = tab(2, "work");
@@ -391,7 +427,7 @@ fn shaped_inactive_tab_is_visible_without_overriding_custom_ink() {
 #[test]
 fn unset_styles_are_stock() {
     let palette = palette();
-    let look = TabLook::default();
+    let look = unstyled_tab_look();
     let focused = ClientShellTab {
         focused: true,
         ..tab(1, "1")
@@ -541,7 +577,7 @@ fn icon_is_the_agent_then_default_then_empty() {
             .into_iter()
             .map(|(key, icon)| (key.to_string(), icon.to_string()))
             .collect(),
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
     let mut projected = agent_space();
     projected.panes[0].focused = false;
@@ -616,7 +652,7 @@ fn pill_clock_ticks_once_a_second_only_with_a_datetime_pill() {
         "the 1 s deadline is in the loop timer"
     );
 
-    let mut stock = shell_with(&Config::default());
+    let mut stock = shell_with(&layout_config());
     assert!(!stock.tick_pill_clock(start, || panic!("no datetime pill: no clock read")));
     assert_eq!(stock.pill_clock, None);
 }
@@ -624,7 +660,10 @@ fn pill_clock_ticks_once_a_second_only_with_a_datetime_pill() {
 #[test]
 fn startup_and_reload_set_the_pills() {
     let defaults = ClientShellConfig::from_config(&Config::default());
-    assert_eq!(defaults.pills, super::super::pills::PillBar::default());
+    assert_eq!(
+        defaults.pills,
+        super::super::pills::PillBar::from_ui(&Config::default().apollo.ui)
+    );
     let config = dot_configs_config();
     let startup = ClientShellConfig::from_config_for(&config, true);
     assert_eq!(
@@ -643,6 +682,8 @@ fn startup_and_reload_set_the_pills() {
         "an invalid [apollo] keeps the pills"
     );
     shell.apply_live_config(&Config::default(), &[], &[]);
+    assert_eq!(shell.pills, defaults.pills);
+    shell.apply_live_config(&layout_config(), &[], &[]);
     assert_eq!(shell.pills, super::super::pills::PillBar::default());
 }
 
@@ -673,7 +714,7 @@ fn row_state(config: &Config, projected: ClientShellSnapshot) -> ClientShellStat
 }
 
 fn look_state(look: TabLook, projected: ClientShellSnapshot) -> ClientShellState {
-    let mut state = row_state(&Config::default(), projected);
+    let mut state = row_state(&layout_config(), projected);
     state.config.tab_look = look;
     state
 }
@@ -722,11 +763,11 @@ fn cell(frame: &FrameData, x: u16, y: u16) -> ratatui::buffer::Cell {
 #[test]
 fn tab_row_separator_moves_tab_2_three_columns_later() {
     let (mut stock, mut wide) = (
-        look_state(TabLook::default(), numbered_snapshot(3, 1)),
+        look_state(unstyled_tab_look(), numbered_snapshot(3, 1)),
         look_state(
             TabLook {
                 separator: " | ".into(),
-                ..TabLook::default()
+                ..unstyled_tab_look()
             },
             numbered_snapshot(3, 1),
         ),
@@ -750,9 +791,9 @@ fn tab_row_hits_include_caps_and_skip_separators() {
         label: Some(" {number}:{name} ".into()),
         caps: Some(["<".into(), ">".into()]),
         separator: " | ".into(),
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
-    for (name, look, gap) in [("stock", TabLook::default(), 1), ("apollo", apollo, 3)] {
+    for (name, look, gap) in [("stock", unstyled_tab_look(), 1), ("apollo", apollo, 3)] {
         let caps = look.caps.is_some();
         let mut state = look_state(look, numbered_snapshot(3, 2));
         let (frame, _) = compose_row(&mut state);
@@ -779,7 +820,7 @@ fn tab_row_hits_include_caps_and_skip_separators() {
 fn tab_row_separator_is_only_between_tabs_and_keeps_the_plus_gap() {
     let look = TabLook {
         separator: " || ".into(),
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
     let mut state = look_state(look, numbered_snapshot(1, 1));
     let (frame, bar) = compose_row(&mut state);
@@ -794,7 +835,7 @@ fn tab_row_new_tab_button_false_has_no_plus_hit() {
     for count in [2, 12] {
         let look = TabLook {
             new_tab_button: false,
-            ..TabLook::default()
+            ..unstyled_tab_look()
         };
         let mut state = look_state(look, numbered_snapshot(count, 1));
         let (frame, bar) = compose_row(&mut state);
@@ -816,7 +857,7 @@ fn tab_row_overflow_arrows_with_caps_and_separator() {
         label: Some(" {number} ".into()),
         caps: Some(["<".into(), ">".into()]),
         separator: " | ".into(),
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
     let projected = numbered_snapshot(30, 20);
     let focused_width = look.width(&projected.tabs[19], &projected);
@@ -862,7 +903,7 @@ fn server_segment(text: &str) -> crate::protocol::ClientShellTabStatusSegment {
 fn tab_row_apollo_right_pills_replace_the_server_segments() {
     let mut projected = numbered_snapshot(2, 1);
     projected.tab_bar_right = vec![server_segment("server-seg")];
-    let mut stock = row_state(&Config::default(), projected.clone());
+    let mut stock = row_state(&layout_config(), projected.clone());
     let (frame, bar) = compose_row(&mut stock);
     assert!(text(&frame, bar).ends_with("server-seg"));
 
@@ -931,16 +972,16 @@ type RevealCase = (
 #[test]
 fn tab_row_default_look_keeps_manual_scroll_when_only_attention_changes() {
     let edits: [RevealCase; 6] = [
-        ("stock: revision only", TabLook::default, |_| {}, false),
+        ("stock: revision only", unstyled_tab_look, |_| {}, false),
         (
             "stock: attention",
-            TabLook::default,
+            unstyled_tab_look,
             |s| s.tabs[1].agent_status = AgentStatus::Working,
             false,
         ),
         (
             "stock: label",
-            TabLook::default,
+            unstyled_tab_look,
             |s| s.tabs[1].label = "x".into(),
             true,
         ),
@@ -948,7 +989,7 @@ fn tab_row_default_look_keeps_manual_scroll_when_only_attention_changes() {
             "name: attention",
             || TabLook {
                 label: Some("{name}".into()),
-                ..TabLook::default()
+                ..unstyled_tab_look()
             },
             |s| s.tabs[1].agent_status = AgentStatus::Blocked,
             false,
@@ -957,7 +998,7 @@ fn tab_row_default_look_keeps_manual_scroll_when_only_attention_changes() {
             "name: a cd changes the width",
             || TabLook {
                 label: Some("{name}".into()),
-                ..TabLook::default()
+                ..unstyled_tab_look()
             },
             |s| s.panes[0].cwd = Some("/srv/longer-folder".into()),
             true,
@@ -966,7 +1007,7 @@ fn tab_row_default_look_keeps_manual_scroll_when_only_attention_changes() {
             "name: a cd keeps the width",
             || TabLook {
                 label: Some("{name}".into()),
-                ..TabLook::default()
+                ..unstyled_tab_look()
             },
             |s| s.panes[0].cwd = Some("/srv/epor".into()),
             false,
@@ -1095,21 +1136,9 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
     put(" ", Color::Reset, chrome, false);
     pill(&mut put, " \u{f0e7} apollo-tui #1 ", chrome, blue, true);
     put(" ", Color::Reset, chrome, false);
-    pill(
-        &mut put,
-        " \u{f120} fix login #2 ",
-        rgb(0x8ec07c),
-        rgb(0x1d2021),
-        false,
-    );
+    pill(&mut put, " \u{f120} fix login #2 ", dim, chrome, false);
     put(" ", Color::Reset, chrome, false);
-    pill(
-        &mut put,
-        " \u{f120} apollo-tui #3 ",
-        rgb(0x8ec07c),
-        rgb(0x1d2021),
-        false,
-    );
+    pill(&mut put, " \u{f120} apollo-tui #3 ", dim, chrome, false);
     let used = row.len();
     let right = if prefix { 18 } else { 9 };
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
@@ -1351,7 +1380,7 @@ fn rgb(hex: u32) -> Color {
 fn status_token_marks_blocked_and_working_independent_of_focus() {
     let look = TabLook {
         label: Some("{status}|{number}".into()),
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
     let projected = snapshot();
     for (status, mark) in [
@@ -1388,7 +1417,7 @@ fn status_token_is_opt_in() {
         agent_status: AgentStatus::Blocked,
         ..tab(1, "1")
     };
-    assert_eq!(TabLook::default().label(&blocked, &projected), "1");
+    assert_eq!(unstyled_tab_look().label(&blocked, &projected), "1");
     let fixture = TabLook::from_ui(&dot_configs_config().apollo.ui);
     assert!(!fixture.label(&blocked, &projected).contains('!'));
 }
@@ -1551,9 +1580,9 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
     tab(
         &mut put,
         "\u{f120}",
-        (" ", rgb(0x8ec07c)),
+        (" ", dim),
         "fix login #2",
-        (rgb(0x8ec07c), rgb(0x1d2021), false),
+        (dim, chrome, false),
     );
     put(" ", Color::Reset, chrome, false);
     tab(
@@ -1604,7 +1633,7 @@ fn narrow_fit_truncates_the_name_and_keeps_the_number_and_zoom() {
     let look = TabLook {
         label: Some(STATUS_LABEL.into()),
         icons: [("default".to_string(), "X".to_string())].into(),
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
     let mut projected = snapshot();
     projected.panes[0].cwd = Some("/tmp/demo/apollo-tui".into());
@@ -1718,18 +1747,22 @@ fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
 #[test]
 fn qa1_apollo_bin_config_ignores_apollo_ui_at_startup_and_reload() {
     use super::super::pills::PillBar;
-    let config = dot_configs_config();
+    let mut config = dot_configs_config();
+    // The shipped client look now matches dot-configs; use a distinct override.
+    config.apollo.ui.tab_label = Some("custom {number}".into());
+    config.apollo.ui.tab_bar_right = Some(vec![text_pill("custom")]);
     let stock = ClientShellConfig::from_config_for(&config, false);
+    let default_pills = PillBar::from_ui(&Config::default().apollo.ui);
     assert_eq!(stock.tab_look, TabLook::default());
-    assert_eq!(stock.pills, PillBar::default());
+    assert_eq!(stock.pills, default_pills);
     let mut reloaded = ClientShellConfig::from_config_for(&Config::default(), false);
     reloaded.apply_live_config(&config, &[], &[]);
     assert_eq!(
         reloaded.tab_look,
         TabLook::default(),
-        "a reload stays stock"
+        "a reload ignores client-only overrides"
     );
-    assert_eq!(reloaded.pills, PillBar::default());
+    assert_eq!(reloaded.pills, default_pills);
     let apollo = ClientShellConfig::from_config_for(&config, true);
     assert_ne!(apollo.tab_look, TabLook::default());
     let built = ClientShellConfig::from_config(&config);
@@ -1977,7 +2010,7 @@ fn qa2_2_truncation_counts_graphemes_like_the_drawer() {
     let keycaps = "1\u{fe0f}\u{20e3}".repeat(15);
     let look = TabLook {
         label: Some("{name}".into()),
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
     let projected = snapshot();
     let renamed = ClientShellTab {
@@ -2177,7 +2210,7 @@ fn qa2_9_root_and_posix_backslash_folders() {
 fn final_names_draw_the_cells_layout_measured() {
     let look = TabLook {
         label: Some("{name}".into()),
-        ..TabLook::default()
+        ..unstyled_tab_look()
     };
     let projected = snapshot();
     for (title, width) in [
@@ -2291,6 +2324,7 @@ fn endpoint_tab_focus_is_atomic_across_machines_revisions_and_reconnects() {
                 hostname: Some(host.into()),
                 tab_focus: [("tab_2".into(), focus.into())].into(),
                 detached_agents: Vec::new(),
+                ..Default::default()
             }),
         }
     };
@@ -2339,6 +2373,39 @@ fn endpoint_tab_focus_is_atomic_across_machines_revisions_and_reconnects() {
 }
 
 #[test]
+fn v022_tab_name_lifecycle_keeps_custom_alias_default_priority_across_clients() {
+    use crate::protocol::endpoint::{EndpointSnapshot, SessionFacts};
+    let mut snapshot = two_tabs();
+    let mut agent = agent("p3", "tab_2", "claude");
+    agent.name = Some("Builder".into());
+    snapshot.agents = vec![agent];
+    let mut clients = [row_state(&dot_configs_config(), snapshot.clone()), row_state(&dot_configs_config(), snapshot.clone())];
+    for (revision, (custom, alias, alive, expected)) in (10..).zip([
+        (None, Some("Builder"), true, "Builder #2"),
+        (None, Some("Renamed"), true, "Renamed #2"),
+        (Some("Code review"), Some("Again"), true, "Code review #2"),
+        (Some("Code review"), None, false, "Code review #2"),
+        (None, None, false, "src #2"),
+    ]) {
+        let mut core = snapshot.clone();
+        core.revision = revision;
+        core.tabs[1].custom_label = custom.is_some();
+        if let Some(name) = custom { core.tabs[1].label = name.into(); }
+        if alive { core.agents[0].name = alias.map(str::to_owned); } else { core.agents.clear(); }
+        let facts = SessionFacts {
+            tab_focus: [("tab_2".into(), "p3".into())].into(),
+            agent_details: [("p3".into(), crate::api::schema::AgentDetails { native_name: Some("Native must not win".into()) })].into(),
+            ..Default::default()
+        };
+        for client in &mut clients {
+            client.install_endpoint_snapshot(&ClientEndpointId::Local, 1, EndpointSnapshot { core: core.clone(), session_facts: Some(facts.clone()) }, true);
+            let shown = client.snapshot.as_ref().unwrap();
+            assert!(client.config.tab_look.label(&shown.tabs[1], shown).contains(expected), "{expected}");
+        }
+    }
+}
+
+#[test]
 fn split_tab_names_do_not_trust_ambiguous_moved_or_unnamed_agents() {
     use crate::protocol::endpoint::SessionFacts;
     let mut s = two_tabs();
@@ -2350,6 +2417,7 @@ fn split_tab_names_do_not_trust_ambiguous_moved_or_unnamed_agents() {
         hostname: None,
         tab_focus: [("tab_2".into(), "p3".into())].into(),
         detached_agents: Vec::new(),
+        ..Default::default()
     };
     let label = |s: &ClientShellSnapshot, f: Option<&SessionFacts>| {
         let look = TabLook {

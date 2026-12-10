@@ -4,9 +4,9 @@
 
 ## 快捷键放在哪里
 
-快捷键放在 `~/.config/apollo/config.toml` 的 `[keys]` 表里。`keys.prefix` 未设置或无效时，前缀键是 `ctrl+b`。参考配置 [tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml) 设置了 `prefix = "ctrl+q"`。
+快捷键放在 `~/.config/apollo/config.toml` 的 `[keys]` 表里。`keys.prefix` 未设置或无效时，前缀键是 `ctrl+q`。内置默认值与可移植的[参考配置](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml) 一致。用户显式设置的快捷键优先。
 
-以下快捷键从 Apollo 0.1.1 起可用；早期的 `apollo-v0.1.0-preview.1` 尚不包含这些功能。可用 `apollo --version` 查看构建版本。
+下表描述当前源码版本。旧发行版的默认值可能不同；可用 `apollo --version` 查看构建版本。
 
 在 apollo 中，先按前缀键，再按 `F10`，即可打开全局菜单，即使侧边栏已隐藏也可以。用方向键选择，按 `Enter` 打开，按 `Esc` 关闭。服务器提供发行说明时，选择 `what's new` 即可查看；有更新时该项显示为 `update ready`。如果配置已绑定 `prefix+F10`，则优先使用配置中的操作。单独按 `F10` 不受影响。
 
@@ -68,15 +68,16 @@
 | Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
 | Apollo (navigator machine header) | `machine_fold` | `Space` |
 | Apollo (prefix mode) | `command_palette` | `prefix+p` |
+| Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |
 | Apollo (tree selector) | `tree_expand` | `Right` |
 | Apollo (tree selector) | `tree_fold` | `Left` |
 | Apollo (verified Local agent) | `rename_agent` | `prefix+a` |
-| Global | `detach` | `prefix+q` |
+| Global | `detach` | `prefix+d` |
 | Global | `help` | `prefix+?` |
-| Global | `open_notification_target` | `prefix+o` |
-| Global | `prefix` | `ctrl+b` |
-| Global | `reload_config` | `prefix+shift+r` |
-| Global | `settings` | `prefix+s` |
+| Global | `open_notification_target` | `prefix+shift+o` |
+| Global | `prefix` | `ctrl+q` |
+| Global | `reload_config` | `prefix+r` |
+| Global | `settings` | `prefix+shift+s` |
 | Legacy indexed | `indexed.agents` | — |
 | Legacy indexed | `indexed.tabs` | — |
 | Legacy indexed | `indexed.workspaces` | — |
@@ -87,40 +88,40 @@
 | Navigation | `navigate_pane_up` | `k` |
 | Navigation | `navigate_workspace_down` | `down` |
 | Navigation | `navigate_workspace_up` | `up` |
-| Navigation | `workspace_picker` | `prefix+w` |
+| Navigation | `workspace_picker` | `prefix+w` / `prefix+s` |
 | Panes | `clear_pane` | — |
 | Panes | `close_pane` | `prefix+x` |
-| Panes | `copy_mode` | `prefix+[` |
-| Panes | `cycle_pane_next` | `prefix+tab` |
+| Panes | `copy_mode` | `prefix+v` / `prefix+[` |
+| Panes | `cycle_pane_next` | `prefix+o` |
 | Panes | `cycle_pane_previous` | `prefix+shift+tab` |
 | Panes | `edit_scrollback` | `prefix+e` |
 | Panes | `focus_pane_down` | `prefix+j` |
 | Panes | `focus_pane_left` | `prefix+h` |
 | Panes | `focus_pane_right` | `prefix+l` |
 | Panes | `focus_pane_up` | `prefix+k` |
-| Panes | `last_pane` | — |
+| Panes | `last_pane` | `prefix+tab` / `prefix+;` |
 | Panes | `rename_pane` | `prefix+shift+p` |
-| Panes | `resize_mode` | `prefix+r` |
-| Panes | `resize_pane_down` | — |
-| Panes | `resize_pane_left` | — |
-| Panes | `resize_pane_right` | — |
-| Panes | `resize_pane_up` | — |
+| Panes | `resize_mode` | `prefix+shift+r` |
+| Panes | `resize_pane_down` | `prefix+shift+j` |
+| Panes | `resize_pane_left` | `prefix+shift+h` |
+| Panes | `resize_pane_right` | `prefix+shift+l` |
+| Panes | `resize_pane_up` | `prefix+shift+k` |
 | Panes | `split_horizontal` | `prefix+-` |
-| Panes | `split_vertical` | `prefix+v` |
-| Panes | `swap_pane_down` | `prefix+shift+j` |
-| Panes | `swap_pane_left` | `prefix+shift+h` |
-| Panes | `swap_pane_right` | `prefix+shift+l` |
-| Panes | `swap_pane_up` | `prefix+shift+k` |
+| Panes | `split_vertical` | `prefix+|` |
+| Panes | `swap_pane_down` | `prefix+alt+j` |
+| Panes | `swap_pane_left` | `prefix+alt+h` |
+| Panes | `swap_pane_right` | `prefix+alt+l` |
+| Panes | `swap_pane_up` | `prefix+alt+k` |
 | Panes | `zoom` | `prefix+z` |
 | Remote | `remote_image_paste` | `ctrl+v` |
 | Sidebar | `toggle_sidebar` | `prefix+b` |
-| Tabs | `close_tab` | `prefix+shift+x` |
+| Tabs | `close_tab` | `prefix+&` / `prefix+shift+x` |
 | Tabs | `move_tab_next` | — |
 | Tabs | `move_tab_previous` | — |
 | Tabs | `new_tab` | `prefix+c` |
-| Tabs | `next_tab` | `prefix+n` / `prefix+right` |
+| Tabs | `next_tab` | `prefix+right` |
 | Tabs | `previous_tab` | `prefix+left` |
-| Tabs | `rename_tab` | `prefix+shift+t` |
+| Tabs | `rename_tab` | `prefix+n` / `prefix+,` |
 | Tabs | `switch_tab` | `prefix+1..9` |
 | Workspaces | `close_workspace` | `prefix+shift+d` |
 | Workspaces | `new_workspace` | `prefix+shift+n` |
@@ -129,6 +130,6 @@
 | Workspaces | `open_worktree` | — |
 | Workspaces | `previous_workspace` | — |
 | Workspaces | `remove_worktree` | — |
-| Workspaces | `rename_workspace` | `prefix+shift+w` |
+| Workspaces | `rename_workspace` | `prefix+$` / `prefix+shift+w` |
 | Workspaces | `switch_workspace` | — |
 <!-- END GENERATED: keybindings -->

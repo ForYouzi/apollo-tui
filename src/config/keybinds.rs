@@ -11,7 +11,7 @@ use crate::popup_size::PopupSize;
 pub type KeyCombo = (KeyCode, KeyModifiers);
 
 /// Built-in prefix used when `keys.prefix` is unset or invalid.
-pub(crate) const DEFAULT_PREFIX: KeyCombo = (KeyCode::Char('b'), KeyModifiers::CONTROL);
+pub(crate) const DEFAULT_PREFIX: KeyCombo = (KeyCode::Char('q'), KeyModifiers::CONTROL);
 
 #[derive(Debug, Clone)]
 pub struct LiveKeybindConfig {
@@ -1695,21 +1695,27 @@ next_tab = "prefix+n"
     }
 
     #[test]
-    fn copy_mode_uses_tmux_prefix_bracket_by_default() {
+    fn copy_mode_defaults_to_prefix_v_and_tmux_bracket() {
         let kb = Config::default().keybinds();
         assert_eq!(
             binding_triggers(&kb.copy_mode),
-            vec![BindingTrigger::Prefix((
-                KeyCode::Char('['),
-                KeyModifiers::empty()
-            ))]
+            vec![
+                BindingTrigger::Prefix((KeyCode::Char('v'), KeyModifiers::empty())),
+                BindingTrigger::Prefix((KeyCode::Char('['), KeyModifiers::empty())),
+            ]
         );
     }
 
     #[test]
-    fn back_and_forth_keybinds_are_unset_by_default() {
+    fn back_and_forth_defaults_to_prefix_tab_and_semicolon() {
         let kb = Config::default().keybinds();
-        assert!(kb.last_pane.bindings.is_empty());
+        assert_eq!(
+            binding_triggers(&kb.last_pane),
+            vec![
+                BindingTrigger::Prefix((KeyCode::Tab, KeyModifiers::empty())),
+                BindingTrigger::Prefix((KeyCode::Char(';'), KeyModifiers::empty())),
+            ]
+        );
     }
 
     #[test]
@@ -2028,6 +2034,28 @@ prefix = ["ctrl+a", "wat"]
             .collect_diagnostics()
             .iter()
             .any(|diag| diag.contains("keys.prefix") && diag.contains("ignoring prefix")));
+    }
+
+    #[test]
+    fn shipped_defaults_invalid_prefix_falls_back_to_ctrl_q() {
+        let expected = vec![(KeyCode::Char('q'), KeyModifiers::CONTROL)];
+        for content in ["[keys]\nprefix = []\n", "[keys]\nprefix = 'ctrl+'\n"] {
+            let config: Config = toml::from_str(content).unwrap();
+            assert_eq!(config.prefix_keys(), expected);
+            assert!(config.collect_diagnostics().iter().any(|diagnostic| {
+                diagnostic.contains("keys.prefix") && diagnostic.contains("fallback ctrl+q")
+            }));
+            assert!(config.live_keybinds_with_diagnostics().is_err());
+            let profile = config.local_keybindings_profile_toml().unwrap();
+            assert!(profile.contains("prefix = \"ctrl+q\""));
+            assert_eq!(
+                super::super::keybindings_from_profile_toml(&profile)
+                    .unwrap()
+                    .prefix,
+                expected
+            );
+        }
+        assert_eq!(format_prefix_combos(&[]), "ctrl+q");
     }
 
     #[test]
@@ -2368,14 +2396,14 @@ switch_tab = "prefix+?"
         assert_eq!(
             binding_triggers(&kb.next_tab),
             vec![BindingTrigger::Prefix((
-                KeyCode::Char('n'),
+                KeyCode::Right,
                 KeyModifiers::empty()
             ))]
         );
         assert_eq!(
             binding_triggers(&kb.previous_tab),
             vec![BindingTrigger::Prefix((
-                KeyCode::Char('p'),
+                KeyCode::Left,
                 KeyModifiers::empty()
             ))]
         );
@@ -2393,28 +2421,28 @@ switch_tab = "prefix+?"
             binding_triggers(&kb.swap_pane_left),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('h'),
-                KeyModifiers::SHIFT
+                KeyModifiers::ALT
             ))]
         );
         assert_eq!(
             binding_triggers(&kb.swap_pane_down),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('j'),
-                KeyModifiers::SHIFT
+                KeyModifiers::ALT
             ))]
         );
         assert_eq!(
             binding_triggers(&kb.swap_pane_up),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('k'),
-                KeyModifiers::SHIFT
+                KeyModifiers::ALT
             ))]
         );
         assert_eq!(
             binding_triggers(&kb.swap_pane_right),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('l'),
-                KeyModifiers::SHIFT
+                KeyModifiers::ALT
             ))]
         );
     }
@@ -2442,7 +2470,7 @@ new_workspace = "prefix+n"
         let config: Config = toml::from_str(
             r#"
 [keys]
-previous_workspace = "prefix+shift+l"
+previous_workspace = "prefix+alt+l"
 "#,
         )
         .unwrap();
@@ -2455,7 +2483,7 @@ previous_workspace = "prefix+shift+l"
             binding_triggers(&kb.previous_workspace),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('l'),
-                KeyModifiers::SHIFT
+                KeyModifiers::ALT
             ))]
         );
         assert!(kb.swap_pane_right.bindings.is_empty());
@@ -2466,7 +2494,7 @@ previous_workspace = "prefix+shift+l"
         let config: Config = toml::from_str(
             r#"
 [keys]
-prefix = "n"
+prefix = "right"
 "#,
         )
         .unwrap();

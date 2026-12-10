@@ -55,12 +55,64 @@ fn client_agent_view_projection(
     serde_json::from_str(&data).expect("decode client agent view projection")
 }
 
+#[test]
+fn restart63_recovery_notice_survives_config_summary_and_local_keybindings() {
+    let recovery = "Recovered saved session from session-snapshots/001.json";
+    for diagnostics in [vec![], vec!["unknown config key keys.fixture; ignoring key".to_owned()]] {
+        let (all, local) = super::server_diagnostics_with_recovery(&diagnostics, Some(recovery));
+        assert!(all.unwrap().contains(recovery));
+        assert!(local.unwrap().contains(recovery));
+    }
+}
+
+#[test]
+fn restart63_recovery_notice_survives_server_reload() {
+    let _guard = crate::config::test_config_env_lock().lock().unwrap();
+    let mut server = test_headless_server();
+    let path = server.client_socket_path.with_file_name("reload.toml");
+    let previous = std::env::var_os(crate::config::CONFIG_PATH_ENV_VAR);
+    std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
+    let recovery = "Recovered saved session from session-snapshots/001.json";
+    server.app.session_recovery_diagnostic = Some(recovery.into());
+    let mut outcomes = Vec::new();
+    for config in ["", "[keys]\nunknown_restart_key = true\n", "[broken"] {
+        std::fs::write(&path, config).unwrap();
+        server.reload_server_config(false);
+        outcomes.push(server.app.state.config_diagnostic.clone());
+        server.sync_visible_server_config_diagnostic(true);
+        outcomes.push(server.app.state.config_diagnostic.clone());
+    }
+    match previous {
+        Some(value) => std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, value),
+        None => std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR),
+    }
+    std::fs::remove_file(path).unwrap();
+    for notice in outcomes {
+        assert!(notice.as_deref().is_some_and(|notice| notice.contains(recovery)), "recovery warning lost: {notice:?}");
+    }
+}
+
+#[test]
+fn restart63_recovery_notice_returns_after_transient_diagnostic_expires() {
+    let mut server = test_headless_server();
+    let recovery = "Session saves are disabled until restart.";
+    server.app.session_recovery_diagnostic = Some(recovery.into());
+    server.app.state.config_diagnostic = Some("temporary error".into());
+    let now = Instant::now();
+    server.app.config_diagnostic_deadline = Some(now);
+    assert!(server.handle_scheduled_tasks_headless(now, false));
+    assert_eq!(server.app.state.config_diagnostic.as_deref(), Some(recovery));
+    assert!(server.app.config_diagnostic_deadline.is_none());
+}
+
 fn test_headless_server() -> HeadlessServer {
     test_headless_server_with_event_hub(api::EventHub::default())
 }
 
 fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServer {
-    let config = crate::config::Config::default();
+    let mut config = crate::config::Config::default();
+    // These server scheduling fixtures have no clock widget.
+    config.ui.tab_bar_right.clear();
     let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut app = crate::app::App::new(
         &config,

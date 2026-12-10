@@ -3,7 +3,7 @@ use super::*;
 use ratatui::style::Color;
 use render::{display_width, put_cells, put_right_text, put_text};
 use std::time::Instant;
-use tree::{BranchGuide, RosterEntry, RowKind};
+use tree::{RosterEntry, RowKind};
 
 #[derive(Clone, Copy, Default)]
 struct TreeHighlight {
@@ -153,6 +153,19 @@ fn ledger_label(
     }
 }
 
+fn draw_workspace_edge(buffer: &mut Buffer, rect: Rect, colors: TreeHighlight, ink: usize) {
+    for y in rect.y..rect.bottom() {
+        put_cells(
+            buffer,
+            rect.x,
+            y,
+            rect.right(),
+            "▏",
+            colors.row.fg(colors.workspace_inks[ink]),
+        );
+    }
+}
+
 #[path = "notebook.rs"]
 mod notebook;
 use notebook::Note;
@@ -219,7 +232,11 @@ impl TreeView<'_> {
             }
             if let Some(f) = focus {
                 let mut colors = tree.highlights.focused;
-                if let Some(ink) = f.workspace_ink.and_then(|i| colors.workspace_inks.get(i)).copied() {
+                if let Some(ink) = f
+                    .workspace_ink
+                    .and_then(|i| colors.workspace_inks.get(i))
+                    .copied()
+                {
                     colors.workspace = ink;
                 }
                 let rect = Rect::new(content.x, content.y + 1, content.width, pin_height);
@@ -239,6 +256,7 @@ impl TreeView<'_> {
                     workspace: &f.workspace_label,
                     status: f.status,
                     age: f.age,
+                    terminal: f.terminal.as_ref(),
                 }
                 .draw(
                     buffer,
@@ -440,15 +458,22 @@ impl TreeView<'_> {
             let previewed = index && tree.index_preview.as_ref() == Some(&row.id);
             let hover = tree.hover.as_ref() == Some(&row.id);
             let focused = !index && row.focused;
-            let highlight = if selected || previewed {
+            let mut highlight = if selected || previewed {
                 tree.highlights.selected
             } else if hover {
                 tree.highlights.hovered
-            } else if focused && !(self.selecting && palette.selection_bg == Color::Reset) {
+            } else if focused
+                && (matches!(row.kind, RowKind::Agent { .. } | RowKind::Terminal { .. })
+                    || !(self.selecting && palette.selection_bg == Color::Reset))
+            {
                 tree.highlights.focused
             } else {
                 tree.highlights.normal
             };
+            if matches!(row.kind, RowKind::Workspace { .. }) && !selected && !previewed && !hover {
+                // A neutral surface anchors the band; its edge carries workspace identity.
+                highlight = tree.highlights.focused;
+            }
             let mut badge_backdrop = None;
             let mut style = style.patch(highlight.row);
             let secondary = if selected || previewed || hover || focused {
@@ -459,14 +484,22 @@ impl TreeView<'_> {
             if hover {
                 style = style.add_modifier(Modifier::UNDERLINED);
             }
-            let workspace_ink = row.workspace_ink.and_then(|i| highlight.workspace_inks.get(i)).copied();
+            let workspace_ink = row
+                .workspace_ink
+                .and_then(|i| highlight.workspace_inks.get(i))
+                .copied();
             let workspace_style = workspace_ink.map_or(style, |ink| style.fg(ink));
-            let branch_style = workspace_ink.map_or(secondary, |ink| secondary.fg(ink));
-            let x = (rect.x + 2 + row.depth).min(rect.right());
+            let banded = row.workspace_ink.is_some();
+            let x = (rect.x + 3 + if index { 0 } else { row.depth }).min(rect.right());
             let right = rect.right();
+            if let Some(ink) = row.workspace_ink {
+                // Preserve the workspace hue, adjusted for this row's actual backdrop.
+                draw_workspace_edge(buffer, rect, highlight, ink);
+            }
+            let marker_x = rect.x + u16::from(banded);
             put_cells(
                 buffer,
-                rect.x,
+                marker_x,
                 rect.y,
                 right,
                 if selected || previewed { ">" } else { " " },
@@ -474,10 +507,20 @@ impl TreeView<'_> {
             );
             put_cells(
                 buffer,
-                rect.x + 1,
+                marker_x + 1,
                 rect.y,
                 right,
-                if focused { "▎" } else { " " },
+                if focused {
+                    if matches!(row.kind, RowKind::Agent { .. } | RowKind::Terminal { .. })
+                        && !self.input_to_pane
+                    {
+                        "·"
+                    } else {
+                        "▎"
+                    }
+                } else {
+                    " "
+                },
                 style,
             );
             if selected {
@@ -641,86 +684,84 @@ impl TreeView<'_> {
                         hits.tree_toggles.push((toggle, row.id.clone()));
                     }
                 }
-                RowKind::Agent { guide, detail, age } => {
-                    let start = (rect.x + 2 + row.depth.saturating_sub(1)).min(right);
-                    let connector = match guide {
-                        BranchGuide::Sibling => "├─",
-                        BranchGuide::Last => "└─",
-                        BranchGuide::Unattached => "  ",
-                    };
-                    let icon = put_cells(buffer, start, rect.y, right, connector, branch_style);
-                    let word = status_text(row.status);
-                    let word_width = word.len() as u16;
-                    let name_width = display_width(&row.label);
-                    let available = right.saturating_sub(icon);
-                    let urgent = row.status == crate::api::schema::AgentStatus::Blocked;
-                    let show_word = available > word_width
-                        && (urgent || available >= word_width + 3 + name_width.min(6));
-                    let tone = style.fg(highlight.state_ink(row.status));
-                    let glyph = if urgent && !show_word {
-                        "!"
-                    } else {
-                        status_icon(row.status, config.status_indicators)
-                    };
-                    let after_icon = put_cells(buffer, icon, rect.y, right, glyph, tone);
-                    let end = if show_word {
-                        let at = right - word_width;
-                        put_cells(
-                            buffer,
-                            at,
-                            rect.y,
-                            right,
-                            word,
-                            if urgent {
-                                tone.add_modifier(Modifier::BOLD)
-                            } else {
-                                tone
-                            },
-                        );
-                        at.saturating_sub(1)
-                    } else {
-                        right
-                    };
-                    let name = after_icon + u16::from(after_icon < end);
-                    ledger_label(buffer, name, rect.y, end, &row.label, name_width, style);
-                    if rect.height > 1 {
-                        if *guide == BranchGuide::Sibling {
-                            put_cells(buffer, start, rect.y + 1, right, "│", branch_style);
-                        }
-                        let mut end = right;
-                        if let Some(age) = age {
-                            let label = age.label(self.now);
-                            let w = display_width(&label).min(right.saturating_sub(rect.x));
-                            put_cells(buffer, right - w, rect.y + 1, right, &label, secondary);
-                            end = (right - w).saturating_sub(1);
-                            let next = age.next(self.now);
-                            hits.tree_age_deadline =
-                                Some(hits.tree_age_deadline.map_or(next, |d| d.min(next)));
-                        }
-                        put_cells(buffer, name, rect.y + 1, end, detail, secondary);
+                RowKind::Agent {
+                    detail,
+                    age,
+                    cli,
+                    workspace,
+                } => {
+                    let mut colors = highlight;
+                    colors.row = style;
+                    if let Some(ink) = workspace_ink {
+                        colors.workspace = ink;
                     }
-                }
-                RowKind::DetachedAgent { terminal_id } => {
-                    let prefix = put_cells(buffer, x, rect.y, right, "bg ", secondary);
-                    let word = status_text(row.status);
-                    let word_width = word.len() as u16;
-                    let available = right.saturating_sub(prefix);
-                    let tone = style.fg(highlight.state_ink(row.status));
-                    let end = if available > word_width + 2 {
-                        let at = right - word_width;
-                        put_cells(buffer, at, rect.y, right, word, tone);
-                        at.saturating_sub(1)
-                    } else {
-                        right
-                    };
-                    ledger_label(
+                    Note {
+                        cli: *cli,
+                        name: &row.label,
+                        task: detail,
+                        workspace,
+                        status: Some(row.status),
+                        age: *age,
+                        terminal: None,
+                    }
+                    .draw(
                         buffer,
-                        prefix,
-                        rect.y,
-                        end,
-                        &row.label,
-                        display_width(&row.label),
-                        style,
+                        Rect::new(x, rect.y, right - x, rect.height),
+                        colors,
+                        config,
+                        self.now,
+                        &mut hits.tree_age_deadline,
+                    );
+                }
+                RowKind::Terminal { detail, workspace } => {
+                    let mut colors = highlight;
+                    colors.row = style;
+                    if let Some(ink) = workspace_ink {
+                        colors.workspace = ink;
+                    }
+                    Note {
+                        cli: None,
+                        name: &row.label,
+                        task: &detail.text,
+                        workspace,
+                        status: None,
+                        age: None,
+                        terminal: Some(detail),
+                    }
+                    .draw(
+                        buffer,
+                        Rect::new(x, rect.y, right - x, rect.height),
+                        colors,
+                        config,
+                        self.now,
+                        &mut hits.tree_age_deadline,
+                    );
+                }
+                RowKind::DetachedAgent {
+                    terminal_id,
+                    detail,
+                    workspace,
+                    cli,
+                } => {
+                    let prefix = put_cells(buffer, x, rect.y, right, "bg ", secondary);
+                    let mut colors = highlight;
+                    colors.row = style;
+                    Note {
+                        cli: *cli,
+                        name: &row.label,
+                        task: detail,
+                        workspace,
+                        status: Some(row.status),
+                        age: None,
+                        terminal: None,
+                    }
+                    .draw(
+                        buffer,
+                        Rect::new(prefix, rect.y, right - prefix, rect.height),
+                        colors,
+                        config,
+                        self.now,
+                        &mut hits.tree_age_deadline,
                     );
                     hits.detached_agents.push((
                         rect,

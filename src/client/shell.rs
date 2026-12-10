@@ -29,6 +29,7 @@ pub(super) use endpoints::*;
 mod global_menu;
 mod graphics;
 mod input;
+mod inspection;
 mod input_source;
 mod link_hover;
 mod link_panes;

@@ -5,7 +5,11 @@ const TAB: &[u8] = b"\x02\x1b[19~";
 const PANE: &[u8] = b"\x02\x1b[20~";
 
 fn shell(apollo: bool, config: &str) -> ClientShellState {
-    let cfg: Config = toml::from_str(config).expect("test config");
+    let cfg = if config.is_empty() {
+        legacy_shell_config()
+    } else {
+        toml::from_str(config).expect("test config")
+    };
     ClientShellState::new(ClientShellConfig::from_config_for(&cfg, apollo))
 }
 

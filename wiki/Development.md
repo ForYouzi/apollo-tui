@@ -22,7 +22,7 @@ cargo nextest run --locked --features apollo
 cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 ```
 
-Hosted CI gives the `check` job 45 minutes on Intel macOS and Windows, and 15 minutes on Linux. The budget includes smoke tests and cache uploads. All test and failure gates still apply.
+Hosted CI gives the `check` job 45 minutes on Intel macOS and Windows, and 15 minutes on Linux. The budget includes smoke tests and cache uploads. All test and failure gates still apply. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before installing Rust tools.
 
 On Unix, `just check` includes the Windows cross-check. Use an existing SDK through `LIBGHOSTTY_VT_WINDOWS_LIBC`, or run `just setup-windows-cross` with the license holder’s approval. Do not silently accept licenses or install shared toolchains. A cross-build is not a native runtime test. Run only one heavy Cargo gate per machine, and do not let simultaneous worktrees overwrite the same target binaries.
 
@@ -32,7 +32,9 @@ For user-visible changes, run the real CLI or TUI in a disposable session, the A
 
 Every pull request must link to an issue. Use `Fixes #123` or `Closes #123` when it fully resolves that issue; use `Refs #123` for partial or related work. Close completed issues when the fixing PR merges, without waiting for a release. Keep unfinished issues open. Track release publication separately; a closed issue does not mean a published version.
 
-Start from current `origin/master`; use a separate worktree for concurrent work. Keep unrelated changes out and state dependencies. Use lowercase conventional commit subjects, no emoji or AI co-author trailer. Propose the subject before committing and include `refs #123` in its body. Push only the reviewed task branch.
+Start from current `origin/master`; use a separate worktree for concurrent work. Keep unrelated changes out and state dependencies. Use lowercase conventional commit subjects, no emoji or AI co-author trailer. Propose the subject before committing and include `refs #123` in its body. Push only the task branch, after checking the diff for scope and secrets.
+
+When push and PR creation are authorized, check the diff for scope and secrets, then push a coherent task commit and open an issue-linked draft PR early. Hosted CI can run alongside local verification and review. List pending checks and keep the PR draft until local verification and review finish. Do not claim unfinished work is done. All final review, exact-head CI, merge and release gates still apply.
 
 PRs include scope, issue, commands run, outcomes and remaining limits, plus milestone and labels. Keep issues updated and distinguish local tests from hosted CI. A draft can request review; it is not release approval. Guide changes also go through a PR.
 

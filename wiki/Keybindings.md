@@ -4,9 +4,9 @@
 
 ## Where bindings live
 
-Keybindings live in the `[keys]` table of `~/.config/apollo/config.toml`. The prefix is `ctrl+b` when `keys.prefix` is unset or invalid. The reference config, [tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml), sets `prefix = "ctrl+q"`.
+Keybindings live in the `[keys]` table of `~/.config/apollo/config.toml`. The prefix is `ctrl+q` when `keys.prefix` is unset or invalid. The shipped defaults match the portable [reference config](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml). Explicit user bindings take precedence.
 
-The shortcuts below are available starting with Apollo 0.1.1. The earlier `apollo-v0.1.0-preview.1` predates them; check your build with `apollo --version`.
+The table describes this source revision. Older releases may have different defaults; check your build with `apollo --version`.
 
 In apollo, press the prefix, then `F10`, to open the global menu even with the sidebar hidden. Use the arrow keys to select, `Enter` to open, or `Esc` to close. Choose `what's new` to read release notes when the server provides them (`update ready` when an update is available). If your config already binds `prefix+F10`, that binding wins. Without the prefix, `F10` keeps its normal behavior.
 
@@ -68,15 +68,16 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
 | Apollo (navigator machine header) | `machine_fold` | `Space` |
 | Apollo (prefix mode) | `command_palette` | `prefix+p` |
+| Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |
 | Apollo (tree selector) | `tree_expand` | `Right` |
 | Apollo (tree selector) | `tree_fold` | `Left` |
 | Apollo (verified Local agent) | `rename_agent` | `prefix+a` |
-| Global | `detach` | `prefix+q` |
+| Global | `detach` | `prefix+d` |
 | Global | `help` | `prefix+?` |
-| Global | `open_notification_target` | `prefix+o` |
-| Global | `prefix` | `ctrl+b` |
-| Global | `reload_config` | `prefix+shift+r` |
-| Global | `settings` | `prefix+s` |
+| Global | `open_notification_target` | `prefix+shift+o` |
+| Global | `prefix` | `ctrl+q` |
+| Global | `reload_config` | `prefix+r` |
+| Global | `settings` | `prefix+shift+s` |
 | Legacy indexed | `indexed.agents` | — |
 | Legacy indexed | `indexed.tabs` | — |
 | Legacy indexed | `indexed.workspaces` | — |
@@ -87,40 +88,40 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Navigation | `navigate_pane_up` | `k` |
 | Navigation | `navigate_workspace_down` | `down` |
 | Navigation | `navigate_workspace_up` | `up` |
-| Navigation | `workspace_picker` | `prefix+w` |
+| Navigation | `workspace_picker` | `prefix+w` / `prefix+s` |
 | Panes | `clear_pane` | — |
 | Panes | `close_pane` | `prefix+x` |
-| Panes | `copy_mode` | `prefix+[` |
-| Panes | `cycle_pane_next` | `prefix+tab` |
+| Panes | `copy_mode` | `prefix+v` / `prefix+[` |
+| Panes | `cycle_pane_next` | `prefix+o` |
 | Panes | `cycle_pane_previous` | `prefix+shift+tab` |
 | Panes | `edit_scrollback` | `prefix+e` |
 | Panes | `focus_pane_down` | `prefix+j` |
 | Panes | `focus_pane_left` | `prefix+h` |
 | Panes | `focus_pane_right` | `prefix+l` |
 | Panes | `focus_pane_up` | `prefix+k` |
-| Panes | `last_pane` | — |
+| Panes | `last_pane` | `prefix+tab` / `prefix+;` |
 | Panes | `rename_pane` | `prefix+shift+p` |
-| Panes | `resize_mode` | `prefix+r` |
-| Panes | `resize_pane_down` | — |
-| Panes | `resize_pane_left` | — |
-| Panes | `resize_pane_right` | — |
-| Panes | `resize_pane_up` | — |
+| Panes | `resize_mode` | `prefix+shift+r` |
+| Panes | `resize_pane_down` | `prefix+shift+j` |
+| Panes | `resize_pane_left` | `prefix+shift+h` |
+| Panes | `resize_pane_right` | `prefix+shift+l` |
+| Panes | `resize_pane_up` | `prefix+shift+k` |
 | Panes | `split_horizontal` | `prefix+-` |
-| Panes | `split_vertical` | `prefix+v` |
-| Panes | `swap_pane_down` | `prefix+shift+j` |
-| Panes | `swap_pane_left` | `prefix+shift+h` |
-| Panes | `swap_pane_right` | `prefix+shift+l` |
-| Panes | `swap_pane_up` | `prefix+shift+k` |
+| Panes | `split_vertical` | `prefix+|` |
+| Panes | `swap_pane_down` | `prefix+alt+j` |
+| Panes | `swap_pane_left` | `prefix+alt+h` |
+| Panes | `swap_pane_right` | `prefix+alt+l` |
+| Panes | `swap_pane_up` | `prefix+alt+k` |
 | Panes | `zoom` | `prefix+z` |
 | Remote | `remote_image_paste` | `ctrl+v` |
 | Sidebar | `toggle_sidebar` | `prefix+b` |
-| Tabs | `close_tab` | `prefix+shift+x` |
+| Tabs | `close_tab` | `prefix+&` / `prefix+shift+x` |
 | Tabs | `move_tab_next` | — |
 | Tabs | `move_tab_previous` | — |
 | Tabs | `new_tab` | `prefix+c` |
-| Tabs | `next_tab` | `prefix+n` / `prefix+right` |
+| Tabs | `next_tab` | `prefix+right` |
 | Tabs | `previous_tab` | `prefix+left` |
-| Tabs | `rename_tab` | `prefix+shift+t` |
+| Tabs | `rename_tab` | `prefix+n` / `prefix+,` |
 | Tabs | `switch_tab` | `prefix+1..9` |
 | Workspaces | `close_workspace` | `prefix+shift+d` |
 | Workspaces | `new_workspace` | `prefix+shift+n` |
@@ -129,6 +130,6 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Workspaces | `open_worktree` | — |
 | Workspaces | `previous_workspace` | — |
 | Workspaces | `remove_worktree` | — |
-| Workspaces | `rename_workspace` | `prefix+shift+w` |
+| Workspaces | `rename_workspace` | `prefix+$` / `prefix+shift+w` |
 | Workspaces | `switch_workspace` | — |
 <!-- END GENERATED: keybindings -->

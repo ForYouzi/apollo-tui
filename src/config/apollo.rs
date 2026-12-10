@@ -78,22 +78,75 @@ fn rename_key_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Str
 
 impl Default for ApolloUiConfig {
     fn default() -> Self {
+        let apollo = crate::brand::IS_APOLLO;
         Self {
             command_palette_key: "prefix+p".to_string(),
             sidebar_side: SidebarSideConfig::default(),
             rename_agent_key: Some("prefix+a".into()),
-            host_hyperlinks: HostHyperlinksConfig::default(),
-            link_detect: LinkDetectConfig::default(),
-            host_cwd: HostCwdConfig::default(),
-            tab_label: None,
+            host_hyperlinks: if apollo {
+                HostHyperlinksConfig::Always
+            } else {
+                HostHyperlinksConfig::default()
+            },
+            link_detect: if apollo {
+                LinkDetectConfig::UrlsAndPaths
+            } else {
+                LinkDetectConfig::default()
+            },
+            host_cwd: if apollo {
+                HostCwdConfig::Osc7
+            } else {
+                HostCwdConfig::default()
+            },
+            tab_label: apollo.then(|| " {icon} {name}{zoom} ".into()),
             tab_zoom_text: " ZOOM".to_string(),
-            tab_caps: None,
+            tab_caps: apollo.then(|| ["".into(), "".into()]),
             tab_separator: " ".to_string(),
-            tab_bar_new_tab_button: true,
-            tab_icons: BTreeMap::new(),
+            tab_bar_new_tab_button: !apollo,
+            tab_icons: if apollo {
+                [("claude", ""), ("copilot", ""), ("default", "")]
+                    .into_iter()
+                    .map(|(agent, icon)| (agent.into(), icon.into()))
+                    .collect()
+            } else {
+                BTreeMap::new()
+            },
             tab_style: ApolloTabStyles::default(),
-            tab_bar_left: Vec::new(),
-            tab_bar_right: None,
+            tab_bar_left: if apollo {
+                vec![ApolloPillConfig {
+                    kind: ApolloPillKind::Session,
+                    text: None,
+                    format: None,
+                    fg: Some("#141617".into()),
+                    bg: Some("#fabd2f".into()),
+                    bold: Some(true),
+                    pad: 1,
+                }]
+            } else {
+                Vec::new()
+            },
+            tab_bar_right: apollo.then(|| {
+                vec![
+                    ApolloPillConfig {
+                        kind: ApolloPillKind::Prefix,
+                        text: Some("PREFIX".into()),
+                        format: None,
+                        fg: Some("#d5c4a1".into()),
+                        bg: Some("#141617".into()),
+                        bold: None,
+                        pad: 0,
+                    },
+                    ApolloPillConfig {
+                        kind: ApolloPillKind::Datetime,
+                        text: None,
+                        format: Some("%H:%M".into()),
+                        fg: Some("#d5c4a1".into()),
+                        bg: Some("#141617".into()),
+                        bold: None,
+                        pad: 1,
+                    },
+                ]
+            }),
         }
     }
 }
@@ -235,13 +288,70 @@ pub enum LinkDetectConfig {
     UrlsAndPaths,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ApolloTabStyles {
     pub active: ApolloTabStyle,
     pub inactive: ApolloTabStyle,
     pub activity: ApolloTabStyle,
     pub bell: ApolloTabStyle,
+}
+
+impl<'de> Deserialize<'de> for ApolloTabStyles {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct StyleOverrides {
+            active: ApolloTabStyle,
+            inactive: ApolloTabStyle,
+            activity: ApolloTabStyle,
+            bell: ApolloTabStyle,
+        }
+
+        let overrides = StyleOverrides::deserialize(deserializer)?;
+        let defaults = Self::default();
+        Ok(Self {
+            active: overrides.active.with_defaults(defaults.active),
+            inactive: overrides.inactive.with_defaults(defaults.inactive),
+            activity: overrides.activity.with_defaults(defaults.activity),
+            bell: overrides.bell.with_defaults(defaults.bell),
+        })
+    }
+}
+
+impl Default for ApolloTabStyles {
+    fn default() -> Self {
+        if crate::brand::IS_APOLLO {
+            Self {
+                active: ApolloTabStyle {
+                    fg: Some("#141617".into()),
+                    bg: Some("#83a598".into()),
+                    bold: Some(true),
+                },
+                inactive: ApolloTabStyle {
+                    fg: Some("#928374".into()),
+                    bg: Some("#141617".into()),
+                    bold: None,
+                },
+                activity: ApolloTabStyle {
+                    fg: Some("#fb4934".into()),
+                    bg: Some("#141617".into()),
+                    bold: Some(true),
+                },
+                bell: ApolloTabStyle {
+                    fg: Some("#141617".into()),
+                    bg: Some("#fb4934".into()),
+                    bold: Some(true),
+                },
+            }
+        } else {
+            Self {
+                active: ApolloTabStyle::default(),
+                inactive: ApolloTabStyle::default(),
+                activity: ApolloTabStyle::default(),
+                bell: ApolloTabStyle::default(),
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -250,6 +360,16 @@ pub struct ApolloTabStyle {
     pub fg: Option<String>,
     pub bg: Option<String>,
     pub bold: Option<bool>,
+}
+
+impl ApolloTabStyle {
+    fn with_defaults(self, defaults: Self) -> Self {
+        Self {
+            fg: self.fg.or(defaults.fg),
+            bg: self.bg.or(defaults.bg),
+            bold: self.bold.or(defaults.bold),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -319,8 +439,16 @@ mod tests {
     }
 
     #[test]
-    fn apollo_ui_defaults_keep_the_stock_look() {
+    fn apollo_ui_defaults_use_managed_look_only_in_the_client() {
         let ui = ApolloUiConfig::default();
+        if crate::brand::IS_APOLLO {
+            let expected = crate::config::config_with_apollo_for_test(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/dot_configs_apollo.toml"
+            )));
+            assert_eq!(ui, expected.apollo.ui);
+            return;
+        }
         assert_eq!(
             ui.host_hyperlinks,
             HostHyperlinksConfig::WithoutMouseCapture

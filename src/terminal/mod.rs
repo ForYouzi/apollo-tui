@@ -1,3 +1,4 @@
+pub(crate) mod command;
 mod history_read;
 mod id;
 mod runtime;

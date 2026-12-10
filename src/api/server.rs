@@ -350,7 +350,7 @@ fn handle_connection_with_stop(
 
     let request = match serde_json::from_str::<Request>(line) {
         Ok(request) => request,
-        Err(request_error) => {
+        Err(_request_error) => {
             // Recover correlation without relaxing typed request validation or accepting
             // ambiguous duplicate IDs. Invalid JSON and non-string IDs stay uncorrelated.
             #[derive(serde::Deserialize)]
@@ -369,7 +369,8 @@ fn handle_connection_with_stop(
                     id,
                     error: ErrorBody {
                         code: "invalid_request".into(),
-                        message: format!("invalid request: {request_error}"),
+                        // Serde diagnostics can quote arbitrary field values, including secrets.
+                        message: "invalid request: method or parameters do not match the API schema".into(),
                     },
                 });
             write_json_line_allow_disconnect(&mut stream, &response)?;
@@ -1779,6 +1780,22 @@ mod tests {
                 api_rx.try_recv().is_err(),
                 "invalid requests must not dispatch"
             );
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn mailbox_invalid_requests_never_echo_body_or_credential_values() {
+        for method in ["team\\u002esend", "misspelled-team-operation"] {
+            let (api_tx, mut api_rx) = mpsc::unbounded_channel();
+            let (mut client, server, path) = local_stream_pair("private-parse");
+            writeln!(client, "{{\"id\":\"private-test\",\"method\":\"{method}\",\"params\":{{\"credential\":\"PRIVATE-CREDENTIAL\",\"body\":\"PRIVATE-BODY\",\"expected_identity\":\"PRIVATE-IDENTITY\"}}}}").unwrap();
+            handle_connection(server, &api_tx, &EventHub::default(), &Arc::new(AtomicBool::new(true)), None).unwrap();
+            let mut response = String::new();
+            BufReader::new(client).read_to_string(&mut response).unwrap();
+            assert!(!response.contains("PRIVATE-"));
+            assert!(response.contains("invalid_request"));
+            assert!(api_rx.try_recv().is_err());
             fs::remove_file(path).unwrap();
         }
     }

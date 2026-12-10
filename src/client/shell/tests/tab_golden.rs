@@ -1,7 +1,8 @@
 //! Golden captures of the untouched upstream tab bar (master e8d7d970, the
 //! base apollo forks; the `v095_` fixture names predate that base). With no
-//! other `[apollo.ui]` overrides and the stock left sidebar, apollo must draw the same cells and send the same
-//! host bytes. Regenerate only from untouched e8d7d970 with
+//! other `[apollo.ui]` overrides and explicit legacy geometry and palette,
+//! the legacy renderer must draw the same cells and send the same host bytes.
+//! Regenerate only from untouched e8d7d970 with
 //! `APOLLO_WRITE_GOLDEN=1`.
 
 use super::*;
@@ -11,8 +12,18 @@ const ROWS: u16 = 24;
 
 fn stock_geometry() -> Config {
     crate::config::config_with_apollo_for_test(
-        "[ui]\nsidebar_width=26\n[apollo.ui]\nsidebar_side='left'",
+        "[theme]\nname='catppuccin'\n[ui]\nsidebar_width=26\nsidebar_start_collapsed=false\nsidebar_collapsed_mode='compact'\npane_outer_borders=true\npane_gaps=true\ntab_bar_position='top'\n[apollo.ui]\nsidebar_side='left'",
     )
+}
+
+fn legacy_capture_config(source: &Config, apollo: bool) -> ClientShellConfig {
+    let mut config = ClientShellConfig::from_config_for(source, apollo);
+    if !apollo {
+        // Binary defaults now differ; pin the unchanged renderer inputs captured upstream.
+        config.tab_look = super::tab_look::unstyled_tab_look();
+        config.pills = super::super::pills::PillBar::default();
+    }
+    config
 }
 
 /// Every cell of every row as `symbol|fg|bg|modifier` (colors and modifier in hex).
@@ -81,7 +92,7 @@ fn tab_state_for(
         projected.focused_tab_id = Some("tab_7".into());
         projected.workspaces[0].active_tab_id = "tab_7".into();
     }
-    let mut config = ClientShellConfig::from_config_for(source, apollo);
+    let mut config = legacy_capture_config(source, apollo);
     config.mouse_capture = mouse;
     config.tab_bar_position = position;
     let mut state = ClientShellState::new(config);
@@ -370,11 +381,11 @@ fn combining_tab_capture(make: impl Fn() -> ClientShellConfig) -> String {
 fn unset_keys_match_v095_combining_mark_labels() {
     check(
         "v095_combining_tab.txt",
-        combining_tab_capture(|| ClientShellConfig::from_config_for(&stock_geometry(), false)),
+        combining_tab_capture(|| legacy_capture_config(&stock_geometry(), false)),
     );
     // Colours alone do not change the new Apollo names or hit geometry.
     let mut coloured = stock_geometry();
-    coloured.apollo.ui.tab_style.inactive.fg = Some("#928374".into());
+    coloured.apollo.ui.tab_style.inactive.fg = Some("#abcdef".into());
     let got = combining_tab_capture(|| ClientShellConfig::from_config_for(&coloured, true));
     let want =
         combining_tab_capture(|| ClientShellConfig::from_config_for(&stock_geometry(), true));

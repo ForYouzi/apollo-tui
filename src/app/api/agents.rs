@@ -45,6 +45,77 @@ impl App {
         )
     }
 
+    pub(super) fn handle_agent_list_scoped(
+        &mut self,
+        id: String,
+        params: crate::api::schema::AgentListScopedParams,
+    ) -> String {
+        let workspace_index = match (params.workspace_id, params.caller_pane_id) {
+            (Some(workspace), None) => self.parse_workspace_id(&workspace),
+            (None, Some(pane)) => self.parse_pane_id(&pane).map(|(index, _)| index),
+            _ => return encode_error(id, "invalid_params", "supply exactly one workspace or caller pane"),
+        };
+        let Some(workspace_index) = workspace_index else {
+            return encode_error(id, "not_found", "workspace or caller pane no longer exists");
+        };
+        let workspace_id = self.public_workspace_id(workspace_index);
+        self.reconcile_due_managed_agents(std::time::Instant::now());
+        encode_success(id, ResponseResult::AgentList {
+            agents: self.collect_agent_infos().into_iter()
+                .filter(|agent| agent.workspace_id == workspace_id).collect(),
+            detached_agents: self.collect_detached_agent_infos().into_iter()
+                .filter(|agent| agent.origin_workspace_id.as_deref() == Some(workspace_id.as_str())).collect(),
+        })
+    }
+
+    pub(super) fn handle_agent_resolve(&mut self, id: String, target: AgentTarget) -> String {
+        self.reconcile_managed_agent_target(&target.target);
+        let exact_aliases: Vec<_> = self.state.terminals.values()
+            .filter(|terminal| terminal.agent_name.as_deref() == Some(target.target.as_str()))
+            .map(|terminal| terminal.id.clone()).collect();
+        let terminal_id = match exact_aliases.as_slice() {
+            [only] => only.to_string(),
+            [] => match self.agent_info_for_target(&target.target) {
+                Ok(agent) => agent.terminal_id,
+                Err(error) => {
+                    let mut error = self.agent_target_error_body(error);
+                    error.code = if error.code == "agent_target_ambiguous" { "ambiguous_target" } else { "not_found" }.into();
+                    return encode_error_body(id, error);
+                }
+            },
+            _ => return encode_error(id, "ambiguous_target", "multiple agents own this alias"),
+        };
+        let Some(terminal) = self.state.terminals.get(terminal_id.as_str()) else {
+            return encode_error(id, "session_unavailable", "agent terminal is unavailable");
+        };
+        let Some(identity) = terminal.verified_agent_identity(&self.agent_server_id) else {
+            return encode_error(id, "session_unavailable", "no accepted live native session identity");
+        };
+        encode_success(id, ResponseResult::AgentResolved {
+            identity, native_name: terminal.native_session_name().map(str::to_owned),
+        })
+    }
+
+    pub(super) fn handle_agent_validate(&mut self, id: String, params: crate::api::schema::AgentValidateParams) -> String {
+        self.reconcile_due_managed_agents(std::time::Instant::now());
+        let valid = self.state.terminals.get(params.identity.terminal_id.as_str())
+            .and_then(|terminal| terminal.verified_agent_identity(&self.agent_server_id))
+            .is_some_and(|identity| identity == params.identity);
+        if !valid { return encode_error(id, "stale_identity", "recipient identity is no longer current"); }
+        encode_success(id, ResponseResult::Ok {})
+    }
+
+    pub(super) fn handle_agent_report_session_name(&mut self, id: String, params: crate::api::schema::AgentReportSessionNameParams) -> String {
+        self.reconcile_due_managed_agents(std::time::Instant::now());
+        let Some(terminal) = self.state.terminals.get_mut(params.identity.terminal_id.as_str()) else {
+            return encode_error(id, "stale_identity", "recipient terminal no longer exists");
+        };
+        if let Err(code) = terminal.report_native_session_name(&params.identity, &self.agent_server_id, params.seq, params.name) {
+            return encode_error(id, code, "native session name report rejected");
+        }
+        encode_success(id, ResponseResult::Ok {})
+    }
+
     pub(super) fn handle_agent_get(&mut self, id: String, target: AgentTarget) -> String {
         self.reconcile_managed_agent_target(&target.target);
         let agent = match self.agent_info_for_target(&target.target) {
@@ -795,6 +866,8 @@ impl App {
                     state_labels: pane.state_labels,
                     tokens: pane.tokens,
                     agent_session: pane.agent_session,
+                    native_session_name: terminal.and_then(|t| t.native_session_name().map(str::to_owned)),
+                    identity: terminal.and_then(|t| t.verified_agent_identity(&self.agent_server_id)),
                     workspace_id: pane.workspace_id,
                     tab_id: pane.tab_id,
                     pane_id: pane.pane_id,
@@ -888,6 +961,273 @@ mod tests {
         app.state.selected = 0;
         app.state.mode = Mode::Terminal;
         app
+    }
+
+    #[tokio::test]
+    async fn v022_agent_list_scoped_requires_exactly_one_valid_scope() {
+        let mut app = app_with_agent();
+        let workspace_id = app.state.workspaces[0].id.clone();
+        let request = serde_json::from_value(serde_json::json!({
+            "id": "scoped", "method": "agent.list_scoped",
+            "params": {"workspace_id": workspace_id}
+        }));
+        assert!(request.is_ok(), "scoped list method must be supported: {request:?}");
+        let response: serde_json::Value = serde_json::from_str(
+            &app.handle_api_request(request.unwrap())
+        ).unwrap();
+        assert_eq!(response["result"]["agents"], serde_json::json!([]));
+        for params in [
+            serde_json::json!({}),
+            serde_json::json!({"workspace_id": workspace_id, "caller_pane_id": "w1:p1"}),
+        ] {
+            let request = serde_json::from_value(serde_json::json!({
+                "id": "invalid", "method": "agent.list_scoped", "params": params
+            })).unwrap();
+            let response: serde_json::Value = serde_json::from_str(
+                &app.handle_api_request(request)
+            ).unwrap();
+            assert_eq!(response["error"]["code"], "invalid_params");
+        }
+        let request = serde_json::from_value(serde_json::json!({
+            "id": "missing", "method": "agent.list_scoped",
+            "params": {"workspace_id": "missing-workspace"}
+        })).unwrap();
+        let response: serde_json::Value = serde_json::from_str(
+            &app.handle_api_request(request)
+        ).unwrap();
+        assert_eq!(response["error"]["code"], "not_found");
+    }
+
+    #[tokio::test]
+    async fn v022_scoped_list_filters_current_pane_and_never_uses_active_workspace() {
+        let mut app = app_with_agent();
+        app.state.workspaces.push(Workspace::test_new("second"));
+        app.state.ensure_test_terminals();
+        for (index, label) in [(0, "One"), (1, "Two")] {
+            let pane = app.state.workspaces[index].tabs[0].root_pane;
+            let terminal_id = app.state.workspaces[index].pane_state(pane).unwrap().attached_terminal_id.clone();
+            let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+            terminal.set_detected_state(Some(Agent::Pi), AgentState::Working);
+            terminal.set_agent_name(label.into());
+        }
+        app.state.active = Some(0);
+        let second_pane = app.state.workspaces[1].tabs[0].root_pane;
+        let caller = app.public_pane_id(1, second_pane).unwrap();
+        for params in [
+            crate::api::schema::AgentListScopedParams { workspace_id: Some(app.public_workspace_id(1)), caller_pane_id: None },
+            crate::api::schema::AgentListScopedParams { workspace_id: None, caller_pane_id: Some(caller) },
+        ] {
+            let result: serde_json::Value = serde_json::from_str(&app.handle_agent_list_scoped("scope".into(), params)).unwrap();
+            let agents = result["result"]["agents"].as_array().unwrap();
+            assert_eq!(agents.len(), 1);
+            assert_eq!(agents[0]["name"], "Two");
+        }
+        let all: serde_json::Value = serde_json::from_str(&app.handle_agent_list("all".into())).unwrap();
+        assert_eq!(all["result"]["agents"].as_array().unwrap().len(), 2);
+        let old_caller = app.public_pane_id(1, second_pane).unwrap();
+        let target_pane = app.state.workspaces[0].tabs[0].root_pane;
+        let moved: serde_json::Value = serde_json::from_str(&app.handle_pane_move("move".into(), crate::api::schema::PaneMoveParams {
+            pane_id: old_caller.clone(),
+            destination: crate::api::schema::PaneMoveDestination::Tab {
+                tab_id: app.public_tab_id(0, 0).unwrap(), target_pane_id: app.public_pane_id(0, target_pane),
+                split: SplitDirection::Down, ratio: None,
+            }, focus: false,
+        })).unwrap();
+        assert!(moved.get("error").is_none(), "{moved}");
+        let result: serde_json::Value = serde_json::from_str(&app.handle_agent_list_scoped("moved-caller".into(), crate::api::schema::AgentListScopedParams {
+            workspace_id: None, caller_pane_id: Some(old_caller),
+        })).unwrap();
+        assert_eq!(result["result"]["agents"].as_array().unwrap().len(), 2, "caller follows live pane, not inherited workspace");
+    }
+
+    #[tokio::test]
+    async fn v022_identity_api_rejects_restored_or_foreign_session() {
+        if !crate::brand::IS_APOLLO_SERVER { return; }
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let public = app.public_pane_id(0, pane_id).unwrap();
+        let terminal_id = app.state.workspaces[0].pane_state(pane_id).unwrap().attached_terminal_id.clone();
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        terminal.set_agent_name("Builder".into());
+        let resolve = |app: &mut App| -> serde_json::Value {
+            serde_json::from_str(&app.handle_agent_resolve("resolve".into(), AgentTarget { target: "Builder".into() })).unwrap()
+        };
+        assert_eq!(resolve(&mut app)["error"]["code"], "session_unavailable");
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_agent_session_ref_for_session_start("apollo:claude".into(), "claude".into(),
+            crate::agent_resume::AgentSessionRef::id("native"), Some(1), Some("startup".into()));
+        let resolved = resolve(&mut app);
+        let identity: crate::api::schema::AgentIdentity = serde_json::from_value(resolved["result"]["identity"].clone()).unwrap();
+        let mut forged = identity.clone();
+        forged.server_id.push_str("-other");
+        let response: serde_json::Value = serde_json::from_str(&app.handle_agent_validate("invalid".into(),
+            crate::api::schema::AgentValidateParams { identity: forged })).unwrap();
+        assert_eq!(response["error"]["code"], "stale_identity");
+        assert!(app.rename_agent_target(&public, Some("Renamed".into())).is_ok());
+        let response: serde_json::Value = serde_json::from_str(&app.handle_agent_validate("still-current".into(),
+            crate::api::schema::AgentValidateParams { identity: identity.clone() })).unwrap();
+        assert!(response.get("error").is_none());
+        assert!(resolve(&mut app).get("error").is_some(), "old alias must not resolve");
+        let report = app.handle_agent_report_session_name("title".into(), crate::api::schema::AgentReportSessionNameParams {
+            identity, seq: 1, name: Some("Native session".into()),
+        });
+        assert!(serde_json::from_str::<serde_json::Value>(&report).unwrap().get("error").is_none());
+        let info = app.agent_info_for_target("Renamed").unwrap();
+        assert_eq!(info.name.as_deref(), Some("Renamed"));
+        assert_eq!(info.native_session_name.as_deref(), Some("Native session"));
+    }
+
+    #[tokio::test]
+    async fn v022_identity_audit_validate_rejects_each_changed_tuple_field_independently() {
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].terminal_id(pane_id).unwrap().clone();
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        assert!(terminal.set_agent_session_ref_for_session_start(
+            "apollo:claude".into(), "claude".into(),
+            crate::agent_resume::AgentSessionRef::id("accepted-session"), Some(1), Some("startup".into()),
+        ).is_some());
+        let identity = terminal.verified_agent_identity(&app.agent_server_id).unwrap();
+        terminal.report_native_session_name(&identity, &app.agent_server_id, 1, Some("Current title".into())).unwrap();
+        let original = serde_json::to_value(&identity).unwrap();
+        assert_eq!(original.as_object().unwrap().len(), 6);
+        for (field, replacement) in [
+            ("server_id", serde_json::json!(format!("{}-foreign", identity.server_id))),
+            ("terminal_id", serde_json::json!("missing-terminal")),
+            ("incarnation", serde_json::json!(identity.incarnation + 1)),
+            ("agent", serde_json::json!("copilot")),
+            ("session_kind", serde_json::json!("path")),
+            ("session_value", serde_json::json!("different-session")),
+        ] {
+            let mut changed = original.clone();
+            changed[field] = replacement;
+            assert_ne!(changed[field], original[field], "{field}");
+            for (key, value) in original.as_object().unwrap() {
+                if key != field {
+                    assert_eq!(changed.get(key), Some(value), "{field} also changed {key}");
+                }
+            }
+            let request = serde_json::from_value(serde_json::json!({
+                "id": field, "method": "agent.validate", "params": {"identity": changed},
+            })).unwrap();
+            let response: serde_json::Value = serde_json::from_str(&app.handle_api_request(request)).unwrap();
+            assert_eq!(response["id"], field);
+            assert_eq!(response["error"]["code"], "stale_identity", "{field}: {response}");
+            assert!(response.get("result").is_none(), "{field}: {response}");
+            let terminal = &app.state.terminals[&terminal_id];
+            assert_eq!(terminal.verified_agent_identity(&app.agent_server_id), Some(identity.clone()), "{field}");
+            assert_eq!(terminal.native_session_name(), Some("Current title"), "{field}");
+            let valid = serde_json::from_value(serde_json::json!({
+                "id": "current", "method": "agent.validate", "params": {"identity": identity},
+            })).unwrap();
+            let response: SuccessResponse = serde_json::from_str(&app.handle_api_request(valid)).unwrap();
+            assert!(matches!(response.result, ResponseResult::Ok {}), "{field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn v022_identity_audit_ambiguous_alias_fails_but_each_pane_id_resolves_exactly() {
+        if !crate::brand::IS_APOLLO_SERVER {
+            return;
+        }
+        let mut app = app_with_agent();
+        app.state.workspaces.push(Workspace::test_new("second"));
+        app.state.ensure_test_terminals();
+        let mut expected = Vec::new();
+        for index in 0..2 {
+            let pane_id = app.state.workspaces[index].tabs[0].root_pane;
+            let public_id = app.public_pane_id(index, pane_id).unwrap();
+            let terminal_id = app.state.workspaces[index].terminal_id(pane_id).unwrap().clone();
+            let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+            terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+            assert!(terminal.set_agent_session_ref_for_session_start(
+                "apollo:claude".into(), "claude".into(),
+                crate::agent_resume::AgentSessionRef::id(format!("native-{index}")), Some(1), Some("startup".into()),
+            ).is_some());
+            // Deliberately bypass rename validation to model ambiguous restored/corrupt state.
+            terminal.set_agent_name("duplicate".into());
+            let identity = terminal.verified_agent_identity(&app.agent_server_id).unwrap();
+            let title = format!("Native {index}");
+            terminal.report_native_session_name(&identity, &app.agent_server_id, 1, Some(title.clone())).unwrap();
+            expected.push((public_id, identity, title));
+        }
+        assert_ne!(expected[0].1.terminal_id, expected[1].1.terminal_id);
+        for active in [0, 1] {
+            app.state.active = Some(active);
+            let request = serde_json::from_value(serde_json::json!({
+                "id": "ambiguous", "method": "agent.resolve", "params": {"target": "duplicate"},
+            })).unwrap();
+            let response: serde_json::Value = serde_json::from_str(&app.handle_api_request(request)).unwrap();
+            assert_eq!(response["error"]["code"], "ambiguous_target", "active={active}: {response}");
+            assert!(response.get("result").is_none());
+            for (pane_id, identity, title) in &expected {
+                let request = serde_json::from_value(serde_json::json!({
+                    "id": "pane", "method": "agent.resolve", "params": {"target": pane_id},
+                })).unwrap();
+                let response: SuccessResponse = serde_json::from_str(&app.handle_api_request(request)).unwrap();
+                let ResponseResult::AgentResolved { identity: actual, native_name } = response.result else {
+                    panic!("expected pane-ID identity resolution");
+                };
+                assert_eq!(&actual, identity, "active={active}, pane={pane_id}");
+                assert_eq!(native_name.as_ref(), Some(title));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn v022_identity_audit_scoped_list_matches_detached_origin_not_active_or_unknown() {
+        let mut app = app_with_agent();
+        app.state.workspaces.push(Workspace::test_new("foreign"));
+        app.state.ensure_test_terminals();
+        let workspace_ids = [app.public_workspace_id(0), app.public_workspace_id(1)];
+        let mut detached_ids = Vec::new();
+        for (index, origin) in [Some(workspace_ids[0].clone()), Some(workspace_ids[1].clone()), None].into_iter().enumerate() {
+            let terminal_id = crate::terminal::TerminalId::alloc();
+            let mut terminal = crate::terminal::TerminalState::new(terminal_id.clone(), std::env::temp_dir());
+            terminal.set_detected_state(Some(Agent::Pi), AgentState::Working);
+            terminal.set_agent_name(format!("detached-{index}"));
+            app.state.terminals.insert(terminal_id.clone(), terminal);
+            app.state.detached_terminals.push(crate::app::state::DetachedTerminalState {
+                terminal_id: terminal_id.clone(), pane_id: crate::layout::PaneId::alloc(),
+                origin_public_pane_id: None, origin_public_pane_id_aliases: Vec::new(),
+                origin_workspace_id: origin, origin_tab_label: None, seen: true, detached_at_unix_ms: 0,
+            });
+            detached_ids.push(terminal_id.to_string());
+        }
+        for (index, workspace_id) in workspace_ids.iter().enumerate() {
+            app.state.active = Some(1 - index);
+            let pane_id = app.state.workspaces[index].tabs[0].root_pane;
+            let caller = app.public_pane_id(index, pane_id).unwrap();
+            for params in [
+                serde_json::json!({"workspace_id": workspace_id}),
+                serde_json::json!({"caller_pane_id": caller}),
+            ] {
+                let request = serde_json::from_value(serde_json::json!({
+                    "id": "scoped", "method": "agent.list_scoped", "params": params,
+                })).unwrap();
+                let response: SuccessResponse = serde_json::from_str(&app.handle_api_request(request)).unwrap();
+                let ResponseResult::AgentList { agents, detached_agents } = response.result else {
+                    panic!("expected scoped agent list");
+                };
+                assert!(agents.is_empty());
+                assert_eq!(detached_agents.len(), 1);
+                assert_eq!(detached_agents[0].terminal_id, detached_ids[index]);
+                assert_eq!(detached_agents[0].name.as_deref(), Some(format!("detached-{index}").as_str()));
+                assert_eq!(detached_agents[0].origin_workspace_id.as_deref(), Some(workspace_id.as_str()));
+            }
+        }
+        let response: SuccessResponse = serde_json::from_str(&app.handle_agent_list("global".into())).unwrap();
+        let ResponseResult::AgentList { agents, detached_agents } = response.result else {
+            panic!("expected global agent list");
+        };
+        assert!(agents.is_empty());
+        assert_eq!(detached_agents.iter().map(|agent| agent.terminal_id.clone()).collect::<Vec<_>>(), detached_ids);
+        assert_eq!(detached_agents[2].origin_workspace_id, None);
     }
 
     fn start_deferred_agent_prompt(

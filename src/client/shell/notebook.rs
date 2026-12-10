@@ -2,7 +2,7 @@
 use super::*;
 
 /// The entry has one text column, measured *after* painting the CLI glyph.
-/// A plain pane has no CLI glyph or status. The returned rect is the painted workspace link.
+/// Terminal command facts supply their own status and elapsed duration. The returned rect is the workspace link.
 pub(super) struct Note<'a> {
     pub(super) cli: Option<crate::detect::Agent>,
     pub(super) name: &'a str,
@@ -10,6 +10,7 @@ pub(super) struct Note<'a> {
     pub(super) workspace: &'a str,
     pub(super) status: Option<crate::api::schema::AgentStatus>,
     pub(super) age: Option<tree_age::Age>,
+    pub(super) terminal: Option<&'a tree::TerminalDetail>,
 }
 impl Note<'_> {
     pub(super) fn draw(
@@ -21,20 +22,31 @@ impl Note<'_> {
         now: Instant,
         deadline: &mut Option<Instant>,
     ) -> Rect {
+        if rect.is_empty() {
+            return Rect::default();
+        }
         let right = rect.right();
         let mut x = rect.x;
         let style = colors.row;
         let mut end = right;
-        if let Some(status) = self.status {
-            let word = status_text(status);
+        if let Some(status) = self.terminal.map(|detail| detail.status()).or(self.status) {
+            let word =
+                if self.terminal.is_some() && status == crate::api::schema::AgentStatus::Working {
+                    "running"
+                } else {
+                    status_text(status)
+                };
             let tone = style
                 .fg(colors.state_ink(status))
                 .add_modifier(Modifier::BOLD);
-            let glyph = if status == crate::api::schema::AgentStatus::Blocked {
-                "!"
-            } else {
-                status_icon(status, config.status_indicators)
-            };
+            let glyph =
+                if self.terminal.is_some() && status == crate::api::schema::AgentStatus::Working {
+                    "▶"
+                } else if status == crate::api::schema::AgentStatus::Blocked {
+                    "!"
+                } else {
+                    status_icon(status, config.status_indicators)
+                };
             if right.saturating_sub(x) >= word.len() as u16 + 7 {
                 let at = right - word.len() as u16 - 2;
                 put_cells(buffer, at, rect.y, right, glyph, tone);
@@ -44,7 +56,11 @@ impl Note<'_> {
                 put_cells(buffer, right - 1, rect.y, right, glyph, tone);
                 end = right.saturating_sub(2);
             }
-            let (icon, ink) = cli_icon(self.cli, &config.tab_look);
+            let (icon, ink) = if self.terminal.is_some() {
+                (">_", 2)
+            } else {
+                cli_icon(self.cli, &config.tab_look)
+            };
             if !icon.is_empty()
                 && tab_look::cell_width(icon).saturating_add(2) <= end.saturating_sub(x)
             {
@@ -64,8 +80,11 @@ impl Note<'_> {
             return Rect::default();
         }
         let mut end = right;
-        if let Some(age) = self.age {
-            let label = age.label(now);
+        let label = self
+            .terminal
+            .and_then(|detail| detail.age(now))
+            .or_else(|| self.age.map(|age| (age.label(now), Some(age.next(now)))));
+        if let Some((label, next)) = label {
             let at = right.saturating_sub(display_width(&label));
             if at > x {
                 put_cells(
@@ -77,8 +96,9 @@ impl Note<'_> {
                     style.add_modifier(Modifier::DIM | Modifier::ITALIC),
                 );
                 end = at - 1;
-                let next = age.next(now);
-                *deadline = Some(deadline.map_or(next, |d| d.min(next)));
+                if let Some(next) = next {
+                    *deadline = Some(deadline.map_or(next, |d| d.min(next)));
+                }
             }
         }
         ledger_label(
@@ -118,7 +138,7 @@ impl TreeView<'_> {
         hits: &mut ShellHitMap,
     ) {
         let t = self.tree;
-        let x = (rect.x + 2).min(rect.right());
+        let x = (rect.x + 3).min(rect.right());
         let right = rect.right();
         let title = Style::default()
             .fg(config.palette.text)
@@ -153,47 +173,31 @@ impl TreeView<'_> {
                 label,
                 cli,
                 status,
+                detail,
+                workspace,
             } => {
                 let colors = if t.hover.as_ref() == Some(id) {
                     t.highlights.hovered
                 } else {
                     t.highlights.normal
                 };
-                put_cells(buffer, rect.x, rect.y, right, "│", muted);
-                let mut col = x;
-                let (icon, ink) = cli_icon(*cli, &config.tab_look);
-                if !icon.is_empty()
-                    && tab_look::cell_width(icon).saturating_add(2) <= right.saturating_sub(col)
-                {
-                    col = put_cells(
-                        buffer,
-                        col,
-                        rect.y,
-                        right,
-                        icon,
-                        colors.row.fg(colors.cli_ink[ink]),
-                    ) + 1;
+                put_cells(buffer, rect.x, rect.y, right, "bg", muted);
+                Note {
+                    cli: *cli,
+                    name: label,
+                    task: detail,
+                    workspace,
+                    status: Some(*status),
+                    age: None,
+                    terminal: None,
                 }
-                let word = status_text(*status);
-                let tone = colors
-                    .row
-                    .fg(colors.state_ink(*status))
-                    .add_modifier(Modifier::BOLD);
-                let end = if right.saturating_sub(col) >= word.len() as u16 + 4 {
-                    let at = right - word.len() as u16;
-                    put_cells(buffer, at, rect.y, right, word, tone);
-                    at.saturating_sub(1)
-                } else {
-                    right
-                };
-                ledger_label(
+                .draw(
                     buffer,
-                    col,
-                    rect.y,
-                    end,
-                    label,
-                    display_width(label),
-                    colors.row.fg(colors.identity).add_modifier(Modifier::BOLD),
+                    Rect::new(x, rect.y, right - x, rect.height),
+                    colors,
+                    config,
+                    self.now,
+                    &mut hits.tree_age_deadline,
                 );
                 if let Some(bg) = colors.row.bg {
                     buffer.set_style(rect, Style::default().bg(bg));
@@ -211,7 +215,7 @@ impl TreeView<'_> {
                 return;
             }
             RosterEntry::Management(_) => unreachable!("management rows use the tree renderer"),
-            RosterEntry::Terminal(p) | RosterEntry::Agent(p, ..) => p,
+            RosterEntry::Terminal(p, ..) | RosterEntry::Agent(p, ..) => p,
         };
         let preview = t.index_preview.as_ref() == Some(&pane.id);
         let mut colors = if preview {
@@ -224,6 +228,7 @@ impl TreeView<'_> {
             t.highlights.normal
         };
         colors.workspace = colors.workspace_inks[pane.ink];
+        draw_workspace_edge(buffer, rect, colors, pane.ink);
         let mark = if pane.focused {
             if self.input_to_pane {
                 "▎"
@@ -233,15 +238,15 @@ impl TreeView<'_> {
         } else if preview {
             ">"
         } else {
-            "│"
+            " "
         };
         put_cells(
             buffer,
-            rect.x,
+            rect.x + 1,
             rect.y,
             right,
             mark,
-            colors.row.fg(colors.workspace),
+            colors.row.fg(colors.identity),
         );
         let workspace_rect = match row {
             RosterEntry::Agent(_, cli, status, task, age) => Note {
@@ -251,6 +256,7 @@ impl TreeView<'_> {
                 workspace: &pane.workspace_label,
                 status: Some(*status),
                 age: *age,
+                terminal: None,
             }
             .draw(
                 buffer,
@@ -260,42 +266,23 @@ impl TreeView<'_> {
                 self.now,
                 &mut hits.tree_age_deadline,
             ),
-            RosterEntry::Terminal(_) => {
-                let left = put_cells(
-                    buffer,
-                    x,
-                    rect.y,
-                    right,
-                    ">_ ",
-                    colors.row.fg(colors.cli_ink[2]),
-                );
-                let space = right.saturating_sub(left);
-                // Share a narrow row; give unused name cells to the workspace.
-                let name_width = display_width(&pane.label);
-                let workspace_width = display_width(&pane.workspace_label);
-                let width = workspace_width
-                    .min((space / 2).max(space.saturating_sub(name_width.saturating_add(1))));
-                let at = right - width;
-                ledger_label(
-                    buffer,
-                    left,
-                    rect.y,
-                    at.saturating_sub(u16::from(width > 0)),
-                    &pane.label,
-                    name_width,
-                    colors.row.add_modifier(Modifier::BOLD),
-                );
-                ledger_label(
-                    buffer,
-                    at,
-                    rect.y,
-                    right,
-                    &pane.workspace_label,
-                    workspace_width,
-                    colors.row.fg(colors.workspace).add_modifier(Modifier::BOLD),
-                );
-                Rect::new(at, rect.y, width, 1)
+            RosterEntry::Terminal(_, detail) => Note {
+                cli: None,
+                name: &pane.label,
+                task: &detail.text,
+                workspace: &pane.workspace_label,
+                status: None,
+                age: None,
+                terminal: Some(detail),
             }
+            .draw(
+                buffer,
+                Rect::new(x, rect.y, right - x, rect.height),
+                colors,
+                config,
+                self.now,
+                &mut hits.tree_age_deadline,
+            ),
             _ => unreachable!(),
         };
         if let Some(bg) = colors.row.bg {

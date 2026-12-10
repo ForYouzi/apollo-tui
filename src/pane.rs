@@ -23,6 +23,7 @@ use crate::events::AppEvent;
 use crate::layout::PaneId;
 use crate::pty::actor::{PtyIoActor, PtyIoActorConfig, PtyIoActorHandle, PtyReadResult};
 use crate::render_signal::RenderSignal;
+use crate::terminal::command::{changed_observation, CommandObservation};
 
 mod agent_detection;
 mod background_agent;
@@ -323,6 +324,28 @@ async fn publish_agent_process_detected_event(
             err = %e,
             "failed to deliver AgentProcessDetected event"
         );
+    }
+}
+
+async fn publish_terminal_command_observation(
+    state_events: &mpsc::Sender<AppEvent>,
+    pane_id: PaneId,
+    observation: CommandObservation,
+    observed_at: std::time::Instant,
+    previous: &mut Option<CommandObservation>,
+) {
+    let Some(observation) = changed_observation(previous, observation) else {
+        return;
+    };
+    if let Err(e) = state_events
+        .send(AppEvent::TerminalCommandObserved {
+            pane_id,
+            observation,
+            observed_at,
+        })
+        .await
+    {
+        warn!(pane = pane_id.raw(), err = %e, "failed to deliver TerminalCommandObserved event");
     }
 }
 
@@ -1124,6 +1147,16 @@ struct ProcessProbeResult {
     /// The process that identified as `agent`, which need not lead its job.
     agent_pid: Option<u32>,
     process_name: Option<String>,
+    command_observation: CommandObservation,
+}
+
+fn command_observation_from_job(job: &crate::platform::ForegroundJob) -> CommandObservation {
+    job.processes
+        .iter()
+        .find(|process| process.pid == job.process_group_id)
+        .map_or(CommandObservation::Unavailable, |process| {
+            CommandObservation::from_process(process.pid, &process.name)
+        })
 }
 
 fn agent_hint_for_foreground_job_members(
@@ -1170,6 +1203,7 @@ fn process_probe_result(
         agent: Some(agent),
         agent_pid: Some(agent_pid),
         process_name: Some(process_name),
+        command_observation: command_observation_from_job(job),
     }
 }
 
@@ -1225,6 +1259,7 @@ fn probe_foreground_process_from_jobs(
             agent: None,
             agent_pid: None,
             process_name: None,
+            command_observation: command_observation_from_job(job),
         };
     }
 
@@ -1234,6 +1269,10 @@ fn probe_foreground_process_from_jobs(
         agent: None,
         agent_pid: None,
         process_name: None,
+        command_observation: leader_job.as_ref().map_or(
+            CommandObservation::Unavailable,
+            command_observation_from_job,
+        ),
     }
 }
 
@@ -1316,6 +1355,7 @@ fn spawn_basic_detection_task(
         let mut last_process_check = std::time::Instant::now();
         let mut last_foreground_pgid = None;
         let mut has_process_probe = false;
+        let mut last_command_observation = None;
         let mut acquisition_started_at = None;
         let mut last_content_change_at = None;
         let mut pending_foreground_shell_clear = false;
@@ -1452,6 +1492,14 @@ fn spawn_basic_detection_task(
                 let had_process_probe = has_process_probe;
                 has_process_probe = true;
                 let probe = probe_foreground_process(pid, foreground_pgid);
+                publish_terminal_command_observation(
+                    &state_events,
+                    pane_id,
+                    probe.command_observation,
+                    now,
+                    &mut last_command_observation,
+                )
+                .await;
                 let process_group_id = probe.process_group_id;
                 let tracked_process_group_id =
                     process_group_for_change_tracking(foreground_pgid, process_group_id);
@@ -3330,6 +3378,7 @@ impl PaneRuntime {
                 let mut last_observation = (Instant::now(), Some(0));
                 let mut last_foreground_pgid = None;
                 let mut has_process_probe = false;
+                let mut last_command_observation = None;
                 let mut acquisition_started_at = None;
                 let mut last_content_change_at = None;
                 let mut pending_foreground_shell_clear = false;
@@ -3517,6 +3566,14 @@ impl PaneRuntime {
                         has_process_probe = true;
                         if pid > 0 {
                             let probe = probe_foreground_process(pid, foreground_pgid);
+                            publish_terminal_command_observation(
+                                &state_events,
+                                pane_id,
+                                probe.command_observation,
+                                now,
+                                &mut last_command_observation,
+                            )
+                            .await;
                             let process_name = probe.process_name;
                             let process_group_id = probe.process_group_id;
                             let tracked_process_group_id = process_group_for_change_tracking(
@@ -6512,6 +6569,151 @@ mod tests {
             argv: None,
             cmdline: None,
         }
+    }
+
+    #[test]
+    fn command_telemetry_uses_wrapper_executable_without_changing_agent_detection() {
+        let mut wrapper = foreground_process(99, "/usr/local/bin/some_wrapper");
+        wrapper.argv0 = Some("misleading-agent-name".to_string());
+        wrapper.argv = Some(vec![
+            "some_wrapper".to_string(),
+            "private-token".to_string(),
+        ]);
+        wrapper.cmdline = Some("some_wrapper --token private-token".to_string());
+        let job = crate::platform::ForegroundJob {
+            process_group_id: 99,
+            processes: vec![wrapper, foreground_process(100, "claude")],
+        };
+
+        let result = probe_foreground_process_from_jobs(42, Some(99), None, || Some(job), |_| None);
+
+        assert_eq!(result.agent, Some(Agent::Claude));
+        assert_eq!(result.agent_pid, Some(100));
+        assert_eq!(
+            result.command_observation,
+            crate::terminal::command::CommandObservation::Running {
+                process_id: 99,
+                executable: "some_wrapper".to_string(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn command_telemetry_event_delivery_suppresses_identical_observations() {
+        let (sender, mut receiver) = mpsc::channel(2);
+        let pane_id = PaneId::from_raw(42);
+        let observed_at = std::time::Instant::now();
+        let observation = crate::terminal::command::CommandObservation::from_process(99, "vim");
+        let mut previous = None;
+        for _ in 0..2 {
+            publish_terminal_command_observation(
+                &sender,
+                pane_id,
+                observation.clone(),
+                observed_at,
+                &mut previous,
+            )
+            .await;
+        }
+        match receiver.try_recv().expect("one command observation") {
+            AppEvent::TerminalCommandObserved {
+                pane_id: observed_pane,
+                observation: observed,
+                observed_at: at,
+            } => {
+                assert_eq!(observed_pane, pane_id);
+                assert_eq!(observed, observation);
+                assert_eq!(at, observed_at);
+            }
+            event => panic!("unexpected event: {event:?}"),
+        }
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn command_telemetry_reuses_leader_fast_path_without_another_query() {
+        let job = crate::platform::ForegroundJob {
+            process_group_id: 99,
+            processes: vec![foreground_process(99, "/usr/bin/vim")],
+        };
+        let result = probe_foreground_process_from_jobs(
+            42,
+            Some(99),
+            Some(job),
+            || panic!("the existing hinted leader fast path must not query the job"),
+            |_| Some(Agent::Claude),
+        );
+        assert_eq!(result.agent, Some(Agent::Claude));
+        assert_eq!(result.process_name.as_deref(), Some("claude"));
+        assert_eq!(
+            result.command_observation,
+            crate::terminal::command::CommandObservation::from_process(99, "vim")
+        );
+    }
+
+    #[test]
+    fn command_telemetry_requires_an_observed_shell_not_a_failed_probe() {
+        for (process_id, name) in [(42, "-zsh"), (99, "bash")] {
+            let job = crate::platform::ForegroundJob {
+                process_group_id: process_id,
+                processes: vec![foreground_process(process_id, name)],
+            };
+            let result = probe_foreground_process_from_jobs(
+                42,
+                Some(process_id),
+                None,
+                || Some(job),
+                |_| None,
+            );
+            assert_eq!(
+                result.command_observation,
+                crate::terminal::command::CommandObservation::Shell
+            );
+        }
+        let missing = probe_foreground_process_from_jobs(42, Some(42), None, || None, |_| None);
+        assert_eq!(
+            missing.command_observation,
+            crate::terminal::command::CommandObservation::Unavailable
+        );
+        let missing_leader = crate::platform::ForegroundJob {
+            process_group_id: 99,
+            processes: vec![foreground_process(100, "bash")],
+        };
+        let missing = probe_foreground_process_from_jobs(
+            42,
+            Some(99),
+            None,
+            || Some(missing_leader),
+            |_| None,
+        );
+        assert_eq!(
+            missing.command_observation,
+            crate::terminal::command::CommandObservation::Unavailable
+        );
+    }
+
+    #[test]
+    fn command_telemetry_keeps_a_successful_leader_observation_when_full_job_is_missing() {
+        let job = crate::platform::ForegroundJob {
+            process_group_id: 99,
+            processes: vec![foreground_process(99, "sleep")],
+        };
+        let queries = Cell::new(0);
+        let result = probe_foreground_process_from_jobs(
+            42,
+            Some(99),
+            Some(job),
+            || {
+                queries.set(queries.get() + 1);
+                None
+            },
+            |_| None,
+        );
+        assert_eq!(queries.get(), 1);
+        assert_eq!(
+            result.command_observation,
+            crate::terminal::command::CommandObservation::from_process(99, "sleep")
+        );
     }
 
     #[test]

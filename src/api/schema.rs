@@ -5,6 +5,7 @@ pub mod commands;
 pub mod common;
 pub mod events;
 pub mod integrations;
+pub mod mailbox;
 pub(crate) mod operations;
 pub mod panes;
 pub mod plugins;
@@ -20,6 +21,7 @@ pub use commands::*;
 pub use common::*;
 pub use events::*;
 pub use integrations::*;
+pub use mailbox::*;
 pub use panes::*;
 pub use plugins::*;
 pub use response::*;
@@ -149,6 +151,19 @@ operations::define_operations! {
     PluginPaneOpen(PluginPaneOpenParams) => "plugin.pane.open", true, false;
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
+    AgentListScoped(AgentListScopedParams) => "agent.list_scoped", false, false;
+    AgentResolve(AgentTarget) => "agent.resolve", false, false;
+    AgentValidate(AgentValidateParams) => "agent.validate", false, false;
+    AgentReportSessionName(AgentReportSessionNameParams) => "agent.report_session_name", true, false;
+    TeamCreate(TeamTarget) => "team.create", false, false;
+    TeamMembers(TeamTarget) => "team.members", false, false;
+    TeamEnroll(TeamEnroll) => "team.enroll", false, false;
+    TeamRevoke(TeamRevoke) => "team.revoke", false, false;
+    TeamDelete(TeamTarget) => "team.delete", false, false;
+    TeamSendLookup(TeamSendLookup) => "team.send.lookup", false, false;
+    TeamSend(TeamSend) => "team.send", false, false;
+    TeamPoll(TeamPoll) => "team.poll", false, false;
+    TeamAck(TeamAck) => "team.ack", false, false;
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ cargo nextest run --locked --features apollo
 cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 ```
 
-托管 CI 中，`check` 任务在 Intel macOS 和 Windows 上限时 45 分钟，在 Linux 上限时 15 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。
+托管 CI 中，`check` 任务在 Intel macOS 和 Windows 上限时 45 分钟，在 Linux 上限时 15 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。两个 Windows 任务都会安装固定版本 `6.0.0.20250209` 的 Chocolatey `unzip`，并在安装 Rust 工具前通过 Bash 验证它。
 
 在 Unix 上，`just check` 包含 Windows 交叉检查。通过 `LIBGHOSTTY_VT_WINDOWS_LIBC` 使用已有 SDK，或在许可证持有人同意后运行 `just setup-windows-cross`。不得擅自接受许可证或安装共享工具链。交叉编译不能代替原生运行测试。每台机器同时只运行一个大型 Cargo 检查，并避免并行工作树覆盖相同的目标二进制文件。
 
@@ -32,7 +32,9 @@ cargo build --release --locked --features apollo --bin apollo --bin apollo-serve
 
 每个拉取请求都必须关联议题。完全解决议题时使用 `Fixes #123` 或 `Closes #123`；部分完成或相关工作使用 `Refs #123`。修复 PR 合并后即可关闭已完成的议题，无需等待版本发布。未完成的议题保持开放。版本发布单独跟踪；议题关闭不代表版本已经发布。
 
-从最新的 `origin/master` 开始；并行工作使用独立工作树。不要混入无关改动，并说明依赖关系。提交标题使用小写 conventional 格式，不使用 emoji 或 AI 联名署名行。提交前先提出标题，正文中包含 `refs #123`。只推送经过审查的任务分支。
+从最新的 `origin/master` 开始；并行工作使用独立工作树。不要混入无关改动，并说明依赖关系。提交标题使用小写 conventional 格式，不使用 emoji 或 AI 联名署名行。提交前先提出标题，正文中包含 `refs #123`。检查差异的范围和敏感信息后，只推送任务分支。
+
+获准推送和创建 PR 后，先检查差异的范围和敏感信息，再推送内容完整相关的任务提交，并尽早创建关联议题的草稿 PR。托管 CI 可与本地验证和审查并行。列出待完成的检查，在本地验证和审查完成前保持草稿状态。不要宣称未完成的工作已经完成。最终审查、精确提交的 CI、合并和发布门禁全部保留。
 
 PR 应包含范围、议题、实际命令、结果和剩余限制，并设置里程碑和标签。及时更新议题，区分本地测试与托管 CI。草稿可以请求审查，但不代表发布批准。指南修改也要经过 PR。
 

@@ -49,7 +49,7 @@ fn async_palette_continuations_respect_intervening_input_and_new_dialogs() {
         ("split vertical", Some("endpoint_cancelled")),
     ] {
         for destination in ["pane", "rename", "confirm", "timely"] {
-            let mut shell = state(&Config::default(), two_tabs());
+            let mut shell = state(&legacy_shell_config(), two_tabs());
             shell.config.confirm_close = true;
             search(&mut shell, command);
             let out = shell.handle_input_bytes(b"\r");
@@ -213,7 +213,7 @@ fn disabled_commands_show_the_concrete_reason_before_and_after_enter() {
         if setup == "ambiguous" {
             s.commands.push(s.commands[0].clone());
         }
-        let mut shell = state(&Config::default(), s);
+        let mut shell = state(&legacy_shell_config(), s);
         if setup == "max" {
             shell.sidebar_width = shell.config.sidebar_max_width;
         }
@@ -289,7 +289,7 @@ fn disabled_commands_show_the_concrete_reason_before_and_after_enter() {
 #[test]
 fn help_index_keys_do_not_claim_the_opener_and_remaining_keys_focus_the_shown_tab() {
     let config =
-        crate::config::config_with_apollo_for_test("[apollo.ui]\ncommand_palette_key='prefix+1'");
+        legacy_shell_config_with("[apollo.ui]\ncommand_palette_key='prefix+1'");
     let mut shell = state(&config, two_tabs());
     shell.handle_input_bytes(b"\x02?/switch tab");
     let rows = draw(&mut shell);
@@ -316,7 +316,7 @@ fn help_index_keys_do_not_claim_the_opener_and_remaining_keys_focus_the_shown_ta
 #[test]
 fn palette_escape_restores_origin_and_navigation_stops_at_presented_edges() {
     for copying in [false, true] {
-        let mut shell = state(&Config::default(), snapshot());
+        let mut shell = state(&legacy_shell_config(), snapshot());
         if copying {
             let mut pane = surface();
             pane.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
@@ -394,7 +394,7 @@ fn palette_escape_restores_origin_and_navigation_stops_at_presented_edges() {
 #[test]
 fn disabling_or_moving_the_opener_restores_previous_tab_without_stealing_occupied_arrow() {
     for key in ["", "prefix+f12"] {
-        let config = crate::config::config_with_apollo_for_test(&format!(
+        let config = legacy_shell_config_with(&format!(
             "[apollo.ui]\ncommand_palette_key={key:?}\n[keys]\nsettings='prefix+left'"
         ));
         let mut shell = state(&config, two_tabs());
@@ -421,7 +421,7 @@ fn cancelled_prompts_and_unavailable_targets_never_create_a_recent() {
         ("rename workspace", "rename_workspace", "target"),
         ("rename workspace", "rename_workspace", "unsupported"),
     ] {
-        let mut shell = state(&Config::default(), snapshot());
+        let mut shell = state(&legacy_shell_config(), snapshot());
         shell.config.confirm_close = true;
         search(&mut shell, command);
         let enter = shell.handle_input_bytes(b"\r");
@@ -463,10 +463,9 @@ fn cancelled_prompts_and_unavailable_targets_never_create_a_recent() {
 
 #[test]
 fn custom_recents_contain_only_manifest_identity_and_appear_after_server_success() {
-    let config: Config = toml::from_str(
+    let config: Config = legacy_shell_config_with(
         "[[keys.command]]\nkey='prefix+f12'\ntype='shell'\ncommand='private config text'",
-    )
-    .unwrap();
+    );
     let root = std::env::temp_dir().join(format!("palette-custom-recents-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     let mut shell = ClientShellState::new(
@@ -511,7 +510,7 @@ fn custom_recents_contain_only_manifest_identity_and_appear_after_server_success
 #[test]
 fn wrong_boot_or_generation_never_grants_a_late_confirmation_or_takes_pane_input() {
     for change in ["wrong boot", "new generation"] {
-        let mut shell = state(&Config::default(), two_tabs());
+        let mut shell = state(&legacy_shell_config(), two_tabs());
         shell.config.confirm_close = true;
         search(&mut shell, "close tab");
         let out = shell.handle_input_bytes(b"\r");
@@ -555,10 +554,9 @@ fn wrong_boot_or_generation_never_grants_a_late_confirmation_or_takes_pane_input
 
 #[test]
 fn apollo_fallback_resolution_rejects_duplicate_opaque_id_even_if_only_one_shortcut_matches() {
-    let config: Config = toml::from_str(
+    let config: Config = legacy_shell_config_with(
         "[[keys.command]]\nkey='prefix+f12'\ncommand='private local definition'\ntype='shell'",
-    )
-    .unwrap();
+    );
     let keymap = config.keybinds();
     let mut snap = snapshot();
     for key in ["prefix+f12", "prefix+f11"] {
@@ -594,7 +592,7 @@ fn a_completed_palette_worktree_request_cannot_dismiss_a_newer_rename_editor() {
         label: "repo".into(),
         is_linked_worktree: true,
     });
-    let mut shell = state(&Config::default(), snap);
+    let mut shell = state(&legacy_shell_config(), snap);
     search(&mut shell, "delete worktree checkout");
     let prepare = shell.handle_input_bytes(b"\r");
     let [ClientShellAction::Endpoint { request, .. }] = prepare.actions.as_slice() else {
@@ -634,7 +632,7 @@ fn a_completed_palette_worktree_request_cannot_dismiss_a_newer_rename_editor() {
 
 #[test]
 fn a_refused_deferred_focus_does_not_replace_the_current_prompt() {
-    let mut shell = state(&Config::default(), snapshot());
+    let mut shell = state(&legacy_shell_config(), snapshot());
     shell.set_endpoint_methods(Some(vec![]));
     shell.handle_input_bytes(b"\x02Wmy draft");
     let stamp = NavigatorStamp {

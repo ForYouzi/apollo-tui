@@ -7,6 +7,86 @@ use crate::protocol::{
 use crossterm::event::MouseEvent;
 mod text_editing;
 
+/// Stable explicit settings for interaction/geometry regressions written before
+/// the managed defaults. Fresh-default behavior has dedicated shipped_defaults tests.
+const LEGACY_SHELL_SETTINGS: &str = r#"
+onboarding = true
+[theme]
+name = "catppuccin"
+[ui]
+sidebar_start_collapsed = false
+sidebar_collapsed_mode = "compact"
+prompt_new_tab_name = true
+pane_outer_borders = true
+pane_gaps = true
+tab_bar_position = "top"
+tab_bar_right = []
+[keys]
+prefix = "ctrl+b"
+settings = "prefix+s"
+rename_workspace = "prefix+shift+w"
+workspace_picker = "prefix+w"
+detach = "prefix+q"
+reload_config = "prefix+shift+r"
+open_notification_target = "prefix+o"
+rename_tab = "prefix+shift+t"
+previous_tab = "prefix+p"
+next_tab = "prefix+n"
+close_tab = "prefix+shift+x"
+copy_mode = "prefix+["
+swap_pane_left = "prefix+shift+h"
+swap_pane_down = "prefix+shift+j"
+swap_pane_up = "prefix+shift+k"
+swap_pane_right = "prefix+shift+l"
+cycle_pane_next = "prefix+tab"
+last_pane = []
+split_vertical = "prefix+v"
+resize_mode = "prefix+r"
+resize_pane_left = []
+resize_pane_down = []
+resize_pane_up = []
+resize_pane_right = []
+"#;
+
+pub(super) fn legacy_shell_config() -> Config {
+    legacy_shell_config_with("")
+}
+
+pub(super) fn legacy_shell_config_with(overrides: &str) -> Config {
+    fn merge(base: &mut toml::Value, extra: toml::Value) {
+        if let (Some(base), Some(extra)) = (base.as_table_mut(), extra.as_table()) {
+            for (key, value) in extra {
+                if let Some(previous) = base.get_mut(key) { merge(previous, value.clone()); }
+                else { base.insert(key.clone(), value.clone()); }
+            }
+        } else { *base = extra; }
+    }
+    let mut document: toml::Value = toml::from_str(LEGACY_SHELL_SETTINGS).unwrap();
+    let extra: toml::Value = toml::from_str(overrides).unwrap();
+    merge(&mut document, extra.clone());
+    let mut config = crate::config::config_with_apollo_for_test(&toml::to_string(&document).unwrap());
+    // Reset new client presentation defaults, then preserve explicit test overrides below.
+    let explicit_ui = config.apollo.ui.clone();
+    config.apollo.ui.host_hyperlinks = crate::config::HostHyperlinksConfig::WithoutMouseCapture;
+    config.apollo.ui.link_detect = crate::config::LinkDetectConfig::Off;
+    config.apollo.ui.host_cwd = crate::config::HostCwdConfig::Off;
+    config.apollo.ui.tab_label = None;
+    config.apollo.ui.tab_caps = None;
+    config.apollo.ui.tab_bar_new_tab_button = true;
+    config.apollo.ui.tab_icons.clear();
+    config.apollo.ui.tab_bar_left.clear();
+    config.apollo.ui.tab_bar_right = None;
+    config.apollo.ui.tab_style.active = Default::default();
+    config.apollo.ui.tab_style.inactive = Default::default();
+    config.apollo.ui.tab_style.activity = Default::default();
+    config.apollo.ui.tab_style.bell = Default::default();
+    if let Some(ui) = extra.get("apollo").and_then(|v| v.get("ui")).and_then(toml::Value::as_table) {
+        macro_rules! keep { ($($field:ident),*) => { $(if ui.contains_key(stringify!($field)) { config.apollo.ui.$field = explicit_ui.$field.clone(); })* }; }
+        keep!(host_hyperlinks, link_detect, host_cwd, tab_label, tab_caps, tab_bar_new_tab_button, tab_icons, tab_bar_left, tab_bar_right, tab_style);
+    }
+    config
+}
+
 /// The apollo config dot-configs install.sh generates (`apollo_tui_generate`).
 pub(super) const DOT_CONFIGS_APOLLO: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

@@ -65,6 +65,18 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::Rename(v) => render_rename_overlay(b, v, p),
         ClientShellOverlay::ConfirmClose(v) => render_confirm_close_overlay(b, v, p),
         ClientShellOverlay::Help(v) => render_help_overlay(b, v, config, p),
+        ClientShellOverlay::Inspection(v) => {
+            use ratatui::widgets::{Paragraph, Wrap, Widget};
+            let outer = popup(b.area, 100, 24)?;
+            let inner = panel(b, outer, p.accent, p.panel_bg)?;
+            Paragraph::new(v.lines.join("\n"))
+                .style(Style::default().fg(p.text).bg(p.panel_bg))
+                .wrap(Wrap { trim: false }).scroll((v.scroll, 0))
+                .render(Rect::new(inner.x, inner.y, inner.width, inner.height.saturating_sub(1)), b);
+            put_text(b, inner.x, inner.bottom().saturating_sub(1), inner.width,
+                "↑/↓ scroll · Esc close · snapshot only", Style::default().fg(p.subtext0));
+            Some(OverlayRender { area: outer, ..Default::default() })
+        }
         ClientShellOverlay::Navigator(v) => {
             render_navigator_overlay(b, v, endpoints, active_endpoint_id, p)
         }

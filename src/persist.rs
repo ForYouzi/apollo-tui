@@ -10,12 +10,15 @@ mod restore;
 mod snapshot;
 mod writer;
 
-pub use self::io::{clear_history, load, load_history};
+pub(crate) use self::io::load_with_provenance;
+pub use self::io::{clear_history, load_history};
+#[cfg(test)]
+pub use self::io::load;
 #[cfg(test)]
 pub use self::restore::restore;
-pub(crate) use self::restore::{restore_with_detached, restored_worktree_space_membership};
 #[cfg(unix)]
 pub(crate) use self::restore::{handoff_pane_aliases_with_detached, restore_handoff_with_detached};
+pub(crate) use self::restore::{restore_with_detached, restored_worktree_space_membership};
 #[cfg(test)]
 pub use self::snapshot::capture;
 pub(crate) use self::snapshot::{capture_history_with_detached, capture_with_detached};

@@ -310,7 +310,7 @@ pub fn validated_sidebar_bounds(min: u16, max: u16) -> Option<(u16, u16)> {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub onboarding: Option<bool>,
@@ -332,6 +332,26 @@ pub struct Config {
     pub apollo: ApolloConfig,
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            onboarding: Some(false),
+            theme: ThemeConfig::default(),
+            terminal: TerminalConfig::default(),
+            session: SessionConfig::default(),
+            server: ServerConfig::default(),
+            update: UpdateConfig::default(),
+            keys: KeysConfig::default(),
+            ui: UiConfig::default(),
+            worktrees: WorktreesConfig::default(),
+            advanced: AdvancedConfig::default(),
+            experimental: ExperimentalConfig::default(),
+            remote: RemoteConfig::default(),
+            apollo: ApolloConfig::default(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct LoadedConfig {
     pub config: Config,
@@ -346,7 +366,7 @@ pub struct KeysConfig {
     pub prefix: BindingConfig,
     /// Open keybinding help. Default: "prefix+?"
     pub help: BindingConfig,
-    /// Open settings. Default: "prefix+s"
+    /// Open settings. Default: "prefix+shift+s"
     pub settings: BindingConfig,
     /// Create a new workspace. Default: "prefix+shift+n"
     pub new_workspace: BindingConfig,
@@ -356,11 +376,11 @@ pub struct KeysConfig {
     pub open_worktree: BindingConfig,
     /// Delete the selected managed worktree checkout after confirmation. Unset by default.
     pub remove_worktree: BindingConfig,
-    /// Rename the selected workspace. Default: "prefix+shift+w"
+    /// Rename the selected workspace. Default: "prefix+$" or "prefix+shift+w"
     pub rename_workspace: BindingConfig,
     /// Close the selected workspace. Default: "prefix+shift+d"
     pub close_workspace: BindingConfig,
-    /// Open the workspace navigation surface. Default: "prefix+w"
+    /// Open the workspace navigation surface. Default: "prefix+w" or "prefix+s"
     pub workspace_picker: BindingConfig,
     /// Open the session navigator. Default: "prefix+g"
     pub goto: BindingConfig,
@@ -376,19 +396,19 @@ pub struct KeysConfig {
     pub navigate_pane_up: BindingConfig,
     /// Focus the pane to the right in navigate mode. Default: "l". Right arrow is always an alias.
     pub navigate_pane_right: BindingConfig,
-    /// Detach the current client from its Apollo server. Default: "prefix+q".
+    /// Detach the current client from its Apollo server. Default: "prefix+d".
     pub detach: BindingConfig,
-    /// Reload config.toml in the running app/server. Default: "prefix+shift+r".
+    /// Reload config.toml in the running app/server. Default: "prefix+r".
     pub reload_config: BindingConfig,
-    /// Focus the currently visible notification target. Default: "prefix+o".
+    /// Focus the currently visible notification target. Default: "prefix+shift+o".
     pub open_notification_target: BindingConfig,
     /// Select the previous workspace. Unset by default.
     pub previous_workspace: BindingConfig,
     /// Select the next workspace. Unset by default.
     pub next_workspace: BindingConfig,
-    /// Focus the previous agent shown in the agent panel. Unset by default.
+    /// Focus the previous agent shown in the agent panel. Default: "prefix+up".
     pub previous_agent: BindingConfig,
-    /// Focus the next agent shown in the agent panel. Unset by default.
+    /// Focus the next agent shown in the agent panel. Default: "prefix+down".
     pub next_agent: BindingConfig,
     /// Focus an agent by index 1-9. Unset by default.
     pub focus_agent: BindingConfig,
@@ -396,11 +416,11 @@ pub struct KeysConfig {
     pub remote_image_paste: String,
     /// Create a new tab in the active workspace. Default: "prefix+c"
     pub new_tab: BindingConfig,
-    /// Rename the active tab. Default: "prefix+shift+t".
+    /// Rename the active tab. Default: "prefix+n" or "prefix+,".
     pub rename_tab: BindingConfig,
-    /// Select the previous tab. Default: "prefix+p".
+    /// Select the previous tab. Default: "prefix+left".
     pub previous_tab: BindingConfig,
-    /// Select the next tab. Default: "prefix+n".
+    /// Select the next tab. Default: "prefix+right".
     pub next_tab: BindingConfig,
     /// Move the active tab one position toward the front. Unset by default.
     pub move_tab_previous: BindingConfig,
@@ -410,14 +430,14 @@ pub struct KeysConfig {
     pub switch_tab: BindingConfig,
     /// Switch to workspace 1-9 from prefix mode. Unset by default.
     pub switch_workspace: BindingConfig,
-    /// Close the active tab. Default: "prefix+shift+x".
+    /// Close the active tab. Default: "prefix+&" or "prefix+shift+x".
     pub close_tab: BindingConfig,
     /// Rename the focused pane. Default: "prefix+shift+p".
     pub rename_pane: BindingConfig,
     /// Open the focused pane scrollback in $EDITOR. Default: "prefix+e".
     pub edit_scrollback: BindingConfig,
     pub clear_pane: BindingConfig,
-    /// Enter keyboard copy mode for the focused pane. Default: "prefix+[".
+    /// Enter keyboard copy mode for the focused pane. Default: "prefix+v" or "prefix+[".
     pub copy_mode: BindingConfig,
     /// Focus the pane to the left. Default: "prefix+h".
     pub focus_pane_left: BindingConfig,
@@ -427,21 +447,21 @@ pub struct KeysConfig {
     pub focus_pane_up: BindingConfig,
     /// Focus the pane to the right. Default: "prefix+l".
     pub focus_pane_right: BindingConfig,
-    /// Swap the focused pane with the pane to the left. Default: "prefix+shift+h".
+    /// Swap the focused pane with the pane to the left. Default: "prefix+alt+h".
     pub swap_pane_left: BindingConfig,
-    /// Swap the focused pane with the pane below. Default: "prefix+shift+j".
+    /// Swap the focused pane with the pane below. Default: "prefix+alt+j".
     pub swap_pane_down: BindingConfig,
-    /// Swap the focused pane with the pane above. Default: "prefix+shift+k".
+    /// Swap the focused pane with the pane above. Default: "prefix+alt+k".
     pub swap_pane_up: BindingConfig,
-    /// Swap the focused pane with the pane to the right. Default: "prefix+shift+l".
+    /// Swap the focused pane with the pane to the right. Default: "prefix+alt+l".
     pub swap_pane_right: BindingConfig,
-    /// Cycle to the next pane. Default: "prefix+tab".
+    /// Cycle to the next pane. Default: "prefix+o".
     pub cycle_pane_next: BindingConfig,
     /// Cycle to the previous pane. Default: "prefix+shift+tab".
     pub cycle_pane_previous: BindingConfig,
-    /// Focus the last focused pane across workspaces and tabs. Unset by default.
+    /// Focus the last focused pane across workspaces and tabs. Default: "prefix+tab" or "prefix+;".
     pub last_pane: BindingConfig,
-    /// Split pane vertically (side by side). Default: "prefix+v"
+    /// Split pane vertically (side by side). Default: "prefix+|"
     pub split_vertical: BindingConfig,
     /// Split pane horizontally (stacked). Default: "prefix+minus"
     pub split_horizontal: BindingConfig,
@@ -450,15 +470,15 @@ pub struct KeysConfig {
     /// Toggle zoom for the focused pane. Default: "prefix+z"
     #[serde(alias = "fullscreen")]
     pub zoom: BindingConfig,
-    /// Enter resize mode. Default: "prefix+r"
+    /// Enter resize mode. Default: "prefix+shift+r"
     pub resize_mode: BindingConfig,
-    /// Resize the focused pane toward the left. Unset by default.
+    /// Resize the focused pane toward the left. Default: "prefix+H".
     pub resize_pane_left: BindingConfig,
-    /// Resize the focused pane downward. Unset by default.
+    /// Resize the focused pane downward. Default: "prefix+J".
     pub resize_pane_down: BindingConfig,
-    /// Resize the focused pane upward. Unset by default.
+    /// Resize the focused pane upward. Default: "prefix+K".
     pub resize_pane_up: BindingConfig,
-    /// Resize the focused pane toward the right. Unset by default.
+    /// Resize the focused pane toward the right. Default: "prefix+L".
     pub resize_pane_right: BindingConfig,
     /// Toggle sidebar collapse. Default: "prefix+b"
     pub toggle_sidebar: BindingConfig,
@@ -949,9 +969,9 @@ pub struct UiConfig {
     pub sidebar_min_width: u16,
     /// Maximum expanded sidebar width: 48 in Apollo, 36 in apollo.
     pub sidebar_max_width: u16,
-    /// Start with the sidebar collapsed. Default: false.
+    /// Start with the sidebar collapsed. Default: true.
     pub sidebar_start_collapsed: bool,
-    /// Collapsed sidebar presentation. Default: compact.
+    /// Collapsed sidebar presentation. Default: hidden.
     pub sidebar_collapsed_mode: SidebarCollapsedModeConfig,
     /// Terminal width at or below which Apollo uses the mobile single-column layout. Default: 64.
     pub mobile_width_threshold: u16,
@@ -969,7 +989,7 @@ pub struct UiConfig {
     pub mouse_scroll_lines: Option<NonZeroUsize>,
     /// Ask for confirmation before closing a workspace. Default: true.
     pub confirm_close: bool,
-    /// Ask for a tab name before creating a new tab. Default: true.
+    /// Ask for a tab name before creating a new tab. Default: false.
     pub prompt_new_tab_name: bool,
     /// Ask for a workspace name before interactive creation. Default: false.
     pub prompt_new_workspace_name: bool,
@@ -979,19 +999,19 @@ pub struct UiConfig {
     /// disables them. Legacy booleans map true to auto and false to off.
     /// Default: auto.
     pub pane_borders: PaneBordersConfig,
-    /// Draw borders along the outside edge of the pane area. Default: true.
+    /// Draw borders along the outside edge of the pane area. Default: false.
     pub pane_outer_borders: bool,
     /// Draw interactive scrollbars beside terminal panes. Default: true.
     pub pane_scrollbars: bool,
-    /// Keep split panes visually separated instead of sharing divider borders. Default: true.
+    /// Keep split panes visually separated instead of sharing divider borders. Default: false.
     pub pane_gaps: bool,
     /// Show agent labels in split pane borders when no manual pane label is set. Default: false.
     pub show_agent_labels_on_pane_borders: bool,
     /// Hide the tab row when the workspace has one tab. Default: false.
     pub hide_tab_bar_when_single_tab: bool,
-    /// Desktop tab row placement. Default: top.
+    /// Desktop tab row placement. Default: bottom.
     pub tab_bar_position: TabBarPositionConfig,
-    /// Ordered entries shown at the right edge of the desktop tab row. Empty by default.
+    /// Ordered entries shown at the right edge of the desktop tab row. Default: zoom and clock.
     pub tab_bar_right: Vec<TabBarRightEntryConfig>,
     /// Text inserted between visible right-side tab bar entries. Default: one space.
     pub tab_bar_right_separator: String,
@@ -1127,16 +1147,16 @@ pub struct ExperimentalConfig {
 impl Default for KeysConfig {
     fn default() -> Self {
         Self {
-            prefix: BindingConfig::one("ctrl+b"),
+            prefix: BindingConfig::one("ctrl+q"),
             help: BindingConfig::one("prefix+?"),
-            settings: BindingConfig::one("prefix+s"),
+            settings: BindingConfig::one("prefix+shift+s"),
             new_workspace: BindingConfig::one("prefix+shift+n"),
             new_worktree: BindingConfig::one("prefix+shift+g"),
             open_worktree: BindingConfig::empty(),
             remove_worktree: BindingConfig::empty(),
-            rename_workspace: BindingConfig::one("prefix+shift+w"),
+            rename_workspace: BindingConfig::Many(vec!["prefix+$".into(), "prefix+shift+w".into()]),
             close_workspace: BindingConfig::one("prefix+shift+d"),
-            workspace_picker: BindingConfig::one("prefix+w"),
+            workspace_picker: BindingConfig::Many(vec!["prefix+w".into(), "prefix+s".into()]),
             goto: BindingConfig::one("prefix+g"),
             navigate_workspace_up: BindingConfig::one("up"),
             navigate_workspace_down: BindingConfig::one("down"),
@@ -1144,9 +1164,9 @@ impl Default for KeysConfig {
             navigate_pane_down: BindingConfig::one("j"),
             navigate_pane_up: BindingConfig::one("k"),
             navigate_pane_right: BindingConfig::one("l"),
-            detach: BindingConfig::one("prefix+q"),
-            reload_config: BindingConfig::one("prefix+shift+r"),
-            open_notification_target: BindingConfig::one("prefix+o"),
+            detach: BindingConfig::one("prefix+d"),
+            reload_config: BindingConfig::one("prefix+r"),
+            open_notification_target: BindingConfig::one("prefix+shift+o"),
             previous_workspace: BindingConfig::empty(),
             next_workspace: BindingConfig::empty(),
             previous_agent: BindingConfig::one("prefix+up"),
@@ -1154,38 +1174,38 @@ impl Default for KeysConfig {
             focus_agent: BindingConfig::empty(),
             remote_image_paste: "ctrl+v".into(),
             new_tab: BindingConfig::one("prefix+c"),
-            rename_tab: BindingConfig::one("prefix+shift+t"),
-            previous_tab: BindingConfig::one("prefix+p"),
-            next_tab: BindingConfig::one("prefix+n"),
+            rename_tab: BindingConfig::Many(vec!["prefix+n".into(), "prefix+,".into()]),
+            previous_tab: BindingConfig::one("prefix+left"),
+            next_tab: BindingConfig::one("prefix+right"),
             move_tab_previous: BindingConfig::empty(),
             move_tab_next: BindingConfig::empty(),
             switch_tab: BindingConfig::one("prefix+1..9"),
             switch_workspace: BindingConfig::empty(),
-            close_tab: BindingConfig::one("prefix+shift+x"),
+            close_tab: BindingConfig::Many(vec!["prefix+&".into(), "prefix+shift+x".into()]),
             rename_pane: BindingConfig::one("prefix+shift+p"),
             edit_scrollback: BindingConfig::one("prefix+e"),
             clear_pane: BindingConfig::default(),
-            copy_mode: BindingConfig::one("prefix+["),
+            copy_mode: BindingConfig::Many(vec!["prefix+v".into(), "prefix+[".into()]),
             focus_pane_left: BindingConfig::one("prefix+h"),
             focus_pane_down: BindingConfig::one("prefix+j"),
             focus_pane_up: BindingConfig::one("prefix+k"),
             focus_pane_right: BindingConfig::one("prefix+l"),
-            swap_pane_left: BindingConfig::one("prefix+shift+h"),
-            swap_pane_down: BindingConfig::one("prefix+shift+j"),
-            swap_pane_up: BindingConfig::one("prefix+shift+k"),
-            swap_pane_right: BindingConfig::one("prefix+shift+l"),
-            cycle_pane_next: BindingConfig::one("prefix+tab"),
+            swap_pane_left: BindingConfig::one("prefix+alt+h"),
+            swap_pane_down: BindingConfig::one("prefix+alt+j"),
+            swap_pane_up: BindingConfig::one("prefix+alt+k"),
+            swap_pane_right: BindingConfig::one("prefix+alt+l"),
+            cycle_pane_next: BindingConfig::one("prefix+o"),
             cycle_pane_previous: BindingConfig::one("prefix+shift+tab"),
-            last_pane: BindingConfig::empty(),
-            split_vertical: BindingConfig::one("prefix+v"),
+            last_pane: BindingConfig::Many(vec!["prefix+tab".into(), "prefix+;".into()]),
+            split_vertical: BindingConfig::one("prefix+|"),
             split_horizontal: BindingConfig::one("prefix+minus"),
             close_pane: BindingConfig::one("prefix+x"),
             zoom: BindingConfig::one("prefix+z"),
-            resize_mode: BindingConfig::one("prefix+r"),
-            resize_pane_left: BindingConfig::empty(),
-            resize_pane_down: BindingConfig::empty(),
-            resize_pane_up: BindingConfig::empty(),
-            resize_pane_right: BindingConfig::empty(),
+            resize_mode: BindingConfig::one("prefix+shift+r"),
+            resize_pane_left: BindingConfig::one("prefix+H"),
+            resize_pane_down: BindingConfig::one("prefix+J"),
+            resize_pane_up: BindingConfig::one("prefix+K"),
+            resize_pane_right: BindingConfig::one("prefix+L"),
             toggle_sidebar: BindingConfig::one("prefix+b"),
             indexed: IndexedKeysConfig::default(),
             command: Vec::new(),
@@ -1208,8 +1228,8 @@ impl Default for UiConfig {
             sidebar_width: if crate::brand::IS_APOLLO { 40 } else { 26 },
             sidebar_min_width: 18,
             sidebar_max_width: if crate::brand::IS_APOLLO { 48 } else { 36 },
-            sidebar_start_collapsed: false,
-            sidebar_collapsed_mode: SidebarCollapsedModeConfig::Compact,
+            sidebar_start_collapsed: true,
+            sidebar_collapsed_mode: SidebarCollapsedModeConfig::Hidden,
             mobile_width_threshold: DEFAULT_MOBILE_WIDTH_THRESHOLD,
             mouse_capture: true,
             copy_on_select: true,
@@ -1218,16 +1238,21 @@ impl Default for UiConfig {
             redraw_on_focus_gained: true,
             mouse_scroll_lines: None,
             confirm_close: true,
-            prompt_new_tab_name: true,
+            prompt_new_tab_name: false,
             prompt_new_workspace_name: false,
             pane_borders: PaneBordersConfig::Auto,
-            pane_outer_borders: true,
+            pane_outer_borders: false,
             pane_scrollbars: true,
-            pane_gaps: true,
+            pane_gaps: false,
             show_agent_labels_on_pane_borders: false,
             hide_tab_bar_when_single_tab: false,
-            tab_bar_position: TabBarPositionConfig::Top,
-            tab_bar_right: Vec::new(),
+            tab_bar_position: TabBarPositionConfig::Bottom,
+            tab_bar_right: vec![
+                TabBarRightEntryConfig::Zoom,
+                TabBarRightEntryConfig::Datetime {
+                    format: "%H:%M".into(),
+                },
+            ],
             tab_bar_right_separator: " ".into(),
             window_title: super::window_title::default_window_title(),
             agent_panel_sort: AgentPanelSortConfig::Spaces,
@@ -1530,16 +1555,24 @@ status_indicators = "symbols"
     fn pane_appearance_defaults_and_parse() {
         let default_config = Config::default();
         assert_eq!(default_config.ui.pane_borders, PaneBordersConfig::Auto);
-        assert!(default_config.ui.pane_outer_borders);
+        assert!(!default_config.ui.pane_outer_borders);
         assert!(default_config.ui.pane_scrollbars);
-        assert!(default_config.ui.pane_gaps);
+        assert!(!default_config.ui.pane_gaps);
         assert!(!default_config.ui.show_agent_labels_on_pane_borders);
         assert!(!default_config.ui.hide_tab_bar_when_single_tab);
         assert_eq!(
             default_config.ui.tab_bar_position,
-            TabBarPositionConfig::Top
+            TabBarPositionConfig::Bottom
         );
-        assert!(default_config.ui.tab_bar_right.is_empty());
+        assert_eq!(
+            default_config.ui.tab_bar_right,
+            vec![
+                TabBarRightEntryConfig::Zoom,
+                TabBarRightEntryConfig::Datetime {
+                    format: "%H:%M".into()
+                }
+            ]
+        );
         assert_eq!(default_config.ui.tab_bar_right_separator, " ");
 
         let toml = r#"
@@ -1590,16 +1623,16 @@ directory = "~/Projects/apollo-worktrees"
     }
 
     #[test]
-    fn prompt_new_tab_name_defaults_on_and_parses() {
+    fn prompt_new_tab_name_defaults_off_and_parses() {
         let default_config = Config::default();
-        assert!(default_config.ui.prompt_new_tab_name);
+        assert!(!default_config.ui.prompt_new_tab_name);
 
         let toml = r#"
 [ui]
-prompt_new_tab_name = false
+prompt_new_tab_name = true
 "#;
         let config: Config = toml::from_str(toml).unwrap();
-        assert!(!config.ui.prompt_new_tab_name);
+        assert!(config.ui.prompt_new_tab_name);
     }
 
     #[test]
@@ -1725,34 +1758,34 @@ mobile_width_threshold = 96
     }
 
     #[test]
-    fn sidebar_start_collapsed_defaults_off_and_parses_on() {
+    fn sidebar_start_collapsed_defaults_on_and_parses_off() {
         let default_config = Config::default();
-        assert!(!default_config.ui.sidebar_start_collapsed);
+        assert!(default_config.ui.sidebar_start_collapsed);
 
         let toml = r#"
 [ui]
-sidebar_start_collapsed = true
+sidebar_start_collapsed = false
 "#;
         let config: Config = toml::from_str(toml).unwrap();
-        assert!(config.ui.sidebar_start_collapsed);
+        assert!(!config.ui.sidebar_start_collapsed);
     }
 
     #[test]
-    fn sidebar_collapsed_mode_defaults_compact_and_parses_hidden() {
+    fn sidebar_collapsed_mode_defaults_hidden_and_parses_compact() {
         let default_config = Config::default();
         assert_eq!(
             default_config.ui.sidebar_collapsed_mode,
-            SidebarCollapsedModeConfig::Compact
+            SidebarCollapsedModeConfig::Hidden
         );
 
         let toml = r#"
 [ui]
-sidebar_collapsed_mode = "hidden"
+sidebar_collapsed_mode = "compact"
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(
             config.ui.sidebar_collapsed_mode,
-            SidebarCollapsedModeConfig::Hidden
+            SidebarCollapsedModeConfig::Compact
         );
     }
 
@@ -1918,7 +1951,10 @@ position = "top-center"
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.ui.toast.delivery, ToastDelivery::Terminal);
         assert_eq!(config.ui.toast.delay_seconds, 2);
-        assert_eq!(config.ui.toast.apollo.position, ToastApolloPosition::TopLeft);
+        assert_eq!(
+            config.ui.toast.apollo.position,
+            ToastApolloPosition::TopLeft
+        );
         assert!(!config.ui.toast.clipboard.enabled);
         assert_eq!(
             config.ui.toast.clipboard.position,
@@ -1937,7 +1973,10 @@ position = "top-left"
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.ui.toast.delivery, ToastDelivery::Apollo);
-        assert_eq!(config.ui.toast.apollo.position, ToastApolloPosition::TopLeft);
+        assert_eq!(
+            config.ui.toast.apollo.position,
+            ToastApolloPosition::TopLeft
+        );
     }
 
     #[test]
@@ -2013,9 +2052,9 @@ delay_seconds = {}
     }
 
     #[test]
-    fn missing_onboarding_shows_setup() {
+    fn missing_onboarding_skips_setup() {
         let config = Config::default();
-        assert!(config.should_show_onboarding());
+        assert!(!config.should_show_onboarding());
     }
 
     #[test]

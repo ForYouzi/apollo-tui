@@ -2,7 +2,7 @@ use super::*;
 
 fn copying(apollo: bool) -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &Config::default(),
+        &legacy_shell_config(),
         apollo,
     ));
     state.set_snapshot(Box::new(snapshot()));

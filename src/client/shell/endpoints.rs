@@ -23,6 +23,7 @@ pub(crate) struct ClientShellEndpoint {
     pub(crate) agent_view_projection_supported: bool,
     pub(crate) methods: Option<HashSet<String>>,
     pub(super) facts: Option<std::sync::Arc<crate::protocol::endpoint::SessionFacts>>,
+    pub(super) facts_received_at: Option<std::time::Instant>,
     /// The saved machine's apollo session; `None` for Local.
     pub(crate) session: Option<String>,
 }
@@ -92,6 +93,7 @@ impl ClientShellState {
                     .is_some_and(|endpoint| endpoint.agent_view_projection_supported),
                 methods: previous.and_then(|endpoint| endpoint.methods.clone()),
                 facts: previous.and_then(|e| e.facts.clone()),
+                facts_received_at: previous.and_then(|e| e.facts_received_at),
                 session: Some(profile.session.clone()),
             });
         }
@@ -167,6 +169,7 @@ impl ClientShellState {
             endpoint.status = ClientEndpointStatus::Disabled;
             endpoint.snapshot = None;
             endpoint.facts = None;
+            endpoint.facts_received_at = None;
             endpoint.snapshot_generation = None;
             endpoint.methods = None;
             endpoint.agent_recency.clear();
@@ -758,6 +761,7 @@ impl ClientShellState {
         let endpoint = &mut self.endpoints[index];
         endpoint.agent_recency = recency;
         endpoint.snapshot_generation = generation;
+        endpoint.facts_received_at = facts.as_ref().map(|_| std::time::Instant::now());
         endpoint.facts = facts.map(std::sync::Arc::new);
         endpoint.snapshot = Some(snapshot);
         let pending_matches =
@@ -894,5 +898,6 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         methods: None,
         session: None,
         facts: None,
+        facts_received_at: None,
     }
 }

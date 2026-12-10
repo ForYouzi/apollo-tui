@@ -773,10 +773,10 @@ mod tests {
         let bar = PillBar::from_ui(&config.apollo.ui);
         assert!(bar.has_datetime());
         assert_eq!(bar.clock_text(Some(at(9, 5))), "09:05");
-        assert!(!PillBar::from_ui(&ApolloUiConfig::default()).has_datetime());
+        assert_eq!(PillBar::from_ui(&ApolloUiConfig::default()).has_datetime(), crate::brand::IS_APOLLO);
         assert_eq!(
             PillBar::from_ui(&ApolloUiConfig::default()).clock_text(Some(at(9, 5))),
-            ""
+            if crate::brand::IS_APOLLO { "09:05" } else { "" }
         );
     }
 }

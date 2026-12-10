@@ -164,7 +164,7 @@ fn tree_qa_old_rendered_child_cannot_follow_moved_or_ambiguous_lineage() {
 fn tree_qa_ambiguous_workspace_close_cannot_fall_back_to_first_match() {
     let mut s = populated_tree_shell();
     s.config.confirm_close = false;
-    preview_tree(&mut s, 2);
+    preview_tree(&mut s, 3);
     let unique = s.snapshot.clone().unwrap();
     let mut ambiguous = unique.clone();
     let mut duplicate = ambiguous.workspaces[1].clone();
@@ -176,7 +176,7 @@ fn tree_qa_ambiguous_workspace_close_cannot_fall_back_to_first_match() {
     assert!(o.actions.is_empty() && s.visible_endpoint_notice.is_some());
     s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, unique);
     s.handle_input_bytes(b"\x1b");
-    preview_tree(&mut s, 2);
+    preview_tree(&mut s, 3);
     let o = s.handle_input_bytes(b"D");
     assert!(
         matches!(o.actions.as_slice(),[ClientShellAction::Endpoint{expected_generation:Some(1),request,..}] if matches!(&request.method,crate::api::schema::Method::WorkspaceClose(w) if w.workspace_id=="ws_2"))
@@ -189,7 +189,7 @@ fn tree_qa_unfocused_workspace_close_rejection_never_writes_or_replaces_a_newer_
         for newer in [false, true] {
             let mut s = populated_tree_shell();
             s.config.confirm_close = true;
-            preview_tree(&mut s, 2);
+            preview_tree(&mut s, 3);
             s.handle_input_bytes(b"D");
             let submit = s.handle_input_bytes(b"\r");
             let [ClientShellAction::Endpoint { request, .. }] = submit.actions.as_slice() else {
@@ -228,7 +228,7 @@ fn tree_qa_unfocused_workspace_close_rejection_never_writes_or_replaces_a_newer_
 fn tree_qa_stale_prepare_does_not_open_worktree_prompt_even_when_it_still_owns_lane() {
     for newer in [false, true] {
         let mut s = populated_tree_shell();
-        preview_tree(&mut s, 2);
+        preview_tree(&mut s, 3);
         let o = s.handle_input_bytes(b"G");
         let [ClientShellAction::Endpoint { request, .. }] = o.actions.as_slice() else {
             panic!("prepare")
@@ -277,7 +277,7 @@ fn tree_qa_unfocused_prompt_changed_focus_boot_or_machine_has_zero_writes() {
             s.set_endpoint_catalog(&[profile]);
             s.set_endpoint_status(&remote, ClientEndpointStatus::Online);
             s.set_endpoint_snapshot_for_generation(&remote, 1, s.snapshot.clone().unwrap());
-            preview_tree(&mut s, 2);
+            preview_tree(&mut s, 3);
             assert_eq!(s.workspace_action_id().as_deref(), Some("ws_2"));
             s.handle_input_bytes(key.as_bytes());
             assert!(s.overlay.is_some(), "{key}");
@@ -334,7 +334,7 @@ fn tree_qa_narrow_temporary_workspace_actions_and_pane_motion() {
                 show_tree(&mut s, width, 22);
                 s.handle_input_bytes(b"\x02w");
                 show_tree(&mut s, width, 22);
-                for _ in 0..2 {
+                for _ in 0..3 {
                     s.handle_input_bytes(b"\x1b[B");
                     show_tree(&mut s, width, 22);
                 }
@@ -349,7 +349,7 @@ fn tree_qa_narrow_temporary_workspace_actions_and_pane_motion() {
                     );
                 } else {
                     assert!(s.visible_endpoint_notice.is_some());
-                    for _ in 0..2 {
+                    for _ in 0..3 {
                         s.handle_input_bytes(b"\x1b[A");
                         show_tree(&mut s, width, 22);
                     }
@@ -484,7 +484,7 @@ fn tree_qa_worktree_removed_after_snapshot_acknowledges_only_its_matching_submis
         let local = ClientEndpointId::Local;
         let mut s = populated_tree_shell();
         let cfg =
-            crate::config::config_with_apollo_for_test("[keys]\nremove_worktree='prefix+shift+x'");
+            legacy_shell_config_with("[keys]\nremove_worktree='prefix+shift+x'");
         s.config = ClientShellConfig::from_config_for(&cfg, true);
         let mut snap = s.snapshot.clone().unwrap();
         snap.workspaces[1].worktree = Some(ClientShellWorktree {
@@ -515,7 +515,7 @@ fn tree_qa_worktree_removed_after_snapshot_acknowledges_only_its_matching_submis
             set_focus(&mut snap, "ws_2", "tab_2", "pane_2");
         }
         s.set_endpoint_snapshot_for_generation(&local, 1, snap.clone());
-        preview_tree(&mut s, if originally_focused { 0 } else { 2 });
+        preview_tree(&mut s, if originally_focused { 0 } else { 3 });
         let prepare = s.handle_input_bytes(b"X");
         let [ClientShellAction::Endpoint { request, .. }] = prepare.actions.as_slice() else {
             panic!("list")

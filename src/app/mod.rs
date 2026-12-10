@@ -20,6 +20,7 @@ mod creation;
 mod custom_commands;
 mod git_refresh;
 mod ids;
+pub(crate) mod mailbox;
 mod popup;
 mod runtime;
 mod session;
@@ -52,6 +53,17 @@ use crate::config::Config;
 use crate::events::AppEvent;
 
 pub use state::{AppState, Mode, ToastKind, ViewState};
+
+pub(crate) fn with_recovery_diagnostic(
+    diagnostic: Option<String>,
+    recovery: Option<&str>,
+) -> Option<String> {
+    match (diagnostic, recovery) {
+        (Some(diagnostic), Some(recovery)) => Some(format!("{diagnostic}\n{recovery}")),
+        (None, Some(recovery)) => Some(recovery.to_owned()),
+        (diagnostic, None) => diagnostic,
+    }
+}
 
 pub(crate) fn load_plugin_manifest(
     path: &str,
@@ -111,7 +123,12 @@ pub struct App {
     pub(crate) event_hub: crate::api::EventHub,
     pub(crate) last_focus: Option<(usize, crate::layout::PaneId)>,
     pub(crate) policy: AppPolicy,
+    pub(crate) agent_server_id: String,
+    pub(crate) mailbox: mailbox::MailboxState,
+    pub(crate) mailbox_deadline: Option<Instant>,
     pub(crate) config_diagnostic_deadline: Option<Instant>,
+    /// Startup recovery provenance survives later configuration reloads.
+    pub(crate) session_recovery_diagnostic: Option<String>,
     pub(crate) toast_deadline: Option<Instant>,
     pub(crate) last_api_notification_at: Option<Instant>,
     pub(crate) last_git_remote_status_refresh: Instant,
@@ -414,7 +431,17 @@ impl App {
         // Try to restore previous session
         let mut restored_terminals = std::collections::HashMap::new();
         let mut restored_terminal_runtimes = crate::terminal::TerminalRuntimeRegistry::new();
-        let snapshot = policy.restore_session.then(crate::persist::load).flatten();
+        let loaded = policy.restore_session.then(crate::persist::load_with_provenance);
+        let session_writer = Arc::new(std::sync::Mutex::new(loaded.as_ref().map_or_else(
+            || crate::persist::SessionWriter::new(false),
+            crate::persist::SessionWriter::from_load,
+        )));
+        let session_recovery_diagnostic = loaded.as_ref().and_then(|loaded| loaded.diagnostic.clone());
+        let config_diagnostic = with_recovery_diagnostic(
+            config_diagnostic,
+            session_recovery_diagnostic.as_deref(),
+        );
+        let snapshot = loaded.and_then(|loaded| loaded.snapshot);
         let mut plugin_installation_leases = crate::plugin_installations::Leases::new();
         let mut plugin_installation_cleanup_allowed = true;
         if policy.persist_plugin_registry {
@@ -440,9 +467,6 @@ impl App {
                 false,
             );
         }
-        let session_writer = Arc::new(std::sync::Mutex::new(crate::persist::SessionWriter::new(
-            policy.restore_session && snapshot.is_none(),
-        )));
         let (workspaces, restored_detached, active, selected) = if let Some(snap) = snapshot {
             let history = config
                 .experimental
@@ -642,6 +666,7 @@ impl App {
             plugin_installation_leases,
             plugin_installation_cleanup_allowed,
             config_diagnostic_deadline: None,
+            session_recovery_diagnostic,
             toast_deadline: None,
             last_api_notification_at: None,
             state,
@@ -707,6 +732,9 @@ impl App {
             full_redraw_pending: false,
             overlay_panes: HashMap::new(),
             config_reloaded_from_disk: false,
+            agent_server_id: crate::terminal::TerminalId::alloc().to_string(),
+            mailbox: mailbox::MailboxState::default(),
+            mailbox_deadline: None,
             client_shell_keybindings_profile,
             endpoint_commands,
         };
@@ -869,8 +897,10 @@ impl App {
             ),
             Err(diagnostics) => {
                 self.state.toast = None;
-                self.state.config_diagnostic =
-                    crate::config::config_diagnostic_summary(&diagnostics);
+                self.state.config_diagnostic = with_recovery_diagnostic(
+                    crate::config::config_diagnostic_summary(&diagnostics),
+                    self.session_recovery_diagnostic.as_deref(),
+                );
                 self.config_diagnostic_deadline = None;
                 crate::config::ConfigReloadReport {
                     status: crate::config::ConfigReloadStatus::Failed,
@@ -1057,9 +1087,12 @@ impl App {
             crate::config::ConfigReloadStatus::Partial
         };
 
+        self.state.config_diagnostic = with_recovery_diagnostic(
+            crate::config::config_diagnostic_summary(&diagnostics),
+            self.session_recovery_diagnostic.as_deref(),
+        );
+        self.config_diagnostic_deadline = None;
         if diagnostics.is_empty() {
-            self.state.config_diagnostic = None;
-            self.config_diagnostic_deadline = None;
             if notify_success {
                 self.state.toast = Some(crate::app::state::ToastNotification {
                     kind: crate::app::state::ToastKind::UpdateInstalled,
@@ -1069,18 +1102,14 @@ impl App {
                     target: None,
                 });
             }
-        } else {
-            self.state.config_diagnostic = crate::config::config_diagnostic_summary(&diagnostics);
-            self.config_diagnostic_deadline = None;
-            if notify_success {
-                self.state.toast = Some(crate::app::state::ToastNotification {
-                    kind: crate::app::state::ToastKind::UpdateInstalled,
-                    title: "reloaded config".to_string(),
-                    context: "with warnings".to_string(),
-                    position: None,
-                    target: None,
-                });
-            }
+        } else if notify_success {
+            self.state.toast = Some(crate::app::state::ToastNotification {
+                kind: crate::app::state::ToastKind::UpdateInstalled,
+                title: "reloaded config".to_string(),
+                context: "with warnings".to_string(),
+                position: None,
+                target: None,
+            });
         }
 
         self.state.request_client_config_reload = true;
@@ -1567,9 +1596,8 @@ mod tests {
 
     #[test]
     fn theme_auto_switch_uses_sibling_map_and_explicit_appearance() {
-        let mut config = Config::default();
-        config.theme.name = Some("tokyo-night".to_string());
-        config.theme.auto_switch = true;
+        let config: Config =
+            toml::from_str("[theme]\nname = 'tokyo-night'\nauto_switch = true\n").unwrap();
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(
             &config,
@@ -1863,6 +1891,32 @@ mod tests {
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
         restore_xdg_state_home(original_xdg_state_home);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn restart63_recovery_notice_survives_real_config_reload() {
+        let _guard = config_env_lock().lock().unwrap();
+        let path = temp_config_path("restart63-reload");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let previous = std::env::var_os(crate::config::CONFIG_PATH_ENV_VAR);
+        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
+        let mut app = test_app();
+        let recovery = "Saved session needs a newer Apollo version. Session saves are disabled.";
+        app.session_recovery_diagnostic = Some(recovery.into());
+        let mut outcomes = Vec::new();
+        for config in ["", "[ui]\nunknown_restart_key = true\n", "[broken"] {
+            std::fs::write(&path, config).unwrap();
+            app.reload_config();
+            outcomes.push(app.state.config_diagnostic.clone());
+        }
+        match previous {
+            Some(value) => std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, value),
+            None => std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR),
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        for notice in outcomes {
+            assert!(notice.as_deref().is_some_and(|notice| notice.contains(recovery)), "recovery warning lost: {notice:?}");
+        }
     }
 
     #[test]
@@ -2198,7 +2252,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            "[keys]\nprefix = \"ctrl+space\"\nprevious_workspace = \"prefix+shift+l\"\n",
+            "[keys]\nprefix = \"ctrl+space\"\nprevious_workspace = \"prefix+alt+l\"\n",
         )
         .unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
@@ -2215,7 +2269,7 @@ mod tests {
             .state
             .keybinds
             .previous_workspace
-            .matches_prefix(&KeyEvent::new(KeyCode::Char('l'), KeyModifiers::SHIFT)));
+            .matches_prefix(&KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT)));
         assert!(app.state.keybinds.swap_pane_right.bindings.is_empty());
         assert!(app.state.config_diagnostic.is_none());
 
@@ -3284,9 +3338,221 @@ mod tests {
         assert!(app.session_save_deadline.is_some());
     }
 
+    struct Restart63Fixture {
+        root: std::path::PathBuf,
+        previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl Restart63Fixture {
+        fn new() -> Self {
+            let root = unique_temp_path("restart63-startup");
+            std::fs::create_dir_all(&root).unwrap();
+            let previous = ["XDG_CONFIG_HOME", "XDG_STATE_HOME", crate::session::SESSION_ENV_VAR]
+                .into_iter().map(|name| (name, std::env::var_os(name))).collect();
+            std::env::set_var("XDG_CONFIG_HOME", &root);
+            std::env::set_var("XDG_STATE_HOME", &root);
+            std::env::set_var(crate::session::SESSION_ENV_VAR, "restart63");
+            std::fs::create_dir_all(crate::session::data_dir()).unwrap();
+            Self { root, previous }
+        }
+
+        fn primary(&self) -> std::path::PathBuf {
+            crate::session::data_dir().join("session.json")
+        }
+
+        fn recovery(&self) -> std::path::PathBuf {
+            let path = crate::session::data_dir().join("session-snapshots")
+                .join(format!("session-{:039}-1-0.json", 1));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut value: serde_json::Value = serde_json::from_str(include_str!(
+                "../../tests/fixtures/session/current-apollo-session.json")).unwrap();
+            let missing = self.root.join("missing-saved-cwd");
+            for workspace in value["workspaces"].as_array_mut().unwrap() {
+                workspace["custom_name"] = "Recovered workspace".into();
+                workspace["identity_cwd"] = missing.to_string_lossy().as_ref().into();
+                for tab in workspace["tabs"].as_array_mut().unwrap() {
+                    for pane in tab["panes"].as_object_mut().unwrap().values_mut() {
+                        pane["cwd"] = missing.to_string_lossy().as_ref().into();
+                    }
+                }
+            }
+            std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+            path
+        }
+
+        fn app(&self) -> App {
+            let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            App::try_new(&Config::default(), AppPolicy {
+                restore_session: true, persist_session: true, ..AppPolicy::TEST
+            }, None, rx, crate::api::EventHub::default()).unwrap()
+        }
+
+        fn corrupt_backups(&self, original: &[u8]) -> usize {
+            std::fs::read_dir(crate::session::data_dir().join("session-backups"))
+                .into_iter().flatten().filter_map(Result::ok)
+                .filter(|entry| std::fs::read(entry.path()).ok().as_deref() == Some(original)).count()
+        }
+    }
+
+    impl Drop for Restart63Fixture {
+        fn drop(&mut self) {
+            for (name, value) in self.previous.drain(..) {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[tokio::test]
+    async fn restart63_recovered_startup_keeps_error_panes_notice_and_corrupt_primary_protection() {
+        let _guard = config_env_lock().lock().unwrap();
+        let fixture = Restart63Fixture::new();
+        fixture.recovery();
+        let original = b"corrupt primary \xff";
+        std::fs::write(fixture.primary(), original).unwrap();
+        let mut app = fixture.app();
+        assert!(!app.state.workspaces.is_empty(), "fallback restores layout even with unavailable cwd");
+        assert!(app.state.terminals.values().all(|terminal| terminal.restore_error.is_some()));
+        assert_eq!(app.terminal_runtimes.len(), 0, "missing directories never start replacement processes");
+        assert!(app.state.config_diagnostic.as_deref().is_some_and(|notice|
+            notice.to_lowercase().contains("recover") && notice.contains("session-snapshots")),
+            "recovery provenance must reach the client diagnostic");
+        assert_eq!(std::fs::read(fixture.primary()).unwrap(), original);
+        let blocked = crate::session::data_dir().join("session-backups");
+        std::fs::write(&blocked, b"blocks durable preservation").unwrap();
+        app.save_session_on_shutdown();
+        assert_eq!(std::fs::read(fixture.primary()).unwrap(), original);
+        std::fs::remove_file(blocked).unwrap();
+        app.save_session_on_shutdown();
+        assert_eq!(fixture.corrupt_backups(original), 1);
+        assert!(crate::persist::load().is_some());
+    }
+
+    #[test]
+    fn restart63_future_primary_blocks_save_and_clear_even_with_valid_backup() {
+        let _guard = config_env_lock().lock().unwrap();
+        let fixture = Restart63Fixture::new();
+        fixture.recovery();
+        let original = br#"{"version":999,"workspaces":[],"active":null,"selected":0}"#;
+        std::fs::write(fixture.primary(), original).unwrap();
+        let mut app = fixture.app();
+        assert!(app.state.workspaces.is_empty(), "future primary must not downgrade to older backup");
+        app.state.workspaces = vec![Workspace::test_new("must not overwrite future primary")];
+        app.state.ensure_test_terminals();
+        app.save_session_now();
+        assert_eq!(std::fs::read(fixture.primary()).unwrap(), original);
+        app.state.workspaces.clear();
+        app.save_session_on_shutdown();
+        assert_eq!(std::fs::read(fixture.primary()).unwrap(), original);
+    }
+
+    #[test]
+    fn restart63_primary_read_error_blocks_later_save_and_clear_after_permissions_recover() {
+        let _guard = config_env_lock().lock().unwrap();
+        let fixture = Restart63Fixture::new();
+        fixture.recovery();
+        // A directory gives a deterministic real read error on every platform.
+        std::fs::create_dir(fixture.primary()).unwrap();
+        let mut app = fixture.app();
+        assert!(app.state.workspaces.is_empty(), "read errors are not corruption fallback");
+        std::fs::remove_dir(fixture.primary()).unwrap();
+        let original = b"operator repaired primary after startup";
+        std::fs::write(fixture.primary(), original).unwrap();
+        app.state.workspaces = vec![Workspace::test_new("must not overwrite unread startup")];
+        app.state.ensure_test_terminals();
+        app.save_session_now();
+        assert_eq!(std::fs::read(fixture.primary()).unwrap(), original);
+        app.state.workspaces.clear();
+        app.save_session_on_shutdown();
+        assert_eq!(std::fs::read(fixture.primary()).unwrap(), original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart63_permission_denied_primary_forbids_fallback_and_all_later_writes() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = config_env_lock().lock().unwrap();
+        let fixture = Restart63Fixture::new();
+        fixture.recovery();
+        let original = b"private primary must remain untouched";
+        std::fs::write(fixture.primary(), original).unwrap();
+        std::fs::set_permissions(fixture.primary(), std::fs::Permissions::from_mode(0o0)).unwrap();
+        let denied = std::fs::read(fixture.primary());
+        // Root can bypass permission bits; the directory read-error test covers that environment.
+        if denied.is_ok() {
+            std::fs::set_permissions(fixture.primary(), std::fs::Permissions::from_mode(0o600)).unwrap();
+            return;
+        }
+        assert_eq!(denied.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        let mut app = fixture.app();
+        std::fs::set_permissions(fixture.primary(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(app.state.workspaces.is_empty());
+        app.state.workspaces = vec![Workspace::test_new("not a replacement")];
+        app.state.ensure_test_terminals();
+        app.save_session_now();
+        assert_eq!(std::fs::read(fixture.primary()).unwrap(), original);
+        app.state.workspaces.clear();
+        app.save_session_on_shutdown();
+        assert_eq!(std::fs::read(fixture.primary()).unwrap(), original);
+    }
+
+    #[test]
+    fn restart63_no_candidate_reports_corruption_and_preserves_bytes_before_shutdown_clear() {
+        let _guard = config_env_lock().lock().unwrap();
+        let fixture = Restart63Fixture::new();
+        let original = b"no usable recovery";
+        std::fs::write(fixture.primary(), original).unwrap();
+        let mut app = fixture.app();
+        assert!(app.state.workspaces.is_empty());
+        assert!(app.state.config_diagnostic.is_some(), "failed recovery must remain visible");
+        app.save_session_on_shutdown();
+        assert!(!fixture.primary().exists());
+        assert_eq!(fixture.corrupt_backups(original), 1);
+    }
+
+    #[test]
+    fn restart63_continuous_dirty_events_keep_the_first_autosave_deadline() {
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        app.state.session_dirty = true;
+        app.sync_session_save_schedule();
+        let first = app.session_save_deadline.unwrap();
+        for _ in 0..100 {
+            app.state.mark_session_dirty();
+            app.sync_session_save_schedule();
+            assert_eq!(app.session_save_deadline, Some(first));
+        }
+        // A due save must not be postponed by a mutation delivered in the same loop.
+        let due = Instant::now() - Duration::from_secs(1);
+        app.session_save_deadline = Some(due);
+        app.state.mark_session_dirty();
+        app.sync_session_save_schedule();
+        assert_eq!(app.session_save_deadline, Some(due));
+        assert!(!app.state.session_dirty);
+    }
+
+    #[test]
+    fn restart63_dirty_event_after_exit_checkpoint_starts_one_bounded_save() {
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        app.pane_exit_checkpoint_pending = true;
+        app.session_save_deadline = None;
+        app.state.mark_session_dirty();
+        app.sync_session_save_schedule();
+        assert!(!app.pane_exit_checkpoint_pending);
+        let first = app.session_save_deadline.unwrap();
+        app.state.mark_session_dirty();
+        app.sync_session_save_schedule();
+        assert_eq!(app.session_save_deadline, Some(first));
+    }
+
     #[test]
     fn headless_next_loop_deadline_ignores_resize_poll() {
         let mut app = test_app();
+        app.configure_tab_bar_status(&[], " ");
         let now = Instant::now();
         app.session_save_deadline = Some(now + Duration::from_secs(2));
         app.next_auto_update_check = Some(now + Duration::from_secs(6));
@@ -3300,6 +3566,7 @@ mod tests {
     #[test]
     fn headless_next_loop_deadline_returns_none_when_resize_poll_is_only_deadline() {
         let mut app = test_app();
+        app.configure_tab_bar_status(&[], " ");
         let now = Instant::now();
         app.config_diagnostic_deadline = None;
         app.toast_deadline = None;

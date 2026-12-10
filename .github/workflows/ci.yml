@@ -106,6 +106,22 @@ jobs:
           components: rustfmt,clippy
           targets: x86_64-pc-windows-msvc
 
+      - name: Install Windows archive tools
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          choco install unzip --version=6.0.0.20250209 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "unzip installation failed: $LASTEXITCODE" }
+          (Join-Path $env:ChocolateyInstall "bin") | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify Windows archive tools
+        if: matrix.kind == 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v unzip
+          unzip -v
+
       - name: Install Rust tools
         uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
         with:
@@ -268,6 +284,22 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           components: rustfmt,clippy
+
+      - name: Install Windows archive tools
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          choco install unzip --version=6.0.0.20250209 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "unzip installation failed: $LASTEXITCODE" }
+          (Join-Path $env:ChocolateyInstall "bin") | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify Windows archive tools
+        if: matrix.kind == 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v unzip
+          unzip -v
 
       - name: Install Rust tools
         uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22

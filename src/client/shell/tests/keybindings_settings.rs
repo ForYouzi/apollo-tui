@@ -8,16 +8,15 @@ fn plus_commands_survive_snapshots_and_reload_for_both_keybinding_sources() {
         ClientShellKeybindingSource::Endpoint,
     ] {
         let mut state = ClientShellState::new(
-            ClientShellConfig::from_config(&Config::default()).with_keybinding_source(source),
+            ClientShellConfig::from_config(&legacy_shell_config()).with_keybinding_source(source),
         );
         for (revision, key, modifiers) in [
             (1, "prefix+plus", KeyModifiers::empty()),
             (2, "prefix+ctrl+plus", KeyModifiers::CONTROL),
         ] {
-            let config: Config = toml::from_str(&format!(
+            let config: Config = legacy_shell_config_with(&format!(
                 "[[keys.command]]\nkey = {key:?}\ntype = \"shell\"\ncommand = \"echo plus\"\n"
-            ))
-            .unwrap();
+            ));
             assert!(config.collect_diagnostics().is_empty());
             let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
             let app = crate::app::App::new(
@@ -64,7 +63,7 @@ fn plus_commands_survive_snapshots_and_reload_for_both_keybinding_sources() {
 
 #[test]
 fn shell_new_controls_use_the_same_client_action_routes_as_keybinds() {
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.prompt_new_workspace_name = false;
     config.ui.prompt_new_tab_name = true;
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
@@ -114,11 +113,11 @@ fn shell_new_controls_use_the_same_client_action_routes_as_keybinds() {
 
 #[test]
 fn remote_client_preferences_keep_the_same_identity_across_bridge_processes() {
-    let first = ClientShellConfig::from_config(&Config::default()).with_endpoint_preferences(
+    let first = ClientShellConfig::from_config(&legacy_shell_config()).with_endpoint_preferences(
         std::path::Path::new("/tmp/apollo-remote-100-dev-agents.sock"),
         Some(r#"["dev", "agents"]"#),
     );
-    let next = ClientShellConfig::from_config(&Config::default()).with_endpoint_preferences(
+    let next = ClientShellConfig::from_config(&legacy_shell_config()).with_endpoint_preferences(
         std::path::Path::new("/tmp/apollo-remote-200-dev-agents.sock"),
         Some(r#"["dev", "agents"]"#),
     );
@@ -152,7 +151,7 @@ fn remote_client_preferences_keep_the_same_identity_across_bridge_processes() {
         Some(r#"["dev", ""]"#),
         Some(r#"["", "agents"]"#),
     ] {
-        let config = ClientShellConfig::from_config(&Config::default())
+        let config = ClientShellConfig::from_config(&legacy_shell_config())
             .with_endpoint_preferences(local_socket, identity);
         assert_eq!(
             config.preferences_path,
@@ -181,7 +180,7 @@ fn remote_client_preferences_process_child() {
         .unwrap();
     }
     let socket = crate::server::socket_paths::client_socket_path();
-    let config = ClientShellConfig::from_config(&Config::default())
+    let config = ClientShellConfig::from_config(&legacy_shell_config())
         .with_process_endpoint_preferences(&socket);
     assert_eq!(config.preferences_path, Some(expected_path));
     let restored = ClientShellState::new(config);
@@ -197,7 +196,7 @@ fn manual_client_chrome_preferences_round_trip_per_endpoint() {
     ));
     let _ = std::fs::remove_file(&path);
     let config =
-        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+        ClientShellConfig::from_config(&legacy_shell_config()).with_preferences_path(path.clone());
     let mut state = ClientShellState::new(config);
     state.sidebar_width = 31;
     state.sidebar_width_manual = true;
@@ -221,7 +220,7 @@ fn manual_client_chrome_preferences_round_trip_per_endpoint() {
     assert!(!stored.contains(&profile.target));
 
     let reloaded_config =
-        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+        ClientShellConfig::from_config(&legacy_shell_config()).with_preferences_path(path.clone());
     let reloaded = ClientShellState::new(reloaded_config);
     assert_eq!(reloaded.sidebar_width, 31);
     assert!(reloaded.sidebar_width_manual);
@@ -271,7 +270,7 @@ fn tab_bar_renders_endpoint_status_ellipses_and_clamps_to_useful_scroll() {
             agent_status: AgentStatus::Idle,
         });
     }
-    let mut config = ClientShellConfig::from_config(&Config::default());
+    let mut config = ClientShellConfig::from_config(&legacy_shell_config());
     config.mobile_width_threshold = 0;
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(projected));
@@ -322,7 +321,7 @@ fn inactive_auto_named_tab_label_does_not_stack_terminal_faint() {
         focused: false,
         agent_status: AgentStatus::Idle,
     });
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     let frame = state.compose(106, 20).expect("tab bar frame");
@@ -352,14 +351,13 @@ fn inactive_auto_named_tab_label_does_not_stack_terminal_faint() {
 
 #[test]
 fn configured_prefix_is_client_owned_and_renders_its_bar() {
-    let config = toml::from_str::<Config>(
+    let config = legacy_shell_config_with(
         r#"
 [keys]
 prefix = "ctrl+a"
 detach = "prefix+x"
 "#,
-    )
-    .expect("configured keybinds");
+    );
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
@@ -395,7 +393,7 @@ detach = "prefix+x"
 
 #[test]
 fn prefix_endpoint_action_uses_public_api_with_stable_ids() {
-    let mut config = Config::default();
+    let mut config = legacy_shell_config();
     config.ui.prompt_new_tab_name = false;
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
@@ -421,7 +419,7 @@ fn prefix_endpoint_action_uses_public_api_with_stable_ids() {
 
 #[test]
 fn remote_keybinding_sources_keep_local_commands_off_endpoints_and_apply_server_profiles() {
-    let local: Config = toml::from_str(
+    let local: Config = legacy_shell_config_with(
         r#"
 [keys]
 prefix = "ctrl+a"
@@ -431,8 +429,7 @@ new_tab = "prefix+c"
 key = "prefix+c"
 command = "local-only"
 "#,
-    )
-    .unwrap();
+    );
     let remote_local = ClientShellConfig::from_config(&local)
         .with_keybinding_source(ClientShellKeybindingSource::RemoteLocal);
     assert_eq!(remote_local.keybinds.prefix[0].0, KeyCode::Char('a'));
@@ -505,14 +502,13 @@ command = "local-only"
         "cmd_reloaded_endpoint"
     );
 
-    let endpoint: Config = toml::from_str(
+    let endpoint: Config = legacy_shell_config_with(
         r#"
 [keys]
 prefix = "ctrl+x"
 new_tab = "prefix+n"
 "#,
-    )
-    .unwrap();
+    );
     let mut state = ClientShellState::new(
         ClientShellConfig::from_config(&local)
             .with_keybinding_source(ClientShellKeybindingSource::Endpoint),
@@ -553,7 +549,7 @@ new_tab = "prefix+n"
 
 #[test]
 fn custom_binding_invokes_only_the_endpoint_manifest_id() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     let binding = crate::config::CustomCommandKeybind {
         bindings: crate::config::ActionKeybinds::prefix("z"),
         label: "prefix+z".into(),
@@ -596,7 +592,7 @@ fn custom_binding_invokes_only_the_endpoint_manifest_id() {
 
 #[test]
 fn plugin_command_carries_client_owned_selection_coordinates() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     let binding = crate::config::CustomCommandKeybind {
         bindings: crate::config::ActionKeybinds::prefix("p"),
         label: "prefix+p".into(),
@@ -647,7 +643,7 @@ fn plugin_command_carries_client_owned_selection_coordinates() {
 
 #[test]
 fn unavailable_endpoint_method_is_disabled_without_disconnect() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.set_endpoint_methods(Some(vec!["pane.focus".into()]));
@@ -701,7 +697,7 @@ fn unavailable_endpoint_method_is_disabled_without_disconnect() {
 
 #[test]
 fn generic_endpoint_failures_and_control_errors_are_visible() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     let mut outcome = ClientShellInput::default();
     state.push_endpoint_method(
@@ -757,7 +753,7 @@ fn generic_endpoint_failures_and_control_errors_are_visible() {
 
 #[test]
 fn endpoint_timeout_is_a_deduplicated_server_notice() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     let mut outcome = ClientShellInput::default();
     state.push_endpoint_method(
@@ -794,7 +790,7 @@ fn endpoint_timeout_is_a_deduplicated_server_notice() {
 
 #[test]
 fn endpoint_notice_dedupe_resets_for_a_new_server_boot() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_endpoint_methods(Some(Vec::new()));
     let method = || {
@@ -824,7 +820,7 @@ fn endpoint_notice_dedupe_resets_for_a_new_server_boot() {
 
 #[test]
 fn custom_binding_missing_from_endpoint_manifest_is_not_forwarded() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     let binding = crate::config::CustomCommandKeybind {
         bindings: crate::config::ActionKeybinds::prefix("z"),
@@ -849,7 +845,7 @@ fn custom_binding_missing_from_endpoint_manifest_is_not_forwarded() {
 
 #[test]
 fn help_overlay_restores_released_search_scroll_and_custom_binding_behavior() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     let mut projection = snapshot();
     projection
         .commands
@@ -944,7 +940,7 @@ fn help_overlay_restores_released_search_scroll_and_custom_binding_behavior() {
 
 #[test]
 fn resize_mode_reuses_endpoint_resize_and_stays_active_until_done() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
 
@@ -984,7 +980,7 @@ fn resize_mode_reuses_endpoint_resize_and_stays_active_until_done() {
 fn prefix_p_opens_commands_in_apollo_without_switching_the_previous_tab() {
     for apollo in [false, true] {
         let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
-            &Config::default(),
+            &legacy_shell_config(),
             apollo,
         ));
         let mut projected = snapshot();
@@ -1036,7 +1032,7 @@ fn prefix_p_opens_commands_in_apollo_without_switching_the_previous_tab() {
 #[test]
 fn palette_opener_remaps_disables_and_falls_back_on_live_reload() {
     let configured = |key: &str| {
-        crate::config::config_with_apollo_for_test(&format!(
+        legacy_shell_config_with(&format!(
             "[apollo.ui]\ncommand_palette_key = {key:?}"
         ))
     };
@@ -1110,7 +1106,7 @@ fn palette_arrow_fallbacks_follow_effective_binding_source_and_never_steal_an_ar
             Some("tab_2"),
         ),
     ] {
-        let config: Config = toml::from_str(&format!("[keys]\n{settings}")).unwrap();
+        let config: Config = legacy_shell_config_with(&format!("[keys]\n{settings}"));
         let mut shell = ClientShellState::new(
             ClientShellConfig::from_config_for(&config, true).with_keybinding_source(source),
         );
@@ -1147,8 +1143,8 @@ fn palette_catalog_searches_effective_keys_and_renders_generic_help_even_without
         ClientShellKeybindingSource::Endpoint,
         ClientShellKeybindingSource::Local,
     ] {
-        let local: Config = toml::from_str("[keys]\nsettings = ['prefix+f2','alt+f3']").unwrap();
-        let remote: Config = toml::from_str("[keys]\nsettings = ['prefix+f4','alt+f5']").unwrap();
+        let local: Config = legacy_shell_config_with("[keys]\nsettings = ['prefix+f2','alt+f3']");
+        let remote: Config = legacy_shell_config_with("[keys]\nsettings = ['prefix+f4','alt+f5']");
         let mut shell = ClientShellState::new(
             ClientShellConfig::from_config_for(&local, true).with_keybinding_source(source),
         );
@@ -1197,7 +1193,7 @@ fn palette_catalog_searches_effective_keys_and_renders_generic_help_even_without
 fn palette_indexed_tab_uses_a_typed_displayed_target_not_the_current_slot() {
     for remove in [false, true] {
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
         let mut s = snapshot();
         let mut other = s.tabs[0].clone();
         other.tab_id = "tab_b".into();
@@ -1242,7 +1238,7 @@ fn palette_indexed_tab_uses_a_typed_displayed_target_not_the_current_slot() {
 #[test]
 fn palette_custom_command_requires_same_unambiguous_manifest_identity_at_activation() {
     for change in ["unchanged", "ambiguous", "replaced"] {
-        let config:Config=toml::from_str("[[keys.command]]\nkey='prefix+f12'\ncommand='never execute this text'\ntype='shell'\ndescription='inspect orchard'").unwrap();
+        let config:Config=legacy_shell_config_with("[[keys.command]]\nkey='prefix+f12'\ncommand='never execute this text'\ntype='shell'\ndescription='inspect orchard'");
         let mut shell = ClientShellState::new(
             ClientShellConfig::from_config_for(&config, true)
                 .with_keybinding_source(ClientShellKeybindingSource::Endpoint),
@@ -1301,7 +1297,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
     std::fs::create_dir(&root).unwrap();
     let prefs = root.join("client.json");
     let mut shell = ClientShellState::new(
-        ClientShellConfig::from_config_for(&Config::default(), true)
+        ClientShellConfig::from_config_for(&legacy_shell_config(), true)
             .with_preferences_path(prefs.clone()),
     );
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
@@ -1375,7 +1371,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
     );
     for (boot, expected) in [("boot-1", true), ("boot-2", false)] {
         let mut next = ClientShellState::new(
-            ClientShellConfig::from_config_for(&Config::default(), true)
+            ClientShellConfig::from_config_for(&legacy_shell_config(), true)
                 .with_preferences_path(prefs.clone()),
         );
         let mut s = snapshot();
@@ -1400,7 +1396,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
 #[test]
 fn a_late_palette_failure_does_not_take_the_next_key_from_the_pane() {
     let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     shell.set_pane_surface(surface());
     shell.handle_input_bytes(b"\x02psplit vertical");
@@ -1441,7 +1437,7 @@ fn a_late_palette_failure_does_not_take_the_next_key_from_the_pane() {
 #[test]
 fn palette_recents_keep_eight_unique_targets_in_success_order() {
     let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&Config::default(), true));
+        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
     let mut s = snapshot();
     for n in 2..=10 {
         let mut t = s.tabs[0].clone();
@@ -1490,13 +1486,13 @@ fn palette_recents_keep_eight_unique_targets_in_success_order() {
 #[test]
 fn palette_does_not_offer_custom_keys_shadowed_by_the_opener_or_builtin_dispatch() {
     let config =
-        crate::config::config_with_apollo_for_test("[apollo.ui]\ncommand_palette_key='prefix+f12'");
+        legacy_shell_config_with("[apollo.ui]\ncommand_palette_key='prefix+f12'");
     let mut state = ClientShellState::new(
         ClientShellConfig::from_config_for(&config, true)
             .with_keybinding_source(ClientShellKeybindingSource::Endpoint),
     );
     let mut snap = snapshot();
-    snap.server_keybindings_toml = Config::default().local_keybindings_profile_toml().ok();
+    snap.server_keybindings_toml = legacy_shell_config().local_keybindings_profile_toml().ok();
     snap.commands.push(crate::protocol::ClientShellCommand {
         command_id: "cmd_hidden".into(),
         binding_label: "prefix+f12 / prefix+w".into(),
@@ -1517,8 +1513,7 @@ fn palette_does_not_offer_custom_keys_shadowed_by_the_opener_or_builtin_dispatch
 #[test]
 fn palette_at_sidebar_width_limit_is_unavailable_not_recent() {
     let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
-        &toml::from_str("[ui]\nsidebar_width=26\nsidebar_min_width=26\nsidebar_max_width=30")
-            .unwrap(),
+        &legacy_shell_config_with("[ui]\nsidebar_width=26\nsidebar_min_width=26\nsidebar_max_width=30"),
         true,
     ));
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
@@ -1540,10 +1535,9 @@ fn palette_at_sidebar_width_limit_is_unavailable_not_recent() {
 #[test]
 fn palette_ambiguity_checks_do_not_change_stock_manifest_id_dispatch() {
     for apollo in [false, true] {
-        let config: Config = toml::from_str(
+        let config: Config = legacy_shell_config_with(
             "[[keys.command]]\nkey='prefix+f12'\ncommand='cmd_duplicate'\ntype='shell'",
-        )
-        .unwrap();
+        );
         let keymap = config.keybinds();
         let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, apollo));
         let mut snap = snapshot();
@@ -1568,7 +1562,7 @@ fn palette_ambiguity_checks_do_not_change_stock_manifest_id_dispatch() {
 #[test]
 fn rename_agent_chip_tracks_effective_startup_and_reloaded_bindings() {
     let configured = |key: &str, extra: &str| {
-        crate::config::config_with_apollo_for_test(&format!(
+        legacy_shell_config_with(&format!(
             "[apollo.ui]\nrename_agent_key={key:?}\n{extra}"
         ))
     };

@@ -1,6 +1,6 @@
 [package]
 name = "apollo"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 build = "build.rs"
 default-run = "apollo"
@@ -86,6 +86,11 @@ wmi = { version = "0.18.4", default-features = false }
 windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Com"] }
 windows-sys = { version = "0.61.2", features = [
     "Wdk_System_Threading",
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Authorization",
+    "Win32_System_IO",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",

@@ -547,6 +547,19 @@ impl ClientShellState {
     ) {
         use crossterm::event::KeyModifiers;
 
+        if let Some(ClientShellOverlay::Inspection(view)) = self.overlay.as_mut() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter => self.overlay = None,
+                KeyCode::Up => view.scroll = view.scroll.saturating_sub(1),
+                KeyCode::Down => view.scroll = view.scroll.saturating_add(1).min(4096),
+                KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(10),
+                KeyCode::PageDown => view.scroll = view.scroll.saturating_add(10).min(4096),
+                KeyCode::Home => view.scroll = 0,
+                _ => {}
+            }
+            outcome.repaint = true;
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
             self.palette_key(key, outcome);
             return;
