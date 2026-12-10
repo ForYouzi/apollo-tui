@@ -848,6 +848,7 @@ mod tests {
     #[cfg(windows)]
     fn make_private_directory(path: &Path) {
         windows::set_dacl(path, "D:P(A;;FA;;;{user})");
+        windows::assert_exact_private_dacl(path);
     }
 
     #[test]
@@ -1231,7 +1232,7 @@ if ([System.IO.Directory]::Exists($env:APOLLO_MAILBOX_TEST_PATH)) {
             );
         }
 
-        fn assert_exact_private_dacl(path: &Path) {
+        pub(super) fn assert_exact_private_dacl(path: &Path) {
             assert_eq!(
                 powershell(
                     path,
