@@ -27,6 +27,18 @@ BASH = shutil.which("bash") or "/bin/bash"
 
 
 class ScreenshotScriptGrepTest(unittest.TestCase):
+    @staticmethod
+    def grep_row(pattern: str, row: str) -> subprocess.CompletedProcess:
+        # MSYS/native Windows argv conversion can lose non-BMP glyphs. Keep
+        # pattern and input in explicit UTF-8 streams; argv stays ASCII.
+        with tempfile.TemporaryDirectory(prefix="apollo-capture-pattern-") as root:
+            Path(root, "pattern.txt").write_bytes((pattern + "\n").encode("utf-8"))
+            return subprocess.run(
+                ["grep", "-Eq", "-f", "pattern.txt"], cwd=root,
+                input=row + "\n", encoding="utf-8",
+                env={**os.environ, "LC_ALL": "C.UTF-8"},
+            )
+
     def test_every_tmux_call_uses_the_isolated_socket(self) -> None:
         offenders = [
             f"{number}: {line.strip()}"
@@ -90,16 +102,10 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
                 variants += [row.replace("│┃ ", "│┃▎", 1), row.replace("│┃ ", "│┃>", 1)]
             for variant in variants:
                 with self.subTest(message=message, row=variant):
-                    result = subprocess.run(
-                        ["grep", "-Eq", "--", waits[message]], input=variant + "\n", encoding="utf-8",
-                        env={**os.environ, "LC_ALL": "C.UTF-8"},
-                    )
+                    result = self.grep_row(waits[message], variant)
                     self.assertEqual(result.returncode, 0, waits[message])
             if row.startswith(("│┃ ", "│┃ ", "│┃>", "│┃>")):
-                result = subprocess.run(
-                    ["grep", "-Eq", "--", waits[message]], input=row[:3] + " " + row[3:] + "\n", encoding="utf-8",
-                    env={**os.environ, "LC_ALL": "C.UTF-8"},
-                )
+                result = self.grep_row(waits[message], row[:3] + " " + row[3:])
                 self.assertEqual(result.returncode, 1, "header has only one marker cell")
 
     def test_unicode_capture_waits_do_not_depend_on_windows_pipe_encoding(self) -> None:
@@ -108,6 +114,17 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
 
     def test_unicode_capture_waits_do_not_depend_on_parent_c_locale(self) -> None:
         with mock.patch.dict(os.environ, {"LC_ALL": "C", "LANG": "C"}):
+            self.test_capture_waits_match_layered_headers_and_item_markers()
+
+    def test_non_bmp_capture_icons_do_not_cross_the_native_argv_boundary(self) -> None:
+        run = subprocess.run
+        def lossy_argv(args, **kwargs):
+            if "-f" in args:
+                pattern_file = Path(kwargs["cwd"], args[args.index("-f") + 1])
+                self.assertNotIn(b"\r", pattern_file.read_bytes(), "patterns require LF on Windows too")
+            args = ["".join(char if ord(char) <= 0xFFFF else "?" for char in arg) for arg in args]
+            return run(args, **kwargs)
+        with mock.patch("subprocess.run", side_effect=lossy_argv):
             self.test_capture_waits_match_layered_headers_and_item_markers()
 
     def test_workspace_selection_walks_past_terminal_rows_with_a_bound(self) -> None:
