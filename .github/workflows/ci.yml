@@ -91,6 +91,29 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check Windows capture matching before compilation
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          @'
+          import json, os, pathlib, shutil, subprocess, tempfile
+          grep = shutil.which("grep")
+          print("grep:", grep, flush=True)
+          print(subprocess.run([grep, "--version"], capture_output=True).stdout.decode("utf-8", "replace"), flush=True)
+          with tempfile.TemporaryDirectory(prefix="apollo-grep-probe-") as root:
+              for name, glyph in [("ascii", "X"), ("bmp", ""), ("pi", "\U000f03ff"), ("emoji", "\U0001f600")]:
+                  raw = glyph.encode("utf-8") + b"\n"
+                  pathlib.Path(root, "pattern.txt").write_bytes(raw)
+                  pathlib.Path(root, "input.txt").write_bytes(raw)
+                  for locale in ["C", "C.UTF-8"]:
+                      for mode in ["-Fq", "-Eq"]:
+                          p = subprocess.run([grep, mode, "-f", "pattern.txt", "input.txt"], cwd=root, env={**os.environ, "LC_ALL": locale}, capture_output=True)
+                          print(json.dumps({"glyph": name, "utf8": raw.hex(), "locale": locale, "mode": mode, "code": p.returncode, "stderr": p.stderr.decode("utf-8", "replace")}), flush=True)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw "capture matching diagnostic failed: $LASTEXITCODE" }
+          python -m unittest scripts.test_apollo_screenshots
+          if ($LASTEXITCODE -ne 0) { throw "capture matching preflight failed: $LASTEXITCODE" }
+
       - name: Install Rust
         if: matrix.kind == 'unix'
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
