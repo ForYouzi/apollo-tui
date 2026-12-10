@@ -65,7 +65,7 @@ if [ -z "$COMPANION" ]; then
     [ -x "$COMPANION" ] && [ -f "$COMPANION" ] || die "companion is not executable: $COMPANION"
 fi
 [ -n "$PYTHON_BIN" ] || die "python3 not found"
-FIXTURE="$HERE/../tests/fixtures/apollo_full.toml"
+FIXTURE="$HERE/../crates/apollo-app/tests/fixtures/apollo_full.toml"
 [ -f "$FIXTURE" ] || die "missing fixture: $FIXTURE"
 [ -n "$TMUX_BIN" ] || die "tmux not found"
 

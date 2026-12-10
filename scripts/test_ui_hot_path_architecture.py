@@ -6,23 +6,24 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+APP_SRC = PROJECT_ROOT / "crates" / "apollo-app" / "src"
 HOT_PATH_SOURCES = (
-    PROJECT_ROOT / "src" / "ui.rs",
-    *sorted((PROJECT_ROOT / "src" / "ui").rglob("*.rs")),
-    PROJECT_ROOT / "src" / "server" / "render_stream.rs",
+    APP_SRC / "ui.rs",
+    *sorted((APP_SRC / "ui").rglob("*.rs")),
+    APP_SRC / "server" / "render_stream.rs",
 )
 APP_SERVER_SOURCES = (
-    *sorted((PROJECT_ROOT / "src" / "app").rglob("*.rs")),
-    *sorted((PROJECT_ROOT / "src" / "server").rglob("*.rs")),
+    *sorted((APP_SRC / "app").rglob("*.rs")),
+    *sorted((APP_SRC / "server").rglob("*.rs")),
 )
 # apollo host links: the client frame writer and everything it calls per
 # frame. Filesystem checks belong to host_links/worker.rs alone.
 CLIENT_FRAME_SOURCES = (
-    PROJECT_ROOT / "src" / "client" / "state.rs",
-    PROJECT_ROOT / "src" / "client" / "host_links" / "mod.rs",
-    PROJECT_ROOT / "src" / "client" / "host_links" / "scan.rs",
-    PROJECT_ROOT / "src" / "client" / "host_links" / "cache.rs",
-    PROJECT_ROOT / "src" / "client" / "shell" / "link_panes.rs",
+    APP_SRC / "client" / "state.rs",
+    APP_SRC / "client" / "host_links" / "mod.rs",
+    APP_SRC / "client" / "host_links" / "scan.rs",
+    APP_SRC / "client" / "host_links" / "cache.rs",
+    APP_SRC / "client" / "shell" / "link_panes.rs",
 )
 FILESYSTEM_CALLS = (
     (re.compile(r"\bstd::fs\b"), "filesystem access on the client frame path"),
@@ -222,7 +223,7 @@ fn render() { TerminalRuntime::input_state; }
     def test_client_frame_path_avoids_filesystem(self) -> None:
         self.assertTrue(all(path.exists() for path in CLIENT_FRAME_SOURCES))
         self.assertNotIn(
-            PROJECT_ROOT / "src" / "client" / "host_links" / "worker.rs",
+            APP_SRC / "client" / "host_links" / "worker.rs",
             CLIENT_FRAME_SOURCES,
         )
         violations = find_violations(CLIENT_FRAME_SOURCES, FILESYSTEM_CALLS)

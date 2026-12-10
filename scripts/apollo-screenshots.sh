@@ -106,7 +106,7 @@ version=$("$APOLLO" --version) && [[ "$version" == apollo\ * ]] &&
     [ "$("$COMPANION" --version)" = "apollo-server ${version#apollo }" ] || die "Apollo pair does not match"
 printf 'capturing %s\n' "$version"
 STOCK_REAL=$(cd "$(dirname "$STOCK")" && pwd -P)/$(basename "$STOCK")
-FIXTURE=$REPO/tests/fixtures/dot_configs_apollo.toml
+FIXTURE=$REPO/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml
 SHOTS_DIR=$REPO/assets/screenshots
 RENDER=$HERE/apollo-ansi-to-svg.py
 [ -f "$FIXTURE" ] || die "missing fixture: $FIXTURE"

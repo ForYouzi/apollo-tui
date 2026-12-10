@@ -166,7 +166,7 @@ class GuidanceTest(unittest.TestCase):
                      ".github/MAINTAINERS", "assets/sponsors"):
             self.assertFalse((PROJECT_ROOT / name).exists(), name)
         for name in ("CLAUDE.md", "AGENTS.md", "LICENSE", "NOTICE", "install.sh", "install.ps1",
-                     "src/integration/assets/pi/apollo-agent-state.ts", "skills/apollo/SKILL.md"):
+                     "crates/apollo-app/src/integration/assets/pi/apollo-agent-state.ts", "skills/apollo/SKILL.md"):
             self.assertTrue((PROJECT_ROOT / name).is_file(), name)
 
     def test_readmes_document_the_paired_download_and_named_runtime(self) -> None:

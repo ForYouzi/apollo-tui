@@ -304,7 +304,7 @@ mod tests {
             "| Group / availability | Action | Effective Apollo default |\n| --- | --- | --- |\n{}\n",
             rows.join("\n")
         );
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wiki");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wiki");
         for filename in ["Keybindings.md", "Keybindings-zh-CN.md"] {
             let path = root.join(filename);
             let page = std::fs::read_to_string(&path).unwrap();

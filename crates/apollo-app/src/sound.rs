@@ -24,8 +24,8 @@ const AUDIO_PLAYER_TIMEOUT: Duration = Duration::from_secs(15);
 const AUDIO_PLAYER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 static SOUND_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-static SOUND_DONE: &[u8] = include_bytes!("../assets/sounds/done.mp3");
-static SOUND_REQUEST: &[u8] = include_bytes!("../assets/sounds/request.mp3");
+static SOUND_DONE: &[u8] = include_bytes!("../../../assets/sounds/done.mp3");
+static SOUND_REQUEST: &[u8] = include_bytes!("../../../assets/sounds/request.mp3");
 
 /// Which notification sound to play.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

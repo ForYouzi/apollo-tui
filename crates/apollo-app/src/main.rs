@@ -510,7 +510,7 @@ pane_history = false
 "##;
 
 // Bundled at build time so the printed skill always matches this binary's release.
-const SKILL: &str = include_str!("../skills/apollo/SKILL.md");
+const SKILL: &str = include_str!("../../../skills/apollo/SKILL.md");
 
 fn should_block_nested(config: &config::Config) -> bool {
     should_block_nested_for_env(config, std::env::var(APOLLO_ENV_VAR).ok().as_deref())

@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 
 
-ASSET = Path(__file__).parents[1] / "src/integration/assets/hermes/__init__.py"
+ASSET = Path(__file__).parents[1] / "crates/apollo-app/src/integration/assets/hermes/__init__.py"
 
 
 def load_asset():

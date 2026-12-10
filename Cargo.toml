@@ -1,44 +1,20 @@
-[package]
-name = "apollo"
+[workspace]
+resolver = "2"
+members = ["crates/apollo-app", "crates/ghostty-vt"]
+default-members = ["crates/apollo-app", "crates/ghostty-vt"]
+
+[workspace.package]
 version = "0.2.2"
 edition = "2021"
-build = "build.rs"
-default-run = "apollo"
-description = "Apollo: a terminal workspace for AI coding agents, based on apollo"
 license = "Apache-2.0"
 repository = "https://github.com/ForYouzi/apollo-tui"
 homepage = "https://github.com/ForYouzi/apollo-tui"
-keywords = ["terminal", "tui", "ai", "agents", "multiplexer"]
-categories = ["command-line-utilities"]
-include = [
-    "src/**/*",
-    "assets/sounds/*",
-    "schema/apollo-api.schema.json",
-    "skills/apollo/SKILL.md",
-    "README.md",
-    "LICENSE",
-    "NOTICE",
-    "Cargo.toml",
-]
 
-[features]
-# Kept so existing `--features apollo` invocations keep working; both bins always build.
-apollo = []
-
-[[bin]]
-name = "apollo"
-path = "src/bin/apollo.rs"
-
-[[bin]]
-name = "apollo-server"
-path = "src/bin/apollo-server.rs"
-
-[workspace]
-members = ["crates/ghostty-vt"]
-default-members = [".", "crates/ghostty-vt"]
-
-[dependencies]
+[workspace.dependencies]
+# Internal
 ghostty-vt = { path = "crates/ghostty-vt" }
+
+# Core runtime and UI
 base64 = "0.22.1"
 bincode = { version = "2", features = ["serde"] }
 bytes = "1"
@@ -67,22 +43,12 @@ unicode-width = "0.2"
 unicode-segmentation = "1.13.1"
 schemars = { version = "1.2.1", features = ["derive"] }
 
-[patch.crates-io]
-portable-pty = { path = "vendor/portable-pty" }
-
-[target.'cfg(unix)'.dependencies]
+# Platform
 signal-hook = "0.3"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# logind's delay inhibitor lets the server save before host shutdown kills panes.
 zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-
-[target.'cfg(windows)'.dependencies]
-# UTF-16 SDDL input for interprocess security descriptors.
 widestring = "1.2"
 wmi = { version = "0.18.4", default-features = false }
-# Native Notification Center delivery for unpackaged Windows installs.
 windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Com"] }
 windows-sys = { version = "0.61.2", features = [
     "Wdk_System_Threading",
@@ -115,3 +81,6 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[patch.crates-io]
+portable-pty = { path = "vendor/portable-pty" }

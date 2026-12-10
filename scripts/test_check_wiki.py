@@ -279,8 +279,8 @@ class RepositoryWikiTest(unittest.TestCase):
             self.assertIn("Development" + suffix, links)
 
     def test_configuration_documents_every_key_value_and_default(self) -> None:
-        source = (PROJECT_ROOT / "src/config/apollo.rs").read_text(encoding="utf-8")
-        pills = (PROJECT_ROOT / "src/client/shell/pills.rs").read_text(encoding="utf-8")
+        source = (PROJECT_ROOT / "crates/apollo-app/src/config/apollo.rs").read_text(encoding="utf-8")
+        pills = (PROJECT_ROOT / "crates/apollo-app/src/client/shell/pills.rs").read_text(encoding="utf-8")
         block = lambda kind, name: re.search(rf"pub {kind} {name} \{{(.*?)\n\}}", source, re.S).group(1)
         fields = lambda struct: dict(re.findall(r"pub (\w+): (.+),", block("struct", struct)))
         names = {"type"}

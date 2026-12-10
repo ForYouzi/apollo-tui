@@ -50,11 +50,20 @@ Wait for successful required checks on the exact reviewed head. Missing, pending
 - Put shared session facts in server state and the public API when practical. Keep selection, sidebar layout, mouse state, overlays and paint in the client. Never use a preview or pending focus request as a keyboard-input target.
 - Use `crate::brand::IS_APOLLO` for client presentation and `crate::brand::IS_APOLLO_SERVER` for companion-only persistence. Attach to a compatible listener first; never replace it to change roles or upgrade. Validate the sibling executable. Never seed or install either role over SSH. Follow [Install](Install) for fallback and migration rules.
 - Keep generation-1 codecs, enum tags, fixture digests and method shapes immutable. New JSON fields must be optional or have field-specific defaults. Negotiate a new method or codec for incompatible changes. Test old readers and servers; do not rewrite fixtures to bless breakage. An optional action’s failure affects only the requesting client.
-- Keep OS-specific implementation in `src/platform/` behind compile-time gates. Use `tracing` for diagnostics, avoid production `unwrap()`, and prefer existing dependencies, helpers and UI patterns.
+- Keep OS-specific implementation in `crates/apollo-app/src/platform/` behind compile-time gates. Use `tracing` for diagnostics, avoid production `unwrap()`, and prefer existing dependencies, helpers and UI patterns.
 - On render, layout, detection, PTY and fanout paths, count work per event, pane and attached client. Avoid I/O and terminal locks for presentation work; preserve hidden-pane early exits. For a changed hot path, run `just bench-render-scale` at fixed geometry with one and at least 15 populated panes. Keep deterministic correctness tests alongside measurements.
 - For restore or identity changes, exercise adversarial workspace/tab/pane state and existing invariant helpers. A saved alias is not a process or resume command: restore only when the agent kind and any saved native session reference match live evidence in that pane.
 - For agent detection, capture the detection buffer, not the scrolled viewport. Test real idle, working and blocked transitions in a disposable session and synthetic engine rules. Do not overwrite manifest overrides. Apollo ships bundled manifests, not a hosted catalog.
 - Preserve vendor history, licenses and notices. Record each libghostty-vt patch, reason, base, verification and removal condition in `vendor/libghostty-vt.patches.md`. Verify retained patches still reverse-apply after a vendor update.
+
+## Repository and crate layout
+
+Apollo uses a virtual Cargo workspace at the repository root with shared metadata and dependencies in `Cargo.toml`, matching SonicTerm’s folder and crate conventions:
+
+- `crates/apollo-app/` — the `apollo` package (`apollo` client and `apollo-server` companion binaries, `src/`, `tests/`, `build.rs`). Keep OS-specific code under `crates/apollo-app/src/platform/` and unit/integration tests alongside the owning crate.
+- `crates/ghostty-vt/` — the `ghostty-vt` binding crate for the vendored `libghostty-vt` runtime.
+- `assets/`, `packaging/`, `schema/`, `skills/`, `scripts/`, `vendor/`, `wiki/` — repository-level assets, packaging manifests, public API schema, bundled skill, maintenance/acceptance scripts, vendored sources/patches, and documentation.
+- Add a new crate under `crates/` only when it owns a distinct responsibility or dependency boundary; do not invent empty wrapper crates. Keep root `install.sh` and `install.ps1` as the user-facing installers.
 
 ## Documentation contracts
 
