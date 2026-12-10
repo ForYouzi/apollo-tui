@@ -770,12 +770,12 @@ for scene, marker, name, word in [("focus-single", "▎", "test", "idle"), ("led
                 raise SystemExit(scene + ": grouped notes must have only two lines")
         if any(sidebar_underlined(lines[row]) for row in (above, y, y + 1)):
             raise SystemExit(scene + ": sidebar hover must not underline text")
-        # Agents and Terminals can repeat a workspace header. Compare identities
-        # within the same backdrop, where contrast adjustment cannot change RGB.
-        inks = item_inks.setdefault((label, identity.bg), set())
-        if identity.fg in inks:
+        # Agents and Terminals can repeat a workspace header. Compare the same
+        # identity hue even when focus or selection adjusts it for another backdrop.
+        inks = item_inks.setdefault(label, [])
+        if any(same_ink(identity, previous) for previous in inks):
             raise SystemExit(scene + ": items in a workspace must have distinct item inks")
-        inks.add(identity.fg)
+        inks.append(identity)
         terminal_found |= match["icon"] == ">_"
         if expected:
             print(f"{scene}: {name} {identity.fg}, {word} {state.fg}, background {state.bg}")

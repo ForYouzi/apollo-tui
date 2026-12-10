@@ -225,7 +225,7 @@ cap() { tm capture-pane -p -e -t "$SESSION:$1" 2>/dev/null | sed $'s/\e\\[[0-9;:
 wait_for() {
     local deadline=$(($(date +%s) + $3))
     while [ "$(date +%s)" -le "$deadline" ]; do
-        grep -Eq -- "$2" <<<"$(cap "$1")" && return 0
+        LC_ALL=C grep -Eq -- "$2" <<<"$(cap "$1")" && return 0
         sleep 0.1
     done
     return 1
@@ -568,11 +568,11 @@ fi
 # The server reply and the client frame arrive independently. Check the two
 # fixture labels in the right sidebar, not in the tab or pane.
 reorder_frame_matches() {
-    (set -o pipefail; cap reorder | awk -F '│' -v want="$1" '
+    (set -o pipefail; cap reorder | LC_ALL=C awk -F '│' -v want="$1" '
         BEGIN { want = toupper(want) }
         NF > 1 {
             if (!body) { if ($NF ~ /^ workspaces/) body = 1; next }
-            if ($NF ~ /[] ORDER-[AB]/ && match($NF, /ORDER-[AB]/)) {
+            if ($NF ~ /(|) ORDER-[AB]/ && match($NF, /ORDER-[AB]/)) {
                 seen = seen (seen ? "," : "") substr($NF, RSTART, RLENGTH)
             }
         }
@@ -642,7 +642,7 @@ check_presented_navigator() {
     wait_for nav ' Go to ' 5 || { not_ok navigator "$kind: navigator did not open"; close_window nav; return; }
     tm send-keys -t "$SESSION:nav" -l '/nav-destination'
     # The detail row proves the highlighted target was painted, not merely that the query echoed.
-    if ! wait_for nav " / nav-destination / $dest([[:space:]│]|$)" 5; then
+    if ! wait_for nav " / nav-destination / $dest([[:space:]]|│|$)" 5; then
         not_ok navigator "$kind: destination was not presented"; close_window nav; return
     fi
     tm send-keys -t "$SESSION:nav" Enter
@@ -677,7 +677,7 @@ check_tree_agent_rename() {
             if [ -n "$name" ]; then tm send-keys -t "$SESSION:tree" -l "$name" || return 1; fi
             tm send-keys -t "$SESSION:tree" Enter || return 1
             label=${name:-pi}
-            wait_for tree-observer "│.* $label +! blocked[[:space:]▕]*$" 8 || return 1
+            wait_for tree-observer "│.* $label +! blocked([[:space:]]|▕)*$" 8 || return 1
             (set -o pipefail; "$run" "$APOLLO" agent get "$child" | "$PYTHON_BIN" -I -c '
 import json,sys
 a=json.load(sys.stdin)["result"]["agent"]
@@ -805,7 +805,7 @@ check_navigator_reselection() {
     wait_for fold '0 terminals' 10 || { echo 'retired endpoint still listed' >&2; return 1; }
     tm send-keys -t "$SESSION:fold" C-u
     tm send-keys -t "$SESSION:fold" -l 'nav-local-recover'
-    wait_for fold " / nav-local-recover / $dest([[:space:]│]|$)" 5 || { echo 'local pane detail not shown' >&2; return 1; }
+    wait_for fold " / nav-local-recover / $dest([[:space:]]|│|$)" 5 || { echo 'local pane detail not shown' >&2; return 1; }
     tm send-keys -t "$SESSION:fold" Enter
     round_trip fold nav-reselected >/dev/null &&
         apollo_env_run "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^nav-reselected[ \t]*\r?$' --timeout 5000 >/dev/null
@@ -845,7 +845,7 @@ PYRECENT
     close_window fold
     window fold "$APOLLO" || return 1
     # Remote metadata is visible before the restored endpoint accepts pane input.
-    if ! wait_for fold '│┃ ▎┃󰏿 remote-reviewer +● working[[:space:]▕]*$' 30 ||
+    if ! wait_for fold '│┃ ▎┃󰏿 remote-reviewer +● working([[:space:]]|▕)*$' 30 ||
         ! round_trip fold palette-restart-ready >/dev/null ||
         ! remote_env_run "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^palette-restart-ready[ \t]*\r?$' --timeout 5000 >/dev/null; then
         echo 'new client did not restore input to the original remote pane' >&2; return 1

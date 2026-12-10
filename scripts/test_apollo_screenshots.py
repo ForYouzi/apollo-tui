@@ -170,6 +170,8 @@ guard_dir() { mkdir -p "$1"; }
         }
         for message, row in examples.items():
             variants = [row]
+            if message == "unfold did not restore the reviewer":
+                variants += [row.replace("│┃  ┃", f"│┃ {marker}┃", 1) for marker in ("▎", "·")]
             if row.startswith(("│┃ ", "│┃ ")):
                 variants += [row.replace("│┃ ", "│┃▎", 1), row.replace("│┃ ", "│┃>", 1)]
             for variant in variants:
@@ -214,6 +216,22 @@ guard_dir() { mkdir -p "$1"; }
         for suffix, code in [("", 0), (" ", 0), ("│", 0), ("●", 1), ("┃", 1), ("x", 1)]:
             with self.subTest(suffix=suffix):
                 self.assertEqual(self.grep_row(pattern, " / changes / w1:p2" + suffix).returncode, code)
+
+    def test_real_capture_helpers_set_the_byte_locale(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        for name in ("wait_for", "select_tree_row"):
+            with self.subTest(helper=name):
+                helper = re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}", text).group()
+                script = '''date() { echo 0; }
+seq() { echo 1; }
+cap() { echo fixture; }
+grep() { [ "$LC_ALL" = C ]; }
+sleep() { exit 88; }
+tm() { exit 89; }
+''' + helper + f'\n{name} fixture fixture 0\n'
+                result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8", timeout=5,
+                                        env={**os.environ, "LC_ALL": "C.UTF-8"})
+                self.assertEqual(result.returncode, 0, f"{name} must set LC_ALL=C on grep")
 
     def test_workspace_selection_walks_past_terminal_rows_with_a_bound(self) -> None:
         text = SHOTS.read_text(encoding="utf-8")
@@ -490,11 +508,11 @@ pathlib.Path.read_text = _legacy_read_text
         original = "\n".join(" " * 120 + row for row in repeated[2:])
         duplicate = original.replace(";117m", ";111m").replace(";117;1m", ";111;1m")
         self.assert_rejected("ledger-overview", original, duplicate, "distinct item inks")
-        # RGB equality on different backdrops cannot establish an identity collision.
+        # Contrast-adjusted rows still represent the same workspace's item slots.
         changed_backdrop = duplicate.replace("48;5;235", "48;2;60;56;54")
-        path.write_text(path.read_text(encoding="utf-8").replace(original, changed_backdrop), encoding="utf-8")
-        result = self.check_styles()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_rejected("ledger-overview", original, changed_backdrop, "distinct item inks")
+        adjusted_ink = changed_backdrop.replace("38;5;111", "38;2;146;175;245")
+        self.assert_rejected("ledger-overview", original, adjusted_ink, "distinct item inks")
 
     def test_workspace_edge_cannot_change_from_mauve_to_green_on_another_backdrop(self) -> None:
         for scene in ["focus-preview", "ledger-overview"]:
