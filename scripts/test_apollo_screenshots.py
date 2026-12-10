@@ -29,14 +29,14 @@ BASH = shutil.which("bash") or "/bin/bash"
 class ScreenshotScriptGrepTest(unittest.TestCase):
     @staticmethod
     def grep_row(pattern: str, row: str) -> subprocess.CompletedProcess:
-        # MSYS/native Windows argv conversion can lose non-BMP glyphs. Keep
-        # pattern and input in explicit UTF-8 streams; argv stays ASCII.
+        # Git for Windows grep 3.0 rejects non-BMP UTF-8 in multibyte mode.
+        # Match complete literal byte sequences and keep Unicode out of argv.
         with tempfile.TemporaryDirectory(prefix="apollo-capture-pattern-") as root:
             Path(root, "pattern.txt").write_bytes((pattern + "\n").encode("utf-8"))
             return subprocess.run(
                 ["grep", "-Eq", "-f", "pattern.txt"], cwd=root,
                 input=row + "\n", encoding="utf-8",
-                env={**os.environ, "LC_ALL": "C.UTF-8"},
+                env={**os.environ, "LC_ALL": "C"},
             )
 
     def test_every_tmux_call_uses_the_isolated_socket(self) -> None:
@@ -127,6 +127,22 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
         with mock.patch("subprocess.run", side_effect=lossy_argv):
             self.test_capture_waits_match_layered_headers_and_item_markers()
 
+    def test_capture_patterns_match_whole_utf8_sequences_in_byte_mode(self) -> None:
+        run = subprocess.run
+        def byte_mode(args, **kwargs):
+            kwargs["env"] = {**kwargs.get("env", os.environ), "LC_ALL": "C"}
+            return run(args, **kwargs)
+        with mock.patch("subprocess.run", side_effect=byte_mode):
+            self.test_capture_waits_match_layered_headers_and_item_markers()
+
+    def test_navigator_boundary_matches_complete_divider_not_its_first_byte(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        line = next(line for line in text.splitlines() if "changes pane detail not visible" in line)
+        pattern = re.search(r'wait_for ui "([^"]+)"', line).group(1).replace("$P2", "w1:p2")
+        for suffix, code in [("", 0), (" ", 0), ("│", 0), ("●", 1), ("┃", 1), ("x", 1)]:
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.grep_row(pattern, " / changes / w1:p2" + suffix).returncode, code)
+
     def test_workspace_selection_walks_past_terminal_rows_with_a_bound(self) -> None:
         text = SHOTS.read_text(encoding="utf-8")
         helper = re.search(r"(?ms)^select_tree_row\(\) \{\n.*?^\}", text)
@@ -154,7 +170,7 @@ exit 0
 '''
         result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8", timeout=5)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(text.count("select_tree_row ui '│┃>[] RELEASE-REVIEW"), 2)
+        self.assertEqual(text.count("select_tree_row ui '│┃>(|) RELEASE-REVIEW"), 2)
 
     def test_script_never_names_the_real_apollo_config(self) -> None:
         offenders = [

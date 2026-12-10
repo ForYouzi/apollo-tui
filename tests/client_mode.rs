@@ -1029,6 +1029,38 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
 const REMOTE_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const REMOTE_INPUT_TIMEOUT: Duration = Duration::from_secs(20);
 
+fn reconnect_input_probe(cycle: usize) -> String {
+    // Input stays fenced briefly after the recovered frame appears. A probe
+    // suffix must not leave the shell inside a quote and poison later retries.
+    format!("echo REMOTE_${{reconnect_survivor}}_INPUT_{cycle}\r")
+}
+
+#[test]
+fn reconnect_input_probe_recovers_after_any_prefix_is_dropped() {
+    let probe = reconnect_input_probe(1).replace('\r', "\n");
+    let marker = "REMOTE_ALIVE_INPUT_1";
+    assert!(
+        !probe.contains(marker),
+        "terminal echo must not satisfy the probe"
+    );
+    for start in 0..probe.len() {
+        let script = format!(
+            "reconnect_survivor=ALIVE\n{}{}",
+            &probe[start..],
+            probe.repeat(3)
+        );
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(marker),
+            "dropped prefix {start} poisoned subsequent probes: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 #[test]
 fn federated_client_starts_without_local_and_survives_its_restart() {
     use std::os::unix::fs::PermissionsExt;
@@ -1151,14 +1183,11 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
                 if screen_text().contains(&format!("REMOTE_ALIVE_INPUT_{cycle}")) {
                     return true;
                 }
-                write!(
-                    input,
-                    "printf 'REMOTE_%s_INPUT_{cycle}\\n' \"$reconnect_survivor\"\r"
-                )
-                .unwrap();
+                input.write_all(reconnect_input_probe(cycle).as_bytes()).unwrap();
                 false
             }),
-            "remote reconnect {cycle} must restore visible input and preserve the shell"
+            "remote reconnect {cycle} must restore visible input and preserve the shell; screen: {}",
+            screen_text()
         );
     }
 

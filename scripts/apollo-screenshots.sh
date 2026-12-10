@@ -371,7 +371,7 @@ cap() {
 wait_for() {
     local deadline=$(($(date +%s) + $3))
     while [ "$(date +%s)" -le "$deadline" ]; do
-        cap "$1" | grep -Eq -- "$2" && return 0
+        cap "$1" | LC_ALL=C grep -Eq -- "$2" && return 0
         sleep 0.2
     done
     return 1
@@ -380,7 +380,7 @@ wait_for() {
 select_tree_row() {
     local step
     for step in $(seq 1 40); do
-        cap "$1" | grep -Eq -- "$2" && return 0
+        cap "$1" | LC_ALL=C grep -Eq -- "$2" && return 0
         tm send-keys -t "$SESSION:$1" Down
         wait_for "$1" "$2" 1 && return 0
     done
@@ -461,7 +461,7 @@ prefix ui b
 wait_for ui '│ Agents +1 live *$' 8 || scene_failed ui "agent section did not open"
 wait_for ui '│.* test +○ idle *$' 8 || scene_failed ui "focused idle agent missing"
 wait_for ui '│┃  ┃ +Claude Code +[^ ]* *$' 5 || scene_failed ui "idle pane title missing"
-wait_for ui '│┃[ >▎] APOLLO-DEMO +main *$' 5 || scene_failed ui "single agent workspace missing"
+wait_for ui '│┃( |>|▎) APOLLO-DEMO +main *$' 5 || scene_failed ui "single agent workspace missing"
 shoot ui focus-single
 hcli pane send-keys "$P1" enter >/dev/null || die "could not start demo work"
 hcli pane wait-output "$P1" --match '? for shortcuts' --timeout 10000 >/dev/null ||
@@ -528,7 +528,7 @@ prefix ui N
 wait_for ui 'new workspace' 5 || scene_failed ui "cannot enter a workspace name"
 tm send-keys -t "$SESSION:ui" -l 'named-demo'
 tm send-keys -t "$SESSION:ui" Enter
-wait_for ui '│┃[ >▎] NAMED-DEMO( +.*)?$' 8 || scene_failed ui "named workspace did not open"
+wait_for ui '│┃( |>|▎) NAMED-DEMO( +.*)?$' 8 || scene_failed ui "named workspace did not open"
 NAMED_WS=$(hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys; w, = [w for w in json.load(sys.stdin)["result"]["workspaces"] if w["label"]=="named-demo" and w["focused"]]; print(w["workspace_id"])') || die "expected exactly one named focused workspace"
 hcli workspace focus "$WS" >/dev/null || die "cannot refocus fixture workspace"
 hcli workspace close "$NAMED_WS" >/dev/null || die "cannot close named fixture workspace"
@@ -561,20 +561,20 @@ wait_for ui '│┃ ▎┃ builder +● working *$' 5 || scene_failed ui "bui
 prefix ui w
 wait_for ui '│┃> APOLLO-DEMO( +.*)?$' 5 || scene_failed ui "workspace selection is not visible"
 tm send-keys -t "$SESSION:ui" Down
-wait_for ui '│┃>[ ▎·]┃ builder +● working *$' 5 || scene_failed ui "builder is not selected"
+wait_for ui '│┃>( |▎|·)┃ builder +● working *$' 5 || scene_failed ui "builder is not selected"
 shoot ui workspace-tree
-select_tree_row ui '│┃>[] RELEASE-REVIEW( +.*)?$' || scene_failed ui "review workspace not selected"
+select_tree_row ui '│┃>(|) RELEASE-REVIEW( +.*)?$' || scene_failed ui "review workspace not selected"
 tm send-keys -t "$SESSION:ui" Left
-wait_for ui '│┃[ >▎] RELEASE-REVIEW +1·blocked *$' 5 || scene_failed ui "folded review lost its urgency"
+wait_for ui '│┃( |>|▎) RELEASE-REVIEW +1·blocked *$' 5 || scene_failed ui "folded review lost its urgency"
 prefix ui
 wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "folded index lost a live agent"
-wait_for ui '│┃[ >▎] RELEASE-REVIEW +1·blocked *$' 5 || scene_failed ui "folded index lost hidden urgency"
+wait_for ui '│┃( |>|▎) RELEASE-REVIEW +1·blocked *$' 5 || scene_failed ui "folded index lost hidden urgency"
 shoot ui ledger-folded
 prefix ui w
 wait_for ui '│┃> APOLLO-DEMO( +.*)?$' 5 || scene_failed ui "workspace picker did not return"
-select_tree_row ui '│┃>[] RELEASE-REVIEW( +.*)?$' || scene_failed ui "folded workspace not selected"
+select_tree_row ui '│┃>(|) RELEASE-REVIEW( +.*)?$' || scene_failed ui "folded workspace not selected"
 tm send-keys -t "$SESSION:ui" Right
-wait_for ui '│┃[ >][ ▎·]┃󰏿 reviewer +! blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
+wait_for ui '│┃[ >]( |▎|·)┃󰏿 reviewer +! blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
 prefix ui
 wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "tree selection did not close"
 
@@ -599,7 +599,7 @@ sleep 0.3
 prefix ui g
 wait_for ui ' Go to ' 5 || scene_failed ui "navigator did not open"
 tm send-keys -t "$SESSION:ui" -l '/changes'
-wait_for ui " / changes / $P2([[:space:]│]|$)" 5 || scene_failed ui "changes pane detail not visible"
+wait_for ui " / changes / $P2([[:space:]]|│|$)" 5 || scene_failed ui "changes pane detail not visible"
 shoot ui navigator
 tm send-keys -t "$SESSION:ui" Enter
 wait_for ui 'no changes added' 5 || scene_failed ui "navigator did not return to the changes tab"
