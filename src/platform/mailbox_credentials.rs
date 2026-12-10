@@ -285,49 +285,52 @@ mod native {
     }
 }
 
-// This policy is OS-independent so owner-bypass regressions run on every host.
+// Evaluate permissions, not SDDL spelling (Windows can emit PAI and SID aliases).
 #[cfg(any(windows, test))]
 mod windows_security {
-    pub(super) fn validate(
-        owner_sid: Option<&str>,
-        dacl: &str,
-        current_sid: &str,
-    ) -> std::io::Result<()> {
-        // An NTFS owner can rewrite the DACL even without an explicit allow ACE.
-        if owner_sid != Some(current_sid) || dacl != format!("D:P(A;;FA;;;{current_sid})") {
-            return Err(super::unsafe_path());
+    #[derive(Clone, Copy)]
+    pub(super) struct PrivateAcl {
+        pub owner_matches: bool,
+        pub protected: bool,
+        pub present: bool,
+        pub ace_count: u16,
+        pub allow_full_access: bool,
+        pub ace_flags: u8,
+        pub trustee_matches: bool,
+    }
+
+    impl PrivateAcl {
+        pub(super) fn validate(self) -> std::io::Result<()> {
+            // Owners can rewrite DACLs; no foreign owner or extra/inherited ACE is private.
+            if !(self.owner_matches && self.protected && self.present && self.ace_count == 1
+                && self.allow_full_access && self.ace_flags == 0 && self.trustee_matches)
+            {
+                return Err(super::unsafe_path());
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     #[cfg(test)]
     mod tests {
-        #[test]
-        fn private_dacl_cannot_authorize_a_foreign_or_missing_owner() {
-            let current = "S-1-5-21-100-200-300-1001";
-            let private_dacl = format!("D:P(A;;FA;;;{current})");
-            for owner in [
-                None,
-                Some("S-1-5-21-100-200-300-1002"),
-                Some("S-1-5-18"),
-                Some("S-1-5-32-544"),
-            ] {
-                assert!(super::validate(owner, &private_dacl, current).is_err());
-            }
-        }
+        use super::PrivateAcl;
 
         #[test]
-        fn matching_owner_requires_the_exact_protected_current_sid_dacl() {
-            let current = "S-1-5-21-100-200-300-1001";
-            let private_dacl = format!("D:P(A;;FA;;;{current})");
-            assert!(super::validate(Some(current), &private_dacl, current).is_ok());
-            for dacl in [
-                format!("D:(A;;FA;;;{current})"),
-                format!("D:P(A;;FA;;;{current})(A;;FA;;;SY)"),
-                format!("D:P(A;;FA;;;{current})(A;;FA;;;BA)"),
-                "D:P(A;;FA;;;S-1-5-21-100-200-300-1002)".to_owned(),
-            ] {
-                assert!(super::validate(Some(current), &dacl, current).is_err());
+        fn private_acl_requires_exact_owner_protection_and_single_explicit_full_access_ace() {
+            let private = PrivateAcl { owner_matches: true, protected: true, present: true,
+                ace_count: 1, allow_full_access: true, ace_flags: 0, trustee_matches: true };
+            assert!(private.validate().is_ok());
+            for invalid in [
+                PrivateAcl { owner_matches: false, ..private },
+                PrivateAcl { protected: false, ..private },
+                PrivateAcl { present: false, ..private },
+                PrivateAcl { ace_count: 0, ..private },
+                PrivateAcl { ace_count: 2, ..private },
+                PrivateAcl { allow_full_access: false, ..private },
+                PrivateAcl { trustee_matches: false, ..private },
+            ] { assert!(invalid.validate().is_err()); }
+            for flags in 1..=u8::MAX {
+                assert!(PrivateAcl { ace_flags: flags, ..private }.validate().is_err());
             }
         }
     }
@@ -351,18 +354,20 @@ mod native {
         OBJ_DONT_REPARSE, UNICODE_STRING,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        GetSecurityInfo, SDDL_REVISION_1,
         SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
-        GetSecurityDescriptorOwner, GetTokenInformation, TokenUser, DACL_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER,
+        GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+        GetTokenInformation, IsValidAcl, IsValidSid, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER,
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PROTECTED,
+        TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FileDispositionInfo, GetFileInformationByHandle, GetFileType,
         SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+        FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
         FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
         FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
@@ -702,6 +707,44 @@ mod native {
 
     #[cfg(test)]
     #[test]
+    fn native_private_acl_accepts_equivalent_control_flags_and_sid_aliases() {
+        let current = current_user_sid().unwrap();
+        for flags in ["P", "PAI", "PARAI"] {
+            let sddl = format!("O:{current}D:{flags}(A;;FA;;;{current})")
+                .encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+            let mut descriptor = null_mut();
+            assert_ne!(unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut(),
+                )
+            }, 0);
+            let descriptor = LocalAllocation(descriptor);
+            assert!(validate_descriptor(&descriptor, &current).is_ok(), "flags={flags}");
+        }
+        for dacl in [
+            format!("D:(A;;FA;;;{current})"),
+            "D:P".into(), "D:NO_ACCESS_CONTROL".into(),
+            format!("D:P(A;;FR;;;{current})"),
+            format!("D:P(A;OICI;FA;;;{current})"),
+            format!("D:P(A;ID;FA;;;{current})"),
+            format!("D:P(A;;FA;;;{current})(A;;FA;;;SY)"),
+            format!("D:P(D;;FA;;;{current})"),
+            "D:P(A;;FA;;;WD)".into(),
+        ] {
+            let sddl = format!("O:{current}{dacl}").encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+            let mut descriptor = null_mut();
+            assert_ne!(unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut(),
+                )
+            }, 0);
+            let descriptor = LocalAllocation(descriptor);
+            assert!(validate_descriptor(&descriptor, &current).is_err(), "accepted {dacl}");
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
     fn native_security_descriptor_rejects_foreign_owner_with_private_dacl() {
         let current = "S-1-5-21-100-200-300-1001";
         for (owner, accepted) in [
@@ -765,24 +808,50 @@ mod native {
             return Err(io::Error::last_os_error());
         }
         let owner = unsafe { sid_string(owner) }?;
-        let mut text = null_mut();
-        if unsafe {
-            ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor.0,
-                SDDL_REVISION_1,
-                DACL_SECURITY_INFORMATION,
-                &mut text,
-                null_mut(),
-            )
-        } == 0
+        let mut control = 0;
+        let mut revision = 0;
+        let mut present = 0;
+        let mut dacl = null_mut();
+        if unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) } == 0
+            || unsafe { GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted) } == 0
         {
             return Err(io::Error::last_os_error());
         }
-        let text = LocalAllocation(text.cast());
-        let actual = unsafe { widestring::U16CStr::from_ptr_str(text.0.cast()) }
-            .to_string()
-            .map_err(|_| unsafe_path())?;
-        super::windows_security::validate(Some(&owner), &actual, current_sid)
+        if present == 0 || dacl.is_null() || unsafe { IsValidAcl(dacl) } == 0 {
+            return Err(unsafe_path());
+        }
+        // SAFETY: the OS-owned valid ACL remains live throughout this function.
+        let ace_count = unsafe { (*dacl).AceCount };
+        if ace_count != 1 { return Err(unsafe_path()); }
+        let mut ace = null_mut();
+        if unsafe { GetAce(dacl, 0, &mut ace) } == 0 { return Err(io::Error::last_os_error()); }
+        if ace.is_null() { return Err(unsafe_path()); }
+        let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+        // ACCESS_ALLOWED_ACE_TYPE is zero. Reject every other layout before casting.
+        if header.AceType != 0 || usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>() {
+            return Err(unsafe_path());
+        }
+        let allowed = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
+        let sid_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+        let sid_bytes = unsafe { ace.cast::<u8>().add(sid_offset) };
+        // SID has an eight-byte header followed by SubAuthorityCount u32 values.
+        // Bound its complete representation before calling any SID-reading API.
+        if usize::from(header.AceSize) < sid_offset + 8 { return Err(unsafe_path()); }
+        let sid_size = 8 + 4 * usize::from(unsafe { *sid_bytes.add(1) });
+        if sid_offset + sid_size > usize::from(header.AceSize)
+            || unsafe { IsValidSid(sid_bytes.cast()) } == 0
+        { return Err(unsafe_path()); }
+        // ConvertSidToStringSid emits full numeric SIDs, unlike SDDL's LA/SY aliases.
+        let trustee = unsafe { sid_string(sid_bytes.cast()) }?;
+        super::windows_security::PrivateAcl {
+            owner_matches: owner == current_sid,
+            protected: control & SE_DACL_PROTECTED != 0,
+            present: true,
+            ace_count,
+            allow_full_access: allowed.Mask == FILE_ALL_ACCESS,
+            ace_flags: header.AceFlags,
+            trustee_matches: trustee == current_sid,
+        }.validate()
     }
 }
 
@@ -1247,8 +1316,10 @@ $acl = if ([System.IO.Directory]::Exists($env:APOLLO_MAILBOX_TEST_PATH)) {
 }
 $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
 if ($owner -cne $sid) { throw ('unexpected owner: ' + $owner) }
-$sddl = $acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-if ($sddl -cne ('D:P(A;;FA;;;' + $sid + ')')) { throw ('unexpected DACL: ' + $sddl) }
+$descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+if (-not $acl.AreAccessRulesProtected -or $null -eq $descriptor.DiscretionaryAcl -or $descriptor.DiscretionaryAcl.Count -ne 1) { throw 'DACL must be protected with exactly one ACE' }
+$ace = $descriptor.DiscretionaryAcl[0]
+if ($ace.AceType -ne [System.Security.AccessControl.AceType]::AccessAllowed -or $ace.AceFlags -ne [System.Security.AccessControl.AceFlags]::None -or $ace.AccessMask -ne 2032127 -or $ace.SecurityIdentifier.Value -cne $sid) { throw 'ACE must grant explicit full access only to the current user' }
 Write-Output 'exact-private-dacl'
 "#
                 ),
