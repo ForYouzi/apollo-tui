@@ -14,7 +14,7 @@ Administration trusts the same OS user (same UID on Unix). Credentials constrain
 
 On Unix, explicitly create a private parent directory owned by the current user with mode `0700`. Enrollment creates a new credential file with mode `0600`; reads require that exact mode and ownership. Existing files are not overwritten. Avoid symlinks.
 
-On Windows, prepare a dedicated parent such as `C:\Users\Example\apollo-team`. Both parent and credential file require a protected DACL granting full access only to the current user's SID, with no inherited or extra entries. Ordinary `%TEMP%` is not suitable. Native Windows verification is pending; this is not a claim of tested Windows runtime behavior.
+On Windows, prepare a dedicated parent such as `C:\Users\Example\apollo-team`. Both parent and credential file require a protected DACL granting full access only to the current user's SID, with no inherited or extra entries. Ordinary `%TEMP%` is not suitable. Apollo checks the stored ACL permissions, not the text spelling of the security descriptor.
 
 Apollo does not create the parent or repair existing permissions automatically. Do not alter installation or shared-directory permissions to make enrollment work. Pass only the credential **path** through `--credential-file`, never the secret in argv. Enrollment output omits the secret. Protect the file as a secret, not as native-agent authentication.
 
