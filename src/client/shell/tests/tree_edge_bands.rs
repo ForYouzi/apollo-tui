@@ -177,6 +177,69 @@ fn edge_bands_missing_native_name_falls_back_to_reported_names_in_both_views() {
 }
 
 #[test]
+fn edge_bands_focused_agent_card_uses_the_same_session_detail_in_both_views() {
+    for management in [false, true] {
+        for (native, expected) in [
+            (None, "Fix login"),
+            (Some(""), "Unnamed session"),
+            (Some("Native"), "Native"),
+        ] {
+            let mut shell = populated_tree_shell();
+            shell.config.sidebar_max_width = 64;
+            shell.sidebar_width = 60;
+            let mut snap = shell.snapshot.clone().unwrap();
+            snap.focused_pane_id = Some("alpha-child".into());
+            shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+            set_alpha_titles(&mut shell, Some("Fix login"), None, None);
+            install_facts(
+                &mut shell,
+                SessionFacts {
+                    agent_details: native
+                        .map(|native| {
+                            (
+                                "alpha-child".into(),
+                                AgentDetails {
+                                    native_name: Some(native.to_owned()),
+                                },
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                },
+            );
+            if management {
+                preview_tree(&mut shell, 0);
+            }
+            let frame = shell.compose(140, 40).unwrap();
+            assert_eq!(
+                shell.tree.focus.as_ref().map(|f| f.task.as_str()),
+                Some(expected),
+                "management={management}"
+            );
+            // Index view marks the focused roster row; management pins a card under "Focused pane".
+            let card = if management {
+                let side = shell.layout(140, 40).sidebar;
+                let header = cell_symbol_position(&frame, side, "Focused pane").1;
+                Rect::new(side.x, header + 1, side.width, 3)
+            } else {
+                pane_rect(&shell, "alpha-child")
+            };
+            assert_eq!(
+                cell_symbol_position(&frame, card, expected).1,
+                card.y + 1,
+                "management={management} expected={expected}"
+            );
+            let text = sidebar_only(&frame_rows(&frame).join("\n"), card);
+            assert!(
+                native.is_none() || !text.contains("Fix login"),
+                "a reported title never replaces a native name: {text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn edge_bands_background_agent_falls_back_to_reported_title_in_both_views() {
     for management in [false, true] {
         for (native, title, expected) in [

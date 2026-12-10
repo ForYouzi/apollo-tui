@@ -125,6 +125,44 @@ mod tests {
     }
 
     #[test]
+    fn inspection_native_name_wins_over_reported_title_without_suffix() {
+        for (native, expected) in [(Some("Native"), "Native"), (Some(""), "Unnamed session")] {
+            let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&crate::config::Config::default(), true));
+            let mut snapshot = super::super::tests::snapshot();
+            snapshot.agents.push(crate::protocol::ClientShellAgent {
+                pane_id: "pane_1".into(), workspace_id: "ws_1".into(), tab_id: "tab_1".into(),
+                name: Some("builder".into()), display_agent: None, agent: Some("claude".into()),
+                title: Some("Fix login".into()), terminal_title: None, terminal_title_stripped: None,
+                agent_status: crate::api::schema::AgentStatus::Working, state_change_seq: 1,
+                state_labels: Vec::new(), tokens: Vec::new(), focused: true,
+            });
+            let mut facts = crate::protocol::endpoint::SessionFacts::default();
+            facts.agent_details.insert("pane_1".into(), crate::api::schema::AgentDetails { native_name: native.map(str::to_owned) });
+            facts.detached_agents.push(crate::api::schema::DetachedAgentInfo {
+                terminal_id: "detached-one".into(), name: Some("Background agent".into()), agent: Some("claude".into()),
+                display_agent: None, title: Some("Reported bg".into()), agent_status: "working".into(), cwd: "/repo".into(),
+                origin_workspace_id: Some("ws_1".into()), origin_tab_label: None, origin_pane_id: None,
+                agent_session: None, native_session_name: native.map(str::to_owned), detached_at_unix_ms: 0,
+            });
+            shell.install_endpoint_snapshot(&ClientEndpointId::Local, 1, crate::protocol::endpoint::EndpointSnapshot { core: snapshot, session_facts: Some(facts) }, true);
+            shell.sidebar_collapsed = false;
+            let _ = shell.compose(110, 30);
+            let mut out = ClientShellInput::default();
+            shell.inspect_sidebar_entry(&mut out);
+            let Some(ClientShellOverlay::Inspection(view)) = shell.overlay.as_ref() else { panic!("agent inspection"); };
+            let native_line = format!("Native session: {expected}");
+            assert!(view.lines.iter().any(|line| *line == native_line), "{:?}", view.lines);
+            assert!(!view.lines.iter().any(|line| line.contains("· reported:")), "{:?}", view.lines);
+            shell.overlay = None;
+            shell.tree.index_preview = Some(tree::TreeId::detached_agent(&shell.endpoints[0], "detached-one"));
+            shell.inspect_sidebar_entry(&mut out);
+            let Some(ClientShellOverlay::Inspection(view)) = shell.overlay.as_ref() else { panic!("detached inspection"); };
+            assert!(view.lines.iter().any(|line| *line == native_line), "{:?}", view.lines);
+            assert!(!view.lines.iter().any(|line| line.contains("· reported:")), "{:?}", view.lines);
+        }
+    }
+
+    #[test]
     fn v022_inspection_shows_safe_full_fields_without_redirecting_input() {
         let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&crate::config::Config::default(), true));
         let mut snapshot = super::super::tests::snapshot();
