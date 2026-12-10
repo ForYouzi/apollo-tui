@@ -17,6 +17,7 @@ struct TreeHighlight {
     workspace: Color,
     workspace_inks: [Color; 4],
     cli_ink: [Color; 4],
+    item_inks: [Color; 4],
 }
 
 #[derive(Default)]
@@ -70,6 +71,41 @@ fn signal_color(fg: Color, bg: Color) -> Color {
     floor
 }
 
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    let (Color::Rgb(r, g, bl), Color::Rgb(r2, g2, b2)) = (a, b) else {
+        return a;
+    };
+    let channel = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color::Rgb(channel(r, r2), channel(g, g2), channel(bl, b2))
+}
+
+/// Four item colors that never repeat a workspace or status ink on this backdrop.
+fn item_inks(candidates: [Color; 4], taken: &[Color], bg: Color) -> [Color; 4] {
+    let fallbacks = [
+        Color::Blue,
+        Color::LightBlue,
+        Color::LightMagenta,
+        Color::Magenta,
+        Color::LightCyan,
+        Color::White,
+    ];
+    let mut picked = Vec::with_capacity(4);
+    for color in candidates
+        .into_iter()
+        .chain(fallbacks)
+        .map(|c| signal_color(c, bg))
+    {
+        if picked.len() == 4 {
+            break;
+        }
+        if !taken.contains(&color) && !picked.contains(&color) {
+            picked.push(color);
+        }
+    }
+    let first = picked.first().copied().unwrap_or(candidates[0]);
+    std::array::from_fn(|i| picked.get(i).copied().unwrap_or(first))
+}
+
 impl TreeHighlight {
     fn state_ink(self, status: crate::api::schema::AgentStatus) -> Color {
         self.status[usize::from(status_priority(status))]
@@ -107,23 +143,38 @@ impl TreeHighlights {
             .find(|&bg| contrast(p.text, bg).is_none_or(|ratio| ratio >= 4.5))
             .or_else(|| surfaces.into_iter().find(distinct))
             .unwrap_or(p.surface1);
-        let style = |bg| TreeHighlight {
-            status: [p.overlay0, p.green, p.yellow, p.teal, p.red]
-                .map(|color| signal_color(color, bg)),
-            identity: signal_color(p.blue, bg),
-            workspace: signal_color(p.mauve, bg),
-            workspace_inks: [p.mauve, p.green, p.teal, p.peach].map(|c| signal_color(c, bg)),
-            cli_ink: [p.peach, p.teal, p.blue, p.yellow].map(|c| signal_color(c, bg)),
-            row: Style::default().fg(readable(p.text, bg, 4.5)).bg(bg),
-            // Online is a glyph; the other badges also contain text.
-            online_badge_bg: readable(bg, p.green, 3.0),
-            reconnect_badge_bg: readable(bg, p.yellow, 4.5),
-            attention_badge_bg: readable(bg, p.red, 4.5),
-            disabled_label_fg: if contrast(p.overlay0, bg).is_some_and(|ratio| ratio < 4.5) {
-                readable(p.subtext0, bg, 4.5)
-            } else {
-                p.overlay0
-            },
+        let style = |bg| {
+            let status =
+                [p.overlay0, p.green, p.yellow, p.teal, p.red].map(|color| signal_color(color, bg));
+            let workspace_inks = [p.mauve, p.green, p.teal, p.peach].map(|c| signal_color(c, bg));
+            let taken = [status.as_slice(), workspace_inks.as_slice()].concat();
+            TreeHighlight {
+                status,
+                identity: signal_color(p.blue, bg),
+                workspace: signal_color(p.mauve, bg),
+                workspace_inks,
+                cli_ink: [p.peach, p.teal, p.blue, p.yellow].map(|c| signal_color(c, bg)),
+                item_inks: item_inks(
+                    [
+                        p.blue,
+                        mix(p.blue, p.mauve, 0.5),
+                        mix(p.red, p.text, 0.5),
+                        mix(p.blue, p.teal, 0.5),
+                    ],
+                    &taken,
+                    bg,
+                ),
+                row: Style::default().fg(readable(p.text, bg, 4.5)).bg(bg),
+                // Online is a glyph; the other badges also contain text.
+                online_badge_bg: readable(bg, p.green, 3.0),
+                reconnect_badge_bg: readable(bg, p.yellow, 4.5),
+                attention_badge_bg: readable(bg, p.red, 4.5),
+                disabled_label_fg: if contrast(p.overlay0, bg).is_some_and(|ratio| ratio < 4.5) {
+                    readable(p.subtext0, bg, 4.5)
+                } else {
+                    p.overlay0
+                },
+            }
         };
         self.normal = style(p.sidebar_bg);
         self.normal.row.bg = None;
@@ -154,16 +205,31 @@ fn ledger_label(
 }
 
 fn draw_workspace_edge(buffer: &mut Buffer, rect: Rect, colors: TreeHighlight, ink: usize) {
+    draw_edge(
+        buffer,
+        rect,
+        rect.x,
+        colors.row.fg(colors.workspace_inks[ink]),
+    );
+}
+
+/// The item layer: a heavy edge at column 3 for the whole agent or terminal block.
+fn draw_item_edge(buffer: &mut Buffer, rect: Rect, colors: TreeHighlight) {
+    draw_edge(buffer, rect, rect.x + 3, colors.row.fg(colors.identity));
+}
+
+fn draw_edge(buffer: &mut Buffer, rect: Rect, x: u16, style: Style) {
     for y in rect.y..rect.bottom() {
-        put_cells(
-            buffer,
-            rect.x,
-            y,
-            rect.right(),
-            "▏",
-            colors.row.fg(colors.workspace_inks[ink]),
-        );
+        put_cells(buffer, x, y, rect.right(), "┃", style);
     }
+}
+
+/// Item rows draw their edge and name in their item slot's color.
+fn item_colors(mut colors: TreeHighlight, item_ink: Option<usize>) -> TreeHighlight {
+    if let Some(ink) = item_ink.and_then(|i| colors.item_inks.get(i % 4)).copied() {
+        colors.identity = ink;
+    }
+    colors
 }
 
 #[path = "notebook.rs"]
@@ -475,54 +541,70 @@ impl TreeView<'_> {
                 highlight = tree.highlights.focused;
             }
             let mut badge_backdrop = None;
-            let mut style = style.patch(highlight.row);
+            let style = style.patch(highlight.row);
             let secondary = if selected || previewed || hover || focused {
                 style
             } else {
                 secondary
             };
-            if hover {
-                style = style.add_modifier(Modifier::UNDERLINED);
-            }
             let workspace_ink = row
                 .workspace_ink
                 .and_then(|i| highlight.workspace_inks.get(i))
                 .copied();
             let workspace_style = workspace_ink.map_or(style, |ink| style.fg(ink));
             let banded = row.workspace_ink.is_some();
-            let x = (rect.x + 3 + if index { 0 } else { row.depth }).min(rect.right());
+            let header = banded && matches!(row.kind, RowKind::Workspace { .. });
+            let item = banded && row.item_ink.is_some();
+            let indent = match &row.kind {
+                RowKind::Workspace { indented: true, .. } => 2,
+                _ => 0,
+            };
+            // Layers: workspace edge 0, markers 1-2, folder 2 or item edge 3, item text 4.
+            let x = if header {
+                rect.x + 2 + indent
+            } else if item {
+                rect.x + 4
+            } else {
+                rect.x + 3 + if index { 0 } else { row.depth }
+            }
+            .min(rect.right());
             let right = rect.right();
             if let Some(ink) = row.workspace_ink {
                 // Preserve the workspace hue, adjusted for this row's actual backdrop.
                 draw_workspace_edge(buffer, rect, highlight, ink);
             }
             let marker_x = rect.x + u16::from(banded);
+            let focus_mark = if !focused {
+                " "
+            } else if matches!(row.kind, RowKind::Agent { .. } | RowKind::Terminal { .. })
+                && !self.input_to_pane
+            {
+                "·"
+            } else {
+                "▎"
+            };
             put_cells(
                 buffer,
                 marker_x,
                 rect.y,
                 right,
-                if selected || previewed { ">" } else { " " },
-                style,
-            );
-            put_cells(
-                buffer,
-                marker_x + 1,
-                rect.y,
-                right,
-                if focused {
-                    if matches!(row.kind, RowKind::Agent { .. } | RowKind::Terminal { .. })
-                        && !self.input_to_pane
-                    {
-                        "·"
-                    } else {
-                        "▎"
-                    }
+                if selected || previewed {
+                    ">"
+                } else if header {
+                    focus_mark
                 } else {
                     " "
                 },
                 style,
             );
+            if !header {
+                put_cells(buffer, marker_x + 1, rect.y, right, focus_mark, style);
+            }
+            if item {
+                let mut colors = item_colors(highlight, row.item_ink);
+                colors.row = style;
+                draw_item_edge(buffer, rect, colors);
+            }
             if selected {
                 hits.tree_selected = Some(row.id.clone());
             }
@@ -614,20 +696,16 @@ impl TreeView<'_> {
                     count,
                     git,
                 } => {
-                    let toggle = Rect::new(x, rect.y, 1, 1);
-                    let x = put_cells(
-                        buffer,
-                        x,
-                        rect.y,
-                        right,
-                        match row.folded {
-                            Some(true) => "▸ ",
-                            Some(false) => "▾ ",
-                            None => "  ",
-                        },
-                        workspace_style,
-                    );
-                    let name_width = display_width(&row.label);
+                    let folder = config.sidebar_icons.folder(row.folded == Some(true));
+                    let folder_end = put_cells(buffer, x, rect.y, right, folder, workspace_style);
+                    let toggle = Rect::new(x, rect.y, folder_end - x, 1);
+                    let x = if folder_end > x {
+                        put_cells(buffer, folder_end, rect.y, right, " ", workspace_style)
+                    } else {
+                        x
+                    };
+                    let name = row.label.to_uppercase();
+                    let name_width = display_width(&name);
                     let available = right.saturating_sub(x);
                     let mut end = right;
                     let (count, status) = tree
@@ -663,7 +741,7 @@ impl TreeView<'_> {
                         x,
                         rect.y,
                         end,
-                        &row.label,
+                        &name,
                         name_width,
                         workspace_style.add_modifier(Modifier::BOLD),
                     );
@@ -680,7 +758,7 @@ impl TreeView<'_> {
                             group_toggle: group.as_ref().map(|k| (toggle, k.clone())),
                         });
                     }
-                    if config.mouse_capture && row.folded.is_some() {
+                    if config.mouse_capture && row.folded.is_some() && !toggle.is_empty() {
                         hits.tree_toggles.push((toggle, row.id.clone()));
                     }
                 }
@@ -690,7 +768,7 @@ impl TreeView<'_> {
                     cli,
                     workspace,
                 } => {
-                    let mut colors = highlight;
+                    let mut colors = item_colors(highlight, row.item_ink);
                     colors.row = style;
                     if let Some(ink) = workspace_ink {
                         colors.workspace = ink;
@@ -714,7 +792,7 @@ impl TreeView<'_> {
                     );
                 }
                 RowKind::Terminal { detail, workspace } => {
-                    let mut colors = highlight;
+                    let mut colors = item_colors(highlight, row.item_ink);
                     colors.row = style;
                     if let Some(ink) = workspace_ink {
                         colors.workspace = ink;

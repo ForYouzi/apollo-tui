@@ -40,12 +40,25 @@ pub struct ApolloUiConfig {
     /// Show the `+` new-tab button.
     pub tab_bar_new_tab_button: bool,
     /// Agent name to tab icon; `default` covers tabs with no known agent.
+    /// Supplied keys override the built-in icons; omitted keys keep them.
+    #[serde(deserialize_with = "overlay_tab_icons")]
     pub tab_icons: BTreeMap<String, String>,
     pub tab_style: ApolloTabStyles,
     /// Pills drawn left of the tabs.
     pub tab_bar_left: Vec<ApolloPillConfig>,
     /// Pills drawn right of the tabs; `Some` replaces the server's segments.
     pub tab_bar_right: Option<Vec<ApolloPillConfig>>,
+    /// Per-icon sidebar overrides; an omitted key keeps the built-in glyph.
+    pub sidebar_icons: SidebarIconsConfig,
+}
+
+/// `[apollo.ui.sidebar_icons]`: each key overrides one built-in sidebar glyph.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SidebarIconsConfig {
+    pub folder_open: Option<String>,
+    pub folder_closed: Option<String>,
+    pub terminal: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -76,6 +89,26 @@ fn rename_key_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Str
     })
 }
 
+/// Built-in tab icons: Apollo ships a few, stock has none.
+fn default_tab_icons() -> BTreeMap<String, String> {
+    if !crate::brand::IS_APOLLO {
+        return BTreeMap::new();
+    }
+    [("claude", ""), ("copilot", ""), ("default", "")]
+        .into_iter()
+        .map(|(agent, icon)| (agent.into(), icon.into()))
+        .collect()
+}
+
+// Supplied keys override built-ins; omitted keys keep them; an empty string hides one.
+fn overlay_tab_icons<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    let mut icons = default_tab_icons();
+    icons.extend(BTreeMap::<String, String>::deserialize(d)?);
+    Ok(icons)
+}
+
 impl Default for ApolloUiConfig {
     fn default() -> Self {
         let apollo = crate::brand::IS_APOLLO;
@@ -103,15 +136,9 @@ impl Default for ApolloUiConfig {
             tab_caps: apollo.then(|| ["".into(), "".into()]),
             tab_separator: " ".to_string(),
             tab_bar_new_tab_button: !apollo,
-            tab_icons: if apollo {
-                [("claude", ""), ("copilot", ""), ("default", "")]
-                    .into_iter()
-                    .map(|(agent, icon)| (agent.into(), icon.into()))
-                    .collect()
-            } else {
-                BTreeMap::new()
-            },
+            tab_icons: default_tab_icons(),
             tab_style: ApolloTabStyles::default(),
+            sidebar_icons: SidebarIconsConfig::default(),
             tab_bar_left: if apollo {
                 vec![ApolloPillConfig {
                     kind: ApolloPillKind::Session,

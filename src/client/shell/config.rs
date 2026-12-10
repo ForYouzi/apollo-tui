@@ -340,6 +340,9 @@ impl ClientShellConfig {
             apollo_ui: apollo,
             rename_combo: apollo_ui.effective_rename_combo(),
             palette_combo: apollo_ui.effective_palette_combo(),
+            sidebar_icons: super::render::sidebar::SidebarIcons::from_config(
+                &apollo_ui.sidebar_icons,
+            ),
         }
     }
 
@@ -765,6 +768,8 @@ impl ClientShellConfig {
         if self.apollo_ui && !invalid_section("apollo") {
             self.rename_combo = config.apollo.ui.effective_rename_combo();
             self.palette_combo = config.apollo.ui.effective_palette_combo();
+            self.sidebar_icons =
+                super::render::sidebar::SidebarIcons::from_config(&config.apollo.ui.sidebar_icons);
             self.sidebar_right =
                 config.apollo.ui.sidebar_side != crate::config::SidebarSideConfig::Left;
             let titles = self.tab_look.titles.take();

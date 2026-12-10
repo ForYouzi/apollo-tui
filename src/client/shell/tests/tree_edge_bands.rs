@@ -26,8 +26,22 @@ fn pane_rect(shell: &ClientShellState, pane: &str) -> Rect {
         .0
 }
 
+/// Grouped rows drop the workspace line; the nearest header above names it.
+fn header_above(shell: &ClientShellState, row: Rect) -> Rect {
+    shell
+        .hits
+        .tree_rows
+        .iter()
+        .filter(|(rect, id)| {
+            rect.bottom() <= row.y && matches!(id.target, ClientNavigatorTarget::Workspace { .. })
+        })
+        .max_by_key(|(rect, _)| rect.y)
+        .expect("workspace header above the group")
+        .0
+}
+
 #[test]
-fn edge_bands_plain_terminals_have_three_lines_in_both_views() {
+fn edge_bands_plain_terminals_have_two_lines_in_both_views() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
         shell.sidebar_width = 40;
@@ -39,7 +53,7 @@ fn edge_bands_plain_terminals_have_three_lines_in_both_views() {
         }
         let frame = shell.compose(120, 40).unwrap();
         let terminal = pane_rect(&shell, "pane_1");
-        assert_eq!(terminal.height, 3, "management={management}");
+        assert_eq!(terminal.height, 2, "management={management}");
         assert_eq!(
             cell_symbol_position(&frame, terminal, "Test runner").1,
             terminal.y
@@ -52,10 +66,8 @@ fn edge_bands_plain_terminals_have_three_lines_in_both_views() {
             cell_symbol_position(&frame, terminal, "Command unavailable").1,
             terminal.y + 1
         );
-        assert_eq!(
-            cell_symbol_position(&frame, terminal, "alpha-space").1,
-            terminal.y + 2
-        );
+        let header = header_above(&shell, terminal);
+        cell_symbol_position(&frame, header, "ALPHA-SPACE");
         assert_eq!(
             shell.hits.tree_rows.iter().filter(|(_, id)| {
                 matches!(&id.target, ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_1")
@@ -95,13 +107,10 @@ fn edge_bands_native_name_is_not_a_terminal_title_or_alias_in_either_view() {
             }
             let frame = shell.compose(140, 40).unwrap();
             let row = pane_rect(&shell, "alpha-child");
-            assert_eq!(row.height, 3);
+            assert_eq!(row.height, 2);
             assert_eq!(cell_symbol_position(&frame, row, "alpha-agent").1, row.y);
             assert_eq!(cell_symbol_position(&frame, row, expected).1, row.y + 1);
-            assert_eq!(
-                cell_symbol_position(&frame, row, "alpha-space").1,
-                row.y + 2
-            );
+            cell_symbol_position(&frame, header_above(&shell, row), "ALPHA-SPACE");
             let text = sidebar_only(&frame_rows(&frame).join("\n"), row);
             assert!(
                 native.is_none() || !text.contains("checking tests"),
@@ -325,13 +334,10 @@ fn edge_bands_terminal_command_facts_keep_running_last_and_unavailable_distinct(
             }
             let frame = shell.compose(140, 40).unwrap();
             let row = pane_rect(&shell, "pane_1");
-            assert_eq!(row.height, 3);
+            assert_eq!(row.height, 2);
             assert_eq!(cell_symbol_position(&frame, row, status).1, row.y);
             assert_eq!(cell_symbol_position(&frame, row, detail).1, row.y + 1);
-            assert_eq!(
-                cell_symbol_position(&frame, row, "alpha-space").1,
-                row.y + 2
-            );
+            cell_symbol_position(&frame, header_above(&shell, row), "ALPHA-SPACE");
             if let Some(age) = age {
                 assert_eq!(cell_symbol_position(&frame, row, age).1, row.y + 1);
             } else {
@@ -398,24 +404,26 @@ fn edge_bands_workspace_strip_is_continuous_in_both_views_and_not_a_focus_marker
         let edge = &buffer[(header.x, header.y)];
         assert_eq!(
             edge.symbol(),
-            "▏",
+            "┃",
             "workspace edge has a separate column from preview/input markers"
+        );
+        let name = cell_symbol_position(&frame, header, "ALPHA-SPACE");
+        assert_eq!(
+            edge.fg, buffer[name].fg,
+            "edge uses its workspace's ink adjusted for the same row background"
         );
         for y in header.y..agent.bottom() {
             assert_eq!(
                 buffer[(header.x, y)].symbol(),
-                "▏",
+                "┃",
                 "broken band at {y}, management={management}"
             );
-            let workspace = if y == header.y {
-                cell_symbol_position(&frame, header, "alpha-space")
-            } else {
-                cell_symbol_position(&frame, agent, "alpha-space")
-            };
+        }
+        for y in agent.y..agent.bottom() {
             assert_eq!(
-                buffer[(header.x, y)].fg,
-                buffer[workspace].fg,
-                "edge uses its workspace's ink adjusted for the same row background"
+                buffer[(agent.x, y)].fg,
+                buffer[(agent.x, agent.y)].fg,
+                "one workspace ink for every line of the block"
             );
         }
         let blocked = cell_symbol_position(&frame, agent, "blocked");
@@ -423,7 +431,6 @@ fn edge_bands_workspace_strip_is_continuous_in_both_views_and_not_a_focus_marker
             buffer[blocked].fg, edge.fg,
             "workspace color must not replace status color"
         );
-        let name = cell_symbol_position(&frame, header, "alpha-space");
         assert_ne!(
             buffer[name].bg, edge.fg,
             "the header has a neutral fill, not a workspace-color fill"
@@ -576,8 +583,8 @@ fn edge_bands_zero_and_short_heights_keep_frames_and_hits_inside_the_viewport() 
         }
         // Populate both kinds of hit rows before shrinking, so stale hits fail too.
         shell.compose(120, 40).unwrap();
-        assert_eq!(pane_rect(&shell, "alpha-child").height, 3);
-        assert_eq!(pane_rect(&shell, "pane_1").height, 3);
+        assert_eq!(pane_rect(&shell, "alpha-child").height, 2);
+        assert_eq!(pane_rect(&shell, "pane_1").height, 2);
         let focused = shell.snapshot.as_ref().unwrap().focused_pane_id.clone();
         for height in [0, 1, 2, 40] {
             let frame = shell.compose(120, height).expect("tiny viewport composes");
@@ -624,13 +631,13 @@ fn edge_bands_zero_and_short_heights_keep_frames_and_hits_inside_the_viewport() 
             assert_eq!(shell.snapshot.as_ref().unwrap().focused_pane_id, focused);
             assert_eq!(shell.tree_selecting(), management);
         }
-        assert_eq!(pane_rect(&shell, "alpha-child").height, 3);
-        assert_eq!(pane_rect(&shell, "pane_1").height, 3);
+        assert_eq!(pane_rect(&shell, "alpha-child").height, 2);
+        assert_eq!(pane_rect(&shell, "pane_1").height, 2);
     }
 }
 
 #[test]
-fn edge_bands_narrow_views_keep_all_three_identity_lines() {
+fn edge_bands_narrow_views_keep_both_identity_lines() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
         shell.sidebar_width = 22;
@@ -640,7 +647,7 @@ fn edge_bands_narrow_views_keep_all_three_identity_lines() {
         let frame = shell.compose(120, 40).unwrap();
         for pane in ["alpha-child", "pane_1"] {
             let row = pane_rect(&shell, pane);
-            assert_eq!(row.height, 3, "pane={pane}, management={management}");
+            assert_eq!(row.height, 2, "pane={pane}, management={management}");
             let buffer = frame.to_ratatui_buffer().unwrap();
             for y in row.y..row.bottom() {
                 assert!(

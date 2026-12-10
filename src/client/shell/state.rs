@@ -64,6 +64,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) apollo_ui: bool,
     pub(super) rename_combo: Option<crate::config::KeyCombo>,
     pub(super) palette_combo: Option<crate::config::KeyCombo>,
+    /// Sidebar glyphs from `[apollo.ui.sidebar_icons]` over built-in defaults.
+    pub(super) sidebar_icons: super::render::sidebar::SidebarIcons,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

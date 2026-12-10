@@ -51,11 +51,12 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–48 列之间调整
 | `tab_separator` | 标签页之间的文本 | `" "` |
 | `tab_bar_new_tab_button` | 显示 `+` 新建标签页按钮 | `false` |
 | `tab_icons` | CLI 类型到图标的表，也覆盖笔记中该 CLI 的图标（空字符串表示隐藏）。`default` 用于没有已知智能体的标签页 | `claude = ""`、`copilot = ""`、`default = ""` |
+| `sidebar_icons` | 侧栏图标覆盖表：`folder_open`、`folder_closed` 和 `terminal`。省略的键使用内置图标。设为 `"[-]"` 和 `"[+]"` 可使用纯文本文件夹。空字符串隐藏该图标；空文件夹图标还会移除鼠标折叠目标，键盘折叠仍可用 | 内置 Nerd Font 打开和关闭的文件夹图标，以及 `>_` |
 | `tab_style` | `active`、`inactive`、`activity` 和 `bell` 四个表；见标签页样式 | 下表中的颜色 |
 | `tab_bar_left` | 画在标签页左侧的胶囊标签；见胶囊标签 | 一个带样式的 `session` 胶囊标签 |
 | `tab_bar_right` | 画在标签页右侧的胶囊标签，取代服务器右侧的状态段 | 带样式的 `prefix` 和 `datetime` 胶囊标签 |
 
-标签模板的占位符见[用法](Usage-zh-CN#标签页)，链接见[用法](Usage-zh-CN#链接)。默认端帽和图标需要字体包含对应字形。设置 `tab_caps = ["", ""]` 可移除端帽。提供 `tab_icons` 表时，会替换默认映射；将图标字符串设为空可隐藏对应图标。
+标签模板的占位符见[用法](Usage-zh-CN#标签页)，链接见[用法](Usage-zh-CN#链接)。默认端帽和图标需要字体包含对应字形。设置 `tab_caps = ["", ""]` 可移除端帽。提供 `tab_icons` 表时，只改变其中列出的键；省略的键保留内置图标。将图标设为空字符串可隐藏该图标。
 
 ## 标签页样式
 

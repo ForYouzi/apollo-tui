@@ -7,6 +7,8 @@ pub(in crate::client::shell) struct RosterPane {
     pub label: String,
     pub workspace_label: String,
     pub ink: usize,
+    /// Item-layer color slot within its workspace.
+    pub item_ink: Option<usize>,
     pub focused: bool,
 }
 
@@ -69,10 +71,60 @@ pub(super) fn workspace_inks(endpoints: &[ClientShellEndpoint]) -> HashMap<(usiz
     inks
 }
 
+/// Item color slots for grouped agents and plain terminals, keyed by endpoint and pane.
+/// Agents come first, then plain terminals, each in snapshot order within its workspace.
+// shortcut: slots follow snapshot order and are not restart-stable; swap item_slot for persisted slots (#71).
+pub(super) fn item_slots(
+    endpoints: &[ClientShellEndpoint],
+) -> HashMap<(ClientEndpointId, String), usize> {
+    let mut slots = HashMap::new();
+    for e in endpoints {
+        let Some(s) = e
+            .snapshot
+            .as_deref()
+            .filter(|_| e.status == ClientEndpointStatus::Online)
+        else {
+            continue;
+        };
+        let tabs: HashMap<_, _> = s
+            .tabs
+            .iter()
+            .map(|t| (t.tab_id.as_str(), t.workspace_id.as_str()))
+            .collect();
+        let occupied: HashSet<_> = s.agents.iter().map(|a| a.pane_id.as_str()).collect();
+        let agents = s
+            .agents
+            .iter()
+            .map(|a| (a.workspace_id.as_str(), a.pane_id.as_str()));
+        let plain = s
+            .panes
+            .iter()
+            .filter(|p| {
+                !occupied.contains(p.pane_id.as_str())
+                    && tabs.get(p.tab_id.as_str()) == Some(&p.workspace_id.as_str())
+            })
+            .map(|p| (p.workspace_id.as_str(), p.pane_id.as_str()));
+        let mut positions = HashMap::<&str, usize>::new();
+        for (workspace, pane) in agents.chain(plain) {
+            let position = positions.entry(workspace).or_default();
+            slots
+                .entry((e.endpoint_id.clone(), pane.to_owned()))
+                .or_insert(item_slot(*position));
+            *position += 1;
+        }
+    }
+    slots
+}
+
+fn item_slot(position: usize) -> usize {
+    position % 4
+}
+
 impl Roster {
     pub(super) fn project(
         endpoints: &[ClientShellEndpoint],
         inks: &HashMap<(usize, &str), usize>,
+        items: &HashMap<(ClientEndpointId, String), usize>,
         agents: &[aggregate_navigation::AggregateAgentRow<'_>],
         tree: &Tree,
         focus: Option<&FocusPane>,
@@ -91,6 +143,13 @@ impl Roster {
                     label,
                     ink| RosterPane {
             focused: focus.is_some_and(|f| f.id == id),
+            item_ink: match &id.target {
+                ClientNavigatorTarget::Pane {
+                    endpoint_id,
+                    pane_id,
+                } => items.get(&(endpoint_id.clone(), pane_id.clone())).copied(),
+                _ => None,
+            },
             id,
             workspace: TreeId::new(
                 e,
@@ -273,17 +332,10 @@ impl Roster {
         out.heights = out
             .rows
             .iter()
-            .map(|r| {
-                if matches!(
-                    r,
-                    RosterEntry::Agent(..)
-                        | RosterEntry::Terminal(..)
-                        | RosterEntry::DetachedAgent { .. }
-                ) {
-                    3
-                } else {
-                    1
-                }
+            .map(|r| match r {
+                RosterEntry::Agent(..) | RosterEntry::Terminal(..) => 2,
+                RosterEntry::DetachedAgent { .. } => 3,
+                _ => 1,
             })
             .collect();
         out
@@ -357,9 +409,8 @@ impl Roster {
             .rows
             .iter()
             .map(|r| match r {
-                RosterEntry::Agent(..)
-                | RosterEntry::Terminal(..)
-                | RosterEntry::DetachedAgent { .. } => 3,
+                RosterEntry::Agent(..) | RosterEntry::Terminal(..) => 2,
+                RosterEntry::DetachedAgent { .. } => 3,
                 RosterEntry::Management(i) => heights[*i],
                 _ => 1,
             })

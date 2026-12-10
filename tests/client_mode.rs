@@ -842,7 +842,8 @@ fn sidebar_row_click(screen: &str, label: &str) -> Vec<u8> {
             } else {
                 line.chars().take(divider).collect()
             };
-            region.contains(label)
+            // Workspace headers display in upper case; the label itself is unchanged.
+            region.to_uppercase().contains(&label.to_uppercase())
         })
         .unwrap_or_else(|| panic!("sidebar row {label:?} is not visible: {screen}"))
         + 1;
@@ -1180,7 +1181,8 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     assert!(wait_until(
         Duration::from_secs(10),
         Duration::from_millis(20),
-        || screen_text().contains("local-online")
+        // Workspace headers display in upper case; match the label either way.
+        || screen_text().to_uppercase().contains("LOCAL-ONLINE")
     ));
 
     support::stop_spawned_apollo(&mut *local.child);
@@ -1220,7 +1222,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     assert_eq!(created["result"]["type"], "workspace_created");
     assert!(
         wait_until(Duration::from_secs(12), Duration::from_millis(20), || {
-            screen_text().contains("local-returned")
+            screen_text().to_uppercase().contains("LOCAL-RETURNED")
         }),
         "Local must reconnect with fresh metadata"
     );
@@ -1317,7 +1319,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
                 return true;
             }
             if last_click.elapsed() >= Duration::from_millis(250)
-                && screen.contains("local-returned")
+                && screen.to_uppercase().contains("LOCAL-RETURNED")
             {
                 input
                     .write_all(&sidebar_row_click(&screen, "local-returned"))

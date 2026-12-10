@@ -1,8 +1,9 @@
-//! Three-line Apollo agent entries, with one measured text column.
+//! Apollo agent entries, with one measured text column. Grouped entries use two
+//! lines; only ungrouped entries add a third workspace line.
 use super::*;
 
 /// The entry has one text column, measured *after* painting the CLI glyph.
-/// Terminal command facts supply their own status and elapsed duration. The returned rect is the workspace link.
+/// Terminal command facts supply their own status and elapsed duration.
 pub(super) struct Note<'a> {
     pub(super) cli: Option<crate::detect::Agent>,
     pub(super) name: &'a str,
@@ -21,9 +22,9 @@ impl Note<'_> {
         config: &ClientShellConfig,
         now: Instant,
         deadline: &mut Option<Instant>,
-    ) -> Rect {
+    ) {
         if rect.is_empty() {
-            return Rect::default();
+            return;
         }
         let right = rect.right();
         let mut x = rect.x;
@@ -57,7 +58,7 @@ impl Note<'_> {
                 end = right.saturating_sub(2);
             }
             let (icon, ink) = if self.terminal.is_some() {
-                (">_", 2)
+                (config.sidebar_icons.terminal.as_str(), 2)
             } else {
                 cli_icon(self.cli, &config.tab_look)
             };
@@ -77,7 +78,7 @@ impl Note<'_> {
             style.fg(colors.identity).add_modifier(Modifier::BOLD),
         );
         if rect.height < 2 {
-            return Rect::default();
+            return;
         }
         let mut end = right;
         let label = self
@@ -111,19 +112,17 @@ impl Note<'_> {
             style.add_modifier(Modifier::DIM | Modifier::ITALIC),
         );
         if rect.height < 3 {
-            return Rect::default();
+            return;
         }
-        let width = display_width(self.workspace);
         ledger_label(
             buffer,
             x,
             rect.y + 2,
             right,
             self.workspace,
-            width,
+            display_width(self.workspace),
             style.fg(colors.workspace).add_modifier(Modifier::BOLD),
         );
-        Rect::new(x, rect.y + 2, width.min(right.saturating_sub(x)), 1)
     }
 }
 
@@ -229,26 +228,30 @@ impl TreeView<'_> {
         };
         colors.workspace = colors.workspace_inks[pane.ink];
         draw_workspace_edge(buffer, rect, colors, pane.ink);
-        let mark = if pane.focused {
-            if self.input_to_pane {
-                "▎"
-            } else {
-                "·"
-            }
-        } else if preview {
-            ">"
-        } else {
-            " "
-        };
+        // `>` at column 1, focus at column 2, item edge at column 3, text from column 4.
+        let marker = colors.row.fg(colors.identity);
         put_cells(
             buffer,
             rect.x + 1,
             rect.y,
             right,
-            mark,
-            colors.row.fg(colors.identity),
+            if preview { ">" } else { " " },
+            marker,
         );
-        let workspace_rect = match row {
+        let focus = match (pane.focused, self.input_to_pane) {
+            (false, _) => " ",
+            (true, true) => "▎",
+            (true, false) => "·",
+        };
+        put_cells(buffer, rect.x + 2, rect.y, right, focus, marker);
+        let colors = item_colors(colors, pane.item_ink);
+        let x = if pane.item_ink.is_some() {
+            draw_item_edge(buffer, rect, colors);
+            (rect.x + 4).min(right)
+        } else {
+            x
+        };
+        match row {
             RosterEntry::Agent(_, cli, status, task, age) => Note {
                 cli: *cli,
                 name: &pane.label,
@@ -284,26 +287,10 @@ impl TreeView<'_> {
                 &mut hits.tree_age_deadline,
             ),
             _ => unreachable!(),
-        };
+        }
+        // The workspace header before each group is the workspace click target.
         if let Some(bg) = colors.row.bg {
             buffer.set_style(rect, Style::default().bg(bg));
-        }
-        if !workspace_rect.is_empty() {
-            if let ClientNavigatorTarget::Workspace {
-                endpoint_id,
-                workspace_id,
-            } = &pane.workspace.target
-            {
-                hits.tree_rows
-                    .push((workspace_rect, pane.workspace.clone()));
-                hits.workspaces.push(WorkspaceHit {
-                    rect: workspace_rect,
-                    endpoint_id: endpoint_id.clone(),
-                    workspace_id: workspace_id.clone(),
-                    indented: false,
-                    group_toggle: None,
-                });
-            }
         }
         hits.tree_rows.push((rect, pane.id.clone()));
     }

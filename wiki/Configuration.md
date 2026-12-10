@@ -51,11 +51,12 @@ Setting `name` explicitly, including `"gruvbox"`, uses that built-in theme's own
 | `tab_separator` | text between tabs | `" "` |
 | `tab_bar_new_tab_button` | show the `+` new-tab button | `false` |
 | `tab_icons` | maps CLI kind to icon; overrides the notebook mark for that CLI (empty hides it). `default` covers tabs with no known agent | `claude = ""`, `copilot = ""`, `default = ""` |
+| `sidebar_icons` | table of sidebar glyph overrides: `folder_open`, `folder_closed` and `terminal`. An omitted key keeps its built-in glyph. Use `"[-]"` and `"[+]"` for plain text folders. An empty string hides that icon; an empty folder icon also removes its mouse fold target, and keyboard folding still works | built-in Nerd Font open and closed folders, and `>_` |
 | `tab_style` | tables `active`, `inactive`, `activity` and `bell`; see Tab styles | colors listed below |
 | `tab_bar_left` | pills drawn left of the tabs; see Pills | one styled `session` pill |
 | `tab_bar_right` | pills drawn right of the tabs; replaces the server's right-hand segments | styled `prefix` and `datetime` pills |
 
-See [Usage](Usage#tabs) for the label tokens and [Usage](Usage#links) for links. The default caps and icons need a font with those glyphs. Set `tab_caps = ["", ""]` to remove the caps. A supplied `tab_icons` table replaces the default map; use empty icon strings to hide its icons.
+See [Usage](Usage#tabs) for the label tokens and [Usage](Usage#links) for links. The default caps and icons need a font with those glyphs. Set `tab_caps = ["", ""]` to remove the caps. A supplied `tab_icons` table changes only the keys it lists; omitted keys keep the built-in icons. Set an icon to an empty string to hide it.
 
 ## Tab styles
 

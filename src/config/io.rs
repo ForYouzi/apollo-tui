@@ -1071,8 +1071,10 @@ fn check_apollo_shapes(content: &str) -> Result<bool, String> {
         return Ok(stock_right_is_explicit);
     };
     let ui = expect_table(ui, "apollo.ui")?;
-    if let Some(icons) = ui.get("tab_icons") {
-        expect_table(icons, "apollo.ui.tab_icons")?;
+    for key in ["tab_icons", "sidebar_icons"] {
+        if let Some(icons) = ui.get(key) {
+            expect_table(icons, &format!("apollo.ui.{key}"))?;
+        }
     }
     if let Some(styles) = ui.get("tab_style") {
         let styles = expect_table(styles, "apollo.ui.tab_style")?;
@@ -1960,12 +1962,54 @@ mouse_capture = false
     }
 
     #[test]
+    fn tab_icons_overlay_built_in_defaults_at_startup_and_live_reload() {
+        let defaults = super::super::apollo::ApolloUiConfig::default().tab_icons;
+        for loaded in [startup_load(""), live_apollo("").unwrap()] {
+            assert_eq!(
+                loaded.config.apollo.ui.tab_icons, defaults,
+                "no table keeps every default"
+            );
+        }
+        let content = "[apollo.ui.tab_icons]\ncodex = \"C\"\ndefault = \"\"\n";
+        let mut expected = defaults.clone();
+        expected.insert("codex".into(), "C".into());
+        expected.insert("default".into(), String::new());
+        for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+            assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+            assert_eq!(
+                loaded.config.apollo.ui.tab_icons, expected,
+                "supplied keys override, omitted keys keep built-ins, empty hides"
+            );
+        }
+    }
+
+    #[test]
+    fn sidebar_icons_partial_table_loads_the_same_at_startup_and_live_reload() {
+        let content = "[apollo.ui.sidebar_icons]\nfolder_closed = \"[+]\"\nterminal = \"\"\n";
+        for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+            assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+            let icons = &loaded.config.apollo.ui.sidebar_icons;
+            assert_eq!(icons.folder_closed.as_deref(), Some("[+]"));
+            assert_eq!(
+                icons.terminal.as_deref(),
+                Some(""),
+                "an explicit empty icon stays empty"
+            );
+            assert_eq!(icons.folder_open, None, "an omitted key stays unset");
+        }
+    }
+
+    #[test]
     fn apollo_tables_reject_every_wrong_shape_with_its_key_path() {
         for (content, path) in [
             ("apollo = [\"x\"]\n", "apollo must be a table"),
             (
                 "[apollo.ui]\ntab_icons = [\"a\"]\n",
                 "apollo.ui.tab_icons must be a table",
+            ),
+            (
+                "[apollo.ui]\nsidebar_icons = [\"a\"]\n",
+                "apollo.ui.sidebar_icons must be a table",
             ),
             (
                 "[apollo.ui]\ntab_style = [\"a\"]\n",

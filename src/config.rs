@@ -16,7 +16,7 @@ pub(crate) use apollo::apollo_prefix_combo;
 pub use self::{
     apollo::{
         ApolloConfig, ApolloPillConfig, ApolloPillKind, ApolloTabStyle, ApolloUiConfig,
-        HostCwdConfig, HostHyperlinksConfig, LinkDetectConfig, SidebarSideConfig,
+        HostCwdConfig, HostHyperlinksConfig, LinkDetectConfig, SidebarIconsConfig, SidebarSideConfig,
     },
     io::{
         config_diagnostic_summary, config_dir, config_path, load_live_config, migrate_legacy_config,

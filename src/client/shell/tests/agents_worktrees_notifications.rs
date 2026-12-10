@@ -149,8 +149,9 @@ fn grouped_worktrees_render_parent_branch_and_indented_child() {
     state.set_pane_surface(replacement_surface);
     let collapsed = state.compose(106, 20).expect("collapsed worktree group");
     let parent = state.hits.workspaces[0].rect;
+    // The parent's folder toggle shifts its first token right by one cell.
     let status_cell = usize::from(parent.y) * usize::from(collapsed.width)
-        + usize::from(parent.x.saturating_add(1));
+        + usize::from(parent.x.saturating_add(2));
     assert_eq!(
         collapsed.cells[status_cell].fg,
         crate::protocol::color_to_u32(state.config.palette.red)
@@ -220,8 +221,9 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
                 assert_eq!(hit.group_toggle.is_some(), linked_child);
             }
             let parent = state.hits.workspaces[0].rect;
-            let status_cell =
-                usize::from(parent.y) * usize::from(frame.width) + usize::from(parent.x + 1);
+            // A grouped parent's folder toggle shifts its first token right by one cell.
+            let status_cell = usize::from(parent.y) * usize::from(frame.width)
+                + usize::from(parent.x + 1 + u16::from(linked_child));
             assert_ne!(
                 frame.cells[status_cell].fg,
                 crate::protocol::color_to_u32(state.config.palette.red)

@@ -468,6 +468,15 @@ pub(super) fn render_expanded(
                 let selected = state.selected_workspace_id.is_some_and(|target| {
                     target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
                 });
+                let group_toggle = super::sidebar::render_parent_group_toggle(
+                    buffer,
+                    nested,
+                    snapshot,
+                    entry.index,
+                    collapsed_groups,
+                    &config.sidebar_icons,
+                    palette,
+                );
                 super::sidebar::render_workspace_rows(
                     buffer,
                     nested,
@@ -475,6 +484,7 @@ pub(super) fn render_expanded(
                     config.status_indicators,
                     entry,
                     tokens,
+                    group_toggle.as_ref().map_or(0, |(toggle, _)| toggle.width),
                     endpoint_active && workspace.focused,
                     selected,
                     state.selected_workspace_id.is_some(),
@@ -489,14 +499,6 @@ pub(super) fn render_expanded(
                             .add_modifier(Modifier::DIM),
                     );
                 }
-                let group_toggle = super::sidebar::render_parent_group_toggle(
-                    buffer,
-                    rect,
-                    snapshot,
-                    entry.index,
-                    collapsed_groups,
-                    palette,
-                );
                 hits.workspaces.push(WorkspaceHit {
                     rect,
                     endpoint_id: endpoint.endpoint_id.clone(),

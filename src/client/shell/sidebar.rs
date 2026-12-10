@@ -4,6 +4,51 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 
+/// Sidebar glyphs: built-in defaults, each replaced only by its own config key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::client::shell) struct SidebarIcons {
+    pub(in crate::client::shell) folder_open: String,
+    pub(in crate::client::shell) folder_closed: String,
+    pub(in crate::client::shell) terminal: String,
+}
+
+impl SidebarIcons {
+    pub(in crate::client::shell) fn from_config(icons: &crate::config::SidebarIconsConfig) -> Self {
+        let pick = |value: &Option<String>, default: &str, key: &str| {
+            value.as_deref().map_or_else(
+                || default.to_owned(),
+                |icon| {
+                    super::tab_look::clamp_cells(
+                        icon,
+                        super::tab_look::MAX_PART_CELLS,
+                        &format!("apollo.ui.sidebar_icons.{key}"),
+                    )
+                },
+            )
+        };
+        Self {
+            folder_open: pick(&icons.folder_open, "\u{f07c}", "folder_open"),
+            folder_closed: pick(&icons.folder_closed, "\u{f07b}", "folder_closed"),
+            terminal: pick(&icons.terminal, ">_", "terminal"),
+        }
+    }
+
+    /// A workspace with nothing to fold shows the open folder.
+    pub(in crate::client::shell) fn folder(&self, folded: bool) -> &str {
+        if folded {
+            &self.folder_closed
+        } else {
+            &self.folder_open
+        }
+    }
+}
+
+impl Default for SidebarIcons {
+    fn default() -> Self {
+        Self::from_config(&crate::config::SidebarIconsConfig::default())
+    }
+}
+
 pub(in crate::client::shell) fn workspace_selection_background(
     palette: &Palette,
 ) -> ratatui::style::Color {
@@ -318,6 +363,15 @@ pub(crate) fn render_sidebar(
         } else if workspace.focused {
             buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
         }
+        let group_toggle = render_parent_group_toggle(
+            buffer,
+            rect,
+            snapshot,
+            entry.index,
+            state.collapsed_groups,
+            &config.sidebar_icons,
+            palette,
+        );
         render_workspace_rows(
             buffer,
             rect,
@@ -325,18 +379,11 @@ pub(crate) fn render_sidebar(
             config.status_indicators,
             entry,
             rows,
+            group_toggle.as_ref().map_or(0, |(toggle, _)| toggle.width),
             workspace.focused,
             selected,
             state.selected_workspace_id.is_some(),
             dragged,
-            palette,
-        );
-        let group_toggle = render_parent_group_toggle(
-            buffer,
-            rect,
-            snapshot,
-            entry.index,
-            state.collapsed_groups,
             palette,
         );
         hits.workspaces.push(WorkspaceHit {
@@ -601,32 +648,31 @@ pub(in crate::client::shell) fn workspace_close_is_group(
     has_child
 }
 
+/// The folder before a parent's name is its group fold toggle.
 pub(in crate::client::shell) fn render_parent_group_toggle(
     buffer: &mut Buffer,
     workspace_rect: Rect,
     snapshot: &ClientShellSnapshot,
     workspace_index: usize,
     collapsed_groups: &HashSet<String>,
+    icons: &SidebarIcons,
     palette: &Palette,
 ) -> Option<(Rect, String)> {
     let key = parent_group_key(snapshot, workspace_index)?;
-    let toggle = Rect::new(
-        workspace_rect.right().saturating_sub(1),
-        workspace_rect.y,
-        1,
-        1,
-    );
-    put_text(
+    let icon = icons.folder(collapsed_groups.contains(&key));
+    let end = put_cells(
         buffer,
-        toggle.x,
-        toggle.y,
-        toggle.width,
-        if collapsed_groups.contains(&key) {
-            "▸"
-        } else {
-            "▾"
-        },
+        workspace_rect.x,
+        workspace_rect.y,
+        workspace_rect.right(),
+        icon,
         Style::default().fg(palette.accent),
+    );
+    let toggle = Rect::new(
+        workspace_rect.x,
+        workspace_rect.y,
+        end - workspace_rect.x,
+        1,
     );
     Some((toggle, key))
 }
@@ -690,6 +736,7 @@ pub(in crate::client::shell) fn workspace_rows(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::client::shell) fn render_workspace_rows(
     buffer: &mut Buffer,
     area: Rect,
@@ -697,6 +744,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
     indicators: crate::config::StatusIndicatorStyle,
     entry: &WorkspaceEntry,
     rows: Vec<Vec<crate::ui::ResolvedToken>>,
+    lead: u16,
     focused: bool,
     selected: bool,
     navigating: bool,
@@ -730,7 +778,8 @@ pub(in crate::client::shell) fn render_workspace_rows(
                 Style::default().fg(palette.overlay0),
             );
         } else if row_index == 0 {
-            x = x.saturating_add(1);
+            // A parent's folder toggle occupies `lead` cells before its name.
+            x = x.saturating_add(if lead == 0 { 1 } else { lead + 1 });
         } else {
             x = x.saturating_add(3);
         }

@@ -173,7 +173,13 @@ fn desktop_composition_keeps_shell_outside_origin_relative_surface() {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("spaces"));
-        assert!(text.contains("client-shell"), "apollo={apollo}\n{text}");
+        // Apollo draws workspace headers in upper case; the stored label is unchanged.
+        let label = if apollo {
+            "CLIENT-SHELL"
+        } else {
+            "client-shell"
+        };
+        assert!(text.contains(label), "apollo={apollo}\n{text}");
         if !apollo {
             assert!(text.contains("main"));
         }

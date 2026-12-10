@@ -1174,7 +1174,11 @@ fn saved_machine_preserves_endpoint_scoped_worktree_collapses() {
         .expect("local worktree group marker");
     assert_eq!(key, "repo");
     let buffer = frame.to_ratatui_buffer().expect("frame should reconstruct");
-    assert_eq!(buffer[(local_toggle.x, local_toggle.y)].symbol(), "▸");
+    // A collapsed group shows a closed folder before the parent's name, not a triangle.
+    assert_eq!(
+        buffer[(local_toggle.x, local_toggle.y)].symbol(),
+        "\u{f07b}"
+    );
     assert!((local_parent.rect.x..local_parent.rect.right())
         .any(|x| buffer[(x, local_parent.rect.y)].fg == state.config.palette.red));
 

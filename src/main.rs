@@ -475,6 +475,13 @@ pane_history = false
 # tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
 # tab_bar_right = [{ type = "prefix", text = "PREFIX", fg = "#d5c4a1", bg = "#141617" }, { type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
 
+# Sidebar glyph overrides; an omitted key keeps the built-in glyph.
+# [apollo.ui.sidebar_icons]
+# folder_open = "[-]"
+# folder_closed = "[+]"
+# terminal = ">_"
+
+# Tab icon overrides; an omitted key keeps the built-in icon.
 # [apollo.ui.tab_icons]
 # claude = ""
 # copilot = ""
