@@ -939,11 +939,11 @@ print(len(agents))' "$fold_pane") || { not_ok machine 'server did not confirm th
 if runs local && runs remote; then check_keyboard_machine_fold; fi
 
 check_sidebar_restart_persistence() {
-    local ws_a ws_b pane_a pane_b before_json after_json found=0
-    ws_a=$(set -o pipefail; apollo_env_run "$APOLLO" workspace create --label persist-a --cwd "$T/work" --focus |
+    local ws_a ws_b pane_a pane_b before_json after_json
+    ws_a=$(set -o pipefail; apollo_env_run "$APOLLO" workspace create --label persist-a --cwd "$T/work" --no-focus |
         "$PYTHON_BIN" -I -c 'import json,sys; d=json.load(sys.stdin)["result"]; print(d["workspace"]["workspace_id"], d["root_pane"]["pane_id"])') || { not_ok persist 'could not create persist-a workspace'; return; }
     pane_a=${ws_a#* }; ws_a=${ws_a%% *}
-    ws_b=$(set -o pipefail; apollo_env_run "$APOLLO" workspace create --label persist-b --cwd "$T/work" --no-focus |
+    ws_b=$(set -o pipefail; apollo_env_run "$APOLLO" workspace create --label persist-b --cwd "$T/work" --focus |
         "$PYTHON_BIN" -I -c 'import json,sys; d=json.load(sys.stdin)["result"]; print(d["workspace"]["workspace_id"], d["root_pane"]["pane_id"])') || { not_ok persist 'could not create persist-b workspace'; return; }
     pane_b=${ws_b#* }; ws_b=${ws_b%% *}
     window persist "$APOLLO" || { not_ok persist 'attach failed'; return; }
@@ -951,13 +951,7 @@ check_sidebar_restart_persistence() {
         not_ok persist "sidebar missing fixture workspaces: $(screen_tail persist)"; close_window persist; return
     fi
     tm send-keys -t "$SESSION:persist" C-q w
-    wait_for persist '│ workspaces' 5 || { not_ok persist 'tree selector did not open'; close_window persist; return; }
-    for _ in $(seq 1 30); do
-        if LC_ALL=C grep -Eq -- '│┃>(|) PERSIST-B' <<<"$(cap persist)"; then found=1; break; fi
-        tm send-keys -t "$SESSION:persist" Down
-        sleep 0.1
-    done
-    if [ "$found" != 1 ]; then
+    if ! wait_for persist '│┃>(|) PERSIST-B' 10; then
         not_ok persist "could not select PERSIST-B: $(screen_tail persist)"; close_window persist; return
     fi
     tm send-keys -t "$SESSION:persist" Left

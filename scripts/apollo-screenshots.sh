@@ -386,6 +386,47 @@ wait_for() {
     done
     return 1
 }
+wait_absent() {
+    local deadline=$(($(date +%s) + $3))
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        cap "$1" | LC_ALL=C grep -Eq -- "$2" || return 0
+        sleep 0.2
+    done
+    return 1
+}
+# Wait until a matching sidebar row has a highlight background distinct from sidebar_bg.
+wait_highlighted() {
+    local deadline=$(($(date +%s) + $3)) raw
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        raw=$(tm capture-pane -p -e -t "$SESSION:$1" 2>/dev/null)
+        if "$PYTHON_BIN" -I -c '
+import re, sys
+pat = re.compile(sys.argv[1])
+sgr = re.compile(r"\x1b\[[0-9;:]*m|\x1b\]8;[^\x1b]*\x1b\\")
+bg_re = re.compile(r"\x1b\[[0-9;:]*?(48;(?:2;\d+;\d+;\d+|5;\d+))")
+lines = sys.stdin.read().splitlines()
+sidebar_bg = None
+for line in lines:
+    plain = sgr.sub("", line)
+    if "│ Agents" in plain and "│" in line:
+        m = bg_re.search(line.rsplit("│", 1)[1])
+        if m:
+            sidebar_bg = m.group(1)
+        break
+for line in lines:
+    plain = sgr.sub("", line).rstrip()
+    if pat.search(plain) and "│" in line:
+        bgs = bg_re.findall(line.rsplit("│", 1)[1])
+        if any(bg != sidebar_bg for bg in bgs):
+            sys.exit(0)
+sys.exit(1)
+' "$2" <<<"$raw"; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    return 1
+}
 # Select a rendered tree row without assuming how many terminal siblings precede it.
 select_tree_row() {
     local step
@@ -529,29 +570,30 @@ workspace_ids() {
 }
 before_names=$(workspace_ids) || die "cannot read fixture workspaces"
 prefix ui N
-wait_for ui 'new workspace' 5 || scene_failed ui "create opened no name prompt"
+wait_for ui 'esc cancel' 5 || scene_failed ui "create opened no name prompt"
 tm send-keys -t "$SESSION:ui" C-c Enter
-wait_for ui 'new workspace' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "blank name created a workspace"
+wait_for ui 'esc cancel' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "blank name created a workspace"
 tm send-keys -t "$SESSION:ui" Escape
-wait_for ui '│┃    builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "cancel changed the original workspace"
+wait_absent ui 'esc cancel' 5 || die "cancel did not close new workspace prompt"
+wait_for ui '│┃    builder +● working *$' 5 && wait_highlighted ui '│┃    builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "cancel changed the original workspace"
 prefix ui N
-wait_for ui 'new workspace' 5 || scene_failed ui "cannot enter a workspace name"
+wait_for ui 'esc cancel' 5 || scene_failed ui "cannot enter a workspace name"
 tm send-keys -t "$SESSION:ui" -l 'named-demo'
 tm send-keys -t "$SESSION:ui" Enter
 wait_for ui '│┃( |>) NAMED-DEMO( +.*)?$' 8 || scene_failed ui "named workspace did not open"
 NAMED_WS=$(hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys; w, = [w for w in json.load(sys.stdin)["result"]["workspaces"] if w["label"]=="named-demo" and w["focused"]]; print(w["workspace_id"])') || die "expected exactly one named focused workspace"
 hcli workspace focus "$WS" >/dev/null || die "cannot refocus fixture workspace"
 hcli workspace close "$NAMED_WS" >/dev/null || die "cannot close named fixture workspace"
-wait_for ui '│┃    builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "fixture workspaces did not round-trip"
+wait_for ui '│┃    builder +● working *$' 5 && wait_highlighted ui '│┃    builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "fixture workspaces did not round-trip"
 prefix ui M-Down
 wait_for ui '│┃>  󰏿 reviewer +! blocked *$' 5 || scene_failed ui "reviewer not previewed in index"
-wait_for ui '│┃    builder +● working *$' 5 || scene_failed ui "preview moved input focus"
+wait_for ui '│┃    builder +● working *$' 5 && wait_highlighted ui '│┃    builder +● working *$' 5 || scene_failed ui "preview moved input focus"
 shoot ui focus-preview
 hcli workspace focus "$REVIEW_WS" >/dev/null || die "cannot focus blocked reviewer"
-wait_for ui '│┃   󰏿 reviewer +! blocked *$' 5 || scene_failed ui "blocked reviewer is not pinned"
+wait_for ui '│┃   󰏿 reviewer +! blocked *$' 5 && wait_highlighted ui '│┃   󰏿 reviewer +! blocked *$' 5 || scene_failed ui "blocked reviewer is not pinned"
 shoot ui focus-blocked
 hcli workspace focus "$WS" >/dev/null || die "could not return to builder"
-wait_for ui '│┃    builder +● working *$' 5 || scene_failed ui "builder not focused"
+wait_for ui '│┃    builder +● working *$' 5 && wait_highlighted ui '│┃    builder +● working *$' 5 || scene_failed ui "builder not focused"
 prefix ui
 wait_for ui 'PREFIX' 3 || scene_failed ui "prefix mode drew no PREFIX pill"
 shoot ui prefix
@@ -567,7 +609,7 @@ note "links capture holds $links OSC 8 link(s)"
 [ "$links" -gt 0 ] || die "links capture holds no OSC 8 link"
 
 hcli tab focus "$T1" >/dev/null || die "could not focus builder before browsing"
-wait_for ui '│┃    builder +● working *$' 5 || scene_failed ui "builder is not the input pane"
+wait_for ui '│┃    builder +● working *$' 5 && wait_highlighted ui '│┃    builder +● working *$' 5 || scene_failed ui "builder is not the input pane"
 prefix ui w
 wait_for ui '│┃> APOLLO-DEMO( +.*)?$' 5 || scene_failed ui "workspace selection is not visible"
 tm send-keys -t "$SESSION:ui" Down
@@ -640,7 +682,7 @@ shoot remote remote
 hcli workspace rename "$WS" "Command line tooling / release validation workspace" >/dev/null || die "could not set long workspace name"
 hcli agent rename "$P1" integration-builder-release-abc >/dev/null || die "could not set long agent name"
 hcli tab focus "$T1" >/dev/null || die "could not focus long agent"
-wait_for ui '│┃    integration-.*… +● working *$' 5 || scene_failed ui "long label did not preserve state"
+wait_for ui '│┃    integration-.*… +● working *$' 5 && wait_highlighted ui '│┃    integration-.*… +● working *$' 5 || scene_failed ui "long label did not preserve state"
 shoot ui ledger-long-names
 hcli workspace rename "$WS" apollo-demo >/dev/null || die "could not restore workspace label"
 hcli agent rename "$P1" builder >/dev/null || die "could not restore builder name"

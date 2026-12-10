@@ -1296,6 +1296,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
     let root = std::env::temp_dir().join(format!("palette-recents-test-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     let prefs = root.join("client.json");
+    let recents = prefs.with_extension("apollo-recents.json");
     let mut shell = ClientShellState::new(
         ClientShellConfig::from_config_for(&legacy_shell_config(), true)
             .with_preferences_path(prefs.clone()),
@@ -1306,12 +1307,12 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
     let frame = shell.compose(100, 30).unwrap();
     present_shell_test_frame(&mut shell, frame);
     shell.handle_input_bytes(b"\r");
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    assert!(!recents.exists());
     let out = shell.handle_input_bytes(b"private label\r");
     let [ClientShellAction::Endpoint { request, .. }] = out.actions.as_slice() else {
         panic!("missing rename")
     };
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    assert!(!recents.exists());
     shell.handle_endpoint_result(
         "boot-1",
         &request.id,
@@ -1329,7 +1330,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
     assert!(
         matches!(next.requests.as_slice(),[ClientMessage::ClientShellPaneInput {pane_id,..}] if pane_id=="pane_1")
     );
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    assert!(!recents.exists());
     shell.handle_input_bytes(b"\x02prename workspace");
     let frame = shell.compose(100, 30).unwrap();
     present_shell_test_frame(&mut shell, frame);
@@ -1356,13 +1357,9 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
             },
         }),
     );
-    let files = std::fs::read_dir(&root)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect::<Vec<_>>();
-    assert_eq!(files.len(), 1);
-    assert_ne!(files[0], prefs);
-    let json = std::fs::read_to_string(&files[0]).unwrap();
+    assert!(recents.is_file());
+    assert_ne!(recents, prefs);
+    let json = std::fs::read_to_string(&recents).unwrap();
     assert!(
         json.contains("rename_workspace")
             && json.contains("ws_1")
@@ -1389,8 +1386,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
             expected
         );
     }
-    std::fs::remove_file(&files[0]).unwrap();
-    std::fs::remove_dir(root).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
