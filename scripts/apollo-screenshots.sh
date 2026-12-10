@@ -698,7 +698,7 @@ def sidebar_underlined(line):
                 column += cells[-1].col + width(cells[-1].char)
     return False
 for scene, marker, name, word in [("focus-single", "▎", "test", "idle"), ("ledger-overview", "▎", "builder", "working"), ("focus-preview", ">", "reviewer", "blocked"), ("focus-blocked", "▎", "reviewer", "blocked"), ("ledger-long-names", "▎", "integration-", "working"), ("workspace-tree", ">", "builder", "working")]:
-    lines = pathlib.Path(sys.argv[1], scene + ".ansi").read_text().splitlines()
+    lines = pathlib.Path(sys.argv[1], scene + ".ansi").read_text(encoding="utf-8").splitlines()
     rows = [[c for c in parse(line) if 120 <= c.col < 160] for line in lines]
     texts = ["".join(c.char for c in cells).rstrip() for cells in rows]
     found = terminal_found = False

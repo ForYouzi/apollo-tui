@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts.test_apollo_accept import ISOLATED_SOCKET, REAL_CONFIG, TMUX_CALL, code_lines
 
@@ -84,14 +85,18 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
             for variant in variants:
                 with self.subTest(message=message, row=variant):
                     result = subprocess.run(
-                        ["grep", "-Eq", "--", waits[message]], input=variant + "\n", text=True,
+                        ["grep", "-Eq", "--", waits[message]], input=variant + "\n", encoding="utf-8",
                     )
                     self.assertEqual(result.returncode, 0, waits[message])
             if row.startswith(("│┃ ", "│┃ ", "│┃>", "│┃>")):
                 result = subprocess.run(
-                    ["grep", "-Eq", "--", waits[message]], input=row[:3] + " " + row[3:] + "\n", text=True,
+                    ["grep", "-Eq", "--", waits[message]], input=row[:3] + " " + row[3:] + "\n", encoding="utf-8",
                 )
                 self.assertEqual(result.returncode, 1, "header has only one marker cell")
+
+    def test_unicode_capture_waits_do_not_depend_on_windows_pipe_encoding(self) -> None:
+        with mock.patch("subprocess._text_encoding", return_value="cp1252"):
+            self.test_capture_waits_match_layered_headers_and_item_markers()
 
     def test_workspace_selection_walks_past_terminal_rows_with_a_bound(self) -> None:
         text = SHOTS.read_text(encoding="utf-8")
@@ -118,7 +123,7 @@ select_tree_row ui 'MISSING-WORKSPACE' && exit 12
 [ "$row" -le 40 ] || exit 13
 exit 0
 '''
-        result = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=5)
+        result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8", timeout=5)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(text.count("select_tree_row ui '│┃>[] RELEASE-REVIEW"), 2)
 
@@ -184,13 +189,24 @@ class CaptureStyleTest(unittest.TestCase):
             + self.ink("Checking CLI help        1s", 250, "2;3"),
         ]
 
-    def check_styles(self) -> subprocess.CompletedProcess:
+    def check_styles(self, legacy_encoding: bool = False) -> subprocess.CompletedProcess:
         script = SHOTS.read_text(encoding="utf-8").split("\n", 1)[1]
         checker = script.split("<<'PYCOLORS'", 1)[1].split("\n", 1)[1].split("\nPYCOLORS", 1)[0]
+        if legacy_encoding:
+            checker = '''import pathlib
+_original_read_text = pathlib.Path.read_text
+def _legacy_read_text(self, encoding=None, errors=None):
+    return _original_read_text(self, encoding=encoding or "cp1252", errors=errors)
+pathlib.Path.read_text = _legacy_read_text
+''' + checker
         return subprocess.run(
             [sys.executable, "-I", "-c", checker, str(self.out), str(PROJECT_ROOT / "scripts" / "apollo-ansi-to-svg.py")],
-            capture_output=True, text=True,
+            capture_output=True, encoding="utf-8",
         )
+
+    def test_capture_files_use_utf8_even_with_legacy_windows_default(self) -> None:
+        result = self.check_styles(legacy_encoding=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_grouped_two_line_notes_find_header_above_and_ignore_pinned_details(self) -> None:
         result = self.check_styles()
