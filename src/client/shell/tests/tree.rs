@@ -2214,9 +2214,10 @@ fn workspace_colors_qualify_endpoints_and_color_disclosure_and_continuation() {
             ClientNavigatorTarget::Workspace { endpoint_id, workspace_id }
             if endpoint_id == endpoint && workspace_id == ws)).and_then(|r| r.workspace_ink)
     };
-    assert_eq!(ink(&s, &ClientEndpointId::Local, "ws_1"), Some(2));
-    assert_eq!(ink(&s, &remote, "ws_1"), Some(1));
-    assert_eq!(ink(&s, &remote, "ws_2"), Some(3));
+    // Reordering local ws_1 keeps its stable persisted slot (0); remote assigns independently in its own order.
+    assert_eq!(ink(&s, &ClientEndpointId::Local, "ws_1"), Some(0));
+    assert_eq!(ink(&s, &remote, "ws_1"), Some(2));
+    assert_eq!(ink(&s, &remote, "ws_2"), Some(0));
     s.set_endpoint_status(&remote, ClientEndpointStatus::Reconnecting);
     s.project_tree();
     assert_eq!(ink(&s, &remote, "ws_1"), None);

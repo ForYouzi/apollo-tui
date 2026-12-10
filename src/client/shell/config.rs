@@ -209,15 +209,22 @@ impl ClientShellState {
         }
     }
 
-    /// Store changed sidebar memory. Call from input/event handlers, never from rendering.
-    pub(super) fn persist_sidebar_memory(&mut self, outcome: &mut ClientShellInput) {
-        if !self.sidebar_memory.take_dirty() || !self.config.apollo_ui {
-            return;
+    /// Store changed sidebar memory outside rendering; keep dirty on failure so retries persist.
+    pub(super) fn flush_sidebar_memory(&mut self) -> Result<(), String> {
+        if !self.config.apollo_ui || !self.sidebar_memory.is_dirty() {
+            return Ok(());
         }
         let Some(path) = self.config.preferences_path.as_deref() else {
-            return;
+            return Ok(());
         };
-        if let Err(error) = self.sidebar_memory.store(path) {
+        self.sidebar_memory.store(path)?;
+        self.sidebar_memory.clear_dirty();
+        Ok(())
+    }
+
+    /// Store changed sidebar memory. Call from input/event handlers, never from rendering.
+    pub(super) fn persist_sidebar_memory(&mut self, outcome: &mut ClientShellInput) {
+        if let Err(error) = self.flush_sidebar_memory() {
             self.set_endpoint_error(error);
             outcome.repaint = true;
         }

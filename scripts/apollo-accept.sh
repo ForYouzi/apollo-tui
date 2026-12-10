@@ -938,6 +938,101 @@ print(len(agents))' "$fold_pane") || { not_ok machine 'server did not confirm th
 }
 if runs local && runs remote; then check_keyboard_machine_fold; fi
 
+check_sidebar_restart_persistence() {
+    local ws_a ws_b pane_a pane_b before_json after_json found=0
+    ws_a=$(set -o pipefail; apollo_env_run "$APOLLO" workspace create --label persist-a --cwd "$T/work" --focus |
+        "$PYTHON_BIN" -I -c 'import json,sys; d=json.load(sys.stdin)["result"]; print(d["workspace"]["workspace_id"], d["root_pane"]["pane_id"])') || { not_ok persist 'could not create persist-a workspace'; return; }
+    pane_a=${ws_a#* }; ws_a=${ws_a%% *}
+    ws_b=$(set -o pipefail; apollo_env_run "$APOLLO" workspace create --label persist-b --cwd "$T/work" --no-focus |
+        "$PYTHON_BIN" -I -c 'import json,sys; d=json.load(sys.stdin)["result"]; print(d["workspace"]["workspace_id"], d["root_pane"]["pane_id"])') || { not_ok persist 'could not create persist-b workspace'; return; }
+    pane_b=${ws_b#* }; ws_b=${ws_b%% *}
+    window persist "$APOLLO" || { not_ok persist 'attach failed'; return; }
+    if ! wait_for persist 'PERSIST-A' 20 || ! wait_for persist 'PERSIST-B' 10; then
+        not_ok persist "sidebar missing fixture workspaces: $(screen_tail persist)"; close_window persist; return
+    fi
+    tm send-keys -t "$SESSION:persist" C-q w
+    wait_for persist '│ workspaces' 5 || { not_ok persist 'tree selector did not open'; close_window persist; return; }
+    for _ in $(seq 1 30); do
+        if LC_ALL=C grep -Eq -- '│┃>(|) PERSIST-B' <<<"$(cap persist)"; then found=1; break; fi
+        tm send-keys -t "$SESSION:persist" Down
+        sleep 0.1
+    done
+    if [ "$found" != 1 ]; then
+        not_ok persist "could not select PERSIST-B: $(screen_tail persist)"; close_window persist; return
+    fi
+    tm send-keys -t "$SESSION:persist" Left
+    wait_for persist '│┃( |>) PERSIST-B' 5 || { not_ok persist 'PERSIST-B did not fold'; close_window persist; return; }
+    tm send-keys -t "$SESSION:persist" Escape
+    wait_for persist '│┃( |>) PERSIST-B' 5 || { not_ok persist 'folded PERSIST-B did not show in everyday view'; close_window persist; return; }
+    before_json=$("$PYTHON_BIN" -I - "$AE_STATE_HOME" "$ws_a" "$ws_b" "$pane_a" "$pane_b" <<'PYMEM'
+import json, pathlib, sys
+root, ws_a, ws_b, pane_a, pane_b = sys.argv[1:6]
+matches = []
+for path in pathlib.Path(root).glob('*/client-shell/*.apollo-sidebar.json'):
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if f'local\t{ws_a}' in data.get('workspace_inks', {}) and f'local\t{ws_b}' in data.get('workspace_inks', {}):
+        matches.append(data)
+assert len(matches) == 1, f'expected one sidebar memory file, got {len(matches)}'
+m = matches[0]
+assert f'local\t{ws_b}' in m.get('folded_workspaces', []), 'persist-b fold not saved'
+print(json.dumps({
+    'ws_a': m['workspace_inks'][f'local\t{ws_a}']['slot'],
+    'ws_b': m['workspace_inks'][f'local\t{ws_b}']['slot'],
+    'pane_a': m['item_inks'][f'local\t{pane_a}']['slot'],
+    'pane_b': m['item_inks'][f'local\t{pane_b}']['slot'],
+}, sort_keys=True))
+PYMEM
+) || { not_ok persist 'sidebar memory was not persisted before restart'; close_window persist; return; }
+    close_window persist
+    apollo_env_run "$APOLLO" server stop >/dev/null 2>&1 || { not_ok persist 'server stop failed'; return; }
+    for _ in $(seq 1 100); do
+        kill -0 "$SERVER_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    (cd "$T/work" && exec "$T/bin/isolated" "$COMPANION" server) \
+        </dev/null >>"$T/server.out" 2>&1 &
+    SERVER_PID=$!
+    apollo_record_pid "$SERVER_PID"
+    for _ in $(seq 1 100); do
+        [ -S "$CLIENT_SOCK" ] && break
+        sleep 0.1
+    done
+    if [ ! -S "$CLIENT_SOCK" ] || ! kill -0 "$SERVER_PID" 2>/dev/null; then
+        not_ok persist 'companion server did not restart'; return
+    fi
+    window persist "$APOLLO" || { not_ok persist 'reattach after restart failed'; return; }
+    if ! wait_for persist 'PERSIST-A' 20 || ! wait_for persist '│┃( |>) PERSIST-B' 10; then
+        not_ok persist "folded workspace did not restore after server restart: $(screen_tail persist)"
+        close_window persist; return
+    fi
+    after_json=$("$PYTHON_BIN" -I - "$AE_STATE_HOME" "$ws_a" "$ws_b" "$pane_a" "$pane_b" <<'PYMEM'
+import json, pathlib, sys
+root, ws_a, ws_b, pane_a, pane_b = sys.argv[1:6]
+matches = []
+for path in pathlib.Path(root).glob('*/client-shell/*.apollo-sidebar.json'):
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if f'local\t{ws_a}' in data.get('workspace_inks', {}) and f'local\t{ws_b}' in data.get('workspace_inks', {}):
+        matches.append(data)
+assert len(matches) == 1, f'expected one sidebar memory file after restart, got {len(matches)}'
+m = matches[0]
+assert f'local\t{ws_b}' in m.get('folded_workspaces', []), 'persist-b fold lost after restart'
+print(json.dumps({
+    'ws_a': m['workspace_inks'][f'local\t{ws_a}']['slot'],
+    'ws_b': m['workspace_inks'][f'local\t{ws_b}']['slot'],
+    'pane_a': m['item_inks'][f'local\t{pane_a}']['slot'],
+    'pane_b': m['item_inks'][f'local\t{pane_b}']['slot'],
+}, sort_keys=True))
+PYMEM
+) || { not_ok persist 'sidebar memory missing after restart'; close_window persist; return; }
+    if [ "$before_json" = "$after_json" ]; then
+        ok persist "sidebar colors and fold state survived real server restart ($after_json)"
+    else
+        not_ok persist "sidebar slots changed across restart: before=$before_json after=$after_json"
+    fi
+    close_window persist
+}
+if runs local; then check_sidebar_restart_persistence; fi
+
 # --- step 6: nothing escaped into the outer sentinel or launchd -------------
 if changed=$(apollo_sentinel_check); then
     ok 6 "outer sentinel config.toml sha+mtime unchanged; no apollo.sock, tmux socket or new file in it"

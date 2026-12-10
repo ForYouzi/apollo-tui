@@ -166,8 +166,6 @@ impl ClientShellState {
             })
             .cloned()
     }
-    // shortcut: only tests read this until tree projection (#71) uses it for folds.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn workspace_folded(&self, endpoint: &ClientEndpointId, workspace_id: &str) -> bool {
         self.sidebar_memory
             .is_folded(&endpoint.storage_key(), workspace_id)

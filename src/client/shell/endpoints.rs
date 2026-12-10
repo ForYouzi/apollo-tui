@@ -213,12 +213,15 @@ impl ClientShellState {
                 self.cancel_workspace_selection("Workspace unavailable; showing all workspaces");
             }
         }
-        if let Some(endpoint) = self
+        if let Some(index) = self
             .endpoints
-            .iter_mut()
-            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+            .iter()
+            .position(|endpoint| &endpoint.endpoint_id == endpoint_id)
         {
-            endpoint.status = status;
+            self.endpoints[index].status = status;
+            if status == ClientEndpointStatus::Online {
+                self.sync_sidebar_memory_for_endpoint(index);
+            }
         }
     }
 
@@ -792,6 +795,75 @@ impl ClientShellState {
             {
                 endpoint.agent_view_projection = None;
             }
+        }
+        self.sync_sidebar_memory_for_endpoint(index);
+    }
+
+    fn sync_sidebar_memory_for_endpoint(&mut self, index: usize) {
+        if !self.config.apollo_ui {
+            return;
+        }
+        let Some(endpoint) = self.endpoints.get(index) else {
+            return;
+        };
+        if endpoint.status != ClientEndpointStatus::Online {
+            return;
+        }
+        let Some(snapshot) = endpoint.snapshot.as_deref() else {
+            return;
+        };
+        let storage_key = endpoint.endpoint_id.storage_key();
+        let tabs: HashMap<&str, &str> = snapshot
+            .tabs
+            .iter()
+            .map(|t| (t.tab_id.as_str(), t.workspace_id.as_str()))
+            .collect();
+        let occupied: HashSet<&str> = snapshot
+            .agents
+            .iter()
+            .map(|a| a.pane_id.as_str())
+            .collect();
+        let mut items_by_ws: HashMap<&str, Vec<&str>> = HashMap::new();
+        for agent in &snapshot.agents {
+            items_by_ws
+                .entry(agent.workspace_id.as_str())
+                .or_default()
+                .push(agent.pane_id.as_str());
+        }
+        for pane in &snapshot.panes {
+            if !occupied.contains(pane.pane_id.as_str())
+                && tabs.get(pane.tab_id.as_str()) == Some(&pane.workspace_id.as_str())
+            {
+                items_by_ws
+                    .entry(pane.workspace_id.as_str())
+                    .or_default()
+                    .push(pane.pane_id.as_str());
+            }
+        }
+        let live_workspaces: Vec<&str> = snapshot
+            .workspaces
+            .iter()
+            .map(|w| w.workspace_id.as_str())
+            .collect();
+        let live_panes: Vec<&str> = snapshot
+            .panes
+            .iter()
+            .map(|p| p.pane_id.as_str())
+            .chain(snapshot.agents.iter().map(|a| a.pane_id.as_str()))
+            .collect();
+        let workspace_items: Vec<(&str, Vec<&str>)> = live_workspaces
+            .iter()
+            .map(|&ws| (ws, items_by_ws.remove(ws).unwrap_or_default()))
+            .collect();
+        let workspace_refs: Vec<(&str, &[&str])> = workspace_items
+            .iter()
+            .map(|(ws, panes)| (*ws, panes.as_slice()))
+            .collect();
+        self.sidebar_memory
+            .forget_closed(&storage_key, &live_workspaces, &live_panes);
+        self.sidebar_memory.assign(&storage_key, &workspace_refs);
+        if let Err(error) = self.flush_sidebar_memory() {
+            self.set_endpoint_error(error);
         }
     }
 

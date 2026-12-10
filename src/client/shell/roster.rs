@@ -55,15 +55,22 @@ pub(in crate::client::shell) struct Roster {
 }
 // Assign identity colors before filtering or folding either presentation.
 // Endpoint indices qualify workspace IDs that can repeat on different servers.
-pub(super) fn workspace_inks(endpoints: &[ClientShellEndpoint]) -> HashMap<(usize, &str), usize> {
+pub(super) fn workspace_inks<'a>(
+    endpoints: &'a [ClientShellEndpoint],
+    memory: &super::sidebar_memory::SidebarMemory,
+) -> HashMap<(usize, &'a str), usize> {
     let mut inks = HashMap::new();
     for (index, endpoint) in endpoints.iter().enumerate() {
         if endpoint.status != ClientEndpointStatus::Online {
             continue;
         }
+        let storage_key = endpoint.endpoint_id.storage_key();
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             for workspace in &snapshot.workspaces {
-                let ink = inks.len() % 4;
+                let fallback = inks.len() % super::sidebar_memory::WORKSPACE_SLOTS;
+                let ink = memory
+                    .workspace_ink(&storage_key, &workspace.workspace_id)
+                    .unwrap_or(fallback);
                 inks.entry((index, workspace.workspace_id.as_str()))
                     .or_insert(ink);
             }
@@ -73,10 +80,10 @@ pub(super) fn workspace_inks(endpoints: &[ClientShellEndpoint]) -> HashMap<(usiz
 }
 
 /// Item color slots for grouped agents and plain terminals, keyed by endpoint and pane.
-/// Agents come first, then plain terminals, each in snapshot order within its workspace.
-// shortcut: slots follow snapshot order and are not restart-stable; swap item_slot for persisted slots (#71).
+/// Persisted slots keep item colors stable across reorders and restarts.
 pub(super) fn item_slots(
     endpoints: &[ClientShellEndpoint],
+    memory: &super::sidebar_memory::SidebarMemory,
 ) -> HashMap<(ClientEndpointId, String), usize> {
     let mut slots = HashMap::new();
     for e in endpoints {
@@ -87,6 +94,7 @@ pub(super) fn item_slots(
         else {
             continue;
         };
+        let storage_key = e.endpoint_id.storage_key();
         let tabs: HashMap<_, _> = s
             .tabs
             .iter()
@@ -108,9 +116,12 @@ pub(super) fn item_slots(
         let mut positions = HashMap::<&str, usize>::new();
         for (workspace, pane) in agents.chain(plain) {
             let position = positions.entry(workspace).or_default();
+            let slot = memory
+                .item_ink(&storage_key, pane)
+                .unwrap_or_else(|| item_slot(*position));
             slots
                 .entry((e.endpoint_id.clone(), pane.to_owned()))
-                .or_insert(item_slot(*position));
+                .or_insert(slot);
             *position += 1;
         }
     }

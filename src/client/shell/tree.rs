@@ -441,8 +441,8 @@ impl ClientShellState {
             &self.active_endpoint_id,
             AgentPanelSortConfig::Spaces,
         );
-        let workspace_inks = roster::workspace_inks(&self.endpoints);
-        let item_slots = roster::item_slots(&self.endpoints);
+        let workspace_inks = roster::workspace_inks(&self.endpoints, &self.sidebar_memory);
+        let item_slots = roster::item_slots(&self.endpoints, &self.sidebar_memory);
         if let Some(focus) = focus.as_mut() {
             focus.workspace_ink = self
                 .endpoints
@@ -659,6 +659,7 @@ impl ClientShellState {
                         .as_ref()
                         .is_some_and(|wt| groups.contains(&wt.key));
                 let fold = self.tree.folded.contains(&target)
+                    || self.workspace_folded(id, &w.workspace_id)
                     || group.as_ref().is_some_and(|k| groups.contains(k));
                 let agents = children
                     .remove(&(i, w.workspace_id.as_str()))

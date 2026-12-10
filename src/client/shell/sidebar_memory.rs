@@ -1,7 +1,4 @@
 //! Sidebar colors and workspace folds remembered per endpoint across restarts.
-// shortcut: integration in tree projection (#71) is pending, so non-test builds
-// see unused helpers; drop this allow once project_tree calls assign/forget_closed.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -34,12 +31,48 @@ fn key(endpoint: &str, id: &str) -> String {
 }
 
 impl SidebarMemory {
-    /// Missing or unreadable memory starts fresh; it never blocks startup.
+    /// Missing or unreadable memory starts fresh; malformed entries are skipped
+    /// individually so valid entries still load without blocking startup.
     pub(super) fn load(preferences: &Path) -> Self {
-        std::fs::read(preferences.with_extension("apollo-sidebar.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let Ok(bytes) = std::fs::read(preferences.with_extension("apollo-sidebar.json")) else {
+            return Self::default();
+        };
+        let Ok(serde_json::Value::Object(root)) = serde_json::from_slice(&bytes) else {
+            return Self::default();
+        };
+        let mut memory = Self::default();
+        if let Some(next_seq) = root.get("next_seq").and_then(serde_json::Value::as_u64) {
+            memory.next_seq = next_seq;
+        }
+        let parse_inks = |field: &str, max_slots: usize, next_seq: &mut u64| {
+            let mut out = BTreeMap::new();
+            let Some(entries) = root.get(field).and_then(serde_json::Value::as_object) else {
+                return out;
+            };
+            for (k, v) in entries {
+                let Ok(ink) = serde_json::from_value::<Ink>(v.clone()) else {
+                    continue;
+                };
+                if usize::from(ink.slot) < max_slots {
+                    *next_seq = (*next_seq).max(ink.seq);
+                    out.insert(k.clone(), ink);
+                }
+            }
+            out
+        };
+        memory.workspace_inks = parse_inks("workspace_inks", WORKSPACE_SLOTS, &mut memory.next_seq);
+        memory.item_inks = parse_inks("item_inks", ITEM_SLOTS, &mut memory.next_seq);
+        if let Some(folded) = root
+            .get("folded_workspaces")
+            .and_then(serde_json::Value::as_array)
+        {
+            for entry in folded {
+                if let Some(k) = entry.as_str() {
+                    memory.folded_workspaces.insert(k.to_owned());
+                }
+            }
+        }
+        memory
     }
 
     pub(super) fn store(&self, preferences: &Path) -> Result<(), String> {
@@ -123,9 +156,13 @@ impl SidebarMemory {
         changed
     }
 
-    /// True once after any change; the caller stores the file outside rendering.
-    pub(super) fn take_dirty(&mut self) -> bool {
-        std::mem::take(&mut self.dirty)
+    /// True after any change until the caller confirms persistence outside rendering.
+    pub(super) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub(super) fn clear_dirty(&mut self) {
+        self.dirty = false;
     }
 }
 
@@ -324,18 +361,20 @@ mod tests {
     }
 
     #[test]
-    fn changes_mark_dirty_until_taken() {
+    fn changes_mark_dirty_until_cleared() {
         let mut m = SidebarMemory::default();
-        assert!(!m.take_dirty());
+        assert!(!m.is_dirty());
         m.assign("local", &bare(&["w1"]));
-        assert!(m.take_dirty());
-        assert!(!m.take_dirty());
+        assert!(m.is_dirty());
+        m.clear_dirty();
+        assert!(!m.is_dirty());
         m.assign("local", &bare(&["w1"]));
-        assert!(!m.take_dirty(), "unchanged assignment stays clean");
+        assert!(!m.is_dirty(), "unchanged assignment stays clean");
         m.set_folded("local", "w1", true);
-        assert!(m.take_dirty());
+        assert!(m.is_dirty());
+        m.clear_dirty();
         m.forget_closed("local", &[], &[]);
-        assert!(m.take_dirty());
+        assert!(m.is_dirty());
     }
 
     #[test]
@@ -347,12 +386,50 @@ mod tests {
         let mut m = SidebarMemory::default();
         m.assign("local", &[("w1", &["w1:p1"][..])]);
         m.set_folded("ssh:x", "w1", true);
-        m.take_dirty();
+        m.clear_dirty();
         m.store(&prefs).unwrap();
         assert!(root.join("prefs.apollo-sidebar.json").is_file());
         assert_eq!(SidebarMemory::load(&prefs), m);
         std::fs::write(root.join("prefs.apollo-sidebar.json"), b"{not json").unwrap();
         assert_eq!(SidebarMemory::load(&prefs), SidebarMemory::default(), "corrupt");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn load_skips_malformed_entries_and_preserves_valid_ones() {
+        let root = std::env::temp_dir().join(format!(
+            "apollo-sidebar-memory-partial-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let prefs = root.join("prefs.json");
+        std::fs::write(
+            root.join("prefs.apollo-sidebar.json"),
+            br#"{
+                "unknown_field": 123,
+                "next_seq": "bad",
+                "workspace_inks": {
+                    "local\tws_1": {"slot": 2, "seq": 10},
+                    "local\tws_bad_type": "broken",
+                    "local\tws_bad_slot": {"slot": 99, "seq": 11}
+                },
+                "item_inks": {
+                    "local\tp1": {"slot": 3, "seq": 15},
+                    "local\tp_bad": {"slot": -1, "seq": 16}
+                },
+                "folded_workspaces": ["local\tws_1", 42, null]
+            }"#,
+        )
+        .unwrap();
+        let loaded = SidebarMemory::load(&prefs);
+        assert_eq!(loaded.workspace_ink("local", "ws_1"), Some(2));
+        assert_eq!(loaded.workspace_ink("local", "ws_bad_type"), None);
+        assert_eq!(loaded.workspace_ink("local", "ws_bad_slot"), None);
+        assert_eq!(loaded.item_ink("local", "p1"), Some(3));
+        assert_eq!(loaded.item_ink("local", "p_bad"), None);
+        assert!(loaded.is_folded("local", "ws_1"));
+        assert!(loaded.next_seq >= 15);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
