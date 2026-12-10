@@ -32,7 +32,9 @@ For user-visible changes, run the real CLI or TUI in a disposable session, the A
 
 Every pull request must link to an issue. Use `Fixes #123` or `Closes #123` when it fully resolves that issue; use `Refs #123` for partial or related work. Close completed issues when the fixing PR merges, without waiting for a release. Keep unfinished issues open. Track release publication separately; a closed issue does not mean a published version.
 
-Start from current `origin/master`; use a separate worktree for concurrent work. Keep unrelated changes out and state dependencies. Use lowercase conventional commit subjects, no emoji or AI co-author trailer. Propose the subject before committing and include `refs #123` in its body. Push only the reviewed task branch.
+Start from current `origin/master`; use a separate worktree for concurrent work. Keep unrelated changes out and state dependencies. Use lowercase conventional commit subjects, no emoji or AI co-author trailer. Propose the subject before committing and include `refs #123` in its body. Push only the task branch, after checking the diff for scope and secrets.
+
+When push and PR creation are authorized, check the diff for scope and secrets, then push a coherent task commit and open an issue-linked draft PR early. Hosted CI can run alongside local verification and review. List pending checks and keep the PR draft until local verification and review finish. Do not claim unfinished work is done. All final review, exact-head CI, merge and release gates still apply.
 
 PRs include scope, issue, commands run, outcomes and remaining limits, plus milestone and labels. Keep issues updated and distinguish local tests from hosted CI. A draft can request review; it is not release approval. Guide changes also go through a PR.
 
