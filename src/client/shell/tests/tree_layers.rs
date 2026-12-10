@@ -449,7 +449,7 @@ fn tree_layers_workspace_without_items_keeps_a_folder_but_no_fold_target() {
 }
 
 #[test]
-fn tree_layers_grouped_items_are_two_lines_with_inner_item_edge() {
+fn tree_layers_grouped_items_are_two_lines_indented_with_active_highlight_and_no_inner_edge() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
         if management {
@@ -460,38 +460,92 @@ fn tree_layers_grouped_items_are_two_lines_with_inner_item_edge() {
         for pane in ["alpha-child", "pane_1"] {
             let row = item_row(&shell, pane).unwrap();
             assert_eq!(row.height, 2, "{pane} management={management}");
-            let item = buf[(row.x + 3, row.y)].fg;
+            let name_pos = if pane == "alpha-child" {
+                cell_symbol_position(&frame, row, "alpha-agent")
+            } else {
+                cell_symbol_position(&frame, row, "repo")
+            };
+            let item = buf[name_pos].fg;
             for y in row.y..row.bottom() {
                 assert_eq!(buf[(row.x, y)].symbol(), "┃", "workspace edge {pane}");
-                assert_eq!(buf[(row.x + 3, y)].symbol(), "┃", "item edge {pane}");
-                assert_eq!(buf[(row.x + 3, y)].fg, item);
+                assert_eq!(buf[(row.x + 2, y)].symbol(), " ", "left indent col 2 {pane}");
+                assert_eq!(buf[(row.x + 3, y)].symbol(), " ", "no inner vertical edge {pane}");
+                assert_ne!(buf[(row.x + 1, y)].symbol(), "▎", "no active marker glyph {pane}");
+                assert_ne!(buf[(row.x + 1, y)].symbol(), "·", "no inactive focus dot {pane}");
             }
             assert_ne!(
                 item,
                 buf[(row.x, row.y)].fg,
-                "item edge is not the workspace ink"
+                "item color is not the workspace ink"
             );
             assert_ne!(
                 buf[(row.x + 4, row.y)].symbol(),
                 " ",
-                "icon starts at column 4"
+                "indented icon starts at column 4"
             );
-            assert_eq!(buf[(row.x + 2, row.y + 1)].symbol(), " ");
         }
         let agent = item_row(&shell, "alpha-child").unwrap();
         let name = cell_symbol_position(&frame, agent, "alpha-agent");
         assert_eq!(name, (agent.x + 6, agent.y));
-        assert_eq!(
-            buf[name].fg,
-            buf[(agent.x + 3, agent.y)].fg,
-            "name uses item color"
-        );
         let blocked = cell_symbol_position(&frame, agent, "blocked");
         assert_ne!(buf[blocked].fg, buf[name].fg, "status keeps its own color");
         let focused = item_row(&shell, "pane_1").unwrap();
+        assert_eq!(
+            buf[(focused.x + 4, focused.y)].bg,
+            shell.config.palette.active_row_bg,
+            "active row uses background highlight, management={management}"
+        );
+        assert_eq!(
+            buf[(agent.x + 4, agent.y)].bg,
+            shell.config.palette.sidebar_bg,
+            "unfocused row stays on sidebar background, management={management}"
+        );
+        // Unfocused workspace header does not steal the active highlight.
+        let unfocused_ws = workspace_header(&shell, "ws_2");
+        assert_eq!(
+            buf[(unfocused_ws.x + 2, unfocused_ws.y)].bg,
+            shell.config.palette.sidebar_bg,
+            "unfocused workspace header stays neutral, management={management}"
+        );
+    }
+}
+
+#[test]
+fn tree_layers_collapsed_worktree_group_hides_unfocused_linked_child_items_in_both_views() {
+    for management in [false, true] {
+        let mut shell = populated_tree_shell();
+        let mut snap = shell.snapshot.clone().unwrap();
+        snap.workspaces[0].worktree = Some(ClientShellWorktree {
+            key: "repo".into(),
+            label: "repo".into(),
+            is_linked_worktree: false,
+        });
+        snap.workspaces[0].focused = true;
+        snap.workspaces[1].worktree = Some(ClientShellWorktree {
+            key: "repo".into(),
+            label: "repo".into(),
+            is_linked_worktree: true,
+        });
+        snap.workspaces[1].focused = false;
+        snap.focused_workspace_id = Some("ws_1".into());
+        shell.collapsed_groups.insert("repo".into());
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        if management {
+            preview_tree(&mut shell, 0);
+        }
+        let frame = shell.compose(120, 40).unwrap();
+        let text = sidebar_only(&frame_rows(&frame).join("\n"), shell.hits.workspace_body);
         assert!(
-            ["▎", "·"].contains(&buf[(focused.x + 2, focused.y)].symbol()),
-            "focus marker stays at column 2"
+            text.contains("ALPHA-SPACE"),
+            "folded parent header stays visible, management={management}: {text}"
+        );
+        assert!(
+            !text.contains("BETA-SPACE"),
+            "unfocused linked child header stays hidden, management={management}: {text}"
+        );
+        assert!(
+            item_row(&shell, "pane_2").is_none() && !text.contains("review-beta"),
+            "collapsed worktree group must hide unfocused linked child rows, management={management}: {text}"
         );
     }
 }
@@ -511,11 +565,12 @@ fn tree_layers_items_in_one_workspace_get_distinct_colors_never_the_workspace_or
         snap.agents.push(two);
         shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
         shell.config.palette = palette.clone();
-        let buf = shell.compose(120, 40).unwrap().to_ratatui_buffer().unwrap();
+        let frame = shell.compose(120, 40).unwrap();
+        let buf = frame.to_ratatui_buffer().unwrap();
         let first = item_row(&shell, "alpha-child").unwrap();
         let second = item_row(&shell, "alpha-two").unwrap();
-        let a = buf[(first.x + 3, first.y)].fg;
-        let b = buf[(second.x + 3, second.y)].fg;
+        let a = buf[cell_symbol_position(&frame, first, "alpha-agent")].fg;
+        let b = buf[cell_symbol_position(&frame, second, "alpha-two")].fg;
         let workspace = buf[(first.x, first.y)].fg;
         assert_ne!(a, b, "items in one workspace differ");
         assert_ne!(a, workspace);

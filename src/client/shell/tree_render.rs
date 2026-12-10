@@ -79,40 +79,130 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::Rgb(channel(r, r2), channel(g, g2), channel(bl, b2))
 }
 
-/// Four item colors that never repeat a workspace or status ink on this backdrop.
-fn item_inks(candidates: [Color; 4], taken: &[Color], bg: Color) -> [Color; 4] {
-    let fallbacks = if candidates.iter().all(|c| matches!(c, Color::Rgb(..))) {
-        // RGB themes must not escape contrast adjustment through host-defined
-        // ANSI colors when several of their accents coincide.
-        [
-            Color::Rgb(80, 120, 255),
-            Color::Rgb(150, 180, 255),
-            Color::Rgb(240, 140, 220),
-            Color::Rgb(170, 80, 200),
-            Color::Rgb(80, 210, 230),
-            Color::Rgb(210, 210, 210),
-        ]
-    } else {
-        [
-            Color::Blue,
-            Color::LightBlue,
-            Color::LightMagenta,
-            Color::Magenta,
-            Color::LightCyan,
-            Color::White,
-        ]
+fn hue_and_saturation(color: Color) -> Option<(f64, f64)> {
+    let Color::Rgb(r, g, b) = color else {
+        return None;
     };
-    let mut picked = Vec::with_capacity(4);
-    for color in candidates
-        .into_iter()
-        .chain(fallbacks)
-        .map(|c| signal_color(c, bg))
-    {
+    let (r, g, b) = (f64::from(r) / 255.0, f64::from(g) / 255.0, f64::from(b) / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let sat = if max == 0.0 { 0.0 } else { delta / max };
+    let hue = if delta == 0.0 {
+        0.0
+    } else if (max - r).abs() < f64::EPSILON {
+        60.0 * (((g - b) / delta).rem_euclid(6.0))
+    } else if (max - g).abs() < f64::EPSILON {
+        60.0 * (((b - r) / delta) + 2.0)
+    } else {
+        60.0 * (((r - g) / delta) + 4.0)
+    };
+    Some((hue, sat))
+}
+
+fn hue_distance_deg(a: Color, b: Color) -> f64 {
+    let (Some((ha, sa)), Some((hb, sb))) = (hue_and_saturation(a), hue_and_saturation(b)) else {
+        return 180.0;
+    };
+    if sa < 0.08 || sb < 0.08 {
+        return 180.0;
+    }
+    let d = (ha - hb).abs();
+    d.min(360.0 - d)
+}
+
+/// Four item base colors that stay distinct from workspace and status hues across backdrops.
+fn select_item_bases(p: &Palette, backdrops: &[Color]) -> [Color; 4] {
+    let candidates = [
+        p.blue,
+        mix(p.blue, p.mauve, 0.5),
+        mix(p.blue, p.teal, 0.5),
+        mix(p.mauve, p.blue, 0.25),
+    ];
+    let rgb_theme = candidates.iter().all(|c| matches!(c, Color::Rgb(..)));
+    let status_chrom = [p.green, p.yellow, p.teal, p.red];
+    let rgb_pool = [
+        Color::Rgb(115, 165, 255),
+        Color::Rgb(125, 130, 255),
+        Color::Rgb(165, 135, 255),
+        Color::Rgb(205, 135, 255),
+        Color::Rgb(240, 140, 225),
+        Color::Rgb(95, 195, 245),
+        Color::Rgb(120, 215, 235),
+        Color::Rgb(110, 220, 195),
+        Color::Rgb(145, 115, 250),
+        Color::Rgb(190, 115, 240),
+        Color::Rgb(230, 125, 205),
+        Color::Rgb(245, 155, 200),
+        Color::Rgb(110, 145, 255),
+        Color::Rgb(185, 150, 255),
+        Color::Rgb(225, 135, 245),
+    ];
+    let ansi_pool = [
+        Color::Blue,
+        Color::LightBlue,
+        Color::LightMagenta,
+        Color::Magenta,
+        Color::LightCyan,
+        Color::White,
+    ];
+    let check_bgs: Vec<Color> = std::iter::once(p.panel_bg)
+        .chain(backdrops.iter().copied())
+        .filter(|bg| !rgb_theme || matches!(bg, Color::Rgb(..)))
+        .collect();
+    let pool: &[Color] = if rgb_theme { &rgb_pool } else { &ansi_pool };
+    let mut picked: Vec<Color> = Vec::with_capacity(4);
+
+    let tiers: &[(f64, f64, f64)] = if rgb_theme {
+        &[(22.0, 20.0, 18.0), (12.0, 10.0, 10.0), (0.0, 0.0, 0.0)]
+    } else {
+        &[(0.0, 0.0, 0.0)]
+    };
+
+    for &(raw_status_floor, bg_status_floor, pair_floor) in tiers {
         if picked.len() == 4 {
             break;
         }
-        if !taken.contains(&color) && !picked.contains(&color) {
-            picked.push(color);
+        for cand in candidates.into_iter().chain(pool.iter().copied()) {
+            if picked.len() == 4 {
+                break;
+            }
+            if rgb_theme && raw_status_floor > 0.0 {
+                if hue_and_saturation(cand).is_some_and(|(_, sat)| sat < 0.15) {
+                    continue;
+                }
+                if status_chrom
+                    .iter()
+                    .any(|&st| hue_distance_deg(cand, st) < raw_status_floor)
+                {
+                    continue;
+                }
+                if picked
+                    .iter()
+                    .any(|&prev| hue_distance_deg(cand, prev) < pair_floor)
+                {
+                    continue;
+                }
+            }
+            let collides = check_bgs.iter().any(|&bg| {
+                let col = signal_color(cand, bg);
+                let taken = [
+                    p.overlay0, p.green, p.yellow, p.teal, p.red, p.mauve, p.peach,
+                ]
+                .map(|c| signal_color(c, bg));
+                if taken.contains(&col) || picked.iter().any(|&prev| signal_color(prev, bg) == col) {
+                    return true;
+                }
+                if rgb_theme && bg_status_floor > 0.0 {
+                    return status_chrom
+                        .iter()
+                        .any(|&st| hue_distance_deg(col, signal_color(st, bg)) < bg_status_floor);
+                }
+                false
+            });
+            if !collides && !picked.contains(&cand) {
+                picked.push(cand);
+            }
         }
     }
     let first = picked.first().copied().unwrap_or(candidates[0]);
@@ -156,27 +246,18 @@ impl TreeHighlights {
             .find(|&bg| contrast(p.text, bg).is_none_or(|ratio| ratio >= 4.5))
             .or_else(|| surfaces.into_iter().find(distinct))
             .unwrap_or(p.surface1);
+        let item_bases = select_item_bases(p, &[p.sidebar_bg, p.active_row_bg, selection, hover]);
         let style = |bg| {
             let status =
                 [p.overlay0, p.green, p.yellow, p.teal, p.red].map(|color| signal_color(color, bg));
             let workspace_inks = [p.mauve, p.green, p.teal, p.peach].map(|c| signal_color(c, bg));
-            let taken = [status.as_slice(), workspace_inks.as_slice()].concat();
             TreeHighlight {
                 status,
                 identity: signal_color(p.blue, bg),
                 workspace: signal_color(p.mauve, bg),
                 workspace_inks,
                 cli_ink: [p.peach, p.teal, p.blue, p.yellow].map(|c| signal_color(c, bg)),
-                item_inks: item_inks(
-                    [
-                        p.blue,
-                        mix(p.blue, p.mauve, 0.5),
-                        mix(p.red, p.text, 0.5),
-                        mix(p.blue, p.teal, 0.5),
-                    ],
-                    &taken,
-                    bg,
-                ),
+                item_inks: item_bases.map(|c| signal_color(c, bg)),
                 row: Style::default().fg(readable(p.text, bg, 4.5)).bg(bg),
                 // Online is a glyph; the other badges also contain text.
                 online_badge_bg: readable(bg, p.green, 3.0),
@@ -226,18 +307,13 @@ fn draw_workspace_edge(buffer: &mut Buffer, rect: Rect, colors: TreeHighlight, i
     );
 }
 
-/// The item layer: a heavy edge at column 3 for the whole agent or terminal block.
-fn draw_item_edge(buffer: &mut Buffer, rect: Rect, colors: TreeHighlight) {
-    draw_edge(buffer, rect, rect.x + 3, colors.row.fg(colors.identity));
-}
-
 fn draw_edge(buffer: &mut Buffer, rect: Rect, x: u16, style: Style) {
     for y in rect.y..rect.bottom() {
         put_cells(buffer, x, y, rect.right(), "┃", style);
     }
 }
 
-/// Item rows draw their edge and name in their item slot's color.
+/// Item rows draw their name in their item slot's color.
 fn item_colors(mut colors: TreeHighlight, item_ink: Option<usize>) -> TreeHighlight {
     if let Some(ink) = item_ink.and_then(|i| colors.item_inks.get(i % 4)).copied() {
         colors.identity = ink;
@@ -320,14 +396,7 @@ impl TreeView<'_> {
                 }
                 let rect = Rect::new(content.x, content.y + 1, content.width, pin_height);
                 buffer.set_style(rect, colors.row);
-                let x = put_cells(
-                    buffer,
-                    rect.x,
-                    rect.y,
-                    rect.right(),
-                    if self.input_to_pane { "▎ " } else { "· " },
-                    colors.row,
-                );
+                let x = put_cells(buffer, rect.x, rect.y, rect.right(), "  ", colors.row);
                 Note {
                     cli: f.cli,
                     name: &f.name,
@@ -550,7 +619,7 @@ impl TreeView<'_> {
             let previewed = index && tree.index_preview.as_ref() == Some(&row.id);
             let hover = tree.hover.as_ref() == Some(&row.id);
             let focused = !index && row.focused;
-            let mut highlight = if selected || previewed {
+            let highlight = if selected || previewed {
                 tree.highlights.selected
             } else if hover {
                 tree.highlights.hovered
@@ -562,10 +631,6 @@ impl TreeView<'_> {
             } else {
                 tree.highlights.normal
             };
-            if matches!(row.kind, RowKind::Workspace { .. }) && !selected && !previewed && !hover {
-                // A neutral surface anchors the band; its edge carries workspace identity.
-                highlight = tree.highlights.focused;
-            }
             let mut badge_backdrop = None;
             let style = style.patch(highlight.row);
             let secondary = if selected || previewed || hover || focused {
@@ -585,7 +650,7 @@ impl TreeView<'_> {
                 RowKind::Workspace { indented: true, .. } => 2,
                 _ => 0,
             };
-            // Layers: workspace edge 0, markers 1-2, folder 2 or item edge 3, item text 4.
+            // Layers: workspace edge 0, preview/select marker 1, folder 2, indented item text 4.
             let x = if header {
                 rect.x + 2 + indent
             } else if item {
@@ -600,37 +665,14 @@ impl TreeView<'_> {
                 draw_workspace_edge(buffer, rect, highlight, ink);
             }
             let marker_x = rect.x + u16::from(banded);
-            let focus_mark = if !focused {
-                " "
-            } else if matches!(row.kind, RowKind::Agent { .. } | RowKind::Terminal { .. })
-                && !self.input_to_pane
-            {
-                "·"
-            } else {
-                "▎"
-            };
             put_cells(
                 buffer,
                 marker_x,
                 rect.y,
                 right,
-                if selected || previewed {
-                    ">"
-                } else if header {
-                    focus_mark
-                } else {
-                    " "
-                },
+                if selected || previewed { ">" } else { " " },
                 style,
             );
-            if !header {
-                put_cells(buffer, marker_x + 1, rect.y, right, focus_mark, style);
-            }
-            if item {
-                let mut colors = item_colors(highlight, row.item_ink);
-                colors.row = style;
-                draw_item_edge(buffer, rect, colors);
-            }
             if selected {
                 hits.tree_selected = Some(row.id.clone());
             }
@@ -890,6 +932,38 @@ impl TreeView<'_> {
 mod item_color_tests {
     use super::*;
 
+    fn hue_and_saturation(color: Color) -> Option<(f64, f64)> {
+        let Color::Rgb(r, g, b) = color else {
+            return None;
+        };
+        let (r, g, b) = (f64::from(r) / 255.0, f64::from(g) / 255.0, f64::from(b) / 255.0);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        let sat = if max == 0.0 { 0.0 } else { delta / max };
+        let hue = if delta == 0.0 {
+            0.0
+        } else if (max - r).abs() < f64::EPSILON {
+            60.0 * (((g - b) / delta).rem_euclid(6.0))
+        } else if (max - g).abs() < f64::EPSILON {
+            60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            60.0 * (((r - g) / delta) + 4.0)
+        };
+        Some((hue, sat))
+    }
+
+    fn hue_distance_deg(a: Color, b: Color) -> f64 {
+        let (Some((ha, sa)), Some((hb, sb))) = (hue_and_saturation(a), hue_and_saturation(b)) else {
+            return 180.0;
+        };
+        if sa < 0.08 || sb < 0.08 {
+            return 180.0;
+        }
+        let d = (ha - hb).abs();
+        d.min(360.0 - d)
+    }
+
     #[test]
     fn rgb_themes_keep_every_item_slot_rgb_distinct_and_readable() {
         for &name in crate::config::THEME_NAMES {
@@ -915,6 +989,14 @@ mod item_color_tests {
                     assert!(!colors.status.contains(&ink), "{name}/{state}/{slot}: status collision");
                     assert!(!colors.workspace_inks.contains(&ink), "{name}/{state}/{slot}: workspace collision");
                     assert!(!colors.item_inks[..slot].contains(&ink), "{name}/{state}/{slot}: duplicate");
+                    // Avoid chromatic status hues (idle/green, working/yellow, unseen/teal, blocked/red).
+                    for (status_idx, &status_ink) in colors.status[1..].iter().enumerate() {
+                        let deg = hue_distance_deg(ink, status_ink);
+                        assert!(
+                            deg >= 20.0,
+                            "{name}/{state}/slot={slot} ({ink:?}) is only {deg:.1} deg from status[{status_idx}] ({status_ink:?})"
+                        );
+                    }
                 }
             }
         }

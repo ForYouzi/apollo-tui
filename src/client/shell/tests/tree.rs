@@ -109,12 +109,25 @@ fn focus_index_preview_browses_in_place_and_typing_stays_on_the_pinned_pane() {
     ] {
         let moved = shell.handle_input_bytes(key);
         assert!(moved.actions.is_empty() && moved.requests.is_empty());
-        let text = show_tree(&mut shell, 120, 30);
+        let frame = shell.compose(120, 30).unwrap();
+        let text = frame_rows(&frame).join("\n");
+        let buf = frame.to_ratatui_buffer().unwrap();
         assert!(
             text.lines().any(|l| l.contains("┃>") && l.contains(label)),
             "{text}"
         );
-        assert!(text.contains("Agents") && text.contains("┃ ▎"));
+        let focused_row = shell
+            .hits
+            .tree_rows
+            .iter()
+            .find(|(_, id)| matches!(&id.target, ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_1"))
+            .unwrap()
+            .0;
+        assert!(
+            text.contains("Agents")
+                && buf[(focused_row.x + 4, focused_row.y)].bg == shell.config.palette.active_row_bg,
+            "{text}"
+        );
         let input = shell.handle_input_bytes(b"x");
         assert!(
             matches!(input.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1")
@@ -313,17 +326,39 @@ fn focus_index_counts_remote_namesakes_but_drops_a_disconnected_endpoint() {
 #[test]
 fn focus_index_refuses_ambiguous_focus_and_keeps_popups_off_the_input_pin() {
     let mut shell = populated_tree_shell();
+    let active_bg = shell.config.palette.active_row_bg;
+    let frame = shell.compose(120, 30).unwrap();
+    let buf = frame.to_ratatui_buffer().unwrap();
+    let focused_row = shell
+        .hits
+        .tree_rows
+        .iter()
+        .find(|(_, id)| matches!(&id.target, ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_1"))
+        .unwrap()
+        .0;
+    assert_eq!(buf[(focused_row.x + 4, focused_row.y)].bg, active_bg);
+
     shell.popup_pending = true;
-    let text = show_tree(&mut shell, 120, 30);
-    assert!(text.contains("┃ ·") && !text.contains("┃ ▎"));
+    let frame = shell.compose(120, 30).unwrap();
+    let buf = frame.to_ratatui_buffer().unwrap();
+    assert_eq!(
+        buf[(focused_row.x + 4, focused_row.y)].bg,
+        shell.config.palette.sidebar_bg,
+        "pending popup must drop the live active highlight"
+    );
     shell.popup_pending = false;
     let mut snap = shell.snapshot.clone().unwrap();
     snap.panes.push(snap.panes[0].clone());
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
-    let text = show_tree(&mut shell, 120, 30);
+    let frame = shell.compose(120, 30).unwrap();
+    let buf = frame.to_ratatui_buffer().unwrap();
     assert!(
-        !text.contains("┃ ▎"),
-        "an ambiguous pane must not be marked as focused"
+        shell
+            .hits
+            .tree_rows
+            .iter()
+            .all(|(r, _)| buf[(r.x + 4, r.y)].bg != active_bg),
+        "an ambiguous pane must not be highlighted as focused"
     );
 }
 
@@ -837,7 +872,13 @@ fn apollo_tree_wide_unicode_and_hover_do_not_obscure_keyboard_and_server_markers
             let b = f.to_ratatui_buffer().unwrap();
             assert_eq!(b[(rect.x, rect.y)].symbol(), "┃");
             assert_eq!(b[(rect.x + 1, rect.y)].symbol(), ">");
-            assert_eq!(b[(ws.x + 1, ws.y)].symbol(), "▎");
+            assert_eq!(b[(ws.x + 1, ws.y)].symbol(), " ");
+            let expected_ws_bg = if s.config.palette.selection_bg == ratatui::style::Color::Reset {
+                s.config.palette.sidebar_bg
+            } else {
+                s.config.palette.active_row_bg
+            };
+            assert_eq!(b[(ws.x + 2, ws.y)].bg, expected_ws_bg);
             assert!(!b[(rect.x + 1, rect.y)]
                 .modifier
                 .contains(Modifier::UNDERLINED));
@@ -1609,7 +1650,7 @@ fn tree_row_background_covers_three_lines_but_not_the_divider() {
                 let buf = s.compose(120, 24).unwrap().to_ratatui_buffer().unwrap();
                 assert_eq!(buf[(child.x, child.y)].symbol(), "┃");
                 assert_eq!(buf[(child.x + 1, child.y)].symbol(), ">");
-                assert_eq!(buf[(workspace.x + 1, workspace.y)].symbol(), "▎");
+                assert_eq!(buf[(workspace.x + 1, workspace.y)].symbol(), " ");
                 for (rect, bg) in [
                     (
                         child,
@@ -1621,7 +1662,11 @@ fn tree_row_background_covers_three_lines_but_not_the_divider() {
                     ),
                     (
                         workspace,
-                        palette.active_row_bg,
+                        if fallback {
+                            palette.sidebar_bg
+                        } else {
+                            palette.active_row_bg
+                        },
                     ),
                     (
                         sibling,
@@ -1849,7 +1894,10 @@ fn builtin_tree_hover_remains_readable_and_distinct_from_focus_and_selection() {
         let buf = s.compose(120, 40).unwrap().to_ratatui_buffer().unwrap();
         assert_eq!(buf[(selected.x, selected.y)].symbol(), "┃");
         assert_eq!(buf[(selected.x + 1, selected.y)].symbol(), ">");
-        assert_eq!(buf[(focus.x + 1, focus.y)].symbol(), "▎");
+        assert_eq!(buf[(focus.x + 1, focus.y)].symbol(), " ");
+        if name != "terminal" {
+            assert_eq!(buf[(focus.x, focus.y)].bg, p.active_row_bg);
+        }
         // Hover changes the background only; it never underlines.
         assert!(!buf[(hover.x + 1, hover.y)]
             .modifier
@@ -2393,7 +2441,8 @@ fn mixed_notebook_lists_agents_then_each_plain_terminal_once() {
     let edge = |rect: Rect| buf[(rect.x, rect.y)].fg;
     assert_eq!(edge(agent), edge(terminal));
     assert_ne!(edge(agent), edge(pane_hit("pane_2")));
-    cell_symbol_position(&frame, terminal, "▎");
+    assert_eq!(buf[(terminal.x + 4, terminal.y)].bg, shell.config.palette.active_row_bg);
+    assert_eq!(buf[(agent.x + 4, agent.y)].bg, shell.config.palette.sidebar_bg);
     for id in ["pane_2", "pane_3"] {
         pane_hit(id);
     }

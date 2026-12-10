@@ -62,7 +62,7 @@ These captures come from an isolated Apollo demo session. Demo programs report s
 
 <table>
   <tr>
-    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="Workspace tree with builder selected and reviewer marked blocked in another workspace" width="100%"/></a><br/><sub><b>Workspace tree</b> — Press <code>prefix+w</code> and use the arrows to preview an agent. <code>&gt;</code> marks the preview, <code>▎</code> the actual focus; <code>Enter</code> moves it.</sub></td>
+    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="Workspace tree with builder selected and reviewer marked blocked in another workspace" width="100%"/></a><br/><sub><b>Workspace tree</b> — Press <code>prefix+w</code> and use the arrows to preview an agent. <code>&gt;</code> marks the preview while the active row uses its highlight; <code>Enter</code> moves focus.</sub></td>
     <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="Command palette filtered to rename actions for workspaces, tabs, panes and agents" width="100%"/></a><br/><sub><b>Command palette</b> — Press <code>prefix+p</code> and type <code>rename</code> to find related actions. Unavailable actions explain why they cannot run in this pane.</sub></td>
   </tr>
   <tr>

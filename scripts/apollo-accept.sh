@@ -845,7 +845,7 @@ PYRECENT
     close_window fold
     window fold "$APOLLO" || return 1
     # Remote metadata is visible before the restored endpoint accepts pane input.
-    if ! wait_for fold '│┃ ▎┃󰏿 remote-reviewer +● working([[:space:]]|▕)*$' 30 ||
+    if ! wait_for fold '│┃   󰏿 remote-reviewer +● working([[:space:]]|▕)*$' 30 ||
         ! round_trip fold palette-restart-ready >/dev/null ||
         ! remote_env_run "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^palette-restart-ready[ \t]*\r?$' --timeout 5000 >/dev/null; then
         echo 'new client did not restore input to the original remote pane' >&2; return 1

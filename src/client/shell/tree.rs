@@ -619,7 +619,23 @@ impl ClientShellState {
                     }
                 }
             }
-            for entry in render::workspace_entries(s, groups) {
+            let shown_entries = render::workspace_entries(s, groups);
+            let shown_indices: HashSet<usize> = shown_entries.iter().map(|entry| entry.index).collect();
+            for (ws_index, w) in s.workspaces.iter().enumerate() {
+                if shown_indices.contains(&ws_index)
+                    || pin.is_some_and(|p| !p.matches(id, &w.workspace_id))
+                {
+                    continue;
+                }
+                collapsed_roster.insert(TreeId::new(
+                    e,
+                    ClientNavigatorTarget::Workspace {
+                        endpoint_id: id.clone(),
+                        workspace_id: w.workspace_id.clone(),
+                    },
+                ));
+            }
+            for entry in shown_entries {
                 let w = &s.workspaces[entry.index];
                 if pin.is_some_and(|p| !p.matches(id, &w.workspace_id)) {
                     continue;

@@ -217,18 +217,19 @@ impl TreeView<'_> {
             RosterEntry::Terminal(p, ..) | RosterEntry::Agent(p, ..) => p,
         };
         let preview = t.index_preview.as_ref() == Some(&pane.id);
+        let active_row = pane.focused && self.input_to_pane;
         let mut colors = if preview {
             t.highlights.selected
         } else if t.hover.as_ref() == Some(&pane.id) {
             t.highlights.hovered
-        } else if pane.focused {
+        } else if active_row {
             t.highlights.focused
         } else {
             t.highlights.normal
         };
         colors.workspace = colors.workspace_inks[pane.ink];
         draw_workspace_edge(buffer, rect, colors, pane.ink);
-        // `>` at column 1, focus at column 2, item edge at column 3, text from column 4.
+        // Workspace edge at column 0, preview `>` at column 1, indented text from column 4.
         let marker = colors.row.fg(colors.identity);
         put_cells(
             buffer,
@@ -238,15 +239,8 @@ impl TreeView<'_> {
             if preview { ">" } else { " " },
             marker,
         );
-        let focus = match (pane.focused, self.input_to_pane) {
-            (false, _) => " ",
-            (true, true) => "▎",
-            (true, false) => "·",
-        };
-        put_cells(buffer, rect.x + 2, rect.y, right, focus, marker);
         let colors = item_colors(colors, pane.item_ink);
         let x = if pane.item_ink.is_some() {
-            draw_item_edge(buffer, rect, colors);
             (rect.x + 4).min(right)
         } else {
             x
