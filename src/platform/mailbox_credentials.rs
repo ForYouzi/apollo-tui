@@ -1240,7 +1240,11 @@ if ([System.IO.Directory]::Exists($env:APOLLO_MAILBOX_TEST_PATH)) {
                     r#"
 $ErrorActionPreference = 'Stop'
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$acl = Get-Acl -LiteralPath $env:APOLLO_MAILBOX_TEST_PATH
+$acl = if ([System.IO.Directory]::Exists($env:APOLLO_MAILBOX_TEST_PATH)) {
+    [System.IO.Directory]::GetAccessControl($env:APOLLO_MAILBOX_TEST_PATH)
+} else {
+    [System.IO.File]::GetAccessControl($env:APOLLO_MAILBOX_TEST_PATH)
+}
 $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
 if ($owner -cne $sid) { throw ('unexpected owner: ' + $owner) }
 $sddl = $acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
