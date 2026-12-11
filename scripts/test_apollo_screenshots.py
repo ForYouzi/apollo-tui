@@ -147,31 +147,31 @@ guard_dir() { mkdir -p "$1"; }
             )
         }
         examples = {
-            "idle pane title missing": "│┃     Claude Code                    1s",
+            "idle pane title missing": "│┃ ┃   Claude Code                    1s",
             "single agent workspace missing": "│┃  APOLLO-DEMO                  main",
-            "scope action redirected input": "│┃    builder               ● working",
-            "cancel changed the original workspace": "│┃    builder               ● working",
+            "scope action redirected input": "│┃ ┃  builder               ● working",
+            "cancel changed the original workspace": "│┃ ┃  builder               ● working",
             "named workspace did not open": "│┃  NAMED-DEMO",
-            "fixture workspaces did not round-trip": "│┃    builder               ● working",
-            "reviewer not previewed in index": "│┃>  󰏿 reviewer              ! blocked",
-            "preview moved input focus": "│┃    builder               ● working",
-            "blocked reviewer is not pinned": "│┃   󰏿 reviewer              ! blocked",
-            "builder not focused": "│┃    builder               ● working",
-            "builder is not the input pane": "│┃    builder               ● working",
+            "fixture workspaces did not round-trip": "│┃ ┃  builder               ● working",
+            "reviewer not previewed in index": "│┃>┃ 󰏿 reviewer              ! blocked",
+            "preview moved input focus": "│┃ ┃  builder               ● working",
+            "blocked reviewer is not pinned": "│┃ ┃ 󰏿 reviewer              ! blocked",
+            "builder not focused": "│┃ ┃  builder               ● working",
+            "builder is not the input pane": "│┃ ┃  builder               ● working",
             "workspace selection is not visible": "│┃> APOLLO-DEMO                  main",
-            "builder is not selected": "│┃>   builder               ● working",
+            "builder is not selected": "│┃>┃  builder               ● working",
             "review workspace not selected": "│┃> RELEASE-REVIEW                main",
             "folded review lost its urgency": "│┃  RELEASE-REVIEW           1·blocked",
             "folded index lost hidden urgency": "│┃  RELEASE-REVIEW           1·blocked",
             "workspace picker did not return": "│┃> APOLLO-DEMO                  main",
             "folded workspace not selected": "│┃> RELEASE-REVIEW           1·blocked",
-            "unfold did not restore the reviewer": "│┃   󰏿 reviewer              ! blocked",
-            "long label did not preserve state": "│┃    integration-…         ● working",
+            "unfold did not restore the reviewer": "│┃ ┃ 󰏿 reviewer              ! blocked",
+            "long label did not preserve state": "│┃ ┃  integration-…         ● working",
         }
         for message, row in examples.items():
             variants = [row]
             if message == "unfold did not restore the reviewer":
-                variants.append(row.replace("│┃   ", "│┃>  ", 1))
+                variants.append(row.replace("│┃ ┃ ", "│┃>┃ ", 1))
             if row.startswith(("│┃ ", "│┃ ")):
                 variants.append(row.replace("│┃ ", "│┃>", 1))
             for variant in variants:
@@ -313,9 +313,9 @@ class CaptureStyleTest(unittest.TestCase):
         return "│" + self.ink("┃  " + name, 176, "1") + " main"
 
     def item(self, marker: str, name: str, status: str, icon: str, item_ink: int = 111) -> list[str]:
-        marks = ">  " if marker == ">" else "   "
-        edge = self.ink("┃", 176) + marks
-        task_edge = self.ink("┃", 176) + "   "
+        sel = ">" if marker == ">" else " "
+        edge = self.ink("┃", 176) + sel + self.ink("┃", item_ink) + " "
+        task_edge = self.ink("┃", 176) + " " + self.ink("┃", item_ink) + " "
         glyph = {"idle": "○", "working": "●", "blocked": "!"}[status]
         return [
             "│" + edge + icon + " " + self.ink(name, item_ink, "1")
@@ -379,9 +379,11 @@ pathlib.Path.read_text = _legacy_read_text
                 last = path.read_text(encoding="utf-8").splitlines()[-1]
                 self.assert_rejected(scene, last, last + "\n" + " " * 120 + "│┃     apollo-demo", "two lines")
 
-    def test_task_edges_keep_the_workspace_ink(self) -> None:
+    def test_task_edges_keep_the_workspace_and_item_inks(self) -> None:
         task = self.item(" ", "test", "idle", "")[1]
-        self.assert_rejected("focus-single", task, task.replace(self.ink("┃", 176), self.ink("┃", 111)), "task edge ink")
+        for old, new in [(self.ink("┃", 176), self.ink("┃", 111)), (self.ink("┃", 111), self.ink("┃", 176))]:
+            with self.subTest(edge=old):
+                self.assert_rejected("focus-single", task, task.replace(old, new), "task edge inks")
 
     def test_every_identity_and_status_cell_is_bold(self) -> None:
         for word in ["test", "idle"]:
@@ -432,10 +434,10 @@ pathlib.Path.read_text = _legacy_read_text
         mutations = [
             (note, note.replace(";117m", ";111m").replace(";117;1m", ";111;1m"), "distinct item inks"),
             (row, row.replace(";117m", ";220m").replace(";117;1m", ";220;1m"), "name or status styling"),
-            (row, row.replace("┃", "│", 1), "heavy outer edge and left indent"),
-            (row, row.replace("   >_", "  ┃>_"), "heavy outer edge and left indent"),
-            (row, row.replace("   >_", " ▎ >_"), "heavy outer edge and left indent"),
-            (task, task.replace("┃\x1b[0m      ", "┃\x1b[0m       "), "task does not align"),
+            (row, row.replace("┃", "│", 1), "workspace and item scope edges"),
+            (row, row.replace(self.ink("┃", 117), " ", 1), "workspace and item scope edges"),
+            (row, row.replace(self.ink("┃", 176) + " ", self.ink("┃", 176) + "▎", 1), "workspace and item scope edges"),
+            (task, task.replace("┃\x1b[0m    ", "┃\x1b[0m     "), "task does not align"),
             (task, task.replace("2;3m", "3m"), "dim italic"),
             (task, task.replace("2;3m", "2m"), "dim italic"),
         ]
@@ -445,7 +447,7 @@ pathlib.Path.read_text = _legacy_read_text
 
     def test_missing_terminal_edge_cannot_silently_skip_style_checks(self) -> None:
         row = self.item(" ", "sh", "idle", ">_", item_ink=117)[0]
-        self.assert_rejected("workspace-tree", row, row.replace("┃", " ", 1), "heavy outer edge and left indent")
+        self.assert_rejected("workspace-tree", row, row.replace("┃", " ", 1), "workspace and item scope edges")
 
     def test_workspace_scene_requires_a_grouped_terminal(self) -> None:
         rows = self.item(" ", "sh", "idle", ">_", item_ink=117)
@@ -484,7 +486,7 @@ pathlib.Path.read_text = _legacy_read_text
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_rejected(
             "focus-preview", "┃  RELEASE-REVIEW",
-            "┃  \x1b[38;2;213;141;161mRELEASE-REVIEW", "match header",
+            "┃  \x1b[38;2;213;141;161mRELEASE-REVIEW", "match its edge",
         )
 
     def test_task_edge_ink_comparison_accounts_for_background(self) -> None:
@@ -524,7 +526,7 @@ pathlib.Path.read_text = _legacy_read_text
                 path.write_text("\n".join(rows) + "\n", encoding="utf-8")
                 note = "\n".join(rows[1:])
                 self.assert_rejected(
-                    scene, note, note.replace("38;2;211;134;155", "38;2;184;187;38"), "match header",
+                    scene, note, note.replace("38;2;211;134;155", "38;2;184;187;38"), "match its edge",
                 )
 
     def test_task_edges_preserve_hue_across_backgrounds(self) -> None:
@@ -532,11 +534,12 @@ pathlib.Path.read_text = _legacy_read_text
         rows = path.read_text(encoding="utf-8").splitlines()
         rows[-1] = rows[-1].replace("48;5;235", "48;2;60;56;54")
         path.write_text("\n".join(rows) + "\n", encoding="utf-8")
-        for ink in ["38;2;184;187;38", "38;2;180;180;180"]:
-            with self.subTest(ink=ink):
-                self.assert_rejected(
-                    "focus-single", rows[-1], rows[-1].replace("38;5;176", ink), "task edge ink",
-                )
+        for edge in [176, 111]:
+            for ink in ["38;2;184;187;38", "38;2;180;180;180"]:
+                with self.subTest(edge=edge, ink=ink):
+                    self.assert_rejected(
+                        "focus-single", rows[-1], rows[-1].replace(f"38;5;{edge}", ink), "task edge inks",
+                    )
 
     def test_achromatic_workspace_ink_cannot_turn_chromatic_on_another_backdrop(self) -> None:
         path = self.out / "focus-single.ansi"
@@ -550,7 +553,7 @@ pathlib.Path.read_text = _legacy_read_text
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         note = "\n".join(rows[1:])
         self.assert_rejected(
-            "focus-single", note, note.replace("38;2;180;180;180", "38;2;180;0;0"), "match header",
+            "focus-single", note, note.replace("38;2;180;180;180", "38;2;180;0;0"), "match its edge",
         )
 
     def test_sidebar_rejects_hover_underline_without_confusing_color_parameters(self) -> None:

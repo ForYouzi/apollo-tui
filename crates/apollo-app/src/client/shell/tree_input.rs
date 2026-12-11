@@ -188,8 +188,20 @@ impl ClientShellState {
                 group: Some(key), ..
             } => {
                 let key = key.clone();
-                self.toggle_collapsed_group(id.target.endpoint(), key);
+                self.set_collapsed_group(id.target.endpoint(), key, fold);
                 self.persist_chrome_preferences(out);
+                if !fold {
+                    self.tree.folded.remove(id);
+                    if let ClientNavigatorTarget::Workspace {
+                        endpoint_id,
+                        workspace_id,
+                    } = &id.target
+                    {
+                        self.sidebar_memory
+                            .set_folded(&endpoint_id.storage_key(), workspace_id, false);
+                        self.persist_sidebar_memory(out);
+                    }
+                }
             }
             RowKind::Workspace { .. } => {
                 if fold {

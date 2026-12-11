@@ -4,7 +4,7 @@
 
 ## 快捷键放在哪里
 
-快捷键放在 `~/.config/apollo/config.toml` 的 `[keys]` 表里。`keys.prefix` 未设置或无效时，前缀键是 `ctrl+q`。内置默认值与可移植的[参考配置](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml) 一致。用户显式设置的快捷键优先。
+快捷键放在 `~/.config/apollo/config.toml` 的 `[keys]` 表里。`keys.prefix` 未设置或无效时，前缀键是 `ctrl+q`。内置默认值与可移植的[参考配置](https://github.com/ForYouzi/apollo-tui/blob/master/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 一致。用户显式设置的快捷键优先。
 
 下表描述当前源码版本。旧发行版的默认值可能不同；可用 `apollo --version` 查看构建版本。
 

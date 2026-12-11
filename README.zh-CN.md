@@ -102,7 +102,7 @@ bold = true
 
 图标自带默认值。在 `[apollo.ui.tab_icons]` 或 `[apollo.ui.sidebar_icons]` 中只填写要覆盖的键；未填写的键保留默认值。详见[配置](https://github.com/ForYouzi/apollo-tui/wiki/Configuration-zh-CN)。
 
-截图以 [tests/fixtures/dot_configs_apollo.toml](tests/fixtures/dot_configs_apollo.toml) 为基础配置。截图脚本为窄侧栏图库设置 `sidebar_width = 40`；Apollo 的内置默认宽度为 56 列。脚本还用固定的 `apollo` 标签替代主机名，并在临时演示环境中禁用受管 SSH 配置。
+截图以 [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 为基础配置。截图脚本为窄侧栏图库设置 `sidebar_width = 40`；Apollo 的内置默认宽度为 56 列。脚本还用固定的 `apollo` 标签替代主机名，并在临时演示环境中禁用受管 SSH 配置。
 
 ## 须知
 

@@ -229,7 +229,7 @@ impl TreeView<'_> {
         };
         colors.workspace = colors.workspace_inks[pane.ink];
         draw_workspace_edge(buffer, rect, colors, pane.ink);
-        // Workspace edge at column 0, preview `>` at column 1, indented text from column 4.
+        // Workspace edge at column 0, preview `>` at column 1, item edge at column 2, text from column 4.
         let marker = colors.row.fg(colors.identity);
         put_cells(
             buffer,
@@ -241,6 +241,7 @@ impl TreeView<'_> {
         );
         let colors = item_colors(colors, pane.item_ink);
         let x = if pane.item_ink.is_some() {
+            draw_item_edge(buffer, rect, colors);
             (rect.x + 4).min(right)
         } else {
             x

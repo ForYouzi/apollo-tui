@@ -91,6 +91,84 @@ fn sidebar_memory_preserves_offline_endpoint_entries_when_local_updates() {
 }
 
 #[test]
+fn sidebar_memory_solo_folded_workspace_can_unfold_after_gaining_linked_worktree() {
+    let root = temp_root("sidebar-memory-solo-to-group");
+    let prefs = root.join("prefs.json");
+    let mut shell = populated_tree_shell();
+    shell.config.preferences_path = Some(prefs.clone());
+    shell.compose(120, 40).unwrap();
+
+    // Fold ws_1 while it has no linked worktree (persists in sidebar_memory).
+    let ws1_id = shell
+        .tree
+        .rows
+        .iter()
+        .find(|r| {
+            matches!(&r.id.target, ClientNavigatorTarget::Workspace { workspace_id, .. } if workspace_id == "ws_1")
+        })
+        .unwrap()
+        .id
+        .clone();
+    let mut out = ClientShellInput::default();
+    shell.fold_tree(&ws1_id, true, &mut out);
+    assert!(shell.workspace_folded(&ClientEndpointId::Local, "ws_1"));
+
+    // ws_1 now gains a linked worktree sharing repo key "repo".
+    let mut snap = shell.snapshot.clone().unwrap();
+    snap.workspaces[0].worktree = Some(ClientShellWorktree {
+        key: "repo".into(),
+        label: "repo".into(),
+        is_linked_worktree: false,
+    });
+    snap.workspaces[1].worktree = Some(ClientShellWorktree {
+        key: "repo".into(),
+        label: "repo".into(),
+        is_linked_worktree: true,
+    });
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap.clone());
+    shell.compose(120, 40).unwrap();
+
+    // ws_1 is folded (due to saved solo fold); unfolding must clear both group and solo fold state.
+    let ws1_row_id = shell
+        .tree
+        .rows
+        .iter()
+        .find(|r| {
+            matches!(&r.id.target, ClientNavigatorTarget::Workspace { workspace_id, .. } if workspace_id == "ws_1")
+        })
+        .unwrap()
+        .id
+        .clone();
+    let mut out = ClientShellInput::default();
+    shell.fold_tree(&ws1_row_id, false, &mut out);
+    shell.compose(120, 40).unwrap();
+    assert!(!shell.collapsed_groups.contains("repo"));
+    assert!(!shell.workspace_folded(&ClientEndpointId::Local, "ws_1"));
+    assert!(!shell.tree.folded.contains(&ws1_row_id));
+    let ws1_row = shell
+        .tree
+        .rows
+        .iter()
+        .find(|r| {
+            matches!(&r.id.target, ClientNavigatorTarget::Workspace { workspace_id, .. } if workspace_id == "ws_1")
+        })
+        .unwrap();
+    assert_eq!(ws1_row.folded, Some(false), "ws_1 must unfold cleanly");
+
+    // Verify persistence across reload too.
+    let mut reloaded = ClientShellState::new(
+        ClientShellConfig::from_config_for(&legacy_shell_config(), true)
+            .with_preferences_path(prefs),
+    );
+    reloaded.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 2, snap);
+    reloaded.set_pane_surface(surface());
+    reloaded.compose(120, 40).unwrap();
+    assert!(!reloaded.workspace_folded(&ClientEndpointId::Local, "ws_1"));
+    assert!(!reloaded.collapsed_groups.contains("repo"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn sidebar_memory_transient_store_failure_keeps_dirty_flag_for_retry() {
     let root = temp_root("sidebar-memory-retry");
     let blocker = root.join("not-a-dir");

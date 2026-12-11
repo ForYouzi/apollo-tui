@@ -223,7 +223,17 @@ impl ClientShellState {
                 shown_by_endpoint.push(Vec::new());
                 continue;
             };
-            if self.collapsed_endpoints.contains(&e.endpoint_id) {
+            let valid_ws: HashSet<&str> = s
+                .workspaces
+                .iter()
+                .map(|w| w.workspace_id.as_str())
+                .collect();
+            let has_orphans = s
+                .agents
+                .iter()
+                .any(|a| !valid_ws.contains(a.workspace_id.as_str()));
+            let header = self.endpoints.len() > 1 || has_orphans;
+            if header && self.collapsed_endpoints.contains(&e.endpoint_id) {
                 for w in &s.workspaces {
                     hidden_workspaces.insert((i, w.workspace_id.as_str()));
                 }

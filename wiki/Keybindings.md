@@ -4,7 +4,7 @@
 
 ## Where bindings live
 
-Keybindings live in the `[keys]` table of `~/.config/apollo/config.toml`. The prefix is `ctrl+q` when `keys.prefix` is unset or invalid. The shipped defaults match the portable [reference config](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml). Explicit user bindings take precedence.
+Keybindings live in the `[keys]` table of `~/.config/apollo/config.toml`. The prefix is `ctrl+q` when `keys.prefix` is unset or invalid. The shipped defaults match the portable [reference config](https://github.com/ForYouzi/apollo-tui/blob/master/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml). Explicit user bindings take precedence.
 
 The table describes this source revision. Older releases may have different defaults; check your build with `apollo --version`.
 

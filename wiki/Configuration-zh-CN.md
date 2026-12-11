@@ -105,4 +105,4 @@ Apollo 的桌面侧栏展开时默认为 56 列，可在 18–64 列之间调整
 
 ## 参考配置
 
-[tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml) 记录了 Apollo 内置默认值使用的可移植 dot-configs 设置，也是 README 截图的基础配置，包括自定义配色、快捷键和 `[apollo.ui]` 表。测试会将其与启动和重载时的默认值比较。截图脚本为窄侧栏图库设置 `sidebar_width = 40`；内置默认宽度为 56 列。脚本还用固定的 `apollo` 标签替代主机名，并在临时演示环境中禁用受管 SSH 配置。
+[crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 记录了 Apollo 内置默认值使用的可移植 dot-configs 设置，也是 README 截图的基础配置，包括自定义配色、快捷键和 `[apollo.ui]` 表。测试会将其与启动和重载时的默认值比较。截图脚本为窄侧栏图库设置 `sidebar_width = 40`；内置默认宽度为 56 列。脚本还用固定的 `apollo` 标签替代主机名，并在临时演示环境中禁用受管 SSH 配置。

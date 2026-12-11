@@ -1386,7 +1386,12 @@ impl ClientShellState {
             .is_some_and(|groups| groups.contains(key))
     }
 
-    pub(super) fn toggle_collapsed_group(&mut self, endpoint_id: &ClientEndpointId, key: String) {
+    pub(super) fn set_collapsed_group(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        key: String,
+        collapsed: bool,
+    ) {
         self.tree.dirty = true;
         let groups = if endpoint_id.is_local() {
             &mut self.collapsed_groups
@@ -1395,9 +1400,16 @@ impl ClientShellState {
                 .entry(endpoint_id.clone())
                 .or_default()
         };
-        if !groups.remove(&key) {
+        if collapsed {
             groups.insert(key);
+        } else {
+            groups.remove(&key);
         }
+    }
+
+    pub(super) fn toggle_collapsed_group(&mut self, endpoint_id: &ClientEndpointId, key: String) {
+        let collapsed = !self.group_is_collapsed(endpoint_id, &key);
+        self.set_collapsed_group(endpoint_id, key, collapsed);
     }
 
     pub(super) fn navigation_workspace_entries(

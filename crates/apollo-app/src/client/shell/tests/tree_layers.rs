@@ -449,7 +449,7 @@ fn tree_layers_workspace_without_items_keeps_a_folder_but_no_fold_target() {
 }
 
 #[test]
-fn tree_layers_grouped_items_are_two_lines_indented_with_active_highlight_and_no_inner_edge() {
+fn tree_layers_grouped_items_have_workspace_and_item_scope_indicators_with_active_highlight() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
         if management {
@@ -467,9 +467,10 @@ fn tree_layers_grouped_items_are_two_lines_indented_with_active_highlight_and_no
             };
             let item = buf[name_pos].fg;
             for y in row.y..row.bottom() {
-                assert_eq!(buf[(row.x, y)].symbol(), "┃", "workspace edge {pane}");
-                assert_eq!(buf[(row.x + 2, y)].symbol(), " ", "left indent col 2 {pane}");
-                assert_eq!(buf[(row.x + 3, y)].symbol(), " ", "no inner vertical edge {pane}");
+                assert_eq!(buf[(row.x, y)].symbol(), "┃", "workspace scope indicator {pane}");
+                assert_eq!(buf[(row.x + 2, y)].symbol(), "┃", "agent/terminal scope indicator {pane}");
+                assert_eq!(buf[(row.x + 2, y)].fg, item, "item scope indicator matches name color {pane}");
+                assert_eq!(buf[(row.x + 3, y)].symbol(), " ", "gap after item scope indicator {pane}");
                 assert_ne!(buf[(row.x + 1, y)].symbol(), "▎", "no active marker glyph {pane}");
                 assert_ne!(buf[(row.x + 1, y)].symbol(), "·", "no inactive focus dot {pane}");
             }

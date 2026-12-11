@@ -1718,7 +1718,11 @@ fn tree_tiny_rows_keep_the_marker_gutter_and_clip_wide_names_before_the_badge() 
             assert_eq!(buf[(r.x + 1, r.y)].symbol(), ">", "width={width}");
         }
         if r.width >= 3 {
-            assert_eq!(buf[(r.x + 2, r.y)].symbol(), " ", "ambiguous focus flags must not invent input focus");
+            assert_eq!(buf[(r.x + 2, r.y)].symbol(), "┃", "item scope indicator at col 2");
+            assert!(
+                !s.tree.rows[1].focused,
+                "ambiguous focus flags must not invent input focus"
+            );
         }
         for x in r.x..r.right() {
             if buf[(x, r.y)].symbol() == "界" {
@@ -3346,6 +3350,16 @@ fn agent_only_palette_commands_skip_terminals_are_unbound_and_bindable() {
     assert!(matches!(
         s.project_binding_method(crate::input::KeybindAction::NextAgent),
         Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == "pane_1"
+    ));
+
+    // A stale collapsed_endpoints entry on a single healthy online endpoint (where no
+    // machine header is rendered) must not hide targets from prefix+Up/Down cycling.
+    let mut single = populated_tree_shell();
+    single.collapsed_endpoints.insert(ClientEndpointId::Local);
+    show_tree(&mut single, 120, 40);
+    assert!(matches!(
+        single.project_binding_method(crate::input::KeybindAction::NextAgent),
+        Some(crate::api::schema::Method::PaneFocus(t)) if t.pane_id == "pane_3"
     ));
 }
 

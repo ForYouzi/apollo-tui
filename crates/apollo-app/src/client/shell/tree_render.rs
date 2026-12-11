@@ -122,21 +122,18 @@ fn select_item_bases(p: &Palette, backdrops: &[Color]) -> [Color; 4] {
     let rgb_theme = candidates.iter().all(|c| matches!(c, Color::Rgb(..)));
     let status_chrom = [p.green, p.yellow, p.teal, p.red];
     let rgb_pool = [
-        Color::Rgb(115, 165, 255),
-        Color::Rgb(125, 130, 255),
-        Color::Rgb(165, 135, 255),
-        Color::Rgb(205, 135, 255),
-        Color::Rgb(240, 140, 225),
-        Color::Rgb(95, 195, 245),
+        Color::Rgb(110, 175, 255),
+        Color::Rgb(200, 135, 255),
+        Color::Rgb(245, 135, 220),
+        Color::Rgb(105, 220, 195),
+        Color::Rgb(150, 135, 255),
+        Color::Rgb(95, 200, 245),
+        Color::Rgb(225, 125, 245),
+        Color::Rgb(125, 145, 255),
+        Color::Rgb(175, 115, 240),
+        Color::Rgb(235, 125, 195),
         Color::Rgb(120, 215, 235),
-        Color::Rgb(110, 220, 195),
         Color::Rgb(145, 115, 250),
-        Color::Rgb(190, 115, 240),
-        Color::Rgb(230, 125, 205),
-        Color::Rgb(245, 155, 200),
-        Color::Rgb(110, 145, 255),
-        Color::Rgb(185, 150, 255),
-        Color::Rgb(225, 135, 245),
     ];
     let ansi_pool = [
         Color::Blue,
@@ -154,7 +151,13 @@ fn select_item_bases(p: &Palette, backdrops: &[Color]) -> [Color; 4] {
     let mut picked: Vec<Color> = Vec::with_capacity(4);
 
     let tiers: &[(f64, f64, f64)] = if rgb_theme {
-        &[(22.0, 20.0, 18.0), (12.0, 10.0, 10.0), (0.0, 0.0, 0.0)]
+        &[
+            (22.0, 20.0, 32.0),
+            (22.0, 20.0, 22.0),
+            (22.0, 20.0, 18.0),
+            (12.0, 10.0, 10.0),
+            (0.0, 0.0, 0.0),
+        ]
     } else {
         &[(0.0, 0.0, 0.0)]
     };
@@ -307,13 +310,18 @@ fn draw_workspace_edge(buffer: &mut Buffer, rect: Rect, colors: TreeHighlight, i
     );
 }
 
+/// The agent/terminal scope indicator: a second vertical edge inside the workspace edge.
+fn draw_item_edge(buffer: &mut Buffer, rect: Rect, colors: TreeHighlight) {
+    draw_edge(buffer, rect, rect.x + 2, colors.row.fg(colors.identity));
+}
+
 fn draw_edge(buffer: &mut Buffer, rect: Rect, x: u16, style: Style) {
     for y in rect.y..rect.bottom() {
         put_cells(buffer, x, y, rect.right(), "┃", style);
     }
 }
 
-/// Item rows draw their name in their item slot's color.
+/// Item rows draw their scope indicator and name in their item slot's color.
 fn item_colors(mut colors: TreeHighlight, item_ink: Option<usize>) -> TreeHighlight {
     if let Some(ink) = item_ink.and_then(|i| colors.item_inks.get(i % 4)).copied() {
         colors.identity = ink;
@@ -650,7 +658,7 @@ impl TreeView<'_> {
                 RowKind::Workspace { indented: true, .. } => 2,
                 _ => 0,
             };
-            // Layers: workspace edge 0, preview/select marker 1, folder 2, indented item text 4.
+            // Layers: workspace edge 0, preview/select marker 1, folder or item edge 2, gap 3, item text 4.
             let x = if header {
                 rect.x + 2 + indent
             } else if item {
@@ -673,6 +681,11 @@ impl TreeView<'_> {
                 if selected || previewed { ">" } else { " " },
                 style,
             );
+            if item {
+                let mut colors = item_colors(highlight, row.item_ink);
+                colors.row = style;
+                draw_item_edge(buffer, rect, colors);
+            }
             if selected {
                 hits.tree_selected = Some(row.id.clone());
             }
@@ -995,6 +1008,14 @@ mod item_color_tests {
                         assert!(
                             deg >= 20.0,
                             "{name}/{state}/slot={slot} ({ink:?}) is only {deg:.1} deg from status[{status_idx}] ({status_ink:?})"
+                        );
+                    }
+                    // Keep item colors clearly separated from one another.
+                    for (prev_slot, &prev_ink) in colors.item_inks[..slot].iter().enumerate() {
+                        let deg = hue_distance_deg(ink, prev_ink);
+                        assert!(
+                            deg >= 20.0,
+                            "{name}/{state}/slot={slot} ({ink:?}) is only {deg:.1} deg from slot={prev_slot} ({prev_ink:?})"
                         );
                     }
                 }
