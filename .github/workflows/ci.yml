@@ -91,6 +91,29 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check Windows capture matching before compilation
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          @'
+          import json, os, pathlib, shutil, subprocess, tempfile
+          grep = shutil.which("grep")
+          print("grep:", grep, flush=True)
+          print(subprocess.run([grep, "--version"], capture_output=True).stdout.decode("utf-8", "replace"), flush=True)
+          with tempfile.TemporaryDirectory(prefix="apollo-grep-probe-") as root:
+              for name, glyph in [("ascii", "X"), ("bmp", ""), ("pi", "\U000f03ff"), ("emoji", "\U0001f600")]:
+                  raw = glyph.encode("utf-8") + b"\n"
+                  pathlib.Path(root, "pattern.txt").write_bytes(raw)
+                  pathlib.Path(root, "input.txt").write_bytes(raw)
+                  for locale in ["C", "C.UTF-8"]:
+                      for mode in ["-Fq", "-Eq"]:
+                          p = subprocess.run([grep, mode, "-f", "pattern.txt", "input.txt"], cwd=root, env={**os.environ, "LC_ALL": locale}, capture_output=True)
+                          print(json.dumps({"glyph": name, "utf8": raw.hex(), "locale": locale, "mode": mode, "code": p.returncode, "stderr": p.stderr.decode("utf-8", "replace")}), flush=True)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw "capture matching diagnostic failed: $LASTEXITCODE" }
+          python -m unittest scripts.test_apollo_screenshots
+          if ($LASTEXITCODE -ne 0) { throw "capture matching preflight failed: $LASTEXITCODE" }
+
       - name: Install Rust
         if: matrix.kind == 'unix'
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
@@ -374,8 +397,60 @@ jobs:
         with:
           version: 0.16.0
 
-      - name: Install tmux
-        run: brew install tmux
+      - name: Install pinned tmux
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root="$(cd "$RUNNER_TEMP" && pwd -P)"
+          prefix="$(mktemp -d "$root/apollo-ci-tmux.XXXXXX")"
+          smoke=''
+          published=0
+          cleanup() {
+            if [ -n "$smoke" ]; then
+              env -u TMUX TMUX_TMPDIR="$smoke" "$prefix/tmux" -f /dev/null -S "$smoke/s" kill-server >/dev/null 2>&1 || true
+              rm -rf "$smoke"
+            fi
+            rm -f "$prefix/archive.tar.gz"
+            if [ "$published" != 1 ]; then rm -rf "$prefix"; fi
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT TERM HUP
+          # Official upstream build; never use Homebrew's moving Intel source dependencies.
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --connect-timeout 20 --max-time 120 --max-filesize 16777216 \
+            'https://github.com/tmux/tmux-builds/releases/download/v3.8a/tmux-3.8a-macos-x86_64.tar.gz' \
+            --output "$prefix/archive.tar.gz"
+          printf '%s  %s\n' 'd672f75b75151c27554ba0bd2ed18077db3d4117546381ec38ae5e669b2a2aba' "$prefix/archive.tar.gz" | shasum -a 256 -c -
+          python3 -I - "$prefix" <<'PYTMUX'
+          import pathlib, sys, tarfile
+          root = pathlib.Path(sys.argv[1])
+          limit = 16 * 1024 * 1024
+          with tarfile.open(root / "archive.tar.gz", "r:gz") as archive:
+              members = archive.getmembers()
+              if len(members) != 1 or members[0].name != "tmux" or not members[0].isreg() or not 0 < members[0].size <= limit:
+                  sys.exit("unexpected tmux archive contents")
+              data = archive.extractfile(members[0]).read(limit + 1)
+              if len(data) != members[0].size or len(data) > limit:
+                  sys.exit("invalid tmux binary size")
+              with (root / "tmux").open("xb") as binary:
+                  binary.write(data)
+          PYTMUX
+          [ -f "$prefix/tmux" ] && [ ! -L "$prefix/tmux" ]
+          chmod 755 "$prefix/tmux"
+          [ "$(file -b "$prefix/tmux")" = 'Mach-O 64-bit executable x86_64' ]
+          [ "$("$prefix/tmux" -V)" = 'tmux 3.8a' ]
+          # Keep the private socket below macOS's Unix socket path limit.
+          smoke="$(mktemp -d /tmp/apollo-tmux-smoke.XXXXXX)"
+          tm() { env -u TMUX TMUX_TMPDIR="$smoke" "$prefix/tmux" -f /dev/null -S "$smoke/s" "$@"; }
+          tm new-session -d -s bootstrap -x 80 -y 24 /bin/sh
+          [ "$(tm display-message -p '#{version}:#{session_name}:#{window_width}x#{window_height}')" = '3.8a:bootstrap:80x24' ]
+          printf -v signal '%q -S %q wait-for -S ready' "$prefix/tmux" "$smoke/s"
+          tm send-keys -t bootstrap "printf 'APOLLO_CI_TMUX_OK\n'; $signal" Enter
+          tm wait-for ready
+          tm capture-pane -p -t bootstrap | grep -Fx APOLLO_CI_TMUX_OK
+          printf 'APOLLO_CI_TMUX_DIR=%s\n' "$prefix" >> "$GITHUB_ENV"
+          printf '%s\n' "$prefix" >> "$GITHUB_PATH"
+          published=1
 
       - name: Restore cargo cache
         uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
@@ -390,3 +465,16 @@ jobs:
           cargo build --locked --features apollo --bin apollo --bin apollo-server
           cargo nextest run --locked --features apollo -E 'binary(apollo_cli)'
           scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"
+
+      - name: Clean up pinned tmux
+        if: always()
+        run: |
+          set -euo pipefail
+          prefix="${APOLLO_CI_TMUX_DIR:-}"
+          [ -n "$prefix" ] || exit 0
+          root="$(cd "$RUNNER_TEMP" && pwd -P)"
+          case "/$prefix/" in */../*|*/./*) echo 'unsafe tmux cleanup path' >&2; exit 1 ;; esac
+          [ ! -L "$prefix" ] || { echo 'tmux prefix is a symlink' >&2; exit 1; }
+          case "$prefix" in "$root"/apollo-ci-tmux.?*) ;; *) echo 'tmux prefix is outside runner temp' >&2; exit 1 ;; esac
+          [ "${prefix%/*}" = "$root" ] || { echo 'unexpected nested tmux prefix' >&2; exit 1; }
+          rm -rf "$prefix"

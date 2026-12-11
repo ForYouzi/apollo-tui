@@ -74,7 +74,7 @@ jobs:
           REF_DELETED: ${{ github.event.deleted }}
         run: |
           [ "$GITHUB_REPOSITORY" = ForYouzi/apollo-tui ] || { echo "error: not the Apollo fork" >&2; exit 1; }
-          brand="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          brand="$(python3 -I -c 'import tomllib; data = tomllib.load(open("Cargo.toml", "rb")); print((data.get("package") or data["workspace"]["package"])["version"])')"
           if ! [[ "$brand" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "error: APOLLO_VERSION must be a canonical numeric version triplet" >&2
             exit 1

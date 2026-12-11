@@ -8,11 +8,16 @@ stays in the temp dir and never reaches the output.
 from __future__ import annotations
 
 import getpass
+import os
+import re
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts.test_apollo_accept import ISOLATED_SOCKET, REAL_CONFIG, TMUX_CALL, code_lines
 
@@ -23,6 +28,18 @@ BASH = shutil.which("bash") or "/bin/bash"
 
 
 class ScreenshotScriptGrepTest(unittest.TestCase):
+    @staticmethod
+    def grep_row(pattern: str, row: str) -> subprocess.CompletedProcess:
+        # Git for Windows grep 3.0 rejects non-BMP UTF-8 in multibyte mode.
+        # Match complete literal byte sequences and keep Unicode out of argv.
+        with tempfile.TemporaryDirectory(prefix="apollo-capture-pattern-") as root:
+            Path(root, "pattern.txt").write_bytes((pattern + "\n").encode("utf-8"))
+            return subprocess.run(
+                ["grep", "-Eq", "-f", "pattern.txt"], cwd=root,
+                input=row + "\n", encoding="utf-8",
+                env={**os.environ, "LC_ALL": "C"},
+            )
+
     def test_every_tmux_call_uses_the_isolated_socket(self) -> None:
         offenders = [
             f"{number}: {line.strip()}"
@@ -31,6 +48,82 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
             if not match.group("rest").startswith(ISOLATED_SOCKET)
         ]
         self.assertEqual(offenders, [])
+
+    @unittest.skipIf(os.name == "nt", "capture cleanup uses Unix sockets")
+    def test_capture_cleanup_stops_stable_and_development_remote_servers(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        cleanup = "stop_servers() {" + text.split("stop_servers() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+        for channel in ("apollo", "apollo-dev", None):
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory(prefix="ast-", dir="/tmp") as root:
+                root = Path(root)
+                remote = root / "r"
+                calls = root / "calls"
+                local_path = root / "local.sock"
+                with socket.socket(socket.AF_UNIX) as local, socket.socket(socket.AF_UNIX) as server:
+                    local.bind(str(local_path))
+                    if channel:
+                        address = remote / ".config" / channel / "apollo.sock"
+                        address.parent.mkdir(parents=True)
+                        server.bind(str(address))
+                    script = '''remote_env_run() { printf 'remote:%s\\n' "$*" >> "$CALLS"; }
+apollo_env_run() { printf 'local:%s\\n' "$*" >> "$CALLS"; }
+''' + cleanup + "stop_servers"
+                    result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8",
+                        env={**os.environ, "RHOME": str(remote), "AE_SOCKET": str(local_path),
+                             "STOCK_REAL": "fixture", "CALLS": str(calls)})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                expected = (["remote:fixture server stop"] if channel else []) + ["local:fixture server stop"]
+                self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), expected)
+
+    def test_gallery_explicitly_sets_its_40_column_width(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        self.assertIn("/^[[]ui[]]$/a", text)
+        self.assertIn("sidebar_width = 40", text)
+
+    def test_capture_requires_st_helens_faces_and_stages_them_privately(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        preflight = text.split("# Resolve the fonts before isolation.", 1)[1].split("\n", 1)[1].split("# --- isolated world", 1)[0]
+        staging = text.split('guard_dir "$T/render-fonts"', 1)[1].split('cat >"$T/render-fonts.conf"', 1)[0]
+        styles = ["Regular", "Bold", "Italic", "Bold Italic"]
+        for substitute in ["", "family", "icons", *styles]:
+            with self.subTest(substitute=substitute), tempfile.TemporaryDirectory(prefix="apollo-font-check-") as root:
+                # Invoke the actual shell preflight against a fake font matcher.
+                # No installed fonts or shared cache is needed by CI.
+                script = r'''
+set -e
+fc-match() {
+    local format="$2" pattern="$3" family style file
+    if [[ "$pattern" == Symbols* ]]; then
+        family='Symbols Nerd Font Mono'; style='Regular'; file=icons
+        [ "$SUBSTITUTE" != icons ] || family=Fallback
+    else
+        family='Rec Mono St.Helens'; style="${pattern#*:style=}"; file="$style"
+        [ "$SUBSTITUTE" != family ] || family=Fallback
+        [ "$SUBSTITUTE" != "$style" ] || style=Fallback
+    fi
+    case "$format" in
+        '%{family}') printf '%s' "$family" ;;
+        '%{style}') printf '%s' "$style" ;;
+        '%{family}|%{style}') printf '%s|%s' "$family" "$style" ;;
+        '%{file}') printf '%s/%s.ttf' "$T" "$file" ;;
+        *) exit 70 ;;
+    esac
+}
+die() { echo "$*" >&2; exit 2; }
+guard_dir() { mkdir -p "$1"; }
+''' + preflight + '\nguard_dir "$T/render-fonts"\n' + staging
+                for face in ["icons", *styles]:
+                    Path(root, face + ".ttf").write_bytes(face.encode("ascii"))
+                result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8",
+                    env={**os.environ, "T": Path(root).as_posix(), "SUBSTITUTE": substitute})
+                if substitute:
+                    self.assertNotEqual(result.returncode, 0, "font substitution must fail")
+                    self.assertIn("Symbols Nerd Font Mono" if substitute == "icons" else "Rec Mono St.Helens", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    staged = {p.name: p.read_bytes() for p in Path(root, "render-fonts").iterdir()}
+                    self.assertEqual(staged, {"icons.ttf": b"icons", "text.ttf": b"Regular", "bold.ttf": b"Bold",
+                                              "italic.ttf": b"Italic", "bold-italic.ttf": b"Bold Italic"})
 
     def test_gallery_keeps_prior_scenes_and_adds_focus_scenes(self) -> None:
         loop = next(
@@ -45,6 +138,130 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
         }
         self.assertEqual(rendered, expected)
 
+    def test_capture_waits_match_layered_headers_and_item_markers(self) -> None:
+        waits = {
+            message: pattern or selected
+            for pattern, selected, message in re.findall(
+                r"(?:wait_for ui '([^']+)' \d+|select_tree_row ui '([^']+)').*?(?:scene_failed ui|die) \"([^\"]+)\"",
+                SHOTS.read_text(encoding="utf-8"),
+            )
+        }
+        examples = {
+            "idle pane title missing": "│┃ ┃   Claude Code                    1s",
+            "single agent workspace missing": "│┃  APOLLO-DEMO                  main",
+            "scope action redirected input": "│┃ ┃  builder               ● working",
+            "cancel changed the original workspace": "│┃ ┃  builder               ● working",
+            "named workspace did not open": "│┃  NAMED-DEMO",
+            "fixture workspaces did not round-trip": "│┃ ┃  builder               ● working",
+            "reviewer not previewed in index": "│┃>┃ 󰏿 reviewer              ! blocked",
+            "preview moved input focus": "│┃ ┃  builder               ● working",
+            "blocked reviewer is not pinned": "│┃ ┃ 󰏿 reviewer              ! blocked",
+            "builder not focused": "│┃ ┃  builder               ● working",
+            "builder is not the input pane": "│┃ ┃  builder               ● working",
+            "workspace selection is not visible": "│┃> APOLLO-DEMO                  main",
+            "builder is not selected": "│┃>┃  builder               ● working",
+            "review workspace not selected": "│┃> RELEASE-REVIEW                main",
+            "folded review lost its urgency": "│┃  RELEASE-REVIEW           1·blocked",
+            "folded index lost hidden urgency": "│┃  RELEASE-REVIEW           1·blocked",
+            "workspace picker did not return": "│┃> APOLLO-DEMO                  main",
+            "folded workspace not selected": "│┃> RELEASE-REVIEW           1·blocked",
+            "unfold did not restore the reviewer": "│┃ ┃ 󰏿 reviewer              ! blocked",
+            "long label did not preserve state": "│┃ ┃  integration-…         ● working",
+        }
+        for message, row in examples.items():
+            variants = [row]
+            if message == "unfold did not restore the reviewer":
+                variants.append(row.replace("│┃ ┃ ", "│┃>┃ ", 1))
+            if row.startswith(("│┃ ", "│┃ ")):
+                variants.append(row.replace("│┃ ", "│┃>", 1))
+            for variant in variants:
+                with self.subTest(message=message, row=variant):
+                    result = self.grep_row(waits[message], variant)
+                    self.assertEqual(result.returncode, 0, waits[message])
+            if row.startswith(("│┃ ", "│┃ ", "│┃>", "│┃>")):
+                result = self.grep_row(waits[message], row[:3] + " " + row[3:])
+                self.assertEqual(result.returncode, 1, "header has only one marker cell")
+
+    def test_unicode_capture_waits_do_not_depend_on_windows_pipe_encoding(self) -> None:
+        with mock.patch("subprocess._text_encoding", return_value="cp1252"):
+            self.test_capture_waits_match_layered_headers_and_item_markers()
+
+    def test_unicode_capture_waits_do_not_depend_on_parent_c_locale(self) -> None:
+        with mock.patch.dict(os.environ, {"LC_ALL": "C", "LANG": "C"}):
+            self.test_capture_waits_match_layered_headers_and_item_markers()
+
+    def test_non_bmp_capture_icons_do_not_cross_the_native_argv_boundary(self) -> None:
+        run = subprocess.run
+        def lossy_argv(args, **kwargs):
+            if "-f" in args:
+                pattern_file = Path(kwargs["cwd"], args[args.index("-f") + 1])
+                self.assertNotIn(b"\r", pattern_file.read_bytes(), "patterns require LF on Windows too")
+            args = ["".join(char if ord(char) <= 0xFFFF else "?" for char in arg) for arg in args]
+            return run(args, **kwargs)
+        with mock.patch("subprocess.run", side_effect=lossy_argv):
+            self.test_capture_waits_match_layered_headers_and_item_markers()
+
+    def test_capture_patterns_match_whole_utf8_sequences_in_byte_mode(self) -> None:
+        run = subprocess.run
+        def byte_mode(args, **kwargs):
+            kwargs["env"] = {**kwargs.get("env", os.environ), "LC_ALL": "C"}
+            return run(args, **kwargs)
+        with mock.patch("subprocess.run", side_effect=byte_mode):
+            self.test_capture_waits_match_layered_headers_and_item_markers()
+
+    def test_navigator_boundary_matches_complete_divider_not_its_first_byte(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        line = next(line for line in text.splitlines() if "changes pane detail not visible" in line)
+        pattern = re.search(r'wait_for ui "([^"]+)"', line).group(1).replace("$P2", "w1:p2")
+        for suffix, code in [("", 0), (" ", 0), ("│", 0), ("●", 1), ("┃", 1), ("x", 1)]:
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.grep_row(pattern, " / changes / w1:p2" + suffix).returncode, code)
+
+    def test_real_capture_helpers_set_the_byte_locale(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        for name in ("wait_for", "select_tree_row"):
+            with self.subTest(helper=name):
+                helper = re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}", text).group()
+                script = '''date() { echo 0; }
+seq() { echo 1; }
+cap() { echo fixture; }
+grep() { [ "$LC_ALL" = C ]; }
+sleep() { exit 88; }
+tm() { exit 89; }
+''' + helper + f'\n{name} fixture fixture 0\n'
+                result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8", timeout=5,
+                                        env={**os.environ, "LC_ALL": "C.UTF-8"})
+                self.assertEqual(result.returncode, 0, f"{name} must set LC_ALL=C on grep")
+
+    def test_workspace_selection_walks_past_terminal_rows_with_a_bound(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        helper = re.search(r"(?ms)^select_tree_row\(\) \{\n.*?^\}", text)
+        self.assertIsNotNone(helper, "capture navigation needs a bounded rendered-target walk")
+        script = r'''
+SESSION=shots
+row=0
+cap() {
+    case $row in
+        0) echo '┃>·┃ builder' ;;
+        1|2) echo '┃> ┃ terminal' ;;
+        3) echo '┃>folder RELEASE-REVIEW' ;;
+        *) echo '┃> unknown' ;;
+    esac
+}
+tm() { row=$((row + 1)); }
+wait_for() { cap "$1" | grep -Eq "$2"; }
+'''+ helper.group() + r'''
+select_tree_row ui 'RELEASE-REVIEW' || exit 10
+[ "$row" = 3 ] || exit 11
+row=0
+select_tree_row ui 'MISSING-WORKSPACE' && exit 12
+[ "$row" -le 40 ] || exit 13
+exit 0
+'''
+        result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8", timeout=5)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(text.count("select_tree_row ui '│┃>(|) RELEASE-REVIEW"), 2)
+
     def test_script_never_names_the_real_apollo_config(self) -> None:
         offenders = [
             f"{number}: {line.strip()}"
@@ -52,6 +269,297 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
             if REAL_CONFIG.search(line)
         ]
         self.assertEqual(offenders, [])
+
+
+class CaptureStyleTest(unittest.TestCase):
+    """Run the real embedded checker on ANSI cells, without starting a capture."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="apollo-shots-style-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.out = Path(self.temp.name)
+        for scene, marker, name, status in [
+            ("focus-single", " ", "test", "idle"),
+            ("ledger-overview", " ", "builder", "working"),
+            ("focus-preview", ">", "reviewer", "blocked"),
+            ("focus-blocked", " ", "reviewer", "blocked"),
+            ("ledger-long-names", " ", "integration-…", "working"),
+            ("workspace-tree", ">", "builder", "working"),
+        ]:
+            workspace = "RELEASE-REVIEW" if name == "reviewer" else "APOLLO-DEMO"
+            if scene == "ledger-long-names":
+                workspace = "COMMAND LINE TOOLING / RELEA…"
+            icon = "󰏿" if name == "reviewer" else ""
+            rows = [self.header(workspace), *self.item(marker, name, status, icon)]
+            if scene == "workspace-tree":
+                # The focused pinned card is deliberately still an ungrouped note.
+                rows[:0] = [
+                    "│ Focused pane",
+                    self.ink("   builder                 ● working", 111, "1"),
+                    "│    Checking CLI help",
+                    "│    apollo-demo",
+                    "│ workspaces",
+                ]
+                rows.extend(self.item(" ", "sh", "idle", ">_", item_ink=117))
+            (self.out / (scene + ".ansi")).write_text(
+                "\n".join(" " * 120 + row for row in rows) + "\n", encoding="utf-8"
+            )
+
+    @staticmethod
+    def ink(text: str, color: int, modifiers: str = "") -> str:
+        return f"\x1b[0;48;5;235;38;5;{color}{';' + modifiers if modifiers else ''}m{text}\x1b[0m"
+
+    def header(self, name: str) -> str:
+        return "│" + self.ink("┃  " + name, 176, "1") + " main"
+
+    def item(self, marker: str, name: str, status: str, icon: str, item_ink: int = 111) -> list[str]:
+        sel = ">" if marker == ">" else " "
+        edge = self.ink("┃", 176) + sel + self.ink("┃", item_ink) + " "
+        task_edge = self.ink("┃", 176) + " " + self.ink("┃", item_ink) + " "
+        glyph = {"idle": "○", "working": "●", "blocked": "!"}[status]
+        return [
+            "│" + edge + icon + " " + self.ink(name, item_ink, "1")
+            + " " * (24 - len(name) - len(icon)) + self.ink(glyph + " " + status, 220, "1"),
+            "│" + task_edge + " " * (len(icon) + 1)
+            + self.ink("Checking CLI help        1s", 250, "2;3"),
+        ]
+
+    def check_styles(self, legacy_encoding: bool = False) -> subprocess.CompletedProcess:
+        script = SHOTS.read_text(encoding="utf-8").split("\n", 1)[1]
+        checker = script.split("<<'PYCOLORS'", 1)[1].split("\n", 1)[1].split("\nPYCOLORS", 1)[0]
+        if legacy_encoding:
+            checker = '''import pathlib
+_original_read_text = pathlib.Path.read_text
+def _legacy_read_text(self, encoding=None, errors=None):
+    return _original_read_text(self, encoding=encoding or "cp1252", errors=errors)
+pathlib.Path.read_text = _legacy_read_text
+''' + checker
+        return subprocess.run(
+            [sys.executable, "-I", "-c", checker, str(self.out), str(PROJECT_ROOT / "scripts" / "apollo-ansi-to-svg.py")],
+            capture_output=True, encoding="utf-8",
+        )
+
+    def test_capture_files_use_utf8_even_with_legacy_windows_default(self) -> None:
+        result = self.check_styles(legacy_encoding=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_grouped_two_line_notes_find_header_above_and_ignore_pinned_details(self) -> None:
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for scene, label in [("focus-single", "test"), ("focus-preview", "reviewer"), ("workspace-tree", "builder")]:
+            self.assertIn(f"{scene}: {label} ", result.stdout)
+
+    def assert_rejected(self, scene: str, original: str, changed: str, message: str) -> None:
+        path = self.out / (scene + ".ansi")
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(original, text)
+        path.write_text(text.replace(original, changed, 1), encoding="utf-8")
+        try:
+            result = self.check_styles()
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(message, result.stderr)
+        finally:
+            path.write_text(text, encoding="utf-8")
+
+    def test_grouped_items_allow_a_blank_workspace_edge_gap(self) -> None:
+        path = self.out / "workspace-tree.ansi"
+        terminal = " " * 120 + self.item(" ", "sh", "idle", ">_", item_ink=117)[0]
+        text = path.read_text(encoding="utf-8")
+        gap = " " * 120 + "│" + self.ink("┃", 176)
+        path.write_text(text.replace(terminal, gap + "\n" + terminal), encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_rejected("workspace-tree", gap + "\n", gap + " apollo-demo\n", "two lines")
+        self.assert_rejected("workspace-tree", gap + "\n", gap.replace(self.ink("┃", 176), self.ink("┃", 111)) + "\n", "gap edge ink")
+
+    def test_grouped_notes_reject_repeated_workspace_third_line(self) -> None:
+        for scene in ["focus-single", "workspace-tree"]:
+            with self.subTest(scene=scene):
+                path = self.out / (scene + ".ansi")
+                last = path.read_text(encoding="utf-8").splitlines()[-1]
+                self.assert_rejected(scene, last, last + "\n" + " " * 120 + "│┃     apollo-demo", "two lines")
+
+    def test_task_edges_keep_the_workspace_and_item_inks(self) -> None:
+        task = self.item(" ", "test", "idle", "")[1]
+        for old, new in [(self.ink("┃", 176), self.ink("┃", 111)), (self.ink("┃", 111), self.ink("┃", 176))]:
+            with self.subTest(edge=old):
+                self.assert_rejected("focus-single", task, task.replace(old, new), "task edge inks")
+
+    def test_every_identity_and_status_cell_is_bold(self) -> None:
+        for word in ["test", "idle"]:
+            with self.subTest(word=word):
+                self.assert_rejected("focus-single", word, word[0] + "\x1b[22m" + word[1:], "name or status styling")
+
+    def test_status_gap_need_not_be_bold_when_glyph_and_word_are(self) -> None:
+        path = self.out / "ledger-overview.ansi"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("● working", "●\x1b[22m \x1b[1mworking"),
+            encoding="utf-8",
+        )
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_workspace_header_keeps_branch_metadata(self) -> None:
+        for scene in ["focus-single", "ledger-overview"]:
+            with self.subTest(scene=scene):
+                self.assert_rejected(scene, " main", "", "branch")
+
+    def test_truncated_long_workspace_header_may_drop_branch_but_not_identity(self) -> None:
+        path = self.out / "ledger-long-names.ansi"
+        path.write_text(path.read_text(encoding="utf-8").replace(" main", ""), encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_rejected("ledger-long-names", "COMMAND", "ANOTHER", "workspace header identity")
+        self.assert_rejected("ledger-long-names", "TOOLING", "tooling", "uppercase and bold")
+
+    def test_focused_workspace_header_and_colour_operands_are_not_hover_underline(self) -> None:
+        path = self.out / "workspace-tree.ansi"
+        text = path.read_text(encoding="utf-8")
+        # The pane can underline text. RGB/256-colour operands are not SGR codes.
+        text = "\x1b[4mnormal pane\x1b[24m\n" + text.replace(
+            "Checking CLI help", "\x1b[38;2;4;21;4mChecking CLI help\x1b[38;5;4m"
+        )
+        path.write_text(text, encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_unavailable_terminal_status_is_still_validated(self) -> None:
+        path = self.out / "workspace-tree.ansi"
+        path.write_text(path.read_text(encoding="utf-8").replace("○ idle", "· unknown"), encoding="utf-8")
+        self.assert_rejected("workspace-tree", "unknown", "u\x1b[22mnknown", "name or status styling")
+
+    def test_all_grouped_terminal_notes_are_checked_and_have_distinct_ink(self) -> None:
+        row, task = self.item(" ", "sh", "idle", ">_", item_ink=117)
+        note = row + "\n" + " " * 120 + task
+        mutations = [
+            (note, note.replace(";117m", ";111m").replace(";117;1m", ";111;1m"), "distinct item inks"),
+            (row, row.replace(";117m", ";220m").replace(";117;1m", ";220;1m"), "name or status styling"),
+            (row, row.replace("┃", "│", 1), "workspace and item scope edges"),
+            (row, row.replace(self.ink("┃", 117), " ", 1), "workspace and item scope edges"),
+            (row, row.replace(self.ink("┃", 176) + " ", self.ink("┃", 176) + "▎", 1), "workspace and item scope edges"),
+            (task, task.replace("┃\x1b[0m    ", "┃\x1b[0m     "), "task does not align"),
+            (task, task.replace("2;3m", "3m"), "dim italic"),
+            (task, task.replace("2;3m", "2m"), "dim italic"),
+        ]
+        for original, changed, message in mutations:
+            with self.subTest(message=message):
+                self.assert_rejected("workspace-tree", original, changed, message)
+
+    def test_missing_terminal_edge_cannot_silently_skip_style_checks(self) -> None:
+        row = self.item(" ", "sh", "idle", ">_", item_ink=117)[0]
+        self.assert_rejected("workspace-tree", row, row.replace("┃", " ", 1), "workspace and item scope edges")
+
+    def test_workspace_scene_requires_a_grouped_terminal(self) -> None:
+        rows = self.item(" ", "sh", "idle", ">_", item_ink=117)
+        note = "\n".join(" " * 120 + row for row in rows) + "\n"
+        self.assert_rejected("workspace-tree", note, "", "grouped terminal missing")
+
+    def test_header_identity_and_style_cover_the_whole_workspace_label(self) -> None:
+        for original, changed, message in [
+            ("APOLLO-DEMO", "WRONG-SPACE", "workspace header identity"),
+            ("APOLLO-DEMO", "A\x1b[22mPOLLO-DEMO", "uppercase and bold"),
+            ("APOLLO-DEMO", "A\x1b[3mPOLLO-DEMO", "uppercase and bold"),
+            ("APOLLO-DEMO", "A\x1b[38;5;111mPOLLO-DEMO", "uppercase and bold"),
+        ]:
+            with self.subTest(message=message, changed=changed):
+                self.assert_rejected("focus-single", original, changed, message)
+        self.assert_rejected("ledger-long-names", "TOOLING", "tooling", "uppercase and bold")
+
+    def test_workspace_may_share_status_ink_but_item_identity_remains_distinct(self) -> None:
+        for path in self.out.glob("*.ansi"):
+            text = path.read_text(encoding="utf-8")
+            path.write_text(text.replace(";176m", ";220m").replace(";176;1m", ";220;1m"), encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_workspace_ink_can_adjust_to_selected_item_background(self) -> None:
+        path = self.out / "focus-preview.ansi"
+        text = path.read_text(encoding="utf-8").replace("38;5;176", "38;2;211;134;155")
+        rows = text.replace("48;5;235", "48;2;29;32;33").splitlines()
+        rows[1:] = [
+            row.replace("48;2;29;32;33", "48;2;60;56;54")
+            .replace("38;2;211;134;155", "38;2;213;141;161")
+            for row in rows[1:]
+        ]
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_rejected(
+            "focus-preview", "┃  RELEASE-REVIEW",
+            "┃  \x1b[38;2;213;141;161mRELEASE-REVIEW", "match its edge",
+        )
+
+    def test_task_edge_ink_comparison_accounts_for_background(self) -> None:
+        path = self.out / "focus-single.ansi"
+        text = path.read_text(encoding="utf-8").replace("38;5;176", "38;2;211;134;155")
+        rows = text.replace("48;5;235", "48;2;29;32;33").splitlines()
+        rows[-1] = rows[-1].replace("48;2;29;32;33", "48;2;60;56;54").replace(
+            "38;2;211;134;155", "38;2;213;141;161"
+        ).replace("38;5;111", "38;2;146;175;245")
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_repeated_workspace_headers_check_item_inks_across_agent_terminal_sections(self) -> None:
+        path = self.out / "ledger-overview.ansi"
+        repeated = ["│ Terminals", self.header("APOLLO-DEMO"), *self.item(" ", "sh", "idle", ">_", item_ink=117)]
+        path.write_text(
+            path.read_text(encoding="utf-8") + "\n".join(" " * 120 + row for row in repeated) + "\n",
+            encoding="utf-8",
+        )
+        original = "\n".join(" " * 120 + row for row in repeated[2:])
+        duplicate = original.replace(";117m", ";111m").replace(";117;1m", ";111;1m")
+        self.assert_rejected("ledger-overview", original, duplicate, "distinct item inks")
+        # Contrast-adjusted rows still represent the same workspace's item slots.
+        changed_backdrop = duplicate.replace("48;5;235", "48;2;60;56;54")
+        self.assert_rejected("ledger-overview", original, changed_backdrop, "distinct item inks")
+        adjusted_ink = changed_backdrop.replace("38;5;111", "38;2;146;175;245")
+        self.assert_rejected("ledger-overview", original, adjusted_ink, "distinct item inks")
+
+    def test_workspace_edge_cannot_change_from_mauve_to_green_on_another_backdrop(self) -> None:
+        for scene in ["focus-preview", "ledger-overview"]:
+            with self.subTest(scene=scene):
+                path = self.out / (scene + ".ansi")
+                text = path.read_text(encoding="utf-8").replace("38;5;176", "38;2;211;134;155")
+                rows = text.replace("48;5;235", "48;2;29;32;33").splitlines()
+                rows[1:] = [row.replace("48;2;29;32;33", "48;2;60;56;54") for row in rows[1:]]
+                path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+                note = "\n".join(rows[1:])
+                self.assert_rejected(
+                    scene, note, note.replace("38;2;211;134;155", "38;2;184;187;38"), "match its edge",
+                )
+
+    def test_task_edges_preserve_hue_across_backgrounds(self) -> None:
+        path = self.out / "focus-single.ansi"
+        rows = path.read_text(encoding="utf-8").splitlines()
+        rows[-1] = rows[-1].replace("48;5;235", "48;2;60;56;54")
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        for edge in [176, 111]:
+            for ink in ["38;2;184;187;38", "38;2;180;180;180"]:
+                with self.subTest(edge=edge, ink=ink):
+                    self.assert_rejected(
+                        "focus-single", rows[-1], rows[-1].replace(f"38;5;{edge}", ink), "task edge inks",
+                    )
+
+    def test_achromatic_workspace_ink_cannot_turn_chromatic_on_another_backdrop(self) -> None:
+        path = self.out / "focus-single.ansi"
+        rows = path.read_text(encoding="utf-8").replace("38;5;176", "38;2;128;128;128").splitlines()
+        rows[1:] = [
+            row.replace("48;5;235", "48;2;60;56;54").replace("38;2;128;128;128", "38;2;180;180;180")
+            for row in rows[1:]
+        ]
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        note = "\n".join(rows[1:])
+        self.assert_rejected(
+            "focus-single", note, note.replace("38;2;180;180;180", "38;2;180;0;0"), "match its edge",
+        )
+
+    def test_sidebar_rejects_hover_underline_without_confusing_color_parameters(self) -> None:
+        for sgr in ["4", "4:1", "21"]:
+            with self.subTest(sgr=sgr):
+                self.assert_rejected("focus-single", "test", f"\x1b[{sgr}mtest\x1b[24m", "underline")
 
 
 class PrivacyGateTest(unittest.TestCase):

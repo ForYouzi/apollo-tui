@@ -7,7 +7,7 @@ Maintain `ForYouzi/apollo-tui` on the user’s behalf. Own routine decisions, ve
 ## Read what matters
 
 - Product: [Usage](wiki/Usage.md), [Configuration](wiki/Configuration.md), [Keybindings](wiki/Keybindings.md).
-- Runtime: [Install](wiki/Install.md), [Remote](wiki/Remote.md), `src/brand.rs`, `src/session.rs`.
+- Runtime: [Install](wiki/Install.md), [Remote](wiki/Remote.md), `crates/apollo-app/src/brand.rs`, `crates/apollo-app/src/session.rs`.
 - Required engineering and verification contracts: [Development](wiki/Development.md).
 - Publishing: [Wiki Publication](wiki/Wiki-Publication.md), `.github/workflows/apollo-release.yml`.
 

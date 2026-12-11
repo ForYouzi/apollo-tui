@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 # Whole files that may name herdr.
-allowed_files='^(LICENSE|NOTICE|vendor/.*|tests/fixtures/endpoint-[a-z-]+-v1\.json|scripts/check-no-herdr\.sh|scripts/check-apollo-docs\.sh|scripts/test_check_apollo_docs\.py|scripts/test_vendor_portable_pty\.py)$'
+allowed_files='^(LICENSE|NOTICE|vendor/.*|crates/apollo-app/tests/fixtures/endpoint-[a-z-]+-v1\.json|scripts/check-no-herdr\.sh|scripts/check-apollo-docs\.sh|scripts/test_check_apollo_docs\.py|scripts/test_vendor_portable_pty\.py)$'
 
 # Exact lines that may name herdr anywhere else (fixed strings).
 allowed_lines_file=$(mktemp "${TMPDIR:-/tmp}/check-no-herdr.XXXXXX")

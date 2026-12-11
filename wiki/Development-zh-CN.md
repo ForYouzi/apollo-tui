@@ -24,9 +24,11 @@ cargo build --release --locked --features apollo --bin apollo --bin apollo-serve
 
 托管 CI 中，`check` 任务在 Intel macOS 和 Windows 上限时 45 分钟，在 Linux 上限时 15 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。两个 Windows 任务都会安装固定版本 `6.0.0.20250209` 的 Chocolatey `unzip`，并在安装 Rust 工具前通过 Bash 验证它。
 
+Intel macOS 兼容性任务将官方 tmux 3.8a 二进制文件下载到私有的运行器临时目录，不再构建 Homebrew 依赖。安装步骤限时五分钟。它先核对固定 SHA-256，只接受预期的普通二进制文件，再通过私有 tmux socket 检查版本和终端输出，之后才加入任务路径。安装失败会使任务失败，不会通过后备路径跳过验收。始终运行的清理步骤会删除临时二进制文件。任务总预算仍为 45 分钟，包含安装、匹配的 Apollo 可执行文件对构建、CLI 测试及独立的本地和远程验收。
+
 在 Unix 上，`just check` 包含 Windows 交叉检查。通过 `LIBGHOSTTY_VT_WINDOWS_LIBC` 使用已有 SDK，或在许可证持有人同意后运行 `just setup-windows-cross`。不得擅自接受许可证或安装共享工具链。交叉编译不能代替原生运行测试。每台机器同时只运行一个大型 Cargo 检查，并避免并行工作树覆盖相同的目标二进制文件。
 
-涉及用户可见行为时，在临时会话中运行真实 CLI 或 TUI、Apollo 功能测试以及匹配的可执行文件对。`scripts/apollo-accept.sh` 和 `scripts/apollo-screenshots.sh` 使用 `scripts/apollo-env.sh`；每次 tmux 调用都通过私有 socket 上的 `tm`。不要修改操作者的配置、socket、SSH 文件、tmux 服务或 launchd 任务。受版本管理的截图必须由捕获脚本生成，通过隐私检查后才能复制图片。
+涉及用户可见行为时，在临时会话中运行真实 CLI 或 TUI、Apollo 功能测试以及匹配的可执行文件对。`scripts/apollo-accept.sh` 和 `scripts/apollo-screenshots.sh` 使用 `scripts/apollo-env.sh`；每次 tmux 调用都通过私有 socket 上的 `tm`。不要修改操作者的配置、socket、SSH 文件、tmux 服务或 launchd 任务。受版本管理的截图必须由捕获脚本生成，通过隐私检查后才能复制图片。演示文字使用 Rec Mono St.Helens 的常规、粗体、斜体和粗斜体，单元格宽度为 0.6 em。私用区图标使用 Symbols Nerd Font Mono。脚本要求已安装这些字形，并将副本放入临时目录。在 macOS 上，光栅化程序使用 CoreText，并为这些字体缺少的符号使用系统后备字体；Fontconfig 文件不会隔离 CoreText。检查最终 PNG，确认没有缺字。
 
 ## 审查与合并
 
@@ -48,11 +50,20 @@ PR 应包含范围、议题、实际命令、结果和剩余限制，并设置�
 - 可行时将共享会话事实放在服务端状态和公共 API 中。选择、侧栏布局、鼠标状态、浮层和绘制留在客户端。不要把预览或待处理的焦点请求当作键盘输入目标。
 - 客户端展示使用 `crate::brand::IS_APOLLO`，配套服务器专属持久化使用 `crate::brand::IS_APOLLO_SERVER`。优先连接兼容监听器；不要为更换角色或升级而替换它。验证同目录的配套可执行文件。不要通过 SSH 分发或安装任一角色。回退和迁移规则见[安装](Install-zh-CN)。
 - generation-1 编解码、枚举标签、测试样本摘要和方法结构不可变。新增 JSON 字段必须可选或具有字段专用默认值。不兼容改动要协商新方法或编解码。测试旧读取器和服务器，不得改写样本来掩盖不兼容。可选操作失败只能影响发起请求的客户端。
-- 操作系统专属实现放在 `src/platform/`，使用编译期条件。诊断使用 `tracing`，生产代码避免 `unwrap()`，优先复用已有依赖、辅助函数和 UI 模式。
+- 操作系统专属实现放在 `crates/apollo-app/src/platform/`，使用编译期条件。诊断使用 `tracing`，生产代码避免 `unwrap()`，优先复用已有依赖、辅助函数和 UI 模式。
 - 在渲染、布局、检测、PTY 和广播路径中，按事件、窗格和连接客户端计算工作量。展示操作避免 I/O 和终端锁，并保留隐藏窗格的提前返回。修改热点路径时，固定几何尺寸，用一个和至少 15 个有内容的窗格运行 `just bench-render-scale`，同时保留确定性正确性测试。
 - 修改恢复或身份逻辑时，测试对抗性的工作区、标签和窗格状态，并使用已有不变量辅助函数。保存的别名不是进程或恢复命令：仅当智能体类型及已有原生会话引用与窗格中的实时证据匹配时才恢复。
 - 检测智能体时捕获检测缓冲区，而不是滚动后的视口。在临时会话中测试真实的空闲、工作和阻塞转换，并测试合成引擎规则。不要覆盖已有清单自定义文件。Apollo 内置清单，不使用托管目录。
 - 保留第三方代码历史、许可证和声明。在 `vendor/libghostty-vt.patches.md` 中记录每个 libghostty-vt 补丁、原因、基线、验证和移除条件。更新第三方代码后，确认保留的补丁仍可反向应用。
+
+## 目录与 crate 结构
+
+Apollo 在仓库根目录使用虚拟 Cargo 工作区，在 `Cargo.toml` 中统一声明共享元数据和依赖，与 SonicTerm 的目录与 crate 约定保持一致：
+
+- `crates/apollo-app/` — `apollo` 包（包含 `apollo` 客户端与 `apollo-server` 配套服务两个可执行文件，以及 `src/`、`tests/`、`build.rs`）。操作系统专属代码放在 `crates/apollo-app/src/platform/`，单元测试和集成测试放在所属 crate 内。
+- `crates/ghostty-vt/` — 绑定内置 `libghostty-vt` 运行时的 `ghostty-vt` crate。
+- `assets/`、`packaging/`、`schema/`、`skills/`、`scripts/`、`vendor/`、`wiki/` — 仓库级资源、打包清单、公共 API 模式、内置技能、维护与验收脚本、第三方源码及补丁、文档。
+- 仅在有明确职责或依赖边界时才在 `crates/` 下新增 crate，不要人为拆分空壳 crate。根目录的 `install.sh` 和 `install.ps1` 继续作为面向用户的安装入口。
 
 ## 文档约定
 

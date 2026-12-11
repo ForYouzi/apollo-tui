@@ -48,7 +48,7 @@ For a manual install, place the zip and `SHA256SUMS` from the same release in a 
 
 - **Its own runtime.** `apollo-server` runs your panes and agents and recovers agent names after a restart.
 - **Click what you see.** URLs, `ls` names and `git status` paths become links. They work even with mouse capture on.
-- **Task notebook.** The sidebar lists agents first, then ordinary terminals. Bold names and colored workspace labels stay visible beside each agent’s status or terminal row. Use `Focus workspace` to filter just this window, or `prefix+w` to open the full tree.
+- **Task notebook.** The sidebar lists agents first, then ordinary terminals. Two-line entries show a bold name and status, then session or command details, under a colored workspace header. Use `Focus workspace` to filter just this window, or `prefix+w` to open the full tree.
 - **Agent tabs.** Each tab shows its own focused agent’s name or folder and `#n`. A manual label wins. The session pill shows the connected host, not `default`; add `{status}` to the label for a mark (`!` blocked, `*` working).
 - **tmux habits.** A Powerline tab bar, a `PREFIX` pill while the prefix waits for a key, and ` ZOOM` on a zoomed tab.
 - **One config file.** Everything lives in `~/.config/apollo/config.toml`; client looks go in its `[apollo.ui]` table.
@@ -56,13 +56,13 @@ For a manual install, place the zip and `SHA256SUMS` from the same release in a 
 
 ## A closer look
 
-These captures come from an isolated Apollo demo session. Demo programs report status to the local companion over OSC 7501: `builder` is working and `reviewer` is waiting for approval. The demo prefix is `Ctrl+Q`; the default is `Ctrl+B`. Click an image for the full-size view.
+These captures come from an isolated Apollo demo session. Demo programs report status to the local companion over OSC 7501: `builder` is working and `reviewer` is waiting for approval. The demo and Apollo's default prefix are both `Ctrl+Q`. Click an image for the full-size view.
 
 **Seven views at 40 columns:** [Single idle agent](assets/screenshots/focus-single.png) · [Overview](assets/screenshots/ledger-overview.png) · [Keyboard preview](assets/screenshots/focus-preview.png) · [Focused and blocked](assets/screenshots/focus-blocked.png) · [Folded workspace](assets/screenshots/ledger-folded.png) · [Long names](assets/screenshots/ledger-long-names.png) · [Reconnecting machine](assets/screenshots/ledger-reconnecting.png).
 
 <table>
   <tr>
-    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="Workspace tree with builder selected and reviewer marked blocked in another workspace" width="100%"/></a><br/><sub><b>Workspace tree</b> — Press <code>prefix+w</code> and use the arrows to preview an agent. <code>&gt;</code> marks the preview, <code>▎</code> the actual focus; <code>Enter</code> moves it.</sub></td>
+    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="Workspace tree with builder selected and reviewer marked blocked in another workspace" width="100%"/></a><br/><sub><b>Workspace tree</b> — Press <code>prefix+w</code> and use the arrows to preview an agent. <code>&gt;</code> marks the preview while the active row uses its highlight; <code>Enter</code> moves focus.</sub></td>
     <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="Command palette filtered to rename actions for workspaces, tabs, panes and agents" width="100%"/></a><br/><sub><b>Command palette</b> — Press <code>prefix+p</code> and type <code>rename</code> to find related actions. Unavailable actions explain why they cannot run in this pane.</sub></td>
   </tr>
   <tr>
@@ -94,18 +94,15 @@ link_detect = "urls_and_paths"   # off | urls | urls_and_paths
 host_hyperlinks = "always"       # links even with mouse capture on
 host_cwd = "osc7"                # tell the terminal the focused pane's folder (macOS, Linux)
 
-[apollo.ui.tab_icons]
-claude = ""
-copilot = ""
-default = ""
-
 [apollo.ui.tab_style.active]
 fg = "#141617"
 bg = "#83a598"
 bold = true
 ```
 
-The screenshots use this full config: [tests/fixtures/dot_configs_apollo.toml](tests/fixtures/dot_configs_apollo.toml).
+Icons have built-in defaults. Add only the keys you want to override in `[apollo.ui.tab_icons]` or `[apollo.ui.sidebar_icons]`; omitted keys keep their defaults. See [Configuration](https://github.com/ForYouzi/apollo-tui/wiki/Configuration).
+
+The screenshots start from [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml). The capture script sets `sidebar_width = 40` for the narrow-layout gallery; Apollo's built-in default is 56 columns. It also uses a fixed `apollo` label instead of the host name and disables managed SSH config inside the disposable demo.
 
 ## Good to know
 

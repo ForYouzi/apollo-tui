@@ -42,9 +42,9 @@ const withDir = <T>(fn: (dir: string) => T): T => {
 };
 
 const writeTree = (dir: string, version = "0.1.0") => {
-  mkdirSync(join(dir, "src"), { recursive: true });
-  writeFileSync(join(dir, "src/brand.rs"), 'pub const APOLLO_VERSION: &str = env!("CARGO_PKG_VERSION");\n');
-  writeFileSync(join(dir, "Cargo.toml"), `[package]\nname = "apollo"\nversion = "${version}"\n\n[dependencies]\nfoo = { version = "9.9.9" }\n`);
+  mkdirSync(join(dir, "crates/apollo-app/src"), { recursive: true });
+  writeFileSync(join(dir, "crates/apollo-app/src/brand.rs"), 'pub const APOLLO_VERSION: &str = env!("CARGO_PKG_VERSION");\n');
+  writeFileSync(join(dir, "Cargo.toml"), `[workspace]\nmembers = ["crates/apollo-app"]\n\n[workspace.package]\nversion = "${version}"\n\n[workspace.dependencies]\nfoo = { version = "9.9.9" }\n`);
 };
 
 /** Env for real git in a fixture: no inherited GIT_* and no user or system config. */

@@ -48,7 +48,7 @@ apollo
 
 - **独立的运行时。** `apollo-server` 运行你的窗格和智能体，并在重启后恢复智能体名称。
 - **看到什么就点什么。** URL、`ls` 列出的名字和 `git status` 里的路径都会变成链接，开着鼠标捕获也能用。
-- **任务笔记。** 侧栏先列出智能体，再列出普通终端，用粗体显示名称，用颜色区分工作区。选择 `Focus workspace` 只筛选当前窗口，或按 `prefix+w` 打开完整工作区树。
+- **任务笔记。** 侧栏先列出智能体，再列出普通终端。彩色工作区标题下的条目分两行显示：粗体名称和状态，然后是会话或命令详情。选择 `Focus workspace` 只筛选当前窗口，或按 `prefix+w` 打开完整工作区树。
 - **智能体标签页。** 每个标签页显示自身焦点窗格中的智能体名称或目录名，并保留 `#n`。手动名称优先。会话胶囊标签显示所连主机，不再显示 `default`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
 - **tmux 的习惯。** Powerline 标签栏，前缀键等待下一个键时显示 `PREFIX` 标签，放大的标签页显示 ` ZOOM`。
 - **一份配置文件。** 所有设置都在 `~/.config/apollo/config.toml`；客户端外观写在其中的 `[apollo.ui]` 表里。
@@ -56,13 +56,13 @@ apollo
 
 ## 细节一览
 
-以下截图来自独立的 Apollo 演示会话。示例程序通过 OSC 7501 向本机配套服务器报告状态；`builder` 在工作，`reviewer` 等待批准。演示前缀键为 `Ctrl+Q`，默认是 `Ctrl+B`。点击图片可放大。
+以下截图来自独立的 Apollo 演示会话。示例程序通过 OSC 7501 向本机配套服务器报告状态；`builder` 在工作，`reviewer` 等待批准。演示和 Apollo 的默认前缀键都是 `Ctrl+Q`。点击图片可放大。
 
 **40 列侧栏的七种状态：** [单个空闲智能体](assets/screenshots/focus-single.png) · [总览](assets/screenshots/ledger-overview.png) · [键盘预览](assets/screenshots/focus-preview.png) · [焦点智能体受阻](assets/screenshots/focus-blocked.png) · [折叠工作区](assets/screenshots/ledger-folded.png) · [长名称](assets/screenshots/ledger-long-names.png) · [机器重连](assets/screenshots/ledger-reconnecting.png).
 
 <table>
   <tr>
-    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="工作区树中的光标位于 builder；另一个工作区的 reviewer 标为 blocked" width="100%"/></a><br/><sub><b>工作区树</b> — 按 <code>prefix+w</code>，用方向键预览智能体。<code>&gt;</code> 标记预览，<code>▎</code> 标记实际焦点；按 <code>Enter</code> 才会切换焦点。</sub></td>
+    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="工作区树中的光标位于 builder；另一个工作区的 reviewer 标为 blocked" width="100%"/></a><br/><sub><b>工作区树</b> — 按 <code>prefix+w</code>，用方向键预览智能体。<code>&gt;</code> 标记预览，活动行使用背景高亮；按 <code>Enter</code> 才会切换焦点。</sub></td>
     <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="输入 rename 后，命令面板列出工作区、标签页、窗格和智能体的重命名操作" width="100%"/></a><br/><sub><b>命令面板</b> — 按 <code>prefix+p</code>，输入 <code>rename</code> 查找重命名操作。面板也会说明当前窗格为何不能执行某个命令。</sub></td>
   </tr>
   <tr>
@@ -94,18 +94,15 @@ link_detect = "urls_and_paths"   # off | urls | urls_and_paths
 host_hyperlinks = "always"       # 开着鼠标捕获也发送链接
 host_cwd = "osc7"                # 把聚焦窗格的目录告诉终端（macOS、Linux）
 
-[apollo.ui.tab_icons]
-claude = ""
-copilot = ""
-default = ""
-
 [apollo.ui.tab_style.active]
 fg = "#141617"
 bg = "#83a598"
 bold = true
 ```
 
-截图使用的完整配置见 [tests/fixtures/dot_configs_apollo.toml](tests/fixtures/dot_configs_apollo.toml)。
+图标自带默认值。在 `[apollo.ui.tab_icons]` 或 `[apollo.ui.sidebar_icons]` 中只填写要覆盖的键；未填写的键保留默认值。详见[配置](https://github.com/ForYouzi/apollo-tui/wiki/Configuration-zh-CN)。
+
+截图以 [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 为基础配置。截图脚本为窄侧栏图库设置 `sidebar_width = 40`；Apollo 的内置默认宽度为 56 列。脚本还用固定的 `apollo` 标签替代主机名，并在临时演示环境中禁用受管 SSH 配置。
 
 ## 须知
 

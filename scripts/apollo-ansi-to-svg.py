@@ -18,12 +18,11 @@ import unicodedata
 from dataclasses import dataclass, replace
 from xml.sax.saxutils import escape, quoteattr
 
-FONT_FAMILY = "'FiraCode Nerd Font', 'JetBrainsMono Nerd Font', monospace"
+FONT_FAMILY = "'Rec Mono St.Helens', monospace"
 FONT_SIZE = 14.0
 # rsvg-convert lays a run out at the font's own advance and ignores the
-# per-character x list, so the cell is FiraCode's advance: 1200 of 1950
-# units per em.
-CELL_W = FONT_SIZE * 1200 / 1950
+# per-character x list. All four St.Helens faces use 600 of 1000 units per em.
+CELL_W = FONT_SIZE * 600 / 1000
 CELL_H = 18.0
 BASELINE = 13.5
 PAD = 18.0

@@ -47,6 +47,84 @@ def process_gone(pid: int) -> bool:
 
 
 class AcceptScriptGrepTest(unittest.TestCase):
+    def test_acceptance_regressions_run_in_the_maintenance_gate(self) -> None:
+        recipe = (PROJECT_ROOT / "justfile").read_text(encoding="utf-8").split("maintenance-test:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("scripts.test_apollo_accept", recipe)
+
+    @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
+    def test_workspace_header_waits_match_uppercase_folder_rows(self) -> None:
+        text = ACCEPT.read_text(encoding="utf-8")
+        samples = {
+            "no presented workspace preview": "│┃> TREE-ALPHA",
+            "could not preview other workspace": "│┃> TREE-BETA",
+            "child was not visibly selected": "│┃>┃ 󰏿 ink-agent ! blocked",
+        }
+        for message, row in samples.items():
+            line = next(line for line in text.splitlines() if message in line)
+            pattern = re.search(r"wait_for tree '([^']+)'", line).group(1)
+            result = subprocess.run(
+                ["grep", "-Eq", "--", pattern], input=row + "\n", encoding="utf-8",
+                env={**os.environ, "LC_ALL": "C.UTF-8"},
+            )
+            self.assertEqual(result.returncode, 0, f"{message}: {pattern}")
+
+    @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
+    def test_reorder_frame_checks_folder_headers_without_changing_server_labels(self) -> None:
+        text = ACCEPT.read_text(encoding="utf-8")
+        function = re.search(r"(?ms)^reorder_frame_matches\(\) \{\n.*?^\}", text).group()
+        fixture = "│ workspaces grouped\n│┃  ORDER-A\n│┃ ┃ >_ shell\n│┃> ORDER-B\n"
+        script = 'cap() { printf "%s" "$FRAME"; }\n' + function + '\nreorder_frame_matches "$1"\n'
+        cases = [(fixture, "order-A,order-B", 0), (fixture, "order-B,order-A", 1)]
+        cases += [(fixture.replace("", glyph), "order-A,order-B", 1) for glyph in ("»", "▼")]
+        for locale in ("C", "C.UTF-8"):
+            for frame, order, expected in cases:
+                with self.subTest(locale=locale, frame=frame, order=order):
+                    result = subprocess.run(
+                        [BASH, "-c", script, "fixture", order], capture_output=True, encoding="utf-8",
+                        env={**os.environ, "LC_ALL": locale, "FRAME": frame},
+                    )
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
+    def test_wait_for_sets_byte_locale_in_the_real_helper(self) -> None:
+        helper = re.search(r"(?ms)^wait_for\(\) \{\n.*?^\}", ACCEPT.read_text(encoding="utf-8")).group()
+        script = '''date() { echo 0; }
+cap() { echo fixture; }
+grep() { [ "$LC_ALL" = C ]; }
+sleep() { exit 88; }
+''' + helper + '\nwait_for fixture fixture 0\n'
+        result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8", timeout=5,
+                                env={**os.environ, "LC_ALL": "C.UTF-8"})
+        self.assertEqual(result.returncode, 0, "wait_for must set LC_ALL=C on grep")
+
+    @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
+    def test_navigator_waits_reject_partial_utf8_boundaries(self) -> None:
+        text = ACCEPT.read_text(encoding="utf-8")
+        for label in ("nav-destination", "nav-local-recover"):
+            line = next(line for line in text.splitlines() if f' / {label} / $dest' in line)
+            pattern = re.search(r'wait_for \w+ "([^"]+)"', line).group(1).replace("$dest", "w1:p2")
+            for suffix, expected in [("", 0), (" ", 0), ("│", 0), ("●", 1), ("┃", 1), ("x", 1)]:
+                with self.subTest(label=label, suffix=suffix):
+                    result = subprocess.run(["grep", "-Eq", "--", pattern], input=f" / {label} / w1:p2{suffix}\n",
+                                            encoding="utf-8", env={**os.environ, "LC_ALL": "C"})
+                    self.assertEqual(result.returncode, expected)
+
+    @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
+    def test_status_waits_match_whole_closing_dividers(self) -> None:
+        text = ACCEPT.read_text(encoding="utf-8")
+        cases = [("tree-observer", "blocked", "│ demo ! blocked"),
+                 ("fold", "remote-reviewer", "│┃ ┃ 󰏿 remote-reviewer ● working")]
+        for window, token, row in cases:
+            line = next(line for line in text.splitlines() if f"wait_for {window}" in line
+                        and token in line and "[[:space:]" in line)
+            pattern = re.search(r'''wait_for \S+ ["']([^"']+)["']''', line).group(1).replace("$label", "demo")
+            for suffix, expected in [("", 0), (" ", 0), ("▕", 0), (" ▕", 0), ("▖", 1), ("●", 1), ("┃", 1)]:
+                with self.subTest(window=window, suffix=suffix):
+                    result = subprocess.run(["grep", "-Eq", "--", pattern], input=row + suffix + "\n",
+                                            encoding="utf-8", env={**os.environ, "LC_ALL": "C"})
+                    self.assertEqual(result.returncode, expected)
+
+    @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
     def test_explicit_companion_is_required_to_exist_before_startup(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             missing = str(Path(root) / "apollo-server")
@@ -59,6 +137,7 @@ class AcceptScriptGrepTest(unittest.TestCase):
             self.assertIn("companion is not executable", result.stderr)
             self.assertEqual(result.stdout, "")
 
+    @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
     def test_missing_sibling_companion_is_rejected_before_startup(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             apollo = Path(root) / "apollo"
@@ -91,6 +170,7 @@ class AcceptScriptGrepTest(unittest.TestCase):
         self.assertEqual(offenders, [])
 
 
+@unittest.skipIf(os.name == "nt", "isolation helper uses Unix paths and process signals")
 class AcceptEnvHelperTest(unittest.TestCase):
     def setUp(self) -> None:
         self.scratch = Path(tempfile.mkdtemp(prefix="apollo-env-test-"))

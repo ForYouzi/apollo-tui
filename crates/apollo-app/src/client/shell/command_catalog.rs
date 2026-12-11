@@ -1,0 +1,436 @@
+//! Effective run rows projected from the live keymap and endpoint identities.
+use super::*;
+
+impl ClientShellState {
+    pub(in crate::client::shell) fn palette_stamp(
+        &self,
+        id: &ClientEndpointId,
+    ) -> Option<NavigatorStamp> {
+        self.navigator_stamp(&ClientNavigatorTarget::Machine {
+            endpoint_id: id.clone(),
+        })
+    }
+
+    pub(super) fn catalog_row(
+        &self,
+        id: &'static str,
+        group: &'static str,
+        label: String,
+        keys: String,
+        action: PaletteAction,
+    ) -> PaletteRow {
+        let s = self.snapshot.as_deref();
+        PaletteRow {
+            submission_id: None,
+            recent: None,
+            id,
+            group,
+            label,
+            keys,
+            action,
+            workspace: self
+                .workspace_action_id()
+                .and_then(|id| self.navigation_target(&self.active_endpoint_id, &id)),
+            tab: s.and_then(|s| s.focused_tab_id.clone()),
+            pane: s.and_then(|s| s.focused_pane_id.clone()),
+            endpoint: self.active_endpoint_id.clone(),
+            stamp: self.palette_stamp(&self.active_endpoint_id),
+            disabled: None,
+            rename_target: None,
+            projected: None,
+            copy_link: None,
+        }
+    }
+
+    pub(in crate::client::shell) fn palette_rows(
+        &self,
+        palette: &CommandPalette,
+    ) -> Vec<PaletteRow> {
+        let Some(s) = self.snapshot.as_deref() else {
+            return Vec::new();
+        };
+        let keys = &self.config.keybinds.keybinds;
+        let mut rows = Vec::new();
+        for spec in crate::input::COMMANDS {
+            use KeybindAction::*;
+            let mut row = self.catalog_row(
+                spec.id,
+                spec.group,
+                spec.label.into(),
+                self.config.catalog_keys(spec.action, (spec.bindings)(keys)),
+                PaletteAction::Binding(spec.action),
+            );
+            let relative = self.multi_endpoint_active()
+                && matches!(
+                    spec.action,
+                    PreviousWorkspace
+                        | NextWorkspace
+                        | NextAgent
+                        | PreviousAgent
+                        | NextAgentOnly
+                        | PreviousAgentOnly
+                );
+            let dest = if relative {
+                self.relative_endpoint_target(spec.action)
+            } else if spec.action == OpenNotificationTarget {
+                self.visible_notification.as_ref().and_then(|n| {
+                    Some((
+                        n.endpoint_id.clone(),
+                        ClientEndpointFocusTarget::Pane(n.event.pane_id.clone()?),
+                    ))
+                })
+            } else {
+                None
+            };
+            if relative || spec.action == OpenNotificationTarget {
+                if let Some((endpoint, target)) = dest {
+                    row.endpoint = endpoint;
+                    row.stamp = self.palette_stamp(&row.endpoint);
+                    row.disabled = (!row.stamp.as_ref().is_some_and(|stamp| {
+                        self.navigator_activation_current(&row.endpoint, Some(&target), stamp)
+                    }))
+                    .then_some("target unavailable");
+                    row.action = PaletteAction::Focus(target);
+                } else {
+                    row.disabled = Some(if spec.action == OpenNotificationTarget {
+                        "no visible notification"
+                    } else {
+                        "no available target"
+                    });
+                }
+                rows.push(row);
+                continue;
+            }
+            // Direct method projections are pure; the normal dispatcher owns the associated UI effects.
+            row.projected = self.project_binding_method(spec.action).map(Box::new);
+            let method = match spec.action {
+                RenameWorkspace => Some("workspace.rename"),
+                CloseWorkspace => Some("workspace.close"),
+                NewWorkspace => Some("workspace.create"),
+                NewTab => Some("tab.create"),
+                RenameTab => Some("tab.rename"),
+                RenamePane => Some("pane.rename"),
+                CloseTab => Some("tab.close"),
+                ClosePane => Some("pane.close"),
+                ReloadConfig => Some("server.reload_config"),
+                NewWorktree => Some("worktree.create"),
+                OpenWorktree => Some("worktree.open"),
+                RemoveWorktree => Some("worktree.remove"),
+                _ => row.projected.as_deref().map(crate::api::api_method_name),
+            };
+            let workspace = row.workspace.as_ref().and_then(|t| {
+                s.workspaces
+                    .iter()
+                    .find(|w| w.workspace_id == t.workspace_id)
+            });
+            let linked = workspace
+                .and_then(|w| w.worktree.as_ref())
+                .is_some_and(|w| w.is_linked_worktree);
+            row.disabled = match spec.action {
+                RenameWorkspace | CloseWorkspace
+                    if workspace.is_none() || self.workspace_preview_action_blocked() =>
+                {
+                    Some("select an available workspace")
+                }
+                NewWorktree | OpenWorktree if linked => Some("requires a repository parent"),
+                RemoveWorktree if !linked => Some("requires a linked worktree"),
+                NewWorktree | OpenWorktree | RemoveWorktree if workspace.is_none() => {
+                    Some("select an available workspace")
+                }
+                RenameTab | CloseTab if row.tab.is_none() => Some("no focused tab"),
+                RenamePane | ClosePane if row.pane.is_none() => Some("no focused pane"),
+                NewWorktree | OpenWorktree | RemoveWorktree
+                    if !self.supports_endpoint_method_name("worktree.list") =>
+                {
+                    Some("not supported by endpoint")
+                }
+                _ if method.is_some_and(|m| !self.supports_endpoint_method_name(m)) => {
+                    Some("not supported by endpoint")
+                }
+                LastPane if row.projected.is_none() => Some("no previous pane"),
+                MoveTabPrevious | MoveTabNext if row.projected.is_none() => Some("no other tab"),
+                PreviousAgent | NextAgent | PreviousAgentOnly | NextAgentOnly
+                    if row.projected.is_none() =>
+                {
+                    Some("no available target")
+                }
+                _ => None,
+            };
+            rows.push(row);
+        }
+        for spec in crate::input::INDEXED {
+            let effective = self.config.effective_indexed_bindings(spec);
+            let mut add = |index: usize,
+                           endpoint: &ClientEndpointId,
+                           target: ClientEndpointFocusTarget,
+                           name: &str| {
+                let bindings=effective.iter().filter(|b|matches!(b.trigger.combo().0,KeyCode::Char(d) if d.to_digit(10).is_some_and(|n| n as usize==index+1))).map(|b|b.label.as_str()).collect::<Vec<_>>().join(" / ");
+                let mut row = self.catalog_row(
+                    spec.id,
+                    spec.group,
+                    format!("{} · {}", spec.label, name),
+                    bindings,
+                    PaletteAction::Focus(target.clone()),
+                );
+                row.endpoint = endpoint.clone();
+                row.stamp = self.palette_stamp(endpoint);
+                row.disabled = (!row.stamp.as_ref().is_some_and(|stamp| {
+                    self.navigator_activation_current(endpoint, Some(&target), stamp)
+                }))
+                .then_some("target unavailable");
+                rows.push(row);
+            };
+            match (spec.action)(0) {
+                KeybindAction::SwitchTab(_) => {
+                    for (index, t) in s
+                        .tabs
+                        .iter()
+                        .filter(|t| Some(&t.workspace_id) == s.focused_workspace_id.as_ref())
+                        .enumerate()
+                    {
+                        add(
+                            index,
+                            &self.active_endpoint_id,
+                            ClientEndpointFocusTarget::Tab(t.tab_id.clone()),
+                            &t.label,
+                        );
+                    }
+                }
+                KeybindAction::SwitchWorkspace(_) => {
+                    for (index, entry) in self.navigation_workspace_entries(s).iter().enumerate() {
+                        let w = &s.workspaces[entry.index];
+                        add(
+                            index,
+                            &self.active_endpoint_id,
+                            ClientEndpointFocusTarget::Workspace(w.workspace_id.clone()),
+                            &w.label,
+                        );
+                    }
+                }
+                KeybindAction::FocusAgent(_) => {
+                    for (index, a) in aggregate_navigation::aggregate_agent_rows(
+                        &self.endpoints,
+                        &self.active_endpoint_id,
+                        self.config.agent_panel_sort,
+                    )
+                    .into_iter()
+                    .filter(|a| !a.endpoint.stale())
+                    .enumerate()
+                    {
+                        add(
+                            index,
+                            a.endpoint.endpoint_id,
+                            ClientEndpointFocusTarget::Pane(a.agent.pane_id.clone()),
+                            a.agent
+                                .name
+                                .as_deref()
+                                .or(a.agent.display_agent.as_deref())
+                                .unwrap_or(&a.agent.pane_id),
+                        );
+                    }
+                }
+                _ => unreachable!("indexed declaration"),
+            }
+        }
+        for binding in &keys.custom_commands {
+            let Some(chips) = self.config.effective_custom_keys(binding) else {
+                continue;
+            };
+            let manifest = self.resolve_manifest_command(binding);
+            let mut row = self.catalog_row(
+                "custom",
+                "Custom",
+                binding
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| "custom command".into()),
+                chips,
+                PaletteAction::Custom {
+                    id: manifest.map_or_else(String::new, |m| m.command_id.clone()),
+                    kind: binding.action.into(),
+                },
+            );
+            row.disabled = if manifest.is_none() {
+                Some("no unique endpoint command")
+            } else if !self.supports_endpoint_method_name("command.invoke") {
+                Some("not supported by endpoint")
+            } else {
+                None
+            };
+            rows.push(row);
+        }
+        for spec in crate::input::APOLLO_COMMANDS {
+            use ApolloCommand::*;
+            let mut row = self.catalog_row(
+                spec.id,
+                spec.group,
+                spec.label.into(),
+                self.config.apollo_command_key(spec.action, spec.key),
+                PaletteAction::Apollo(spec.action),
+            );
+            let desktop = self.last_composed_size.is_some_and(|(cols, rows)| {
+                !self.sidebar_collapsed && cols > self.config.mobile_width_threshold && rows > 0
+            });
+            let width_change = |code| {
+                self.last_composed_size.and_then(|(cols, rows)| {
+                    self.adjusted_sidebar_width(code, cols, self.layout(cols, rows).sidebar.width)
+                })
+            };
+            row.disabled = match spec.action {
+                Palette => Some("already open"),
+                FoldBranch | ExpandBranch => {
+                    if let Some(r) = self
+                        .tree_catalog_branch(false)
+                        .filter(|r| r.folded == Some(spec.action == ExpandBranch))
+                    {
+                        row.action = PaletteAction::TreeFold {
+                            target: r.id.clone(),
+                            fold: spec.action == FoldBranch,
+                        };
+                        None
+                    } else {
+                        Some("no visible focused branch in that state")
+                    }
+                }
+                FoldMachine => {
+                    if let Some((r, fold)) = self
+                        .tree_catalog_branch(true)
+                        .and_then(|r| Some((r, !r.folded?)))
+                    {
+                        row.action = PaletteAction::TreeFold {
+                            target: r.id.clone(),
+                            fold,
+                        };
+                        None
+                    } else {
+                        Some("no visible active machine header")
+                    }
+                }
+                RenameAgent => match self
+                    .agent_rename_target(&row.endpoint, row.pane.as_deref().unwrap_or_default())
+                {
+                    Ok(target) => {
+                        row.rename_target = Some(Box::new(target));
+                        None
+                    }
+                    Err(reason) => Some(reason),
+                },
+                CopyLink
+                    if self.mode == ClientShellMode::Copy
+                        && !self.supports_endpoint_method_name("pane.link.activate") =>
+                {
+                    Some("not supported by endpoint")
+                }
+                CopyLink => {
+                    row.copy_link = self.palette_copy_link_target().map(Box::new);
+                    (row.copy_link.is_none()
+                        || self.copy_mode.as_ref().is_some_and(|c| c.link_open_latched)
+                        || self
+                            .pending_requests
+                            .values()
+                            .any(|p| matches!(p.kind, PendingEndpointKind::CopyLink(_))))
+                    .then_some(spec.context)
+                }
+                WhatsNew
+                    if s.release_notes.is_none()
+                        || !(s.latest_release_notes_available || s.update_available.is_some()) =>
+                {
+                    Some("no release notes available")
+                }
+                IndexNext | IndexPrevious
+                    if !desktop
+                        || !self.hits.focus_index
+                        || !self
+                            .tree
+                            .roster
+                            .rows
+                            .iter()
+                            .any(|r| matches!(r,tree::RosterEntry::Agent(p,..) if !p.focused)) =>
+                {
+                    Some("no other agent in the index")
+                }
+                Narrower | Wider | ResetWidth | AgentOrder if !desktop => Some(spec.context),
+                Narrower if width_change(KeyCode::Left).is_none() => Some("minimum width"),
+                Wider if width_change(KeyCode::Right).is_none() => Some("maximum width"),
+                AgentOrder if s.agent_view_label.is_some() => Some(spec.context),
+                ResetWidth if !self.sidebar_width_manual => Some(spec.context),
+                Earlier | Later => {
+                    row.projected =
+                        workspace_navigation::adjacent_workspace_move(s, spec.action == Earlier)
+                            .map(|p| Box::new(Method::WorkspaceMoveBlock(p)));
+                    if row.projected.is_none() {
+                        Some(spec.context)
+                    } else if !self.supports_endpoint_method_name("workspace.move_block") {
+                        Some("not supported by endpoint")
+                    } else {
+                        None
+                    }
+                }
+                WorkspaceMenu if row.workspace.is_none() => Some(spec.context),
+                TabMenu if row.tab.is_none() => Some(spec.context),
+                PaneMenu if row.pane.is_none() => Some(spec.context),
+                _ => None,
+            };
+            rows.push(row);
+        }
+        if self.config.apollo_ui {
+            for (only, id, label) in [
+                (true, "agents_this_workspace", "Focus workspace"),
+                (false, "agents_all_workspaces", "All workspaces"),
+            ] {
+                let mut row = self.catalog_row(
+                    id,
+                    "Agents",
+                    label.into(),
+                    String::new(),
+                    PaletteAction::WorkspaceScope(only),
+                );
+                row.disabled = ((self.tree.pin.is_some() || self.tree.workspace_only) == only)
+                    .then_some("already selected");
+                rows.push(row);
+            }
+        }
+        {
+            let mut row = self.catalog_row(
+                "close_tab_keep_agents",
+                "Tabs",
+                "Close tab (keep agents)".into(),
+                String::new(),
+                PaletteAction::TabDetachClose,
+            );
+            let tab_has_agent = row
+                .tab
+                .as_deref()
+                .is_some_and(|tab_id| s.agents.iter().any(|agent| agent.tab_id == tab_id));
+            row.disabled = if row.tab.is_none() {
+                Some("no focused tab")
+            } else if !self.supports_endpoint_method_name("tab.detach_close") {
+                Some("not supported by endpoint")
+            } else if !tab_has_agent {
+                Some("no agent in focused tab")
+            } else {
+                None
+            };
+            rows.push(row);
+        }
+        if palette.query.is_empty() {
+            for row in &mut rows {
+                if let Some(stamp) = &row.stamp {
+                    row.recent = self.palette_recents.position(
+                        &row.endpoint.storage_key(),
+                        &stamp.boot_id,
+                        row.id,
+                        row.recent_target(),
+                    );
+                }
+            }
+            rows.sort_by_key(|r| r.recent.unwrap_or(usize::MAX));
+        }
+        let query = palette.query.to_lowercase();
+        rows.retain(|r| {
+            let fields = format!("{} {} {}", r.group, r.label, r.keys).to_lowercase();
+            query.split_whitespace().all(|w| fields.contains(w))
+        });
+        rows
+    }
+}

@@ -27,7 +27,7 @@ bold = true
 
 `tab_style` 包含四个表：`active` `inactive` `activity` `bell`；胶囊标签的类型有 `session` `prefix` `datetime` `text` `zoom`。
 
-Apollo 的桌面侧栏展开时默认为 40 列，可在 18–48 列之间调整。可在 `[ui]` 中用 `sidebar_width`、`sidebar_min_width` 和 `sidebar_max_width` 覆盖这些值。已保存的手动宽度优先；按 `prefix+Ctrl+Home` 可恢复配置的宽度。
+Apollo 的桌面侧栏展开时默认为 56 列，可在 18–64 列之间调整。可在 `[ui]` 中用 `sidebar_width`、`sidebar_min_width` 和 `sidebar_max_width` 覆盖这些值。已保存的手动宽度优先；按 `prefix+Ctrl+Home` 可恢复配置的宽度。
 
 全新安装使用可移植的 dot-configs 设置：Ctrl+Q 前缀、Gruvbox 配色、底部标签栏、无窗格外边框或间隙，以及折叠隐藏的侧栏。已有设置会覆盖这些默认值，部分配置也一样。`apollo --default-config` 只打印内置设置，不修改文件。命令面板为 `prefix+p`，智能体重命名为 `prefix+a`，智能体切换为 `prefix+Up/Down`，标签页切换为 `prefix+Left/Right`。
 
@@ -51,11 +51,12 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–48 列之间调整
 | `tab_separator` | 标签页之间的文本 | `" "` |
 | `tab_bar_new_tab_button` | 显示 `+` 新建标签页按钮 | `false` |
 | `tab_icons` | CLI 类型到图标的表，也覆盖笔记中该 CLI 的图标（空字符串表示隐藏）。`default` 用于没有已知智能体的标签页 | `claude = ""`、`copilot = ""`、`default = ""` |
+| `sidebar_icons` | 侧栏图标覆盖表：`folder_open`、`folder_closed` 和 `terminal`。省略的键使用内置图标。设为 `"[-]"` 和 `"[+]"` 可使用纯文本文件夹。空字符串隐藏该图标；空文件夹图标还会移除鼠标折叠目标，键盘折叠仍可用 | 内置 Nerd Font 打开和关闭的文件夹图标，以及 `>_` |
 | `tab_style` | `active`、`inactive`、`activity` 和 `bell` 四个表；见标签页样式 | 下表中的颜色 |
 | `tab_bar_left` | 画在标签页左侧的胶囊标签；见胶囊标签 | 一个带样式的 `session` 胶囊标签 |
 | `tab_bar_right` | 画在标签页右侧的胶囊标签，取代服务器右侧的状态段 | 带样式的 `prefix` 和 `datetime` 胶囊标签 |
 
-标签模板的占位符见[用法](Usage-zh-CN#标签页)，链接见[用法](Usage-zh-CN#链接)。默认端帽和图标需要字体包含对应字形。设置 `tab_caps = ["", ""]` 可移除端帽。提供 `tab_icons` 表时，会替换默认映射；将图标字符串设为空可隐藏对应图标。
+标签模板的占位符见[用法](Usage-zh-CN#标签页)，链接见[用法](Usage-zh-CN#链接)。默认端帽和图标需要字体包含对应字形。设置 `tab_caps = ["", ""]` 可移除端帽。提供 `tab_icons` 表时，只改变其中列出的键；省略的键保留内置图标。将图标设为空字符串可隐藏该图标。
 
 ## 标签页样式
 
@@ -104,4 +105,4 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–48 列之间调整
 
 ## 参考配置
 
-[tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/tests/fixtures/dot_configs_apollo.toml) 记录了 Apollo 内置默认值和 README 截图使用的可移植 dot-configs 设置，包括自定义配色、快捷键和 `[apollo.ui]` 表。测试会将其与启动和重载时的默认值比较。
+[crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 记录了 Apollo 内置默认值使用的可移植 dot-configs 设置，也是 README 截图的基础配置，包括自定义配色、快捷键和 `[apollo.ui]` 表。测试会将其与启动和重载时的默认值比较。截图脚本为窄侧栏图库设置 `sidebar_width = 40`；内置默认宽度为 56 列。脚本还用固定的 `apollo` 标签替代主机名，并在临时演示环境中禁用受管 SSH 配置。

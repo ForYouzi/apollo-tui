@@ -145,6 +145,30 @@ class DocsGateTest(unittest.TestCase):
 
 
 class GuidanceTest(unittest.TestCase):
+    def test_readmes_describe_the_current_apollo_prefix(self) -> None:
+        for name in READMES:
+            with self.subTest(name=name):
+                text = (PROJECT_ROOT / name).read_text(encoding="utf-8")
+                self.assertIn("`Ctrl+Q`", text)
+                self.assertNotIn("`Ctrl+B`", text, "do not describe the old stock prefix as Apollo's default")
+
+    def test_reference_config_docs_distinguish_gallery_width_from_default(self) -> None:
+        for name in (*READMES, "wiki/Configuration.md", "wiki/Configuration-zh-CN.md"):
+            with self.subTest(name=name):
+                text = (PROJECT_ROOT / name).read_text(encoding="utf-8")
+                self.assertIn("`sidebar_width = 40`", text, "name the capture-only override")
+                paragraph = next(p for p in text.split("\n\n") if "`sidebar_width = 40`" in p)
+                self.assertRegex(paragraph, r"\b56 (?:columns|列)", "distinguish the shipped width beside the override")
+
+    def test_project_uses_claude_cli_without_unused_editor_or_upstream_policy_files(self) -> None:
+        for name in (".zed/settings.json", ".pi/extensions/github-issues-autocomplete",
+                     ".agents/skills/apollo-throwaway-repro", ".github/APPROVED_CONTRIBUTORS",
+                     ".github/MAINTAINERS", "assets/sponsors"):
+            self.assertFalse((PROJECT_ROOT / name).exists(), name)
+        for name in ("CLAUDE.md", "AGENTS.md", "LICENSE", "NOTICE", "install.sh", "install.ps1",
+                     "crates/apollo-app/src/integration/assets/pi/apollo-agent-state.ts", "skills/apollo/SKILL.md"):
+            self.assertTrue((PROJECT_ROOT / name).is_file(), name)
+
     def test_readmes_document_the_paired_download_and_named_runtime(self) -> None:
         for name in READMES:
             text = (PROJECT_ROOT / name).read_text(encoding="utf-8")

@@ -106,7 +106,7 @@ version=$("$APOLLO" --version) && [[ "$version" == apollo\ * ]] &&
     [ "$("$COMPANION" --version)" = "apollo-server ${version#apollo }" ] || die "Apollo pair does not match"
 printf 'capturing %s\n' "$version"
 STOCK_REAL=$(cd "$(dirname "$STOCK")" && pwd -P)/$(basename "$STOCK")
-FIXTURE=$REPO/tests/fixtures/dot_configs_apollo.toml
+FIXTURE=$REPO/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml
 SHOTS_DIR=$REPO/assets/screenshots
 RENDER=$HERE/apollo-ansi-to-svg.py
 [ -f "$FIXTURE" ] || die "missing fixture: $FIXTURE"
@@ -120,18 +120,27 @@ FC_MATCH=$(command -v fc-match) || die "fontconfig is required for the capture f
 icon_face='Symbols Nerd Font Mono'
 [ "$("$FC_MATCH" -f '%{family}' "$icon_face:charset=f03ff")" = "$icon_face" ] || die "install Symbols Nerd Font Mono with the Pi glyph"
 icon_font=$("$FC_MATCH" -f '%{file}' "$icon_face:charset=f03ff") || die "cannot resolve icon font"
-text_font=$("$FC_MATCH" -f '%{file}' 'FiraCode Nerd Font:style=Regular') || die "cannot resolve text font"
-bold_font=$("$FC_MATCH" -f '%{file}' 'FiraCode Nerd Font:style=Bold') || die "cannot resolve bold font"
+text_face='Rec Mono St.Helens'
+for face_style in Regular Bold Italic 'Bold Italic'; do
+    [ "$("$FC_MATCH" -f '%{family}|%{style}' "$text_face:style=$face_style")" = "$text_face|$face_style" ] || die "install $text_face ($face_style) for capture text"
+done
+text_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Regular") || die "cannot resolve text font"
+bold_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Bold") || die "cannot resolve bold font"
+italic_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Italic") || die "cannot resolve italic font"
+bold_italic_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Bold Italic") || die "cannot resolve bold italic font"
 
 # --- isolated world under $T --------------------------------------------------
 apollo_env_init
-# Only these font files enter the private rasterizer environment. Do not expose
-# the caller's font paths in distributable SVGs, or write a user font cache.
+# Stage text/icon faces for Fontconfig renderers. macOS CoreText also uses
+# installed system fallback for non-PUA symbols. Never expose source font paths
+# in distributable SVGs or write a user font cache.
 guard_dir "$T/render-fonts"
 guard_dir "$T/render-font-cache"
 cp "$icon_font" "$T/render-fonts/icons.ttf" || die "cannot stage capture icons"
 cp "$text_font" "$T/render-fonts/text.ttf" || die "cannot stage capture text face"
 cp "$bold_font" "$T/render-fonts/bold.ttf" || die "cannot stage capture bold face"
+cp "$italic_font" "$T/render-fonts/italic.ttf" || die "cannot stage capture italic face"
+cp "$bold_italic_font" "$T/render-fonts/bold-italic.ttf" || die "cannot stage capture bold italic face"
 cat >"$T/render-fonts.conf" <<FONTS
 <?xml version="1.0"?><fontconfig><dir>$T/render-fonts</dir><cachedir>$T/render-font-cache</cachedir></fontconfig>
 FONTS
@@ -159,7 +168,10 @@ ln -s "$STOCK_REAL" "$T/rbin/apollo"
 
 {
     # This demo runs both endpoints on the capture machine. Never publish its real hostname.
-    sed 's/type = "session"/type = "text", text = "apollo"/' "$FIXTURE"
+    # Keep the documented narrow-layout gallery at 40 columns, independent of defaults.
+    sed -e 's/type = "session"/type = "text", text = "apollo"/' -e '/^[[]ui[]]$/a\
+sidebar_width = 40
+' "$FIXTURE"
     # Plain ssh: a managed config would place control sockets in /tmp/hssh-*.
     printf '\n[remote]\nmanage_ssh_config = false\n'
 } >"$AE_CONFIG"
@@ -341,8 +353,9 @@ remote_env_run() {
 # signals only the pids recorded at spawn time.
 # shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
 stop_servers() {
-    [ -S "$RHOME/.config/apollo/apollo.sock" ] &&
+    if [ -S "$RHOME/.config/apollo/apollo.sock" ] || [ -S "$RHOME/.config/apollo-dev/apollo.sock" ]; then
         remote_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
+    fi
     [ -S "$AE_SOCKET" ] && apollo_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
 }
 APOLLO_ENV_STOP_HOOK=stop_servers
@@ -368,8 +381,59 @@ cap() {
 wait_for() {
     local deadline=$(($(date +%s) + $3))
     while [ "$(date +%s)" -le "$deadline" ]; do
-        cap "$1" | grep -Eq -- "$2" && return 0
+        cap "$1" | LC_ALL=C grep -Eq -- "$2" && return 0
         sleep 0.2
+    done
+    return 1
+}
+wait_absent() {
+    local deadline=$(($(date +%s) + $3))
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        cap "$1" | LC_ALL=C grep -Eq -- "$2" || return 0
+        sleep 0.2
+    done
+    return 1
+}
+# Wait until a matching sidebar row has a highlight background distinct from sidebar_bg.
+wait_highlighted() {
+    local deadline=$(($(date +%s) + $3)) raw
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        raw=$(tm capture-pane -p -e -t "$SESSION:$1" 2>/dev/null)
+        if "$PYTHON_BIN" -I -c '
+import re, sys
+pat = re.compile(sys.argv[1])
+sgr = re.compile(r"\x1b\[[0-9;:]*m|\x1b\]8;[^\x1b]*\x1b\\")
+bg_re = re.compile(r"\x1b\[[0-9;:]*?(48;(?:2;\d+;\d+;\d+|5;\d+))")
+lines = sys.stdin.read().splitlines()
+sidebar_bg = None
+for line in lines:
+    plain = sgr.sub("", line)
+    if "│ Agents" in plain and "│" in line:
+        m = bg_re.search(line.rsplit("│", 1)[1])
+        if m:
+            sidebar_bg = m.group(1)
+        break
+for line in lines:
+    plain = sgr.sub("", line).rstrip()
+    if pat.search(plain) and "│" in line:
+        bgs = bg_re.findall(line.rsplit("│", 1)[1])
+        if any(bg != sidebar_bg for bg in bgs):
+            sys.exit(0)
+sys.exit(1)
+' "$2" <<<"$raw"; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    return 1
+}
+# Select a rendered tree row without assuming how many terminal siblings precede it.
+select_tree_row() {
+    local step
+    for step in $(seq 1 40); do
+        cap "$1" | LC_ALL=C grep -Eq -- "$2" && return 0
+        tm send-keys -t "$SESSION:$1" Down
+        wait_for "$1" "$2" 1 && return 0
     done
     return 1
 }
@@ -447,8 +511,8 @@ hcli tab focus "$T1" >/dev/null || die "could not focus idle agent"
 prefix ui b
 wait_for ui '│ Agents +1 live *$' 8 || scene_failed ui "agent section did not open"
 wait_for ui '│.* test +○ idle *$' 8 || scene_failed ui "focused idle agent missing"
-wait_for ui '│ +Claude Code +[^ ]* *$' 5 || scene_failed ui "idle pane title missing"
-wait_for ui '│ +apollo-demo *$' 5 || scene_failed ui "single agent workspace missing"
+wait_for ui '│┃ ┃ +Claude Code +[^ ]* *$' 5 || scene_failed ui "idle pane title missing"
+wait_for ui '│┃( |>) APOLLO-DEMO +main *$' 5 || scene_failed ui "single agent workspace missing"
 shoot ui focus-single
 hcli pane send-keys "$P1" enter >/dev/null || die "could not start demo work"
 hcli pane wait-output "$P1" --match '? for shortcuts' --timeout 10000 >/dev/null ||
@@ -498,7 +562,7 @@ for scope in 'Focus workspace' 'All workspaces'; do
     else
         wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "all-workspaces scope not restored"
     fi
-    wait_for ui '│▎  builder +● working *$' 5 || scene_failed ui "scope action redirected input"
+    wait_for ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "scope action redirected input"
 done
 # Check the first-create prompt against the isolated stock API, not just its pixels.
 workspace_ids() {
@@ -506,29 +570,30 @@ workspace_ids() {
 }
 before_names=$(workspace_ids) || die "cannot read fixture workspaces"
 prefix ui N
-wait_for ui 'new workspace' 5 || scene_failed ui "create opened no name prompt"
+wait_for ui 'esc cancel' 5 || scene_failed ui "create opened no name prompt"
 tm send-keys -t "$SESSION:ui" C-c Enter
-wait_for ui 'new workspace' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "blank name created a workspace"
+wait_for ui 'esc cancel' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "blank name created a workspace"
 tm send-keys -t "$SESSION:ui" Escape
-wait_for ui '│▎  builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "cancel changed the original workspace"
+wait_absent ui 'esc cancel' 5 || die "cancel did not close new workspace prompt"
+wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "cancel changed the original workspace"
 prefix ui N
-wait_for ui 'new workspace' 5 || scene_failed ui "cannot enter a workspace name"
+wait_for ui 'esc cancel' 5 || scene_failed ui "cannot enter a workspace name"
 tm send-keys -t "$SESSION:ui" -l 'named-demo'
 tm send-keys -t "$SESSION:ui" Enter
-wait_for ui '│▎ >_ .+ +named-demo *$' 8 || scene_failed ui "named workspace did not open"
+wait_for ui '│┃( |>) NAMED-DEMO( +.*)?$' 8 || scene_failed ui "named workspace did not open"
 NAMED_WS=$(hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys; w, = [w for w in json.load(sys.stdin)["result"]["workspaces"] if w["label"]=="named-demo" and w["focused"]]; print(w["workspace_id"])') || die "expected exactly one named focused workspace"
 hcli workspace focus "$WS" >/dev/null || die "cannot refocus fixture workspace"
 hcli workspace close "$NAMED_WS" >/dev/null || die "cannot close named fixture workspace"
-wait_for ui '│▎  builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "fixture workspaces did not round-trip"
+wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "fixture workspaces did not round-trip"
 prefix ui M-Down
-wait_for ui '│> +󰏿 reviewer +! blocked *$' 5 || scene_failed ui "reviewer not previewed in index"
-wait_for ui '│▎  builder +● working *$' 5 || scene_failed ui "preview moved input focus"
+wait_for ui '│┃>┃ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "reviewer not previewed in index"
+wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "preview moved input focus"
 shoot ui focus-preview
 hcli workspace focus "$REVIEW_WS" >/dev/null || die "cannot focus blocked reviewer"
-wait_for ui '│▎ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "blocked reviewer is not pinned"
+wait_for ui '│┃ ┃ 󰏿 reviewer +! blocked *$' 5 && wait_highlighted ui '│┃ ┃ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "blocked reviewer is not pinned"
 shoot ui focus-blocked
 hcli workspace focus "$WS" >/dev/null || die "could not return to builder"
-wait_for ui '│▎  builder +● working *$' 5 || scene_failed ui "builder not focused"
+wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "builder not focused"
 prefix ui
 wait_for ui 'PREFIX' 3 || scene_failed ui "prefix mode drew no PREFIX pill"
 shoot ui prefix
@@ -544,26 +609,24 @@ note "links capture holds $links OSC 8 link(s)"
 [ "$links" -gt 0 ] || die "links capture holds no OSC 8 link"
 
 hcli tab focus "$T1" >/dev/null || die "could not focus builder before browsing"
-wait_for ui '│▎  builder +● working *$' 5 || scene_failed ui "builder is not the input pane"
+wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "builder is not the input pane"
 prefix ui w
-wait_for ui '│>.*apollo-demo' 5 || scene_failed ui "workspace selection is not visible"
+wait_for ui '│┃> APOLLO-DEMO( +.*)?$' 5 || scene_failed ui "workspace selection is not visible"
 tm send-keys -t "$SESSION:ui" Down
-wait_for ui '│>.*builder' 5 || scene_failed ui "builder is not selected"
+wait_for ui '│┃>┃  builder +● working *$' 5 || scene_failed ui "builder is not selected"
 shoot ui workspace-tree
-tm send-keys -t "$SESSION:ui" Down
-wait_for ui '│>.*release-review' 5 || scene_failed ui "review workspace not selected"
+select_tree_row ui '│┃>(|) RELEASE-REVIEW( +.*)?$' || scene_failed ui "review workspace not selected"
 tm send-keys -t "$SESSION:ui" Left
-wait_for ui 'release-review.*1·blocked' 5 || scene_failed ui "folded review lost its urgency"
+wait_for ui '│┃( |>) RELEASE-REVIEW +1·blocked *$' 5 || scene_failed ui "folded review lost its urgency"
 prefix ui
 wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "folded index lost a live agent"
-wait_for ui 'release-review.*1·blocked' 5 || scene_failed ui "folded index lost hidden urgency"
+wait_for ui '│┃( |>) RELEASE-REVIEW +1·blocked *$' 5 || scene_failed ui "folded index lost hidden urgency"
 shoot ui ledger-folded
 prefix ui w
-wait_for ui '│>.*apollo-demo' 5 || scene_failed ui "workspace picker did not return"
-tm send-keys -t "$SESSION:ui" Down Down
-wait_for ui '│>.*release-review' 5 || scene_failed ui "folded workspace not selected"
+wait_for ui '│┃> APOLLO-DEMO( +.*)?$' 5 || scene_failed ui "workspace picker did not return"
+select_tree_row ui '│┃>(|) RELEASE-REVIEW( +.*)?$' || scene_failed ui "folded workspace not selected"
 tm send-keys -t "$SESSION:ui" Right
-wait_for ui '│.* reviewer +blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
+wait_for ui '│┃[ >]┃ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
 prefix ui
 wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "tree selection did not close"
 
@@ -588,7 +651,7 @@ sleep 0.3
 prefix ui g
 wait_for ui ' Go to ' 5 || scene_failed ui "navigator did not open"
 tm send-keys -t "$SESSION:ui" -l '/changes'
-wait_for ui " / changes / $P2([[:space:]│]|$)" 5 || scene_failed ui "changes pane detail not visible"
+wait_for ui " / changes / $P2([[:space:]]|│|$)" 5 || scene_failed ui "changes pane detail not visible"
 shoot ui navigator
 tm send-keys -t "$SESSION:ui" Enter
 wait_for ui 'no changes added' 5 || scene_failed ui "navigator did not return to the changes tab"
@@ -619,7 +682,7 @@ shoot remote remote
 hcli workspace rename "$WS" "Command line tooling / release validation workspace" >/dev/null || die "could not set long workspace name"
 hcli agent rename "$P1" integration-builder-release-abc >/dev/null || die "could not set long agent name"
 hcli tab focus "$T1" >/dev/null || die "could not focus long agent"
-wait_for ui '│▎  integration-.*… +● working *$' 5 || scene_failed ui "long label did not preserve state"
+wait_for ui '│┃ ┃  integration-.*… +● working *$' 5 && wait_highlighted ui '│┃ ┃  integration-.*… +● working *$' 5 || scene_failed ui "long label did not preserve state"
 shoot ui ledger-long-names
 hcli workspace rename "$WS" apollo-demo >/dev/null || die "could not restore workspace label"
 hcli agent rename "$P1" builder >/dev/null || die "could not restore builder name"
@@ -643,33 +706,126 @@ done
 "$PYTHON_BIN" -I "$RENDER" "$OUT/links.ansi" "$OUT/links-plain.svg" || die "render links-plain failed"
 privacy_check "$OUT" || exit 1
 "$PYTHON_BIN" -I - "$OUT" "$RENDER" <<'PYCOLORS' || die "focus gallery failed ANSI style verification"
-import pathlib, runpy, sys
-parse = runpy.run_path(sys.argv[2])["parse_line"]
-for scene, prefix, name, word in [("focus-single", "▎", "test", "idle"), ("ledger-overview", "▎", "builder", "working"), ("focus-preview", ">", "reviewer", "blocked"), ("focus-blocked", "▎", "reviewer", "blocked"), ("ledger-long-names", "▎", "integration-", "working")]:
-    lines = pathlib.Path(sys.argv[1], scene + ".ansi").read_text().splitlines()
-    for y, line in enumerate(lines):
-        cells = [c for c in parse(line) if c.col >= 120]
-        text = "".join(c.char for c in cells)
-        if not (text.startswith("│" + prefix) and name in text and text.rstrip().endswith(word)):
+import colorsys, pathlib, re, runpy, sys
+renderer = runpy.run_path(sys.argv[2])
+parse, width = renderer["parse_line"], renderer["char_width"]
+item = re.compile(r"^│(?P<outer>[┃│▏ ])(?P<select>[ >▎·])(?P<inner>[┃│▏ ])(?P<gap>[ ▎·┃│▏])(?P<icon>|󰏿|>_) (?P<name>.+?) +[○●!▶·] (?P<status>idle|working|blocked|running|unknown|done)$")
+header = re.compile(r"^│┃[ >][] (?P<name>\S+)")
+
+def same_ink(a, b):
+    if not a.fg or not b.fg:
+        return False
+    if a.bg == b.bg or a.fg == b.fg:
+        return a.fg == b.fg
+    rgb = [tuple(int(c.fg[i:i + 2], 16) / 255 for i in (1, 3, 5)) for c in (a, b)]
+    # Contrast adjustment preserves hue; allow three degrees for channel rounding.
+    # Gray has no hue, so it may only match another gray across backdrops.
+    gray = [max(c) == min(c) for c in rgb]
+    if any(gray):
+        return all(gray)
+    hues = [colorsys.rgb_to_hsv(*c)[0] for c in rgb]
+    delta = abs(hues[0] - hues[1])
+    return min(delta, 1 - delta) <= 3 / 360
+
+# The SVG parser intentionally ignores SGR underline; inspect only this modifier
+# here, using its cells/widths and skipping colour operands (which can be 4/21).
+def sidebar_underlined(line):
+    column, underlined = 0, False
+    for part in re.split(r"(\x1b\[[0-9;:]*m)", line):
+        if part.startswith("\x1b[") and part.endswith("m"):
+            params = part[2:-1].split(";")
+            i = 0
+            while i < len(params):
+                sub = params[i].split(":")
+                code = int(sub[0] or 0)
+                if code in (38, 48, 58) and len(sub) == 1 and i + 1 < len(params):
+                    i += 4 if params[i + 1] == "2" else 2
+                elif code in (0, 24):
+                    underlined = False
+                elif code in (4, 21):
+                    underlined = sub != ["4", "0"]
+                i += 1
+        else:
+            cells = parse(part)
+            if underlined and any(120 <= column + c.col < 160 for c in cells):
+                return True
+            if cells:
+                column += cells[-1].col + width(cells[-1].char)
+    return False
+for scene, marker, name, word in [("focus-single", " ", "test", "idle"), ("ledger-overview", " ", "builder", "working"), ("focus-preview", ">", "reviewer", "blocked"), ("focus-blocked", " ", "reviewer", "blocked"), ("ledger-long-names", " ", "integration-", "working"), ("workspace-tree", ">", "builder", "working")]:
+    lines = pathlib.Path(sys.argv[1], scene + ".ansi").read_text(encoding="utf-8").splitlines()
+    rows = [[c for c in parse(line) if 120 <= c.col < 160] for line in lines]
+    texts = ["".join(c.char for c in cells).rstrip() for cells in rows]
+    found = terminal_found = False
+    item_inks = {}
+    for y, (cells, text) in enumerate(zip(rows, texts)):
+        match = item.match(text)
+        if not match:
             continue
-        identity, state = cells[text.index(name)], cells[text.rindex(word)]
-        if not (identity.fg and state.fg and identity.bg and identity.fg != state.fg and state.bold and identity.bold):
+        expected = (match["name"].startswith(name) and match["status"] == word
+                    and match["select"] == marker)
+        if match["outer"] != "┃" or match["inner"] != "┃" or match["gap"] != " " or match["select"] not in (" ", ">"):
+            raise SystemExit(scene + ": item row must use workspace and item scope edges without active glyph")
+        identity, state = cells[match.start("name")], cells[match.start("status")]
+        if not (identity.fg and state.fg and identity.fg != state.fg
+                and all(c.bold and c.fg == identity.fg for c in cells[slice(*match.span("name"))])
+                and all(c.bold and c.fg == state.fg for c in cells[match.start("status") - 2:len(text)] if c.char.strip())
+                and (not expected or identity.bg)):
             raise SystemExit(scene + ": focus name or status styling missing")
-        icon = "󰏿" if name == "reviewer" else ""
-        pos = text.index(name)
-        if text[pos-2:pos] != icon + " ":
+        if expected and match["icon"] != ("󰏿" if name == "reviewer" else ""):
             raise SystemExit(scene + ": missing CLI icon or incorrect spacing")
-        task, workspace = ([c for c in parse(row) if c.col > 120 and c.char.strip()] for row in lines[y+1:y+3])
-        if not task or not workspace or not (task[0].col == identity.col == workspace[0].col):
-            raise SystemExit(scene + ": task/workspace do not align with name")
-        if not all(c.dim and c.italic for c in task) or workspace[0].dim or workspace[0].italic:
-            raise SystemExit(scene + ": task and age must be dim italic, workspace must not")
-        if not workspace[0].fg or workspace[0].fg == task[0].fg:
+        above = next((h for h in range(y - 1, -1, -1) if header.match(texts[h])), None)
+        if above is None:
+            raise SystemExit(scene + ": workspace header missing above item")
+        if scene != "ledger-long-names" and not texts[above].endswith(" main"):
+            raise SystemExit(scene + ": workspace header lost branch metadata")
+        start = header.match(texts[above]).start("name")
+        label = texts[above][start:].removesuffix(" main").rstrip()
+        workspace = rows[above][start]
+        if not (label.isupper() and all(c.bold and not c.dim and not c.italic and c.fg == workspace.fg
+                                       for c in rows[above][start:start + len(label)])):
+            raise SystemExit(scene + ": workspace header must be uppercase and bold")
+        expected_workspace = "RELEASE-REVIEW" if name == "reviewer" else "APOLLO-DEMO"
+        if scene == "ledger-long-names":
+            expected_workspace = "COMMAND LINE TOOLING"
+        if expected and not label.startswith(expected_workspace):
+            raise SystemExit(scene + ": workspace header identity does not match item")
+        if not (workspace.fg and cells[1].fg and workspace.fg == rows[above][1].fg
+                and same_ink(rows[above][1], cells[1])
+                and cells[3].fg == identity.fg and identity.fg not in (cells[1].fg, state.fg)):
+            raise SystemExit(scene + ": item ink must differ from workspace/status and match its edge")
+        if y + 1 >= len(rows) or not texts[y + 1].startswith("│┃ ┃ "):
+            raise SystemExit(scene + ": task row must use workspace and item scope edges")
+        task = [c for c in rows[y + 1] if c.col > cells[3].col and c.char.strip()]
+        if not task or task[0].col != identity.col:
+            raise SystemExit(scene + ": task does not align with name")
+        if not all(c.dim and c.italic for c in task):
+            raise SystemExit(scene + ": task and age must be dim italic")
+        if not task[0].fg or task[0].fg == workspace.fg:
             raise SystemExit(scene + ": workspace color is missing")
-        print(f"{scene}: {name} {identity.fg}, {word} {state.fg}, background {state.bg}")
-        break
-    else:
+        if any(not same_ink(cells[edge], rows[y + 1][edge]) for edge in (1, 3)):
+            raise SystemExit(scene + ": task edge inks do not match workspace/item")
+        if y + 2 < len(rows):
+            if texts[y + 2] == "│┃" and not same_ink(cells[1], rows[y + 2][1]):
+                raise SystemExit(scene + ": gap edge ink does not match workspace")
+            if re.match(r"^│┃ +", texts[y + 2]) and not (header.match(texts[y + 2]) or item.match(texts[y + 2])):
+                raise SystemExit(scene + ": grouped notes must have only two lines")
+        if any(sidebar_underlined(lines[row]) for row in (above, y, y + 1)):
+            raise SystemExit(scene + ": sidebar hover must not underline text")
+        # Agents and Terminals can repeat a workspace header. Compare the same
+        # identity hue even when focus or selection adjusts it for another backdrop.
+        inks = item_inks.setdefault(label, [])
+        if any(same_ink(identity, previous) for previous in inks):
+            raise SystemExit(scene + ": items in a workspace must have distinct item inks")
+        inks.append(identity)
+        terminal_found |= match["icon"] == ">_"
+        if expected:
+            print(f"{scene}: {name} {identity.fg}, {word} {state.fg}, background {state.bg}")
+            found = True
+    if not found:
         raise SystemExit(scene + ": expected styled row missing at 40 columns")
+    if scene == "workspace-tree" and not terminal_found:
+        raise SystemExit(scene + ": grouped terminal missing")
 PYCOLORS
 apollo_sentinel_check >/dev/null || die "screenshot session modified the outer sentinel"
 mkdir -p "$SHOTS_DIR"
