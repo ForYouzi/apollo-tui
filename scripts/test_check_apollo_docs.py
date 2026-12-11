@@ -152,13 +152,13 @@ class GuidanceTest(unittest.TestCase):
                 self.assertIn("`Ctrl+Q`", text)
                 self.assertNotIn("`Ctrl+B`", text, "do not describe the old stock prefix as Apollo's default")
 
-    def test_reference_config_docs_distinguish_gallery_width_from_default(self) -> None:
+    def test_reference_config_docs_match_gallery_width_to_default(self) -> None:
         for name in (*READMES, "wiki/Configuration.md", "wiki/Configuration-zh-CN.md"):
             with self.subTest(name=name):
                 text = (PROJECT_ROOT / name).read_text(encoding="utf-8")
-                self.assertIn("`sidebar_width = 40`", text, "name the capture-only override")
+                self.assertIn("`sidebar_width = 40`", text, "name the capture width")
                 paragraph = next(p for p in text.split("\n\n") if "`sidebar_width = 40`" in p)
-                self.assertRegex(paragraph, r"\b56 (?:columns|列)", "distinguish the shipped width beside the override")
+                self.assertRegex(paragraph, r"\b40 (?:columns|列)", "state the matching shipped width")
 
     def test_project_uses_claude_cli_without_unused_editor_or_upstream_policy_files(self) -> None:
         for name in (".zed/settings.json", ".pi/extensions/github-issues-autocomplete",

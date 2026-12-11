@@ -369,11 +369,11 @@ fn apollo_tree_nests_agents_beneath_their_workspace_not_in_a_separate_list() {
     let frame = shell.compose(120, 40).unwrap();
     let sidebar = shell.layout(120, 40).sidebar;
     let labels = [
-        "ALPHA-SPACE",
+        "alpha-space",
         "alpha-agent",
-        "BETA-SPACE",
+        "beta-space",
         "review-beta",
-        "EMPTY-SPACE",
+        "empty-space",
     ];
     let ys = labels.map(|name| cell_symbol_position(&frame, sidebar, name).1);
     assert!(
@@ -453,7 +453,7 @@ fn ledger_groups_siblings_and_aligns_states_at_32_and_40_columns() {
         assert_eq!(rows[0].0.height, 1);
         let parent = text(rows[0].0);
         assert!(
-            parent.contains("ALPHA-SPACE") && parent.ends_with("main"),
+            parent.contains("alpha-space") && parent.ends_with("main"),
             "{parent}"
         );
         for child in [rows[1].0, rows[2].0] {
@@ -518,7 +518,7 @@ fn tree_workspace_shows_known_branch_and_git_counts_next_to_its_own_name() {
     let beta=shell.hits.tree_rows.iter().find(|(_,id)|matches!(&id.target,ClientNavigatorTarget::Workspace {workspace_id,..} if workspace_id=="ws_2")).unwrap().0;
     let alpha = rows[alpha.y as usize..alpha.bottom() as usize].join("\n");
     assert!(
-        alpha.contains("ALPHA-SPACE")
+        alpha.contains("alpha-space")
             && alpha.contains("feat/db")
             && alpha.contains("↑2")
             && alpha.contains("↓1"),
@@ -526,7 +526,7 @@ fn tree_workspace_shows_known_branch_and_git_counts_next_to_its_own_name() {
     );
     let beta = rows[beta.y as usize..beta.bottom() as usize].join("\n");
     assert!(
-        beta.contains("BETA-SPACE")
+        beta.contains("beta-space")
             && !beta.contains("feat/db")
             && !beta.contains('↑')
             && !beta.contains('↓')
@@ -547,7 +547,7 @@ fn apollo_tree_rich_row_and_fold_keep_urgency_and_detail() {
     assert!(!folded.contains("alpha-agent"));
     assert!(folded
         .lines()
-        .any(|r| r.contains("ALPHA-SPACE") && r.contains("1·blocked")));
+        .any(|r| r.contains("alpha-space") && r.contains("1·blocked")));
     assert!(folded.contains("review-beta"));
     s.handle_input_bytes(b"\x1b[C");
     assert!(show_tree(&mut s, 120, 40).contains("checking tests"));
@@ -591,7 +591,7 @@ fn apollo_tree_click_pins_rendered_agent_and_workspace_press_before_reconnect() 
     let f = s.compose(120, 40).unwrap();
     let side = s.layout(120, 40).sidebar;
     let child = cell_symbol_position(&f, side, "alpha-agent");
-    let ws = cell_symbol_position(&f, side, "BETA-SPACE");
+    let ws = cell_symbol_position(&f, side, "beta-space");
     present_shell_test_frame(&mut s, f);
     let click = |s: &mut ClientShellState, p: (u16, u16), kind| {
         s.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
@@ -1367,8 +1367,8 @@ fn tree_fix_collapsing_group_keeps_only_focused_child_workspace_with_parent_urge
     s.handle_input_bytes(b"\x1b[D");
     let folded = show_tree(&mut s, 120, 40);
     assert!(
-        folded.contains("ALPHA-SPACE")
-            && folded.contains("BETA-SPACE")
+        folded.contains("alpha-space")
+            && folded.contains("beta-space")
             && folded.contains("2·blocked")
             && !folded.contains("2 blocked")
     );
@@ -1481,7 +1481,7 @@ fn tree_fix_sibling_priority_yields_to_active_server_defined_custom_sort() {
         .join("\n");
     assert!(
         text.find("alpha-agent").unwrap() < text.find("newer").unwrap()
-            && text.find("newer").unwrap() < text.find("BETA-SPACE").unwrap()
+            && text.find("newer").unwrap() < text.find("beta-space").unwrap()
     );
     snap.agent_view_label = Some("recent".into());
     s.set_endpoint_snapshot_for_generation(&local, 1, snap);
@@ -1508,7 +1508,7 @@ fn tree_fix_sibling_priority_yields_to_active_server_defined_custom_sort() {
         .join("\n");
     assert!(
         text.find("newer").unwrap() < text.find("alpha-agent").unwrap()
-            && text.find("alpha-agent").unwrap() < text.find("BETA-SPACE").unwrap()
+            && text.find("alpha-agent").unwrap() < text.find("beta-space").unwrap()
     );
 }
 
@@ -2142,7 +2142,7 @@ fn notebook_aligns_renamed_agent_task_and_colored_workspace_in_terminal_cells() 
             assert!(buf[(name_x, y)].modifier.contains(Modifier::BOLD));
             // Grouped rows drop the workspace line; the group header names it.
             let header = shell.hits.tree_rows.iter().find(|(_,id)| matches!(&id.target, ClientNavigatorTarget::Workspace{workspace_id,..} if workspace_id == "ws_1")).unwrap().0;
-            let ws = cell_symbol_position(&frame, header, &workspace.to_uppercase());
+            let ws = cell_symbol_position(&frame, header, workspace);
             assert!(buf[ws].modifier.contains(Modifier::BOLD));
             assert_ne!(buf[ws].fg, buf[(name_x, y + 1)].fg);
             assert_ne!(buf[ws].fg, ratatui::style::Color::Reset);
@@ -2159,8 +2159,8 @@ fn management_tree_uses_sidebar_workspace_colors_for_labels_and_branches() {
         let sidebar = s.compose(120, 40).unwrap();
         let body = s.hits.workspace_body;
         let sidebar_buf = sidebar.to_ratatui_buffer().unwrap();
-        let alpha_ink = sidebar_buf[cell_symbol_position(&sidebar, body, "ALPHA-SPACE")].fg;
-        let beta_ink = sidebar_buf[cell_symbol_position(&sidebar, body, "BETA-SPACE")].fg;
+        let alpha_ink = sidebar_buf[cell_symbol_position(&sidebar, body, "alpha-space")].fg;
+        let beta_ink = sidebar_buf[cell_symbol_position(&sidebar, body, "beta-space")].fg;
         assert_ne!(alpha_ink, beta_ink);
         preview_tree(&mut s, 0);
         // Select the empty workspace, leaving both populated branches normal.
@@ -2172,7 +2172,7 @@ fn management_tree_uses_sidebar_workspace_colors_for_labels_and_branches() {
             ("alpha-space", "alpha-agent", alpha_ink),
             ("beta-space", "review-beta", beta_ink),
         ] {
-            let ws = cell_symbol_position(&frame, body, &workspace.to_uppercase());
+            let ws = cell_symbol_position(&frame, body, workspace);
             let name = cell_symbol_position(&frame, body, agent);
             // Focus backgrounds may adjust the hue for contrast. The unfocused
             // beta workspace should match the same normal sidebar ink exactly.
@@ -2195,7 +2195,7 @@ fn management_tree_uses_sidebar_workspace_colors_for_labels_and_branches() {
         s.tree.dirty = true;
         let folded = s.compose(120, 40).unwrap();
         let buf = folded.to_ratatui_buffer().unwrap();
-        assert_eq!(buf[cell_symbol_position(&folded, body, "BETA-SPACE")].fg, beta_ink);
+        assert_eq!(buf[cell_symbol_position(&folded, body, "beta-space")].fg, beta_ink);
     }
 }
 
@@ -2229,13 +2229,13 @@ fn workspace_colors_qualify_endpoints_and_color_disclosure_and_continuation() {
     s.sidebar_width = 40;
     let sidebar = s.compose(120, 40).unwrap();
     let expected_ink = sidebar.to_ratatui_buffer().unwrap()[cell_symbol_position(
-        &sidebar, s.hits.workspace_body, "ALPHA-SPACE")].fg;
+        &sidebar, s.hits.workspace_body, "alpha-space")].fg;
     preview_tree(&mut s, 0);
     s.tree.selected = Some(s.tree.rows.iter().find(|r| r.label == "empty-space").unwrap().id.clone());
     let frame = s.compose(120, 40).unwrap();
     let buf = frame.to_ratatui_buffer().unwrap();
     let body = s.hits.workspace_body;
-    let ws = cell_symbol_position(&frame, body, "ALPHA-SPACE");
+    let ws = cell_symbol_position(&frame, body, "alpha-space");
     let disclosure = (body.x..ws.0).find(|&x| buf[(x, ws.1)].symbol() == "\u{f07c}").unwrap();
     assert_eq!(buf[(disclosure, ws.1)].fg, buf[ws].fg);
     let focus_area = Rect::new(body.x, 0, body.width, body.y);
@@ -2271,7 +2271,7 @@ fn notebook_palette_filters_only_the_roster_and_never_redirects_input() {
             matches!(input.requests.as_slice(), [ClientMessage::ClientShellPaneInput{pane_id,..}] if pane_id=="pane_1")
         );
         s.handle_input_bytes(b"\x02w");
-        assert_eq!(show_tree(&mut s, 120, 30).contains("BETA-SPACE"), beta);
+        assert_eq!(show_tree(&mut s, 120, 30).contains("beta-space"), beta);
         s.handle_input_bytes(b"\x1b");
         show_tree(&mut s, 120, 30);
     }
@@ -2383,7 +2383,7 @@ fn notebook_review_scoped_folded_parent_reports_only_linked_workspace_agents() {
     let text = show_tree(&mut s, 120, 40);
     assert!(
         text.lines()
-            .any(|line| line.contains("ALPHA-SPACE") && line.contains("1·working")),
+            .any(|line| line.contains("alpha-space") && line.contains("1·working")),
         "{text}"
     );
     assert!(!text.contains("2·blocked") && !text.contains("alpha-agent"));
@@ -2404,7 +2404,7 @@ fn notebook_review_narrow_entries_keep_task_and_workspace_under_the_name() {
     assert_eq!(buf[(x, row.y + 1)].symbol(), "c");
     // The workspace is named once, by the group header directly above.
     let header = (row.x..row.right()).map(|x| buf[(x, row.y - 1)].symbol()).collect::<String>();
-    assert!(header.contains("ALPHA"), "{header}");
+    assert!(header.contains("alpha"), "{header}");
 }
 
 #[test]

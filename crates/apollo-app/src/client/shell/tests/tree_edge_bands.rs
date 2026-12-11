@@ -67,7 +67,7 @@ fn edge_bands_plain_terminals_have_two_lines_in_both_views() {
             terminal.y + 1
         );
         let header = header_above(&shell, terminal);
-        cell_symbol_position(&frame, header, "ALPHA-SPACE");
+        cell_symbol_position(&frame, header, "alpha-space");
         assert_eq!(
             shell.hits.tree_rows.iter().filter(|(_, id)| {
                 matches!(&id.target, ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_1")
@@ -110,7 +110,7 @@ fn edge_bands_native_name_is_not_a_terminal_title_or_alias_in_either_view() {
             assert_eq!(row.height, 2);
             assert_eq!(cell_symbol_position(&frame, row, "alpha-agent").1, row.y);
             assert_eq!(cell_symbol_position(&frame, row, expected).1, row.y + 1);
-            cell_symbol_position(&frame, header_above(&shell, row), "ALPHA-SPACE");
+            cell_symbol_position(&frame, header_above(&shell, row), "alpha-space");
             let text = sidebar_only(&frame_rows(&frame).join("\n"), row);
             assert!(
                 native.is_none() || !text.contains("checking tests"),
@@ -337,7 +337,7 @@ fn edge_bands_terminal_command_facts_keep_running_last_and_unavailable_distinct(
             assert_eq!(row.height, 2);
             assert_eq!(cell_symbol_position(&frame, row, status).1, row.y);
             assert_eq!(cell_symbol_position(&frame, row, detail).1, row.y + 1);
-            cell_symbol_position(&frame, header_above(&shell, row), "ALPHA-SPACE");
+            cell_symbol_position(&frame, header_above(&shell, row), "alpha-space");
             if let Some(age) = age {
                 assert_eq!(cell_symbol_position(&frame, row, age).1, row.y + 1);
             } else {
@@ -407,7 +407,7 @@ fn edge_bands_workspace_strip_is_continuous_in_both_views_and_not_a_focus_marker
             "┃",
             "workspace edge has a separate column from preview/input markers"
         );
-        let name = cell_symbol_position(&frame, header, "ALPHA-SPACE");
+        let name = cell_symbol_position(&frame, header, "alpha-space");
         assert_eq!(
             edge.fg, buffer[name].fg,
             "edge uses its workspace's ink adjusted for the same row background"

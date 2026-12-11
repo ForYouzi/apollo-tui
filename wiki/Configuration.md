@@ -27,7 +27,7 @@ bold = true
 
 `tab_style` holds four tables, `active` `inactive` `activity` `bell`, and the pill types are `session` `prefix` `datetime` `text` `zoom`.
 
-The expanded Apollo sidebar defaults to 56 columns (resize bounds: 18–64). Set `sidebar_width`, `sidebar_min_width`, and `sidebar_max_width` under `[ui]` to override these. A saved manual width still takes precedence; `prefix+Ctrl+Home` resets it to your configured width.
+The expanded Apollo sidebar defaults to 40 columns (resize bounds: 18–64). Set `sidebar_width`, `sidebar_min_width`, and `sidebar_max_width` under `[ui]` to override these. A saved manual width still takes precedence; `prefix+Ctrl+Home` resets it to your configured width.
 
 Fresh installs use the portable dot-configs setup: Ctrl+Q prefix, Gruvbox colors, bottom tabs, no outer pane borders or gaps, and a collapsed hidden sidebar. Existing settings override these defaults, including partial configs. `apollo --default-config` prints the shipped setup without changing your file. The palette is `prefix+p`, agent rename is `prefix+a`, agents use `prefix+Up/Down`, and tabs use `prefix+Left/Right`.
 
@@ -105,4 +105,4 @@ Unset colours keep the stock look.
 
 ## Reference config
 
-[crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) records the portable dot-configs settings used for Apollo's shipped defaults and as the base for README screenshots. It includes the custom palette, keybindings, and `[apollo.ui]` tables. Tests compare it with startup and reload defaults. The capture script sets `sidebar_width = 40` for the narrow-layout gallery; the built-in default is 56 columns. It also uses a fixed `apollo` label instead of the host name and disables managed SSH config inside the disposable demo.
+[crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) records the portable dot-configs settings used for Apollo's shipped defaults and as the base for README screenshots. It includes the custom palette, keybindings, and `[apollo.ui]` tables. Tests compare it with startup and reload defaults. The capture script sets `sidebar_width = 40` for the gallery; the built-in default is 40 columns. Captures use a safe icon-only copy of current appearance settings and Rec Mono St.Helens. The script does not read live configuration. It also uses a fixed `apollo` label instead of the host name and disables managed SSH config inside the disposable demo.
