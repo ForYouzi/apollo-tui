@@ -600,14 +600,6 @@ impl TreeView<'_> {
             y = y.saturating_add(rect.height);
             let gap = gaps.get(i).copied().unwrap_or(0).min(body.bottom().saturating_sub(y));
             if gap > 0 && i + 1 < *scroll + metrics.viewport_rows {
-                let ink = if index {
-                    tree.roster.rows[i].pane().map(|pane| pane.ink)
-                } else {
-                    tree.rows[i].workspace_ink
-                };
-                if let Some(ink) = ink {
-                    draw_workspace_edge(buffer, Rect::new(body.x, y, rect.width, gap), tree.highlights.normal, ink);
-                }
                 y = y.saturating_add(gap);
             }
             let row = if index {
@@ -785,8 +777,8 @@ impl TreeView<'_> {
                     } else {
                         x
                     };
-                    let name = row.label.to_uppercase();
-                    let name_width = display_width(&name);
+                    let name = row.label.as_str();
+                    let name_width = display_width(name);
                     let available = right.saturating_sub(x);
                     let mut end = right;
                     let (count, status) = tree
@@ -822,7 +814,7 @@ impl TreeView<'_> {
                         x,
                         rect.y,
                         end,
-                        &name,
+                        name,
                         name_width,
                         workspace_style.add_modifier(Modifier::BOLD),
                     );

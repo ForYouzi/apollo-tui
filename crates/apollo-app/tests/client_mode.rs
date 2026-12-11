@@ -477,8 +477,8 @@ fn client_sees_headless_startup_config_diagnostic() {
     wait_for_socket(&api_socket, Duration::from_secs(10));
     wait_for_socket(&client_socket, Duration::from_secs(10));
 
-    // Apollo's default right sidebar is 56 columns wide; use 136 columns so the
-    // full diagnostic banner fits in the pane status area without truncation.
+    // Leave room for the default right sidebar and the full diagnostic banner
+    // in the pane status area without truncation.
     let client = spawn_client_process_with_size_args_and_env(
         &config_home,
         &runtime_dir,

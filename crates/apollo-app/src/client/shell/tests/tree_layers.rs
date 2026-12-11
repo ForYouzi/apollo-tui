@@ -3,7 +3,7 @@ use crate::client::shell::render::sidebar::SidebarIcons;
 use ratatui::style::Color;
 
 #[test]
-fn sidebar_default_width_is_56_without_overrides_and_still_clamps_on_small_screens() {
+fn sidebar_default_width_is_40_without_overrides_and_still_clamps_on_small_screens() {
     if !crate::brand::IS_APOLLO {
         return;
     }
@@ -12,47 +12,15 @@ fn sidebar_default_width_is_56_without_overrides_and_still_clamps_on_small_scree
     shell.set_snapshot(Box::new(snapshot()));
     shell.sidebar_collapsed = false;
     shell.compose(160, 40).unwrap();
-    assert_eq!(shell.sidebar_width, 56);
-    assert_eq!(shell.layout(160, 40).sidebar.width, 56);
+    assert_eq!(shell.sidebar_width, 40);
+    assert_eq!(shell.layout(160, 40).sidebar.width, 40);
     assert_eq!(shell.config.sidebar_max_width, 64);
     let narrow = shell.layout(30, 20);
     assert!(narrow.sidebar.width < 30);
 }
 
 #[test]
-fn grouped_item_gap_separates_blocks_without_a_third_detail_line_or_hit() {
-    for management in [false, true] {
-        let mut shell = populated_tree_shell();
-        let mut snap = shell.snapshot.clone().unwrap();
-        snap.agents.push(agent("builder", AgentStatus::Working, 9));
-        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
-        if management {
-            preview_tree(&mut shell, 0);
-        }
-        let frame = shell.compose(120, 40).unwrap();
-        let buffer = frame.to_ratatui_buffer().unwrap();
-        let mut items = [item_row(&shell, "alpha-child").unwrap(), item_row(&shell, "pane_1").unwrap()];
-        items.sort_by_key(|r| r.y);
-        let [first, second] = items;
-        assert_eq!((first.height, second.height), (2, 2));
-        assert_eq!(second.y, first.bottom() + 1, "management={management}");
-        let gap_y = first.bottom();
-        assert_eq!(buffer[(first.x, gap_y)].symbol(), "┃");
-        // alpha-child is unfocused; its normal edge is also the gap's edge.
-        let normal = item_row(&shell, "alpha-child").unwrap();
-        assert_eq!(buffer[(first.x, gap_y)].fg, buffer[(normal.x, normal.y)].fg);
-        for x in first.x..first.right() {
-            assert_eq!(buffer[(x, gap_y)].bg, shell.config.palette.sidebar_bg);
-        }
-        for x in first.x + 1..first.right() {
-            assert_eq!(buffer[(x, gap_y)].symbol(), " ", "gap contains detail or inner edge");
-        }
-        assert!(shell.hits.tree_rows.iter().all(|(r, _)| !(r.y <= gap_y && gap_y < r.bottom())));
-    }
-}
-
-#[test]
-fn grouped_item_gaps_keep_reveal_and_footer_bounds_in_short_views() {
+fn compact_grouped_items_keep_reveal_and_footer_bounds_in_short_views() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
         let mut snap = shell.snapshot.clone().unwrap();
@@ -68,7 +36,7 @@ fn grouped_item_gaps_keep_reveal_and_footer_bounds_in_short_views() {
         assert!(item_row(&shell, "gap-14").is_none());
         shell.reveal_endpoint_agent(&ClientEndpointId::Local, "gap-14", shell.hits.agent_body.height);
         shell.compose(120, 12).unwrap();
-        let target = item_row(&shell, "gap-14").expect("gap-aware reveal reaches last item");
+        let target = item_row(&shell, "gap-14").expect("compact reveal reaches last item");
         assert_eq!(target.height, 2);
         // Exercise both existing reveal paths, not only reveal_endpoint_agent.
         shell.workspace_scroll = 0;
@@ -106,34 +74,7 @@ fn grouped_item_gaps_keep_reveal_and_footer_bounds_in_short_views() {
 }
 
 #[test]
-fn grouped_item_gap_is_not_drawn_after_the_last_visible_item() {
-    for management in [false, true] {
-        let mut shell = populated_tree_shell();
-        let mut snap = shell.snapshot.clone().unwrap();
-        snap.agents.push(agent("builder", AgentStatus::Working, 9));
-        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
-        if management { preview_tree(&mut shell, 0); }
-        let mut checked = false;
-        for height in 7..24 {
-            shell.workspace_scroll = 0;
-            shell.reveal_navigation_workspace = false;
-            let buf = shell.compose(120, height).unwrap().to_ratatui_buffer().unwrap();
-            let body = shell.hits.workspace_body;
-            let Some(metrics) = shell.hits.workspace_scroll_metrics else { continue };
-            let end = shell.workspace_scroll + metrics.viewport_rows;
-            if end == 0 || shell.tree.view_gaps(!management)[end - 1] == 0 { continue; }
-            let bottom = shell.hits.tree_rows.iter().map(|(r, _)| r.bottom()).max().unwrap();
-            if bottom < body.bottom() {
-                checked = true;
-                assert_eq!(buf[(body.x, bottom)].symbol(), " ", "dangling edge: management={management}, height={height}");
-            }
-        }
-        assert!(checked, "fixture must exercise clipped siblings in both views");
-    }
-}
-
-#[test]
-fn grouped_item_gaps_follow_sorted_siblings_not_section_or_endpoint_boundaries() {
+fn section_gap_preserves_sorting_and_endpoint_boundaries() {
     use crate::protocol::endpoint::{EndpointSnapshot, SessionFacts};
     use crate::client::shell::tree::RosterEntry;
     for custom in [false, true] {
@@ -171,7 +112,7 @@ fn grouped_item_gaps_follow_sorted_siblings_not_section_or_endpoint_boundaries()
             if let RosterEntry::Agent(pane, ..) = row {
                 if pane.id.target.endpoint().is_local() {
                     if let ClientNavigatorTarget::Pane { pane_id, .. } = &pane.id.target {
-                        local_agents.push((pane_id.as_str(), gap));
+                        local_agents.push(pane_id.as_str());
                     }
                 }
             }
@@ -179,41 +120,147 @@ fn grouped_item_gaps_follow_sorted_siblings_not_section_or_endpoint_boundaries()
             saw_terminals |= matches!(row, RosterEntry::Terminals);
             let siblings = row.pane().zip(roster.rows.get(i + 1).and_then(RosterEntry::pane));
             if let Some((a, b)) = siblings {
-                assert_eq!(gap, u16::from(a.workspace == b.workspace));
+                assert_eq!(gap, 0);
                 if a.workspace == b.workspace {
                     let a = shell.hits.tree_rows.iter().find(|(_, id)| id == &a.id).unwrap().0;
                     let b = shell.hits.tree_rows.iter().find(|(_, id)| id == &b.id).unwrap().0;
-                    assert_eq!(b.y, a.bottom() + 1);
+                    assert_eq!(b.y, a.bottom());
                 }
             } else {
-                assert_eq!(gap, 0, "no gap beside headers, sections or detached agents");
+                assert_eq!(gap, u16::from(matches!(roster.rows.get(i + 1), Some(RosterEntry::Terminals))), "only a section gap before Terminals");
             }
         }
         assert!(saw_detached && saw_terminals);
         let expected = if custom {
-            vec![("pane_2", 0), ("alpha-child", 1), ("pane_1", 0)]
+            vec!["pane_2", "alpha-child", "pane_1"]
         } else {
-            vec![("alpha-child", 1), ("pane_1", 0), ("pane_2", 0)]
+            vec!["alpha-child", "pane_1", "pane_2"]
         };
         assert_eq!(local_agents, expected, "custom={custom}");
         preview_tree(&mut shell, 0);
         shell.compose(120, 100).unwrap();
-        for (i, row) in shell.tree.rows.iter().enumerate() {
-            let gap = shell.tree.view_gaps(false)[i];
-            let scope = |target: &ClientNavigatorTarget| match target {
-                ClientNavigatorTarget::Pane { endpoint_id, pane_id } => {
-                    let workspace = match pane_id.as_str() {
-                        "pane_1" | "alpha-child" | "plain-two" => "ws_1",
-                        "pane_2" => "ws_2",
-                        "pane_3" => "ws_3",
-                        _ => return None, // Detached agents are not grouped items.
-                    };
-                    Some((endpoint_id.clone(), workspace))
-                }
-                _ => None,
-            };
-            let siblings = scope(&row.id.target).zip(shell.tree.rows.get(i + 1).and_then(|r| scope(&r.id.target)));
-            assert_eq!(gap, u16::from(siblings.is_some_and(|(a, b)| a == b)));
+        assert!(shell.tree.view_gaps(false).iter().all(|gap| *gap == 0));
+    }
+}
+
+#[test]
+fn v024_grouped_agents_and_terminals_are_adjacent_in_both_views() {
+    for management in [false, true] {
+        let mut shell = populated_tree_shell();
+        let mut snap = shell.snapshot.clone().unwrap();
+        snap.agents.push(agent("builder", AgentStatus::Working, 9));
+        for id in ["plain-a", "plain-b"] {
+            let mut pane = snap.panes[0].clone();
+            pane.pane_id = id.into();
+            pane.focused = false;
+            snap.panes.push(pane);
+        }
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        if management { preview_tree(&mut shell, 0); }
+        shell.compose(120, 60).unwrap();
+        for pair in [["alpha-child", "pane_1"], ["plain-a", "plain-b"]] {
+            let mut rects = pair.map(|id| item_row(&shell, id).unwrap());
+            rects.sort_by_key(|r| r.y);
+            assert_eq!(rects[1].y, rects[0].bottom(), "management={management}, pair={pair:?}");
+            assert_eq!((rects[0].height, rects[1].height), (2, 2));
+        }
+    }
+}
+
+#[test]
+fn v024_terminals_has_one_blank_noninteractive_row_above() {
+    for empty_agents in [false, true] {
+        for folded in [false, true] {
+            let mut shell = populated_tree_shell();
+            if empty_agents {
+                let mut snap = shell.snapshot.clone().unwrap();
+                snap.agents.clear();
+                shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+            }
+            shell.compose(120, 60).unwrap();
+            if folded {
+                let toggle = workspace_toggle(&shell, "ws_1");
+                press(&mut shell, toggle.x, toggle.y);
+            }
+            let frame = shell.compose(120, 60).unwrap();
+            let body = shell.hits.workspace_body;
+            let (_, heading) = cell_symbol_position(&frame, body, "Terminals");
+            let buffer = frame.to_ratatui_buffer().unwrap();
+            let blank = heading - 1;
+            let line = |y| (body.x..body.right()).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+            assert!(line(blank).trim().is_empty(), "empty={empty_agents}, folded={folded}: {}", line(blank));
+            assert!(!line(blank - 1).trim().is_empty(), "exactly one blank");
+            assert!(!line(heading + 1).trim().is_empty(), "no blank below heading");
+            for x in body.x..body.right() { assert_eq!(buffer[(x, blank)].bg, shell.config.palette.sidebar_bg); }
+            assert!(shell.hits.tree_rows.iter().all(|(r, _)| blank < r.y || blank >= r.bottom()));
+            assert!(shell.hits.tree_toggles.iter().all(|(r, _)| blank < r.y || blank >= r.bottom()));
+            assert!(press(&mut shell, body.x + 5, blank).requests.is_empty());
+        }
+    }
+}
+
+#[test]
+fn v024_section_separator_scrolls_off_and_terminal_reveal_crosses_it() {
+    use crate::client::shell::tree::RosterEntry;
+    let mut shell = populated_tree_shell();
+    let mut snap = shell.snapshot.clone().unwrap();
+    for i in 0..15 {
+        let mut pane = snap.panes[0].clone();
+        pane.pane_id = format!("plain-{i}");
+        pane.focused = false;
+        snap.panes.push(pane);
+    }
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    shell.compose(120, 12).unwrap();
+    let heading_index = shell.tree.roster.rows.iter().position(|row| matches!(row, RosterEntry::Terminals)).unwrap();
+    shell.workspace_scroll = heading_index;
+    shell.reveal_navigation_workspace = false;
+    let frame = shell.compose(120, 12).unwrap();
+    let body = shell.hits.workspace_body;
+    assert_eq!(shell.workspace_scroll, heading_index);
+    assert_eq!(cell_symbol_position(&frame, body, "Terminals").1, body.y);
+    shell.workspace_scroll = 0;
+    shell.compose(120, 12).unwrap();
+    assert!(item_row(&shell, "plain-14").is_none());
+    shell.reveal_endpoint_agent(&ClientEndpointId::Local, "plain-14", body.height);
+    shell.compose(120, 12).unwrap();
+    let rect = item_row(&shell, "plain-14").expect("terminal below section separator is revealed");
+    assert_eq!(rect.height, 2);
+    assert_eq!(rect.intersection(shell.hits.workspace_body), rect);
+}
+
+#[test]
+fn v024_width_defaults_to_40_and_preserves_explicit_reload_widths() {
+    if !crate::brand::IS_APOLLO { return; }
+    for (input, expected) in [("", 40), ("[ui]\nsidebar_width=56\n", 56), ("[ui]\nsidebar_width=28\n", 28)] {
+        let config = crate::config::config_with_apollo_for_test(input);
+        assert_eq!(config.ui.sidebar_width, expected);
+        let mut shell_config = ClientShellConfig::from_config_for(&config, true);
+        assert_eq!(shell_config.sidebar_width, expected);
+        shell_config.apply_live_config(&config, &[], &[]);
+        assert_eq!(shell_config.sidebar_width, expected);
+    }
+}
+
+#[test]
+fn v024_workspace_headers_preserve_real_case_and_unicode() {
+    for management in [false, true] {
+        for label in ["Apollo-Tui", "straße-项目", "ALREADY-UPPER"] {
+            let mut shell = populated_tree_shell();
+            let mut snap = shell.snapshot.clone().unwrap();
+            snap.workspaces[0].label = label.into();
+            shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+            if management { preview_tree(&mut shell, 0); }
+            let frame = shell.compose(120, 40).unwrap();
+            let rect = workspace_header(&shell, "ws_1");
+            let buffer = frame.to_ratatui_buffer().unwrap();
+            let mut x = rect.x + 4;
+            for ch in label.chars() {
+                assert_eq!(buffer[(x, rect.y)].symbol(), ch.to_string());
+                assert!(buffer[(x, rect.y)].modifier.contains(Modifier::BOLD));
+                x += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
+            }
+            assert_eq!(shell.snapshot.as_ref().unwrap().workspaces[0].label, label);
         }
     }
 }
@@ -281,7 +328,7 @@ fn workspace_toggle(shell: &ClientShellState, workspace: &str) -> Rect {
 }
 
 #[test]
-fn tree_layers_workspace_header_has_heavy_edge_folder_and_upper_case_name() {
+fn tree_layers_workspace_header_has_heavy_edge_folder_and_real_name() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
         if management {
@@ -294,7 +341,7 @@ fn tree_layers_workspace_header_has_heavy_edge_folder_and_upper_case_name() {
         assert_eq!(edge.symbol(), "┃", "management={management}");
         assert_eq!(buf[(header.x + 2, header.y)].symbol(), OPEN);
         assert_eq!(buf[(header.x + 3, header.y)].symbol(), " ");
-        let name = cell_symbol_position(&frame, header, "ALPHA-SPACE");
+        let name = cell_symbol_position(&frame, header, "alpha-space");
         assert_eq!(name, (header.x + 4, header.y), "management={management}");
         assert!(buf[name].modifier.contains(Modifier::BOLD));
         assert_eq!(
@@ -305,7 +352,7 @@ fn tree_layers_workspace_header_has_heavy_edge_folder_and_upper_case_name() {
             .map(|x| buf[(x, header.y)].symbol())
             .collect::<String>();
         assert!(
-            !row.contains("alpha-space") && !row.contains('▾') && !row.contains('▸'),
+            !row.contains("ALPHA-SPACE") && !row.contains('▾') && !row.contains('▸'),
             "{row}"
         );
     }
@@ -380,7 +427,7 @@ fn tree_layers_text_folder_override_measures_its_width_for_hit_and_name() {
     let header = workspace_header(&shell, "ws_1");
     let frame = shell.compose(120, 40).unwrap();
     assert_eq!(
-        cell_symbol_position(&frame, header, "[-] ALPHA-SPACE"),
+        cell_symbol_position(&frame, header, "[-] alpha-space"),
         (header.x + 2, header.y)
     );
     show_tree(&mut shell, 120, 40);
@@ -394,7 +441,7 @@ fn tree_layers_text_folder_override_measures_its_width_for_hit_and_name() {
     let frame = shell.compose(120, 40).unwrap();
     let header = workspace_header(&shell, "ws_1");
     assert_eq!(
-        cell_symbol_position(&frame, header, "[+] ALPHA-SPACE"),
+        cell_symbol_position(&frame, header, "[+] alpha-space"),
         (header.x + 2, header.y)
     );
     let text = sidebar_only(&frame_rows(&frame).join("\n"), shell.hits.workspace_body);
@@ -410,7 +457,7 @@ fn tree_layers_empty_folder_override_draws_nothing_and_has_no_mouse_toggle() {
     let frame = shell.compose(120, 40).unwrap();
     let header = workspace_header(&shell, "ws_1");
     assert_eq!(
-        cell_symbol_position(&frame, header, "ALPHA-SPACE"),
+        cell_symbol_position(&frame, header, "alpha-space"),
         (header.x + 2, header.y)
     );
     assert!(!shell.hits.tree_toggles.iter().any(|(_, id)| {
@@ -441,7 +488,7 @@ fn tree_layers_workspace_without_items_keeps_a_folder_but_no_fold_target() {
             (header.x + 2, header.y),
             "{glyph}"
         );
-        assert!(cell_symbol_position(&frame, header, "BARE-SPACE").0 > header.x + 2);
+        assert!(cell_symbol_position(&frame, header, "bare-space").0 > header.x + 2);
         assert!(!shell.hits.tree_toggles.iter().any(|(_, id)| {
             matches!(&id.target, ClientNavigatorTarget::Workspace { workspace_id, .. } if workspace_id == "ws_4")
         }));
@@ -537,11 +584,11 @@ fn tree_layers_collapsed_worktree_group_hides_unfocused_linked_child_items_in_bo
         let frame = shell.compose(120, 40).unwrap();
         let text = sidebar_only(&frame_rows(&frame).join("\n"), shell.hits.workspace_body);
         assert!(
-            text.contains("ALPHA-SPACE"),
+            text.contains("alpha-space"),
             "folded parent header stays visible, management={management}: {text}"
         );
         assert!(
-            !text.contains("BETA-SPACE"),
+            !text.contains("beta-space"),
             "unfocused linked child header stays hidden, management={management}: {text}"
         );
         assert!(

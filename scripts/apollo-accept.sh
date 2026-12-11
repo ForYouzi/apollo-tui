@@ -569,10 +569,9 @@ fi
 # fixture labels in the right sidebar, not in the tab or pane.
 reorder_frame_matches() {
     (set -o pipefail; cap reorder | LC_ALL=C awk -F '│' -v want="$1" '
-        BEGIN { want = toupper(want) }
         NF > 1 {
             if (!body) { if ($NF ~ /^ workspaces/) body = 1; next }
-            if ($NF ~ /(|) ORDER-[AB]/ && match($NF, /ORDER-[AB]/)) {
+            if ($NF ~ /(|) order-[AB]/ && match($NF, /order-[AB]/)) {
                 seen = seen (seen ? "," : "") substr($NF, RSTART, RLENGTH)
             }
         }
@@ -683,7 +682,7 @@ import json,sys
 a=json.load(sys.stdin)["result"]["agent"]
 sys.exit((a["pane_id"],a.get("name"),a["focused"]) != (sys.argv[1],sys.argv[2] or None,False))' "$child" "$name") || return 1
             if [ -n "$name" ]; then
-                tm send-keys -t "$SESSION:tree" C-q w && wait_for tree '│┃>.*TREE-ALPHA' 5 &&
+                tm send-keys -t "$SESSION:tree" C-q w && wait_for tree '│┃>.*tree-alpha' 5 &&
                     tm send-keys -t "$SESSION:tree" Down && wait_for tree "│┃>.* $label +! blocked" 5 || return 1
             fi
         done
@@ -693,8 +692,8 @@ sys.exit((a["pane_id"],a.get("name"),a["focused"]) != (sys.argv[1],sys.argv[2] o
 
 check_tree_close_preview() {
     local kind=$1 run=$2 workspace=$3 other=$4 deadline
-    tm send-keys -t "$SESSION:tree" C-q w && wait_for tree '│┃>.*TREE-ALPHA' 5 &&
-        tm send-keys -t "$SESSION:tree" Down Down Down && wait_for tree '│┃>.*BETA-EDITED' 5 &&
+    tm send-keys -t "$SESSION:tree" C-q w && wait_for tree '│┃>.*tree-alpha' 5 &&
+        tm send-keys -t "$SESSION:tree" Down Down Down && wait_for tree '│┃>.*beta-edited' 5 &&
         tm send-keys -t "$SESSION:tree" D && wait_for tree 'Close workspace[?]' 5 || return 1
     if ! wait_for tree 'beta-edited — 1 pane' 3; then
         tm send-keys -t "$SESSION:tree" Escape
@@ -733,20 +732,20 @@ check_workspace_tree() {
     if ! wait_for tree 'ink-agent' 10; then
         not_ok tree "$kind: agent did not appear in sidebar index"; close_window tree; return
     fi
-    tm send-keys -t "$SESSION:tree" C-q w; wait_for tree '│┃>.*TREE-ALPHA' 5 || { not_ok tree "$kind: no presented workspace preview"; close_window tree; return; }
-    if ! wait_for tree 'TREE-BETA' 10 || ! (set -o pipefail; cap tree | awk -F '│' '
+    tm send-keys -t "$SESSION:tree" C-q w; wait_for tree '│┃>.*tree-alpha' 5 || { not_ok tree "$kind: no presented workspace preview"; close_window tree; return; }
+    if ! wait_for tree 'tree-beta' 10 || ! (set -o pipefail; cap tree | awk -F '│' '
         NF>1 {
             s=$NF
             if (!body) { if (s ~ /^ workspaces/) body=1; next }
-            if (!a && index(s,"TREE-ALPHA")) a=NR
-            if (!b && index(s,"TREE-BETA")) b=NR
+            if (!a && index(s,"tree-alpha")) a=NR
+            if (!b && index(s,"tree-beta")) b=NR
             if (!c && index(s,"ink-agent")) c=NR
         }
         END {exit !(a && a<c && c<b)}'); then
         not_ok tree "$kind: agent not between its workspace and the next workspace"; close_window tree; return
     fi
     tm send-keys -t "$SESSION:tree" Left
-    if ! wait_for tree 'TREE-ALPHA.*1·blocked' 5 || grep -q 'ink-agent' <<<"$(cap tree)"; then
+    if ! wait_for tree 'tree-alpha.*1·blocked' 5 || grep -q 'ink-agent' <<<"$(cap tree)"; then
         not_ok tree "$kind: folding did not hide the agent and preserve its urgency"; close_window tree; return
     fi
     tm send-keys -t "$SESSION:tree" Right; wait_for tree 'ink-agent.*blocked' 5 || { not_ok tree "$kind: agent not restored after unfold"; close_window tree; return; }
@@ -755,7 +754,7 @@ check_workspace_tree() {
         not_ok rename "$kind: selected agent rename did not meet the server and client checks"; close_window tree-observer; close_window tree; return
     fi
     if [ "$kind" = local ]; then close_window tree-observer; agent_label=pi; else agent_label=ink-agent; fi
-    tm send-keys -t "$SESSION:tree" C-q w; wait_for tree '│┃>.*TREE-ALPHA' 5 || { not_ok tree "$kind: selector did not reopen after rename"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" C-q w; wait_for tree '│┃>.*tree-alpha' 5 || { not_ok tree "$kind: selector did not reopen after rename"; close_window tree; return; }
     tm send-keys -t "$SESSION:tree" Down; wait_for tree "│┃>.* $agent_label +! blocked" 5 || { not_ok tree "$kind: child was not reselected after rename"; close_window tree; return; }
     tm send-keys -t "$SESSION:tree" Enter
     if round_trip tree "$marker" >/dev/null && "$run" "$APOLLO" pane wait-output "$child" --source visible --regex "(?m)^${marker}[ \t]*\r?$" --timeout 5000 >/dev/null; then
@@ -763,9 +762,9 @@ check_workspace_tree() {
     else
         not_ok tree "$kind: input did not reach the selected child"; close_window tree; return
     fi
-    tm send-keys -t "$SESSION:tree" C-q w; wait_for tree '│┃>.*TREE-ALPHA' 5 || { not_ok tree "$kind: selector did not reopen"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" C-q w; wait_for tree '│┃>.*tree-alpha' 5 || { not_ok tree "$kind: selector did not reopen"; close_window tree; return; }
     # The expanded branch contains its agent and its plain terminal before beta.
-    tm send-keys -t "$SESSION:tree" Down Down Down; wait_for tree '│┃>.*TREE-BETA' 5 || { not_ok tree "$kind: could not preview other workspace"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" Down Down Down; wait_for tree '│┃>.*tree-beta' 5 || { not_ok tree "$kind: could not preview other workspace"; close_window tree; return; }
     tm send-keys -t "$SESSION:tree" r; wait_for tree 'esc cancel' 5 || { not_ok tree "$kind: previewed workspace rename prompt did not open"; close_window tree; return; }
     tm send-keys -t "$SESSION:tree" C-c; tm send-keys -t "$SESSION:tree" -l 'beta-edited'; tm send-keys -t "$SESSION:tree" Enter
     deadline=$(($(date +%s)+5))
@@ -879,7 +878,7 @@ assert any(a["pane_id"]==sys.argv[1] and a["agent_status"]=="blocked" for a in a
 print(len(agents))' "$fold_pane") || { not_ok machine 'server did not confirm the remote blocker'; return; }
     summary="$total agents · blocked"; [ "$total" -ne 1 ] || summary='1 agent · blocked'
     window fold "$APOLLO" || { not_ok machine 'federated window did not start'; return; }
-    if ! wait_for fold 'FOLD-CHILD' 30; then
+    if ! wait_for fold 'fold-child' 30; then
         not_ok machine "remote child missing: $(screen_tail fold)"; close_window fold; return
     fi
     # The current local pane is the last local row in this fixture. Down
@@ -893,7 +892,7 @@ print(len(agents))' "$fold_pane") || { not_ok machine 'server did not confirm th
         while :; do
             actual=$(set -o pipefail; cap fold | awk -F '│' 'NF>1 {
                 if ($NF ~ /▸ Demo online/) header="▸"; if ($NF ~ /▾ Demo online/) header="▾";
-                if (index($NF,"FOLD-CHILD")) child=1;
+                if (index($NF,"fold-child")) child=1;
             } / Go to / {nav=1} END {if (!nav && header) print header ":" (child+0)}') || actual='capture failed'
             [ "$actual" = "$want" ] && break
             if [ "$(date +%s)" -gt "$deadline" ]; then
@@ -940,6 +939,13 @@ if runs local && runs remote; then check_keyboard_machine_fold; fi
 
 check_sidebar_restart_persistence() {
     local ws_a ws_b pane_a pane_b before_json after_json
+    # The preceding recent-history check intentionally persists a remote selection.
+    # Reset only that fixture profile so this local restart test starts on Local.
+    if runs remote; then
+        apollo_env_run "$APOLLO" machine disable 0123456789abcdef0123456789abcdef >/dev/null || {
+            not_ok persist 'could not reset fixture endpoint selection'; return
+        }
+    fi
     ws_a=$(set -o pipefail; apollo_env_run "$APOLLO" workspace create --label persist-a --cwd "$T/work" --no-focus |
         "$PYTHON_BIN" -I -c 'import json,sys; d=json.load(sys.stdin)["result"]; print(d["workspace"]["workspace_id"], d["root_pane"]["pane_id"])') || { not_ok persist 'could not create persist-a workspace'; return; }
     pane_a=${ws_a#* }; ws_a=${ws_a%% *}
@@ -947,17 +953,17 @@ check_sidebar_restart_persistence() {
         "$PYTHON_BIN" -I -c 'import json,sys; d=json.load(sys.stdin)["result"]; print(d["workspace"]["workspace_id"], d["root_pane"]["pane_id"])') || { not_ok persist 'could not create persist-b workspace'; return; }
     pane_b=${ws_b#* }; ws_b=${ws_b%% *}
     window persist "$APOLLO" || { not_ok persist 'attach failed'; return; }
-    if ! wait_for persist 'PERSIST-A' 20 || ! wait_for persist 'PERSIST-B' 10; then
+    if ! wait_for persist 'persist-a' 20 || ! wait_for persist 'persist-b' 10; then
         not_ok persist "sidebar missing fixture workspaces: $(screen_tail persist)"; close_window persist; return
     fi
     tm send-keys -t "$SESSION:persist" C-q w
-    if ! wait_for persist '│┃>(|) PERSIST-B' 10; then
-        not_ok persist "could not select PERSIST-B: $(screen_tail persist)"; close_window persist; return
+    if ! wait_for persist '│┃>(|) persist-b' 10; then
+        not_ok persist "could not select persist-b: $(screen_tail persist)"; close_window persist; return
     fi
     tm send-keys -t "$SESSION:persist" Left
-    wait_for persist '│┃( |>) PERSIST-B' 5 || { not_ok persist 'PERSIST-B did not fold'; close_window persist; return; }
+    wait_for persist '│┃( |>) persist-b' 5 || { not_ok persist 'persist-b did not fold'; close_window persist; return; }
     tm send-keys -t "$SESSION:persist" Escape
-    wait_for persist '│┃( |>) PERSIST-B' 5 || { not_ok persist 'folded PERSIST-B did not show in everyday view'; close_window persist; return; }
+    wait_for persist '│┃( |>) persist-b' 5 || { not_ok persist 'folded persist-b did not show in everyday view'; close_window persist; return; }
     before_json=$("$PYTHON_BIN" -I - "$AE_STATE_HOME" "$ws_a" "$ws_b" "$pane_a" "$pane_b" <<'PYMEM'
 import json, pathlib, sys
 root, ws_a, ws_b, pane_a, pane_b = sys.argv[1:6]
@@ -995,7 +1001,7 @@ PYMEM
         not_ok persist 'companion server did not restart'; return
     fi
     window persist "$APOLLO" || { not_ok persist 'reattach after restart failed'; return; }
-    if ! wait_for persist 'PERSIST-A' 20 || ! wait_for persist '│┃( |>) PERSIST-B' 10; then
+    if ! wait_for persist 'persist-a' 20 || ! wait_for persist '│┃( |>) persist-b' 10; then
         not_ok persist "folded workspace did not restore after server restart: $(screen_tail persist)"
         close_window persist; return
     fi

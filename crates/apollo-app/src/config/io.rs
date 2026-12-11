@@ -2439,6 +2439,16 @@ fg = "nope"
     }
 
     #[test]
+    fn sidebar_width_default_and_explicit_values_survive_startup_and_reload() {
+        let default = if crate::brand::IS_APOLLO { 40 } else { 26 };
+        for (content, width) in [("", default), ("[ui]\nsidebar_width=56\n", 56), ("[ui]\nsidebar_width=40\n", 40)] {
+            for loaded in [startup_load(content), live_apollo(content).unwrap()] {
+                assert_eq!(loaded.config.ui.sidebar_width, width);
+            }
+        }
+    }
+
+    #[test]
     fn shipped_defaults_keep_partial_overrides_at_startup_and_reload() {
         let content = r##"
 onboarding = true

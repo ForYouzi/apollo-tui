@@ -52,11 +52,11 @@ class AcceptScriptGrepTest(unittest.TestCase):
         self.assertIn("scripts.test_apollo_accept", recipe)
 
     @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
-    def test_workspace_header_waits_match_uppercase_folder_rows(self) -> None:
+    def test_workspace_header_waits_match_real_case_folder_rows(self) -> None:
         text = ACCEPT.read_text(encoding="utf-8")
         samples = {
-            "no presented workspace preview": "│┃> TREE-ALPHA",
-            "could not preview other workspace": "│┃> TREE-BETA",
+            "no presented workspace preview": "│┃> tree-alpha",
+            "could not preview other workspace": "│┃> tree-beta",
             "child was not visibly selected": "│┃>┃ 󰏿 ink-agent ! blocked",
         }
         for message, row in samples.items():
@@ -72,7 +72,7 @@ class AcceptScriptGrepTest(unittest.TestCase):
     def test_reorder_frame_checks_folder_headers_without_changing_server_labels(self) -> None:
         text = ACCEPT.read_text(encoding="utf-8")
         function = re.search(r"(?ms)^reorder_frame_matches\(\) \{\n.*?^\}", text).group()
-        fixture = "│ workspaces grouped\n│┃  ORDER-A\n│┃ ┃ >_ shell\n│┃> ORDER-B\n"
+        fixture = "│ workspaces grouped\n│┃  order-A\n│┃ ┃ >_ shell\n│┃> order-B\n"
         script = 'cap() { printf "%s" "$FRAME"; }\n' + function + '\nreorder_frame_matches "$1"\n'
         cases = [(fixture, "order-A,order-B", 0), (fixture, "order-B,order-A", 1)]
         cases += [(fixture.replace("", glyph), "order-A,order-B", 1) for glyph in ("»", "▼")]
@@ -123,6 +123,26 @@ sleep() { exit 88; }
                     result = subprocess.run(["grep", "-Eq", "--", pattern], input=row + suffix + "\n",
                                             encoding="utf-8", env={**os.environ, "LC_ALL": "C"})
                     self.assertEqual(result.returncode, expected)
+
+    @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
+    def test_close_and_machine_waits_preserve_real_workspace_case(self) -> None:
+        text = ACCEPT.read_text(encoding="utf-8")
+        close = re.search(r"(?ms)^check_tree_close_preview\(\) \{\n.*?^\}", text).group()
+        fold = re.search(r"(?ms)^check_keyboard_machine_fold\(\) \{\n.*?^\}", text).group()
+        close_waits = re.findall(r"wait_for tree '([^']+)'", close)
+        fold_wait = re.search(r"if ! wait_for fold '([^']+)' 30", fold).group(1)
+        for pattern, row in [(close_waits[1], "│┃> beta-edited"), (fold_wait, "│┃  fold-child")]:
+            result = subprocess.run(["grep", "-Eq", pattern], input=row, text=True, env={**os.environ, "LC_ALL": "C"})
+            self.assertEqual(result.returncode, 0, pattern)
+        self.assertIn('index($NF,"fold-child")', fold)
+
+    def test_persistence_fixture_resets_the_prior_remote_selection(self) -> None:
+        text = ACCEPT.read_text(encoding="utf-8")
+        helper = re.search(r"(?ms)^check_sidebar_restart_persistence\(\) \{\n.*?^\}", text).group()
+        reset = 'apollo_env_run "$APOLLO" machine disable 0123456789abcdef0123456789abcdef'
+        self.assertIn(reset, helper)
+        self.assertLess(helper.index(reset), helper.index('window persist "$APOLLO"'))
+        self.assertIn('if runs remote; then', helper)
 
     @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
     def test_explicit_companion_is_required_to_exist_before_startup(self) -> None:

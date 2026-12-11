@@ -80,6 +80,35 @@ apollo_env_run() { printf 'local:%s\\n' "$*" >> "$CALLS"; }
         self.assertIn("/^[[]ui[]]$/a", text)
         self.assertIn("sidebar_width = 40", text)
 
+    @unittest.skipIf(os.name == "nt", "capture config assembly uses Unix shell fixtures")
+    def test_capture_uses_safe_current_icons_without_changing_shipped_defaults(self) -> None:
+        import tomllib
+        text = SHOTS.read_text(encoding="utf-8")
+        start = text.index("{\n    # This demo runs both endpoints")
+        end = text.index('} >"$AE_CONFIG"', start) + len('} >"$AE_CONFIG"')
+        with tempfile.TemporaryDirectory(prefix="apollo-capture-config-") as root:
+            config = Path(root) / "capture.toml"
+            fixture = PROJECT_ROOT / "crates/apollo-app/tests/fixtures/dot_configs_apollo.toml"
+            result = subprocess.run([BASH, "-c", text[start:end]], capture_output=True, encoding="utf-8",
+                env={**os.environ, "HERE": str(SHOTS.parent), "FIXTURE": str(fixture), "AE_CONFIG": str(config)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            staged = tomllib.loads(config.read_text(encoding="utf-8"))
+            original = tomllib.loads(fixture.read_text(encoding="utf-8"))
+            self.assertEqual(staged["ui"]["sidebar_width"], 40)
+            self.assertEqual(staged["theme"], original["theme"])
+            self.assertEqual(staged["keys"], original["keys"])
+            self.assertFalse(staged["remote"]["manage_ssh_config"])
+            self.assertEqual(original["apollo"]["ui"]["tab_icons"]["claude"], "")
+            self.assertEqual(staged["apollo"]["ui"]["tab_icons"]["claude"], "")
+            icons = tomllib.loads((SHOTS.parent / "fixtures/apollo-capture-icons.toml").read_text(encoding="utf-8"))
+            self.assertEqual(set(icons), {"apollo"})
+            self.assertEqual(set(icons["apollo"]), {"ui"})
+            self.assertEqual(set(icons["apollo"]["ui"]), {"tab_icons"})
+            for key, glyph in icons["apollo"]["ui"]["tab_icons"].items():
+                self.assertRegex(key, r"^[a-z_]+$")
+                self.assertEqual(len(glyph), 1)
+                self.assertTrue(0xe000 <= ord(glyph) <= 0xf8ff or 0xf0000 <= ord(glyph) <= 0xffffd)
+
     def test_capture_requires_st_helens_faces_and_stages_them_privately(self) -> None:
         text = SHOTS.read_text(encoding="utf-8")
         preflight = text.split("# Resolve the fonts before isolation.", 1)[1].split("\n", 1)[1].split("# --- isolated world", 1)[0]
@@ -148,25 +177,25 @@ guard_dir() { mkdir -p "$1"; }
         }
         examples = {
             "idle pane title missing": "│┃ ┃   Claude Code                    1s",
-            "single agent workspace missing": "│┃  APOLLO-DEMO                  main",
-            "scope action redirected input": "│┃ ┃  builder               ● working",
-            "cancel changed the original workspace": "│┃ ┃  builder               ● working",
-            "named workspace did not open": "│┃  NAMED-DEMO",
-            "fixture workspaces did not round-trip": "│┃ ┃  builder               ● working",
+            "single agent workspace missing": "│┃  apollo-demo                  main",
+            "scope action redirected input": "│┃ ┃  builder               ● working",
+            "cancel changed the original workspace": "│┃ ┃  builder               ● working",
+            "named workspace did not open": "│┃  named-demo",
+            "fixture workspaces did not round-trip": "│┃ ┃  builder               ● working",
             "reviewer not previewed in index": "│┃>┃ 󰏿 reviewer              ! blocked",
-            "preview moved input focus": "│┃ ┃  builder               ● working",
+            "preview moved input focus": "│┃ ┃  builder               ● working",
             "blocked reviewer is not pinned": "│┃ ┃ 󰏿 reviewer              ! blocked",
-            "builder not focused": "│┃ ┃  builder               ● working",
-            "builder is not the input pane": "│┃ ┃  builder               ● working",
-            "workspace selection is not visible": "│┃> APOLLO-DEMO                  main",
-            "builder is not selected": "│┃>┃  builder               ● working",
-            "review workspace not selected": "│┃> RELEASE-REVIEW                main",
-            "folded review lost its urgency": "│┃  RELEASE-REVIEW           1·blocked",
-            "folded index lost hidden urgency": "│┃  RELEASE-REVIEW           1·blocked",
-            "workspace picker did not return": "│┃> APOLLO-DEMO                  main",
-            "folded workspace not selected": "│┃> RELEASE-REVIEW           1·blocked",
+            "builder not focused": "│┃ ┃  builder               ● working",
+            "builder is not the input pane": "│┃ ┃  builder               ● working",
+            "workspace selection is not visible": "│┃> apollo-demo                  main",
+            "builder is not selected": "│┃>┃  builder               ● working",
+            "review workspace not selected": "│┃> release-review                main",
+            "folded review lost its urgency": "│┃  release-review           1·blocked",
+            "folded index lost hidden urgency": "│┃  release-review           1·blocked",
+            "workspace picker did not return": "│┃> apollo-demo                  main",
+            "folded workspace not selected": "│┃> release-review           1·blocked",
             "unfold did not restore the reviewer": "│┃ ┃ 󰏿 reviewer              ! blocked",
-            "long label did not preserve state": "│┃ ┃  integration-…         ● working",
+            "long label did not preserve state": "│┃ ┃  integration-…         ● working",
         }
         for message, row in examples.items():
             variants = [row]
@@ -244,14 +273,14 @@ cap() {
     case $row in
         0) echo '┃>·┃ builder' ;;
         1|2) echo '┃> ┃ terminal' ;;
-        3) echo '┃>folder RELEASE-REVIEW' ;;
+        3) echo '┃>folder release-review' ;;
         *) echo '┃> unknown' ;;
     esac
 }
 tm() { row=$((row + 1)); }
 wait_for() { cap "$1" | grep -Eq "$2"; }
 '''+ helper.group() + r'''
-select_tree_row ui 'RELEASE-REVIEW' || exit 10
+select_tree_row ui 'release-review' || exit 10
 [ "$row" = 3 ] || exit 11
 row=0
 select_tree_row ui 'MISSING-WORKSPACE' && exit 12
@@ -260,7 +289,7 @@ exit 0
 '''
         result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8", timeout=5)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(text.count("select_tree_row ui '│┃>(|) RELEASE-REVIEW"), 2)
+        self.assertEqual(text.count("select_tree_row ui '│┃>(|) release-review"), 2)
 
     def test_script_never_names_the_real_apollo_config(self) -> None:
         offenders = [
@@ -286,16 +315,16 @@ class CaptureStyleTest(unittest.TestCase):
             ("ledger-long-names", " ", "integration-…", "working"),
             ("workspace-tree", ">", "builder", "working"),
         ]:
-            workspace = "RELEASE-REVIEW" if name == "reviewer" else "APOLLO-DEMO"
+            workspace = "release-review" if name == "reviewer" else "apollo-demo"
             if scene == "ledger-long-names":
-                workspace = "COMMAND LINE TOOLING / RELEA…"
-            icon = "󰏿" if name == "reviewer" else ""
+                workspace = "Command line tooling / relea…"
+            icon = "󰏿" if name == "reviewer" else ""
             rows = [self.header(workspace), *self.item(marker, name, status, icon)]
             if scene == "workspace-tree":
                 # The focused pinned card is deliberately still an ungrouped note.
                 rows[:0] = [
                     "│ Focused pane",
-                    self.ink("   builder                 ● working", 111, "1"),
+                    self.ink("   builder                 ● working", 111, "1"),
                     "│    Checking CLI help",
                     "│    apollo-demo",
                     "│ workspaces",
@@ -361,16 +390,32 @@ pathlib.Path.read_text = _legacy_read_text
         finally:
             path.write_text(text, encoding="utf-8")
 
-    def test_grouped_items_allow_a_blank_workspace_edge_gap(self) -> None:
-        path = self.out / "workspace-tree.ansi"
+    def test_grouped_items_reject_a_blank_sibling_gap(self) -> None:
         terminal = " " * 120 + self.item(" ", "sh", "idle", ">_", item_ink=117)[0]
-        text = path.read_text(encoding="utf-8")
-        gap = " " * 120 + "│" + self.ink("┃", 176)
-        path.write_text(text.replace(terminal, gap + "\n" + terminal), encoding="utf-8")
-        result = self.check_styles()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_rejected("workspace-tree", gap + "\n", gap + " apollo-demo\n", "two lines")
-        self.assert_rejected("workspace-tree", gap + "\n", gap.replace(self.ink("┃", 176), self.ink("┃", 111)) + "\n", "gap edge ink")
+        for blank in ["│", "│" + self.ink("┃", 176)]:
+            with self.subTest(blank=blank):
+                self.assert_rejected("workspace-tree", terminal, " " * 120 + blank + "\n" + terminal, "sibling gap")
+
+    def test_terminals_heading_requires_exactly_one_plain_separator(self) -> None:
+        path = self.out / "ledger-overview.ansi"
+        heading = " " * 120 + "│ Terminals"
+        text = path.read_text(encoding="utf-8") + " " * 120 + "│\n" + heading + "\n"
+        path.write_text(text, encoding="utf-8")
+        self.assertEqual(self.check_styles().returncode, 0)
+        self.assert_rejected("ledger-overview", " " * 120 + "│\n" + heading, heading, "Terminals separator")
+        self.assert_rejected("ledger-overview", heading, " " * 120 + "│\n" + heading, "Terminals separator")
+        self.assert_rejected("ledger-overview", " " * 120 + "│\n" + heading, " " * 120 + "│┃\n" + heading, "Terminals separator")
+
+    def test_terminals_rejects_highlighted_separator_and_blank_below(self) -> None:
+        path = self.out / "ledger-overview.ansi"
+        heading = " " * 120 + "│ Terminals"
+        blank = " " * 120 + "│"
+        text = path.read_text(encoding="utf-8") + blank + "\n" + heading + "\n" + " " * 120 + self.header("apollo-demo") + "\n"
+        path.write_text(text, encoding="utf-8")
+        self.assertEqual(self.check_styles().returncode, 0)
+        self.assert_rejected("ledger-overview", blank + "\n" + heading,
+                             blank + self.ink(" " * 39, 176) + "\n" + heading, "separator background")
+        self.assert_rejected("ledger-overview", heading + "\n", heading + "\n" + blank + "\n", "blank below Terminals")
 
     def test_grouped_notes_reject_repeated_workspace_third_line(self) -> None:
         for scene in ["focus-single", "workspace-tree"]:
@@ -380,7 +425,7 @@ pathlib.Path.read_text = _legacy_read_text
                 self.assert_rejected(scene, last, last + "\n" + " " * 120 + "│┃     apollo-demo", "two lines")
 
     def test_task_edges_keep_the_workspace_and_item_inks(self) -> None:
-        task = self.item(" ", "test", "idle", "")[1]
+        task = self.item(" ", "test", "idle", "")[1]
         for old, new in [(self.ink("┃", 176), self.ink("┃", 111)), (self.ink("┃", 111), self.ink("┃", 176))]:
             with self.subTest(edge=old):
                 self.assert_rejected("focus-single", task, task.replace(old, new), "task edge inks")
@@ -409,8 +454,8 @@ pathlib.Path.read_text = _legacy_read_text
         path.write_text(path.read_text(encoding="utf-8").replace(" main", ""), encoding="utf-8")
         result = self.check_styles()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_rejected("ledger-long-names", "COMMAND", "ANOTHER", "workspace header identity")
-        self.assert_rejected("ledger-long-names", "TOOLING", "tooling", "uppercase and bold")
+        self.assert_rejected("ledger-long-names", "Command", "ANOTHER", "workspace header identity")
+        self.assert_rejected("ledger-long-names", "tooling", "TOOLING", "workspace header identity")
 
     def test_focused_workspace_header_and_colour_operands_are_not_hover_underline(self) -> None:
         path = self.out / "workspace-tree.ansi"
@@ -456,14 +501,14 @@ pathlib.Path.read_text = _legacy_read_text
 
     def test_header_identity_and_style_cover_the_whole_workspace_label(self) -> None:
         for original, changed, message in [
-            ("APOLLO-DEMO", "WRONG-SPACE", "workspace header identity"),
-            ("APOLLO-DEMO", "A\x1b[22mPOLLO-DEMO", "uppercase and bold"),
-            ("APOLLO-DEMO", "A\x1b[3mPOLLO-DEMO", "uppercase and bold"),
-            ("APOLLO-DEMO", "A\x1b[38;5;111mPOLLO-DEMO", "uppercase and bold"),
+            ("apollo-demo", "WRONG-SPACE", "workspace header identity"),
+            ("apollo-demo", "a\x1b[22mpollo-demo", "bold and workspace-colored"),
+            ("apollo-demo", "a\x1b[3mpollo-demo", "bold and workspace-colored"),
+            ("apollo-demo", "a\x1b[38;5;111mpollo-demo", "bold and workspace-colored"),
         ]:
             with self.subTest(message=message, changed=changed):
                 self.assert_rejected("focus-single", original, changed, message)
-        self.assert_rejected("ledger-long-names", "TOOLING", "tooling", "uppercase and bold")
+        self.assert_rejected("ledger-long-names", "tooling", "TOOLING", "workspace header identity")
 
     def test_workspace_may_share_status_ink_but_item_identity_remains_distinct(self) -> None:
         for path in self.out.glob("*.ansi"):
@@ -485,8 +530,8 @@ pathlib.Path.read_text = _legacy_read_text
         result = self.check_styles()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_rejected(
-            "focus-preview", "┃  RELEASE-REVIEW",
-            "┃  \x1b[38;2;213;141;161mRELEASE-REVIEW", "match its edge",
+            "focus-preview", "┃  release-review",
+            "┃  \x1b[38;2;213;141;161mrelease-review", "match its edge",
         )
 
     def test_task_edge_ink_comparison_accounts_for_background(self) -> None:
@@ -502,12 +547,12 @@ pathlib.Path.read_text = _legacy_read_text
 
     def test_repeated_workspace_headers_check_item_inks_across_agent_terminal_sections(self) -> None:
         path = self.out / "ledger-overview.ansi"
-        repeated = ["│ Terminals", self.header("APOLLO-DEMO"), *self.item(" ", "sh", "idle", ">_", item_ink=117)]
+        repeated = ["│", "│ Terminals", self.header("apollo-demo"), *self.item(" ", "sh", "idle", ">_", item_ink=117)]
         path.write_text(
             path.read_text(encoding="utf-8") + "\n".join(" " * 120 + row for row in repeated) + "\n",
             encoding="utf-8",
         )
-        original = "\n".join(" " * 120 + row for row in repeated[2:])
+        original = "\n".join(" " * 120 + row for row in repeated[3:])
         duplicate = original.replace(";117m", ";111m").replace(";117;1m", ";111;1m")
         self.assert_rejected("ledger-overview", original, duplicate, "distinct item inks")
         # Contrast-adjusted rows still represent the same workspace's item slots.

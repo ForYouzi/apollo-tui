@@ -417,10 +417,10 @@ impl Roster {
             controls.push(row);
         }
         self.rows = controls;
-        self.gaps = self.rows.iter().enumerate().map(|(i, row)| {
-            u16::from(row.pane().zip(self.rows.get(i + 1).and_then(RosterEntry::pane))
-                .is_some_and(|(a, b)| a.workspace == b.workspace))
-        }).collect();
+        // A section separator, never padding between two-line items.
+        self.gaps = (0..self.rows.len())
+            .map(|i| u16::from(matches!(self.rows.get(i + 1), Some(RosterEntry::Terminals))))
+            .collect();
         self.heights = self
             .rows
             .iter()
