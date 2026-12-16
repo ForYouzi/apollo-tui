@@ -95,6 +95,10 @@ impl TreeId {
                     .is_none()
             })
     }
+    pub(super) fn attached_agent(&self) -> bool {
+        self.parent.is_some() && !self.plain && !self.detached
+    }
+
     pub(super) fn current(&self, s: &ClientShellState) -> bool {
         let Some(endpoint) = self.current_endpoint(s) else {
             return false;

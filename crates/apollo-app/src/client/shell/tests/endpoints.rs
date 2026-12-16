@@ -4018,6 +4018,19 @@ fn tree_rename_dispatches_only_the_displayed_nonfocused_local_agent() {
     endpoints.bind_rename_session(shell.rename_session.clone());
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     shell.rename_worker = Some(tx);
+    let frame = shell.compose(120, 40).unwrap();
+    let (column, row) = cell_symbol_position(&frame, shell.layout(120, 40).sidebar, "second-reviewer");
+    present_shell_test_frame(&mut shell, frame);
+    let click = shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right), column, row, modifiers: KeyModifiers::NONE,
+    })]);
+    assert!(click.actions.is_empty() && click.requests.is_empty());
+    let menu = show_tree(&mut shell, 120, 40);
+    assert!(menu.contains("Rename agent") && menu.contains("Rename pane"));
+    shell.handle_input_bytes(b"\r");
+    assert!(matches!(&shell.overlay, Some(ClientShellOverlay::Rename(p)) if matches!(p.target, ClientRenameTarget::Agent(_)) && p.input.as_str()=="second-reviewer"));
+    shell.handle_input_bytes(b"\x1b");
+    assert_eq!(shell.focused_pane_id().as_deref(), Some("w1:p1"));
     show_tree(&mut shell, 120, 40);
     shell.handle_input_bytes(b"\x02w");
     let mut selection = String::new();
