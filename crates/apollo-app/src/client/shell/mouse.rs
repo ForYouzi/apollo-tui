@@ -1857,6 +1857,16 @@ impl ClientShellState {
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Right) => {
+                // A temporary tree can cover a pane that accepts mouse input.
+                if let Some((_, id)) = self.hits.tree_rows.iter().find(|(r, id)| {
+                    contains(*r, point) && !id.detached && matches!(id.target, ClientNavigatorTarget::Pane { .. })
+                }) {
+                    if self.config.mouse_capture && self.navigator_frame.presented() {
+                        self.open_sidebar_pane_menu(id.clone(), mouse.column, mouse.row);
+                        outcome.repaint = true;
+                    }
+                    return;
+                }
                 let pane_hit = self
                     .hits
                     .panes
@@ -1963,7 +1973,7 @@ impl ClientShellState {
                     .find(|hit| super::contains(hit.rect, point))
                     .map(|hit| hit.pane_id.clone());
                 if let Some(pane_id) = pane_id {
-                    self.open_pane_context_menu(pane_id, mouse.column, mouse.row);
+                    self.open_pane_context_menu(pane_id, mouse.column, mouse.row, None);
                     outcome.repaint = true;
                 }
             }

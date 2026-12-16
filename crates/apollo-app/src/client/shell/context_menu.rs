@@ -1,5 +1,21 @@
 use super::*;
 
+// Sidebar entries can belong to other tabs, but pane swaps cannot cross tabs.
+fn sidebar_swap_source<'a>(snapshot: &'a ClientShellSnapshot, pane_id: &str) -> Option<&'a String> {
+    let focused = snapshot.focused_pane_id.as_ref()?;
+    let target = snapshot.panes.iter().find(|p| p.pane_id == pane_id)?;
+    snapshot
+        .panes
+        .iter()
+        .find(|p| {
+            p.pane_id == *focused
+                && p.pane_id != pane_id
+                && p.workspace_id == target.workspace_id
+                && p.tab_id == target.tab_id
+        })
+        .map(|p| &p.pane_id)
+}
+
 impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         use ClientContextMenuAction as Action;
@@ -64,11 +80,19 @@ impl ClientContextMenuOverlay {
             ],
             ClientContextMenuTarget::Pane {
                 source_pane_id,
+                sidebar_row,
                 has_manual_label,
                 right_click_passthrough,
                 ..
             } => {
-                let mut items = vec![item("Rename pane", Action::RenamePane)];
+                let mut items = Vec::new();
+                if sidebar_row
+                    .as_deref()
+                    .is_some_and(tree::TreeId::attached_agent)
+                {
+                    items.push(item("Rename agent", Action::RenameAgent));
+                }
+                items.push(item("Rename pane", Action::RenamePane));
                 if *has_manual_label {
                     items.push(item("Clear pane name", Action::ClearPaneName));
                 }
@@ -155,7 +179,7 @@ impl ClientShellState {
                     .find(|h| !h.popup && &h.pane_id == id)
                     .map(|h| h.rect)
                     .unwrap_or_default();
-                self.open_pane_context_menu(id.clone(), anchor.x, anchor.y);
+                self.open_pane_context_menu(id.clone(), anchor.x, anchor.y, None);
             }
             _ => {}
         }
@@ -246,22 +270,72 @@ impl ClientShellState {
         }));
     }
 
-    pub(super) fn open_pane_context_menu(&mut self, pane_id: String, x: u16, y: u16) {
+    pub(super) fn open_sidebar_pane_menu(&mut self, id: tree::TreeId, x: u16, y: u16) {
+        let ClientNavigatorTarget::Pane { pane_id, .. } = &id.target else {
+            return;
+        };
+        self.open_pane_context_menu(pane_id.clone(), x, y, Some(id));
+    }
+
+    fn sidebar_pane_current(&mut self, id: &tree::TreeId) -> bool {
+        let endpoint = id.target.endpoint();
+        if endpoint != &self.active_endpoint_id {
+            self.receive_endpoint_unavailable(
+                "Switch to that machine before managing its panes".into(),
+            );
+        } else if id.current(self)
+            && id.generation == self.active_snapshot_generation
+            && self.snapshot.as_ref().is_some_and(|snap| {
+                id.generation.is_some_and(|generation| {
+                    self.endpoint_snapshot_matches(
+                        endpoint,
+                        generation,
+                        &snap.boot_id,
+                        snap.revision,
+                    )
+                })
+            })
+        {
+            return true;
+        } else {
+            self.receive_endpoint_unavailable("Sidebar entry changed; reopen the menu".into());
+        }
+        false
+    }
+
+    pub(super) fn open_pane_context_menu(
+        &mut self,
+        pane_id: String,
+        x: u16,
+        y: u16,
+        sidebar_row: Option<tree::TreeId>,
+    ) {
+        if sidebar_row
+            .as_ref()
+            .is_some_and(|id| !self.sidebar_pane_current(id))
+        {
+            return;
+        }
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
         };
         let Some(pane) = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id) else {
             return;
         };
-        let source_pane_id = snapshot
-            .focused_pane_id
-            .clone()
-            .filter(|focused| focused != &pane_id);
+        let source_pane_id = if sidebar_row.is_some() {
+            sidebar_swap_source(snapshot, &pane_id).cloned()
+        } else {
+            snapshot
+                .focused_pane_id
+                .clone()
+                .filter(|focused| focused != &pane_id)
+        };
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 pane_id,
                 workspace_id: pane.workspace_id.clone(),
                 source_pane_id,
+                sidebar_row: sidebar_row.map(Box::new),
                 has_manual_label: pane.label.is_some(),
                 right_click_passthrough: pane.right_click_passthrough,
             },
@@ -345,16 +419,54 @@ impl ClientShellState {
                 pane_id,
                 workspace_id,
                 source_pane_id,
+                sidebar_row,
                 right_click_passthrough,
                 ..
-            } => self.activate_pane_context_action(
-                pane_id,
-                workspace_id,
-                source_pane_id,
-                right_click_passthrough,
-                action,
-                outcome,
-            ),
+            } => {
+                outcome.repaint = true;
+                let origin = if let Some(id) = sidebar_row {
+                    if !self.sidebar_pane_current(&id) {
+                        return;
+                    }
+                    if action == ClientContextMenuAction::RenameAgent {
+                        self.open_agent_rename_for(id.target.endpoint(), &pane_id, outcome);
+                        return;
+                    }
+                    let Some(snapshot) = self.snapshot.as_deref() else {
+                        return;
+                    };
+                    let swap = action == ClientContextMenuAction::SwapWithFocusedPane;
+                    if swap && source_pane_id.as_ref() != sidebar_swap_source(snapshot, &pane_id) {
+                        self.receive_endpoint_unavailable(
+                            "Focused pane changed; reopen the menu".into(),
+                        );
+                        return;
+                    }
+                    Some(ActionOrigin::tree_command(*id, snapshot, swap))
+                } else {
+                    None
+                };
+                let first = outcome.actions.len();
+                self.activate_pane_context_action(
+                    pane_id,
+                    workspace_id,
+                    source_pane_id,
+                    right_click_passthrough,
+                    action,
+                    outcome,
+                );
+                if let Some(origin) = origin {
+                    match self.overlay.as_mut() {
+                        Some(ClientShellOverlay::Rename(p)) => p.origin = Some(origin),
+                        Some(ClientShellOverlay::ConfirmClose(p)) => p.origin = Some(origin),
+                        _ => {
+                            for i in first..outcome.actions.len() {
+                                self.qualify_presented_request(origin.clone(), outcome, i);
+                            }
+                        }
+                    }
+                }
+            }
         }
         outcome.repaint = true;
     }

@@ -2407,6 +2407,130 @@ fn notebook_review_narrow_entries_keep_task_and_workspace_under_the_name() {
     assert!(header.contains("alpha"), "{header}");
 }
 
+fn sidebar_right_click(s: &mut ClientShellState, endpoint: &ClientEndpointId, pane: &str) {
+    let rect = s.hits.tree_rows.iter().find(|(_, id)| matches!(&id.target,
+        ClientNavigatorTarget::Pane { endpoint_id, pane_id } if endpoint_id == endpoint && pane_id == pane
+    )).unwrap().0;
+    let out = s.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: rect.x + 6,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    assert!(out.actions.is_empty() && out.requests.is_empty());
+}
+
+#[test]
+fn sidebar_menu_renames_unfocused_terminal_without_touching_agent_or_focus() {
+    let mut s = populated_tree_shell();
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.panes[2].label = Some("build shell".into());
+    snap.panes[2].right_click_passthrough = true;
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    for cancel in [true, false] {
+        show_tree(&mut s, 120, 40);
+        sidebar_right_click(&mut s, &ClientEndpointId::Local, "pane_3");
+        let text = show_tree(&mut s, 120, 40);
+        assert!(text.contains("Rename pane") && text.contains("Clear pane name"));
+        assert!(text.contains("Use Apollo right-click menu"));
+        assert!(!text.contains("Rename agent") && !text.contains("Swap with focused pane"));
+        if cancel {
+            assert!(s.handle_input_bytes(b"\x1b").actions.is_empty());
+            assert!(s.overlay.is_none());
+        }
+    }
+    let row = s.hits.context_menu_rows[0].0;
+    s.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: row.x,
+        row: row.y,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    assert!(matches!(&s.overlay, Some(ClientShellOverlay::Rename(p)) if p.input.as_str() == "build shell"));
+    let out = s.handle_input_bytes(b"\x03tools\r");
+    assert!(matches!(out.actions.as_slice(), [ClientShellAction::Endpoint { expected_generation: Some(1), request, .. }]
+        if matches!(&request.method,crate::api::schema::Method::PaneRename(p) if p.pane_id == "pane_3" && p.label.as_deref() == Some("tools")) && s.presented_request_current(request)));
+    assert_eq!(s.focused_pane_id().as_deref(), Some("pane_1"));
+}
+
+#[test]
+fn sidebar_menu_rejects_foreign_unpresented_and_reconnected_rows() {
+    let mut s = populated_tree_shell();
+    let profile = remote_profile();
+    let remote = ClientEndpointId::Ssh(profile.id.clone());
+    s.set_endpoint_catalog(&[profile]);
+    s.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+    let snap = s.snapshot.clone().unwrap();
+    s.set_endpoint_snapshot_for_generation(&remote, 17, snap.clone());
+    let frame = s.compose(120, 50).unwrap();
+    sidebar_right_click(&mut s, &ClientEndpointId::Local, "alpha-child");
+    assert!(s.overlay.is_none());
+    present_shell_test_frame(&mut s, frame);
+    sidebar_right_click(&mut s, &remote, "alpha-child");
+    assert!(s.overlay.is_none() && s.visible_endpoint_notice.is_some());
+    for prompt in [false, true] {
+        let mut s = populated_tree_shell();
+        show_tree(&mut s, 120, 50);
+        sidebar_right_click(&mut s, &ClientEndpointId::Local, "pane_3");
+        assert!(matches!(s.overlay, Some(ClientShellOverlay::ContextMenu(_))));
+        if prompt {
+            s.handle_input_bytes(b"\r");
+            assert!(matches!(s.overlay, Some(ClientShellOverlay::Rename(_))));
+        }
+        s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 2, snap.clone());
+        let out = s.handle_input_bytes(b"\r");
+        assert!(out.actions.is_empty() && out.requests.is_empty() && s.overlay.is_none());
+    }
+}
+
+#[test]
+fn sidebar_menu_refuses_swap_after_focus_moves_and_close_after_reconnect() {
+    let mut s = populated_tree_shell();
+    show_tree(&mut s, 120, 40);
+    sidebar_right_click(&mut s, &ClientEndpointId::Local, "alpha-child");
+    assert!(matches!(s.overlay, Some(ClientShellOverlay::ContextMenu(_))));
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.focused_pane_id = Some("alpha-child".into());
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    let out = s.handle_input_bytes(b"\x1b[B\x1b[B\r");
+    assert!(out.actions.is_empty() && s.overlay.is_none());
+
+    let mut s = populated_tree_shell();
+    s.config.confirm_close = true;
+    show_tree(&mut s, 120, 40);
+    sidebar_right_click(&mut s, &ClientEndpointId::Local, "pane_3");
+    let Some(ClientShellOverlay::ContextMenu(menu)) = &s.overlay else { panic!("pane menu") };
+    let close = menu.items().len() - 1;
+    let mut out = ClientShellInput::default();
+    s.activate_context_menu_item(close, &mut out);
+    assert!(out.actions.is_empty() && matches!(s.overlay, Some(ClientShellOverlay::ConfirmClose(_))));
+    let snap = s.snapshot.clone().unwrap();
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 2, snap);
+    s.accept_close_confirmation(&mut out);
+    assert!(out.actions.is_empty() && s.overlay.is_none());
+}
+
+#[test]
+fn sidebar_menu_temporary_tree_precedes_pane_and_pins_both_swap_requests() {
+    let mut s = populated_tree_shell();
+    s.sidebar_collapsed = true;
+    let mut snap = s.snapshot.clone().unwrap();
+    snap.panes[0].right_click_passthrough = true;
+    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    show_tree(&mut s, 120, 40);
+    s.handle_input_bytes(b"\x02w");
+    show_tree(&mut s, 120, 40);
+    for hit in &mut s.hits.panes { hit.mouse_reporting = true; }
+    sidebar_right_click(&mut s, &ClientEndpointId::Local, "alpha-child");
+    let text = show_tree(&mut s, 120, 40);
+    assert!(text.contains("Rename agent") && text.contains("Swap with focused pane"));
+    let out = s.handle_input_bytes(b"\x1b[B\x1b[B\r");
+    assert_eq!(out.actions.len(), 2);
+    for action in &out.actions {
+        assert!(matches!(action, ClientShellAction::Endpoint { expected_generation: Some(1), request, .. } if s.presented_request_current(request)));
+    }
+}
+
 #[test]
 fn mixed_notebook_lists_agents_then_each_plain_terminal_once() {
     let mut shell = populated_tree_shell();
