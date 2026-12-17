@@ -663,10 +663,17 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(supervisors.retired.is_empty());
-        assert!(matches!(
-            crate::ipc::poll_local_stream_read_count(&mut peer, &mut [0; 1]).unwrap(),
-            crate::ipc::LocalStreamReadCount::Closed
-        ));
+        // On Windows, interprocess can flush and close the dropped pipe on a linger thread.
+        loop {
+            match crate::ipc::poll_local_stream_read_count(&mut peer, &mut [0; 1]).unwrap() {
+                crate::ipc::LocalStreamReadCount::Closed => break,
+                crate::ipc::LocalStreamReadCount::Pending if cfg!(windows) => {
+                    assert!(Instant::now() < deadline, "retired pipe remained open");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                _ => panic!("expected the retired stream to close without more data"),
+            }
+        }
         let _replacement = listener.accept().unwrap();
         drop(supervisors);
         drop(listener);
