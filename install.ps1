@@ -68,9 +68,9 @@ try {
 } finally {
     if ([IO.Directory]::Exists($stage)) {
         try { Invoke-StageOperation { [IO.Directory]::Delete($stage, $true) } } catch {
-            if ($verified) { throw }
             # Keep the original verification or move error as the terminating error.
             Write-Warning "Could not remove staging directory ${stage}: $_" -WarningAction Continue
+            if ($verified) { throw }
         }
     }
 }

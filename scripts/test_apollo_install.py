@@ -210,8 +210,14 @@ try {
             bad.mkdir()
             for name in ('apollo.exe', 'apollo-server.exe'):
                 shutil.copyfile(source / 'apollo.exe', bad / name)
-            for pair, mode in ((source, 'transient'), (bad, 'transient'), (bad, 'persistent')):
+            for pair, mode in ((source, 'transient'), (bad, 'transient'), (bad, 'persistent'), (source, 'persistent')):
                 with self.subTest(pair=pair.name, mode=mode), tempfile.TemporaryDirectory(dir=tmp) as dest:
+                    rerun = pair == source and mode == 'persistent'
+                    if rerun:
+                        subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File',
+                                        str(ROOT / 'install.ps1'), '-InstallRoot', dest, '-BinaryDir', str(pair)],
+                                       capture_output=True, check=True, timeout=30)
+                        installed, = Path(dest).iterdir()
                     result = subprocess.run(
                         ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', probe],
                         env=dict(os.environ, INSTALLER=str(ROOT / 'install.ps1'), DEST=dest,
@@ -219,7 +225,13 @@ try {
                         capture_output=True, text=True, timeout=30,
                     )
                     entries = list(Path(dest).iterdir())
-                    if pair == source:
+                    if rerun:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertNotIn('Run: &', result.stdout)
+                        entries.remove(installed)
+                        stage, = entries
+                        self.assertIn(stage.name, ''.join((result.stdout + result.stderr).split()))
+                    elif pair == source:
                         self.assertEqual(result.returncode, 0, result.stderr)
                         installed, = entries
                         self.assertTrue(installed.name.startswith('apollo-'))
