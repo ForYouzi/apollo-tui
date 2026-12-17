@@ -29,6 +29,13 @@ curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.
 
 在 Windows x64 上，请在可信的 Git 仓库中用 PowerShell 运行 `.\install.ps1`。先安装 x64 MSVC Rust 工具链（仓库固定为 Rust 1.96.1）、带 Windows SDK 的 Visual Studio C++ 生成工具和 Zig 0.16.0。Windows 没有发行包：脚本用 Cargo 编译两个程序，并安装到 `%LOCALAPPDATA%\Apollo\releases`。要跳过编译，使用 `.\install.ps1 -BinaryDir C:\path\to\trusted-build` 并提供匹配的本机程序对。用 `-InstallRoot <directory>` 修改上级目录。
 
+如果编译时出现 `STL1000: Unexpected compiler version, expected Clang 22 or newer`，说明 MSVC 头文件要求的 Clang 版本比 Zig 0.16.0 自带的版本新。请在新的 PowerShell 会话中关闭 libghostty-vt 的 SIMD 支持后再编译。该设置只对当前会话及其子进程生效：
+
+```powershell
+$env:LIBGHOSTTY_VT_SIMD = 'false'
+.\install.ps1
+```
+
 ## 从 0.1.x 升级
 
 Apollo 0.2.0 不再与 herdr 共用目录。首次启动 `apollo` 时，会把 `~/.config/herdr/config.toml`（或 `$XDG_CONFIG_HOME/herdr/config.toml`）作为普通文件复制到 `~/.config/apollo/config.toml`，只复制一次，不改动 herdr 的文件。如果该文件是链接，Apollo 会复制它指向的内容；请让生成它的工具改写 Apollo 的路径。会话重新开始，`~/.config/herdr` 下的内容不会被移动或删除。设置了 `APOLLO_CONFIG_PATH` 时，Apollo 跳过迁移。在 Windows 上，如果未设置 `XDG_CONFIG_HOME`，新旧配置目录都在 `%APPDATA%` 下查找；若也未设置 `APPDATA`，则使用 `%USERPROFILE%\AppData\Roaming`。

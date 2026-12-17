@@ -47,6 +47,19 @@ def process_gone(pid: int) -> bool:
 
 
 class AcceptScriptGrepTest(unittest.TestCase):
+    def test_sentinel_compares_only_the_file_timestamp(self) -> None:
+        result = subprocess.run(
+            [BASH, "-c", """source scripts/apollo-env.sh || exit 1
+apollo_env_init
+[[ $SENTINEL_MTIME =~ ^[0-9]+$ ]] || exit 2
+apollo_sentinel_check || exit 3
+touch -t 200101010000 "$SENTINEL_CONFIG" || exit 4
+if apollo_sentinel_check; then exit 5; fi
+"""], cwd=PROJECT_ROOT, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), "config.toml-mtime")
+
     def test_acceptance_regressions_run_in_the_maintenance_gate(self) -> None:
         recipe = (PROJECT_ROOT / "justfile").read_text(encoding="utf-8").split("maintenance-test:\n", 1)[1].split("\n\n", 1)[0]
         self.assertIn("scripts.test_apollo_accept", recipe)

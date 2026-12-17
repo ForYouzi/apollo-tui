@@ -105,7 +105,8 @@ _sha() {
     fi
 }
 
-_mtime() { stat -f '%m' "$1" 2>/dev/null || stat -c '%Y' "$1"; }
+# Try GNU first: GNU stat -f can print filesystem data even when it fails.
+_mtime() { stat -c '%Y' "$1" 2>/dev/null || stat -f '%m' "$1"; }
 
 _lstart() { ps -o lstart= -p "$1" 2>/dev/null; }
 
