@@ -181,6 +181,71 @@ esac
 
 @unittest.skipUnless(os.name == 'nt' and os.environ.get('APOLLO_TEST_BIN_DIR'), 'requires native Windows and a built pair')
 class WindowsInstaller(unittest.TestCase):
+    def test_stage_locks_do_not_publish_partial_pairs_or_hide_mismatches(self):
+        source = Path(os.environ['APOLLO_TEST_BIN_DIR']).resolve()
+        # Hold a real reader after both version probes. Release it on the first
+        # backoff, not on a timer that can race a slow Windows runner.
+        probe = r'''
+$ErrorActionPreference = 'Stop'
+$global:reader = $null
+$bp = Set-PSBreakpoint -Script $env:INSTALLER -Variable versions -Mode Write -Action {
+    $stage = Get-ChildItem -LiteralPath $env:DEST -Directory -Filter '.apollo-install-*'
+    $global:reader = [IO.File]::OpenRead((Join-Path $stage.FullName 'apollo-server.exe'))
+}
+function Start-Sleep {
+    param([int]$Milliseconds)
+    if ($env:LOCK_MODE -eq 'transient') { $global:reader.Dispose() }
+    Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+}
+try {
+    & $env:INSTALLER -InstallRoot $env:DEST -BinaryDir $env:SOURCE_PAIR
+} finally {
+    Remove-PSBreakpoint $bp
+    if (!$global:reader) { throw 'stage lock not acquired' }
+    $global:reader.Dispose()
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / 'mismatch'
+            bad.mkdir()
+            for name in ('apollo.exe', 'apollo-server.exe'):
+                shutil.copyfile(source / 'apollo.exe', bad / name)
+            for pair, mode in ((source, 'transient'), (bad, 'transient'), (bad, 'persistent'), (source, 'persistent')):
+                with self.subTest(pair=pair.name, mode=mode), tempfile.TemporaryDirectory(dir=tmp) as dest:
+                    rerun = pair == source and mode == 'persistent'
+                    if rerun:
+                        subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File',
+                                        str(ROOT / 'install.ps1'), '-InstallRoot', dest, '-BinaryDir', str(pair)],
+                                       capture_output=True, check=True, timeout=30)
+                        installed, = Path(dest).iterdir()
+                    result = subprocess.run(
+                        ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', probe],
+                        env=dict(os.environ, INSTALLER=str(ROOT / 'install.ps1'), DEST=dest,
+                                 SOURCE_PAIR=str(pair), LOCK_MODE=mode),
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    entries = list(Path(dest).iterdir())
+                    if rerun:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertNotIn('Run: &', result.stdout)
+                        entries.remove(installed)
+                        stage, = entries
+                        self.assertIn(stage.name, ''.join((result.stdout + result.stderr).split()))
+                    elif pair == source:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        installed, = entries
+                        self.assertTrue(installed.name.startswith('apollo-'))
+                        self.assertEqual(sorted(p.name for p in installed.iterdir()), ['apollo-server.exe', 'apollo.exe'])
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn('do not match', result.stderr)
+                        if mode == 'transient':
+                            self.assertEqual(entries, [])
+                        else:
+                            stage, = entries
+                            self.assertTrue(stage.name.startswith('.apollo-install-'))
+                            self.assertIn(stage.name, ''.join((result.stdout + result.stderr).split()))
+
     def test_install_rerun_and_refuse_conflict(self):
         source = Path(os.environ['APOLLO_TEST_BIN_DIR']).resolve()
         with tempfile.TemporaryDirectory() as tmp:

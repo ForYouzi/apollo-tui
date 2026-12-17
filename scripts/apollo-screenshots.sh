@@ -36,12 +36,15 @@ die() {
 # Prints the rules file $1 breaks, comma separated; nothing when clean. The
 # matched text itself is never printed.
 privacy_hits() {
-    P_USER=$SANITIZE_USER P_HOST=$SANITIZE_HOST P_HOME=$SANITIZE_HOME \
+    P_OS=$OSTYPE P_USER=$SANITIZE_USER P_HOST=$SANITIZE_HOST P_HOME=$SANITIZE_HOME \
         /usr/bin/perl -0777 -ne '
         my $t = $_;
         my @hit;
         my ($u, $h, $home) = @ENV{qw(P_USER P_HOST P_HOME)};
-        push @hit, "real user name" if length $u && $t =~ /\b\Q$u\E\b/i;
+        # Git Bash may qualify id -un even when the prompt shows only the account.
+        my @users = ($u);
+        push @users, $1 if $ENV{P_OS} =~ /^(?:cygwin|msys)/ && $u =~ /^[^+\\]+[+\\](.+)$/;
+        push @hit, "real user name" if grep { length && $t =~ /\b\Q$_\E\b/i } @users;
         push @hit, "real host name" if length $h && $t =~ /\b\Q$h\E\b/i;
         push @hit, "real HOME" if length($home) > 1 && index($t, $home) >= 0;
         push @hit, "/Users/" if index($t, "/Users/") >= 0;

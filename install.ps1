@@ -21,11 +21,24 @@ if (-not $BinaryDir) {
         $BinaryDir = Join-Path $target 'x86_64-pc-windows-msvc\release'
     } finally { Pop-Location }
 }
+# A recently executed image can briefly prevent a directory move or cleanup.
+function Invoke-StageOperation([scriptblock]$Operation) {
+    for ($attempt = 0; ; $attempt++) {
+        try { & $Operation; return } catch {
+            # Access denied or sharing violation. Never retry destination conflicts.
+            $code = $_.Exception.GetBaseException().HResult
+            if ($code -notin 0x80070005, 0x80070020 -or $attempt -ge 10) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
 $roles = @('apollo', 'apollo-server')
 $source = (Resolve-Path -LiteralPath $BinaryDir).ProviderPath
 [IO.Directory]::CreateDirectory($root) | Out-Null
 $stage = Join-Path $root ('.apollo-install-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+$verified = $false
 try {
     $versions = foreach ($role in $roles) {
         $path = Join-Path $stage "$role.exe"
@@ -50,9 +63,16 @@ try {
                 throw "Conflicting installation at $dest."
             }
         }
-    } else { [IO.Directory]::Move($stage, $dest) }
-    $quoted = $dest.Replace("'", "''")
-    Write-Output $versions[0], "Run: & '$quoted\apollo.exe'", "For this shell: `$env:Path = '$quoted;' + `$env:Path"
+    } else { Invoke-StageOperation { [IO.Directory]::Move($stage, $dest) } }
+    $verified = $true
 } finally {
-    if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage, $true) }
+    if ([IO.Directory]::Exists($stage)) {
+        try { Invoke-StageOperation { [IO.Directory]::Delete($stage, $true) } } catch {
+            # Keep the original verification or move error as the terminating error.
+            Write-Warning "Could not remove staging directory ${stage}: $_" -WarningAction Continue
+            if ($verified) { throw }
+        }
+    }
 }
+$quoted = $dest.Replace("'", "''")
+Write-Output $versions[0], "Run: & '$quoted\apollo.exe'", "For this shell: `$env:Path = '$quoted;' + `$env:Path"

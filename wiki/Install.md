@@ -29,6 +29,13 @@ The same script runs from a checkout as `sh ./install.sh`. Reinstalling identica
 
 On Windows x64, run `.\install.ps1` in PowerShell from a trusted Git checkout. Install the x64 MSVC Rust toolchain (the repository pins Rust 1.96.1), Visual Studio C++ Build Tools with the Windows SDK, and Zig 0.16.0 first. There is no Windows release archive: the script builds both executables with Cargo and installs them under `%LOCALAPPDATA%\Apollo\releases`. To skip compilation, use `.\install.ps1 -BinaryDir C:\path\to\trusted-build` with a matching local pair. Use `-InstallRoot <directory>` to change the parent.
 
+If the build fails with `STL1000: Unexpected compiler version, expected Clang 22 or newer`, the MSVC headers require a newer Clang than Zig 0.16.0 provides. In a new PowerShell session, build without libghostty-vt SIMD support. The setting applies only to that session and its child processes:
+
+```powershell
+$env:LIBGHOSTTY_VT_SIMD = 'false'
+.\install.ps1
+```
+
 ## Upgrade from 0.1.x
 
 Apollo 0.2.0 no longer shares herdr's folder. On the first `apollo` start, it copies `~/.config/herdr/config.toml` (or `$XDG_CONFIG_HOME/herdr/config.toml`) to `~/.config/apollo/config.toml` once, as a regular file, and leaves the herdr file untouched. If that file is a link, Apollo copies what it points to; update tools that generate it to write the Apollo path instead. Sessions start fresh, and nothing under `~/.config/herdr` is moved or deleted. When `APOLLO_CONFIG_PATH` is set, Apollo skips migration. On Windows without `XDG_CONFIG_HOME`, Apollo looks under `%APPDATA%`, or `%USERPROFILE%\AppData\Roaming` if `APPDATA` is unset, for both the old and new config directories.

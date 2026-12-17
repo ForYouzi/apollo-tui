@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
+import { setImmediate as flushEvents } from "node:timers/promises";
 
 const requests: unknown[] = [];
 const activeDisposers: Array<() => void> = [];
@@ -60,6 +61,7 @@ afterEach(() => {
   for (const dispose of activeDisposers.splice(0)) {
     dispose();
   }
+  jest.useRealTimers();
 });
 
 async function loadPlugin() {
@@ -549,41 +551,46 @@ test("V1 a delayed home settlement cannot overwrite the next selected session", 
   expect(states().at(-1)).toBe("idle");
 });
 
+// Isolate event order from the route poll and selection retries. The mocked
+// socket uses microtasks, so one event-loop turn drains it without advancing time.
 test("V2 ignores events without data", async () => {
+  jest.useFakeTimers();
   const plugin = await loadPlugin();
   const tui = v2Api();
   const dispose = await plugin.setup(tui.api);
   activeDisposers.push(dispose);
-  await flushReports();
+  await flushEvents();
   requests.length = 0;
   expect(() => tui.emit("legacy.event")).not.toThrow();
   tui.emit("session.execution.started", { sessionID: "a" });
-  await flushReports();
+  await flushEvents();
   expect(states()).toEqual(["working"]);
 });
 
 test("V2 completes and interrupts without legacy idle events", async () => {
+  jest.useFakeTimers();
   for (const terminal of ["succeeded", "interrupted", "failed"]) {
     const plugin = await loadPlugin();
     const tui = v2Api();
     const dispose = await plugin.setup(tui.api);
     activeDisposers.push(dispose);
-    await flushReports();
+    await flushEvents();
     requests.length = 0;
     tui.emit("session.execution.started", { sessionID: "a" });
     tui.emit(`session.execution.${terminal}`, { sessionID: "a" });
-    await flushReports();
+    await flushEvents();
     expect(states()).toEqual(["working", terminal === "failed" ? "blocked" : "idle"]);
     dispose();
   }
 });
 
 test("V2 aggregates root and child blockers and ignores other roots and child completion", async () => {
+  jest.useFakeTimers();
   const plugin = await loadPlugin();
   const tui = v2Api();
   const dispose = await plugin.setup(tui.api);
   activeDisposers.push(dispose);
-  await flushReports();
+  await flushEvents();
   requests.length = 0;
   tui.emit("session.execution.started", { sessionID: "a" });
   tui.emit("permission.asked", { sessionID: "a", id: "permission-a" });
@@ -592,12 +599,12 @@ test("V2 aggregates root and child blockers and ignores other roots and child co
   tui.emit("session.execution.succeeded", { sessionID: "child" });
   tui.emit("session.execution.started", { sessionID: "b" });
   tui.emit("permission.asked", { sessionID: "b", id: "other" });
-  await flushReports();
+  await flushEvents();
   expect(states().at(-1)).toBe("blocked");
   expect(requests.every((r) => requestParam(r, "agent_session_id") === "a")).toBe(true);
   tui.emit("form.cancelled", { sessionID: "child", id: "form-child" });
   tui.emit("session.execution.succeeded", { sessionID: "a" });
-  await flushReports();
+  await flushEvents();
   expect(states().slice(-2)).toEqual(["working", "idle"]);
 });
 
@@ -648,6 +655,7 @@ test("V2 reconciles late blocker hydration without reviving an already-replied r
 });
 
 test("V2 never writes a delayed connection after disposal or a session switch", async () => {
+  jest.useFakeTimers();
   for (const action of ["dispose", "switch"]) {
     const plugin = await loadPlugin();
     const tui = v2Api();
@@ -655,13 +663,13 @@ test("V2 never writes a delayed connection after disposal or a session switch", 
     requests.length = 0;
     const dispose = await plugin.setup(tui.api);
     activeDisposers.push(dispose);
-    await flushReports();
+    await flushEvents();
     expect(connections.length).toBeGreaterThan(0);
     if (action === "dispose") dispose();
     else tui.select("b");
     holdConnections = false;
     for (const connect of connections.splice(0)) connect();
-    await flushReports();
+    await flushEvents();
     expect(requests).toHaveLength(0);
     dispose();
   }

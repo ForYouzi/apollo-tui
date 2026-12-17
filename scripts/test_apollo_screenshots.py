@@ -287,7 +287,10 @@ select_tree_row ui 'MISSING-WORKSPACE' && exit 12
 [ "$row" -le 40 ] || exit 13
 exit 0
 '''
-        result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8", timeout=5)
+        # Git Bash starts a new process for every grep in the missing-row walk.
+        # The shell assertions above bound the number of steps, not the wall time.
+        result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8",
+                                timeout=60 if os.name == "nt" else 5)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(text.count("select_tree_row ui '│┃>(|) release-review"), 2)
 
@@ -656,6 +659,21 @@ class PrivacyGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("user name", result.stdout + result.stderr)
         self.assertNotIn(user, result.stdout + result.stderr)
+
+    def test_domain_account_blocks_qualified_and_short_windows_names(self) -> None:
+        for platform, account in [("cygwin", "LAB+fixture_user"), ("msys", r"LAB\fixture_user")]:
+            for name in [account, "fixture_user"]:
+                with self.subTest(platform=platform, name=name):
+                    (self.dir / "shot.ansi").write_text(f"prompt {name} $\n", encoding="utf-8")
+                    result = subprocess.run(
+                        [BASH, "-c", 'id() { echo "$ACCOUNT"; }; OSTYPE=$2; source "$0" --privacy-check "$1"',
+                         "scripts/apollo-screenshots.sh", str(self.dir), platform],
+                        cwd=PROJECT_ROOT, capture_output=True, text=True,
+                        env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.FAKE_HOME, "ACCOUNT": account},
+                    )
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("real user name", result.stdout + result.stderr)
+                    self.assertNotIn("fixture_user", result.stdout + result.stderr)
 
     def test_real_home_is_blocked(self) -> None:
         self.assert_blocked("real HOME", f"cwd {self.FAKE_HOME}/x\n")

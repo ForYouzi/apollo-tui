@@ -1286,14 +1286,16 @@ mod tests {
 $ErrorActionPreference = 'Stop'
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $sddl = $env:APOLLO_MAILBOX_TEST_DACL.Replace('{user}', $sid.Value)
+# The fixture sets only the DACL and owner. Writing audit rules would require SeSecurityPrivilege.
+$access = [System.Security.AccessControl.AccessControlSections]::Access
 if ([System.IO.Directory]::Exists($env:APOLLO_MAILBOX_TEST_PATH)) {
     $acl = [System.Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetSecurityDescriptorSddlForm($sddl)
+    $acl.SetSecurityDescriptorSddlForm($sddl, $access)
     $acl.SetOwner($sid)
     [System.IO.Directory]::SetAccessControl($env:APOLLO_MAILBOX_TEST_PATH, $acl)
 } else {
     $acl = [System.Security.AccessControl.FileSecurity]::new()
-    $acl.SetSecurityDescriptorSddlForm($sddl)
+    $acl.SetSecurityDescriptorSddlForm($sddl, $access)
     $acl.SetOwner($sid)
     [System.IO.File]::SetAccessControl($env:APOLLO_MAILBOX_TEST_PATH, $acl)
 }

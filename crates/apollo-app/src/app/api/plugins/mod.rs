@@ -1671,6 +1671,7 @@ platforms = ["linux", "macos"]
                 >= windows_sys::Win32::Foundation::MAX_PATH as usize
         );
         let script = "@echo off\r\n(echo %1&cd)>capture-%1.tmp\r\nmove /y capture-%1.tmp capture-%1.txt >nul\r\n";
+        // Invoke .\slot.cmd explicitly: cmd may not search the current directory.
         std::fs::write(root.join("slot.cmd"), script).unwrap();
         std::fs::write(child_cwd.join("slot.cmd"), script).unwrap();
         write_manifest_content(
@@ -1686,22 +1687,22 @@ platforms = ["windows"]
 [[panes]]
 id = "explicit"
 title = "Explicit"
-command = ["./tool.exe", "/d", "/c", "slot.cmd", "explicit"]
+command = ["./tool.exe", "/d", "/c", '.\slot.cmd', "explicit"]
 
 [[panes]]
 id = "bare"
 title = "Bare"
-command = ["tool.exe", "/d", "/c", "slot.cmd", "bare"]
+command = ["tool.exe", "/d", "/c", '.\slot.cmd', "bare"]
 
 [[panes]]
 id = "path"
 title = "Path"
-command = ["cmd.exe", "/d", "/c", "slot.cmd", "path"]
+command = ["cmd.exe", "/d", "/c", '.\slot.cmd', "path"]
 
 [[panes]]
 id = "absolute"
 title = "Absolute"
-command = ['{}', "/d", "/c", "slot.cmd", "absolute"]
+command = ['{}', "/d", "/c", '.\slot.cmd', "absolute"]
 
 [[panes]]
 id = "long"
@@ -1711,7 +1712,7 @@ command = ['./{}', "{}"]
 [[panes]]
 id = "default"
 title = "Default cwd"
-command = ["cmd.exe", "/d", "/c", "slot.cmd", "default"]
+command = ["cmd.exe", "/d", "/c", '.\slot.cmd', "default"]
 "#,
                 tool.display(),
                 long_where_relative,
