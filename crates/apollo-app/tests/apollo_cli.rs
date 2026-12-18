@@ -119,6 +119,86 @@ fn apollo_autostart_without_apollo_on_path_fails() {
 }
 
 #[test]
+fn about_is_useful_offline_without_exposing_local_data() {
+    let root = temp_root("about");
+    let bin = env!("CARGO_BIN_EXE_apollo");
+    let path = root.join("private-canary.toml");
+    let socket = root.join("absent.sock");
+    std::fs::write(&path, "private-canary = [").unwrap();
+    for args in [&["about"][..], &["about", "--json"]] {
+        let out = command(bin, &root, args)
+            .env("APOLLO_CONFIG_PATH", &path)
+            .env("APOLLO_SOCKET_PATH", &socket)
+            .env_remove("TMUX")
+            .env_remove("WT_SESSION")
+            .env("TERM", "dumb")
+            .env("TERM_PROGRAM", "private-canary")
+            .env("SHELL", "/private-canary/secret")
+            .env("COLORTERM", "private-canary")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains("private-canary") && !text.contains(&*root.to_string_lossy()));
+        assert!(out.stderr.is_empty());
+        if args.len() == 1 {
+            for field in [
+                "About Apollo",
+                "System",
+                "Runtime",
+                "Offline",
+                "Warning",
+                "Unavailable",
+            ] {
+                assert!(text.contains(field), "{text}");
+            }
+        } else {
+            let data: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(data["version"], env!("CARGO_PKG_VERSION"));
+            assert_eq!(data["os"], std::env::consts::OS);
+            assert_eq!(data["architecture"], std::env::consts::ARCH);
+            assert_eq!(data["config"], "Warning");
+            assert_eq!(data["connection"], "Offline");
+            for field in [
+                "server_version",
+                "protocol_compatible",
+                "version_mismatch",
+                "workspaces",
+                "tabs",
+                "panes",
+                "active_agents",
+                "background_agents",
+                "shell",
+                "terminal",
+                "columns",
+                "rows",
+            ] {
+                assert_eq!(
+                    data.get(field),
+                    Some(&serde_json::Value::Null),
+                    "{field}: {text}"
+                );
+            }
+        }
+        assert!(!socket.exists());
+    }
+    assert!(
+        String::from_utf8(run(bin, &root, &["about", "--help"]).stdout)
+            .unwrap()
+            .contains("--json")
+    );
+    assert_eq!(
+        command(bin, &root, &["about", "--bad"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn apollo_version_names_apollo_base_and_commit() {
     let root = temp_root("version");
     let output = run(env!("CARGO_BIN_EXE_apollo"), &root, &["--version"]);

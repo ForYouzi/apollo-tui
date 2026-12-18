@@ -527,6 +527,9 @@ async fn run_client_loop(
         shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
         shell.set_graphics_cell_size(initial_cell_width_px, initial_cell_height_px);
         shell.set_endpoint_catalog(&endpoint_catalog.ssh);
+        if let Some((_, handshake)) = &initial {
+            shell.set_server_version(&endpoint::ClientEndpointId::Local, 1, handshake.server_version.as_deref());
+        }
         shell.set_endpoint_methods_for(
             &endpoint::ClientEndpointId::Local,
             initial
@@ -1433,6 +1436,7 @@ async fn run_client_loop(
                         crate::protocol::endpoint::AGENT_VIEW_PROJECTION_CAPABILITY,
                     );
                     let frame = state.shell.as_mut().and_then(|shell| {
+                        shell.set_server_version(&endpoint_id, generation, negotiation.server_version.as_deref());
                         shell.set_endpoint_methods_for(&endpoint_id, Some(negotiation.methods()));
                         shell.set_endpoint_agent_view_projection_supported(
                             &endpoint_id,

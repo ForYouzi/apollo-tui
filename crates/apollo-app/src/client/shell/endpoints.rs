@@ -16,6 +16,7 @@ pub(crate) struct ClientShellEndpoint {
     pub(crate) snapshot: Option<Box<ClientShellSnapshot>>,
     /// Connection generation that produced `snapshot`. `None` is reserved for local tests.
     pub(crate) snapshot_generation: Option<u64>,
+    pub(super) server_version: Option<(u64, String)>,
     pub(crate) agent_recency: HashMap<String, u64>,
     pub(super) agent_presentation: super::endpoint_agent_state::EndpointAgentPresentation,
     pub(crate) agent_view_projection: Option<ClientEndpointAgentViewProjection>,
@@ -79,6 +80,7 @@ impl ClientShellState {
                 ),
                 snapshot: previous.and_then(|endpoint| endpoint.snapshot.clone()),
                 snapshot_generation: previous.and_then(|endpoint| endpoint.snapshot_generation),
+                server_version: previous.and_then(|endpoint| endpoint.server_version.clone()),
                 agent_recency: previous
                     .map(|endpoint| endpoint.agent_recency.clone())
                     .unwrap_or_default(),
@@ -171,6 +173,7 @@ impl ClientShellState {
             endpoint.facts = None;
             endpoint.facts_received_at = None;
             endpoint.snapshot_generation = None;
+            endpoint.server_version = None;
             endpoint.methods = None;
             endpoint.agent_recency.clear();
             endpoint.agent_presentation = Default::default();
@@ -221,7 +224,15 @@ impl ClientShellState {
             self.endpoints[index].status = status;
             if status == ClientEndpointStatus::Online {
                 self.sync_sidebar_memory_for_endpoint(index);
+            } else {
+                self.endpoints[index].server_version = None;
             }
+        }
+    }
+
+    pub(crate) fn set_server_version(&mut self, id: &ClientEndpointId, generation: u64, version: Option<&str>) {
+        if let Some(endpoint) = self.endpoints.iter_mut().find(|e| &e.endpoint_id == id) {
+            endpoint.server_version = version.map(|v| (generation, v.to_owned()));
         }
     }
 
@@ -962,6 +973,7 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         status: ClientEndpointStatus::Online,
         snapshot: None,
         snapshot_generation: None,
+        server_version: None,
         agent_recency: HashMap::new(),
         agent_presentation: Default::default(),
         agent_view_projection: None,

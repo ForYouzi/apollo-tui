@@ -123,6 +123,7 @@ fn read_handshake_response(
 
 #[derive(Debug)]
 pub(super) struct HandshakeResult {
+    pub(super) server_version: Option<String>,
     pub(super) encoding: RenderEncoding,
     pub(super) endpoint_methods: Option<Vec<String>>,
     pub(super) endpoint_capabilities: Option<Vec<String>>,
@@ -281,6 +282,7 @@ pub(super) fn do_handshake(
             "endpoint handshake succeeded"
         );
         return Ok(HandshakeResult {
+            server_version: Some(welcome.server_version),
             encoding: RenderEncoding::SemanticFrame,
             endpoint_methods: Some(welcome.methods),
             endpoint_capabilities: Some(welcome.capabilities),
@@ -298,6 +300,7 @@ pub(super) fn do_handshake(
             }
             info!(version, ?encoding, "handshake succeeded");
             Ok(HandshakeResult {
+                server_version: None,
                 encoding,
                 endpoint_methods: None,
                 endpoint_capabilities: None,
@@ -454,6 +457,7 @@ mod tests {
                                 RenderEncoding::TerminalAnsi
                             }
                         );
+                        assert_eq!(response.server_version, endpoint_shell.then(crate::build_info::version));
                         if endpoint_shell {
                             assert_eq!(response.endpoint_methods, Some(vec!["pane.close".into()]));
                         }

@@ -11,6 +11,7 @@ const NESTED_APOLLO_MESSAGES: [&str; 6] = [
     "recursion detected. base case not found. aborting.",
 ];
 
+mod about;
 mod agent_resume;
 mod agent_view_eval;
 mod api;
@@ -762,6 +763,7 @@ fn main() -> io::Result<()> {
         println!("Common commands:");
         for (command, description) in [
             ("apollo", "Launch or attach to the persistent session"),
+            ("apollo about [--json]", "Show version and system diagnostics"),
             (
                 "apollo status [server|client]",
                 "Show local client and running server status",

@@ -548,13 +548,19 @@ impl ClientShellState {
         use crossterm::event::KeyModifiers;
 
         if let Some(ClientShellOverlay::Inspection(view)) = self.overlay.as_mut() {
+            view.copy_sent = None;
             match key.code {
-                KeyCode::Esc | KeyCode::Enter => self.overlay = None,
+                KeyCode::Esc => self.overlay = None,
+                KeyCode::Enter if !view.about => self.overlay = None,
+                KeyCode::Char('c') if view.about && key.modifiers.is_empty() => {
+                    outcome.actions.push(ClientShellAction::ClipboardWrite(view.lines.join("\n").into_bytes()));
+                }
                 KeyCode::Up => view.scroll = view.scroll.saturating_sub(1),
-                KeyCode::Down => view.scroll = view.scroll.saturating_add(1).min(4096),
+                KeyCode::Down => view.scroll = view.scroll.saturating_add(1).min(view.max_scroll),
                 KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(10),
-                KeyCode::PageDown => view.scroll = view.scroll.saturating_add(10).min(4096),
+                KeyCode::PageDown => view.scroll = view.scroll.saturating_add(10).min(view.max_scroll),
                 KeyCode::Home => view.scroll = 0,
+                KeyCode::End if view.about => view.scroll = view.max_scroll,
                 _ => {}
             }
             outcome.repaint = true;

@@ -51,6 +51,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) preferences_path: Option<std::path::PathBuf>,
     pub(super) preferences: preferences::ClientChromePreferences,
     pub(super) startup_config_diagnostic: Option<String>,
+    pub(super) update_channel: &'static str,
     pub(super) startup_onboarding: bool,
     /// apollo only: this process is a local client, not a remote client or bridge.
     pub(super) apollo_banner_local_process: bool,

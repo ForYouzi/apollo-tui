@@ -28,6 +28,82 @@ fn send_pane(shell: &mut ClientShellState, key: &[u8]) {
     assert!(out.actions.is_empty());
 }
 
+#[test]
+fn about_palette_copies_only_the_safe_snapshot_and_restores_input() {
+    let mut snap = snapshot();
+    snap.workspaces[0].label = "private-canary".into();
+    snap.config_diagnostic = Some("private-canary".into());
+    let mut shell = state(&legacy_shell_config(), snap);
+    search(&mut shell, "about apollo");
+    let open = shell.handle_input_bytes(b"\r");
+    assert!(open.requests.is_empty() && open.actions.is_empty());
+    let view = draw(&mut shell).join("\n");
+    assert!(
+        view.contains("About Apollo") && view.contains("Copy debug info"),
+        "{view}"
+    );
+    let small = shell.compose(37, 14).unwrap();
+    present_shell_test_frame(&mut shell, small);
+    assert!(shell
+        .handle_input_bytes(b"x\x1b[6~\x1b[6~\x1b[6~")
+        .requests
+        .is_empty());
+    let small = shell.compose(37, 14).unwrap();
+    let text = frame_rows(&small).join("\n");
+    assert!(
+        text.contains("Background") && text.contains("Esc"),
+        "{text}"
+    );
+    present_shell_test_frame(&mut shell, small);
+    let copy = shell.handle_input_bytes(b"c");
+    assert!(copy.requests.is_empty());
+    let [ClientShellAction::ClipboardWrite(bytes)] = copy.actions.as_slice() else {
+        panic!("missing copy")
+    };
+    let report = std::str::from_utf8(bytes).unwrap();
+    for value in [
+        "About Apollo",
+        "106 x 30",
+        "Workspaces",
+        "Background",
+        "Warning",
+    ] {
+        assert!(report.contains(value), "{report}");
+    }
+    assert!(!report.contains("private-canary") && !report.contains("Copy debug info"));
+    assert!(shell.clipboard_result(false));
+    assert!(draw(&mut shell).join("\n").contains("Copy failed"));
+    assert!(shell.clipboard_result(true));
+    assert!(draw(&mut shell).join("\n").contains("Copy sent"));
+    assert!(shell.handle_input_bytes(b"\x1b").requests.is_empty());
+    assert!(shell.overlay.is_none());
+    send_pane(&mut shell, b"x");
+}
+
+#[test]
+fn about_version_is_bound_to_the_current_connection() {
+    let mut shell = state(&legacy_shell_config(), snapshot());
+    let local = ClientEndpointId::Local;
+    let report = |s: &mut ClientShellState| {
+        s.open_about();
+        let Some(ClientShellOverlay::Inspection(view)) = s.overlay.take() else {
+            panic!("About")
+        };
+        view.lines.join("\n")
+    };
+    shell.set_server_version(&local, 1, Some("0.0.1"));
+    let text = report(&mut shell);
+    assert!(text.contains("0.0.1 (version mismatch)") && text.contains("Compatible"));
+    shell.mark_endpoint_disconnected(&local);
+    let text = report(&mut shell);
+    assert!(!text.contains("0.0.1") && text.contains("Offline"));
+    shell.set_endpoint_status(&local, ClientEndpointStatus::Online);
+    shell.set_server_version(&local, 2, Some("0.0.2"));
+    assert!(!report(&mut shell).contains("0.0.2"));
+    shell.set_endpoint_snapshot_for_generation(&local, 2, Box::new(snapshot()));
+    assert!(report(&mut shell).contains("0.0.2 (version mismatch)"));
+}
+
 fn two_tabs() -> ClientShellSnapshot {
     let mut s = snapshot();
     let mut other = s.tabs[0].clone();
