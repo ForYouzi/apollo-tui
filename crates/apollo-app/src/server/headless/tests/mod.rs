@@ -7469,8 +7469,9 @@ fn notification_show_uses_client_shell_policy_independent_of_server_delivery() {
 #[test]
 fn client_local_notifications_target_foreground_client_only() {
     let mut server = test_headless_server();
-    let (background_tx, background_control_rx, _background_rx) = test_client_writer();
-    let (foreground_tx, foreground_control_rx, _foreground_rx) = test_client_writer();
+    // Inspect the queues before any relay thread runs: routing is synchronous.
+    let background_tx = ClientWriter::test_paused();
+    let foreground_tx = ClientWriter::test_paused();
 
     server.clients.insert(
         1,
@@ -7479,7 +7480,7 @@ fn client_local_notifications_target_foreground_client_only() {
             crate::kitty_graphics::HostCellSize::default(),
             1,
             RenderEncoding::SemanticFrame,
-            Some(background_tx),
+            Some(background_tx.clone()),
         ),
     );
     server.clients.insert(
@@ -7489,7 +7490,7 @@ fn client_local_notifications_target_foreground_client_only() {
             crate::kitty_graphics::HostCellSize::default(),
             2,
             RenderEncoding::SemanticFrame,
-            Some(foreground_tx),
+            Some(foreground_tx.clone()),
         ),
     );
     server.foreground_client_id = Some(2);
@@ -7501,11 +7502,9 @@ fn client_local_notifications_target_foreground_client_only() {
         body: Some("workspace 1".to_string()),
     }));
 
-    match read_server_message(
-        foreground_control_rx
-            .recv_timeout(Duration::from_millis(100))
-            .expect("foreground toast message"),
-    ) {
+    let mut frames = foreground_tx.test_drain();
+    assert_eq!(frames.len(), 1, "expected exactly one foreground toast");
+    match read_server_message(frames.pop().unwrap()) {
         ServerMessage::Notify {
             kind,
             message,
@@ -7518,9 +7517,7 @@ fn client_local_notifications_target_foreground_client_only() {
         other => panic!("expected toast notify, got {other:?}"),
     }
     assert!(
-        background_control_rx
-            .recv_timeout(Duration::from_millis(50))
-            .is_err(),
+        background_tx.test_drain().is_empty(),
         "background client should not receive client-local notifications"
     );
 }
