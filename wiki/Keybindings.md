@@ -32,6 +32,8 @@ With the default tab bindings, Apollo uses `prefix+Left` for the previous tab an
 
 Use `prefix+a` if unoccupied, or select `Rename agent` in the palette, to [rename the focused Local agent](Usage#agent-names). Set `rename_agent_key` to change the chord; an empty string leaves only the palette entry.
 
+Choose [About Apollo](Usage#about-apollo) to see diagnostics. Use `Up` / `Down`, `PageUp` / `PageDown`, `Home` or `End` to scroll, `c` to copy the full report, and `Esc` to close.
+
 ## Copy mode
 
 Press the prefix, then `[` (the default copy-mode binding). Move the cursor onto a web link with the arrows and press `o` to open it. This keeps copy mode active. Holding `o` opens the link only once; move the cursor before opening it again. While typing a search, `o` is just text.

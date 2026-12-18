@@ -374,6 +374,9 @@ impl ClientShellState {
             rows.push(row);
         }
         if self.config.apollo_ui {
+            rows.push(self.catalog_row(
+                "about", "Help", "About Apollo".into(), String::new(), PaletteAction::About,
+            ));
             for (only, id, label) in [
                 (true, "agents_this_workspace", "Focus workspace"),
                 (false, "agents_all_workspaces", "All workspaces"),

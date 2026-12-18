@@ -513,10 +513,11 @@ fn connect_once(
             "endpoint did not negotiate the semantic client shell",
         ));
     }
-    let negotiation = EndpointNegotiation::new(
+    let mut negotiation = EndpointNegotiation::new(
         handshake.endpoint_methods.unwrap_or_default(),
         handshake.endpoint_capabilities.unwrap_or_default(),
     );
+    negotiation.server_version = handshake.server_version;
     if !negotiation.supports_surface_interest()
         || (!endpoint_id.is_local() && !negotiation.supports_health_check())
     {

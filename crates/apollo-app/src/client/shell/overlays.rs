@@ -22,6 +22,7 @@ pub(crate) struct OverlayRender {
     pub(crate) help_scrollbar: Rect,
     pub(crate) help_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) help_max_scroll: usize,
+    pub(crate) about_max_scroll: Option<u16>,
     pub(crate) settings_popup: Rect,
     pub(crate) settings_tabs: Vec<(Rect, ClientSettingsSection)>,
     pub(crate) settings_choices: Vec<(Rect, usize)>,
@@ -65,6 +66,7 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::Rename(v) => render_rename_overlay(b, v, p),
         ClientShellOverlay::ConfirmClose(v) => render_confirm_close_overlay(b, v, p),
         ClientShellOverlay::Help(v) => render_help_overlay(b, v, config, p),
+        ClientShellOverlay::Inspection(v) if v.about => render_about(b, v, p),
         ClientShellOverlay::Inspection(v) => {
             use ratatui::widgets::{Paragraph, Wrap, Widget};
             let outer = popup(b.area, 100, 24)?;
@@ -96,6 +98,48 @@ pub(crate) fn render_client_overlay(
         | ClientShellOverlay::ContextMenu(_)
         | ClientShellOverlay::GlobalMenu(_) => None,
     }
+}
+
+fn render_about(b: &mut Buffer, view: &super::inspection::Inspection, p: &Palette) -> Option<OverlayRender> {
+    use ratatui::text::Line;
+    use ratatui::widgets::{Paragraph, Widget, Wrap};
+    let outer = popup(b.area, 52, 24)?;
+    let inner = panel(b, outer, p.accent, p.panel_bg)?;
+    let heading = Style::default().fg(p.accent).add_modifier(Modifier::BOLD);
+    put_text(b, inner.x, inner.y, inner.width, &view.lines[0], heading);
+    let body = Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(2));
+    let mut lines = Vec::new();
+    for line in &view.lines[1..] {
+        let style = if matches!(line.as_str(), "System" | "Runtime") {
+            heading
+        } else if line.contains("mismatch") || line.contains("Incompatible") || line.contains("Warning") {
+            Style::default().fg(p.yellow)
+        } else {
+            Style::default().fg(p.text)
+        };
+        if line.len() > usize::from(body.width) {
+            if let Some((label,value)) = line.split_once("  ") {
+                lines.push(Line::styled(label, style));
+                lines.push(Line::styled(value.trim_start(), style));
+                continue;
+            }
+        }
+        lines.push(Line::styled(line.as_str(), style));
+    }
+    let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let max = text.line_count(body.width).saturating_sub(usize::from(body.height)) as u16;
+    text.scroll((view.scroll.min(max), 0)).render(body, b);
+    let footer = match (view.copy_sent, inner.width, max) {
+        (Some(true), 39.., _) => "Copy sent. Review before sharing.  Esc",
+        (Some(true), _, _) => "Copy sent  Esc",
+        (Some(false), _, _) => "Copy failed Esc",
+        (_, 41.., 1..) => "c Copy debug info   ↑↓ Scroll   Esc Close",
+        (_, 29.., 1..) => "c Copy debug info  ↑↓  Esc",
+        (_, 29.., 0) => "c Copy debug info   Esc Close",
+        _ => "c Copy  ↑↓  Esc",
+    };
+    put_text(b, inner.x, inner.bottom()-1, inner.width, footer, Style::default().fg(p.subtext0));
+    Some(OverlayRender { area: outer, about_max_scroll: Some(max), ..Default::default() })
 }
 
 pub(crate) fn render_global_menu(

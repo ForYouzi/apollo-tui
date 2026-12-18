@@ -5,9 +5,48 @@ use super::*;
 pub(super) struct Inspection {
     pub lines: Vec<String>,
     pub scroll: u16,
+    // Only the allowlisted About snapshot may be copied, never sidebar details.
+    pub about: bool,
+    pub copy_sent: Option<bool>,
+    pub max_scroll: u16,
 }
 
 impl ClientShellState {
+    pub(super) fn open_about(&mut self) {
+        use crate::about::{Report, Runtime};
+        let endpoint = self.endpoints.iter().find(|e| {
+            e.endpoint_id == self.active_endpoint_id && e.status == ClientEndpointStatus::Online
+                && e.snapshot_generation == self.active_snapshot_generation
+                && e.snapshot_generation.is_some()
+        });
+        let mut runtime = Runtime::default();
+        let mut connection = "Offline";
+        if let Some((e, snap)) = endpoint.and_then(|e| e.snapshot.as_deref().map(|s| (e,s))) {
+            connection = if e.endpoint_id.is_local() && self.config.apollo_banner_local_process { "Local" } else { "SSH" };
+            let version = e.server_version.as_ref().filter(|(g,_)| Some(*g) == e.snapshot_generation);
+            runtime = Runtime::connected(version.map(|(_,v)| v.as_str()), version.map(|_| true));
+            runtime.workspaces = Some(snap.workspaces.len());
+            runtime.tabs = Some(snap.tabs.len());
+            runtime.panes = Some(snap.panes.len());
+            runtime.active_agents = Some(snap.agents.len());
+            runtime.background_agents = e.facts.as_ref().map(|f| f.detached_agents.len());
+        }
+        let report = Report::new(self.config.update_channel, self.config_diagnostic.is_some(), self.last_composed_size, connection, runtime);
+        self.overlay = Some(ClientShellOverlay::Inspection(Inspection {
+            lines: report.lines(), scroll: 0, about: true, copy_sent: None, max_scroll: 0,
+        }));
+    }
+
+    pub(crate) fn clipboard_result(&mut self, sent: bool) -> bool {
+        if let Some(ClientShellOverlay::Inspection(view)) = self.overlay.as_mut() {
+            if view.about {
+                view.copy_sent = Some(sent);
+                return true;
+            }
+        }
+        sent && self.show_copy_feedback(std::time::Instant::now())
+    }
+
     pub(super) fn inspect_sidebar_entry(&mut self, out: &mut ClientShellInput) {
         let id = self.tree.selected.as_ref().or(self.tree.index_preview.as_ref())
             .or_else(|| self.tree.focus.as_ref().map(|focus| &focus.id));
@@ -50,7 +89,7 @@ impl ClientShellState {
         for line in &mut lines {
             *line = line.chars().filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(4096).collect();
         }
-        self.overlay = Some(ClientShellOverlay::Inspection(Inspection { lines, scroll: 0 }));
+        self.overlay = Some(ClientShellOverlay::Inspection(Inspection { lines, scroll: 0, about: false, copy_sent: None, max_scroll: 4096 }));
         out.repaint = true;
     }
 }

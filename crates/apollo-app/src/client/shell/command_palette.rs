@@ -28,6 +28,7 @@ enum PaletteAction {
     },
     WorkspaceScope(bool),
     TabDetachClose,
+    About,
     Apollo(ApolloCommand),
 }
 
@@ -321,6 +322,7 @@ impl ClientShellState {
                     self.clear_workspace_pin();
                 }
             }
+            PaletteAction::About => self.open_about(),
             PaletteAction::TabDetachClose => {
                 if let Some(tab_id) = shown.tab.clone() {
                     self.request_tab_detach_close(tab_id, outcome);

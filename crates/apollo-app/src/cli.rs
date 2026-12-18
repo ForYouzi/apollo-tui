@@ -35,6 +35,7 @@ mod server;
 mod server_not_running;
 mod spec;
 pub(crate) use spec::print_requested_help;
+mod about;
 mod status;
 pub(crate) mod tab;
 mod target;
@@ -128,6 +129,7 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
             exit_code
         }
         "api" => api::run_api_command(&args[2..])?,
+        "about" => about::run(&args[2..])?,
         "status" => status::run_status_command(&args[2..])?,
         "completion" | "completions" => completion::run_completion_command(&args[2..])?,
         "config" => run_config_command(&args[2..])?,

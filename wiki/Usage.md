@@ -6,6 +6,14 @@
 
 Run `apollo` where your work lives. It attaches to the existing compatible listener. If none is running, it starts the matching `apollo-server` beside the client; a missing or mismatched companion is an error that shows the install command. For an explicit named start, see [Install](Install#start-a-separate-session).
 
+## About Apollo
+
+Press `prefix+p` and choose `About Apollo` for a snapshot of the active connection. Press `c` to copy the full report, including rows outside the window. Review it before sharing. `Copy sent` means Apollo sent the clipboard request. A terminal can block it. Press `Esc` to close.
+
+Run `apollo about` for the local session or `apollo about --json` for scripts. Neither starts a server. A missing or slow server does not prevent local diagnostics. Missing values appear as `Unavailable` or JSON `null`, not zero. Terminal size is unavailable when stdout is not a terminal.
+
+The report shows the client version, build, configured channel, server version, protocol compatibility and config health. A version mismatch does not necessarily mean the protocol is incompatible. System details describe the client OS, architecture, recognized shell and terminal, size and color support. Runtime counts cover workspaces, tabs, panes, attached agents (`Active agents`) and detached agents (`Background`). The report omits names of users, hosts and sessions, paths, raw environment values, configuration text and terminal contents.
+
 ## List agents and panes
 
 `apollo agent list`, `apollo workspace list`, `apollo tab list`, and `apollo pane list` print tables when stdout is a terminal. The first column is the ID you can use in another command. A missing label or folder is shown as `-`.

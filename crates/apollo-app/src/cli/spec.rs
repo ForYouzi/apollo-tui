@@ -31,6 +31,11 @@ pub(super) fn command() -> Command {
         )
         .subcommand(completion::command())
         .subcommand(update_command())
+        .subcommand(
+            Command::new("about")
+                .about("Show version and system diagnostics without starting a server")
+                .arg(json_flag()),
+        )
         .subcommand(status_command())
         .subcommand(config_command())
         .subcommand(channel_command())
