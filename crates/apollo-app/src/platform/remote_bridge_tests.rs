@@ -110,8 +110,7 @@ impl Bridge {
 
     fn finish(&mut self) -> String {
         drop(self.child.stdin.take());
-        let mut input = Vec::new();
-        self.stream.read_to_end(&mut input).unwrap();
+        self.read_until_bridge_eof();
         self.stream
             .write_all(b"final-output-after-stdin-eof")
             .unwrap();
@@ -125,6 +124,34 @@ impl Bridge {
             .read_to_string(&mut output)
             .unwrap();
         output
+    }
+}
+
+impl Bridge {
+    /// Waits for the bridge to shut its upload side after stdin EOF. On a loaded
+    /// macOS host that EOF has reached this socket just over 3 s after the bridge
+    /// shut down, so wait up to 10 s in short reads; a bridge that never closes
+    /// still fails here.
+    fn read_until_bridge_eof(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        self.stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match self.stream.read(&mut chunk) {
+                Ok(0) => return,
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) && Instant::now() < deadline => {}
+                Err(error) => panic!("bridge did not close its upload side: {error}"),
+            }
+        }
     }
 }
 
