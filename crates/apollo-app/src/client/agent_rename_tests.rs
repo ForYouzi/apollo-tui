@@ -286,7 +286,9 @@ fn a_different_api_process_at_the_paired_path_receives_no_request() {
         println!("listening");
         std::io::stdout().flush().unwrap();
         let (mut peer, _) = listener.accept().unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        // macOS rejects the timeout (EINVAL) once the client has already hung up;
+        // the read below then returns at once, which is what this test expects.
+        let _ = peer.set_read_timeout(Some(Duration::from_secs(3)));
         let mut bytes = Vec::new();
         peer.read_to_end(&mut bytes).unwrap();
         assert!(bytes.is_empty());

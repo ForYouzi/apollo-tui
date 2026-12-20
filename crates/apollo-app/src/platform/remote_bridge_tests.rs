@@ -6,6 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_millis(300);
+/// Progress tests use a longer idle timeout so a stalled CI runner cannot
+/// starve the bridge between writes. The watchdog checks every
+/// `min(timeout, 1 s)`, so the steps must outlast two checks for a missing
+/// progress record to fail the test.
+const PROGRESS_TIMEOUT: Duration = Duration::from_millis(1000);
+const PROGRESS_STEP: Duration = Duration::from_millis(150);
+const PROGRESS_STEPS: u32 = 16;
 
 #[test]
 fn bridge_child() {
@@ -13,7 +20,11 @@ fn bridge_child() {
         return;
     };
     let stream = crate::ipc::connect_local_stream(&PathBuf::from(path)).unwrap();
-    let timeout = (std::env::var_os("APOLLO_BRIDGE_TEST_LEGACY").is_none()).then_some(TIMEOUT);
+    let timeout = std::env::var("APOLLO_BRIDGE_TEST_TIMEOUT_MS")
+        .ok()
+        .and_then(|millis| millis.parse().ok())
+        .map_or(TIMEOUT, Duration::from_millis);
+    let timeout = (std::env::var_os("APOLLO_BRIDGE_TEST_LEGACY").is_none()).then_some(timeout);
     super::unix_common::forward_remote_bridge_stdio_with_timeout(stream, timeout).unwrap();
 }
 
@@ -25,6 +36,10 @@ struct Bridge {
 
 impl Bridge {
     fn start(legacy: bool) -> Self {
+        Self::start_with_timeout(legacy, TIMEOUT)
+    }
+
+    fn start_with_timeout(legacy: bool, timeout: Duration) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "hbl-{}-{}.sock",
@@ -41,6 +56,7 @@ impl Bridge {
                 "--nocapture",
             ])
             .env("APOLLO_BRIDGE_TEST_SOCKET", &path)
+            .env("APOLLO_BRIDGE_TEST_TIMEOUT_MS", timeout.as_millis().to_string())
             .env_remove("APOLLO_BRIDGE_TEST_LEGACY")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -137,9 +153,10 @@ fn bridge_expires_when_silent_or_stdout_is_blocked() {
 
 #[test]
 fn bridge_preserves_one_way_progress_and_drains_after_stdin_eof() {
+    assert!(PROGRESS_STEP * PROGRESS_STEPS > PROGRESS_TIMEOUT * 2);
     for upload in [false, true] {
-        let mut bridge = Bridge::start(false);
-        for _ in 0..12 {
+        let mut bridge = Bridge::start_with_timeout(false, PROGRESS_TIMEOUT);
+        for _ in 0..PROGRESS_STEPS {
             if upload {
                 bridge
                     .child
@@ -152,7 +169,7 @@ fn bridge_preserves_one_way_progress_and_drains_after_stdin_eof() {
             } else {
                 bridge.stream.write_all(b"output").unwrap();
             }
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(PROGRESS_STEP);
             assert!(bridge.child.try_wait().unwrap().is_none());
         }
         assert!(bridge.finish().contains("final-output-after-stdin-eof"));

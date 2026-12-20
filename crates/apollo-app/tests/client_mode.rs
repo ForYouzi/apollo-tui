@@ -998,13 +998,14 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
             // Input is gated until Local's active surface is ready, and that readiness can lag
             // the first rendered frame (the unavailable remote must not extend the wait). Retry
             // the write instead of assuming a single write lands, matching the recovered-Local
-            // path below.
+            // path below. Typed probes carry no quotes: a write cut short at the gate must not
+            // leave the shell inside an open quote that swallows every later retry.
             assert!(wait_until(Duration::from_secs(10), Duration::from_millis(20), || {
                 if read_output(&output).contains("LOCAL_DIRECT_READY") {
                     return true;
                 }
                 input
-                    .write_all(b"printf 'LOCAL_%s\\n' DIRECT_READY\r")
+                    .write_all(b"printf LOCAL_%s\\\\n DIRECT_READY\r")
                     .unwrap();
                 false
             }), "Local must accept input without waiting for SSH (remote selected: {select_remote}): {}", read_output(&output));
@@ -1224,7 +1225,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
                 return true;
             }
             input
-                .write_all(b"printf 'REMOTE_%s\\n' SURVIVED\r")
+                .write_all(b"printf REMOTE_%s\\\\n SURVIVED\r")
                 .unwrap();
             false
         }),
@@ -1257,7 +1258,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         "Local must reconnect with fresh metadata"
     );
     input
-        .write_all(b"printf 'REMOTE_%s\\n' STILL_SELECTED\r")
+        .write_all(b"printf REMOTE_%s\\\\n STILL_SELECTED\r")
         .unwrap();
     assert!(
         wait_until(Duration::from_secs(8), Duration::from_millis(20), || {
@@ -1302,7 +1303,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
                     return true;
                 }
                 input
-                    .write_all(b"printf 'LOCAL_%s\\n' INPUT_WHILE_REMOTE_STALLED\r")
+                    .write_all(b"printf LOCAL_%s\\\\n INPUT_WHILE_REMOTE_STALLED\r")
                     .unwrap();
                 false
             }),
@@ -1368,7 +1369,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
                 return true;
             }
             input
-                .write_all(b"printf 'LOCAL_%s\\n' INPUT_RECOVERED\r")
+                .write_all(b"printf LOCAL_%s\\\\n INPUT_RECOVERED\r")
                 .unwrap();
             false
         }),
