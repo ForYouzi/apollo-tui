@@ -132,6 +132,20 @@ Starting with Apollo 0.1.1, you can open a web link without the mouse in [copy m
 
 Agents that send OSC 7501 can report their status directly. A `state=clear` report or a return to the idle shell ends that status. Repeated identical reports do not wake detection. On macOS and Linux, a recognized agent that is still running or suspended in the pane's background keeps its identity and matching name until its process exits or is replaced. Matching hooks can still supply its state; the foreground screen does not describe a background job. A status report alone does not recover an agent name after a restart. Copilot CLI detection pairs selection prompts with their footer controls and checks the bottom 14 lines for background-agent working status.
 
+## Images
+
+Programs in a pane can show images with the Kitty graphics protocol. Apollo draws them in your terminal, so your terminal must draw Kitty graphics too. This is on by default. Set `kitty_graphics = false` under `[terminal]` to turn it off; the change needs an Apollo restart.
+
+While it is on, a pane answers the XTVERSION query (`CSI > q`) with `ghostty apollo <version>`, because the pane terminal is Ghostty's terminal core. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`. With images off, the pane answers `libghostty`. `TERM_PROGRAM` stays `apollo`.
+
+Some agents decide from environment variables only, and do not see Apollo as able to show images:
+
+- pi: set `PI_IMAGE_PROTOCOL=kitty`.
+- Codex CLI: has no setting for this.
+- Copilot CLI: does not detect Apollo by itself.
+
+Apollo does not show iTerm2 (OSC 1337) or Sixel images from panes.
+
 ## Folder reporting
 
 With `host_cwd = "osc7"`, apollo reports the focused local pane's folder to your terminal as OSC 7 (`ESC ] 7 ; file://...`) when the folder changes or focus moves, so new terminal tabs and splits start there. The folder is the pane's foreground process folder as the operating system reports it.

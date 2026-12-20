@@ -505,6 +505,29 @@ struct TerminalCallbackState {
     clipboard_writes: Vec<Vec<u8>>,
     size_report: ffi::GhosttySizeReportSize,
     color_scheme: Option<ColorScheme>,
+    xtversion: String,
+}
+
+/// libghostty drops an XTVERSION reply whose name exceeds 280 bytes.
+const MAX_XTVERSION_BYTES: usize = 255;
+
+unsafe extern "C" fn xtversion_trampoline(
+    _terminal: ffi::GhosttyTerminal,
+    userdata: *mut c_void,
+) -> ffi::GhosttyString {
+    if userdata.is_null() {
+        return ffi::GhosttyString {
+            ptr: ptr::null(),
+            len: 0,
+        };
+    }
+    // SAFETY: userdata is the TerminalCallbackState installed with this terminal.
+    // libghostty copies the name before the callback state can change.
+    let state = unsafe { &*userdata.cast::<TerminalCallbackState>() };
+    ffi::GhosttyString {
+        ptr: state.xtversion.as_ptr(),
+        len: state.xtversion.len(),
+    }
 }
 
 unsafe extern "C" fn bell_trampoline(_terminal: ffi::GhosttyTerminal, userdata: *mut c_void) {
@@ -1155,6 +1178,28 @@ impl Terminal {
         }
         self.callback_state.write_pty = Some(Box::new(callback));
         Ok(())
+    }
+
+    /// Sets the name this terminal reports to XTVERSION (`CSI > q`). Control
+    /// characters are dropped and the name is capped so the reply stays one
+    /// well-formed DCS string; an empty name restores the `libghostty` default.
+    pub fn set_xtversion(&mut self, name: &str) -> Result<(), Error> {
+        let mut xtversion = String::new();
+        for ch in name.chars().filter(|ch| !ch.is_control()) {
+            if xtversion.len() + ch.len_utf8() > MAX_XTVERSION_BYTES {
+                break;
+            }
+            xtversion.push(ch);
+        }
+        self.callback_state.xtversion = xtversion;
+        unsafe {
+            ffi::ghostty_terminal_set(
+                self.raw,
+                ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_XTVERSION,
+                (xtversion_trampoline as *const ()).cast(),
+            )
+            .into_result()
+        }
     }
 
     pub fn set_color_scheme(&mut self, color_scheme: Option<ColorScheme>) -> Option<ColorScheme> {
@@ -4140,6 +4185,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn xtversion_reports_the_configured_name_across_resets() {
+        let mut terminal = Terminal::new(10, 5, 0).unwrap();
+        let responses = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let sink = responses.clone();
+        terminal
+            .set_write_pty_callback(move |bytes| sink.lock().unwrap().extend_from_slice(bytes))
+            .unwrap();
+        let query = |terminal: &mut Terminal| {
+            responses.lock().unwrap().clear();
+            terminal.write(b"\x1b[>q");
+            responses.lock().unwrap().clone()
+        };
+
+        assert_eq!(query(&mut terminal), b"\x1bP>|libghostty\x1b\\");
+        terminal.set_xtversion("ghostty apollo 9.9.9").unwrap();
+        assert_eq!(query(&mut terminal), b"\x1bP>|ghostty apollo 9.9.9\x1b\\");
+        terminal.write(b"\x1bc");
+        assert_eq!(query(&mut terminal), b"\x1bP>|ghostty apollo 9.9.9\x1b\\");
+
+        // Control bytes would end the DCS reply early; an overlong name would
+        // make libghostty drop the reply.
+        terminal
+            .set_xtversion("ghostty\x1b\\\x07 apollo\u{9c}")
+            .unwrap();
+        assert_eq!(query(&mut terminal), b"\x1bP>|ghostty\\ apollo\x1b\\");
+        terminal.set_xtversion(&"x".repeat(400)).unwrap();
+        let reply = query(&mut terminal);
+        assert_eq!(reply.len(), 4 + MAX_XTVERSION_BYTES + 2);
+        terminal.set_xtversion("").unwrap();
+        assert_eq!(query(&mut terminal), b"\x1bP>|libghostty\x1b\\");
     }
 
     #[test]
