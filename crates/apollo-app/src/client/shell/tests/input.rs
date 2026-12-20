@@ -1002,6 +1002,39 @@ fn help_overlay_uses_live_keymap_and_owns_filter_state() {
 }
 
 #[test]
+fn help_overlay_wraps_long_labels_under_the_label_column() {
+    let config = ClientShellConfig::from_config(&legacy_shell_config());
+    let palette = config.palette.clone();
+    let width = 48;
+    let lines = super::render::help_lines(&config, "", &palette, width);
+    let mut key_column = None;
+    let mut continued = 0;
+    for (_, line) in &lines {
+        let text = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(text.chars().count() <= width, "row wider than the body: {text:?}");
+        let [lead, label] = &line.spans[..] else {
+            continue;
+        };
+        if lead.content.trim().is_empty() {
+            assert_eq!(
+                Some(lead.content.chars().count()),
+                key_column,
+                "continuation is not under the label column: {text:?}"
+            );
+            assert!(!label.content.trim().is_empty());
+            continued += 1;
+        } else {
+            key_column = Some(lead.content.chars().count());
+        }
+    }
+    assert!(continued > 0, "no label needed a second row at {width} columns");
+}
+
+#[test]
 fn rename_pane_empty_value_is_preserved_as_a_clear_request() {
     let mut snapshot = snapshot();
     snapshot.panes[0].label = Some("build".into());
