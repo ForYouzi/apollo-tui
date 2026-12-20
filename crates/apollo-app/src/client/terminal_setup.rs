@@ -28,8 +28,13 @@ use super::frame_output::clear_received_kitty_graphics;
 /// Sets up the terminal for client mode (raw mode, optional mouse, keyboard enhancements).
 ///
 /// Returns a guard that restores the terminal when dropped.
-pub(super) fn setup_terminal(mouse_capture: bool) -> io::Result<TerminalGuard> {
-    setup_terminal_with_capabilities(true, mouse_capture)
+/// With `query_kitty_graphics`, the startup probe also asks the host whether it
+/// draws Kitty graphics; see [`TerminalGuard::host_kitty_graphics`].
+pub(super) fn setup_terminal(
+    mouse_capture: bool,
+    query_kitty_graphics: bool,
+) -> io::Result<TerminalGuard> {
+    setup_terminal_with_capabilities(true, mouse_capture, query_kitty_graphics)
 }
 
 /// Sets up a direct attach terminal.
@@ -38,17 +43,19 @@ pub(super) fn setup_terminal(mouse_capture: bool) -> io::Result<TerminalGuard> {
 /// capture lets wheel events drive the attached viewport or reach child
 /// programs that requested mouse input.
 pub(super) fn setup_direct_attach_terminal(mouse_capture: bool) -> io::Result<TerminalGuard> {
-    setup_terminal_with_capabilities(false, mouse_capture)
+    setup_terminal_with_capabilities(false, mouse_capture, false)
 }
 
 pub(super) fn setup_terminal_with_capabilities(
     enable_client_protocols: bool,
     mouse_capture: bool,
+    query_kitty_graphics: bool,
 ) -> io::Result<TerminalGuard> {
     ratatui::init();
     let mut terminal_guard = TerminalGuard {
         host_escape_disambiguation_active: false,
         host_sgr_pixel_mouse: None,
+        host_kitty_graphics: None,
         buffered_host_input: Vec::new(),
         reset_keyboard_enhancements: false,
         reset_modify_other_keys: false,
@@ -77,7 +84,7 @@ pub(super) fn setup_terminal_with_capabilities(
     let (host_probe, buffered_host_input) = if enable_client_protocols {
         terminal_guard.reset_keyboard_enhancements = true;
         push_keyboard_enhancement_flags()?;
-        let (probe, buffered_input) = query_host_capabilities(true);
+        let (probe, buffered_input) = query_host_capabilities(true, query_kitty_graphics);
         set_mouse_capture(mouse_capture, false)?;
         execute!(io::stdout(), EnableBracketedPaste, EnableFocusChange)?;
         if host_color_scheme_reports {
@@ -89,7 +96,7 @@ pub(super) fn setup_terminal_with_capabilities(
         if should_enable_host_color_scheme_reports(true) {
             write_host_color_scheme_report_mode(&mut io::stdout(), false)?;
         }
-        let (probe, buffered_input) = query_host_capabilities(false);
+        let (probe, buffered_input) = query_host_capabilities(false, false);
         set_mouse_capture(mouse_capture, false)?;
         execute!(io::stdout(), EnableBracketedPaste)?;
         (probe, buffered_input)
@@ -125,6 +132,7 @@ pub(super) fn setup_terminal_with_capabilities(
 
     terminal_guard.host_escape_disambiguation_active = host_probe.escape_disambiguation;
     terminal_guard.host_sgr_pixel_mouse = host_probe.sgr_pixel_mouse;
+    terminal_guard.host_kitty_graphics = host_probe.kitty_graphics;
     terminal_guard.buffered_host_input = buffered_host_input;
     Ok(terminal_guard)
 }
@@ -137,6 +145,7 @@ pub(super) fn should_enable_host_color_scheme_reports(enable_client_protocols: b
 pub(super) struct TerminalGuard {
     host_escape_disambiguation_active: bool,
     host_sgr_pixel_mouse: Option<bool>,
+    host_kitty_graphics: Option<bool>,
     buffered_host_input: Vec<u8>,
     reset_keyboard_enhancements: bool,
     reset_modify_other_keys: bool,
@@ -154,12 +163,19 @@ const HOST_CAPABILITY_QUERY_TIMEOUT: Duration = Duration::from_millis(250);
 #[cfg(not(windows))]
 const MAX_BUFFERED_HOST_INPUT: usize = 64 * 1024;
 
+/// Image id of the startup Kitty graphics query; `a=q` stores nothing.
+#[cfg(not(windows))]
+const HOST_KITTY_PROBE_ID: u32 = 0x6170_6f6c;
+
 #[cfg(not(windows))]
 #[derive(Default)]
 struct HostKeyboardProbeResponses {
     flags: Option<u16>,
     sgr_pixel_mouse_status: Option<u8>,
     primary_device_attributes: bool,
+    kitty_graphics_queried: bool,
+    /// The host's answer to the Kitty query, counted only before DA1.
+    kitty_graphics_reply: Option<bool>,
 }
 
 /// What the startup probe learned about the host terminal.
@@ -168,21 +184,36 @@ pub(super) struct HostTerminalProbe {
     pub(super) escape_disambiguation: bool,
     /// None when the host did not answer; exact pixel input stays disabled.
     pub(super) sgr_pixel_mouse: Option<bool>,
+    /// Some(false) when the host answered DA1 without accepting the Kitty
+    /// query, so it cannot draw images. None when not asked or unanswered.
+    pub(super) kitty_graphics: Option<bool>,
+}
+
+/// DA1 comes last: terminals answer in order, so its reply ends the probe.
+#[cfg(not(windows))]
+fn host_capability_query(query_keyboard: bool, query_kitty_graphics: bool) -> Vec<u8> {
+    let mut query = b"\x1b[?1016$p".to_vec();
+    if query_keyboard {
+        query.extend_from_slice(b"\x1b[?u");
+    }
+    if query_kitty_graphics {
+        query.extend_from_slice(
+            format!("\x1b_Gi={HOST_KITTY_PROBE_ID},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\").as_bytes(),
+        );
+    }
+    query.extend_from_slice(b"\x1b[c");
+    query
 }
 
 #[cfg(not(windows))]
-fn query_host_capabilities(query_keyboard: bool) -> (HostTerminalProbe, Vec<u8>) {
-    const FULL_QUERY: &[u8] = b"\x1b[?1016$p\x1b[?u\x1b[c";
-    const PIXEL_MOUSE_QUERY: &[u8] = b"\x1b[?1016$p\x1b[c";
-
+fn query_host_capabilities(
+    query_keyboard: bool,
+    query_kitty_graphics: bool,
+) -> (HostTerminalProbe, Vec<u8>) {
     let mut buffered_input = Vec::new();
-    let query = if query_keyboard {
-        FULL_QUERY
-    } else {
-        PIXEL_MOUSE_QUERY
-    };
+    let query = host_capability_query(query_keyboard, query_kitty_graphics);
     if let Err(err) = io::stdout()
-        .write_all(query)
+        .write_all(&query)
         .and_then(|()| io::stdout().flush())
     {
         tracing::debug!(%err, "host capability query unavailable");
@@ -193,7 +224,10 @@ fn query_host_capabilities(query_keyboard: bool) -> (HostTerminalProbe, Vec<u8>)
     let stdin = io::stdin();
     let stdin_fd = stdin.as_raw_fd();
     let deadline = Instant::now() + HOST_CAPABILITY_QUERY_TIMEOUT;
-    let mut responses = HostKeyboardProbeResponses::default();
+    let mut responses = HostKeyboardProbeResponses {
+        kitty_graphics_queried: query_kitty_graphics,
+        ..Default::default()
+    };
     while !responses.primary_device_attributes && buffered_input.len() < MAX_BUFFERED_HOST_INPUT {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             break;
@@ -243,9 +277,15 @@ fn host_terminal_probe(responses: &HostKeyboardProbeResponses) -> HostTerminalPr
         Some(0 | 4) => Some(false),
         _ => None,
     };
+    let kitty_graphics = match responses.kitty_graphics_reply {
+        _ if !responses.kitty_graphics_queried => None,
+        Some(accepted) => Some(accepted),
+        None => responses.primary_device_attributes.then_some(false),
+    };
     HostTerminalProbe {
         escape_disambiguation: host_escape_disambiguation_confirmed(responses),
         sgr_pixel_mouse,
+        kitty_graphics,
     }
 }
 
@@ -282,6 +322,16 @@ fn consume_host_keyboard_probe_responses(
             let Some(control_string_end) = control_string_end else {
                 break;
             };
+            let control_string = &buffered_input[offset..offset + control_string_end];
+            if let Some(accepted) = host_kitty_probe_reply(control_string) {
+                if responses.kitty_graphics_queried {
+                    if !responses.primary_device_attributes {
+                        responses.kitty_graphics_reply = Some(accepted);
+                    }
+                    buffered_input.drain(offset..offset + control_string_end);
+                    continue;
+                }
+            }
             offset += control_string_end;
             continue;
         }
@@ -346,6 +396,21 @@ fn consume_host_keyboard_probe_responses(
     }
 }
 
+/// `ESC _ G <keys> ; <message> ESC \` for the startup query's image id:
+/// Some(true) for `OK`, Some(false) for an error.
+#[cfg(not(windows))]
+fn host_kitty_probe_reply(control_string: &[u8]) -> Option<bool> {
+    let body = control_string
+        .strip_prefix(b"\x1b_G")?
+        .strip_suffix(b"\x1b\\")?;
+    let separator = body.iter().position(|byte| *byte == b';')?;
+    let (keys, message) = (&body[..separator], &body[separator + 1..]);
+    let id = HOST_KITTY_PROBE_ID.to_string();
+    keys.split(|byte| *byte == b',')
+        .any(|key| key.strip_prefix(b"i=") == Some(id.as_bytes()))
+        .then_some(message == b"OK")
+}
+
 #[cfg(not(windows))]
 fn parse_sgr_pixel_mouse_status(body: &[u8]) -> Option<u8> {
     let mut fields = body.split(|byte| *byte == b';');
@@ -383,7 +448,10 @@ fn host_control_string_end(bytes: &[u8]) -> Option<Option<usize>> {
 }
 
 #[cfg(windows)]
-fn query_host_capabilities(_query_keyboard: bool) -> (HostTerminalProbe, Vec<u8>) {
+fn query_host_capabilities(
+    _query_keyboard: bool,
+    _query_kitty_graphics: bool,
+) -> (HostTerminalProbe, Vec<u8>) {
     (HostTerminalProbe::default(), Vec::new())
 }
 
@@ -811,6 +879,11 @@ impl TerminalGuard {
         self.host_sgr_pixel_mouse
     }
 
+    /// Some(false) when the host answered without accepting the Kitty query.
+    pub(super) fn host_kitty_graphics(&self) -> Option<bool> {
+        self.host_kitty_graphics
+    }
+
     pub(super) fn take_buffered_host_input(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.buffered_host_input)
     }
@@ -973,6 +1046,7 @@ mod tests {
         TerminalGuard {
             host_escape_disambiguation_active: kitty_confirmed,
             host_sgr_pixel_mouse: None,
+            host_kitty_graphics: None,
             buffered_host_input: Vec::new(),
             reset_keyboard_enhancements: client_protocols,
             reset_modify_other_keys: modify_other_keys_sequence.is_some(),
@@ -1224,6 +1298,91 @@ mod tests {
             buffered,
             b"a\x1b[?7;1ub\x1b[?65536uc\x1b[?1016;5$y\x1b[?1006;2$y"
         );
+    }
+
+    #[cfg(not(windows))]
+    fn kitty_probe(stream: &[u8]) -> (Option<bool>, Vec<u8>) {
+        let mut buffered = stream.to_vec();
+        let mut responses = HostKeyboardProbeResponses {
+            kitty_graphics_queried: true,
+            ..Default::default()
+        };
+        consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
+        (host_terminal_probe(&responses).kitty_graphics, buffered)
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn host_capability_query_asks_for_kitty_graphics_before_device_attributes() {
+        let query = host_capability_query(true, true);
+        let kitty = format!("\x1b_Gi={HOST_KITTY_PROBE_ID},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
+        assert_eq!(
+            query,
+            [b"\x1b[?1016$p\x1b[?u".as_slice(), kitty.as_bytes(), b"\x1b[c"].concat()
+        );
+        assert_eq!(host_capability_query(true, false), b"\x1b[?1016$p\x1b[?u\x1b[c");
+        assert_eq!(host_capability_query(false, false), b"\x1b[?1016$p\x1b[c");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn host_kitty_probe_needs_ok_before_device_attributes() {
+        let ok = format!("a\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\b\x1b[?62;22c");
+        assert_eq!(kitty_probe(ok.as_bytes()), (Some(true), b"ab".to_vec()));
+
+        let with_keys = format!("\x1b_Gi={HOST_KITTY_PROBE_ID},p=0;OK\x1b\\\x1b[?62c");
+        assert_eq!(kitty_probe(with_keys.as_bytes()), (Some(true), Vec::new()));
+
+        // A host that answers DA1 but not the Kitty query cannot draw images.
+        assert_eq!(kitty_probe(b"\x1b[?62;22c"), (Some(false), Vec::new()));
+
+        let failed = format!("\x1b_Gi={HOST_KITTY_PROBE_ID};ENOTSUPPORTED:no\x1b\\\x1b[?1;2c");
+        assert_eq!(kitty_probe(failed.as_bytes()), (Some(false), Vec::new()));
+
+        // A reply after DA1 is not counted, but it is still taken out of the input.
+        let late = format!("\x1b[?62c\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\x");
+        assert_eq!(kitty_probe(late.as_bytes()), (Some(false), b"x".to_vec()));
+
+        // Without DA1 or a reply the answer is unknown; images stay as configured.
+        // An OK is conclusive on its own.
+        let ok_only = format!("\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\");
+        assert_eq!(kitty_probe(b"typed"), (None, b"typed".to_vec()));
+        assert_eq!(kitty_probe(ok_only.as_bytes()), (Some(true), Vec::new()));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn host_kitty_probe_keeps_other_control_strings_and_unqueried_hosts() {
+        let other = b"\x1b_Gi=7;OK\x1b\\\x1bPdata\x1b\\";
+        let stream = [other.as_slice(), b"\x1b[?62c"].concat();
+        assert_eq!(kitty_probe(&stream), (Some(false), other.to_vec()));
+
+        let mut buffered = format!("\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\\x1b[?62c").into_bytes();
+        let mut responses = HostKeyboardProbeResponses::default();
+        consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
+        assert_eq!(host_terminal_probe(&responses).kitty_graphics, None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn host_kitty_probe_handles_fragmented_replies() {
+        let stream =
+            format!("in\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\put\x1b[?1016;2$y\x1b[?62;22c");
+        let stream = stream.as_bytes();
+        for split in 1..stream.len() {
+            let mut buffered = stream[..split].to_vec();
+            let mut responses = HostKeyboardProbeResponses {
+                kitty_graphics_queried: true,
+                ..Default::default()
+            };
+            consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
+            buffered.extend_from_slice(&stream[split..]);
+            consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
+            let probe = host_terminal_probe(&responses);
+            assert_eq!(probe.kitty_graphics, Some(true), "split {split}");
+            assert_eq!(probe.sgr_pixel_mouse, Some(true), "split {split}");
+            assert_eq!(buffered, b"input", "split {split}");
+        }
     }
 
     #[test]

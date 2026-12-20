@@ -134,7 +134,7 @@ apollo agent stop <target>
 
 ## 图像
 
-窗格里的程序可以用 Kitty 图形协议显示图像。Apollo 在你的终端里绘制它们，所以你的终端也必须支持 Kitty 图形。此功能默认开启。在 `[terminal]` 下设置 `kitty_graphics = false` 可关闭；改动需要重启 Apollo 才生效。
+窗格里的程序可以用 Kitty 图形协议显示图像。Apollo 在你的终端里绘制它们，所以你的终端也必须支持 Kitty 图形。客户端启动时会询问你的终端是否支持 Kitty 图形；如果终端作答但不接受，Apollo 就不向它发送图像。此功能默认开启。在 `[terminal]` 下设置 `kitty_graphics = false` 可关闭；改动需要重启 Apollo 才生效。
 
 开启时，窗格用 `ghostty apollo <version>` 回答 XTVERSION 查询（`CSI > q`），因为窗格终端用的是 Ghostty 的终端核心。Claude Code 只在这个名称以 `ghostty` 或 `kitty` 开头时显示图像缩略图。关闭图像时，窗格回答 `libghostty`。`TERM_PROGRAM` 仍是 `apollo`。
 

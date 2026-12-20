@@ -224,6 +224,7 @@ fn run_client_with_mode(
         redraw_on_focus_gained,
         host_cursor,
         kitty_graphics_enabled,
+        kitty_graphics_frames: kitty_graphics_enabled,
         pixel_geometry_enabled,
         pixel_geometry_fallback: kitty_graphics_enabled,
         mouse_capture_active: mouse_capture,
@@ -274,7 +275,7 @@ fn run_client_with_mode(
     let mut terminal_guard = if direct_attach {
         setup_direct_attach_terminal(mouse_capture)
     } else {
-        setup_terminal(mouse_capture)
+        setup_terminal(mouse_capture, kitty_graphics_enabled)
     }
     .map_err(|err| {
         eprintln!("apollo: failed to set up terminal: {err}");
@@ -283,6 +284,12 @@ fn run_client_with_mode(
     loop_config.host_escape_disambiguation_active =
         terminal_guard.host_escape_disambiguation_active();
     loop_config.host_sgr_pixel_mouse = terminal_guard.host_sgr_pixel_mouse();
+    if loop_config.kitty_graphics_enabled
+        && !host_draws_kitty_graphics(terminal_guard.host_kitty_graphics())
+    {
+        tracing::info!("host terminal turned down the Kitty graphics query; images stay off");
+        loop_config.kitty_graphics_enabled = false;
+    }
     loop_config.initial_host_input = terminal_guard.take_buffered_host_input();
 
     let shell_surface_size = loop_config
@@ -436,6 +443,12 @@ fn graphics_owner_is_active(
             .shell
             .as_ref()
             .is_some_and(|shell| shell.endpoint_is_active(owner))
+}
+
+/// Only a host that answered DA1 without accepting the startup Kitty query is
+/// known to lack Kitty graphics; an unanswered or unasked probe keeps them on.
+fn host_draws_kitty_graphics(host_kitty_graphics: Option<bool>) -> bool {
+    host_kitty_graphics != Some(false)
 }
 
 /// The main client event loop.
@@ -651,7 +664,8 @@ async fn run_client_loop(
     });
 
     let mut write_stream = if let Some((stream, handshake)) = initial {
-        let max_frame_size = if state.kitty_graphics_enabled {
+        // The server sends graphics whatever this host can draw.
+        let max_frame_size = if config.kitty_graphics_frames {
             MAX_GRAPHICS_FRAME_SIZE
         } else {
             crate::protocol::MAX_FRAME_SIZE
