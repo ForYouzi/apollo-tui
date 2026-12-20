@@ -7,9 +7,12 @@ use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_millis(300);
 /// Progress tests use a longer idle timeout so a stalled CI runner cannot
-/// starve the bridge between writes; their steps still span the whole timeout.
-const PROGRESS_TIMEOUT: Duration = Duration::from_millis(1500);
+/// starve the bridge between writes. The watchdog checks every
+/// `min(timeout, 1 s)`, so the steps must outlast two checks for a missing
+/// progress record to fail the test.
+const PROGRESS_TIMEOUT: Duration = Duration::from_millis(1000);
 const PROGRESS_STEP: Duration = Duration::from_millis(150);
+const PROGRESS_STEPS: u32 = 16;
 
 #[test]
 fn bridge_child() {
@@ -150,10 +153,10 @@ fn bridge_expires_when_silent_or_stdout_is_blocked() {
 
 #[test]
 fn bridge_preserves_one_way_progress_and_drains_after_stdin_eof() {
-    assert!(PROGRESS_STEP * 12 > PROGRESS_TIMEOUT);
+    assert!(PROGRESS_STEP * PROGRESS_STEPS > PROGRESS_TIMEOUT * 2);
     for upload in [false, true] {
         let mut bridge = Bridge::start_with_timeout(false, PROGRESS_TIMEOUT);
-        for _ in 0..12 {
+        for _ in 0..PROGRESS_STEPS {
             if upload {
                 bridge
                     .child
