@@ -93,9 +93,10 @@ class GraphicsHostTest(unittest.TestCase):
     def test_cli_reports_pixel_geometry_and_strips_graphics(self) -> None:
         import pty
 
-        child = (f"{sys.executable} -I -c \"import fcntl,struct,sys,termios;"
+        # The child reads its size at once and exits before the reply lands.
+        child = ("import fcntl,struct,sys,termios;"
                  "r,c,x,y=struct.unpack('HHHH',fcntl.ioctl(0,termios.TIOCGWINSZ,bytes(8)));"
-                 "sys.stdout.write(f'{x}/{c} {y}/{r}\\x1b_Ga=q,i=3;AAAA\\x1b\\\\done')\"")
+                 "sys.stdout.write(f'{x}/{c} {y}/{r}\\x1b_Ga=q,i=3;AAAA\\x1b\\\\done')")
         pid, fd = pty.fork()
         if pid == 0:
             import fcntl
@@ -103,7 +104,7 @@ class GraphicsHostTest(unittest.TestCase):
             import termios
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 10, 20, 0, 0))
             os.execv(sys.executable, [sys.executable, "-I", str(SCRIPT), str(self.dir),
-                                      "7", "15", "--", "/bin/sh", "-c", child])
+                                      "7", "15", "--", sys.executable, "-I", "-c", child])
         output = b""
         while True:
             try:
@@ -117,6 +118,8 @@ class GraphicsHostTest(unittest.TestCase):
         self.assertIn(b"140/20 150/10", output)
         self.assertIn(b"done", output)
         self.assertNotIn(b"\x1b_G", output)
+        self.assertNotIn(b"Traceback", output)
+        self.assertNotIn(b"Warning", output)
 
 
 class UsageTest(unittest.TestCase):

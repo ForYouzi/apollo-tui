@@ -252,20 +252,33 @@ def run(out_dir: Path, cell: tuple[int, int], argv: list[str]) -> int:
         rows, cols, _, _ = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8))
         return rows, cols
 
+    def winsize() -> bytes:
+        rows, cols = grid()
+        return struct.pack("HHHH", rows, cols, cols * cell[0], rows * cell[1])
+
+    initial = winsize()
     pid, master = pty.fork()
     if pid == 0:
         try:
+            # Size the pty before exec: the command may read it at once.
+            fcntl.ioctl(0, termios.TIOCSWINSZ, initial)
             os.execvp(argv[0], argv)
         finally:
             os._exit(127)
 
     def resize(*_: object) -> None:
-        rows, cols = grid()
-        size = struct.pack("HHHH", rows, cols, cols * cell[0], rows * cell[1])
-        fcntl.ioctl(master, termios.TIOCSWINSZ, size)
+        fcntl.ioctl(master, termios.TIOCSWINSZ, winsize())
 
-    resize()
     signal.signal(signal.SIGWINCH, resize)
+    # A resize between the first read and the handler would otherwise be lost.
+    resize()
+    def send(data: bytes) -> None:
+        # The command may already have exited; its output is still drained.
+        try:
+            os.write(master, data)
+        except OSError:
+            pass
+
     saved = termios.tcgetattr(0)
     tty.setraw(0)
     try:
@@ -285,12 +298,12 @@ def run(out_dir: Path, cell: tuple[int, int], argv: list[str]) -> int:
                 if out:
                     os.write(1, out)
                 if replies:
-                    os.write(master, replies)
+                    send(replies)
             if 0 in ready:
                 data = os.read(0, 65536)
                 if not data:
                     break
-                os.write(master, data)
+                send(data)
     finally:
         termios.tcsetattr(0, termios.TCSADRAIN, saved)
     _, status = os.waitpid(pid, 0)
