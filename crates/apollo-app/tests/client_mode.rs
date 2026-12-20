@@ -18,11 +18,11 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde_json::Value;
 use support::{
     cleanup_test_base, client_shell_handshake, read_server_message, register_runtime_dir,
-    register_spawned_apollo_pid, unregister_spawned_apollo_pid, wait_for_client_shell_bootstrap,
-    wait_for_message_variant, wait_for_message_variants, wait_for_socket, wait_until,
-    CURRENT_ENDPOINT_PROTOCOL_GENERATION as CURRENT_PROTOCOL, SERVER_MESSAGE_PANE_SURFACE,
-    SERVER_MESSAGE_PANE_SURFACE_PATCH, SERVER_MESSAGE_SEMANTIC_NOTIFICATION,
-    SERVER_MESSAGE_SERVER_SHUTDOWN,
+    register_spawned_apollo_pid, register_test_base, unregister_spawned_apollo_pid,
+    wait_for_client_shell_bootstrap, wait_for_message_variant, wait_for_message_variants,
+    wait_for_socket, wait_until, CURRENT_ENDPOINT_PROTOCOL_GENERATION as CURRENT_PROTOCOL,
+    SERVER_MESSAGE_PANE_SURFACE, SERVER_MESSAGE_PANE_SURFACE_PATCH,
+    SERVER_MESSAGE_SEMANTIC_NOTIFICATION, SERVER_MESSAGE_SERVER_SHUTDOWN,
 };
 
 fn unique_test_dir() -> PathBuf {
@@ -30,10 +30,57 @@ fn unique_test_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    PathBuf::from(format!(
+    let base = PathBuf::from(format!(
         "/tmp/apollo-client-test-{}-{nanos}",
         std::process::id()
-    ))
+    ));
+    register_test_base(&base);
+    base
+}
+
+/// Test cleanup finds stray servers by reading other processes' arguments and
+/// environment; an empty argument must not shift the environment. The probe is
+/// this test binary, because macOS hides the environment of system binaries.
+#[test]
+fn support_reads_another_process_arguments_and_environment() {
+    const PROBE: &str = "APOLLO_PROCARGS_PROBE";
+    if std::env::var_os(PROBE).is_some() {
+        thread::sleep(Duration::from_secs(5));
+        return;
+    }
+    let probe_args = [
+        "--exact",
+        "support_reads_another_process_arguments_and_environment",
+        "",
+        "after-empty",
+    ];
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(probe_args)
+        .env(PROBE, "first")
+        .env("APOLLO_PROCARGS_PROBE_2", "second")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let (args, environ) = loop {
+        let args = support::read_cmdline(pid).unwrap_or_default();
+        let environ = support::read_environ(pid).unwrap_or_default();
+        if args.len() > 1 || Instant::now() >= deadline {
+            break (args, environ);
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert_eq!(&args[1..], probe_args);
+    assert!(environ
+        .iter()
+        .any(|entry| entry == "APOLLO_PROCARGS_PROBE=first"));
+    assert!(environ
+        .iter()
+        .any(|entry| entry == "APOLLO_PROCARGS_PROBE_2=second"));
 }
 
 struct SpawnedApollo {
