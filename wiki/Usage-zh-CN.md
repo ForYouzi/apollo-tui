@@ -138,11 +138,11 @@ apollo agent stop <target>
 
 开启时，窗格用 `ghostty apollo <version>` 回答 XTVERSION 查询（`CSI > q`），因为窗格终端用的是 Ghostty 的终端核心。Claude Code 只在这个名称以 `ghostty` 或 `kitty` 开头时显示图像缩略图。关闭图像时，窗格回答 `libghostty`。`TERM_PROGRAM` 仍是 `apollo`。
 
-有些智能体只看环境变量，因此认不出 Apollo 能显示图像：
+有些智能体只看环境变量：
 
-- pi：设置 `PI_IMAGE_PROTOCOL=kitty`。
-- Codex CLI：没有相应设置。
-- Copilot CLI：不会自动识别 Apollo。
+- pi：开启图像时，Apollo 会在新窗格中设置 `PI_IMAGE_PROTOCOL=kitty`，除非它已被设置。设为 `none` 可关闭 pi 的图像。
+- Copilot CLI：只有当 `TERM_PROGRAM` 是它支持的终端（如 `WezTerm` 或 `ghostty`）时才显示图像。它不会自动识别 Apollo。
+- Codex CLI：不会识别 Apollo，也没有相应设置。
 
 Apollo 不显示窗格中的 iTerm2（OSC 1337）或 Sixel 图像。
 

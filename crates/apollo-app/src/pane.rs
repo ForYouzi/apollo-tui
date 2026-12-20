@@ -81,6 +81,7 @@ pub(crate) const MIN_PANE_ROWS: u16 = 2;
 pub(crate) const MIN_PANE_COLS: u16 = 4;
 const PANE_COLORTERM: &str = "truecolor";
 const FISH_HANDLE_REFLOW_ENV_VAR: &str = "fish_handle_reflow";
+const PI_IMAGE_PROTOCOL_ENV_VAR: &str = "PI_IMAGE_PROTOCOL";
 
 fn terminal_compression_permits() -> Arc<tokio::sync::Semaphore> {
     static PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
@@ -122,6 +123,7 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
     {
         cmd.env(FISH_HANDLE_REFLOW_ENV_VAR, "0");
     }
+    apply_pane_image_env(cmd, crate::kitty_graphics::is_enabled());
     // Host handles refer to the outer terminal, never to this pane.
     for key in [
         "ITERM_SESSION_ID",
@@ -138,6 +140,16 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
         "ZELLIJ_PANE_ID",
     ] {
         cmd.env_remove(key);
+    }
+}
+
+/// pi decides image support from environment variables only and does not
+/// recognize `TERM_PROGRAM=apollo`; its own `PI_IMAGE_PROTOCOL` override turns
+/// on Kitty graphics. A value the user set wins. `get_env` matches keys the way
+/// the platform does (case-insensitive on Windows, like pi's lookup there).
+fn apply_pane_image_env(cmd: &mut CommandBuilder, kitty_graphics_enabled: bool) {
+    if kitty_graphics_enabled && cmd.get_env(PI_IMAGE_PROTOCOL_ENV_VAR).is_none() {
+        cmd.env(PI_IMAGE_PROTOCOL_ENV_VAR, "kitty");
     }
 }
 
@@ -5064,6 +5076,65 @@ mod tests {
         assert_eq!(
             cmd.get_env("TERM_PROGRAM_VERSION"),
             Some(OsStr::new(&crate::build_info::version()))
+        );
+    }
+
+    #[test]
+    fn pane_image_env_tells_pi_to_use_kitty_graphics_only_when_enabled() {
+        let mut enabled = CommandBuilder::new("shell");
+        enabled.env_remove(PI_IMAGE_PROTOCOL_ENV_VAR);
+        apply_pane_image_env(&mut enabled, true);
+        assert_eq!(
+            enabled.get_env(PI_IMAGE_PROTOCOL_ENV_VAR),
+            Some(OsStr::new("kitty"))
+        );
+
+        let mut disabled = CommandBuilder::new("shell");
+        disabled.env_remove(PI_IMAGE_PROTOCOL_ENV_VAR);
+        apply_pane_image_env(&mut disabled, false);
+        assert!(disabled.get_env(PI_IMAGE_PROTOCOL_ENV_VAR).is_none());
+    }
+
+    #[test]
+    fn pane_image_env_keeps_a_users_pi_image_protocol() {
+        for value in ["none", "0", "iterm2"] {
+            for enabled in [true, false] {
+                let mut cmd = CommandBuilder::new("shell");
+                cmd.env(PI_IMAGE_PROTOCOL_ENV_VAR, value);
+                apply_pane_image_env(&mut cmd, enabled);
+                apply_pane_launch_env(&mut cmd, &PaneLaunchEnv::default());
+                assert_eq!(
+                    cmd.get_env(PI_IMAGE_PROTOCOL_ENV_VAR),
+                    Some(OsStr::new(value)),
+                    "enabled={enabled}"
+                );
+            }
+        }
+
+        let mut explicit = CommandBuilder::new("shell");
+        explicit.env_remove(PI_IMAGE_PROTOCOL_ENV_VAR);
+        apply_pane_image_env(&mut explicit, true);
+        apply_pane_launch_env(
+            &mut explicit,
+            &PaneLaunchEnv::from_extra(vec![(PI_IMAGE_PROTOCOL_ENV_VAR.into(), "none".into())]),
+        );
+        assert_eq!(
+            explicit.get_env(PI_IMAGE_PROTOCOL_ENV_VAR),
+            Some(OsStr::new("none"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pane_image_env_keeps_a_differently_cased_pi_image_protocol_on_windows() {
+        // Windows env keys are case-insensitive, and so is pi's lookup there.
+        let mut cmd = CommandBuilder::new("shell");
+        cmd.env_remove(PI_IMAGE_PROTOCOL_ENV_VAR);
+        cmd.env("pi_image_protocol", "none");
+        apply_pane_image_env(&mut cmd, true);
+        assert_eq!(
+            cmd.get_env(PI_IMAGE_PROTOCOL_ENV_VAR),
+            Some(OsStr::new("none"))
         );
     }
 

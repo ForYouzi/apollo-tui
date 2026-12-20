@@ -138,11 +138,11 @@ Programs in a pane can show images with the Kitty graphics protocol. Apollo draw
 
 While it is on, a pane answers the XTVERSION query (`CSI > q`) with `ghostty apollo <version>`, because the pane terminal is Ghostty's terminal core. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`. With images off, the pane answers `libghostty`. `TERM_PROGRAM` stays `apollo`.
 
-Some agents decide from environment variables only, and do not see Apollo as able to show images:
+Some agents decide from environment variables only:
 
-- pi: set `PI_IMAGE_PROTOCOL=kitty`.
-- Codex CLI: has no setting for this.
-- Copilot CLI: does not detect Apollo by itself.
+- pi: while images are on, Apollo sets `PI_IMAGE_PROTOCOL=kitty` in new panes, unless it is already set. Set it to `none` to turn off pi's images.
+- Copilot CLI: shows images only when `TERM_PROGRAM` names a terminal it supports, such as `WezTerm` or `ghostty`. It does not detect Apollo by itself.
+- Codex CLI: does not detect Apollo, and has no setting for this.
 
 Apollo does not show iTerm2 (OSC 1337) or Sixel images from panes.
 
