@@ -6,7 +6,11 @@ pub(super) struct ClientLoopConfig {
     pub(super) mouse_scroll_lines: usize,
     pub(super) redraw_on_focus_gained: bool,
     pub(super) host_cursor: crate::config::HostCursorModeConfig,
+    /// Whether Apollo draws Kitty graphics on the host: configured, and the
+    /// host did not turn down the startup query.
     pub(super) kitty_graphics_enabled: bool,
+    /// Whether the server may send graphics-sized frames (configured graphics).
+    pub(super) kitty_graphics_frames: bool,
     pub(super) pixel_geometry_enabled: bool,
     pub(super) pixel_geometry_fallback: bool,
     pub(super) mouse_capture_active: bool,

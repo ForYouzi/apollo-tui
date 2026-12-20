@@ -1167,3 +1167,10 @@ fn terminal_control_scroll_command_maps_to_attach_scroll() {
     assert_eq!(direction, AttachScrollDirection::Up);
     assert_eq!(lines, 3);
 }
+
+#[test]
+fn host_kitty_graphics_stay_on_unless_the_host_turned_the_query_down() {
+    assert!(host_draws_kitty_graphics(Some(true)));
+    assert!(host_draws_kitty_graphics(None));
+    assert!(!host_draws_kitty_graphics(Some(false)));
+}
