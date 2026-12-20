@@ -2989,8 +2989,7 @@ impl PaneRuntime {
             .resize(cols, rows, cell_width_px, cell_height_px)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         if crate::kitty_graphics::is_enabled() {
-            terminal
-                .enable_kitty_graphics()
+            crate::kitty_graphics::enable_for_pane(&mut terminal)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
         }
         let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;
@@ -3197,8 +3196,7 @@ impl PaneRuntime {
         let mut terminal = crate::ghostty::Terminal::new(cols, rows, scrollback_limit_bytes)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         if crate::kitty_graphics::is_enabled() {
-            terminal
-                .enable_kitty_graphics()
+            crate::kitty_graphics::enable_for_pane(&mut terminal)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
         }
         let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;

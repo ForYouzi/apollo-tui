@@ -132,6 +132,20 @@ apollo agent stop <target>
 
 支持 OSC 7501 的智能体可直接报告状态。收到 `state=clear` 报告或返回空闲 shell 后，该状态结束。重复的相同报告不会唤醒检测。在 macOS 和 Linux 上，已识别的智能体在窗格后台继续运行或暂停时，会保留身份和匹配的名称，直到进程退出或被替换。匹配的钩子仍可提供状态；前台屏幕不能代表后台任务。单靠状态报告不会恢复重启前的智能体名称。Copilot CLI 检测会将选择提示与底部控制提示配对，并检查底部 14 行中的后台智能体工作状态。
 
+## 图像
+
+窗格里的程序可以用 Kitty 图形协议显示图像。Apollo 在你的终端里绘制它们，所以你的终端也必须支持 Kitty 图形。此功能默认开启。在 `[terminal]` 下设置 `kitty_graphics = false` 可关闭；改动需要重启 Apollo 才生效。
+
+开启时，窗格用 `ghostty apollo <version>` 回答 XTVERSION 查询（`CSI > q`），因为窗格终端用的是 Ghostty 的终端核心。Claude Code 只在这个名称以 `ghostty` 或 `kitty` 开头时显示图像缩略图。关闭图像时，窗格回答 `libghostty`。`TERM_PROGRAM` 仍是 `apollo`。
+
+有些智能体只看环境变量，因此认不出 Apollo 能显示图像：
+
+- pi：设置 `PI_IMAGE_PROTOCOL=kitty`。
+- Codex CLI：没有相应设置。
+- Copilot CLI：不会自动识别 Apollo。
+
+Apollo 不显示窗格中的 iTerm2（OSC 1337）或 Sixel 图像。
+
 ## 目录报告
 
 设置 `host_cwd = "osc7"` 后，当聚焦的本地窗格的目录变化或焦点移动时，apollo 会用 OSC 7（`ESC ] 7 ; file://...`）把该目录报告给你的终端，让终端里新开的标签页和分屏从那里开始。这个目录是操作系统报告的窗格前台进程所在的目录。
