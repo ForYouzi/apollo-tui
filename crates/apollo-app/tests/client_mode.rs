@@ -38,6 +38,51 @@ fn unique_test_dir() -> PathBuf {
     base
 }
 
+/// Test cleanup finds stray servers by reading other processes' arguments and
+/// environment; an empty argument must not shift the environment. The probe is
+/// this test binary, because macOS hides the environment of system binaries.
+#[test]
+fn support_reads_another_process_arguments_and_environment() {
+    const PROBE: &str = "APOLLO_PROCARGS_PROBE";
+    if std::env::var_os(PROBE).is_some() {
+        thread::sleep(Duration::from_secs(5));
+        return;
+    }
+    let probe_args = [
+        "--exact",
+        "support_reads_another_process_arguments_and_environment",
+        "",
+        "after-empty",
+    ];
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(probe_args)
+        .env(PROBE, "first")
+        .env("APOLLO_PROCARGS_PROBE_2", "second")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let (args, environ) = loop {
+        let args = support::read_cmdline(pid).unwrap_or_default();
+        let environ = support::read_environ(pid).unwrap_or_default();
+        if args.len() > 1 || Instant::now() >= deadline {
+            break (args, environ);
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert_eq!(&args[1..], probe_args);
+    assert!(environ
+        .iter()
+        .any(|entry| entry == "APOLLO_PROCARGS_PROBE=first"));
+    assert!(environ
+        .iter()
+        .any(|entry| entry == "APOLLO_PROCARGS_PROBE_2=second"));
+}
+
 struct SpawnedApollo {
     _master: Option<Box<dyn MasterPty + Send>>,
     child: Box<dyn Child + Send + Sync>,

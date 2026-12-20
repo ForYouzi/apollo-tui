@@ -13,7 +13,6 @@ static PID_REGISTRY: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 static RUNTIME_DIR_REGISTRY: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static TEST_BASE_REGISTRY: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static INIT: Once = Once::new();
-static CLEANUP_GUARD: OnceLock<CleanupGuard> = OnceLock::new();
 const WATCHDOG_SCAN_INTERVAL: Duration = Duration::from_secs(1);
 const RUNTIME_OWNER_MARKER: &str = ".apollo-test-owner-pid";
 pub const CURRENT_PROTOCOL: u32 = 22;
@@ -142,11 +141,16 @@ fn remove_registered_test_bases() {
 }
 
 pub fn cleanup_test_base(base: &Path) {
-    let runtime_dir = base.join("runtime");
-    let runtime_dirs = HashSet::from([runtime_dir.clone()]);
+    let mut runtime_dirs: HashSet<PathBuf> = registered_runtime_dirs_snapshot()
+        .into_iter()
+        .filter(|dir| dir.starts_with(base))
+        .collect();
+    runtime_dirs.insert(base.join("runtime"));
 
     terminate_servers_for_runtime_dirs(&runtime_dirs);
-    unregister_runtime_dir(&runtime_dir);
+    for runtime_dir in &runtime_dirs {
+        unregister_runtime_dir(runtime_dir);
+    }
     let _ = fs::remove_dir_all(base);
 }
 
@@ -604,8 +608,6 @@ fn ensure_cleanup_hooks() {
         let _ = cleanup_servers_with_missing_runtime_dir();
         start_global_watchdog();
 
-        let _ = CLEANUP_GUARD.set(CleanupGuard);
-
         let previous_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |panic_info| {
             cleanup_registered_apollo_pids();
@@ -751,7 +753,8 @@ fn all_pids() -> std::io::Result<Vec<u32>> {
 fn all_pids() -> std::io::Result<Vec<u32>> {
     let mut pids = vec![0 as libc::pid_t; 4096];
     loop {
-        let capacity = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+        let capacity = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>())
+            .map_err(|_| std::io::Error::other("too many processes"))?;
         let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), capacity) };
         if count < 0 {
             return Err(std::io::Error::last_os_error());
@@ -806,21 +809,26 @@ fn process_exe(pid: u32) -> Option<PathBuf> {
     })
 }
 
+/// Entries of a NUL-terminated list; empty entries (such as `""` arguments) stay.
+#[cfg(not(target_os = "macos"))]
 fn nul_separated(bytes: &[u8]) -> Vec<String> {
+    let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+    if bytes.is_empty() {
+        return Vec::new();
+    }
     bytes
         .split(|byte| *byte == 0)
-        .filter(|chunk| !chunk.is_empty())
         .map(|chunk| String::from_utf8_lossy(chunk).to_string())
         .collect()
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_cmdline(pid: u32) -> std::io::Result<Vec<String>> {
+pub fn read_cmdline(pid: u32) -> std::io::Result<Vec<String>> {
     Ok(nul_separated(&fs::read(format!("/proc/{pid}/cmdline"))?))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_environ(pid: u32) -> std::io::Result<Vec<String>> {
+pub fn read_environ(pid: u32) -> std::io::Result<Vec<String>> {
     Ok(nul_separated(&fs::read(format!("/proc/{pid}/environ"))?))
 }
 
@@ -840,24 +848,34 @@ fn process_args_and_environ(pid: u32) -> std::io::Result<(Vec<String>, Vec<Strin
         return Err(std::io::Error::last_os_error());
     }
     buffer.truncate(size);
+    Ok(parse_procargs2(&buffer).unwrap_or_default())
+}
+
+/// Layout: argc, the executable path, NUL padding, `argc` arguments (which may
+/// be empty), the environment, an empty entry, then kernel `applev` strings.
+#[cfg(target_os = "macos")]
+fn parse_procargs2(buffer: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
     let argc_len = std::mem::size_of::<libc::c_int>();
-    let Some(argc_bytes) = buffer.get(..argc_len) else {
-        return Ok((Vec::new(), Vec::new()));
-    };
-    let argc = libc::c_int::from_ne_bytes(argc_bytes.try_into().unwrap()) as usize;
-    let mut strings = nul_separated(&buffer[argc_len..]).into_iter();
-    let _exec_path = strings.next();
-    let args = strings.by_ref().take(argc).collect();
-    Ok((args, strings.collect()))
+    let argc = libc::c_int::from_ne_bytes(buffer.get(..argc_len)?.try_into().ok()?);
+    let argc = usize::try_from(argc).ok()?;
+    let rest = &buffer[argc_len..];
+    let exec_end = rest.iter().position(|byte| *byte == 0)?;
+    let first_arg = exec_end + rest[exec_end..].iter().position(|byte| *byte != 0)?;
+    let mut entries = rest[first_arg..]
+        .split(|byte| *byte == 0)
+        .map(|entry| String::from_utf8_lossy(entry).into_owned());
+    let args: Vec<String> = entries.by_ref().take(argc).collect();
+    let environ = entries.take_while(|entry| !entry.is_empty()).collect();
+    Some((args, environ))
 }
 
 #[cfg(target_os = "macos")]
-fn read_cmdline(pid: u32) -> std::io::Result<Vec<String>> {
+pub fn read_cmdline(pid: u32) -> std::io::Result<Vec<String>> {
     Ok(process_args_and_environ(pid)?.0)
 }
 
 #[cfg(target_os = "macos")]
-fn read_environ(pid: u32) -> std::io::Result<Vec<String>> {
+pub fn read_environ(pid: u32) -> std::io::Result<Vec<String>> {
     Ok(process_args_and_environ(pid)?.1)
 }
 
@@ -911,15 +929,6 @@ fn is_test_apollo_binary(path: &Path) -> bool {
 extern "C" fn run_atexit_cleanup() {
     cleanup_registered_apollo_pids();
     remove_registered_test_bases();
-}
-
-struct CleanupGuard;
-
-impl Drop for CleanupGuard {
-    fn drop(&mut self) {
-        cleanup_registered_apollo_pids();
-        remove_registered_test_bases();
-    }
 }
 
 fn terminate_pid(pid: u32) {
