@@ -18,10 +18,10 @@
 
 <p align="center">
   <a href="assets/screenshots/hero.png">
-    <img src="assets/screenshots/hero.png" alt="演示窗格；右侧侧栏先显示工作中的 builder 和受阻的 reviewer，再显示两个普通终端" width="100%"/>
+    <img src="assets/screenshots/hero.png" alt="演示智能体窗格内嵌显示一张图片；右侧侧栏先显示工作中的 builder 和受阻的 reviewer，再显示两个普通终端" width="100%"/>
   </a>
   <br/>
-  <sub><b>两个工作区，一个视图。</b>在当前标签页工作时，也能看到另一边哪个智能体在等待批准。</sub>
+  <sub><b>两个工作区，一个视图。</b>在当前标签页工作时，也能看到另一边哪个智能体在等待批准。智能体绘制的图片直接显示在窗格中。</sub>
 </p>
 
 ## 快速开始

@@ -1,6 +1,6 @@
 """Renders a `tmux capture-pane -p -e` capture as an SVG text grid.
 
-    python3 -I scripts/apollo-ansi-to-svg.py <in.ansi> <out.svg> [--underline-links]
+    python3 -I scripts/apollo-ansi-to-svg.py <in.ansi> <out.svg> [--underline-links] [--graphics=<state.json>]
 
 Reads SGR (truecolour 38;2/48;2, 256 colours, the 16 basic colours, bold,
 dim, italic, reverse, reset) and OSC 8 hyperlinks. Each row becomes background rects plus
@@ -8,11 +8,16 @@ one <tspan> per run of equal style, with every character placed on its cell
 column, so a missing glyph can never shift the grid. The Powerline triangles
 (U+E0B8/E0BA/E0BC/E0BE) and light box-drawing lines are drawn as shapes so
 they fill their cells exactly. `--underline-links` draws a line under the
-cells inside an OSC 8 link. Stdlib only.
+cells inside an OSC 8 link. `--graphics` draws the image placements that
+apollo-graphics-host.py recorded, each stretched over its cells and cropped
+to its source rectangle; the SVG links each image by a path relative to it.
+Stdlib only.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import sys
 import unicodedata
 from dataclasses import dataclass, replace
@@ -239,7 +244,28 @@ def _shape(cell: Cell, x: float, y: float) -> str:
     return f'<path d="{d}" {stroke}/>'
 
 
-def render_svg(lines: list[str], underline_links: bool = False) -> str:
+def _images(graphics: dict, base: str) -> list[str]:
+    """SVG for recorded placements; image paths are relative to `base`."""
+    cell_w, cell_h = graphics["cell"]
+    out = []
+    for p in graphics["placements"]:
+        sx, sy, sw, sh = p["source"]
+        if sw <= 0 or sh <= 0:
+            continue
+        x = PAD + p["col"] * CELL_W + p["offset"][0] * CELL_W / cell_w
+        y = PAD + p["row"] * CELL_H + p["offset"][1] * CELL_H / cell_h
+        width, height = p["cols"] * CELL_W, p["rows"] * CELL_H
+        href = quoteattr(base + p["image"])
+        out.append(
+            f'<svg x="{_fmt(x)}" y="{_fmt(y)}" width="{_fmt(width)}" height="{_fmt(height)}" '
+            f'viewBox="{sx} {sy} {sw} {sh}" preserveAspectRatio="none">'
+            f'<image width="{p["size"][0]}" height="{p["size"][1]}" href={href}/></svg>'
+        )
+    return out
+
+
+def render_svg(lines: list[str], underline_links: bool = False,
+               graphics: dict | None = None, image_base: str = "") -> str:
     rows = [parse_line(line) for line in lines]
     while rows and not rows[-1]:
         rows.pop()
@@ -321,6 +347,7 @@ def render_svg(lines: list[str], underline_links: bool = False) -> str:
         f'<rect x="0" y="0" width="{_fmt(width)}" height="{_fmt(height)}" fill="{DEFAULT_BG}"/>',
         f'<g shape-rendering="crispEdges">{"".join(backs)}</g>',
         f"<g>{''.join(shapes)}</g>",
+        f"<g>{''.join(_images(graphics, image_base) if graphics else [])}</g>",
         f'<text xml:space="preserve" font-family={quoteattr(FONT_FAMILY)} '
         f'font-size="{_fmt(FONT_SIZE)}">{"".join(spans)}</text>',
     ]
@@ -331,13 +358,22 @@ def render_svg(lines: list[str], underline_links: bool = False) -> str:
 
 def main(argv: list[str]) -> int:
     args = [a for a in argv if not a.startswith("--")]
-    flags = {a for a in argv if a.startswith("--")}
-    if len(args) != 2 or flags - {"--underline-links"}:
+    flags = {a for a in argv if a.startswith("--") and not a.startswith("--graphics=")}
+    states = [a.split("=", 1)[1] for a in argv if a.startswith("--graphics=")]
+    if len(args) != 2 or flags - {"--underline-links"} or len(states) > 1 or "" in states:
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
     with open(args[0], encoding="utf-8", errors="replace") as src:
         lines = src.read().split("\n")
-    svg = render_svg(lines, underline_links="--underline-links" in flags)
+    graphics, base = None, ""
+    if states:
+        with open(states[0], encoding="utf-8") as src:
+            graphics = json.load(src)
+        rel = os.path.relpath(os.path.dirname(os.path.abspath(states[0])),
+                              os.path.dirname(os.path.abspath(args[1])))
+        base = "" if rel == "." else rel.replace(os.sep, "/") + "/"
+    svg = render_svg(lines, underline_links="--underline-links" in flags,
+                     graphics=graphics, image_base=base)
     with open(args[1], "w", encoding="utf-8") as out:
         out.write(svg)
     return 0

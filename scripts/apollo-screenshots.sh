@@ -14,7 +14,11 @@
 # workspace-tree, command-palette, shortcut-help, navigator, links, split, zoom,
 # remote. Each is rendered to SVG by apollo-ansi-to-svg.py
 # (links twice: `links` underlines the cells inside OSC 8 links, which the
-# capture keeps; `links-plain` does not). The privacy gate then checks every
+# capture keeps; `links-plain` does not). tmux keeps no images, so the local
+# client runs under apollo-graphics-host.py, which acts as a Kitty graphics
+# host and records the images Apollo places; each local scene keeps a copy of
+# that record and the renderer draws it over the text. The demo agent shows
+# assets/logo.svg inline. The privacy gate then checks every
 # .ansi and .svg; only when it passes are the SVGs turned into PNGs with
 # `rsvg-convert -w 1600` and written to assets/screenshots/.
 set -u
@@ -112,6 +116,10 @@ STOCK_REAL=$(cd "$(dirname "$STOCK")" && pwd -P)/$(basename "$STOCK")
 FIXTURE=$REPO/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml
 SHOTS_DIR=$REPO/assets/screenshots
 RENDER=$HERE/apollo-ansi-to-svg.py
+GRAPHICS_HOST=$HERE/apollo-graphics-host.py
+# Host cell pixels for the recorded images, in the renderer's 8.4:18 cell ratio.
+CELL_PX_W=14
+CELL_PX_H=30
 [ -f "$FIXTURE" ] || die "missing fixture: $FIXTURE"
 grep -qx 'onboarding = false' "$FIXTURE" || die "fixture lacks onboarding = false"
 [ -n "$TMUX_BIN" ] || die "tmux not found"
@@ -254,20 +262,36 @@ fn main() {
 }
 EOF
 printf '/// Flags the demo CLI reads.\npub const VERBOSE: &str = "--verbose";\n' >"$DEMO/src/flags.rs"
+# The image the demo agent shows inline: the Apollo icon as one Kitty graphics
+# transmit-and-display at the cursor, 17 by 8 cells (238 by 240 host pixels).
+guard_path "$T/pane-image.png"
+guard_path "$T/pane-image.kitty"
+"$RSVG" -w 240 -h 240 "$REPO/assets/logo.svg" -o "$T/pane-image.png" || die "could not render the pane image"
+"$PYTHON_BIN" -I - "$T/pane-image.png" "$T/pane-image.kitty" <<'PYIMAGE' || die "could not encode the pane image"
+import base64, sys
+data = base64.b64encode(open(sys.argv[1], "rb").read()).decode()
+chunks = [data[i:i + 4096] for i in range(0, len(data), 4096)]
+out = []
+for n, chunk in enumerate(chunks):
+    more = int(n + 1 < len(chunks))
+    control = f"a=T,f=100,t=d,i=7,c=17,r=8,C=1,q=2,m={more}" if n == 0 else f"m={more}"
+    out.append(f"\x1b_G{control};{chunk}\x1b\\")
+open(sys.argv[2], "w").write("".join(out))
+PYIMAGE
 printf '# web-api\n' >"$RHOME/web-api/README.md"
 printf 'fn main() {}\n' >"$RHOME/web-api/src/main.rs"
 printf '[package]\nname = "web-api"\n' >"$RHOME/web-api/Cargo.toml"
 
 # Demo programs report their status through the same OSC channel as real agents.
-cat >"$T/bin/claude" <<'EOF'
-#!/bin/sh
+printf '#!/bin/sh\nimage=%q\n' "$T/pane-image.kitty" >"$T/bin/claude"
+cat >>"$T/bin/claude" <<'EOF'
 o='\033[38;2;215;119;87m' g='\033[38;2;184;187;38m' d='\033[38;2;146;131;116m'
 b='\033[1m' r='\033[0m'
 # Idle under its own title until a line arrives, then works on the task.
 printf '\033]0;Claude Code\007\033]7501;state=idle:app=claude-code\007'
 printf 'Demo agent fixture: idle. Waiting for input.\n'
 IFS= read -r _ || exit 1
-printf '\033]0;Checking CLI help\007\033]7501;state=working:app=claude-code\007\033[H\033[2J'
+printf '\033]0;Adding the README icon\007\033]7501;state=working:app=claude-code\007\033[H\033[2J'
 printf "$o"' ╭──────────────────────────────────────────────────────────────╮'"$r"'\n'
 printf "$o"' │'"$r"' '"$o"'✻'"$r"' Welcome to '"$b"'Claude Code'"$r"'!                                    '"$o"'│'"$r"'\n'
 printf "$o"' │'"$r"'                                                              '"$o"'│'"$r"'\n'
@@ -275,17 +299,19 @@ printf "$o"' │'"$r$d"'   /help for help, /status for your current setup       
 printf "$o"' │'"$r"'                                                              '"$o"'│'"$r"'\n'
 printf "$o"' │'"$r$d"'   cwd: ~/apollo-demo                                         '"$r$o"'│'"$r"'\n'
 printf "$o"' ╰──────────────────────────────────────────────────────────────╯'"$r"'\n\n'
-printf "$d"' > '"$r"'Add a --verbose flag to the demo CLI and keep the tests green\n\n'
-printf "$g"' ●'"$r"' '"$b"'Read'"$r"'(src/main.rs)\n'
-printf "$d"'   ⎿  Read 6 lines'"$r"'\n\n'
-printf "$g"' ●'"$r"' '"$b"'Update'"$r"'(src/main.rs)\n'
-printf "$d"'   ⎿  Updated src/main.rs with 5 additions and 1 removal'"$r"'\n\n'
-printf "$g"' ●'"$r"' '"$b"'Write'"$r"'(src/flags.rs)\n'
-printf "$d"'   ⎿  Wrote 2 lines to src/flags.rs'"$r"'\n\n'
-printf "$g"' ●'"$r"' '"$b"'Bash'"$r"'(cargo test)\n'
-printf "$d"'   ⎿  test result: ok. 1 passed; 0 failed; 0 ignored'"$r"'\n\n'
-printf ' ● Added --verbose to src/main.rs and kept the flag name in src/flags.rs.\n'
-printf '   Checking the CLI help against README.md...\n\n'
+printf "$d"' > '"$r"'Put this icon at the top of README.md '"$b"'[Image #1]'"$r"'\n'
+printf "$d"'   ⎿  '"$r"
+# The image takes 8 rows; C=1 left the cursor on its first one.
+cat "$image"
+printf '\n\n\n\n\n\n\n\n\n'
+printf "$g"' ●'"$r"' '"$b"'Read'"$r"'(README.md)\n'
+printf "$d"'   ⎿  Read 3 lines'"$r"'\n\n'
+printf "$g"' ●'"$r"' '"$b"'Write'"$r"'(assets/icon.png)\n'
+printf "$d"'   ⎿  Saved [Image #1] as assets/icon.png'"$r"'\n\n'
+printf "$g"' ●'"$r"' '"$b"'Update'"$r"'(README.md)\n'
+printf "$d"'   ⎿  Updated README.md with 2 additions'"$r"'\n\n'
+printf ' ● Added the icon above the title in README.md.\n'
+printf '   Checking the header against [Image #1]...\n\n'
 printf "$d"' ╭────────────────────────────────────────────────────────────────────────────────────────╮'"$r"'\n'
 printf "$d"' │'"$r"' > '"$d"'                                                                                     │'"$r"'\n'
 printf "$d"' ╰────────────────────────────────────────────────────────────────────────────────────────╯'"$r"'\n'
@@ -472,7 +498,12 @@ prefix() {
 scene_failed() {
     die "$2: $(cap "$1" | grep -v '^ *$' | tail -n 4 | tr '\n' '|' | cut -c1-400)"
 }
+# Local scenes also keep the image placements the client drew with that screen.
 shoot() {
+    if [ "$1" = ui ]; then
+        sleep 0.3
+        cp "$OUT/graphics/state.json" "$OUT/graphics/$2.json" || die "no image record for $2"
+    fi
     tm capture-pane -p -e -N -t "$SESSION:$1" >"$OUT/$2.ansi" || die "capture $2 failed"
     echo "captured $2"
 }
@@ -492,7 +523,7 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 [ -S "$AE_RUNTIME_DIR/apollo-client.sock" ] || die "companion server did not come up"
-window ui "$APOLLO"
+window ui "$PYTHON_BIN" -I "$GRAPHICS_HOST" "$OUT/graphics" "$CELL_PX_W" "$CELL_PX_H" -- "$APOLLO"
 wait_for ui ' #1 ' 20 || die "apollo drew no tab row"
 
 # --- workspace apollo-demo: claude, git + ls, shell -----------------------------
@@ -556,6 +587,12 @@ hcli pane send-keys "$review_pane" enter >/dev/null || die "could not advance re
 wait_agent "$review_pane" blocked || die "review fixture did not report blocked"
 wait_for ui '│.* reviewer +! blocked *$' 5 || scene_failed ui "missing blocked reviewer"
 shoot ui hero
+"$PYTHON_BIN" -I - "$OUT/graphics/hero.json" <<'PYHERO' || die "hero shows no inline image from the agent pane"
+import json, sys
+state = json.load(open(sys.argv[1]))
+if not any(p["cols"] == 17 and p["rows"] == 8 for p in state["placements"]):
+    raise SystemExit(1)
+PYHERO
 # Both palette actions affect presentation only. The prior focused fixture remains the input target.
 for scope in 'Focus workspace' 'All workspaces'; do
     prefix ui p
@@ -705,11 +742,13 @@ shoot ui ledger-reconnecting
 
 # --- render, gate, write PNGs -------------------------------------------------------
 for name in hero prefix links workspace-tree command-palette shortcut-help navigator split zoom remote ledger-overview ledger-folded ledger-long-names ledger-reconnecting focus-single focus-preview focus-blocked; do
-    flag=
-    [ "$name" = links ] && flag=--underline-links
-    "$PYTHON_BIN" -I "$RENDER" "$OUT/$name.ansi" "$OUT/$name.svg" $flag || die "render $name failed"
+    flags=()
+    [ "$name" = links ] && flags+=(--underline-links)
+    [ -f "$OUT/graphics/$name.json" ] && flags+=("--graphics=$OUT/graphics/$name.json")
+    "$PYTHON_BIN" -I "$RENDER" "$OUT/$name.ansi" "$OUT/$name.svg" ${flags[@]+"${flags[@]}"} || die "render $name failed"
 done
-"$PYTHON_BIN" -I "$RENDER" "$OUT/links.ansi" "$OUT/links-plain.svg" || die "render links-plain failed"
+"$PYTHON_BIN" -I "$RENDER" "$OUT/links.ansi" "$OUT/links-plain.svg" "--graphics=$OUT/graphics/links.json" ||
+    die "render links-plain failed"
 privacy_check "$OUT" || exit 1
 "$PYTHON_BIN" -I - "$OUT" "$RENDER" <<'PYCOLORS' || die "focus gallery failed ANSI style verification"
 import colorsys, pathlib, re, runpy, sys

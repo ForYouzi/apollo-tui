@@ -164,6 +164,36 @@ class SvgTest(unittest.TestCase):
             subprocess.run([sys.executable, "-I", str(SCRIPT), str(src), str(out)], check=True)
             ET.fromstring(out.read_text(encoding="utf-8"))
 
+    def test_graphics_place_cropped_images_over_their_cells(self) -> None:
+        graphics = {"cell": [14, 30], "placements": [{
+            "image": "a.png", "col": 2, "row": 1, "cols": 4, "rows": 3,
+            "source": [0, 5, 20, 10], "offset": [7, 0], "z": 0, "size": [20, 20]}]}
+        svg = self.render("x\ny", graphics=graphics, image_base="g/")
+        frame = next(e for e in svg.iter(f"{SVG_NS}svg") if e is not svg)
+        self.assertEqual(float(frame.get("x")), self.m.PAD + 2.5 * self.m.CELL_W)
+        self.assertEqual(float(frame.get("y")), self.m.PAD + self.m.CELL_H)
+        self.assertEqual(float(frame.get("width")), 4 * self.m.CELL_W)
+        self.assertEqual(float(frame.get("height")), 3 * self.m.CELL_H)
+        self.assertEqual(frame.get("viewBox"), "0 5 20 10")
+        self.assertEqual(frame.get("preserveAspectRatio"), "none")
+        image, = frame.iter(f"{SVG_NS}image")
+        self.assertEqual(image.get("href"), "g/a.png")
+
+    def test_cli_links_images_relative_to_the_svg(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "in.ansi"
+            out = Path(tmp) / "out.svg"
+            state = Path(tmp) / "graphics" / "state.json"
+            state.parent.mkdir()
+            src.write_text("ok\n", encoding="utf-8")
+            state.write_text('{"cell": [14, 30], "placements": [{"image": "b.png", "col": 0, '
+                             '"row": 0, "cols": 1, "rows": 1, "source": [0, 0, 1, 1], '
+                             '"offset": [0, 0], "z": 0, "size": [1, 1]}]}', encoding="utf-8")
+            subprocess.run([sys.executable, "-I", str(SCRIPT), str(src), str(out),
+                            f"--graphics={state}"], check=True)
+            image, = ET.fromstring(out.read_text(encoding="utf-8")).iter(f"{SVG_NS}image")
+            self.assertEqual(image.get("href"), "graphics/b.png")
+
 
 if __name__ == "__main__":
     unittest.main()
