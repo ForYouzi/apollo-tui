@@ -188,7 +188,7 @@ struct HostKeyboardProbeResponses {
     sgr_pixel_mouse_status: Option<u8>,
     primary_device_attributes: bool,
     kitty_graphics_queried: bool,
-    /// The host's answer to the Kitty query, counted only before DA1.
+    /// The host's first answer to the Kitty query, before or after DA1.
     kitty_graphics_reply: Option<bool>,
 }
 
@@ -1369,6 +1369,14 @@ mod tests {
         assert_eq!(kitty_probe(late.as_bytes()), (Some(true), b"x".to_vec()));
         let late_failed = format!("\x1b[?62c\x1b_Gi={HOST_KITTY_PROBE_ID};EINVAL:no\x1b\\");
         assert_eq!(kitty_probe(late_failed.as_bytes()), (Some(false), Vec::new()));
+
+        // The first answer wins; a second one is still taken out of the input.
+        let ok = format!("\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\");
+        let failed = format!("\x1b_Gi={HOST_KITTY_PROBE_ID};EINVAL:no\x1b\\");
+        let ok_first = format!("{ok}\x1b[?62c{failed}");
+        assert_eq!(kitty_probe(ok_first.as_bytes()), (Some(true), Vec::new()));
+        let failed_first = format!("{failed}\x1b[?62c{ok}");
+        assert_eq!(kitty_probe(failed_first.as_bytes()), (Some(false), Vec::new()));
 
         // Without DA1 or a reply the answer is unknown; images stay as configured.
         // An OK is conclusive on its own.
