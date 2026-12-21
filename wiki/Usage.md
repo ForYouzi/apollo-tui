@@ -134,9 +134,9 @@ Agents that send OSC 7501 can report their status directly. A `state=clear` repo
 
 ## Images
 
-Programs in a pane can show images with the Kitty graphics protocol. Apollo draws them in your terminal, so your terminal must draw Kitty graphics too. When the client starts, it asks your terminal whether it draws Kitty graphics. If the terminal answers without accepting, Apollo sends it no images. This is on by default. Set `kitty_graphics = false` under `[terminal]` to turn it off; the change needs an Apollo restart.
+Programs in a pane can show images with the Kitty graphics protocol. Apollo draws them in your terminal, so your terminal must draw Kitty graphics too. When the client starts, it asks your terminal whether it draws Kitty graphics. If the terminal answers without accepting, Apollo sends it no images. An answer that arrives together with the terminal's device attributes reply still counts, even after it. The client log (`apollo-client.log` in the Apollo config folder) records whether images are on, the terminal's answer, and whether images go as inline data or as files. This is on by default. Set `kitty_graphics = false` under `[terminal]` to turn it off; the change needs an Apollo restart.
 
-While it is on, a pane answers the XTVERSION query (`CSI > q`) with `ghostty apollo <version>`, because the pane terminal is Ghostty's terminal core. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`. With images off, the pane answers `libghostty`. `TERM_PROGRAM` stays `apollo`.
+While it is on, a pane answers the XTVERSION query (`CSI > q`) with `ghostty apollo <version>`, because the pane terminal is Ghostty's terminal core. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`. Claude Code draws thumbnails from version 2.1.353, and only in its fullscreen renderer (`/tui fullscreen`). With a third-party provider or a gateway they are off unless you set `CLAUDE_CODE_IMAGE_THUMBNAILS=1`. Without them a pasted image shows as the text `[Image #1]`. With images off, the pane answers `libghostty`. `TERM_PROGRAM` stays `apollo`.
 
 Some agents decide from environment variables only:
 

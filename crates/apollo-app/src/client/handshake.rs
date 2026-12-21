@@ -190,18 +190,28 @@ pub(super) fn do_handshake(
 
     let endpoint_shell = shell_surface_size.is_some();
     let hello = if let Some(surface_size) = shell_surface_size {
+        let direct_graphics = direct_graphics_capability(
+            local_transport,
+            pixel_capabilities.exact_geometry,
+            (cell_width_px, cell_height_px),
+            direct_graphics_profile_allowed(),
+        );
+        info!(
+            direct_graphics,
+            local_transport,
+            exact_geometry = pixel_capabilities.exact_geometry,
+            cell_width_px,
+            cell_height_px,
+            "host image transfer: {}",
+            if direct_graphics { "files (t=f)" } else { "inline data (t=d)" }
+        );
         let hello = EndpointClientHello {
             generation: ENDPOINT_PROTOCOL_GENERATION,
             cell_width_px,
             cell_height_px,
             surface_size,
             pixel_mouse: pixel_capabilities.exact_geometry && pixel_capabilities.sgr_mouse,
-            direct_graphics: direct_graphics_capability(
-                local_transport,
-                pixel_capabilities.exact_geometry,
-                (cell_width_px, cell_height_px),
-                direct_graphics_profile_allowed(),
-            ),
+            direct_graphics,
             endpoint_keybindings,
             mouse_capture,
             surface_active,

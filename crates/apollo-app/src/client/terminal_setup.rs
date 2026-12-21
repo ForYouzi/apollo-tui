@@ -174,7 +174,7 @@ struct HostKeyboardProbeResponses {
     sgr_pixel_mouse_status: Option<u8>,
     primary_device_attributes: bool,
     kitty_graphics_queried: bool,
-    /// The host's answer to the Kitty query, counted only before DA1.
+    /// The host's first answer to the Kitty query, before or after DA1.
     kitty_graphics_reply: Option<bool>,
 }
 
@@ -325,9 +325,7 @@ fn consume_host_keyboard_probe_responses(
             let control_string = &buffered_input[offset..offset + control_string_end];
             if let Some(accepted) = host_kitty_probe_reply(control_string) {
                 if responses.kitty_graphics_queried {
-                    if !responses.primary_device_attributes {
-                        responses.kitty_graphics_reply = Some(accepted);
-                    }
+                    responses.kitty_graphics_reply.get_or_insert(accepted);
                     buffered_input.drain(offset..offset + control_string_end);
                     continue;
                 }
@@ -1326,7 +1324,7 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn host_kitty_probe_needs_ok_before_device_attributes() {
+    fn host_kitty_probe_reads_ok_around_device_attributes() {
         let ok = format!("a\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\b\x1b[?62;22c");
         assert_eq!(kitty_probe(ok.as_bytes()), (Some(true), b"ab".to_vec()));
 
@@ -1339,15 +1337,44 @@ mod tests {
         let failed = format!("\x1b_Gi={HOST_KITTY_PROBE_ID};ENOTSUPPORTED:no\x1b\\\x1b[?1;2c");
         assert_eq!(kitty_probe(failed.as_bytes()), (Some(false), Vec::new()));
 
-        // A reply after DA1 is not counted, but it is still taken out of the input.
+        // A reply after DA1 still counts and is taken out of the input.
         let late = format!("\x1b[?62c\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\x");
-        assert_eq!(kitty_probe(late.as_bytes()), (Some(false), b"x".to_vec()));
+        assert_eq!(kitty_probe(late.as_bytes()), (Some(true), b"x".to_vec()));
+        let late_failed = format!("\x1b[?62c\x1b_Gi={HOST_KITTY_PROBE_ID};EINVAL:no\x1b\\");
+        assert_eq!(kitty_probe(late_failed.as_bytes()), (Some(false), Vec::new()));
+
+        // The first answer wins; a second one is still taken out of the input.
+        let ok = format!("\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\");
+        let failed = format!("\x1b_Gi={HOST_KITTY_PROBE_ID};EINVAL:no\x1b\\");
+        let ok_first = format!("{ok}\x1b[?62c{failed}");
+        assert_eq!(kitty_probe(ok_first.as_bytes()), (Some(true), Vec::new()));
+        let failed_first = format!("{failed}\x1b[?62c{ok}");
+        assert_eq!(kitty_probe(failed_first.as_bytes()), (Some(false), Vec::new()));
 
         // Without DA1 or a reply the answer is unknown; images stay as configured.
         // An OK is conclusive on its own.
         let ok_only = format!("\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\");
         assert_eq!(kitty_probe(b"typed"), (None, b"typed".to_vec()));
         assert_eq!(kitty_probe(ok_only.as_bytes()), (Some(true), Vec::new()));
+    }
+
+    /// A host may write DA1 before its Kitty reply in the same read; the reply
+    /// still counts.
+    #[cfg(not(windows))]
+    #[test]
+    fn host_kitty_probe_accepts_a_reply_after_device_attributes_in_one_read() {
+        let stream = format!(
+            "\x1b[?1016;2$y\x1b[?0u\x1b[?62;c\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\"
+        );
+        let mut buffered = stream.into_bytes();
+        let mut responses = HostKeyboardProbeResponses {
+            kitty_graphics_queried: true,
+            ..Default::default()
+        };
+        consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
+        assert!(responses.primary_device_attributes);
+        assert_eq!(host_terminal_probe(&responses).kitty_graphics, Some(true));
+        assert!(buffered.is_empty(), "{buffered:?}");
     }
 
     #[cfg(not(windows))]
