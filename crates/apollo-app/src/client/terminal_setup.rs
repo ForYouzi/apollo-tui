@@ -167,7 +167,6 @@ const MAX_BUFFERED_HOST_INPUT: usize = 64 * 1024;
 #[cfg(not(windows))]
 const HOST_KITTY_PROBE_ID: u32 = 0x6170_6f6c;
 
-
 #[cfg(not(windows))]
 #[derive(Default)]
 struct HostKeyboardProbeResponses {

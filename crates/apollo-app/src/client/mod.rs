@@ -297,6 +297,8 @@ fn run_client_with_mode(
             exact_cell_size,
             "images on: pane images are forwarded to the host terminal"
         );
+    } else if !loaded_config.config.kitty_graphics_enabled() {
+        tracing::info!("images off: terminal.kitty_graphics is false");
     }
     loop_config.initial_host_input = terminal_guard.take_buffered_host_input();
 
