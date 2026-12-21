@@ -18,10 +18,10 @@ English · [简体中文](README.zh-CN.md)
 
 <p align="center">
   <a href="assets/screenshots/hero.png">
-    <img src="assets/screenshots/hero.png" alt="Demo pane with builder working and reviewer blocked above two ordinary terminals in the right-hand sidebar" width="100%"/>
+    <img src="assets/screenshots/hero.png" alt="Demo agent pane showing an image inline; the right-hand sidebar lists builder working and reviewer blocked above two ordinary terminals" width="100%"/>
   </a>
   <br/>
-  <sub><b>Two workspaces, one view.</b> Keep working in the current tab while the sidebar shows which agent needs your attention elsewhere.</sub>
+  <sub><b>Two workspaces, one view.</b> Keep working in the current tab while the sidebar shows which agent needs your attention elsewhere. Images that agents draw show inline.</sub>
 </p>
 
 ## Quick start

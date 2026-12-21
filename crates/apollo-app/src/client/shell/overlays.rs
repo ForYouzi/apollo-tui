@@ -1124,10 +1124,41 @@ fn render_navigator_overlay(
     })
 }
 
-fn help_lines(
+/// Splits `text` into rows of at most `width` characters, breaking at spaces
+/// where it can and inside a word only when the word alone is too long.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    for word in text.split(' ').filter(|word| !word.is_empty()) {
+        let mut word: Vec<char> = word.chars().collect();
+        let row_len = row.chars().count();
+        if row_len > 0 && row_len + 1 + word.len() <= width {
+            row.push(' ');
+            row.extend(&word);
+            continue;
+        }
+        if row_len > 0 {
+            rows.push(std::mem::take(&mut row));
+        }
+        while word.len() > width {
+            rows.push(word.drain(..width).collect());
+        }
+        row = word.into_iter().collect();
+    }
+    if !row.is_empty() || rows.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+/// Help rows for a `width`-column body. A label that does not fit continues
+/// under the label column, not under the key.
+pub(in crate::client::shell) fn help_lines(
     config: &ClientShellConfig,
     query: &str,
     palette: &Palette,
+    width: usize,
 ) -> Vec<(usize, ratatui::text::Line<'static>)> {
     use ratatui::text::{Line, Span};
 
@@ -1169,23 +1200,31 @@ fn help_lines(
         ));
         for (key, label) in entries {
             let padded_key = format!(" {key:<key_width$} ");
-            let width = padded_key.chars().count() + label.chars().count();
-            lines.push((
-                width,
-                Line::from(vec![
+            let indent = padded_key.chars().count();
+            let label_style = Style::default().fg(palette.text).bg(palette.panel_bg);
+            // Too narrow for a label column: let the paragraph wrap the row.
+            let rows = if width >= indent + 8 {
+                wrap_words(&label, width - indent)
+            } else {
+                vec![label.into_owned()]
+            };
+            for (index, row) in rows.into_iter().enumerate() {
+                let lead = if index == 0 {
                     Span::styled(
-                        padded_key,
+                        padded_key.clone(),
                         Style::default()
                             .fg(palette.mauve)
                             .bg(palette.panel_bg)
                             .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        label.into_owned(),
-                        Style::default().fg(palette.text).bg(palette.panel_bg),
-                    ),
-                ]),
-            ));
+                    )
+                } else {
+                    Span::styled(" ".repeat(indent), label_style)
+                };
+                lines.push((
+                    indent + row.chars().count(),
+                    Line::from(vec![lead, Span::styled(row, label_style)]),
+                ));
+            }
         }
         lines.push((0, Line::raw("")));
     }
@@ -1257,22 +1296,23 @@ fn render_help_overlay(
     };
 
     let body = Rect::new(i.x, i.y + 3, i.width, i.height.saturating_sub(5));
-    let lines = help_lines(k, &h.query, p);
     let viewport_rows = usize::from(body.height.max(1));
     let wrapped_rows = |width: u16| {
+        let lines = help_lines(k, &h.query, p, usize::from(width));
         let width = usize::from(width.max(1));
-        lines
+        let rows = lines
             .iter()
             .map(|(line_width, _)| line_width.max(&1).div_ceil(width))
-            .sum::<usize>()
+            .sum::<usize>();
+        (rows, lines)
     };
-    let needs_scrollbar = wrapped_rows(body.width) > viewport_rows;
+    let needs_scrollbar = wrapped_rows(body.width).0 > viewport_rows;
     let text_area = if needs_scrollbar {
         Rect::new(body.x, body.y, body.width.saturating_sub(1), body.height)
     } else {
         body
     };
-    let total_rows = wrapped_rows(text_area.width);
+    let (total_rows, lines) = wrapped_rows(text_area.width);
     let max_scroll = total_rows.saturating_sub(viewport_rows);
     let scroll = h.scroll.min(max_scroll);
     let metrics = crate::pane::ScrollMetrics {
