@@ -28,10 +28,13 @@ async fn shell_return_orders_the_next_anonymous_status_after_its_handoff() {
             .as_nanos()
     )));
     std::fs::create_dir(&dir.0).unwrap();
-    // One long-lived process with no children: a looping script would start
-    // and reap `sleep` children, and a probe under load could miss the agent.
+    // One long-lived process with no children: the script blocks opening a FIFO
+    // nobody writes. A looping `sleep` would start and reap children, and a
+    // probe under load could then miss the agent.
     let amp = dir.0.join("amp");
-    std::fs::copy("/bin/sleep", &amp).unwrap();
+    let fifo = dir.0.join("amp.fifo");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    std::fs::write(&amp, "#!/bin/sh\nread _ < \"$0.fifo\"\n").unwrap();
     std::fs::set_permissions(&amp, std::fs::Permissions::from_mode(0o755)).unwrap();
     let pane_id = PaneId::from_raw(71);
     let (events, mut rx) = mpsc::channel(16);
@@ -43,7 +46,7 @@ async fn shell_return_orders_the_next_anonymous_status_after_its_handoff() {
         Arc::new(Notify::new()), Arc::new(RenderSignal::new()),
     ).unwrap();
     let shell = runtime.child_pid().unwrap();
-    runtime.try_send_bytes(Bytes::from_static(b"./amp 600 &\r")).unwrap();
+    runtime.try_send_bytes(Bytes::from_static(b"./amp &\r")).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if crate::detect::pane_shell_is_idle(shell)
