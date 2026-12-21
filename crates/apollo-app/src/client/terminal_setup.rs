@@ -167,6 +167,7 @@ const MAX_BUFFERED_HOST_INPUT: usize = 64 * 1024;
 #[cfg(not(windows))]
 const HOST_KITTY_PROBE_ID: u32 = 0x6170_6f6c;
 /// How long the probe waits after DA1 for a Kitty reply that has not come yet.
+#[cfg(not(windows))]
 const HOST_KITTY_REPLY_GRACE: Duration = Duration::from_millis(50);
 
 /// The probe is done once DA1 has arrived and either the Kitty reply is in,
