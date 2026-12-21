@@ -28,8 +28,13 @@ async fn shell_return_orders_the_next_anonymous_status_after_its_handoff() {
             .as_nanos()
     )));
     std::fs::create_dir(&dir.0).unwrap();
+    // One long-lived process with no children: the script blocks opening a FIFO
+    // nobody writes. A looping `sleep` would start and reap children, and a
+    // probe under load could then miss the agent.
     let amp = dir.0.join("amp");
-    std::fs::write(&amp, "#!/bin/sh\nwhile :; do sleep 0.1; done\n").unwrap();
+    let fifo = dir.0.join("amp.fifo");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    std::fs::write(&amp, "#!/bin/sh\nread _ < \"$0.fifo\"\n").unwrap();
     std::fs::set_permissions(&amp, std::fs::Permissions::from_mode(0o755)).unwrap();
     let pane_id = PaneId::from_raw(71);
     let (events, mut rx) = mpsc::channel(16);
