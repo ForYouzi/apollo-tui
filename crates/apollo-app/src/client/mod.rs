@@ -289,6 +289,14 @@ fn run_client_with_mode(
     {
         tracing::info!("host terminal turned down the Kitty graphics query; images stay off");
         loop_config.kitty_graphics_enabled = false;
+    } else if loop_config.kitty_graphics_enabled {
+        tracing::info!(
+            host_answer = ?terminal_guard.host_kitty_graphics(),
+            cell_width_px,
+            cell_height_px,
+            exact_cell_size,
+            "images on: pane images are forwarded to the host terminal"
+        );
     }
     loop_config.initial_host_input = terminal_guard.take_buffered_host_input();
 

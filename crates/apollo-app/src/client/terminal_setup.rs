@@ -166,20 +166,7 @@ const MAX_BUFFERED_HOST_INPUT: usize = 64 * 1024;
 /// Image id of the startup Kitty graphics query; `a=q` stores nothing.
 #[cfg(not(windows))]
 const HOST_KITTY_PROBE_ID: u32 = 0x6170_6f6c;
-/// How long the probe waits after DA1 for a Kitty reply that has not come yet.
-#[cfg(not(windows))]
-const HOST_KITTY_REPLY_GRACE: Duration = Duration::from_millis(50);
 
-/// The probe is done once DA1 has arrived and either the Kitty reply is in,
-/// no Kitty query was sent, or the grace after DA1 has passed.
-#[cfg(not(windows))]
-fn host_probe_complete(responses: &HostKeyboardProbeResponses, since_da1: Option<Duration>) -> bool {
-    since_da1.is_some_and(|waited| {
-        !responses.kitty_graphics_queried
-            || responses.kitty_graphics_reply.is_some()
-            || waited >= HOST_KITTY_REPLY_GRACE
-    })
-}
 
 #[cfg(not(windows))]
 #[derive(Default)]
@@ -242,21 +229,8 @@ fn query_host_capabilities(
         kitty_graphics_queried: query_kitty_graphics,
         ..Default::default()
     };
-    // Some hosts (SonicTerm) answer the Kitty query after DA1, so DA1 alone
-    // does not end the probe while that reply is still owed.
-    let mut da1_at = None;
-    while buffered_input.len() < MAX_BUFFERED_HOST_INPUT {
-        if responses.primary_device_attributes {
-            da1_at.get_or_insert_with(Instant::now);
-        }
-        if host_probe_complete(&responses, da1_at.map(|at| at.elapsed())) {
-            break;
-        }
-        let mut until = deadline;
-        if let Some(at) = da1_at {
-            until = until.min(at + HOST_KITTY_REPLY_GRACE);
-        }
-        let Some(remaining) = until.checked_duration_since(Instant::now()) else {
+    while !responses.primary_device_attributes && buffered_input.len() < MAX_BUFFERED_HOST_INPUT {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             break;
         };
         let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
@@ -1385,11 +1359,11 @@ mod tests {
         assert_eq!(kitty_probe(ok_only.as_bytes()), (Some(true), Vec::new()));
     }
 
-    /// SonicTerm writes its parser replies (DA1 among them) before the Kitty
-    /// replies of the same input batch, in one write.
+    /// A host may write DA1 before its Kitty reply in the same read; the reply
+    /// still counts.
     #[cfg(not(windows))]
     #[test]
-    fn host_kitty_probe_accepts_sonicterm_reply_order() {
+    fn host_kitty_probe_accepts_a_reply_after_device_attributes_in_one_read() {
         let stream = format!(
             "\x1b[?1016;2$y\x1b[?0u\x1b[?62;c\x1b_Gi={HOST_KITTY_PROBE_ID};OK\x1b\\"
         );
@@ -1402,24 +1376,6 @@ mod tests {
         assert!(responses.primary_device_attributes);
         assert_eq!(host_terminal_probe(&responses).kitty_graphics, Some(true));
         assert!(buffered.is_empty(), "{buffered:?}");
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn host_probe_waits_briefly_after_device_attributes_for_a_kitty_reply() {
-        let mut responses = HostKeyboardProbeResponses {
-            kitty_graphics_queried: true,
-            ..Default::default()
-        };
-        assert!(!host_probe_complete(&responses, None));
-        responses.primary_device_attributes = true;
-        assert!(!host_probe_complete(&responses, Some(Duration::ZERO)));
-        assert!(host_probe_complete(&responses, Some(HOST_KITTY_REPLY_GRACE)));
-        responses.kitty_graphics_reply = Some(true);
-        assert!(host_probe_complete(&responses, Some(Duration::ZERO)));
-        responses.kitty_graphics_queried = false;
-        responses.kitty_graphics_reply = None;
-        assert!(host_probe_complete(&responses, Some(Duration::ZERO)));
     }
 
     #[cfg(not(windows))]
