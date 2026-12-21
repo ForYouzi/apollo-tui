@@ -211,8 +211,8 @@ fn run_client_with_mode(
     let redraw_on_focus_gained = loaded_config.config.ui.redraw_on_focus_gained;
     let host_cursor = loaded_config.config.ui.host_cursor;
     let remote_image_paste_key = client_remote_image_paste_key(&loaded_config.config);
-    let kitty_graphics_enabled =
-        loaded_config.config.kitty_graphics_enabled() && client_rendered_shell;
+    let kitty_graphics_configured = loaded_config.config.kitty_graphics_enabled();
+    let kitty_graphics_enabled = kitty_graphics_configured && client_rendered_shell;
     let pixel_geometry_enabled = kitty_graphics_enabled || attach_escape.is_some();
     let endpoint_keybindings = shell_config
         .as_ref()
@@ -297,7 +297,7 @@ fn run_client_with_mode(
             exact_cell_size,
             "images on: pane images are forwarded to the host terminal"
         );
-    } else if !loaded_config.config.kitty_graphics_enabled() {
+    } else if !kitty_graphics_configured {
         tracing::info!("images off: terminal.kitty_graphics is false");
     }
     loop_config.initial_host_input = terminal_guard.take_buffered_host_input();
