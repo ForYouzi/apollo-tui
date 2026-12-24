@@ -411,3 +411,85 @@ fn command_mode_keeps_partial_redraws_while_the_pill_shows_it() {
         }
     }
 }
+
+#[test]
+fn command_mode_ends_when_a_popup_command_starts() {
+    let config = format!(
+        "{DOT_CONFIGS_APOLLO}\n[[keys.command]]\nkey = 'prefix+t'\ntype = 'popup'\ncommand = 'popup'\n"
+    );
+    let mut state = state_with(&crate::config::config_with_apollo_for_test(&config));
+    let mut snapshot = projected();
+    snapshot.revision = 2;
+    snapshot
+        .commands
+        .push(crate::protocol::ClientShellCommand {
+            command_id: "popup".into(),
+            binding_label: "prefix+t".into(),
+            binding_labels: vec!["prefix+t".into()],
+            action: crate::protocol::ClientShellCommandAction::Popup,
+            description: None,
+        });
+    state.set_snapshot(Box::new(snapshot));
+    press(&mut state, PREFIX);
+    let invoke = press(&mut state, ch('t'));
+    let [ClientShellAction::Endpoint { request, .. }] = invoke.actions.as_slice() else {
+        panic!("{:?}", invoke.actions)
+    };
+    assert!(state.popup_pending);
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    // A popup that never opens leaves the shell typing, not in command mode.
+    state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Err(ClientShellEndpointError {
+            code: Some("command_failed".into()),
+            message: "popup failed".into(),
+        }),
+    );
+    assert!(!state.popup_pending);
+    assert!(typed(&press(&mut state, ch('x'))));
+}
+
+#[test]
+fn command_mode_palette_still_reports_a_command_that_did_nothing() {
+    let mut state = state();
+    // Copy mode needs scroll metrics, so it cannot start on this surface.
+    state.set_endpoint_snapshot_for_generation(
+        &ClientEndpointId::Local,
+        1,
+        Box::new(projected()),
+    );
+    let mut plain = surface();
+    plain.surface_revision = 2;
+    state.set_pane_surface(plain);
+    press(&mut state, PREFIX);
+    press(&mut state, ch('p'));
+    for c in "copy mode".chars() {
+        press(&mut state, ch(c));
+    }
+    let frame = state.compose(120, 30).unwrap();
+    present_shell_test_frame(&mut state, frame);
+    press(&mut state, (KeyCode::Enter, KeyModifiers::NONE));
+    match state.overlay.as_ref() {
+        Some(ClientShellOverlay::CommandPalette(palette)) => {
+            assert_eq!(palette.notice, Some("Command unavailable"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn command_mode_lasts_while_a_workspace_selection_is_pending() {
+    let mut state = state();
+    press(&mut state, PREFIX);
+    state.set_launch_workspace("not-here-yet".into());
+    for combo in [ch('u'), PREFIX, ch('l')] {
+        let ignored = press(&mut state, combo);
+        assert!(ignored.requests.is_empty() && ignored.actions.is_empty());
+        assert_eq!(state.mode, ClientShellMode::Prefix, "{combo:?}");
+    }
+    assert!(press(&mut state, ch('d')).detach);
+    press(&mut state, ESC);
+    assert!(!state.awaiting_workspace());
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+}

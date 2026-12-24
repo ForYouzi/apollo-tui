@@ -448,8 +448,12 @@ impl ClientShellState {
         }
         let bindings = &self.config.keybinds;
         let binding = if self.mode == ClientShellMode::Prefix {
-            self.mode = ClientShellMode::Terminal;
             out.repaint = true;
+            // No pane takes input yet, so the prefix has nowhere to go.
+            self.command_mode_used = !bindings.matches_prefix(key);
+            if !self.command_mode_used {
+                return;
+            }
             crate::input::resolve_prefix_binding(&bindings.keybinds, key)
         } else if bindings.matches_prefix(key) {
             self.enter_command_mode();
