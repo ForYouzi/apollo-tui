@@ -12,7 +12,7 @@ link_detect = "urls_and_paths"
 host_hyperlinks = "always"
 tab_label = " {icon} {name}{zoom} "
 tab_bar_left = [{ type = "session", pad = 1 }]
-tab_bar_right = [{ type = "prefix" }, { type = "datetime", format = "%H:%M", pad = 1 }]
+tab_bar_right = [{ type = "datetime", format = "%H:%M", pad = 1 }]
 
 [apollo.ui.tab_style.active]
 fg = "#141617"
@@ -54,7 +54,7 @@ Setting `name` explicitly, including `"gruvbox"`, uses that built-in theme's own
 | `sidebar_icons` | table of sidebar glyph overrides: `folder_open`, `folder_closed` and `terminal`. An omitted key keeps its built-in glyph. Use `"[-]"` and `"[+]"` for plain text folders. An empty string hides that icon; an empty folder icon also removes its mouse fold target, and keyboard folding still works | built-in Nerd Font open and closed folders, and `>_` |
 | `tab_style` | tables `active`, `inactive`, `activity` and `bell`; see Tab styles | colors listed below |
 | `tab_bar_left` | pills drawn left of the tabs; see Pills | one styled `session` pill |
-| `tab_bar_right` | pills drawn right of the tabs; replaces the server's right-hand segments | styled `prefix` and `datetime` pills |
+| `tab_bar_right` | pills drawn right of the tabs; replaces the server's right-hand segments | one styled `datetime` pill |
 
 See [Usage](Usage#tabs) for the label tokens and [Usage](Usage#links) for links. The default caps and icons need a font with those glyphs. Set `tab_caps = ["", ""]` to remove the caps. A supplied `tab_icons` table changes only the keys it lists; omitted keys keep the built-in icons. Set an icon to an empty string to hide it.
 
@@ -78,8 +78,7 @@ The focused tab takes `active`. Other tabs take `inactive`, then `bell` while th
 | Side | Type | Text or format | `fg` | `bg` | `bold` | `pad` |
 | --- | --- | --- | --- | --- | --- | --- |
 | left | `session` | hostname | `"#141617"` | `"#fabd2f"` | `true` | `1` |
-| right, first | `prefix` | `text = "PREFIX"` | `"#d5c4a1"` | `"#141617"` | unset | `0` |
-| right, second | `datetime` | `format = "%H:%M"` | `"#d5c4a1"` | `"#141617"` | unset | `1` |
+| right | `datetime` | `format = "%H:%M"` | `"#d5c4a1"` | `"#141617"` | unset | `1` |
 
 Each pill you define accepts these keys. Field defaults below apply to new pills, not to the shipped list above:
 
@@ -95,8 +94,8 @@ Each pill you define accepts these keys. Field defaults below apply to new pills
 
 What each type shows:
 
-- `session`: the connected server’s short hostname, not the session name, up to 19 cells. A legacy local server uses the local hostname; an unknown remote host shows `Remote`;
-- `prefix`: `PREFIX` while the prefix key waits for the next key;
+- `session`: the connected server’s short hostname, not the session name, up to 19 cells. In [command mode](Keybindings#command-mode) it turns red and reads `Command Mode`; the pill always keeps room for that label, so tabs do not move. A legacy local server uses the local hostname; an unknown remote host shows `Remote`;
+- `prefix`: `PREFIX` in command mode. The shipped list does not use it, because the `session` pill shows the mode;
 - `datetime`: the current time in `format`;
 - `text`: its `text`;
 - `zoom`: `ZOOM` while the focused tab is zoomed.

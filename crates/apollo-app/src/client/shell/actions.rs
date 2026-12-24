@@ -253,6 +253,10 @@ impl ClientShellState {
                         outcome,
                     ) {
                         self.popup_pending = false;
+                    } else if self.mode == ClientShellMode::Prefix {
+                        // The popup takes the keyboard, so command mode ends.
+                        self.mode = self.copy_or_terminal_mode();
+                        outcome.repaint = true;
                     }
                 } else {
                     self.push_endpoint_method(

@@ -494,6 +494,12 @@ prefix() {
     [ "$key" = ";" ] && key='\;'
     [ -z "$key" ] || { tm send-keys -t "$SESSION:$1" "$key"; sleep 0.8; }
 }
+# Leaves command mode, which stays on after a command.
+typing() {
+    cap "$1" | grep -q 'Command Mode' || return 0
+    tm send-keys -t "$SESSION:$1" Escape
+    wait_absent "$1" 'Command Mode' 5 || scene_failed "$1" "Escape did not leave command mode"
+}
 # Dies naming the scene, with the last screen lines (sanitized).
 scene_failed() {
     die "$2: $(cap "$1" | grep -v '^ *$' | tail -n 4 | tr '\n' '|' | cut -c1-400)"
@@ -546,6 +552,7 @@ wait_agent "$P1" idle || die "first agent did not report idle"
 hcli agent rename "$P1" test >/dev/null || die "could not name idle agent"
 hcli tab focus "$T1" >/dev/null || die "could not focus idle agent"
 prefix ui b
+typing ui
 wait_for ui '│ Agents +1 live *$' 8 || scene_failed ui "agent section did not open"
 wait_for ui '│.* test +○ idle *$' 8 || scene_failed ui "focused idle agent missing"
 wait_for ui '│┃ ┃ +Claude Code +[^ ]* *$' 5 || scene_failed ui "idle pane title missing"
@@ -605,6 +612,7 @@ for scope in 'Focus workspace' 'All workspaces'; do
     else
         wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "all-workspaces scope not restored"
     fi
+    typing ui
     wait_for ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "scope action redirected input"
 done
 # Check the first-create prompt against the isolated stock API, not just its pixels.
@@ -632,16 +640,30 @@ prefix ui M-Down
 wait_for ui '│┃>┃ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "reviewer not previewed in index"
 wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "preview moved input focus"
 shoot ui focus-preview
+typing ui
 hcli workspace focus "$REVIEW_WS" >/dev/null || die "cannot focus blocked reviewer"
 wait_for ui '│┃ ┃ 󰏿 reviewer +! blocked *$' 5 && wait_highlighted ui '│┃ ┃ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "blocked reviewer is not pinned"
 shoot ui focus-blocked
 hcli workspace focus "$WS" >/dev/null || die "could not return to builder"
 wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "builder not focused"
+# Only the real hostname pill turns into Command Mode, so this scene swaps it in
+# for the fixed label. The hostname is on screen only between captures.
+demo_label='type = "text", text = "apollo"'
+sed "s/$demo_label/type = \"session\"/" "$AE_CONFIG" >"$T/prefix-config" && cat "$T/prefix-config" >"$AE_CONFIG" ||
+    die "could not show the hostname pill"
+prefix ui r
+typing ui
+sleep 5 # The reload notice clears.
 prefix ui
-wait_for ui 'PREFIX' 3 || scene_failed ui "prefix mode drew no PREFIX pill"
+wait_for ui 'Command Mode.*builder #1' 3 || scene_failed ui "the prefix drew no Command Mode label on the tab bar"
 shoot ui prefix
-tm send-keys -t "$SESSION:ui" Escape
-sleep 0.5
+typing ui
+sed "s/type = \"session\"/$demo_label/" "$AE_CONFIG" >"$T/prefix-config" && cat "$T/prefix-config" >"$AE_CONFIG" ||
+    die "could not restore the demo label"
+prefix ui r
+typing ui
+wait_for ui ' apollo .*builder #1' 5 || scene_failed ui "the demo label did not return"
+sleep 5
 
 # --- 3 links ----------------------------------------------------------------------
 hcli tab focus "$T2" >/dev/null
@@ -685,7 +707,7 @@ tm send-keys -t "$SESSION:ui" Escape
 sleep 0.3
 
 prefix ui '?'
-wait_for ui 'prefix mode' 5 || scene_failed ui "keybinding help did not open"
+wait_for ui 'command mode' 5 || scene_failed ui "keybinding help did not open"
 wait_for ui 'press / to filter' 5 || scene_failed ui "keybinding search hint not visible"
 shoot ui shortcut-help
 tm send-keys -t "$SESSION:ui" Escape
@@ -698,11 +720,13 @@ wait_for ui " / changes / $P2([[:space:]]|│|$)" 5 || scene_failed ui "changes 
 shoot ui navigator
 tm send-keys -t "$SESSION:ui" Enter
 wait_for ui 'no changes added' 5 || scene_failed ui "navigator did not return to the changes tab"
+typing ui
 
 # --- 4 split, 5 zoom ---------------------------------------------------------------
 hcli tab focus "$T3" >/dev/null
 sleep 1
 prefix ui '|'
+typing ui
 hcli pane run "$P3" "git log --oneline; git diff --stat" >/dev/null
 sleep 0.5
 tm send-keys -t "$SESSION:ui" 'cat src/lib.rs' Enter
@@ -710,6 +734,7 @@ sleep 1.5
 shoot ui split
 prefix ui ';'
 prefix ui z
+typing ui
 wait_for ui ' ZOOM' 5 || scene_failed ui "zoom drew no ZOOM"
 sleep 0.5
 shoot ui zoom

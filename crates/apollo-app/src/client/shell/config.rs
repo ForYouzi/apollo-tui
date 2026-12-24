@@ -451,7 +451,7 @@ impl ClientShellConfig {
         add(
             "Global",
             crate::config::format_prefix_combos(&self.keybinds.prefix),
-            "prefix mode".into(),
+            "command mode".into(),
         );
         for spec in crate::input::COMMANDS {
             add(
@@ -590,12 +590,14 @@ impl ClientShellConfig {
                 .map(|c| format!("prefix+{}", crate::config::format_key_combo(c)))
                 .unwrap_or_default();
         }
-        if crate::config::apollo_prefix_combo(key)
-            .is_some_and(|(c, m)| self.prefix_occupied(c, m) || Some((c, m)) == self.rename_combo)
-        {
-            return String::new();
-        }
-        key.into()
+        key.split(" / ")
+            .filter(|key| {
+                !crate::config::apollo_prefix_combo(key).is_some_and(|(c, m)| {
+                    self.prefix_occupied(c, m) || Some((c, m)) == self.rename_combo
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(" / ")
     }
 
     pub(super) fn tab_arrow_fallback(&self, arrow: KeyCode) -> Option<crate::input::KeybindAction> {

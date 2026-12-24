@@ -3446,6 +3446,7 @@ fn rename_agent_without_local_peer_proof_only_notifies() {
         .unwrap()
         .body
         .contains("Local"));
+    shell.handle_input_bytes(b"\x1b");
     let typed = shell.handle_input_bytes(b"x");
     assert!(!typed.requests.is_empty());
     assert!(shell.visible_endpoint_notice.is_some());

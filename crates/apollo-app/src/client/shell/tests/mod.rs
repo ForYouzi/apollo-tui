@@ -346,6 +346,7 @@ mod apollo_banner;
 mod chrome_context;
 mod close_pane;
 mod close_tab;
+mod command_mode;
 mod command_palette;
 mod copy;
 mod endpoint_requests;

@@ -14,7 +14,7 @@ With the prefix, `F7` opens the focused workspace menu, `F8` the focused tab men
 
 To move the focused workspace one place earlier or later without switching focus, press the prefix, then `Shift+Up` or `Shift+Down`. A parent and its linked worktrees move together. A linked child cannot be moved on its own. At either end of the list the workspace stays put. Configured bindings take precedence.
 
-With the desktop sidebar expanded, press the prefix, then `Ctrl+Left` or `Ctrl+Right` to make it one column narrower or wider. `prefix+Ctrl+Home` restores the configured width. `prefix+F6` switches agent ordering between grouped and priority, unless the server supplies a custom agent view. These controls also work with mouse capture off. Configured bindings take precedence.
+With the desktop sidebar expanded, press the prefix, then `Shift+Left` or `Shift+Right` to make it one column narrower or wider. `Ctrl+Left` and `Ctrl+Right` work too, but macOS uses them to switch Spaces by default, so they may not reach the terminal. `prefix+Ctrl+Home` restores the configured width. `prefix+F6` switches agent ordering between grouped and priority, unless the server supplies a custom agent view. These controls also work with mouse capture off. Configured bindings take precedence.
 
 To hide or show one machine’s workspaces without switching machines, open the navigator (default `prefix+g`) with the desktop sidebar expanded. Select the machine header with `Up` or `Down` and press `Space`. The navigator closes and focus stays in your original pane. In the search field, `Space` still types a space.
 
@@ -22,7 +22,24 @@ In the navigator, `Enter` opens the highlighted row after Apollo has drawn it. I
 
 Press `prefix+Up` for the previous agent or terminal and `prefix+Down` for the next agent or terminal in the order the sidebar draws them. Items in folded workspaces are skipped, and the step reveals the target row in the sidebar. These shortcuts change focus directly and wrap within the pinned workspace when `Focus workspace` is active. Set `keys.previous_agent` and `keys.next_agent` to remap or disable them. To skip terminals and step through agents only, use **Previous agent** and **Next agent** in the command palette, or bind `keys.previous_agent_only` and `keys.next_agent_only` (unbound by default).
 
-Press `prefix+Alt+Down` or `prefix+Alt+Up` to preview another agent in the index without redirecting typing. Press `prefix+w` to select a tree row. `Up` and `Down` preview without changing server focus. `Left` folds a branch and `Right` expands it; `h` and `l` keep their pane-focus bindings. `>` and the selection highlight mark the preview while the active row uses its focus highlight. Press `Enter` after the preview is drawn to focus that workspace or agent. Inside the tree selector, bare `r` renames the selected workspace on the active machine without switching focus. Outside the selector, the default `prefix+r` opens pane resize mode. Workspace commands such as `W` (rename), `D` (close), and `Shift+N` (new workspace) use that displayed workspace, including through confirmation. On a verified Local connection, `r` on an agent renames that agent without focusing its pane. Switch machines before acting on a workspace on another machine. Pane commands require the focused context. If a selected row disappears, use `Up` or `Down` to choose a nearby row and wait for its highlight before pressing `Enter`. `Esc` or the prefix cancels. On a small screen or with a compact or hidden sidebar, selection is temporary and does not change your sidebar preference.
+Press `prefix+Alt+Down` or `prefix+Alt+Up` to preview another agent in the index without redirecting typing. Press `prefix+w` to select a tree row. `Up` and `Down` preview without changing server focus. `Left` folds a branch and `Right` expands it; `h` and `l` keep their pane-focus bindings. `>` and the selection highlight mark the preview while the active row uses its focus highlight. Press `Enter` after the preview is drawn to focus that workspace or agent. Inside the tree selector, bare `r` renames the selected workspace on the active machine without switching focus. Outside the selector, the default `prefix+r` reloads the config, and `prefix+Shift+R` opens pane resize mode. Workspace commands such as `W` (rename), `D` (close), and `Shift+N` (new workspace) use that displayed workspace, including through confirmation. On a verified Local connection, `r` on an agent renames that agent without focusing its pane. Switch machines before acting on a workspace on another machine. Pane commands require the focused context. If a selected row disappears, use `Up` or `Down` to choose a nearby row and wait for its highlight before pressing `Enter`. `Esc` or the prefix cancels. On a small screen or with a compact or hidden sidebar, selection is temporary and does not change your sidebar preference.
+
+## Command mode
+
+Press the prefix to enter command mode. The hostname at the left of the tab bar turns red and reads `Command Mode`. Every key is now a command, and you stay in command mode until you press `Esc`. For example, press `ctrl+q`, then `Shift+Left` several times to narrow the sidebar, then `Esc` to type again.
+
+`prefix+x` in these pages means: press the prefix, then `x`. In command mode, `x` alone is enough.
+
+- Every command keeps command mode on, including splits, new tabs and closes. Press `Esc` before you type in a new pane.
+- A key without a command does nothing.
+- Prompts, menus and the command palette return to command mode when they close.
+- Copy mode, resize mode and the workspace tree have their own keys. Leaving resize mode or the tree returns to typing, and so does leaving copy mode. A popup command also returns to typing. If you enter command mode from copy mode, `Esc` goes back to copy mode.
+- A left click or a paste returns to typing. The paste goes to the pane.
+- After a command, pressing the prefix again keeps you in command mode. To send the prefix key itself to a pane, press it twice with no other key between.
+- When the terminal reports held keys, holding a key repeats commands that move, resize or step. It does not repeat commands that create, close, open or toggle.
+- `prefix+x` and `prefix+&` close at once when they are the first key after the prefix. After any other key, Apollo asks first, because the key may be text you meant to type. Set `confirm_close = false` under `[ui]` to turn off all close questions.
+
+If the hostname is not on the tab bar, or there is no room for the full label, a bar on the bottom row shows `Command Mode`.
 
 ## Command palette
 
@@ -58,12 +75,13 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Agents | `previous_agent` | `prefix+up` |
 | Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
 | Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
+| Apollo (command mode) | `command_palette` | `prefix+p` |
 | Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
 | Apollo (copy mode, visible link) | `copy_link` | `o` |
 | Apollo (expanded agent index) | `index_next` | `prefix+alt+down` |
 | Apollo (expanded agent index) | `index_previous` | `prefix+alt+up` |
-| Apollo (expanded desktop sidebar) | `sidebar_narrower` | `prefix+ctrl+left` |
-| Apollo (expanded desktop sidebar) | `sidebar_wider` | `prefix+ctrl+right` |
+| Apollo (expanded desktop sidebar) | `sidebar_narrower` | `prefix+shift+left` / `prefix+ctrl+left` |
+| Apollo (expanded desktop sidebar) | `sidebar_wider` | `prefix+shift+right` / `prefix+ctrl+right` |
 | Apollo (expanded sidebar, no custom agent view) | `agent_order` | `prefix+f6` |
 | Apollo (focused pane) | `pane_menu` | `prefix+f9` |
 | Apollo (focused tab) | `tab_menu` | `prefix+f8` |
@@ -71,7 +89,6 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Apollo (global menu, server release notes) | `whats_new` | `Enter` |
 | Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
 | Apollo (navigator machine header) | `machine_fold` | `Space` |
-| Apollo (prefix mode) | `command_palette` | `prefix+p` |
 | Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |
 | Apollo (tree selector) | `tree_expand` | `Right` |
 | Apollo (tree selector) | `tree_fold` | `Left` |

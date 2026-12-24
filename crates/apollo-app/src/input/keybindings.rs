@@ -16,6 +16,44 @@ pub(crate) enum KeybindMatch {
     Command(CustomCommandKeybind),
 }
 
+impl KeybindMatch {
+    /// Whether a held key repeats this command in command mode: only commands
+    /// that move or resize by a step. Repeating a create, close or toggle would
+    /// do harm.
+    pub(crate) fn repeats_while_held(&self) -> bool {
+        use KeybindAction::*;
+        matches!(
+            self,
+            Self::Action(
+                PreviousWorkspace
+                    | NextWorkspace
+                    | PreviousAgent
+                    | NextAgent
+                    | PreviousAgentOnly
+                    | NextAgentOnly
+                    | PreviousTab
+                    | NextTab
+                    | MoveTabPrevious
+                    | MoveTabNext
+                    | FocusPaneLeft
+                    | FocusPaneDown
+                    | FocusPaneUp
+                    | FocusPaneRight
+                    | SwapPaneLeft
+                    | SwapPaneDown
+                    | SwapPaneUp
+                    | SwapPaneRight
+                    | ResizePaneLeft
+                    | ResizePaneDown
+                    | ResizePaneUp
+                    | ResizePaneRight
+                    | CyclePaneNext
+                    | CyclePanePrevious
+            )
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeybindAction {
     NewWorkspace,
@@ -140,8 +178,33 @@ pub(crate) struct ApolloSpec {
     pub action: ApolloCommand,
     pub group: &'static str,
     pub label: &'static str,
+    /// One or more shortcuts, joined by ` / ` as help shows them.
     pub key: &'static str,
     pub context: &'static str,
+}
+
+impl ApolloSpec {
+    pub(crate) fn matches_prefix(&self, key: &TerminalKey) -> bool {
+        self.key
+            .split(" / ")
+            .filter_map(crate::config::apollo_prefix_combo)
+            .any(|combo| crate::config::terminal_key_matches_combo(key, combo))
+    }
+}
+
+impl ApolloCommand {
+    /// See [`KeybindMatch::repeats_while_held`].
+    pub(crate) fn repeats_while_held(self) -> bool {
+        matches!(
+            self,
+            Self::Earlier
+                | Self::Later
+                | Self::Narrower
+                | Self::Wider
+                | Self::IndexNext
+                | Self::IndexPrevious
+        )
+    }
 }
 
 macro_rules! commands {
@@ -211,7 +274,7 @@ commands! {
     switch_workspace, SwitchWorkspace, "Workspaces", "switch workspace";
     focus_agent, FocusAgent, "Agents", "focus agent";
     @apollo
-    command_palette, Palette, "Global", "command palette", "prefix+p", "prefix mode";
+    command_palette, Palette, "Global", "command palette", "prefix+p", "command mode";
     rename_agent, RenameAgent, "Agents", "Rename agent", "prefix+a", "verified Local agent";
     inspect_sidebar, InspectSidebar, "Sidebar", "Inspect sidebar entry", "prefix+i", "selected or focused pane";
     workspace_menu, WorkspaceMenu, "Workspaces", "workspace menu", "prefix+f7", "focused workspace";
@@ -220,8 +283,8 @@ commands! {
     global_menu, GlobalMenu, "Global", "global menu", "prefix+f10", "connected endpoint";
     workspace_earlier, Earlier, "Workspaces", "move workspace earlier", "prefix+shift+up", "adjacent workspace group";
     workspace_later, Later, "Workspaces", "move workspace later", "prefix+shift+down", "adjacent workspace group";
-    sidebar_narrower, Narrower, "Sidebar", "narrow sidebar", "prefix+ctrl+left", "expanded desktop sidebar";
-    sidebar_wider, Wider, "Sidebar", "widen sidebar", "prefix+ctrl+right", "expanded desktop sidebar";
+    sidebar_narrower, Narrower, "Sidebar", "narrow sidebar", "prefix+shift+left / prefix+ctrl+left", "expanded desktop sidebar";
+    sidebar_wider, Wider, "Sidebar", "widen sidebar", "prefix+shift+right / prefix+ctrl+right", "expanded desktop sidebar";
     sidebar_reset, ResetWidth, "Sidebar", "restore sidebar width", "prefix+ctrl+home", "manual sidebar width";
     agent_order, AgentOrder, "Agents", "switch agent order", "prefix+f6", "expanded sidebar, no custom agent view";
     index_next, IndexNext, "Agents", "preview next agent", "prefix+alt+down", "expanded agent index";

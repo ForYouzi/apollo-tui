@@ -14,7 +14,7 @@
 
 先按前缀键，再按 `Shift+Up` 或 `Shift+Down`，可将当前工作区向前或向后移动一位，焦点不变。父工作区与关联的工作树一起移动；子工作树不能单独移动。在列表边界不会移动。已有的快捷键配置优先。
 
-在桌面布局中展开侧边栏后，先按前缀键，再按 `Ctrl+Left` 或 `Ctrl+Right` 可将侧边栏缩窄或加宽一列。`prefix+Ctrl+Home` 恢复配置中的宽度。`prefix+F6` 可在分组排序和优先级排序之间切换；服务器提供自定义智能体视图时不可切换。关闭鼠标捕获也可使用这些快捷键，已有的快捷键配置优先。
+在桌面布局中展开侧边栏后，先按前缀键，再按 `Shift+Left` 或 `Shift+Right` 可将侧边栏缩窄或加宽一列。也可以用 `Ctrl+Left` 和 `Ctrl+Right`，但 macOS 默认用它们切换空间，按键可能不会到达终端。`prefix+Ctrl+Home` 恢复配置中的宽度。`prefix+F6` 可在分组排序和优先级排序之间切换；服务器提供自定义智能体视图时不可切换。关闭鼠标捕获也可使用这些快捷键，已有的快捷键配置优先。
 
 如需在不切换机器的情况下收起或展开某台机器的工作区，请展开桌面侧边栏，打开导航器（默认 `prefix+g`），用 `Up` 或 `Down` 选中机器标题，再按 `Space`。导航器会关闭，焦点仍在原来的窗格上。在搜索框中，`Space` 仍然输入空格。
 
@@ -22,7 +22,24 @@
 
 按 `prefix+Up` 切换到侧栏绘制顺序中的上一个智能体或终端，按 `prefix+Down` 切换到下一个智能体或终端。折叠工作区中的条目会被跳过，切换时会在侧栏中滚动显示目标行。这两个快捷键直接切换焦点；启用 `Focus workspace` 后，只在固定工作区内循环。可用 `keys.previous_agent` 和 `keys.next_agent` 重映射或禁用。如需跳过终端、只在智能体之间切换，可在命令面板中使用 **previous agent** 和 **next agent**，或自行绑定 `keys.previous_agent_only` 和 `keys.next_agent_only`（默认未绑定）。
 
-按 `prefix+Alt+Down` 或 `prefix+Alt+Up` 在索引中预览其他智能体，不切换输入窗格。按 `prefix+w` 选择树中的一行。`Up`、`Down` 只预览，不改变服务器焦点；`Left` 折叠分支，`Right` 展开分支，`h`、`l` 仍按配置切换窗格。`>` 和选中高亮标记当前预览，活动行使用焦点背景高亮。等预览标记显示后，按 `Enter` 切换到该工作区或智能体。在树选择界面中，单按 `r` 可重命名当前机器上选中的工作区，不会切换焦点。在选择界面外，默认的 `prefix+r` 进入窗格大小调整模式。`W`（重命名）、`D`（关闭）、`Shift+N`（新建工作区）等工作区命令均针对屏幕上选中的工作区，确认时也不会改换目标。在经验证的 Local 连接上，选中智能体后按 `r` 可将其重命名，不会切换窗格焦点。要操作另一台机器上的工作区，请先切换机器。窗格命令需要当前焦点。选中行消失时，请按 `Up` 或 `Down` 选择附近的行，待高亮显示后再按 `Enter`。按 `Esc` 或前缀键取消。在小屏幕上或侧栏已收起、隐藏时，只会临时显示选择界面，不会改变侧栏偏好。
+按 `prefix+Alt+Down` 或 `prefix+Alt+Up` 在索引中预览其他智能体，不切换输入窗格。按 `prefix+w` 选择树中的一行。`Up`、`Down` 只预览，不改变服务器焦点；`Left` 折叠分支，`Right` 展开分支，`h`、`l` 仍按配置切换窗格。`>` 和选中高亮标记当前预览，活动行使用焦点背景高亮。等预览标记显示后，按 `Enter` 切换到该工作区或智能体。在树选择界面中，单按 `r` 可重命名当前机器上选中的工作区，不会切换焦点。在选择界面外，默认的 `prefix+r` 重新加载配置，`prefix+Shift+R` 进入窗格大小调整模式。`W`（重命名）、`D`（关闭）、`Shift+N`（新建工作区）等工作区命令均针对屏幕上选中的工作区，确认时也不会改换目标。在经验证的 Local 连接上，选中智能体后按 `r` 可将其重命名，不会切换窗格焦点。要操作另一台机器上的工作区，请先切换机器。窗格命令需要当前焦点。选中行消失时，请按 `Up` 或 `Down` 选择附近的行，待高亮显示后再按 `Enter`。按 `Esc` 或前缀键取消。在小屏幕上或侧栏已收起、隐藏时，只会临时显示选择界面，不会改变侧栏偏好。
+
+## 命令模式
+
+按前缀键进入命令模式。标签栏左侧的主机名会变成红色，并显示 `Command Mode`。此后每个按键都是命令，直到按 `Esc` 才恢复输入。例如，按 `ctrl+q`，再连按几次 `Shift+Left` 缩窄侧边栏，最后按 `Esc` 继续输入。
+
+这些页面中的 `prefix+x` 表示先按前缀键，再按 `x`。已在命令模式中时，只按 `x` 即可。
+
+- 所有命令执行后都会留在命令模式，包括拆分窗格、新建标签页和关闭。在新窗格中输入前，请先按 `Esc`。
+- 没有对应命令的按键不起作用。
+- 提示框、菜单和命令面板关闭后，会回到命令模式。
+- 复制模式、大小调整模式和工作区树有各自的按键。退出大小调整模式或工作区树后恢复输入，退出复制模式也一样。打开弹窗的命令同样会恢复输入。如果从复制模式进入命令模式，按 `Esc` 会回到复制模式。
+- 单击鼠标左键或粘贴会恢复输入。粘贴的内容会送到窗格。
+- 执行命令后再按前缀键，仍会留在命令模式。要把前缀键本身发送给窗格，请连按两次，中间不要按其他键。
+- 终端能报告长按时，按住按键会重复执行移动、调整大小和逐项切换的命令。新建、关闭、打开和开关类命令不会重复。
+- `prefix+x` 和 `prefix+&` 是前缀键之后的第一个按键时，会立即关闭。如果之前已按过其他键，Apollo 会先询问，因为这可能是想输入的文字。在 `[ui]` 中设置 `confirm_close = false` 可关闭所有关闭确认。
+
+如果标签栏上没有主机名，或放不下完整文字，底部一行会显示 `Command Mode`。
 
 ## 命令面板
 
@@ -58,12 +75,13 @@
 | Agents | `previous_agent` | `prefix+up` |
 | Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
 | Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
+| Apollo (command mode) | `command_palette` | `prefix+p` |
 | Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
 | Apollo (copy mode, visible link) | `copy_link` | `o` |
 | Apollo (expanded agent index) | `index_next` | `prefix+alt+down` |
 | Apollo (expanded agent index) | `index_previous` | `prefix+alt+up` |
-| Apollo (expanded desktop sidebar) | `sidebar_narrower` | `prefix+ctrl+left` |
-| Apollo (expanded desktop sidebar) | `sidebar_wider` | `prefix+ctrl+right` |
+| Apollo (expanded desktop sidebar) | `sidebar_narrower` | `prefix+shift+left` / `prefix+ctrl+left` |
+| Apollo (expanded desktop sidebar) | `sidebar_wider` | `prefix+shift+right` / `prefix+ctrl+right` |
 | Apollo (expanded sidebar, no custom agent view) | `agent_order` | `prefix+f6` |
 | Apollo (focused pane) | `pane_menu` | `prefix+f9` |
 | Apollo (focused tab) | `tab_menu` | `prefix+f8` |
@@ -71,7 +89,6 @@
 | Apollo (global menu, server release notes) | `whats_new` | `Enter` |
 | Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
 | Apollo (navigator machine header) | `machine_fold` | `Space` |
-| Apollo (prefix mode) | `command_palette` | `prefix+p` |
 | Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |
 | Apollo (tree selector) | `tree_expand` | `Right` |
 | Apollo (tree selector) | `tree_fold` | `Left` |

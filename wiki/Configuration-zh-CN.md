@@ -12,7 +12,7 @@ link_detect = "urls_and_paths"
 host_hyperlinks = "always"
 tab_label = " {icon} {name}{zoom} "
 tab_bar_left = [{ type = "session", pad = 1 }]
-tab_bar_right = [{ type = "prefix" }, { type = "datetime", format = "%H:%M", pad = 1 }]
+tab_bar_right = [{ type = "datetime", format = "%H:%M", pad = 1 }]
 
 [apollo.ui.tab_style.active]
 fg = "#141617"
@@ -54,7 +54,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 | `sidebar_icons` | 侧栏图标覆盖表：`folder_open`、`folder_closed` 和 `terminal`。省略的键使用内置图标。设为 `"[-]"` 和 `"[+]"` 可使用纯文本文件夹。空字符串隐藏该图标；空文件夹图标还会移除鼠标折叠目标，键盘折叠仍可用 | 内置 Nerd Font 打开和关闭的文件夹图标，以及 `>_` |
 | `tab_style` | `active`、`inactive`、`activity` 和 `bell` 四个表；见标签页样式 | 下表中的颜色 |
 | `tab_bar_left` | 画在标签页左侧的胶囊标签；见胶囊标签 | 一个带样式的 `session` 胶囊标签 |
-| `tab_bar_right` | 画在标签页右侧的胶囊标签，取代服务器右侧的状态段 | 带样式的 `prefix` 和 `datetime` 胶囊标签 |
+| `tab_bar_right` | 画在标签页右侧的胶囊标签，取代服务器右侧的状态段 | 一个带样式的 `datetime` 胶囊标签 |
 
 标签模板的占位符见[用法](Usage-zh-CN#标签页)，链接见[用法](Usage-zh-CN#链接)。默认端帽和图标需要字体包含对应字形。设置 `tab_caps = ["", ""]` 可移除端帽。提供 `tab_icons` 表时，只改变其中列出的键；省略的键保留内置图标。将图标设为空字符串可隐藏该图标。
 
@@ -78,8 +78,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 | 位置 | 类型 | 文字或格式 | `fg` | `bg` | `bold` | `pad` |
 | --- | --- | --- | --- | --- | --- | --- |
 | 左侧 | `session` | 主机名 | `"#141617"` | `"#fabd2f"` | `true` | `1` |
-| 右侧第一个 | `prefix` | `text = "PREFIX"` | `"#d5c4a1"` | `"#141617"` | 未设置 | `0` |
-| 右侧第二个 | `datetime` | `format = "%H:%M"` | `"#d5c4a1"` | `"#141617"` | 未设置 | `1` |
+| 右侧 | `datetime` | `format = "%H:%M"` | `"#d5c4a1"` | `"#141617"` | 未设置 | `1` |
 
 自定义胶囊标签接受以下键。下表的字段默认值适用于新定义的胶囊标签，不是上面的内置列表：
 
@@ -95,8 +94,8 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 
 各类型显示的内容：
 
-- `session`：所连服务器的短主机名，不是会话名，最多 19 个单元格。旧本机服务器使用本机名，未知远程主机显示 `Remote`；
-- `prefix`：前缀键等待下一个键时显示 `PREFIX`；
+- `session`：所连服务器的短主机名，不是会话名，最多 19 个单元格。在[命令模式](Keybindings-zh-CN#命令模式)中，它会变成红色并显示 `Command Mode`；该标签始终为这段文字留出空间，因此标签页不会移动。旧本机服务器使用本机名，未知远程主机显示 `Remote`；
+- `prefix`：在命令模式中显示 `PREFIX`。内置列表不使用它，因为 `session` 胶囊标签已显示该模式；
 - `datetime`：按 `format` 显示的当前时间；
 - `text`：它的 `text`；
 - `zoom`：聚焦的标签页被放大时显示 `ZOOM`。

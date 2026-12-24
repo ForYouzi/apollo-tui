@@ -145,8 +145,10 @@ pub(super) struct ShellHitMap {
     pub(super) mobile_max_scroll: usize,
     pub(super) global_launcher: Rect,
     pub(super) notification_toast: Rect,
-    /// The PREFIX pill cells the tab row drew; empty when none is drawn.
+    /// The command mode pill cells the tab row drew; empty when none is drawn.
     pub(super) tab_bar_prefix: Rect,
+    /// That pill is the frame's only command mode sign: no mode bar covers a row.
+    pub(super) command_mode_on_tab_row: bool,
     pub(super) global_menu_rows: Vec<(Rect, usize)>,
     pub(super) context_menu_rows: Vec<(Rect, usize)>,
     pub(super) overlay_primary: Rect,
@@ -1086,6 +1088,9 @@ pub(crate) struct ClientShellState {
     pub(super) active_endpoint_id: ClientEndpointId,
     pub(super) collapsed_endpoints: HashSet<ClientEndpointId>,
     pub(super) mode: ClientShellMode,
+    /// A key was used since the prefix: the prefix then stays in command mode,
+    /// and a close asks first.
+    pub(super) command_mode_used: bool,
     pub(super) navigate_workspace_id: Option<WorkspaceNavigationTarget>,
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
     pub(super) reveal_navigation_workspace: bool,
@@ -1292,6 +1297,7 @@ impl ClientShellState {
             active_endpoint_id: ClientEndpointId::Local,
             collapsed_endpoints: HashSet::new(),
             mode: ClientShellMode::Terminal,
+            command_mode_used: false,
             navigate_workspace_id: None,
             pending_workspace_highlight: None,
             reveal_navigation_workspace: false,

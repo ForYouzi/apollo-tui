@@ -671,7 +671,7 @@ fn startup_and_reload_set_the_pills() {
         super::super::pills::PillBar::from_ui(&config.apollo.ui)
     );
     assert_eq!(startup.pills.left.len(), 1);
-    assert_eq!(startup.pills.right.as_ref().map(Vec::len), Some(2));
+    assert_eq!(startup.pills.right.as_ref().map(Vec::len), Some(1));
 
     let mut shell = ClientShellConfig::from_config_for(&Config::default(), true);
     shell.apply_live_config(&config, &[], &[]);
@@ -932,10 +932,12 @@ fn tab_row_left_pills_reserve_the_left_edge() {
     let (frame, bar) = compose_row(&mut state);
     let pill = Rect::new(bar.x, bar.y, 10, 1);
     assert_eq!(text(&frame, pill), "< apollo >");
+    let reserved = Rect::new(bar.x, bar.y, "< Command Mode >".len() as u16, 1);
+    assert_eq!(text(&frame, reserved), "< apollo >      ");
     assert_eq!(
         hit(&state, "tab_1").x,
-        pill.right() + 1,
-        "tabs start one cell after the left pills"
+        reserved.right() + 1,
+        "tabs start one cell after the room the left pills keep for command mode"
     );
 }
 
@@ -1122,7 +1124,6 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
         rgb(0x928374),
         rgb(0xd5c4a1),
     );
-    let overlay0 = dim;
     let mut row: Vec<Want> = Vec::new();
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
         row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
@@ -1132,7 +1133,12 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
         put(body, fg, bg, bold);
         put("\u{e0bc}", bg, chrome, false);
     };
-    pill(&mut put, " apollo ", chrome, yellow, true);
+    if prefix {
+        pill(&mut put, " Command Mode ", chrome, rgb(0xfb4934), true);
+    } else {
+        pill(&mut put, " apollo ", chrome, yellow, true);
+        put("      ", Color::Reset, chrome, false);
+    }
     put(" ", Color::Reset, chrome, false);
     pill(&mut put, " \u{f0e7} apollo-tui #1 ", chrome, blue, true);
     put(" ", Color::Reset, chrome, false);
@@ -1140,15 +1146,11 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
     put(" ", Color::Reset, chrome, false);
     pill(&mut put, " \u{f120} apollo-tui #3 ", dim, chrome, false);
     let used = row.len();
-    let right = if prefix { 18 } else { 9 };
+    let right = 9;
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
         row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
     };
     put(&" ".repeat(120 - used - right), Color::Reset, chrome, false);
-    if prefix {
-        pill(&mut put, "PREFIX", muted, chrome, false);
-        put(" ", overlay0, chrome, false);
-    }
     pill(&mut put, " 09:05 ", muted, chrome, false);
     row
 }
@@ -1186,9 +1188,9 @@ fn full_target_bottom_row_prefix_off() {
     assert_eq!(
         tab_rects(&state),
         [
-            Rect::new(11, 19, 19, 1),
-            Rect::new(31, 19, 18, 1),
-            Rect::new(50, 19, 19, 1)
+            Rect::new(17, 19, 19, 1),
+            Rect::new(37, 19, 18, 1),
+            Rect::new(56, 19, 19, 1)
         ],
         "hits are the drawn tabs, caps included"
     );
@@ -1197,17 +1199,24 @@ fn full_target_bottom_row_prefix_off() {
 
 // ---- T15: PREFIX pill replaces the prefix mode bar (G6) ----
 
+fn prefix_pill() -> crate::config::ApolloPillConfig {
+    crate::config::ApolloPillConfig {
+        kind: crate::config::ApolloPillKind::Prefix,
+        text: Some("PREFIX".into()),
+        fg: Some("#d5c4a1".into()),
+        bg: Some("#141617".into()),
+        ..text_pill("")
+    }
+}
+
 fn prefix_config(with_pill: bool, position: TabBarPositionConfig) -> Config {
     let mut config = dot_configs_config();
     config.ui.tab_bar_position = position;
-    if !with_pill {
-        config
-            .apollo
-            .ui
-            .tab_bar_right
-            .as_mut()
-            .expect("right pills")
-            .retain(|pill| pill.kind != crate::config::ApolloPillKind::Prefix);
+    // A custom bar: PREFIX on the right, no session pill to show the mode.
+    config.apollo.ui.tab_bar_left.clear();
+    if with_pill {
+        let right = config.apollo.ui.tab_bar_right.as_mut();
+        right.expect("right pills").insert(0, prefix_pill());
     }
     config
 }
@@ -1565,9 +1574,15 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
         put(&format!(" {name} "), fg, bg, bold);
         put("\u{e0bc}", bg, chrome, false);
     };
-    put("\u{e0ba}", yellow, chrome, false);
-    put(" apollo ", chrome, yellow, true);
-    put("\u{e0bc}", yellow, chrome, false);
+    let (session, bg, rest) = if prefix {
+        (" Command Mode ", red, "")
+    } else {
+        (" apollo ", yellow, "      ")
+    };
+    put("\u{e0ba}", bg, chrome, false);
+    put(session, chrome, bg, true);
+    put("\u{e0bc}", bg, chrome, false);
+    put(rest, Color::Reset, chrome, false);
     put(" ", Color::Reset, chrome, false);
     tab(
         &mut put,
@@ -1593,17 +1608,11 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
         (red, chrome, true),
     );
     let used = row.len();
-    let right = if prefix { 18 } else { 9 };
+    let right = 9;
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
         row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
     };
     put(&" ".repeat(120 - used - right), Color::Reset, chrome, false);
-    if prefix {
-        put("\u{e0ba}", chrome, chrome, false);
-        put("PREFIX", muted, chrome, false);
-        put("\u{e0bc}", chrome, chrome, false);
-        put(" ", dim, chrome, false);
-    }
     put("\u{e0ba}", chrome, chrome, false);
     put(" 09:05 ", muted, chrome, false);
     put("\u{e0bc}", chrome, chrome, false);
@@ -2124,7 +2133,7 @@ fn qa2_4_prefix_needs_readable_text_not_just_caps() {
 
 #[test]
 fn qa2_6_right_pills_do_not_reflow_when_prefix_toggles() {
-    let mut config = dot_configs_config();
+    let mut config = prefix_config(true, TabBarPositionConfig::Bottom);
     config
         .apollo
         .ui

@@ -128,6 +128,7 @@ fn focus_index_preview_browses_in_place_and_typing_stays_on_the_pinned_pane() {
                 && buf[(focused_row.x + 4, focused_row.y)].bg == shell.config.palette.active_row_bg,
             "{text}"
         );
+        shell.handle_input_bytes(b"\x1b");
         let input = shell.handle_input_bytes(b"x");
         assert!(
             matches!(input.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1")
@@ -2266,6 +2267,7 @@ fn notebook_palette_filters_only_the_roster_and_never_redirects_input() {
         let text = show_tree(&mut s, 120, 30);
         assert!(text.contains("alpha-agent"));
         assert_eq!(text.contains("review-beta"), beta);
+        s.handle_input_bytes(b"\x1b");
         let input = s.handle_input_bytes(b"x");
         assert!(
             matches!(input.requests.as_slice(), [ClientMessage::ClientShellPaneInput{pane_id,..}] if pane_id=="pane_1")
