@@ -166,7 +166,8 @@ fn keyboard_context_anchors_to_the_visible_active_target_and_preserves_copy() {
         };
         assert_eq!((menu.x, menu.y), (rect.x, rect.y));
         state.handle_input_bytes(b"\x1b");
-        assert_eq!(state.mode, ClientShellMode::Copy);
         assert!(state.overlay.is_none());
+        state.handle_input_bytes(b"\x1b");
+        assert_eq!(state.mode, ClientShellMode::Copy);
     }
 }

@@ -20,7 +20,11 @@ fn search(shell: &mut ClientShellState, query: &str) {
     draw(shell);
 }
 
+/// Leaves command mode, then types.
 fn send_pane(shell: &mut ClientShellState, key: &[u8]) {
+    if shell.mode == ClientShellMode::Prefix {
+        shell.handle_input_bytes(b"\x1b");
+    }
     let out = shell.handle_input_bytes(key);
     assert!(
         matches!(out.requests.as_slice(),[ClientMessage::ClientShellPaneInput{pane_id,..}] if pane_id=="pane_1")
@@ -460,7 +464,12 @@ fn palette_escape_restores_origin_and_navigation_stops_at_presented_edges() {
         );
         shell.handle_input_bytes(b"\x1b");
         assert!(shell.overlay.is_none());
-        assert_eq!(shell.mode, origin);
+        let under = if copying {
+            ClientShellMode::Copy
+        } else {
+            ClientShellMode::Prefix
+        };
+        assert_eq!(shell.mode, under);
         if !copying {
             send_pane(&mut shell, b"y");
         }

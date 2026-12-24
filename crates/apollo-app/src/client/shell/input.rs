@@ -92,10 +92,26 @@ fn push_host_theme_update(
 
 impl ClientShellState {
     pub(crate) fn host_keyboard_report_all_requested(&self) -> bool {
-        matches!(
-            self.mode,
-            ClientShellMode::Prefix | ClientShellMode::Navigate
-        )
+        match self.mode {
+            // Command mode stays under a prompt, which reads text as usual.
+            ClientShellMode::Prefix => self.overlay.is_none(),
+            ClientShellMode::Navigate => true,
+            _ => false,
+        }
+    }
+
+    /// The prefix was pressed: command mode, until Esc.
+    fn enter_command_mode(&mut self) {
+        self.mode = ClientShellMode::Prefix;
+        self.command_mode_used = false;
+    }
+
+    /// Text or a click meant for a pane ends command mode.
+    pub(super) fn leave_command_mode(&mut self, outcome: &mut ClientShellInput) {
+        if self.mode == ClientShellMode::Prefix && self.overlay.is_none() && !self.popup_pending {
+            self.mode = self.copy_or_terminal_mode();
+            outcome.repaint = true;
+        }
     }
 
     pub(crate) fn set_host_reports_key_releases(&mut self, reports: bool) {
@@ -314,6 +330,7 @@ impl ClientShellState {
                     }
                 }
                 RawInputEvent::Paste(text) => {
+                    self.leave_command_mode(&mut outcome);
                     if matches!(
                         self.overlay,
                         Some(
@@ -435,7 +452,7 @@ impl ClientShellState {
             out.repaint = true;
             crate::input::resolve_prefix_binding(&bindings.keybinds, key)
         } else if bindings.matches_prefix(key) {
-            self.mode = ClientShellMode::Prefix;
+            self.enter_command_mode();
             out.repaint = true;
             return;
         } else {
@@ -757,78 +774,13 @@ impl ClientShellState {
                     return None;
                 }
                 if self.config.keybinds.matches_prefix(key) {
-                    self.mode = ClientShellMode::Prefix;
+                    self.enter_command_mode();
                     outcome.repaint = true;
                     return None;
                 }
                 self.focused_pane_id().map(ClientInputTarget::Pane)
             }
-            ClientShellMode::Prefix => {
-                let return_mode = if self.copy_mode.as_ref().is_some_and(|copy_mode| {
-                    self.focused_pane_id().as_deref() == Some(copy_mode.pane_id.as_str())
-                }) {
-                    ClientShellMode::Copy
-                } else {
-                    ClientShellMode::Terminal
-                };
-                if self.config.keybinds.matches_prefix(key) {
-                    self.mode = return_mode;
-                    outcome.repaint = true;
-                    return self.focused_pane_id().map(ClientInputTarget::Pane);
-                }
-                if key.code == KeyCode::Esc {
-                    self.mode = return_mode;
-                    outcome.repaint = true;
-                    return None;
-                }
-                if self.config.apollo_ui
-                    && self
-                        .config
-                        .palette_combo
-                        .is_some_and(|combo| crate::config::terminal_key_matches_combo(key, combo))
-                {
-                    self.mode = return_mode;
-                    self.run_apollo_command(crate::input::ApolloCommand::Palette, outcome);
-                    outcome.repaint = true;
-                    return None;
-                }
-                if let Some(binding) =
-                    crate::input::resolve_prefix_binding(&self.config.keybinds.keybinds, key)
-                {
-                    self.mode = return_mode;
-                    outcome.repaint = true;
-                    self.record_binding(binding, outcome);
-                    return None;
-                }
-                if self.config.apollo_ui {
-                    if let Some(spec) = crate::input::APOLLO_COMMANDS
-                        .iter()
-                        .filter(|s| s.action != crate::input::ApolloCommand::Palette)
-                        .find(|s| {
-                            let combo = if s.action == crate::input::ApolloCommand::RenameAgent {
-                                self.config.rename_combo
-                            } else {
-                                crate::config::apollo_prefix_combo(s.key)
-                            };
-                            combo.is_some_and(|combo| {
-                                crate::config::terminal_key_matches_combo(key, combo)
-                            })
-                        })
-                    {
-                        self.run_apollo_command(spec.action, outcome);
-                    } else if key.modifiers.is_empty() {
-                        if let Some(action) = self.config.tab_arrow_fallback(key.code) {
-                            self.record_binding(
-                                crate::input::KeybindMatch::Action(action),
-                                outcome,
-                            );
-                        }
-                    }
-                }
-                self.mode = return_mode;
-                outcome.repaint = true;
-                None
-            }
+            ClientShellMode::Prefix => self.route_command_mode_key(key, outcome),
             ClientShellMode::Navigate => {
                 self.route_navigate_key(key, outcome);
                 None
@@ -844,7 +796,7 @@ impl ClientShellState {
                     .is_none_or(|copy_mode| copy_mode.search_prompt.is_none())
                     && self.config.keybinds.matches_prefix(key)
                 {
-                    self.mode = ClientShellMode::Prefix;
+                    self.enter_command_mode();
                     outcome.repaint = true;
                 } else {
                     self.route_copy_mode_key(key, outcome);
@@ -852,6 +804,87 @@ impl ClientShellState {
                 None
             }
         }
+    }
+
+    /// Command mode: every key is a command until Esc returns to typing.
+    fn route_command_mode_key(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        outcome: &mut ClientShellInput,
+    ) -> Option<ClientInputTarget> {
+        let repeat = key.kind == KeyEventKind::Repeat;
+        let return_mode = self.copy_or_terminal_mode();
+        let used = self.command_mode_used;
+        // Esc always ends a used command mode, even when it is also the prefix.
+        if self.config.keybinds.matches_prefix(key) && !(used && key.code == KeyCode::Esc) {
+            if repeat {
+                return None;
+            }
+            outcome.repaint = true;
+            if used {
+                // `prefix l prefix l` keeps working and never types the prefix.
+                self.command_mode_used = false;
+                return None;
+            }
+            self.mode = return_mode;
+            return self.focused_pane_id().map(ClientInputTarget::Pane);
+        }
+        outcome.repaint = true;
+        if key.code == KeyCode::Esc {
+            self.mode = return_mode;
+            return None;
+        }
+        self.command_mode_used = true;
+        if self.config.apollo_ui
+            && self
+                .config
+                .palette_combo
+                .is_some_and(|combo| crate::config::terminal_key_matches_combo(key, combo))
+        {
+            if !repeat {
+                if return_mode == ClientShellMode::Copy {
+                    // The palette's copy commands act on copy mode itself.
+                    self.mode = return_mode;
+                }
+                self.run_apollo_command(crate::input::ApolloCommand::Palette, outcome);
+            }
+            return None;
+        }
+        if let Some(binding) =
+            crate::input::resolve_prefix_binding(&self.config.keybinds.keybinds, key)
+        {
+            if (!repeat || binding.repeats_while_held())
+                && !(used && self.confirm_stray_close(&binding))
+            {
+                self.record_binding(binding, outcome);
+            }
+            return None;
+        }
+        if !self.config.apollo_ui {
+            return None;
+        }
+        if let Some(spec) = crate::input::APOLLO_COMMANDS
+            .iter()
+            .filter(|s| s.action != crate::input::ApolloCommand::Palette)
+            .find(|s| {
+                if s.action == crate::input::ApolloCommand::RenameAgent {
+                    self.config.rename_combo.is_some_and(|combo| {
+                        crate::config::terminal_key_matches_combo(key, combo)
+                    })
+                } else {
+                    s.matches_prefix(key)
+                }
+            })
+        {
+            if !repeat || spec.action.repeats_while_held() {
+                self.run_apollo_command(spec.action, outcome);
+            }
+        } else if key.modifiers.is_empty() {
+            if let Some(action) = self.config.tab_arrow_fallback(key.code) {
+                self.record_binding(crate::input::KeybindMatch::Action(action), outcome);
+            }
+        }
+        None
     }
 
     pub(super) fn copy_or_terminal_mode(&self) -> ClientShellMode {

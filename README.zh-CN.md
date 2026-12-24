@@ -50,7 +50,7 @@ apollo
 - **看到什么就点什么。** URL、`ls` 列出的名字和 `git status` 里的路径都会变成链接，开着鼠标捕获也能用。
 - **任务笔记。** 侧栏先列出智能体，再列出普通终端。彩色工作区标题下的条目分两行显示：粗体名称和状态，然后是会话或命令详情。选择 `Focus workspace` 只筛选当前窗口，或按 `prefix+w` 打开完整工作区树。
 - **智能体标签页。** 每个标签页显示自身焦点窗格中的智能体名称或目录名，并保留 `#n`。手动名称优先。会话胶囊标签显示所连主机，不再显示 `default`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
-- **tmux 的习惯。** Powerline 标签栏，前缀键等待下一个键时显示 `PREFIX` 标签，放大的标签页显示 ` ZOOM`。
+- **tmux 的习惯。** Powerline 标签栏，按前缀键进入类似 vim 的命令模式，按 `Esc` 退出，放大的标签页显示 ` ZOOM`。
 - **一份配置文件。** 所有设置都在 `~/.config/apollo/config.toml`；客户端外观写在其中的 `[apollo.ui]` 表里。
 - **本地或远程。** `apollo --remote <host>` 通过 SSH 连接另一台机器上的 Apollo。请先在那台机器上安装 Apollo；它不会上传自己。
 
@@ -71,7 +71,7 @@ apollo
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/links.png"><img src="assets/screenshots/links.png" alt="一个 shell 标签页，其中的 URL、ls 名字和 git status 路径都带下划线，表示是链接" width="100%"/></a><br/><sub><b>可点击的链接</b> — URL、<code>ls</code> 名字和 <code>git status</code> 路径；下划线标出 apollo 发送链接的位置。</sub></td>
-    <td width="50%"><a href="assets/screenshots/prefix.png"><img src="assets/screenshots/prefix.png" alt="同一个工作区，时钟旁显示 PREFIX 标签" width="100%"/></a><br/><sub><b>前缀模式</b> — <code>ctrl+q</code> 等待下一个键时，时钟旁显示 <code>PREFIX</code>。</sub></td>
+    <td width="50%"><a href="assets/screenshots/prefix.png"><img src="assets/screenshots/prefix.png" alt="同一个工作区，主机名变为红色的 Command Mode 标签" width="100%"/></a><br/><sub><b>命令模式</b> — 按 <code>ctrl+q</code> 后，主机名变为红色的 <code>Command Mode</code> 标签。按键会执行命令，直到按 <code>Esc</code>。</sub></td>
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/split.png"><img src="assets/screenshots/split.png" alt="一个拆成两个窗格的标签页：左边是 git log，右边是一个 Rust 文件" width="100%"/></a><br/><sub><b>拆分</b> — <code>prefix |</code> 拆分标签页；窗格之间只有一条细分隔线。</sub></td>

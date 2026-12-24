@@ -415,7 +415,7 @@ fn global_menu_keyboard_opens_without_a_launcher_and_reaches_release_notes() {
         .any(|row| row.contains("what's new")));
     state.handle_input_bytes(b"\x1b");
     assert!(state.overlay.is_none());
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ClientShellMode::Prefix);
     state.handle_input_bytes(b"\x02\x1b[21~");
     state.handle_input_bytes(b"\x1b[B\x1b[B\x1b[B\r");
     assert!(matches!(
@@ -474,7 +474,8 @@ fn global_menu_keyboard_requires_a_snapshot_and_preserves_copy_mode() {
     state.mode = ClientShellMode::Prefix;
     let before_attach = state.handle_input_bytes(b"\x1b[21~");
     assert!(state.overlay.is_none() && before_attach.requests.is_empty());
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ClientShellMode::Prefix);
+    state.handle_input_bytes(b"\x1b");
     state.set_snapshot(Box::new(snapshot()));
     let mut pane = surface();
     pane.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
@@ -492,6 +493,7 @@ fn global_menu_keyboard_requires_a_snapshot_and_preserves_copy_mode() {
     ));
     state.handle_input_bytes(b"\x1b");
     assert!(state.overlay.is_none());
+    state.handle_input_bytes(b"\x1b");
     assert_eq!(state.mode, ClientShellMode::Copy);
 }
 

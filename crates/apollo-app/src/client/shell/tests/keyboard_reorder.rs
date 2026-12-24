@@ -51,7 +51,7 @@ fn check_move(state: &mut ClientShellState, key: &[u8], ids: &[&str], before: Op
     assert_eq!(params.workspace_ids, ids);
     assert_eq!(params.before_workspace_id.as_deref(), before);
     assert_eq!(state.snapshot.as_ref().unwrap().focused_workspace_id, focus);
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ClientShellMode::Prefix);
 }
 
 #[test]

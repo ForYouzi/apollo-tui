@@ -476,7 +476,7 @@ pane_history = false
 # tab_separator = " "
 # tab_bar_new_tab_button = false
 # tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
-# tab_bar_right = [{ type = "prefix", text = "PREFIX", fg = "#d5c4a1", bg = "#141617" }, { type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
+# tab_bar_right = [{ type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
 
 # Sidebar glyph overrides; an omitted key keeps the built-in glyph.
 # [apollo.ui.sidebar_icons]

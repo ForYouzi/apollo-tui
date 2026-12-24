@@ -383,7 +383,7 @@ detach = "prefix+x"
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("PREFIX"), "frame: {text:?}");
+    assert!(text.contains("Command Mode"), "frame: {text:?}");
     assert!(text.contains("ctrl+a"), "frame: {text:?}");
 
     let detach = state.handle_input_bytes(b"x");
@@ -1326,6 +1326,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
         .visible_endpoint_notice
         .as_ref()
         .is_some_and(|n| n.body.contains("no permission")));
+    shell.handle_input_bytes(b"\x1b");
     let next = shell.handle_input_bytes(b"y");
     assert!(
         matches!(next.requests.as_slice(),[ClientMessage::ClientShellPaneInput {pane_id,..}] if pane_id=="pane_1")
@@ -1406,6 +1407,7 @@ fn a_late_palette_failure_does_not_take_the_next_key_from_the_pane() {
         request.method,
         crate::api::schema::Method::PaneSplit(_)
     ));
+    shell.handle_input_bytes(b"\x1b");
     let first = shell.handle_input_bytes(b"x");
     assert!(
         matches!(first.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1")

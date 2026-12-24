@@ -85,7 +85,12 @@ impl ClientShellState {
             .and_then(|snapshot| snapshot.focused_workspace_id.as_deref())
             .is_some()
         {
-            ClientShellMode::Terminal
+            // Opened from command mode, it returns there.
+            if self.mode == ClientShellMode::Prefix {
+                self.mode
+            } else {
+                ClientShellMode::Terminal
+            }
         } else {
             ClientShellMode::Navigate
         };
@@ -1008,7 +1013,7 @@ impl ClientShellState {
                 if from_tree {
                     self.mode = self.copy_or_terminal_mode();
                     self.navigate_workspace_id = None;
-                } else {
+                } else if self.mode != ClientShellMode::Prefix {
                     self.mode = ClientShellMode::Navigate;
                     self.navigate_workspace_id = self.focused_navigation_target();
                     self.reveal_navigation_workspace = true;
@@ -1239,6 +1244,76 @@ impl ClientShellState {
             crate::api::schema::Method::TabClose(crate::api::schema::TabTarget { tab_id }),
             outcome,
         );
+    }
+
+    /// Asks before a pane or tab close that was not the first key after the
+    /// prefix: it may be text typed after a forgotten Esc. The last pane or tab
+    /// of a workspace keeps the workspace question of the usual close path.
+    pub(super) fn confirm_stray_close(&mut self, binding: &crate::input::KeybindMatch) -> bool {
+        use crate::input::{KeybindAction, KeybindMatch};
+        let closes_pane = match binding {
+            KeybindMatch::Action(KeybindAction::ClosePane) => true,
+            KeybindMatch::Action(KeybindAction::CloseTab) => false,
+            _ => return false,
+        };
+        if !self.config.confirm_close {
+            return false;
+        }
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let Some(tab) = snapshot
+            .tabs
+            .iter()
+            .find(|tab| Some(&tab.tab_id) == snapshot.focused_tab_id.as_ref())
+        else {
+            return false;
+        };
+        let panes = snapshot
+            .panes
+            .iter()
+            .filter(|pane| pane.tab_id == tab.tab_id)
+            .count();
+        let only_tab = !snapshot
+            .tabs
+            .iter()
+            .any(|other| other.workspace_id == tab.workspace_id && other.tab_id != tab.tab_id);
+        if only_tab && (!closes_pane || panes <= 1) {
+            return false;
+        }
+        let pane_id = snapshot.focused_pane_id.clone().filter(|_| closes_pane);
+        if closes_pane && pane_id.is_none() {
+            return false;
+        }
+        let Some(workspace) = self.navigation_target(&self.active_endpoint_id, &tab.workspace_id)
+        else {
+            return false;
+        };
+        let scope = match (closes_pane, panes) {
+            (true, _) => "the focused pane".to_owned(),
+            (false, 1) => "1 pane".to_owned(),
+            (false, panes) => format!("{panes} panes"),
+        };
+        self.overlay = Some(ClientShellOverlay::ConfirmClose(
+            ClientConfirmCloseOverlay {
+                origin: None,
+                workspace_id: tab.workspace_id.clone(),
+                close_group: false,
+                title: if closes_pane {
+                    "Close pane?".to_owned()
+                } else {
+                    "Close tab?".to_owned()
+                },
+                detail: format!("tab {} — {scope}", tab.label),
+                tab_target: Some(ClientTabCloseConfirmation {
+                    pane_id,
+                    tab_id: tab.tab_id.clone(),
+                    workspace,
+                }),
+                detach_close_params: None,
+            },
+        ));
+        true
     }
 
     pub(super) fn accept_close_confirmation(&mut self, outcome: &mut ClientShellInput) {

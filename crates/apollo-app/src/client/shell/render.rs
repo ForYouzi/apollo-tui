@@ -49,6 +49,7 @@ pub(super) fn render_mode_bar(
     buffer: &mut Buffer,
     pane_area: Rect,
     mode: ClientShellMode,
+    command_mode_used: bool,
     copy_mode: Option<&ClientCopyModeState>,
     endpoint_error: Option<&str>,
     update_available: bool,
@@ -80,10 +81,10 @@ pub(super) fn render_mode_bar(
             ratatui::style::Color::Reset => palette.surface_dim,
             color => color,
         })
-        .bg(if mode == ClientShellMode::Resize {
-            palette.mauve
-        } else {
-            palette.accent
+        .bg(match mode {
+            ClientShellMode::Resize => palette.mauve,
+            ClientShellMode::Prefix => palette.red,
+            _ => palette.accent,
         })
         .add_modifier(Modifier::BOLD);
     let prefix = keybinds.primary_prefix_label();
@@ -103,12 +104,15 @@ pub(super) fn render_mode_bar(
         match mode {
             ClientShellMode::Prefix => {
                 segments.extend([
-                    (" PREFIX ".to_owned(), mode_style),
+                    (format!(" {} ", super::pills::COMMAND_MODE), mode_style),
                     (" ".to_owned(), base),
                     ("esc".to_owned(), key),
-                    (" cancel  ".to_owned(), base),
-                    (prefix, key),
-                    (" send prefix  ".to_owned(), base),
+                    (" type  ".to_owned(), base),
+                ]);
+                if !command_mode_used {
+                    segments.extend([(prefix, key), (" send prefix  ".to_owned(), base)]);
+                }
+                segments.extend([
                     (prefix_rhs(&keybinds.keybinds.workspace_picker), key),
                     (" workspace nav  ".to_owned(), base),
                     (prefix_rhs(&keybinds.keybinds.help), key),

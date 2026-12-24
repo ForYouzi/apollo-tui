@@ -153,26 +153,15 @@ impl Default for ApolloUiConfig {
                 Vec::new()
             },
             tab_bar_right: apollo.then(|| {
-                vec![
-                    ApolloPillConfig {
-                        kind: ApolloPillKind::Prefix,
-                        text: Some("PREFIX".into()),
-                        format: None,
-                        fg: Some("#d5c4a1".into()),
-                        bg: Some("#141617".into()),
-                        bold: None,
-                        pad: 0,
-                    },
-                    ApolloPillConfig {
-                        kind: ApolloPillKind::Datetime,
-                        text: None,
-                        format: Some("%H:%M".into()),
-                        fg: Some("#d5c4a1".into()),
-                        bg: Some("#141617".into()),
-                        bold: None,
-                        pad: 1,
-                    },
-                ]
+                vec![ApolloPillConfig {
+                    kind: ApolloPillKind::Datetime,
+                    text: None,
+                    format: Some("%H:%M".into()),
+                    fg: Some("#d5c4a1".into()),
+                    bg: Some("#141617".into()),
+                    bold: None,
+                    pad: 1,
+                }]
             }),
         }
     }

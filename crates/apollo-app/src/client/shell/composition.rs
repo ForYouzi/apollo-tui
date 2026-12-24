@@ -116,8 +116,8 @@ impl ClientShellState {
         toast
     }
 
-    /// Whether the PREFIX pill the tab row drew stays visible in the final
-    /// frame: prefix mode, a drawn pill, no overlay or error, and none of the
+    /// Whether the command mode pill the tab row drew stays visible in the final
+    /// frame: command mode, a drawn pill, no overlay or error, and none of the
     /// later status overlays intersecting it. Those overlays are painted on a
     /// scratch buffer, so this is their real geometry. Copy feedback and
     /// popups stay in the pane area, never on the tab row.
@@ -212,6 +212,7 @@ impl ClientShellState {
             pills: super::pills::PillContext {
                 session: &session,
                 prefix: self.mode == ClientShellMode::Prefix,
+                session_cells: super::pills::SESSION_MAX_CELLS,
                 now: self.pill_clock,
                 zoomed: false,
             },
@@ -280,6 +281,7 @@ impl ClientShellState {
             &mut buffer,
             status_area,
             self.mode,
+            self.command_mode_used,
             None,
             self.endpoint_error.as_deref(),
             false,
@@ -409,8 +411,11 @@ impl ClientShellState {
             render::ShellRenderState {
                 tree: &self.tree,
                 tree_selector: self.tree_selecting(),
-                input_to_pane: self.mode == ClientShellMode::Terminal
-                    && self.overlay.is_none()
+                // Command mode acts on the focused pane, so its row stays marked.
+                input_to_pane: matches!(
+                    self.mode,
+                    ClientShellMode::Terminal | ClientShellMode::Prefix
+                ) && self.overlay.is_none()
                     && !self.popup_pending
                     && self.popup_terminal_id.is_none(),
                 now: self
@@ -441,6 +446,7 @@ impl ClientShellState {
                 pills: super::pills::PillContext {
                     session: &session,
                     prefix: self.mode == ClientShellMode::Prefix,
+                session_cells: super::pills::SESSION_MAX_CELLS,
                     now: self.pill_clock,
                     zoomed: focused_tab_zoomed,
                 },
@@ -531,9 +537,10 @@ impl ClientShellState {
         let mobile_navigate_panel = (temporary_tree || !layout.mobile_header.is_empty())
             && self.mode == ClientShellMode::Navigate
             && self.endpoint_error.is_none();
-        // A drawn PREFIX pill replaces the prefix mode bar, so the tab row
+        // A drawn command mode pill replaces the mode bar, so the tab row
         // stays usable; only when nothing painted later covers it (G6).
         let prefix_on_tab_row = self.prefix_pill_visible(layout, cols, rows);
+        self.hits.command_mode_on_tab_row = prefix_on_tab_row;
         let mode_bar = if mobile_navigate_panel || self.overlay.is_some() || prefix_on_tab_row {
             None
         } else {
@@ -541,6 +548,7 @@ impl ClientShellState {
                 &mut buffer,
                 mode_bar_area,
                 self.mode,
+                self.command_mode_used,
                 self.copy_mode.as_ref(),
                 self.endpoint_error.as_deref(),
                 snapshot.update_available.is_some(),

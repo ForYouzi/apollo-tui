@@ -346,7 +346,10 @@ impl ClientShellState {
             self.qualify_palette_request(Box::new(shown), outcome, start);
         } else if self.overlay.is_some()
             || outcome.detach
-            || self.mode != ClientShellMode::Terminal
+            || !matches!(
+                self.mode,
+                ClientShellMode::Terminal | ClientShellMode::Prefix
+            )
             || matches!(
                 shown.action,
                 PaletteAction::Binding(KeybindAction::ToggleSidebar)

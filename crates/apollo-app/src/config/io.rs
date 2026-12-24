@@ -2823,7 +2823,7 @@ tab_caps = ["", ""]
 tab_separator = " "
 tab_bar_new_tab_button = false
 tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
-tab_bar_right = [{ type = "prefix", text = "PREFIX", fg = "#d5c4a1", bg = "#141617" }, { type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
+tab_bar_right = [{ type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
 [apollo.ui.tab_icons]
 claude = ""
 copilot = ""
@@ -2870,8 +2870,7 @@ bold = true
             .tab_bar_right
             .as_ref()
             .expect("right pills replace server");
-        assert_eq!(right[0].kind, super::super::apollo::ApolloPillKind::Prefix);
-        assert_eq!(right[1].format.as_deref(), Some("%H:%M"));
+        assert_eq!(right[0].format.as_deref(), Some("%H:%M"));
         assert_eq!(
             ui.tab_icons.keys().collect::<Vec<_>>(),
             ["claude", "copilot", "default"]

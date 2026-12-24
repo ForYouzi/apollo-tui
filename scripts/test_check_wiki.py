@@ -334,7 +334,7 @@ class RepositoryWikiTest(unittest.TestCase):
                 "sidebar_icons": "内置 Nerd Font 打开和关闭的文件夹图标，以及 `>_`" if zh else "built-in Nerd Font open and closed folders, and `>_`",
                 "tab_style": "下表中的颜色" if zh else "colors listed below",
                 "tab_bar_left": "一个带样式的 `session` 胶囊标签" if zh else "one styled `session` pill",
-                "tab_bar_right": "带样式的 `prefix` 和 `datetime` 胶囊标签" if zh else "styled `prefix` and `datetime` pills",
+                "tab_bar_right": "一个带样式的 `datetime` 胶囊标签" if zh else "one styled `datetime` pill",
             }
             self.assertEqual(set(expected_keys), set(fields("ApolloUiConfig")))
             parts = text.split("\n## ")

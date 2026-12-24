@@ -1,6 +1,8 @@
 use super::*;
 
-use super::super::pills::{pills_width, render_pills, shorten, PillContext, SESSION_MAX_CELLS};
+use super::super::pills::{
+    pills_width, render_pills, shorten, PillContext, COMMAND_MODE, SESSION_MAX_CELLS,
+};
 use super::super::tab_look::{cell_width, stock_label, tab_attention, PieceKind, TabLook};
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
@@ -359,7 +361,7 @@ pub(crate) fn tab_bar_status_widths(
     config: &ClientShellConfig,
     session: &str,
 ) -> (u16, u16) {
-    let widest = PillContext::widest(session);
+    let widest = PillContext::widest(session, SESSION_MAX_CELLS);
     let look = &config.tab_look;
     let width = |pills: &[super::super::pills::Pill]| {
         pills_width(pills, &widest, look.caps.as_ref(), &look.separator)
@@ -375,9 +377,9 @@ pub(crate) fn tab_bar_status_widths(
 struct TabBarAreas {
     left: Option<Rect>,
     right: Option<Rect>,
-    /// The session each side draws, shortened to fit.
-    left_session: String,
-    right_session: String,
+    /// Cells each side's session pill text may take.
+    left_session_cells: u16,
+    right_session_cells: u16,
     /// What is left for the tabs: after the left pills plus one cell, before
     /// one cell and the right side.
     content: Rect,
@@ -395,7 +397,7 @@ fn tab_bar_status_areas(
         width > 0 && room.saturating_sub(width.saturating_add(1)) >= MIN_TAB_STRIP_WIDTH
     };
     let (left_width, right_width) = tab_bar_status_widths(snapshot, config, pills.session);
-    let (right_session, right_width) = match config.pills.right.as_deref() {
+    let (right_session_cells, right_width) = match config.pills.right.as_deref() {
         Some(right_pills) => fit_side(
             config,
             right_pills,
@@ -405,7 +407,7 @@ fn tab_bar_status_areas(
                 .saturating_sub(1)
                 .saturating_sub(MIN_TAB_STRIP_WIDTH),
         ),
-        None => (pills.session.to_owned(), right_width),
+        None => (SESSION_MAX_CELLS, right_width),
     };
     let right = fits(area.width, right_width).then(|| {
         Rect::new(
@@ -425,7 +427,7 @@ fn tab_bar_status_areas(
         .width
         .saturating_sub(1)
         .saturating_sub(MIN_TAB_STRIP_WIDTH);
-    let (left_session, left_width) =
+    let (left_session_cells, left_width) =
         fit_side(config, &config.pills.left, pills.session, left_width, room);
     let left = fits(content.width, left_width).then(|| Rect::new(content.x, area.y, left_width, 1));
     if let Some(left) = left {
@@ -436,14 +438,14 @@ fn tab_bar_status_areas(
     TabBarAreas {
         left,
         right,
-        left_session,
-        right_session,
+        left_session_cells,
+        right_session_cells,
         content,
     }
 }
 
-/// The session one side's pills draw and their width. When they are wider
-/// than `room`, the session name shrinks (to one character and `…` at least)
+/// The cells one side's session text may take, and the side's width. When the
+/// pills are wider than `room`, the session name shrinks (to one character and `…` at least)
 /// instead of the side being dropped, like tmux's session prefix.
 fn fit_side(
     config: &ClientShellConfig,
@@ -451,24 +453,24 @@ fn fit_side(
     session: &str,
     full: u16,
     room: u16,
-) -> (String, u16) {
+) -> (u16, u16) {
     if full <= room {
-        return (session.to_owned(), full);
+        return (SESSION_MAX_CELLS, full);
     }
     let look = &config.tab_look;
-    let shown = cell_width(&shorten(session, SESSION_MAX_CELLS));
-    let target = shown.saturating_sub(full.saturating_sub(room)).max(2);
-    let fitted = shorten(session, target);
+    let shown = cell_width(&shorten(session, SESSION_MAX_CELLS)).max(cell_width(COMMAND_MODE));
+    let cells = shown.saturating_sub(full.saturating_sub(room)).max(2);
     let width = pills_width(
         side,
-        &PillContext::widest(&fitted),
+        &PillContext::widest(session, cells),
         look.caps.as_ref(),
         &look.separator,
     );
-    (fitted, width)
+    (cells, width)
 }
 
-/// Draws the left pills and the right side; returns the drawn PREFIX cells.
+/// Draws the left pills and the right side; returns the drawn command mode
+/// cells.
 fn render_tab_bar_sides(
     buffer: &mut Buffer,
     status: &TabBarAreas,
@@ -482,7 +484,7 @@ fn render_tab_bar_sides(
     let mut prefix = Rect::default();
     if let Some(left) = status.left {
         let left_pills = PillContext {
-            session: &status.left_session,
+            session_cells: status.left_session_cells,
             ..*pills
         };
         let drawn = render_pills(
@@ -504,7 +506,7 @@ fn render_tab_bar_sides(
     match config.pills.right.as_deref() {
         Some(right_pills) => {
             let right_ctx = PillContext {
-                session: &status.right_session,
+                session_cells: status.right_session_cells,
                 ..*pills
             };
             // Right-aligned inside the reserved cells, like tmux status-right.
@@ -521,7 +523,7 @@ fn render_tab_bar_sides(
                 &look.separator,
                 palette,
             );
-            if drawn.prefix_rect.width > 0 {
+            if prefix.is_empty() {
                 prefix = drawn.prefix_rect;
             }
         }

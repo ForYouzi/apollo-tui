@@ -143,6 +143,9 @@ fn keyboard_display_respects_surface_modes_server_views_and_keybindings() {
     );
     assert!(s.handle_input_bytes(b"\x11\x1b[1;5C").detach);
     assert!(!s.sidebar_width_manual);
+    s.handle_raw_events(vec![crate::raw_input::RawInputEvent::Key(
+        crate::input::TerminalKey::new(KeyCode::Esc, KeyModifiers::NONE),
+    )]);
     let bare = s.handle_input_bytes(b"\x1b[1;5C");
     assert!(matches!(
         bare.requests.as_slice(),
@@ -179,4 +182,39 @@ fn keyboard_display_requires_both_a_snapshot_and_a_composed_size() {
             assert_eq!(state.agent_scroll, 5);
         }
     }
+}
+
+/// macOS takes Ctrl+Left/Right for Mission Control, so Shift works too (#131).
+#[test]
+fn keyboard_display_shift_arrows_resize_like_ctrl_arrows() {
+    const SHIFT_NARROW: &[u8] = b"\x02\x1b[1;2D";
+    const SHIFT_WIDEN: &[u8] = b"\x02\x1b[1;2C";
+    let mut s = display(true, "[ui]\nsidebar_width=26", 106);
+    assert!(s.handle_input_bytes(SHIFT_WIDEN).resize);
+    assert_eq!(s.sidebar_width, 27);
+    assert!(s.handle_input_bytes(SHIFT_NARROW).resize);
+    assert!(s.handle_input_bytes(NARROW).resize);
+    assert_eq!(s.sidebar_width, 25);
+
+    let label = |s: &ClientShellState| {
+        s.config
+            .command_help()
+            .into_iter()
+            .flat_map(|(_, rows)| rows)
+            .find(|(_, label)| label.starts_with("widen sidebar"))
+            .unwrap()
+            .0
+    };
+    assert_eq!(label(&s), "prefix+shift+right / prefix+ctrl+right");
+
+    // A user binding hides only the key it takes.
+    let mut s = display(
+        true,
+        "[keys]\nprefix='ctrl+b'\ndetach='prefix+shift+right'",
+        106,
+    );
+    assert_eq!(label(&s), "prefix+ctrl+right");
+    assert!(s.handle_input_bytes(SHIFT_WIDEN).detach);
+    assert!(!s.sidebar_width_manual);
+    assert!(s.handle_input_bytes(WIDEN).resize);
 }
