@@ -94,8 +94,8 @@ Each pill you define accepts these keys. Field defaults below apply to new pills
 
 What each type shows:
 
-- `session`: the connected server’s short hostname, not the session name, up to 19 cells. In [command mode](Keybindings#command-mode) it turns red and reads `Command Mode`; the pill always keeps room for that label, so tabs do not move. A legacy local server uses the local hostname; an unknown remote host shows `Remote`;
-- `prefix`: `PREFIX` in command mode. The shipped list does not use it, because the `session` pill shows the mode;
+- `session`: the connected server’s short hostname, not the session name, up to 19 cells. In [control mode](Keybindings#control-mode) it turns red and reads `CTRL`; the pill grows or shrinks to fit its text, and the tabs move with it. A legacy local server uses the local hostname; an unknown remote host shows `Remote`;
+- `prefix`: `PREFIX` in control mode. The shipped list does not use it, because the `session` pill shows the mode;
 - `datetime`: the current time in `format`;
 - `text`: its `text`;
 - `zoom`: `ZOOM` while the focused tab is zoomed.

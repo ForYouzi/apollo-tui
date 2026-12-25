@@ -20,7 +20,7 @@ fn search(shell: &mut ClientShellState, query: &str) {
     draw(shell);
 }
 
-/// Leaves command mode, then types.
+/// Leaves control mode, then types.
 fn send_pane(shell: &mut ClientShellState, key: &[u8]) {
     if shell.mode == ClientShellMode::Prefix {
         shell.handle_input_bytes(b"\x1b");

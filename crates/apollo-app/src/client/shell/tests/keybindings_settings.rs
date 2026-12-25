@@ -383,7 +383,7 @@ detach = "prefix+x"
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("Command Mode"), "frame: {text:?}");
+    assert!(text.contains("CTRL"), "frame: {text:?}");
     assert!(text.contains("ctrl+a"), "frame: {text:?}");
 
     let detach = state.handle_input_bytes(b"x");

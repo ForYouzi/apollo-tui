@@ -973,7 +973,7 @@ fn help_overlay_uses_live_keymap_and_owns_filter_state() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(text.contains("keybinds"));
-    assert!(text.contains("command mode"));
+    assert!(text.contains("control mode"));
 
     assert!(state.handle_input_bytes(b"/").actions.is_empty());
     assert!(state.handle_input_bytes(b"workspace").actions.is_empty());
@@ -989,7 +989,7 @@ fn help_overlay_uses_live_keymap_and_owns_filter_state() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(text.contains("workspace navigation"));
-    assert!(!text.contains("command mode"));
+    assert!(!text.contains("control mode"));
     assert!(filtered
         .cursor
         .as_ref()

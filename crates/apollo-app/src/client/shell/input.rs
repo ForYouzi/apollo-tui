@@ -93,21 +93,21 @@ fn push_host_theme_update(
 impl ClientShellState {
     pub(crate) fn host_keyboard_report_all_requested(&self) -> bool {
         match self.mode {
-            // Command mode stays under a prompt, which reads text as usual.
+            // Control mode stays under a prompt, which reads text as usual.
             ClientShellMode::Prefix => self.overlay.is_none(),
             ClientShellMode::Navigate => true,
             _ => false,
         }
     }
 
-    /// The prefix was pressed: command mode, until Esc.
-    fn enter_command_mode(&mut self) {
+    /// The prefix was pressed: control mode, until Esc.
+    fn enter_control_mode(&mut self) {
         self.mode = ClientShellMode::Prefix;
-        self.command_mode_used = false;
+        self.control_mode_used = false;
     }
 
-    /// Text or a click meant for a pane ends command mode.
-    pub(super) fn leave_command_mode(&mut self, outcome: &mut ClientShellInput) {
+    /// Text or a click meant for a pane ends control mode.
+    pub(super) fn leave_control_mode(&mut self, outcome: &mut ClientShellInput) {
         if self.mode == ClientShellMode::Prefix && self.overlay.is_none() && !self.popup_pending {
             self.mode = self.copy_or_terminal_mode();
             outcome.repaint = true;
@@ -330,7 +330,7 @@ impl ClientShellState {
                     }
                 }
                 RawInputEvent::Paste(text) => {
-                    self.leave_command_mode(&mut outcome);
+                    self.leave_control_mode(&mut outcome);
                     if matches!(
                         self.overlay,
                         Some(
@@ -450,13 +450,13 @@ impl ClientShellState {
         let binding = if self.mode == ClientShellMode::Prefix {
             out.repaint = true;
             // No pane takes input yet, so the prefix has nowhere to go.
-            self.command_mode_used = !bindings.matches_prefix(key);
-            if !self.command_mode_used {
+            self.control_mode_used = !bindings.matches_prefix(key);
+            if !self.control_mode_used {
                 return;
             }
             crate::input::resolve_prefix_binding(&bindings.keybinds, key)
         } else if bindings.matches_prefix(key) {
-            self.enter_command_mode();
+            self.enter_control_mode();
             out.repaint = true;
             return;
         } else {
@@ -778,13 +778,13 @@ impl ClientShellState {
                     return None;
                 }
                 if self.config.keybinds.matches_prefix(key) {
-                    self.enter_command_mode();
+                    self.enter_control_mode();
                     outcome.repaint = true;
                     return None;
                 }
                 self.focused_pane_id().map(ClientInputTarget::Pane)
             }
-            ClientShellMode::Prefix => self.route_command_mode_key(key, outcome),
+            ClientShellMode::Prefix => self.route_control_mode_key(key, outcome),
             ClientShellMode::Navigate => {
                 self.route_navigate_key(key, outcome);
                 None
@@ -800,7 +800,7 @@ impl ClientShellState {
                     .is_none_or(|copy_mode| copy_mode.search_prompt.is_none())
                     && self.config.keybinds.matches_prefix(key)
                 {
-                    self.enter_command_mode();
+                    self.enter_control_mode();
                     outcome.repaint = true;
                 } else {
                     self.route_copy_mode_key(key, outcome);
@@ -810,16 +810,16 @@ impl ClientShellState {
         }
     }
 
-    /// Command mode: every key is a command until Esc returns to typing.
-    fn route_command_mode_key(
+    /// Control mode: every key is a command until Esc returns to typing.
+    fn route_control_mode_key(
         &mut self,
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) -> Option<ClientInputTarget> {
         let repeat = key.kind == KeyEventKind::Repeat;
         let return_mode = self.copy_or_terminal_mode();
-        let used = self.command_mode_used;
-        // Esc always ends a used command mode, even when it is also the prefix.
+        let used = self.control_mode_used;
+        // Esc always ends a used control mode, even when it is also the prefix.
         if self.config.keybinds.matches_prefix(key) && !(used && key.code == KeyCode::Esc) {
             if repeat {
                 return None;
@@ -827,7 +827,7 @@ impl ClientShellState {
             outcome.repaint = true;
             if used {
                 // `prefix l prefix l` keeps working and never types the prefix.
-                self.command_mode_used = false;
+                self.control_mode_used = false;
                 return None;
             }
             self.mode = return_mode;
@@ -838,7 +838,7 @@ impl ClientShellState {
             self.mode = return_mode;
             return None;
         }
-        self.command_mode_used = true;
+        self.control_mode_used = true;
         if self.config.apollo_ui
             && self
                 .config

@@ -49,7 +49,7 @@ pub(super) fn render_mode_bar(
     buffer: &mut Buffer,
     pane_area: Rect,
     mode: ClientShellMode,
-    command_mode_used: bool,
+    control_mode_used: bool,
     copy_mode: Option<&ClientCopyModeState>,
     endpoint_error: Option<&str>,
     update_available: bool,
@@ -104,12 +104,12 @@ pub(super) fn render_mode_bar(
         match mode {
             ClientShellMode::Prefix => {
                 segments.extend([
-                    (format!(" {} ", super::pills::COMMAND_MODE), mode_style),
+                    (format!(" {} ", super::pills::CONTROL_MODE), mode_style),
                     (" ".to_owned(), base),
                     ("esc".to_owned(), key),
                     (" type  ".to_owned(), base),
                 ]);
-                if !command_mode_used {
+                if !control_mode_used {
                     segments.extend([(prefix, key), (" send prefix  ".to_owned(), base)]);
                 }
                 segments.extend([

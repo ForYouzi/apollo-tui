@@ -25,8 +25,8 @@ const WIDEST_TIME: (i32, time::Month, u8) = (2000, time::Month::September, 27);
 /// Most cells a session name takes, like the dot-configs tmux bar
 /// (`#{=19:session_name}`); a longer name ends in `…`.
 pub(crate) const SESSION_MAX_CELLS: u16 = 19;
-/// What the session pill reads, in red, while command mode lasts.
-pub(crate) const COMMAND_MODE: &str = "Command Mode";
+/// What the session pill reads, in red, while control mode lasts.
+pub(crate) const CONTROL_MODE: &str = "CTRL";
 
 /// One pill, parsed once at startup and on reload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,21 +137,22 @@ pub(crate) struct PillContext<'a> {
     pub(crate) session: &'a str,
     /// Most cells the session pill's text takes; less on a narrow tab bar.
     pub(crate) session_cells: u16,
-    /// Command mode is on.
+    /// Control mode is on.
     pub(crate) prefix: bool,
     pub(crate) now: Option<time::PrimitiveDateTime>,
     pub(crate) zoomed: bool,
 }
 
 impl<'a> PillContext<'a> {
-    /// Every pill at its widest: PREFIX shown, zoomed, a clock. Sides reserve
-    /// this, so a clock tick or a prefix toggle never moves the tabs.
-    pub(crate) fn widest(session: &'a str, session_cells: u16) -> Self {
+    /// Every pill at its widest: zoomed, a clock. Sides reserve this, so a
+    /// clock tick never moves the tabs. The session pill is the exception: it
+    /// takes only the width of its text now, so the tabs follow control mode.
+    pub(crate) fn widest(session: &'a str, session_cells: u16, prefix: bool) -> Self {
         let (year, month, day) = WIDEST_TIME;
         Self {
             session,
             session_cells,
-            prefix: true,
+            prefix,
             now: time::Date::from_calendar_date(year, month, day)
                 .and_then(|date| date.with_hms(23, 59, 59))
                 .ok(),
@@ -169,7 +170,7 @@ pub(crate) fn session_label(active: Option<String>) -> String {
 pub(crate) fn pill_text(pill: &Pill, ctx: &PillContext) -> Option<String> {
     let text = match pill.kind {
         ApolloPillKind::Session => {
-            let text = if ctx.prefix { COMMAND_MODE } else { ctx.session };
+            let text = if ctx.prefix { CONTROL_MODE } else { ctx.session };
             Some(shorten(text, ctx.session_cells))
         }
         ApolloPillKind::Prefix => ctx
@@ -262,9 +263,8 @@ fn widest_item(item: &OwnedFormatItem, probes: &[time::PrimitiveDateTime]) -> u1
     }
 }
 
-/// A pill's place in its row: its text now, `None` for a hidden PREFIX, and
-/// its width. Pills that command mode changes keep the wider look's width, so
-/// nothing moves.
+/// A pill's place in its row: its text now and its width. A hidden PREFIX has
+/// no text but keeps its shown width.
 struct Slot {
     text: Option<String>,
     width: u16,
@@ -272,13 +272,16 @@ struct Slot {
 
 fn slot(pill: &Pill, ctx: &PillContext, caps: Option<&[String; 2]>) -> Option<Slot> {
     let text = pill_text(pill, ctx);
-    let width = match pill.kind {
-        ApolloPillKind::Session | ApolloPillKind::Prefix => [false, true]
-            .into_iter()
-            .filter_map(|prefix| pill_text(pill, &PillContext { prefix, ..*ctx }))
-            .map(|text| pill_width(pill, &text, caps))
-            .max()?,
-        _ => pill_width(pill, text.as_deref()?, caps),
+    let width = match &text {
+        Some(text) => pill_width(pill, text, caps),
+        None if pill.kind == ApolloPillKind::Prefix => {
+            let shown = PillContext {
+                prefix: true,
+                ..*ctx
+            };
+            pill_width(pill, &pill_text(pill, &shown)?, caps)
+        }
+        None => return None,
     };
     Some(Slot { text, width })
 }
@@ -293,8 +296,8 @@ fn pill_width(pill: &Pill, text: &str, caps: Option<&[String; 2]>) -> u16 {
     display_width(text).saturating_add(caps)
 }
 
-/// Cells the pills take: caps on styled pills, `separator` between, and the
-/// pills command mode changes at their wider look.
+/// Cells the pills take: caps on styled pills, `separator` between, and a
+/// hidden PREFIX at its shown width.
 pub(crate) fn pills_width(
     pills: &[Pill],
     ctx: &PillContext,
@@ -314,12 +317,12 @@ pub(crate) fn pills_width(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PillLayout {
     pub(crate) width: u16,
-    /// The drawn cells of the first pill that shows command mode, caps
+    /// The drawn cells of the first pill that shows control mode, caps
     /// included; empty when there is none.
     pub(crate) prefix_rect: Rect,
 }
 
-/// Whether a drawn command mode pill can be read: its text has a non-blank
+/// Whether a drawn control mode pill can be read: its text has a non-blank
 /// character drawn in a fg that differs from its bg. Caps alone do not count.
 fn prefix_visible(text: &str, style: Style) -> bool {
     use unicode_segmentation::UnicodeSegmentation;
@@ -385,8 +388,8 @@ pub(crate) fn render_pills(
         };
         let start = cursor;
         let mut style = pill.style.over(pill.stock_style(palette));
-        let command_mode = pill.kind == ApolloPillKind::Session && ctx.prefix;
-        if command_mode {
+        let control_mode = pill.kind == ApolloPillKind::Session && ctx.prefix;
+        if control_mode {
             style = style
                 .fg(palette.fill_foreground())
                 .bg(palette.red)
@@ -406,17 +409,15 @@ pub(crate) fn render_pills(
             ApolloPillKind::Prefix => drawn > 0,
             // A cut label says too little; the mode bar takes over.
             ApolloPillKind::Session => {
-                command_mode
-                    && text.contains(COMMAND_MODE)
-                    && drawn == pill_width(pill, &text, caps)
+                control_mode
+                    && text.contains(CONTROL_MODE)
+                    && drawn == slot.width
             }
             _ => false,
         };
         if shows_mode && layout.prefix_rect.is_empty() && prefix_visible(&text, style) {
             layout.prefix_rect = Rect::new(start, y, drawn, 1);
         }
-        let rest = slot.width.saturating_sub(drawn);
-        cursor = put_segment(buffer, cursor, y, right, &blanks(rest), blank);
     }
     layout.width = cursor.saturating_sub(x);
     layout
@@ -611,8 +612,8 @@ mod tests {
             ..pill(ApolloPillKind::Text)
         });
         let (buffer, layout) = draw(&[styled, plain], &ctx(false), 20);
-        assert_eq!(row(&buffer), "< apollo >       t  ");
-        assert_eq!(layout.width, 18, "room kept for Command Mode");
+        assert_eq!(row(&buffer), "< apollo > t        ");
+        assert_eq!(layout.width, 12);
         let palette = palette();
         let yellow = Color::Rgb(0xfa, 0xbd, 0x2f);
         for x in [0, 9] {
@@ -627,7 +628,7 @@ mod tests {
                 "pad and text share the pill style at {x}"
             );
         }
-        let t = &buffer[(17, 0)];
+        let t = &buffer[(11, 0)];
         assert_eq!(
             (t.fg, t.bg),
             (palette.overlay1, palette.panel_bg),
@@ -705,7 +706,7 @@ mod tests {
         assert_eq!(pill_text(&pill, &december).as_deref(), Some("12/02"));
         let widest = pills_width(
             std::slice::from_ref(&pill),
-            &PillContext::widest("apollo", SESSION_MAX_CELLS),
+            &PillContext::widest("apollo", SESSION_MAX_CELLS, true),
             None,
             " ",
         );
@@ -740,7 +741,7 @@ mod tests {
         assert_eq!(shown.trim_end(), "Wednesday September 16 26");
         let widest = pills_width(
             std::slice::from_ref(&clock),
-            &PillContext::widest("apollo", SESSION_MAX_CELLS),
+            &PillContext::widest("apollo", SESSION_MAX_CELLS, true),
             None,
             " ",
         );
@@ -761,7 +762,7 @@ mod tests {
             });
             let reserved = pills_width(
                 std::slice::from_ref(&probe),
-                &PillContext::widest("apollo", SESSION_MAX_CELLS),
+                &PillContext::widest("apollo", SESSION_MAX_CELLS, true),
                 None,
                 " ",
             );

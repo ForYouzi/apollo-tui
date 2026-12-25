@@ -85,7 +85,7 @@ impl ClientShellState {
             .and_then(|snapshot| snapshot.focused_workspace_id.as_deref())
             .is_some()
         {
-            // Opened from command mode, it returns there.
+            // Opened from control mode, it returns there.
             if self.mode == ClientShellMode::Prefix {
                 self.mode
             } else {

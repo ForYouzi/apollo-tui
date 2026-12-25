@@ -17,7 +17,7 @@ pub(crate) enum KeybindMatch {
 }
 
 impl KeybindMatch {
-    /// Whether a held key repeats this command in command mode: only commands
+    /// Whether a held key repeats this command in control mode: only commands
     /// that move or resize by a step. Repeating a create, close or toggle would
     /// do harm.
     pub(crate) fn repeats_while_held(&self) -> bool {
@@ -274,7 +274,7 @@ commands! {
     switch_workspace, SwitchWorkspace, "Workspaces", "switch workspace";
     focus_agent, FocusAgent, "Agents", "focus agent";
     @apollo
-    command_palette, Palette, "Global", "command palette", "prefix+p", "command mode";
+    command_palette, Palette, "Global", "command palette", "prefix+p", "control mode";
     rename_agent, RenameAgent, "Agents", "Rename agent", "prefix+a", "verified Local agent";
     inspect_sidebar, InspectSidebar, "Sidebar", "Inspect sidebar entry", "prefix+i", "selected or focused pane";
     workspace_menu, WorkspaceMenu, "Workspaces", "workspace menu", "prefix+f7", "focused workspace";

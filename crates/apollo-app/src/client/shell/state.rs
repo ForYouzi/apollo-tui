@@ -145,10 +145,10 @@ pub(super) struct ShellHitMap {
     pub(super) mobile_max_scroll: usize,
     pub(super) global_launcher: Rect,
     pub(super) notification_toast: Rect,
-    /// The command mode pill cells the tab row drew; empty when none is drawn.
+    /// The control mode pill cells the tab row drew; empty when none is drawn.
     pub(super) tab_bar_prefix: Rect,
-    /// That pill is the frame's only command mode sign: no mode bar covers a row.
-    pub(super) command_mode_on_tab_row: bool,
+    /// That pill is the frame's only control mode sign: no mode bar covers a row.
+    pub(super) control_mode_on_tab_row: bool,
     pub(super) global_menu_rows: Vec<(Rect, usize)>,
     pub(super) context_menu_rows: Vec<(Rect, usize)>,
     pub(super) overlay_primary: Rect,
@@ -1088,9 +1088,9 @@ pub(crate) struct ClientShellState {
     pub(super) active_endpoint_id: ClientEndpointId,
     pub(super) collapsed_endpoints: HashSet<ClientEndpointId>,
     pub(super) mode: ClientShellMode,
-    /// A key was used since the prefix: the prefix then stays in command mode,
+    /// A key was used since the prefix: the prefix then stays in control mode,
     /// and a close asks first.
-    pub(super) command_mode_used: bool,
+    pub(super) control_mode_used: bool,
     pub(super) navigate_workspace_id: Option<WorkspaceNavigationTarget>,
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
     pub(super) reveal_navigation_workspace: bool,
@@ -1297,7 +1297,7 @@ impl ClientShellState {
             active_endpoint_id: ClientEndpointId::Local,
             collapsed_endpoints: HashSet::new(),
             mode: ClientShellMode::Terminal,
-            command_mode_used: false,
+            control_mode_used: false,
             navigate_workspace_id: None,
             pending_workspace_highlight: None,
             reveal_navigation_workspace: false,
@@ -1690,6 +1690,7 @@ impl ClientShellState {
         let previous_titles = std::mem::replace(&mut self.config.tab_look.titles, new_titles);
         let look = &self.config.tab_look;
         let session = self.active_session();
+        let control_mode = self.mode == ClientShellMode::Prefix;
         let tab_layout_changed = self.snapshot.as_deref().is_none_or(|current| {
             current.tabs.len() != snapshot.tabs.len()
                 || current
@@ -1706,8 +1707,8 @@ impl ClientShellState {
                             // a manual scroll.
                             || look.width_using(left, current, previous_titles.as_deref()) != look.width(right, &snapshot)
                     })
-                || render::tab_bar_status_widths(current, &self.config, session)
-                    != render::tab_bar_status_widths(&snapshot, &self.config, session)
+                || render::tab_bar_status_widths(current, &self.config, session, control_mode)
+                    != render::tab_bar_status_widths(&snapshot, &self.config, session, control_mode)
         });
         if self
             .snapshot

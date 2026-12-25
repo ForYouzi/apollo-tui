@@ -1,7 +1,7 @@
 use super::*;
 
 use super::super::pills::{
-    pills_width, render_pills, shorten, PillContext, COMMAND_MODE, SESSION_MAX_CELLS,
+    pills_width, render_pills, shorten, PillContext, CONTROL_MODE, SESSION_MAX_CELLS,
 };
 use super::super::tab_look::{cell_width, stock_label, tab_attention, PieceKind, TabLook};
 
@@ -352,16 +352,15 @@ fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
     )
 }
 
-/// Cells the left and right sides reserve. Pills reserve their widest look
-/// (PREFIX shown, zoomed, the widest clock), so neither a clock tick nor a
-/// prefix toggle moves the tabs. Apollo right pills replace the server's
-/// segments.
+/// Cells the left and right sides reserve (see [`PillContext::widest`]).
+/// Apollo right pills replace the server's segments.
 pub(crate) fn tab_bar_status_widths(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     session: &str,
+    control_mode: bool,
 ) -> (u16, u16) {
-    let widest = PillContext::widest(session, SESSION_MAX_CELLS);
+    let widest = PillContext::widest(session, SESSION_MAX_CELLS, control_mode);
     let look = &config.tab_look;
     let width = |pills: &[super::super::pills::Pill]| {
         pills_width(pills, &widest, look.caps.as_ref(), &look.separator)
@@ -396,12 +395,12 @@ fn tab_bar_status_areas(
     let fits = |room: u16, width: u16| {
         width > 0 && room.saturating_sub(width.saturating_add(1)) >= MIN_TAB_STRIP_WIDTH
     };
-    let (left_width, right_width) = tab_bar_status_widths(snapshot, config, pills.session);
+    let (left_width, right_width) = tab_bar_status_widths(snapshot, config, pills.session, pills.prefix);
     let (right_session_cells, right_width) = match config.pills.right.as_deref() {
         Some(right_pills) => fit_side(
             config,
             right_pills,
-            pills.session,
+            pills,
             right_width,
             area.width
                 .saturating_sub(1)
@@ -428,7 +427,7 @@ fn tab_bar_status_areas(
         .saturating_sub(1)
         .saturating_sub(MIN_TAB_STRIP_WIDTH);
     let (left_session_cells, left_width) =
-        fit_side(config, &config.pills.left, pills.session, left_width, room);
+        fit_side(config, &config.pills.left, pills, left_width, room);
     let left = fits(content.width, left_width).then(|| Rect::new(content.x, area.y, left_width, 1));
     if let Some(left) = left {
         let reserved = left.width.saturating_add(1);
@@ -450,7 +449,7 @@ fn tab_bar_status_areas(
 fn fit_side(
     config: &ClientShellConfig,
     side: &[super::super::pills::Pill],
-    session: &str,
+    ctx: &PillContext,
     full: u16,
     room: u16,
 ) -> (u16, u16) {
@@ -458,18 +457,19 @@ fn fit_side(
         return (SESSION_MAX_CELLS, full);
     }
     let look = &config.tab_look;
-    let shown = cell_width(&shorten(session, SESSION_MAX_CELLS)).max(cell_width(COMMAND_MODE));
+    let text = if ctx.prefix { CONTROL_MODE } else { ctx.session };
+    let shown = cell_width(&shorten(text, SESSION_MAX_CELLS));
     let cells = shown.saturating_sub(full.saturating_sub(room)).max(2);
     let width = pills_width(
         side,
-        &PillContext::widest(session, cells),
+        &PillContext::widest(ctx.session, cells, ctx.prefix),
         look.caps.as_ref(),
         &look.separator,
     );
     (cells, width)
 }
 
-/// Draws the left pills and the right side; returns the drawn command mode
+/// Draws the left pills and the right side; returns the drawn control mode
 /// cells.
 fn render_tab_bar_sides(
     buffer: &mut Buffer,

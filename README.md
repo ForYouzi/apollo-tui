@@ -50,7 +50,7 @@ For a manual install, place the zip and `SHA256SUMS` from the same release in a 
 - **Click what you see.** URLs, `ls` names and `git status` paths become links. They work even with mouse capture on.
 - **Task notebook.** The sidebar lists agents first, then ordinary terminals. Two-line entries show a bold name and status, then session or command details, under a colored workspace header. Use `Focus workspace` to filter just this window, or `prefix+w` to open the full tree.
 - **Agent tabs.** Each tab shows its own focused agent’s name or folder and `#n`. A manual label wins. The session pill shows the connected host, not `default`; add `{status}` to the label for a mark (`!` blocked, `*` working).
-- **tmux habits.** A Powerline tab bar, a prefix that opens a vim-style command mode until `Esc`, and ` ZOOM` on a zoomed tab.
+- **tmux habits.** A Powerline tab bar, a prefix that opens a vim-style control mode until `Esc`, and ` ZOOM` on a zoomed tab.
 - **One config file.** Everything lives in `~/.config/apollo/config.toml`; client looks go in its `[apollo.ui]` table.
 - **Local or remote.** `apollo --remote <host>` attaches to Apollo on another machine over SSH. Install Apollo there first; it never uploads itself.
 
@@ -71,7 +71,7 @@ These captures come from an isolated Apollo demo session. Demo programs report s
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/links.png"><img src="assets/screenshots/links.png" alt="A shell tab where a URL, the ls names and the git status paths are underlined as links" width="100%"/></a><br/><sub><b>Clickable links</b> — a URL, <code>ls</code> names and <code>git status</code> paths, underlined here where apollo sends a link.</sub></td>
-    <td width="50%"><a href="assets/screenshots/prefix.png"><img src="assets/screenshots/prefix.png" alt="The same workspace with a red Command Mode label in place of the hostname" width="100%"/></a><br/><sub><b>Command mode</b> — <code>ctrl+q</code> turns the hostname into a red <code>Command Mode</code> label. Keys run commands until <code>Esc</code>.</sub></td>
+    <td width="50%"><a href="assets/screenshots/prefix.png"><img src="assets/screenshots/prefix.png" alt="The same workspace with a red CTRL label in place of the hostname" width="100%"/></a><br/><sub><b>Control mode</b> — <code>ctrl+q</code> turns the hostname into a red <code>CTRL</code> label. Keys run commands until <code>Esc</code>.</sub></td>
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/split.png"><img src="assets/screenshots/split.png" alt="A tab split into two panes: git log on the left, a Rust file on the right" width="100%"/></a><br/><sub><b>Splits</b> — <code>prefix |</code> splits a tab; panes share one thin divider.</sub></td>
