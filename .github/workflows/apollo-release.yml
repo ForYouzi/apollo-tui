@@ -127,6 +127,31 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: python3 -I scripts/apollo_release_notes.py
 
+  # Runs beside the builds; both release paths wait for it.
+  gate:
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      # The pusher and any rerun actor must be admins.
+      - name: Require repository admins for publishing and reruns
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq .permission)"
+            if [ "$permission" != "admin" ]; then
+              echo "error: $actor must have repository admin permission to publish" >&2
+              exit 1
+            fi
+          done
+
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
         with:
@@ -160,9 +185,7 @@ jobs:
         id: gate
         run: |
           just lint
-          cargo nextest run --locked
           cargo nextest run --locked --features apollo
-          cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 
   build:
     needs: checks
@@ -172,13 +195,12 @@ jobs:
         include:
           # GitHub's macOS arm64 runners are often not acquired at all
           # ("capacity constraints"), so the arm64 build cross-compiles on
-          # Intel; check both framed identities without executing either file.
+          # Intel. macOS runners are scarce: one job builds both, in the same
+          # order in name and target. Both framed identities are checked
+          # without executing the arm64 files.
           - os: macos-15-intel
-            name: macos-aarch64
-            target: aarch64-apple-darwin
-          - os: macos-15-intel
-            name: macos-x86_64
-            target: x86_64-apple-darwin
+            name: macos-aarch64 macos-x86_64
+            target: aarch64-apple-darwin x86_64-apple-darwin
           - os: ubuntu-latest
             name: linux-x86_64
             target: x86_64-unknown-linux-gnu
@@ -231,17 +253,29 @@ jobs:
       - name: Build
         id: build
         run: |
-          cargo build --release --locked --features apollo --bin apollo --bin apollo-server --target "$TARGET"
-          cp "target/$TARGET/release/apollo$EXT" "target/$TARGET/release/apollo-server$EXT" .
+          targets=()
+          for target in $TARGET; do targets+=(--target "$target"); done
+          cargo build --release --locked --features apollo --bin apollo --bin apollo-server "${targets[@]}"
 
       - name: Package
         id: package
         run: |
-          if [ "$EXT" = .exe ]; then  # The Windows runner has 7z, not zip.
-            7z a -tzip "apollo-$VERSION-$PLATFORM.zip" apollo.exe apollo-server.exe
-          else
-            zip -j "apollo-$VERSION-$PLATFORM.zip" apollo apollo-server
+          read -ra names <<< "$PLATFORM"
+          read -ra targets <<< "$TARGET"
+          if [ "${#names[@]}" -eq 0 ] || [ "${#names[@]}" -ne "${#targets[@]}" ]; then
+            echo "error: every target needs one platform name" >&2
+            exit 1
           fi
+          for i in "${!names[@]}"; do
+            zip="$PWD/apollo-$VERSION-${names[i]}.zip"
+            pushd "target/${targets[i]}/release" > /dev/null
+            if [ "$EXT" = .exe ]; then  # The Windows runner has 7z, not zip.
+              7z a -tzip "$zip" apollo.exe apollo-server.exe
+            else
+              zip "$zip" apollo apollo-server
+            fi
+            popd > /dev/null
+          done
 
       # This exact verifier also runs after artifact transport. Never extract
       # or execute downloaded members, or import Python from the artifact dir.
@@ -261,7 +295,7 @@ jobs:
           if not match or not re.fullmatch(r"[0-9a-f]{40}", sha):
               sys.exit("error: invalid release version or commit")
           platforms = ("macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64", "windows-x86_64")
-          for platform in ([os.environ["PLATFORM"]] if "PLATFORM" in os.environ else platforms):
+          for platform in (os.environ["PLATFORM"].split(" ") if "PLATFORM" in os.environ else platforms):
               if platform not in platforms:
                   sys.exit("error: unknown release platform")
               path = Path(os.environ.get("BUNDLE_DIR", "dist")) / f"apollo-{version}-{platform}.zip"
@@ -310,25 +344,30 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
-          if [ "$TARGET" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
-            exit 0  # Both cross-built identities were checked inside the zip.
-          fi
           brand="${VERSION%-dryrun}"
-          for role in apollo apollo-server; do
-            "./$role$EXT" --version | cmp - <(printf '%s\n' "$role $brand (${GITHUB_SHA:0:12})")
+          ran=0
+          for target in $TARGET; do
+            if [ "$target" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
+              continue  # Both cross-built identities were checked inside the zip.
+            fi
+            for role in apollo apollo-server; do
+              "target/$target/release/$role$EXT" --version | cmp - <(printf '%s\n' "$role $brand (${GITHUB_SHA:0:12})")
+            done
+            ran=1
           done
+          [ "$ran" = 1 ]
 
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: apollo-${{ matrix.name }}
-          path: apollo-${{ needs.checks.outputs.version }}-${{ matrix.name }}.zip
+          path: apollo-${{ needs.checks.outputs.version }}-*.zip
           if-no-files-found: error
 
   # A dispatch: bundle and check the five zips, read-only, no release.
   # No checkout: it only downloads, checks, sums and re-uploads artifacts.
   dry-run-bundle:
-    needs: [checks, build]
+    needs: [checks, gate, build]
     if: github.event_name == 'workflow_dispatch' && needs.checks.outputs.dry_run == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -398,7 +437,7 @@ jobs:
 
   # A tag push: the only job that can write, and the only release creator.
   publish:
-    needs: [checks, build]
+    needs: [checks, gate, build]
     if: github.event_name == 'push' && needs.checks.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
     permissions:

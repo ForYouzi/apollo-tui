@@ -110,16 +110,20 @@ describe("apollo release workflow", () => {
     expect(tagged).toEqual([]);
   });
 
-  test("jobs are checks, build, dry-run-bundle, publish with least-privilege permissions", () => {
-    expect(Object.keys(jobs).sort()).toEqual(["build", "checks", "dry-run-bundle", "publish"]);
+  test("jobs are checks, gate, build, dry-run-bundle, publish with least-privilege permissions", () => {
+    expect(Object.keys(jobs).sort()).toEqual(["build", "checks", "dry-run-bundle", "gate", "publish"]);
     expect(workflow.permissions).toEqual({ contents: "read" });
     expect(jobs.checks.permissions).toEqual({ contents: "read", "pull-requests": "read", issues: "read", actions: "read" });
     expect(jobs.build.permissions).toBeUndefined();
+    expect(jobs.gate.permissions).toBeUndefined();
     expect(jobs["dry-run-bundle"].permissions).toEqual({ contents: "read" });
     expect(jobs.publish.permissions).toEqual({ contents: "write" });
     expect(jobs.build.needs).toBe("checks");
-    expect(jobs["dry-run-bundle"].needs).toEqual(["checks", "build"]);
-    expect(jobs.publish.needs).toEqual(["checks", "build"]);
+    // The gate runs beside the builds, but nothing is bundled or published without it.
+    expect(jobs.gate.needs).toBe("checks");
+    expect([jobs.gate.if, jobs.gate["continue-on-error"]]).toEqual([undefined, undefined]);
+    expect(jobs["dry-run-bundle"].needs).toEqual(["checks", "gate", "build"]);
+    expect(jobs.publish.needs).toEqual(["checks", "gate", "build"]);
     // A dispatch only bundles; only a tag push publishes.
     expect(jobs["dry-run-bundle"].if).toBe("github.event_name == 'workflow_dispatch' && needs.checks.outputs.dry_run == 'true'");
     expect(jobs.publish.if).toBe("github.event_name == 'push' && needs.checks.outputs.dry_run == 'false'");
@@ -127,7 +131,7 @@ describe("apollo release workflow", () => {
   });
 
   test("the admin gate is the first step of every job", () => {
-    expect(Object.keys(jobs).length).toBe(4);
+    expect(Object.keys(jobs).length).toBe(5);
     for (const name of Object.keys(jobs)) {
       const gate = jobs[name].steps[0];
       expect([gate.name, gate.shell, gate.run], name).toEqual(["Require repository admins for publishing and reruns", "bash", jobs.checks.steps[0].run]);
@@ -208,13 +212,13 @@ esac
     for (const name of Object.keys(NO_CHECKOUT)) expect(jobs[name], name).toBeDefined();
   });
 
-  test("checks runs this workflow's bun test and the required docs gate", () => {
-    const steps = jobs.checks.steps;
+  test("the gate runs this workflow's bun test and the required docs gate", () => {
+    const steps = jobs.gate.steps;
     const bunAt = steps.findIndex((s: any) => s.uses?.startsWith("oven-sh/setup-bun@"));
-    const tests = step("checks", "workflow-tests");
+    const tests = step("gate", "workflow-tests");
     expect(tests.run.trim()).toBe("bun test scripts/apollo-release-workflow.test.ts");
     expect(steps.indexOf(tests)).toBeGreaterThan(bunAt);
-    const docs = step("checks", "docs-gate");
+    const docs = step("gate", "docs-gate");
     expect(docs.run.trim()).toBe("sh scripts/check-apollo-docs.sh");
     expect(docs.run).toContain("sh scripts/check-apollo-docs.sh");
     expect(docs.if).toBeUndefined();
@@ -222,7 +226,7 @@ esac
   });
 
   test.skipIf(process.platform === "win32")("the docs gate fails when missing and propagates script failures", () => {
-    const docs = step("checks", "docs-gate").run;
+    const docs = step("gate", "docs-gate").run;
     withDir((dir) => {
       expect(run(docs, dir, {}).status).not.toBe(0);
       mkdirSync(join(dir, "scripts"));
@@ -233,18 +237,16 @@ esac
     });
   });
 
-  test("checks requires the tag on origin/master, then runs the release gate", () => {
+  test("checks requires the tag on origin/master, and the gate lints and tests", () => {
     const checkout = jobs.checks.steps.find((s: any) => s.uses?.startsWith("actions/checkout@"));
     expect(checkout.with["fetch-depth"]).toBe(0);
     const ancestry = step("checks", "ancestry");
     expect(ancestry.if).toBe("github.event_name == 'push'");
     expect(ancestry.run).toContain("git fetch --no-tags origin master:refs/remotes/origin/master");
     expect(ancestry.run).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/master');
-    expect(step("checks", "gate").run.trim().split("\n")).toEqual([
+    expect(step("gate", "gate").run.trim().split("\n")).toEqual([
       "just lint",
-      "cargo nextest run --locked",
       "cargo nextest run --locked --features apollo",
-      "cargo build --release --locked --features apollo --bin apollo --bin apollo-server",
     ]);
   });
 
@@ -254,14 +256,14 @@ esac
       expect(s.uses, `${name}: ${s.uses}`).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
       if (!/^actions\/(upload|download)-artifact@/.test(s.uses)) expect(pins.has(s.uses), `${name}: ${s.uses}`).toBe(true);
     }
-    for (const name of ["checks", "build"]) {
+    for (const name of ["gate", "build"]) {
       const zig = jobs[name].steps.find((s: any) => s.uses?.startsWith("vercel-labs/setup-zig@"));
       expect(zig.with.version, name).toBe("0.16.0");
       const rust = jobs[name].steps.find((s: any) => s.uses?.startsWith("dtolnay/rust-toolchain@"));
       expect(rust.with.toolchain, name).toBe("${{ env.RUST_TOOLCHAIN_VERSION }}");
     }
     expect(workflow.env.RUST_TOOLCHAIN_VERSION).toBe(load("ci").env.RUST_TOOLCHAIN_VERSION);
-    const tools = jobs.checks.steps.find((s: any) => s.uses?.startsWith("taiki-e/install-action@"));
+    const tools = jobs.gate.steps.find((s: any) => s.uses?.startsWith("taiki-e/install-action@"));
     expect(tools.with.tool).toBe("just,cargo-nextest");
   });
 
@@ -275,42 +277,30 @@ esac
 
   test("CI budgets include Windows smoke and cache uploads without weakening checks", () => {
     const check = load("ci").jobs.check;
-    const expression = check["timeout-minutes"];
-    const match = /^\$\{\{ matrix\.os == '([^']+)' && (\d+) \|\| (\d+) \}\}$/.exec(expression);
+    const match = /^\$\{\{ matrix\.os == '([^']+)' && (\d+) \|\| (\d+) \}\}$/.exec(check["timeout-minutes"]);
     expect(match).not.toBeNull();
     const budgets = Object.fromEntries(check.strategy.matrix.include.map((row: any) => [
       row.os, Number(row.os === match![1] ? match![2] : match![3]),
     ]));
-    expect(budgets).toEqual({ "ubuntu-latest": 15, "macos-15-intel": 45, "windows-2022": 45 });
-    expect(check["continue-on-error"]).toBeUndefined();
-    for (const name of ["Run Windows checks", "Smoke ConPTY pane", "Save incremental compiler state", "Save Zig build cache"]) {
-      const s = check.steps.find((s: any) => s.name === name);
-      expect(s, name).toBeDefined();
-      expect(s["continue-on-error"], name).toBeUndefined();
+    expect(budgets).toEqual({ "ubuntu-latest": 20, "macos-15": 45, "windows-2022": 45 });
+    for (const [name, job] of Object.entries<any>(load("ci").jobs)) {
+      expect(job["continue-on-error"], name).toBeUndefined();
+      for (const s of job.steps) expect(s["continue-on-error"], `${name}: ${s.name}`).toBeUndefined();
     }
-    const windows = check.steps.find((s: any) => s.name === "Run Windows checks");
-    expect(windows.if).toBe("matrix.kind == 'windows'");
-    expect(windows.run).toContain("just check");
-    const smoke = check.steps.find((s: any) => s.name === "Smoke ConPTY pane");
-    expect(smoke.if).toBe("matrix.kind == 'windows'");
-    expect(smoke.run).toContain("windows_smoke_conpty_path.ps1");
   });
 
-  test("Windows CI provisions and verifies unzip before installing Rust tools", () => {
+  test("Windows CI provisions and verifies unzip before building or testing", () => {
     const ci = load("ci").jobs;
-    for (const name of ["check", "apollo"]) {
+    for (const [name, condition] of [["check", "matrix.kind == 'windows'"], ["windows-installer", undefined]] as const) {
       const steps = ci[name].steps;
       const installAt = steps.findIndex((s: any) => s.name === "Install Windows archive tools");
       const probeAt = steps.findIndex((s: any) => s.name === "Verify Windows archive tools");
-      const rustAt = steps.findIndex((s: any) => s.uses?.startsWith("taiki-e/install-action@"));
+      const useAt = steps.findIndex((s: any) => /\b(just|cargo) /.test(s.run ?? ""));
       expect(installAt, name).toBeGreaterThanOrEqual(0);
       expect(probeAt, name).toBeGreaterThan(installAt);
-      expect(rustAt, name).toBeGreaterThan(probeAt);
+      expect(useAt, name).toBeGreaterThan(probeAt);
       const install = steps[installAt], probe = steps[probeAt];
-      for (const step of [install, probe]) {
-        expect(step.if).toBe("matrix.kind == 'windows'");
-        expect(step["continue-on-error"]).toBeUndefined();
-      }
+      for (const step of [install, probe]) expect(step.if, name).toBe(condition);
       expect(install.shell).toBe("pwsh");
       expect(install.run).toContain("choco install unzip --version=6.0.0.20250209 --yes --no-progress");
       expect(install.run).toContain("if ($LASTEXITCODE -ne 0) { throw");
@@ -323,35 +313,83 @@ esac
     }
   });
 
-  test("hosted CI lints, builds and tests both roles on all three OSes and runs standalone acceptance", () => {
-    const ci = load("ci").jobs;
-    for (const job of [ci.check, ci.apollo])
-      expect(job.strategy.matrix.include.map((r: any) => r.os).sort()).toEqual(["macos-15-intel", "ubuntu-latest", "windows-2022"]);
-    const cmds = ci.apollo.steps.map((s: any) => s.run ?? "").join("\n");
-    for (const cmd of [
-      "cargo clippy --all-targets --locked --features apollo -- -D warnings",
-      "cargo build --locked --features apollo --bins",
-      "cargo nextest run --locked --features apollo",
-      'target/debug/$role$ext',
-      'for role in apollo apollo-server; do',
-    ]) expect(cmds).toContain(cmd);
-    expect(ci.apollo.env.APOLLO_BUILD_COMMIT_OVERRIDE).toBe("${{ github.sha }}");
-    expect(ci["windows-conpty-package"]).toBeUndefined();
-    const compat = ci["apollo-compat"];
-    expect(compat.env.APOLLO_BUILD_COMMIT_OVERRIDE).toBe("${{ github.sha }}");
-    const live = compat.steps.find((s: any) => s.name === "Standalone apollo acceptance");
-    expect(live).toBeDefined();
-    expect(live.run).toContain("set -euo pipefail");
-    let last = -1;
-    for (const cmd of [
-      "cargo build --locked --features apollo --bin apollo --bin apollo-server",
-      "cargo nextest run --locked --features apollo -E 'binary(apollo_cli)'",
-      'scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"',
-    ]) {
-      const at = live.run.indexOf(cmd);
-      expect(at, cmd).toBeGreaterThan(last);
-      last = at;
+  test("each workflow asks for one macOS runner: Apple silicon in CI, Intel for releases", () => {
+    for (const [name, runner] of [["ci", "macos-15"], ["apollo-release", "macos-15-intel"]]) {
+      const runners = Object.values<any>(load(name).jobs).flatMap((job) =>
+        String(job["runs-on"]).includes("matrix.os") ? job.strategy.matrix.include.map((row: any) => row.os) : [job["runs-on"]]);
+      expect(runners.filter((os: string) => os.startsWith("macos")), name).toEqual([runner]);
     }
+  });
+
+  test("hosted CI lints and fully tests all three OSes once, with every platform check", () => {
+    const ci = load("ci").jobs;
+    expect(Object.keys(ci).sort()).toEqual(["check", "contracts", "conventional-commits", "macos-lint", "windows-installer"]);
+    expect(ci.check.strategy.matrix.include).toEqual([
+      { os: "ubuntu-latest", kind: "unix" }, { os: "macos-15", kind: "unix" }, { os: "windows-2022", kind: "windows" },
+    ]);
+    expect(ci.check.strategy["fail-fast"]).toBe(false);
+    for (const name of ["check", "windows-installer"]) expect(ci[name].env.APOLLO_BUILD_COMMIT_OVERRIDE, name).toBe("${{ github.sha }}");
+    const steps = ci.check.steps;
+    const named = (name: string) => {
+      const found = steps.find((s: any) => s.name === name);
+      expect(found, name).toBeDefined();
+      return found;
+    };
+    // No filter: the macOS suite includes live_handoff, and the feature adds apollo_cli.
+    expect([named("Run Linux lint").if, named("Run Linux lint").run]).toEqual(["runner.os == 'Linux'", "just lint"]);
+    expect([named("Run Unix tests").if, named("Run Unix tests").run]).toEqual(["matrix.kind == 'unix'", "just ci-tests"]);
+    expect([named("Run Windows checks").if, named("Run Windows checks").run]).toEqual(["matrix.kind == 'windows'", "just check"]);
+    expect(named("Check scalar libghostty with runtime safety").if).toBe("runner.os == 'Linux'");
+    const lint = ci["macos-lint"];
+    expect([lint["runs-on"], lint.if]).toEqual(["ubuntu-latest", undefined]);
+    expect(lint.steps.at(-1).run).toBe("cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin --target x86_64-apple-darwin -- -D warnings");
+    expect(lint.steps.find((s: any) => s.name === "Install Rust").with.targets).toBe("aarch64-apple-darwin,x86_64-apple-darwin");
+
+    // One job must not hide a later result behind an earlier failure.
+    const pair = named("Check both program versions");
+    expect([pair.id, pair.if]).toEqual(["pair", "${{ !cancelled() }}"]);
+    for (const part of ["cargo build --locked --features apollo --bins", "for role in apollo apollo-server; do", 'target/debug/$role$ext', "| cmp -"]) expect(pair.run).toContain(part);
+    const after = (condition: string, id = "pair") => `\${{ !cancelled() && ${condition} && steps.${id}.outcome == 'success' }}`;
+    const installer = named("Test local Apollo installer");
+    expect([installer.if, installer.run]).toEqual([after("matrix.kind == 'unix'"), "python3 -m unittest scripts.test_apollo_install"]);
+    expect(named("Install pinned tmux").if).toBe(after("runner.os == 'macOS'"));
+    const live = named("Standalone apollo acceptance");
+    expect(live.if).toBe(after("runner.os == 'macOS'", "tmux"));
+    expect(live.run).toBe('scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"');
+    const smoke = named("Smoke ConPTY pane");
+    expect(smoke.if).toBe(after("matrix.kind == 'windows'"));
+    expect(smoke.run).toContain("windows_smoke_conpty_path.ps1");
+    // The real installer needs a built pair and, on Windows, its own runner.
+    for (const s of [installer, ci["windows-installer"].steps.at(-1)]) expect(s.env.APOLLO_TEST_BIN_DIR).toBe("${{ github.workspace }}/target/debug");
+    expect(ci["windows-installer"]["runs-on"]).toBe("windows-2022");
+    expect(ci["windows-installer"].steps.at(-1).run).toBe("python -m unittest scripts.test_apollo_install");
+  });
+
+  test("the apollo feature only adds tests, so one feature run covers the default build", () => {
+    const uses = spawnSync("git", ["grep", "-nE", 'feature *= *"apollo"', "--", "crates", "vendor"], { cwd: repoRoot, encoding: "utf8" });
+    expect(uses.stdout.trim().split("\n")).toEqual(['crates/apollo-app/tests/apollo_cli.rs:1:#![cfg(feature = "apollo")]']);
+    const recipes = readFileSync(join(repoRoot, "justfile"), "utf8");
+    for (const recipe of ["test:\n", "lint:\n    cargo fmt --check\n", "ci-tests filter='all()':\n"]) {
+      const line = recipes.slice(recipes.indexOf(`\n${recipe}`) + recipe.length + 1).split("\n")[0];
+      expect(line, recipe).toMatch(/^    cargo (nextest run|clippy --all-targets) --locked --features apollo /);
+    }
+    const windows = readFileSync(join(repoRoot, "scripts/windows_check.ps1"), "utf8");
+    expect(windows).toMatch(/"clippy",\s+"--all-targets",\s+"--locked",\s+"--features",\s+"apollo",/);
+  });
+
+  test("caches keep one incremental setting and one copy of an unchanged Zig build", () => {
+    const steps = load("ci").jobs.check.steps;
+    const at = (name: string) => steps.findIndex((s: any) => s.name === name);
+    expect(steps[at("Keep incremental compilation on")].run).toBe('echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"');
+    // rust-cache exports its own value, so this must come later and before Cargo runs.
+    expect(at("Keep incremental compilation on")).toBeGreaterThan(at("Restore cargo cache"));
+    expect(at("Run Linux lint")).toBeGreaterThan(at("Keep incremental compilation on"));
+    const restore = steps[at("Restore Zig build cache")], save = steps[at("Save Zig build cache")];
+    expect(restore.with.key).toContain("hashFiles('vendor/libghostty-vt/**'");
+    expect(restore.with.key).not.toContain("run_id");
+    expect(save.if).toBe("steps.zig-build.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'");
+    expect(save.with.key).toBe("${{ steps.zig-build.outputs.cache-primary-key }}");
+    expect(at("Save incremental compiler state")).toBeGreaterThan(at("Check scalar libghostty with runtime safety"));
   });
 
   test("run scripts never interpolate expressions", () => {
@@ -363,14 +401,14 @@ esac
   test("build covers exactly four Unix targets and Windows x64", () => {
     // macOS arm64 cross-compiles on Intel: arm64 runners are often never acquired.
     expect(jobs.build.strategy.matrix.include.map((row: any) => [row.os, row.name, row.target])).toEqual([
-      ["macos-15-intel", "macos-aarch64", "aarch64-apple-darwin"],
-      ["macos-15-intel", "macos-x86_64", "x86_64-apple-darwin"],
+      // One scarce macOS runner builds both; names and targets pair up by position.
+      ["macos-15-intel", "macos-aarch64 macos-x86_64", "aarch64-apple-darwin x86_64-apple-darwin"],
       ["ubuntu-latest", "linux-x86_64", "x86_64-unknown-linux-gnu"],
       ["ubuntu-24.04-arm", "linux-aarch64", "aarch64-unknown-linux-gnu"],
       ["windows-2022", "windows-x86_64", "x86_64-pc-windows-msvc"],
     ]);
     // Only Windows adds an extension; an unset one is empty.
-    expect(jobs.build.strategy.matrix.include.map((row: any) => row.ext)).toEqual([undefined, undefined, undefined, undefined, ".exe"]);
+    expect(jobs.build.strategy.matrix.include.map((row: any) => row.ext)).toEqual([undefined, undefined, undefined, ".exe"]);
     expect(jobs.build.env).toEqual({
       APOLLO_BUILD_COMMIT_OVERRIDE: "${{ github.sha }}",
       VERSION: "${{ needs.checks.outputs.version }}",
@@ -378,7 +416,21 @@ esac
       TARGET: "${{ matrix.target }}",
       EXT: "${{ matrix.ext }}",
     });
-    expect(step("build", "build").run).toContain('cargo build --release --locked --features apollo --bin apollo --bin apollo-server --target "$TARGET"');
+    expect(jobs.build.strategy.matrix.include.flatMap((row: any) => row.name.split(" ")).sort()).toEqual([...platforms].sort());
+  });
+
+  test.skipIf(process.platform === "win32")("one build command covers every target of the job", () => {
+    withDir((dir) => {
+      writeFileSync(join(dir, "cargo"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n`, { mode: 0o755 });
+      const built = (target: string) => {
+        const result = run(step("build", "build").run, dir, { TARGET: target }, dir);
+        expect(result.status, result.stderr).toBe(0);
+        return readFileSync(join(dir, "args"), "utf8").trim().split("\n");
+      };
+      const base = "build --release --locked --features apollo --bin apollo --bin apollo-server".split(" ");
+      expect(built("x86_64-unknown-linux-gnu")).toEqual([...base, "--target", "x86_64-unknown-linux-gnu"]);
+      expect(built("aarch64-apple-darwin x86_64-apple-darwin")).toEqual([...base, "--target", "aarch64-apple-darwin", "--target", "x86_64-apple-darwin"]);
+    });
   });
 
   test.skipIf(process.platform === "win32")("native smoke requires both exact successful role/version lines from the real tree", () => {
@@ -386,16 +438,23 @@ esac
       // Build runners already receive the canonical version from the checks job.
       // Do not require another TOML parser or depend on the runner's default Python.
       writeFileSync(join(dir, "python3"), "#!/bin/sh\nexit 86\n", { mode: 0o755 });
-      const attempt = (role: string, stdout: string, status = 0, commit = sha, version = "0.2.0") => {
-        for (const name of roles) writeFileSync(join(dir, name),
+      writeFileSync(join(dir, "uname"), "#!/bin/sh\necho x86_64\n", { mode: 0o755 });
+      const attempt = (role: string, stdout: string, status = 0, commit = sha, version = "0.2.0", target = "x86_64-apple-darwin", built = target) => {
+        mkdirSync(join(dir, "target", built, "release"), { recursive: true });
+        for (const name of roles) writeFileSync(join(dir, "target", built, "release", name),
           `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s' '${name === role ? stdout : packageLine(name) + "\n"}'\nexit ${name === role ? status : 0}\n`, { mode: 0o755 });
-        return run(step("build", "smoke").run, dir, { TARGET: "x86_64-unknown-linux-gnu", EXT: "", GITHUB_SHA: commit, VERSION: version }, dir).status;
+        return run(step("build", "smoke").run, dir, { TARGET: target, EXT: "", GITHUB_SHA: commit, VERSION: version }, dir).status;
       };
       for (const role of roles) {
         const good = packageLine(role) + "\n";
         expect(attempt(role, good)).toBe(0);
         expect(attempt(role, good, 0, sha, "0.2.0-dryrun")).toBe(0);
         expect(attempt(role, good, 0, sha, "0.2.1")).not.toBe(0);
+        // The macOS job runs the Intel pair and skips only the arm64 one.
+        const both = "aarch64-apple-darwin x86_64-apple-darwin";
+        expect(attempt(role, good, 0, sha, "0.2.0", both, "x86_64-apple-darwin")).toBe(0);
+        expect(attempt(role, "wrong\n", 0, sha, "0.2.0", both, "x86_64-apple-darwin")).not.toBe(0);
+        expect(attempt(role, good, 0, sha, "0.2.0", "aarch64-apple-darwin")).not.toBe(0);
         for (const bad of [packageLine(roles.find(r => r !== role)!) + "\n", good.replace("0.2.0", "0.1.3"), `${role} 0.1.3 (apollo 0.9.5 ${sha.slice(0, 12)})\n`, good.replace(sha.slice(0, 12), "deadbeefdead"), good + "\n", "apollo 0.9.5\n"])
           expect(attempt(role, bad), role + ": " + bad).not.toBe(0);
         expect(attempt(role, good, 1)).not.toBe(0);
@@ -414,21 +473,39 @@ esac
 
   test.skipIf(process.platform === "win32")("only the two top-level role binaries are zipped", () => {
     withDir((dir) => {
-      for (const bin of [...roles, "extra"]) writeFileSync(join(dir, bin), "bin\n", { mode: 0o755 });
-      const result = run(step("build", "package").run, dir, { VERSION: "0.1.2", PLATFORM: "linux-x86_64", EXT: "" });
-      expect(result.status, result.stderr).toBe(0);
-      const list = spawnSync("unzip", ["-Z1", join(dir, "apollo-0.1.2-linux-x86_64.zip")], { encoding: "utf8" });
-      expect(list.stdout.trim().split("\n").sort()).toEqual(roles);
+      const targets: Record<string, string> = {
+        "linux-x86_64": "x86_64-unknown-linux-gnu", "macos-aarch64": "aarch64-apple-darwin",
+        "macos-x86_64": "x86_64-apple-darwin", "windows-x86_64": "x86_64-pc-windows-msvc",
+      };
+      for (const target of Object.values(targets)) {
+        const out = join(dir, "target", target, "release");
+        mkdirSync(out, { recursive: true });
+        for (const bin of [...roles, "extra"]) writeFileSync(join(out, bin), `${target}\n`, { mode: 0o755 });
+      }
+      const pack = (PLATFORM: string, TARGET: string, EXT = "") => run(step("build", "package").run, dir, { VERSION: "0.1.2", PLATFORM, TARGET, EXT }, dir);
+      for (const names of [["linux-x86_64"], ["macos-aarch64", "macos-x86_64"]]) {
+        const result = pack(names.join(" "), names.map((name) => targets[name]).join(" "));
+        expect(result.status, result.stderr).toBe(0);
+        for (const name of names) {
+          const zip = join(dir, `apollo-0.1.2-${name}.zip`);
+          expect(spawnSync("unzip", ["-Z1", zip], { encoding: "utf8" }).stdout.trim().split("\n").sort()).toEqual(roles);
+          // Each archive holds the build for its own target.
+          expect(spawnSync("unzip", ["-p", zip, "apollo"], { encoding: "utf8" }).stdout).toBe(`${targets[name]}\n`);
+        }
+      }
+      expect(pack("macos-aarch64 macos-x86_64", "aarch64-apple-darwin").status).not.toBe(0);
+      expect(pack("", "").status).not.toBe(0);
       // The Windows runner packs with 7z; record what it is asked to add.
       writeFileSync(join(dir, "7z"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n`, { mode: 0o755 });
-      const windows = run(step("build", "package").run, dir, { VERSION: "0.1.2", PLATFORM: "windows-x86_64", EXT: ".exe" }, dir);
+      const windows = pack("windows-x86_64", targets["windows-x86_64"], ".exe");
       expect(windows.status, windows.stderr).toBe(0);
-      expect(readFileSync(join(dir, "args"), "utf8").trim().split("\n")).toEqual(["a", "-tzip", "apollo-0.1.2-windows-x86_64.zip", "apollo.exe", "apollo-server.exe"]);
+      const args = readFileSync(join(dir, "args"), "utf8").trim().split("\n");
+      expect([args[0], args[1], args[2].split("/").pop(), ...args.slice(3)]).toEqual(["a", "-tzip", "apollo-0.1.2-windows-x86_64.zip", "apollo.exe", "apollo-server.exe"]);
     });
     const upload = jobs.build.steps.find((s: any) => s.uses?.startsWith("actions/upload-artifact@"));
     expect(upload.with).toEqual({
       name: "apollo-${{ matrix.name }}",
-      path: "apollo-${{ needs.checks.outputs.version }}-${{ matrix.name }}.zip",
+      path: "apollo-${{ needs.checks.outputs.version }}-*.zip",
       "if-no-files-found": "error",
     });
   });
@@ -477,6 +554,9 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       const unknown = "linux-riscv64";
       writeZip(dist, version, unknown, pair("linux-x86_64"));
       expect(run(contents, dir, { ...env, PLATFORM: unknown }).status).not.toBe(0);
+      expect(run(contents, dir, { ...env, PLATFORM: "macos-aarch64 macos-x86_64" }).status).toBe(0);
+      expect(run(contents, dir, { ...env, PLATFORM: `macos-aarch64 ${unknown}` }).status).not.toBe(0);
+      expect(run(contents, dir, { ...env, PLATFORM: "" }).status).not.toBe(0);
       for (const bad of [sha.slice(0, 12), sha + "x", "g".repeat(40)])
         expect(check({ ...env, GITHUB_SHA: bad }).status).not.toBe(0);
       for (const platform of platforms) {

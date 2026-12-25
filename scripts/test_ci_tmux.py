@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
-DIGEST = "d672f75b75151c27554ba0bd2ed18077db3d4117546381ec38ae5e669b2a2aba"
+DIGEST = "548ea629c0439c44d8fdae413af509aa26e1ede9fc579fd9bdd731ef7d918aa9"
 
 
 def step(name):
@@ -26,22 +26,25 @@ def step(name):
 class WiringTest(unittest.TestCase):
     def test_setup_is_pinned_and_preserves_every_acceptance_gate(self):
         text = WORKFLOW.read_text(encoding="utf-8")
-        compat = text.split("  apollo-compat:\n", 1)[1]
-        self.assertIn("runs-on: macos-15-intel", compat)
-        self.assertIn("timeout-minutes: 45", compat)
-        self.assertNotIn("brew install tmux", compat)
+        check = text.split("  check:\n", 1)[1].split("\n  windows-installer:\n", 1)[0]
+        self.assertIn("- os: macos-15\n", check)
+        self.assertNotIn("brew install tmux", check)
         self.assertIn("scripts.test_ci_tmux", (ROOT / "justfile").read_text())
         setup = step("Install pinned tmux")
         self.assertIn(DIGEST, setup)
-        self.assertIn("tmux/tmux-builds/releases/download/v3.8a/tmux-3.8a-macos-x86_64.tar.gz", setup)
+        self.assertIn("tmux/tmux-builds/releases/download/v3.8a/tmux-3.8a-macos-arm64.tar.gz", setup)
         for flag in ("--proto '=https'", "--proto-redir '=https'", "--tlsv1.2", "--max-time 120"):
             self.assertIn(flag, setup)
-        self.assertIn("timeout-minutes: 5", compat.split("- name: Restore cargo cache", 1)[0])
-        for command in ("cargo build --locked --features apollo --bin apollo --bin apollo-server",
-                        "cargo nextest run --locked --features apollo -E 'binary(apollo_cli)'",
-                        'scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"'):
-            self.assertIn(command, compat)
-        self.assertIn("if: always()", compat.split("- name: Clean up pinned tmux", 1)[1])
+        header = check.split("- name: Install pinned tmux\n", 1)[1].split("run: |", 1)[0]
+        self.assertIn("timeout-minutes: 5", header)
+        self.assertIn("runner.os == 'macOS'", header)
+        # Setup must succeed before acceptance, and cleanup always runs after it.
+        self.assertLess(check.index("- name: Install pinned tmux"), check.index("- name: Standalone apollo acceptance"))
+        acceptance = check.split("- name: Standalone apollo acceptance\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("steps.tmux.outcome == 'success'", acceptance)
+        self.assertIn('scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"', acceptance)
+        cleanup = check.split("- name: Standalone apollo acceptance\n", 1)[1].split("- name: Clean up pinned tmux\n", 1)[1]
+        self.assertTrue(cleanup.lstrip().startswith("if: ${{ always() && runner.os == 'macOS' }}"))
 
 
 @unittest.skipIf(os.name == "nt", "macOS bootstrap executes Unix shell commands")
@@ -69,7 +72,7 @@ while [ "$#" -gt 0 ]; do
 done
 exit 2
 ''')
-        self.write_tool("file", '#!/bin/sh\nprintf "%s\\n" "${FILE_KIND:-Mach-O 64-bit executable x86_64}"\n')
+        self.write_tool("file", '#!/bin/sh\nprintf "%s\\n" "${FILE_KIND:-Mach-O 64-bit executable arm64}"\n')
         self.binary = b'''#!/bin/sh
 printf 'tmux %s\\n' "$*" >> "$CALLS"
 if [ "$1" = -V ]; then printf '%s\\n' "${TMUX_VERSION:-tmux 3.8a}"; exit; fi

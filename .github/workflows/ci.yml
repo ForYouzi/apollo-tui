@@ -68,6 +68,40 @@ jobs:
       - name: Wiki publisher
         run: bash scripts/test-publish-wiki.sh
 
+  # Linting needs no Apple tools, so it does not use a scarce macOS runner.
+  # The tests run on Apple silicon; this also covers the Intel release target.
+  macos-lint:
+    name: macos lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          components: clippy
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Install Zig
+        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
+        with:
+          version: 0.16.0
+
+      - name: Restore cargo cache
+        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        with:
+          cache-bin: false
+          key: macos-lint
+          save-if: ${{ env.SAVE_CACHES }}
+
+      - name: Lint macOS code
+        run: cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin --target x86_64-apple-darwin -- -D warnings
+
   check:
     name: check (${{ matrix.os }})
     strategy:
@@ -76,15 +110,15 @@ jobs:
         include:
           - os: ubuntu-latest
             kind: unix
-            nextest_filter: all()
-          - os: macos-15-intel
+          - os: macos-15
             kind: unix
-            nextest_filter: not binary(live_handoff)
           - os: windows-2022
             kind: windows
     runs-on: ${{ matrix.os }}
-    # Intel macOS builds and Windows checks + smoke + cache uploads need more than 15 minutes.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 15 || 45 }}
+    # macOS builds and Windows checks + smoke + cache uploads need more than 20 minutes.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 20 || 45 }}
+    env:
+      APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -204,13 +238,15 @@ jobs:
           path: ${{ runner.temp }}/apollo-zig-0.16.0
           key: zig-compiler-v1-${{ runner.os }}-${{ runner.arch }}-0.16.0
 
+      # Keyed by the vendored source, so an unchanged tree is saved only once.
       - name: Restore Zig build cache
+        id: zig-build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .zig-cache
-          key: zig-build-v1-${{ runner.os }}-${{ runner.arch }}-0.16.0-${{ github.run_id }}-${{ github.run_attempt }}
+          key: zig-build-v2-${{ runner.os }}-${{ runner.arch }}-0.16.0-${{ hashFiles('vendor/libghostty-vt/**', 'vendor/libghostty-vt.vendor.json', 'crates/ghostty-vt/build.rs') }}
           restore-keys: |
-            zig-build-v1-${{ runner.os }}-${{ runner.arch }}-0.16.0-
+            zig-build-v2-${{ runner.os }}-${{ runner.arch }}-0.16.0-
 
       - name: Restore cargo cache
         uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
@@ -228,124 +264,29 @@ jobs:
           restore-keys: |
             ci-incremental-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN_VERSION }}-${{ env.CARGO_PROFILE_DEV_DEBUG }}-${{ env.CARGO_PROFILE_TEST_DEBUG }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'build.rs', 'crates/*/Cargo.toml', 'crates/*/build.rs') }}-
 
+      # rust-cache turns this off. One setting for every step, or Cargo rebuilds the pair.
+      - name: Keep incremental compilation on
+        shell: bash
+        run: echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"
+
+      # macOS is linted by the macos-lint job, on a Linux runner.
       - name: Run Linux lint
         if: runner.os == 'Linux'
-        run: CARGO_INCREMENTAL=1 just lint
+        run: just lint
 
-      - name: Run Linux tests
-        if: runner.os == 'Linux'
-        run: CARGO_INCREMENTAL=1 just ci-tests '${{ matrix.nextest_filter }}'
-
-      - name: Run macOS checks
-        if: runner.os == 'macOS'
-        run: CARGO_INCREMENTAL=1 just ci '${{ matrix.nextest_filter }}'
-
-      - name: Check scalar libghostty with runtime safety
-        if: runner.os == 'Linux'
-        env:
-          LIBGHOSTTY_VT_SIMD: "false"
-          LIBGHOSTTY_VT_OPTIMIZE: ReleaseSafe
-        run: CARGO_INCREMENTAL=1 cargo nextest run --locked -E 'package(ghostty-vt) | test(ghostty)' --status-level fail --final-status-level fail --failure-output final --success-output never
+      - name: Run Unix tests
+        if: matrix.kind == 'unix'
+        run: just ci-tests
 
       - name: Run Windows checks
         if: matrix.kind == 'windows'
         shell: pwsh
-        run: |
-          $env:CARGO_INCREMENTAL = "1"
-          just check
+        run: just check
 
-      - name: Smoke ConPTY pane
-        if: matrix.kind == 'windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          cargo build --locked --bin apollo --bin apollo-server
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = Join-Path $PWD "target\debug\apollo.exe"
-          .\scripts\windows_smoke_conpty_path.ps1 -ExePath $exe -Session "ci-windows-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-
-      # Save before rust-cache's post-step removes incremental state.
-      - name: Save incremental compiler state
-        if: env.SAVE_CACHES == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/debug/incremental
-          key: ci-incremental-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN_VERSION }}-${{ env.CARGO_PROFILE_DEV_DEBUG }}-${{ env.CARGO_PROFILE_TEST_DEBUG }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'build.rs', 'crates/*/Cargo.toml', 'crates/*/build.rs') }}-${{ github.sha }}
-
-      - name: Save Zig build cache
-        if: env.SAVE_CACHES == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .zig-cache
-          key: zig-build-v1-${{ runner.os }}-${{ runner.arch }}-0.16.0-${{ github.run_id }}-${{ github.run_attempt }}
-
-  # Standalone two-bin Apollo build (apollo and apollo-server) across all three OSes.
-  apollo:
-    name: apollo (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            kind: unix
-          - os: windows-2022
-            kind: windows
-          - os: macos-15-intel
-            kind: unix
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    env:
-      APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
-          components: rustfmt,clippy
-
-      - name: Install Windows archive tools
-        if: matrix.kind == 'windows'
-        shell: pwsh
-        run: |
-          choco install unzip --version=6.0.0.20250209 --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { throw "unzip installation failed: $LASTEXITCODE" }
-          (Join-Path $env:ChocolateyInstall "bin") | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Verify Windows archive tools
-        if: matrix.kind == 'windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          command -v unzip
-          unzip -v
-
-      - name: Install Rust tools
-        uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
-        with:
-          tool: cargo-nextest
-
-      - name: Install Zig
-        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
-        with:
-          version: 0.16.0
-
-      - name: Restore cargo cache
-        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
-        with:
-          cache-bin: false
-          key: apollo-${{ matrix.os }}
-          save-if: ${{ env.SAVE_CACHES }}
-
-      - name: apollo clippy
-        shell: bash
-        run: cargo clippy --all-targets --locked --features apollo -- -D warnings
-
-      - name: apollo build
+      # Each check below still reports when an earlier one failed.
+      - name: Check both program versions
+        id: pair
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           cargo build --locked --features apollo --bins
@@ -357,47 +298,16 @@ jobs:
             "target/debug/$role$ext" --version | cmp - <(printf '%s\n' "$role $version (${GITHUB_SHA:0:12})")
           done
 
+      # Windows runs this in its own job: it includes a full release build there.
       - name: Test local Apollo installer
-        shell: bash
+        if: ${{ !cancelled() && matrix.kind == 'unix' && steps.pair.outcome == 'success' }}
         env:
           APOLLO_TEST_BIN_DIR: ${{ github.workspace }}/target/debug
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then python -m unittest scripts.test_apollo_install; else python3 -m unittest scripts.test_apollo_install; fi
-
-      - name: apollo feature suite
-        shell: bash
-        run: cargo nextest run --locked --features apollo --status-level fail --final-status-level slow --failure-output final --success-output never
-
-  # End-to-end acceptance of standalone apollo + apollo-server on macOS.
-  apollo-compat:
-    name: apollo compat (macos-15-intel)
-    runs-on: macos-15-intel
-    timeout-minutes: 45
-    env:
-      APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
-          components: rustfmt,clippy
-
-      - name: Install Rust tools
-        uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
-        with:
-          tool: cargo-nextest
-
-      - name: Install Zig
-        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
-        with:
-          version: 0.16.0
+        run: python3 -m unittest scripts.test_apollo_install
 
       - name: Install pinned tmux
+        id: tmux
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.pair.outcome == 'success' }}
         timeout-minutes: 5
         run: |
           set -euo pipefail
@@ -415,12 +325,12 @@ jobs:
           }
           trap cleanup EXIT
           trap 'exit 130' INT TERM HUP
-          # Official upstream build; never use Homebrew's moving Intel source dependencies.
+          # Official upstream build; never use Homebrew's moving dependencies.
           curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --tlsv1.2 \
             --connect-timeout 20 --max-time 120 --max-filesize 16777216 \
-            'https://github.com/tmux/tmux-builds/releases/download/v3.8a/tmux-3.8a-macos-x86_64.tar.gz' \
+            'https://github.com/tmux/tmux-builds/releases/download/v3.8a/tmux-3.8a-macos-arm64.tar.gz' \
             --output "$prefix/archive.tar.gz"
-          printf '%s  %s\n' 'd672f75b75151c27554ba0bd2ed18077db3d4117546381ec38ae5e669b2a2aba' "$prefix/archive.tar.gz" | shasum -a 256 -c -
+          printf '%s  %s\n' '548ea629c0439c44d8fdae413af509aa26e1ede9fc579fd9bdd731ef7d918aa9' "$prefix/archive.tar.gz" | shasum -a 256 -c -
           python3 -I - "$prefix" <<'PYTMUX'
           import pathlib, sys, tarfile
           root = pathlib.Path(sys.argv[1])
@@ -437,7 +347,7 @@ jobs:
           PYTMUX
           [ -f "$prefix/tmux" ] && [ ! -L "$prefix/tmux" ]
           chmod 755 "$prefix/tmux"
-          [ "$(file -b "$prefix/tmux")" = 'Mach-O 64-bit executable x86_64' ]
+          [ "$(file -b "$prefix/tmux")" = 'Mach-O 64-bit executable arm64' ]
           [ "$("$prefix/tmux" -V)" = 'tmux 3.8a' ]
           # Keep the private socket below macOS's Unix socket path limit.
           smoke="$(mktemp -d /tmp/apollo-tmux-smoke.XXXXXX)"
@@ -452,22 +362,12 @@ jobs:
           printf '%s\n' "$prefix" >> "$GITHUB_PATH"
           published=1
 
-      - name: Restore cargo cache
-        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
-        with:
-          cache-bin: false
-          key: apollo-compat
-          save-if: ${{ env.SAVE_CACHES }}
-
       - name: Standalone apollo acceptance
-        run: |
-          set -euo pipefail
-          cargo build --locked --features apollo --bin apollo --bin apollo-server
-          cargo nextest run --locked --features apollo -E 'binary(apollo_cli)'
-          scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.tmux.outcome == 'success' }}
+        run: scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"
 
       - name: Clean up pinned tmux
-        if: always()
+        if: ${{ always() && runner.os == 'macOS' }}
         run: |
           set -euo pipefail
           prefix="${APOLLO_CI_TMUX_DIR:-}"
@@ -478,3 +378,86 @@ jobs:
           case "$prefix" in "$root"/apollo-ci-tmux.?*) ;; *) echo 'tmux prefix is outside runner temp' >&2; exit 1 ;; esac
           [ "${prefix%/*}" = "$root" ] || { echo 'unexpected nested tmux prefix' >&2; exit 1; }
           rm -rf "$prefix"
+
+      - name: Smoke ConPTY pane
+        if: ${{ !cancelled() && matrix.kind == 'windows' && steps.pair.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = Join-Path $PWD "target\debug\apollo.exe"
+          .\scripts\windows_smoke_conpty_path.ps1 -ExePath $exe -Session "ci-windows-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+
+      # Last: these settings rebuild the library the steps above use.
+      - name: Check scalar libghostty with runtime safety
+        if: runner.os == 'Linux'
+        env:
+          LIBGHOSTTY_VT_SIMD: "false"
+          LIBGHOSTTY_VT_OPTIMIZE: ReleaseSafe
+        run: cargo nextest run --locked --features apollo -E 'package(ghostty-vt) | test(ghostty)' --status-level fail --final-status-level fail --failure-output final --success-output never
+
+      # Save before rust-cache's post-step removes incremental state.
+      - name: Save incremental compiler state
+        if: env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/incremental
+          key: ci-incremental-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN_VERSION }}-${{ env.CARGO_PROFILE_DEV_DEBUG }}-${{ env.CARGO_PROFILE_TEST_DEBUG }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'build.rs', 'crates/*/Cargo.toml', 'crates/*/build.rs') }}-${{ github.sha }}
+
+      - name: Save Zig build cache
+        if: steps.zig-build.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .zig-cache
+          key: ${{ steps.zig-build.outputs.cache-primary-key }}
+
+  # Includes a full release build, so it runs beside the Windows checks.
+  windows-installer:
+    name: windows installer
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+
+      - name: Install Windows archive tools
+        shell: pwsh
+        run: |
+          choco install unzip --version=6.0.0.20250209 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "unzip installation failed: $LASTEXITCODE" }
+          (Join-Path $env:ChocolateyInstall "bin") | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify Windows archive tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v unzip
+          unzip -v
+
+      - name: Install Zig
+        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
+        with:
+          version: 0.16.0
+
+      - name: Restore cargo cache
+        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        with:
+          cache-bin: false
+          key: windows-installer
+          save-if: ${{ env.SAVE_CACHES }}
+
+      - name: Build both programs
+        run: cargo build --locked --features apollo --bins
+
+      - name: Test local Apollo installer
+        env:
+          APOLLO_TEST_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: python -m unittest scripts.test_apollo_install
