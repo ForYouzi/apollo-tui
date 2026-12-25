@@ -362,6 +362,7 @@ esac
     // The real installer needs a built pair and, on Windows, its own runner.
     for (const s of [installer, ci["windows-installer"].steps.at(-1)]) expect(s.env.APOLLO_TEST_BIN_DIR).toBe("${{ github.workspace }}/target/debug");
     expect(ci["windows-installer"]["runs-on"]).toBe("windows-2022");
+    expect(ci["windows-installer"].steps.at(-1).shell).toBe("pwsh");
     expect(ci["windows-installer"].steps.at(-1).run).toBe("python -m unittest scripts.test_apollo_install");
   });
 

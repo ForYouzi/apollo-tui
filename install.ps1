@@ -15,6 +15,12 @@ $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
 $repo = 'ForYouzi/apollo-tui'
 $number = '(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}'
 $web = @{ UseBasicParsing = $true; TimeoutSec = 300 }
+# Not Get-FileHash: Windows PowerShell cannot load it when PowerShell 7 is a parent process.
+function Get-Sha256([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') } finally { $stream.Dispose(); $sha.Dispose() }
+}
 function Get-LatestVersion {
     $release = Invoke-RestMethod @web -Uri "https://api.github.com/repos/$repo/releases/latest"
     if ($release.draft -or $release.prerelease -or $release.tag_name -cnotmatch "^v($number)$") { throw 'No supported stable Apollo release found.' }
@@ -34,7 +40,7 @@ function Get-ReleasePair([string]$Work) {
     $entry = '^([0-9A-Fa-f]{64}) [ *]' + [regex]::Escape($archive) + '$'
     $expected = @([IO.File]::ReadAllLines((Join-Path $Work 'SHA256SUMS')) | ForEach-Object { if ($_ -cmatch $entry) { $Matches[1] } })
     $zip = Join-Path $Work $archive
-    if ($expected.Count -ne 1 -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected[0]) {
+    if ($expected.Count -ne 1 -or (Get-Sha256 $zip) -ne $expected[0]) {
         throw "Missing, duplicate or incorrect SHA256SUMS entry for $archive."
     }
     $pair = Join-Path $Work 'pair'
@@ -118,7 +124,7 @@ try {
         foreach ($role in $roles) {
             $old = Get-Item -LiteralPath (Join-Path $dest "$role.exe") -Force
             if ($old.PSIsContainer -or ($old.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-                (Get-FileHash -LiteralPath $old.FullName).Hash -ne (Get-FileHash -LiteralPath (Join-Path $stage "$role.exe")).Hash) {
+                (Get-Sha256 $old.FullName) -ne (Get-Sha256 (Join-Path $stage "$role.exe"))) {
                 throw "Conflicting installation at $dest."
             }
         }

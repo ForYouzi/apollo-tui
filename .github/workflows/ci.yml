@@ -460,4 +460,7 @@ jobs:
       - name: Test local Apollo installer
         env:
           APOLLO_TEST_BIN_DIR: ${{ github.workspace }}/target/debug
+        # PowerShell 7 as the parent breaks module loading in Windows PowerShell 5.1,
+        # which the installer must survive.
+        shell: pwsh
         run: python -m unittest scripts.test_apollo_install
