@@ -21,4 +21,4 @@
 
 远程机器上运行的是 Apollo。请先在那里用[安装](Install-zh-CN)中的一行命令安装同一个发行版，让 `apollo` 和 `apollo-server` 位于 `~/.local/bin`（或 `PATH` 上）。apollo 会查找并使用那里的 `apollo`；远程的 `apollo` 会像在本机一样启动自己的 `apollo-server`。
 
-如果找不到匹配的 Apollo，apollo 会停下并提示 `no matching Apollo <version> on <host> (looked for ...); install it there with: curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh`。它从不在远程机器上上传、下载或安装任何内容，也从不替换正在运行的远程服务器。
+如果找不到匹配的 Apollo，apollo 会停下并提示 `no matching Apollo <version> on <host> (looked for ...); install it there with: curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh`。远程主机是 Windows 时，则显示[安装指南](Install-zh-CN#在-windows-上安装)中的 PowerShell 命令。它从不在远程机器上上传、下载或安装任何内容，也从不替换正在运行的远程服务器。

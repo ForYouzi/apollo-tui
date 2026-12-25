@@ -85,7 +85,7 @@ Release only a reviewed commit on `origin/master` with all required checks succe
 cargo nextest run --locked -E 'test(all_bundled_manifests_parse_and_validate)'
 ```
 
-Verify tag, version and embedded identity of both binaries. Each Unix archive contains exactly `apollo` and `apollo-server` for its platform and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
+Verify tag, version and embedded identity of both binaries. Each archive contains exactly `apollo` and `apollo-server` for its platform (`apollo.exe` and `apollo-server.exe` on Windows) and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
 
 ## Cleanup
 

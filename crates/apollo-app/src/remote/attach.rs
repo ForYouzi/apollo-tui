@@ -1191,13 +1191,17 @@ fn prepare_windows_remote_apollo(
 /// Apollo never installs or uploads itself over SSH: a host without a
 /// matching Apollo gets this error with the one-line installer.
 fn remote_apollo_missing(target: &str, remote_apollo: &RemoteApollo) -> io::Error {
+    let installer = if remote_apollo.platform.is_windows() {
+        crate::brand::WINDOWS_INSTALL_COMMAND
+    } else {
+        crate::brand::UNIX_INSTALL_COMMAND
+    };
     io::Error::new(
         io::ErrorKind::NotFound,
         format!(
-            "no matching Apollo {} on {target} (looked for {}); install it there with: {}",
+            "no matching Apollo {} on {target} (looked for {}); install it there with: {installer}",
             crate::brand::APOLLO_VERSION,
             remote_apollo.executable.display(),
-            crate::brand::INSTALL_COMMAND
         ),
     )
 }
@@ -1586,7 +1590,7 @@ fn remote_binary_override_path() -> io::Result<Option<PathBuf>> {
         io::ErrorKind::InvalidInput,
         format!(
             "{REMOTE_BINARY_ENV_VAR} is not supported: Apollo does not upload itself; install Apollo on the remote host with: {}",
-            crate::brand::INSTALL_COMMAND
+            crate::brand::UNIX_INSTALL_COMMAND
         ),
     ))
 }

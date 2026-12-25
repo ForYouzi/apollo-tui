@@ -1,16 +1,71 @@
 [CmdletBinding()]
 param(
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'Apollo\releases'),
-    [string]$BinaryDir
+    [string]$BinaryDir,
+    [string]$Version,
+    [string]$FromDir
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Use install.sh on macOS and Linux.' }
+if ($BinaryDir -and ($Version -or $FromDir)) { throw 'Use -BinaryDir on its own.' }
+if ($FromDir -and -not $Version) { throw '-FromDir requires -Version.' }
 $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallRoot)
+$scratch = $null
+# Downloads, or takes from -FromDir, one release zip; returns the verified pair's directory.
+function Get-ReleasePair([string]$Work) {
+    $repo = 'ForYouzi/apollo-tui'
+    $number = '(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}'
+    $web = @{ UseBasicParsing = $true; TimeoutSec = 300 }
+    # Windows PowerShell may default to older TLS, and its progress bar slows downloads.
+    $ProgressPreference = 'SilentlyContinue'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $wanted = $Version
+    if (-not $wanted) {
+        $release = Invoke-RestMethod @web -Uri "https://api.github.com/repos/$repo/releases/latest"
+        if ($release.draft -or $release.prerelease -or $release.tag_name -cnotmatch "^v($number)$") { throw 'No supported stable Apollo release found.' }
+        $wanted = $Matches[1]
+    } elseif ($wanted -cnotmatch "^$number$") { throw '-Version must be a stable numeric triplet, e.g. 0.5.0.' }
+    $archive = "apollo-$wanted-windows-x86_64.zip"
+    foreach ($name in 'SHA256SUMS', $archive) {
+        $file = Join-Path $Work $name
+        if ($FromDir) { Copy-Item -LiteralPath (Join-Path $FromDir $name) -Destination $file } else {
+            Invoke-WebRequest @web -Uri "https://github.com/$repo/releases/download/v$wanted/$name" -OutFile $file
+        }
+    }
+    $entry = '^([0-9A-Fa-f]{64}) [ *]' + [regex]::Escape($archive) + '$'
+    $expected = @([IO.File]::ReadAllLines((Join-Path $Work 'SHA256SUMS')) | ForEach-Object { if ($_ -cmatch $entry) { $Matches[1] } })
+    $zip = Join-Path $Work $archive
+    if ($expected.Count -ne 1 -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected[0]) {
+        throw "Missing, duplicate or incorrect SHA256SUMS entry for $archive."
+    }
+    $pair = Join-Path $Work 'pair'
+    [IO.Directory]::CreateDirectory($pair) | Out-Null
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $open = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        $names = @($open.Entries | ForEach-Object { $_.FullName })
+        if ($names.Count -ne 2 -or $names -cnotcontains 'apollo.exe' -or $names -cnotcontains 'apollo-server.exe') {
+            throw 'Archive must contain exactly apollo.exe and apollo-server.exe.'
+        }
+        foreach ($item in $open.Entries) {
+            if ($item.Length -gt 512MB) { throw "Invalid executable in archive: $($item.FullName)" }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($item, (Join-Path $pair $item.FullName), $false)
+        }
+    } finally { $open.Dispose() }
+    return $pair
+}
+# Piped into PowerShell there is no script directory, so there is no checkout to build.
+if (-not $BinaryDir -and ($Version -or -not $PSScriptRoot)) {
+    if (-not [Environment]::Is64BitOperatingSystem) { throw 'Apollo requires 64-bit Windows.' }
+    $scratch = Join-Path ([IO.Path]::GetTempPath()) ('apollo-download-' + [guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($scratch) | Out-Null
+    try { $BinaryDir = Get-ReleasePair $scratch } catch { [IO.Directory]::Delete($scratch, $true); throw }
+}
 if (-not $BinaryDir) {
     if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Cargo.lock') -PathType Leaf)) {
-        throw 'Run install.ps1 from a trusted Apollo source checkout, or supply -BinaryDir with a trusted matching build.'
+        throw 'Run install.ps1 from a trusted Apollo source checkout, or supply -Version to download a release or -BinaryDir with a trusted matching build.'
     }
     Push-Location -LiteralPath $PSScriptRoot
     try {
@@ -48,6 +103,7 @@ try {
         $line[0]
     }
     if ($versions[0] -cnotmatch '^apollo ([0-9]+\.[0-9]+\.[0-9]+) \(([0-9a-f]{7,12})\)$') { throw 'Invalid Apollo client version or build.' }
+    if ($Version -and $Matches[1] -cne $Version) { throw "The archive contains Apollo $($Matches[1]), not $Version." }
     $dest = Join-Path $root "apollo-$($Matches[1])-$($Matches[2])"
     if ($versions[1] -cne ('apollo-server ' + $versions[0].Substring(7))) { throw 'Client and companion versions or builds do not match.' }
     if (Test-Path -LiteralPath $dest) {
@@ -66,6 +122,9 @@ try {
     } else { Invoke-StageOperation { [IO.Directory]::Move($stage, $dest) } }
     $verified = $true
 } finally {
+    if ($scratch) {
+        try { [IO.Directory]::Delete($scratch, $true) } catch { Write-Warning "Could not remove ${scratch}: $_" -WarningAction Continue }
+    }
     if ([IO.Directory]::Exists($stage)) {
         try { Invoke-StageOperation { [IO.Directory]::Delete($stage, $true) } } catch {
             # Keep the original verification or move error as the terminating error.

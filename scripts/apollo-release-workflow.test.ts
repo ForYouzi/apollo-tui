@@ -17,9 +17,10 @@ const step = (job: string, id: string): any => {
   return found;
 };
 
-const platforms = ["macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64"];
+const platforms = ["macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64", "windows-x86_64"];
 const roles = ["apollo", "apollo-server"];
 const sha = "0123456789abcdef0123456789abcdef01234567";
+const member = (role: string, platform: string) => platform.startsWith("windows-") ? `${role}.exe` : role;
 const packageLine = (role: string) => `${role} 0.2.0 (${sha.slice(0, 12)})`;
 const record = (role: string) => `\0APOLLO_IDENTITY=${packageLine(role)}\0`;
 const zips = (version: string) => platforms.map((name) => `apollo-${version}-${name}.zip`);
@@ -359,21 +360,23 @@ esac
     }
   });
 
-  test("build covers exactly four Unix targets and no Windows", () => {
+  test("build covers exactly four Unix targets and Windows x64", () => {
     // macOS arm64 cross-compiles on Intel: arm64 runners are often never acquired.
     expect(jobs.build.strategy.matrix.include.map((row: any) => [row.os, row.name, row.target])).toEqual([
       ["macos-15-intel", "macos-aarch64", "aarch64-apple-darwin"],
       ["macos-15-intel", "macos-x86_64", "x86_64-apple-darwin"],
       ["ubuntu-latest", "linux-x86_64", "x86_64-unknown-linux-gnu"],
       ["ubuntu-24.04-arm", "linux-aarch64", "aarch64-unknown-linux-gnu"],
+      ["windows-2022", "windows-x86_64", "x86_64-pc-windows-msvc"],
     ]);
-    expect(text.toLowerCase()).not.toContain("windows");
-    expect(text).not.toContain(".exe");
+    // Only Windows adds an extension; an unset one is empty.
+    expect(jobs.build.strategy.matrix.include.map((row: any) => row.ext)).toEqual([undefined, undefined, undefined, undefined, ".exe"]);
     expect(jobs.build.env).toEqual({
       APOLLO_BUILD_COMMIT_OVERRIDE: "${{ github.sha }}",
       VERSION: "${{ needs.checks.outputs.version }}",
       PLATFORM: "${{ matrix.name }}",
       TARGET: "${{ matrix.target }}",
+      EXT: "${{ matrix.ext }}",
     });
     expect(step("build", "build").run).toContain('cargo build --release --locked --features apollo --bin apollo --bin apollo-server --target "$TARGET"');
   });
@@ -386,7 +389,7 @@ esac
       const attempt = (role: string, stdout: string, status = 0, commit = sha, version = "0.2.0") => {
         for (const name of roles) writeFileSync(join(dir, name),
           `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s' '${name === role ? stdout : packageLine(name) + "\n"}'\nexit ${name === role ? status : 0}\n`, { mode: 0o755 });
-        return run(step("build", "smoke").run, dir, { TARGET: "x86_64-unknown-linux-gnu", GITHUB_SHA: commit, VERSION: version }, dir).status;
+        return run(step("build", "smoke").run, dir, { TARGET: "x86_64-unknown-linux-gnu", EXT: "", GITHUB_SHA: commit, VERSION: version }, dir).status;
       };
       for (const role of roles) {
         const good = packageLine(role) + "\n";
@@ -412,10 +415,15 @@ esac
   test.skipIf(process.platform === "win32")("only the two top-level role binaries are zipped", () => {
     withDir((dir) => {
       for (const bin of [...roles, "extra"]) writeFileSync(join(dir, bin), "bin\n", { mode: 0o755 });
-      const result = run(step("build", "package").run, dir, { VERSION: "0.1.2", PLATFORM: "linux-x86_64" });
+      const result = run(step("build", "package").run, dir, { VERSION: "0.1.2", PLATFORM: "linux-x86_64", EXT: "" });
       expect(result.status, result.stderr).toBe(0);
       const list = spawnSync("unzip", ["-Z1", join(dir, "apollo-0.1.2-linux-x86_64.zip")], { encoding: "utf8" });
       expect(list.stdout.trim().split("\n").sort()).toEqual(roles);
+      // The Windows runner packs with 7z; record what it is asked to add.
+      writeFileSync(join(dir, "7z"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n`, { mode: 0o755 });
+      const windows = run(step("build", "package").run, dir, { VERSION: "0.1.2", PLATFORM: "windows-x86_64", EXT: ".exe" }, dir);
+      expect(windows.status, windows.stderr).toBe(0);
+      expect(readFileSync(join(dir, "args"), "utf8").trim().split("\n")).toEqual(["a", "-tzip", "apollo-0.1.2-windows-x86_64.zip", "apollo.exe", "apollo-server.exe"]);
     });
     const upload = jobs.build.steps.find((s: any) => s.uses?.startsWith("actions/upload-artifact@"));
     expect(upload.with).toEqual({
@@ -426,7 +434,7 @@ esac
   });
 
   // Construct real ZIP entries (including duplicate names and Unix modes) with
-  // identifiable thin ELF/Mach-O headers. No artifact binary is ever executed.
+  // identifiable thin ELF/Mach-O/PE headers. No artifact binary is ever executed.
   const writeZip = (dir: string, version: string, platform: string, members: ReturnType<typeof pair>) => {
     const script = `import json, struct, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'w') as archive:
@@ -436,17 +444,23 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
             h += struct.pack('<IIQQQQQQ', 1, 5, 0, 0x400000, 0x400000, 192, 192, 0x1000)
         elif arch.startswith('macos'):
             h = struct.pack('<8I', 0xfeedfacf, 0x1000007 if arch.endswith('x86_64') else 0x100000c, 3 if arch.endswith('x86_64') else 0, 2, 0, 0, 0, 0)
+        elif arch.startswith('windows'):
+            machine, flags, magic, subsystem = {'windows-arm64': (0xaa64, 0x22, 0x20b, 3), 'windows-dll': (0x8664, 0x2022, 0x20b, 3), 'windows-x86': (0x8664, 0x22, 0x10b, 3), 'windows-gui': (0x8664, 0x22, 0x20b, 2)}.get(arch, (0x8664, 0x22, 0x20b, 3))
+            h = b'MZ' + bytes(58) + struct.pack('<I', 64) + b'PE\\0\\0' + struct.pack('<H16xH', machine, flags) + struct.pack('<H66xH', magic, subsystem)
         elif arch == 'universal':
             h = bytes.fromhex('cafebabe00000002')
         else:
             h = b'not a binary'
         entry = zipfile.ZipInfo(name)
-        entry.create_system, entry.external_attr = 3, mode << 16
+        dos = 'windows' in sys.argv[1] and mode == 0o100755
+        entry.create_system, entry.external_attr = (0, 0x20) if dos else (3, mode << 16)
+        if 'windows' in sys.argv[1] and mode in (0x10, 0x400):
+            entry.create_system, entry.external_attr = 0, mode
         archive.writestr(entry, h + b'payload' + body.encode())`;
     const result = spawnSync("python3", ["-I", "-c", script, join(dir, `apollo-${version}-${platform}.zip`), JSON.stringify(members)], { encoding: "utf8" });
     expect(result.status, result.stderr).toBe(0);
   };
-  const pair = (platform: string): [string, number, string, string][] => roles.map(role => [role, 0o100755, platform, record(role)]);
+  const pair = (platform: string): [string, number, string, string][] => roles.map(role => [member(role, platform), 0o100755, platform, record(role)]);
 
   test.skipIf(process.platform === "win32")("both download paths validate every member, architecture and framed identity without executing it", () => {
     withDir((dir) => {
@@ -480,7 +494,15 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
           };
           reject([good[1-i]], `missing ${role}`);
           reject([...good, good[i]], `duplicate ${role}`);
-          changed({0: `sub/${role}`}, "nested");
+          changed({0: `sub/${member(role, platform)}`}, "nested");
+          if (platform.startsWith("windows-")) {
+            changed({0: role}, "no .exe");
+            changed({1: 0x10}, "directory attribute");
+            changed({1: 0x400}, "reparse point attribute");
+            for (const arch of ["windows-arm64", "windows-dll", "windows-x86", "windows-gui"]) changed({2: arch}, arch);
+          } else {
+            changed({0: `${role}.exe`}, "a Windows name");
+          }
           changed({1: 0o100644}, "not executable");
           changed({1: 0o120777}, "symlink");
           for (const arch of [...platforms.filter(p => p !== platform), "universal", "text"])
@@ -494,7 +516,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     });
   }, 90_000);
 
-  test.skipIf(process.platform === "win32")("publish checks four zips and writes a verified SHA256SUMS", () => {
+  test.skipIf(process.platform === "win32")("publish checks five zips and writes a verified SHA256SUMS", () => {
     const download = jobs.publish.steps.find((s: any) => s.uses?.startsWith("actions/download-artifact@"));
     expect(download.with).toEqual({ pattern: "apollo-*", "merge-multiple": true, path: "dist" });
     for (const id of ["names", "checksums"]) expect(step("publish", id)["working-directory"], id).toBe("dist");

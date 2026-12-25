@@ -137,12 +137,42 @@ pub fn version_line() -> String {
     )
 }
 
-/// The one-line installer, shown wherever Apollo tells a user to install it.
-pub const INSTALL_COMMAND: &str =
-    "curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh";
+macro_rules! unix_install_command {
+    () => {
+        "curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh"
+    };
+}
+macro_rules! windows_install_command {
+    () => {
+        "powershell -ExecutionPolicy Bypass -c \"irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex\""
+    };
+}
+#[cfg(not(windows))]
+macro_rules! install_command {
+    () => {
+        unix_install_command!()
+    };
+}
+#[cfg(windows)]
+macro_rules! install_command {
+    () => {
+        windows_install_command!()
+    };
+}
+
+/// The one-line installers, for messages about another computer.
+pub const UNIX_INSTALL_COMMAND: &str = unix_install_command!();
+pub const WINDOWS_INSTALL_COMMAND: &str = windows_install_command!();
+
+/// This computer's one-line installer, shown wherever Apollo tells a user to
+/// install it.
+pub const INSTALL_COMMAND: &str = install_command!();
 
 /// Shown when apollo needs a server but no `apollo-server` sits next to it.
-pub const NO_SERVER: &str = "apollo-server was not found next to apollo; reinstall Apollo with: curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh";
+pub const NO_SERVER: &str = concat!(
+    "apollo-server was not found next to apollo; reinstall Apollo with: ",
+    install_command!()
+);
 
 /// True when `a` and `b` are one file: the same canonical path (symlinks) or
 /// the same device and inode (hard links).

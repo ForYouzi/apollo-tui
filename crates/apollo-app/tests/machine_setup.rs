@@ -395,7 +395,7 @@ fn machine_setup_accepts_a_native_windows_probe_without_a_posix_probe() {
     assert!(
         result.output.contains("no matching Apollo")
             && result.output.contains("apollo.exe")
-            && result.output.contains("install.sh"),
+            && result.output.contains("install.ps1"),
         "{}",
         result.output
     );

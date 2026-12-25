@@ -38,7 +38,15 @@ curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.
 apollo
 ```
 
-首次运行时，Apollo 会自动启动自己的 `apollo-server`。要使用单独的会话，先运行 `apollo-server --session NAME server`，再在另一终端运行 `apollo --session NAME`。**Windows x64** 请在源码仓库中用 PowerShell 运行 `.\install.ps1`，它会在本机编译（需要 Rust 1.96.1、Zig 0.16.0、MSVC C++ 生成工具和 Windows SDK）。手动安装、从 0.1.x 升级和智能体钩子请见[安装指南](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN)。
+在 **Windows x64**（Windows 10 2018 年 10 月版或更新版本）上，请改用这条命令：
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
+```
+
+它以同样的方式校验下载内容，把两个程序安装到 `%LOCALAPPDATA%\Apollo\releases`，并打印运行命令和加入 `PATH` 的命令。
+
+首次运行时，Apollo 会自动启动自己的 `apollo-server`。要使用单独的会话，先运行 `apollo-server --session NAME server`，再在另一终端运行 `apollo --session NAME`。手动安装、在 Windows 上编译、从 0.1.x 升级和智能体钩子请见[安装指南](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN)。
 
 手动安装时，请把同一发行版的 zip 和 `SHA256SUMS` 放在新的目录中。在该目录运行 `shasum -a 256 -c SHA256SUMS --ignore-missing`，确认所选 zip 显示 `OK` 后再解压。
 

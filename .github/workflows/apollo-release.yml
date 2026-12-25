@@ -185,12 +185,17 @@ jobs:
           - os: ubuntu-24.04-arm
             name: linux-aarch64
             target: aarch64-unknown-linux-gnu
+          - os: windows-2022
+            name: windows-x86_64
+            target: x86_64-pc-windows-msvc
+            ext: .exe
     runs-on: ${{ matrix.os }}
     env:
       APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
       VERSION: ${{ needs.checks.outputs.version }}
       PLATFORM: ${{ matrix.name }}
       TARGET: ${{ matrix.target }}
+      EXT: ${{ matrix.ext }}
     steps:
       # The pusher and any rerun actor must be admins.
       - name: Require repository admins for publishing and reruns
@@ -227,11 +232,16 @@ jobs:
         id: build
         run: |
           cargo build --release --locked --features apollo --bin apollo --bin apollo-server --target "$TARGET"
-          cp "target/$TARGET/release/apollo" "target/$TARGET/release/apollo-server" .
+          cp "target/$TARGET/release/apollo$EXT" "target/$TARGET/release/apollo-server$EXT" .
 
       - name: Package
         id: package
-        run: zip -j "apollo-$VERSION-$PLATFORM.zip" apollo apollo-server
+        run: |
+          if [ "$EXT" = .exe ]; then  # The Windows runner has 7z, not zip.
+            7z a -tzip "apollo-$VERSION-$PLATFORM.zip" apollo.exe apollo-server.exe
+          else
+            zip -j "apollo-$VERSION-$PLATFORM.zip" apollo apollo-server
+          fi
 
       # This exact verifier also runs after artifact transport. Never extract
       # or execute downloaded members, or import Python from the artifact dir.
@@ -248,19 +258,23 @@ jobs:
           match = re.fullmatch(r"((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})(?:-dryrun)?", version, re.ASCII)
           if not match or not re.fullmatch(r"[0-9a-f]{40}", sha):
               sys.exit("error: invalid release version or commit")
-          platforms = ("macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64")
-          roles = ["apollo", "apollo-server"]
+          platforms = ("macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64", "windows-x86_64")
           for platform in ([os.environ["PLATFORM"]] if "PLATFORM" in os.environ else platforms):
               if platform not in platforms:
                   sys.exit("error: unknown release platform")
               path = Path(os.environ.get("BUNDLE_DIR", "dist")) / f"apollo-{version}-{platform}.zip"
+              windows = platform.startswith("windows-")
+              ext = ".exe" if windows else ""
               with zipfile.ZipFile(path) as archive:
-                  if sorted(m.orig_filename for m in archive.infolist()) != roles:
-                      sys.exit(f"error: {path.name} must contain exactly apollo and apollo-server")
+                  if sorted(m.orig_filename for m in archive.infolist()) != sorted(f"{r}{ext}" for r in ("apollo", "apollo-server")):
+                      sys.exit(f"error: {path.name} must contain exactly apollo{ext} and apollo-server{ext}")
                   for member in archive.infolist():
-                      role, mode = member.filename, member.external_attr >> 16
-                      where = f"{path.name}/{role}"
-                      if member.create_system != 3 or not stat.S_ISREG(mode) or not mode & stat.S_IXUSR:
+                      role, mode = member.filename.removesuffix(ext), member.external_attr >> 16
+                      where = f"{path.name}/{member.filename}"
+                      # A Windows zip has DOS attributes: no Unix mode, directory or reparse point.
+                      regular = (member.create_system == 0 and not mode and not member.external_attr & 0x410) if windows else (
+                          member.create_system == 3 and stat.S_ISREG(mode) and mode & stat.S_IXUSR)
+                      if not regular:
                           sys.exit(f"error: {where} is not a regular executable")
                       if member.file_size > 512 * 1024 * 1024:
                           sys.exit(f"error: {where} exceeds the binary scan limit")
@@ -270,6 +284,13 @@ jobs:
                           # Single little-endian 64-bit MH_EXECUTE, not a fat binary.
                           cpu, subtype = (0x100000c, 0) if arm else (0x1000007, 3)
                           arch_ok = len(data) >= 32 and struct.unpack_from("<4I", data) == (0xfeedfacf, cpu, subtype, 2)
+                      elif windows:
+                          # PE32+ for x64: an executable image, not a DLL, for the console.
+                          pe = struct.unpack_from("<I", data, 0x3c)[0] if len(data) >= 0x40 and data[:2] == b"MZ" else len(data)
+                          arch_ok = False
+                          if len(data) >= pe + 94 and data[pe:pe + 4] == b"PE\0\0":
+                              machine, flags, magic = (struct.unpack_from("<H", data, pe + at)[0] for at in (4, 22, 24))
+                              arch_ok = (machine, flags & 0x2002, magic, struct.unpack_from("<H", data, pe + 92)[0]) == (0x8664, 2, 0x20b, 3)
                       else:
                           machine = "ARM aarch64" if arm else "x86-64"
                           kind = subprocess.check_output(["file", "-b", "-"], input=data, env={**os.environ, "LC_ALL": "C"})
@@ -292,7 +313,7 @@ jobs:
           fi
           brand="${VERSION%-dryrun}"
           for role in apollo apollo-server; do
-            "./$role" --version | cmp - <(printf '%s\n' "$role $brand (${GITHUB_SHA:0:12})")
+            "./$role$EXT" --version | cmp - <(printf '%s\n' "$role $brand (${GITHUB_SHA:0:12})")
           done
 
       - name: Upload artifact
@@ -302,7 +323,7 @@ jobs:
           path: apollo-${{ needs.checks.outputs.version }}-${{ matrix.name }}.zip
           if-no-files-found: error
 
-  # A dispatch: bundle and check the four zips, read-only, no release.
+  # A dispatch: bundle and check the five zips, read-only, no release.
   # No checkout: it only downloads, checks, sums and re-uploads artifacts.
   dry-run-bundle:
     needs: [checks, build]
@@ -341,7 +362,7 @@ jobs:
         working-directory: dist
         run: |
           shopt -s dotglob
-          expected="$(for platform in macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64; do
+          expected="$(for platform in macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64 windows-x86_64; do
             echo "apollo-$VERSION-$platform.zip"
           done | sort)"
           actual="$(printf '%s\n' * | sort)"
@@ -422,7 +443,7 @@ jobs:
         working-directory: dist
         run: |
           shopt -s dotglob
-          expected="$(for platform in macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64; do
+          expected="$(for platform in macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64 windows-x86_64; do
             echo "apollo-$VERSION-$platform.zip"
           done | sort)"
           actual="$(printf '%s\n' * | sort)"
@@ -472,4 +493,5 @@ jobs:
             "apollo-$VERSION-macos-x86_64.zip" \
             "apollo-$VERSION-linux-x86_64.zip" \
             "apollo-$VERSION-linux-aarch64.zip" \
+            "apollo-$VERSION-windows-x86_64.zip" \
             SHA256SUMS

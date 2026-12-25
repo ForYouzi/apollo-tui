@@ -85,7 +85,7 @@ Apollo 在仓库根目录使用虚拟 Cargo 工作区，在 `Cargo.toml` 中统�
 cargo nextest run --locked -E 'test(all_bundled_manifests_parse_and_validate)'
 ```
 
-验证两个二进制文件的标签、版本和内嵌身份。每个 Unix 压缩包恰好包含对应平台的 `apollo` 和 `apollo-server`，并列在 `SHA256SUMS` 中。CI 生成发行说明；不要另行跟踪或上传发行说明文件。验证 GitHub Release 和附件后，才能报告已发布。
+验证两个二进制文件的标签、版本和内嵌身份。每个压缩包恰好包含对应平台的 `apollo` 和 `apollo-server`（Windows 上为 `apollo.exe` 和 `apollo-server.exe`），并列在 `SHA256SUMS` 中。CI 生成发行说明；不要另行跟踪或上传发行说明文件。验证 GitHub Release 和附件后，才能报告已发布。
 
 ## 清理
 
