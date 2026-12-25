@@ -1,7 +1,7 @@
 use super::*;
 
 use super::super::pills::{
-    pills_width, render_pills, shorten, PillContext, COMMAND_MODE, SESSION_MAX_CELLS,
+    pills_width, render_pills, shorten, PillContext, CONTROL_MODE, SESSION_MAX_CELLS,
 };
 use super::super::tab_look::{cell_width, stock_label, tab_attention, PieceKind, TabLook};
 
@@ -358,9 +358,9 @@ pub(crate) fn tab_bar_status_widths(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     session: &str,
-    command_mode: bool,
+    control_mode: bool,
 ) -> (u16, u16) {
-    let widest = PillContext::widest(session, SESSION_MAX_CELLS, command_mode);
+    let widest = PillContext::widest(session, SESSION_MAX_CELLS, control_mode);
     let look = &config.tab_look;
     let width = |pills: &[super::super::pills::Pill]| {
         pills_width(pills, &widest, look.caps.as_ref(), &look.separator)
@@ -457,7 +457,7 @@ fn fit_side(
         return (SESSION_MAX_CELLS, full);
     }
     let look = &config.tab_look;
-    let text = if ctx.prefix { COMMAND_MODE } else { ctx.session };
+    let text = if ctx.prefix { CONTROL_MODE } else { ctx.session };
     let shown = cell_width(&shorten(text, SESSION_MAX_CELLS));
     let cells = shown.saturating_sub(full.saturating_sub(room)).max(2);
     let width = pills_width(
@@ -469,7 +469,7 @@ fn fit_side(
     (cells, width)
 }
 
-/// Draws the left pills and the right side; returns the drawn command mode
+/// Draws the left pills and the right side; returns the drawn control mode
 /// cells.
 fn render_tab_bar_sides(
     buffer: &mut Buffer,

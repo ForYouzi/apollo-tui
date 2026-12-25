@@ -299,11 +299,11 @@ dismiss_keyboard_overlay() {
     return 1
 }
 
-# Commands keep command mode on; Escape returns to typing. Call it once any
+# Commands keep control mode on; Escape returns to typing. Call it once any
 # prompt is closed.
-end_command_mode() {
-    wait_for "$1" 'Command Mode' 5 || { not_ok menu "$1: command mode ended early"; return 1; }
-    dismiss_keyboard_overlay "$1" 'Command Mode'
+end_control_mode() {
+    wait_for "$1" 'CTRL' 5 || { not_ok menu "$1: control mode ended early"; return 1; }
+    dismiss_keyboard_overlay "$1" 'CTRL'
 }
 
 # Both isolated configs use the default ctrl+q prefix.
@@ -315,12 +315,12 @@ check_keyboard_menu() {
         return
     fi
     tm send-keys -t "$SESSION:$win" Down Enter
-    if ! wait_for "$win" 'command mode' 5; then
+    if ! wait_for "$win" 'control mode' 5; then
         not_ok menu "$win: menu did not open keybinds"
         return
     fi
     ok menu "$win: prefix+F10 opened menu and Down/Enter opened keybinds"
-    dismiss_keyboard_overlay "$win" 'command mode' || return
+    dismiss_keyboard_overlay "$win" 'control mode' || return
     for spec in 'F7:Rename' 'F8:New tab' 'F9:Rename pane'; do
         marker=${spec#*:}
         tm send-keys -t "$SESSION:$win" C-q "${spec%%:*}"
@@ -429,7 +429,7 @@ check_keyboard_display() {
     local win=$1 initial width step want deadline
     initial=$(display_state "$win")
     case "$initial" in *:grouped) width=${initial%:*};; *) not_ok display "$win: expected grouped agent header, got $initial"; return;; esac
-    # One prefix, then bare keys: command mode lasts until Escape.
+    # One prefix, then bare keys: control mode lasts until Escape.
     tm send-keys -t "$SESSION:$win" C-q || { not_ok display "$win: could not send the prefix"; return; }
     for step in "S-Left:$((width-1)):grouped" "S-Left:$((width-2)):grouped" "S-Right:$((width-1)):grouped" \
         "C-Left:$((width-2)):grouped" "C-Right:$((width-1)):grouped" \
@@ -440,7 +440,7 @@ check_keyboard_display() {
         while [ "$(date +%s)" -le "$deadline" ] && [ "$(display_state "$win")" != "$want" ]; do sleep 0.1; done
         if [ "$(display_state "$win")" != "$want" ]; then not_ok display "$win: ${step%%:*} expected $want, got $(display_state "$win")"; return; fi
     done
-    end_command_mode "$win" && round_trip "$win" typing-again >/dev/null ||
+    end_control_mode "$win" && round_trip "$win" typing-again >/dev/null ||
         { not_ok display "$win: Escape did not return to typing"; return; }
     ok display "$win: one prefix resized and reset the sidebar and switched agent order both ways; Escape returned to typing"
 }
@@ -657,7 +657,7 @@ check_presented_navigator() {
         not_ok navigator "$kind: destination was not presented"; close_window nav; return
     fi
     tm send-keys -t "$SESSION:nav" Enter
-    if end_command_mode nav && round_trip nav nav-focus-ok >/dev/null &&
+    if end_control_mode nav && round_trip nav nav-focus-ok >/dev/null &&
         "$run" "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^nav-focus-ok[ \t]*\r?$' --timeout 5000 >/dev/null; then
         ok navigator "$kind: fresh Enter focused the presented pane and input reached it"
     else
@@ -818,7 +818,7 @@ check_navigator_reselection() {
     tm send-keys -t "$SESSION:fold" -l 'nav-local-recover'
     wait_for fold " / nav-local-recover / $dest([[:space:]]|│|$)" 5 || { echo 'local pane detail not shown' >&2; return 1; }
     tm send-keys -t "$SESSION:fold" Enter
-    end_command_mode fold && round_trip fold nav-reselected >/dev/null &&
+    end_control_mode fold && round_trip fold nav-reselected >/dev/null &&
         apollo_env_run "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^nav-reselected[ \t]*\r?$' --timeout 5000 >/dev/null
 }
 
@@ -836,7 +836,7 @@ check_federated_palette_recent() {
         echo 'filtered row was not presented' >&2; return 1
     fi
     tm send-keys -t "$SESSION:fold" Enter
-    if ! end_command_mode fold || ! round_trip fold palette-handoff-confirmed >/dev/null || ! remote_env_run "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^palette-handoff-confirmed[ \t]*\r?$' --timeout 5000 >/dev/null; then
+    if ! end_control_mode fold || ! round_trip fold palette-handoff-confirmed >/dev/null || ! remote_env_run "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^palette-handoff-confirmed[ \t]*\r?$' --timeout 5000 >/dev/null; then
         echo 'input did not reach the exact remote pane' >&2; return 1
     fi
     "$PYTHON_BIN" -I - "$AE_STATE_HOME" "$profile" "$dest" <<'PYRECENT' || return 1
@@ -923,7 +923,7 @@ print(len(agents))' "$fold_pane") || { not_ok machine 'server did not confirm th
         fi
     done
     # shellcheck disable=SC2016 # The pane shell, not the harness, must expand $HOME.
-    if end_command_mode fold &&
+    if end_control_mode fold &&
         [ "$(round_trip fold machine-still-local '$HOME' | sed -e $'s/\e\\]8;[^\e]*\e\\\\//g' -e 's/^ *//;s/ *$//')" = "machine-still-local $AE_HOME" ]; then
         ok machine 'keyboard folded and unfolded remote children while input stayed on Local'
     else

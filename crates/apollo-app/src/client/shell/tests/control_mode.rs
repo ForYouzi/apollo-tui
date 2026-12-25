@@ -1,4 +1,4 @@
-//! The prefix opens a command mode that lasts until Esc (#132).
+//! The prefix opens a control mode that lasts until Esc (#132).
 
 use super::*;
 use crate::api::schema::Method;
@@ -38,6 +38,8 @@ fn state_with(config: &Config) -> ClientShellState {
         viewport_rows: 2,
     });
     state.set_pane_surface(surface);
+    // Not the real host: its name may be as long as the label.
+    state.local_host = "apollo-host".into();
     state.compose(120, 30).unwrap();
     state
 }
@@ -96,7 +98,7 @@ fn click(state: &mut ClientShellState, column: u16, row: u16) -> ClientShellInpu
 }
 
 #[test]
-fn command_mode_runs_commands_until_escape_returns_to_typing() {
+fn control_mode_runs_commands_until_escape_returns_to_typing() {
     let mut state = state();
     press(&mut state, PREFIX);
     for _ in 0..3 {
@@ -117,7 +119,7 @@ fn command_mode_runs_commands_until_escape_returns_to_typing() {
 }
 
 #[test]
-fn command_mode_ignores_unknown_keys() {
+fn control_mode_ignores_unknown_keys() {
     let mut state = state();
     press(&mut state, PREFIX);
     let unknown = press(&mut state, ch('u'));
@@ -126,7 +128,7 @@ fn command_mode_ignores_unknown_keys() {
 }
 
 #[test]
-fn command_mode_prefix_sends_itself_only_right_after_entry() {
+fn control_mode_prefix_sends_itself_only_right_after_entry() {
     let mut state = state();
     press(&mut state, PREFIX);
     assert!(typed(&press(&mut state, PREFIX)), "double prefix");
@@ -147,7 +149,7 @@ fn command_mode_prefix_sends_itself_only_right_after_entry() {
 }
 
 #[test]
-fn command_mode_with_an_escape_prefix_still_ends_on_escape() {
+fn control_mode_with_an_escape_prefix_still_ends_on_escape() {
     let mut config = shipped();
     config.keys.prefix = crate::config::BindingConfig::one("esc");
     let mut state = state_with(&config);
@@ -158,7 +160,7 @@ fn command_mode_with_an_escape_prefix_still_ends_on_escape() {
 }
 
 #[test]
-fn command_mode_held_keys_repeat_movement_but_not_creation() {
+fn control_mode_held_keys_repeat_movement_but_not_creation() {
     let mut state = state();
     press(&mut state, PREFIX);
     for (combo, repeats) in [
@@ -184,7 +186,7 @@ fn command_mode_held_keys_repeat_movement_but_not_creation() {
 }
 
 #[test]
-fn command_mode_confirms_a_close_once_another_key_was_used() {
+fn control_mode_confirms_a_close_once_another_key_was_used() {
     // The first key after the prefix is deliberate.
     for (combo, tab) in [(ch('x'), false), (ch('&'), true)] {
         let mut state = state();
@@ -233,7 +235,7 @@ fn command_mode_confirms_a_close_once_another_key_was_used() {
 }
 
 #[test]
-fn command_mode_survives_prompts_and_the_palette() {
+fn control_mode_survives_prompts_and_the_palette() {
     let mut state = state();
     press(&mut state, PREFIX);
     for combo in [ch('p'), ch('n'), ch('?'), ch('g')] {
@@ -251,7 +253,7 @@ fn command_mode_survives_prompts_and_the_palette() {
 }
 
 #[test]
-fn command_mode_ends_when_another_mode_or_the_mouse_takes_over() {
+fn control_mode_ends_when_another_mode_or_the_mouse_takes_over() {
     // Resize mode has its own keys and returns to typing.
     let mut resize = state();
     press(&mut resize, PREFIX);
@@ -280,7 +282,7 @@ fn command_mode_ends_when_another_mode_or_the_mouse_takes_over() {
 }
 
 #[test]
-fn command_mode_paste_returns_to_typing_and_reaches_the_pane() {
+fn control_mode_paste_returns_to_typing_and_reaches_the_pane() {
     let mut state = state();
     press(&mut state, PREFIX);
     let paste = state.handle_raw_events(vec![RawInputEvent::Paste("exit".into())]);
@@ -297,7 +299,7 @@ fn command_mode_paste_returns_to_typing_and_reaches_the_pane() {
 }
 
 #[test]
-fn command_mode_keeps_copy_mode_underneath() {
+fn control_mode_keeps_copy_mode_underneath() {
     let mut state = state();
     press(&mut state, PREFIX);
     press(&mut state, ch('v'));
@@ -314,7 +316,7 @@ fn command_mode_keeps_copy_mode_underneath() {
 }
 
 #[test]
-fn command_mode_turns_the_hostname_red_and_the_tabs_follow_its_width() {
+fn control_mode_turns_the_hostname_red_and_the_tabs_follow_its_width() {
     let mut state = state();
     let bar = state.layout(120, 30).tab_bar;
     let row = |frame: &FrameData| frame_rows(frame)[usize::from(bar.y)].clone();
@@ -327,33 +329,33 @@ fn command_mode_turns_the_hostname_red_and_the_tabs_follow_its_width() {
     };
     let host = state.active_session().to_owned();
     assert_eq!(first_tab(&state), pill(&state, &host), "no gap");
-    assert!(!row(&typing).contains("Command Mode"));
+    assert!(!row(&typing).contains("CTRL"));
 
     press(&mut state, PREFIX);
     let frame = state.compose(120, 30).unwrap().frame;
-    assert!(row(&frame).contains("Command Mode"), "{:?}", row(&frame));
+    assert!(row(&frame).contains("CTRL"), "{:?}", row(&frame));
     assert!(!row(&frame).contains("PREFIX"), "one indicator is enough");
-    assert_eq!(first_tab(&state), pill(&state, "Command Mode"));
-    let (x, y) = cell_symbol_position(&frame, bar, "Command Mode");
+    assert_eq!(first_tab(&state), pill(&state, "CTRL"));
+    let (x, y) = cell_symbol_position(&frame, bar, "CTRL");
     let red = state.config.palette.red;
     assert_eq!(frame.to_ratatui_buffer().unwrap()[(x, y)].bg, red);
 
     press(&mut state, ch('l'));
     let frame = state.compose(120, 30).unwrap().frame;
-    assert!(row(&frame).contains("Command Mode"), "it stays");
+    assert!(row(&frame).contains("CTRL"), "it stays");
     press(&mut state, ESC);
     assert_eq!(row(&state.compose(120, 30).unwrap().frame), row(&typing));
 }
 
 #[test]
-fn command_mode_tab_click_selects_the_clicked_tab_as_the_row_moves() {
+fn control_mode_tab_click_selects_the_clicked_tab_as_the_row_moves() {
     let mut state = state();
     press(&mut state, PREFIX);
     state.compose(120, 30).unwrap();
     let (rect, id) = state.hits.tabs[1].clone();
     click(&mut state, rect.x, rect.y);
     assert_eq!(state.mode, ClientShellMode::Terminal);
-    // Leaving command mode moves the tabs before the button is released.
+    // Leaving control mode moves the tabs before the button is released.
     state.compose(120, 30).unwrap();
     assert_ne!(state.hits.tabs[1].0, rect);
     let released = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
@@ -369,34 +371,34 @@ fn command_mode_tab_click_selects_the_clicked_tab_as_the_row_moves() {
 }
 
 #[test]
-fn command_mode_without_a_hostname_pill_draws_the_mode_bar() {
+fn control_mode_without_a_hostname_pill_draws_the_mode_bar() {
     let mut config = shipped();
     config.apollo.ui.tab_bar_left.clear();
     let mut state = state_with(&config);
     press(&mut state, PREFIX);
     let frame = state.compose(120, 30).unwrap().frame;
     let text = frame_rows(&frame).join("\n");
-    assert!(text.contains(" Command Mode "), "{text}");
+    assert!(text.contains(" CTRL "), "{text}");
     assert!(text.contains("send prefix"));
     press(&mut state, ch('u'));
     let frame = state.compose(120, 30).unwrap().frame;
     let text = frame_rows(&frame).join("\n");
-    assert!(text.contains(" Command Mode ") && !text.contains("send prefix"));
+    assert!(text.contains(" CTRL ") && !text.contains("send prefix"));
 }
 
 #[test]
-fn command_mode_is_named_in_full_at_every_width() {
+fn control_mode_is_named_in_full_at_every_width() {
     let mut state = state();
     press(&mut state, PREFIX);
     for cols in 24..=200 {
         let frame = state.compose(cols, 24).unwrap().frame;
         let text = frame_rows(&frame).join("\n");
-        assert!(text.contains("Command Mode"), "{cols} columns: {text}");
+        assert!(text.contains("CTRL"), "{cols} columns: {text}");
     }
 }
 
 #[test]
-fn command_mode_keeps_partial_redraws_while_the_pill_shows_it() {
+fn control_mode_keeps_partial_redraws_while_the_pill_shows_it() {
     for pill in [true, false] {
         let mut config = shipped();
         if !pill {
@@ -443,7 +445,7 @@ fn command_mode_keeps_partial_redraws_while_the_pill_shows_it() {
 }
 
 #[test]
-fn command_mode_ends_when_a_popup_command_starts() {
+fn control_mode_ends_when_a_popup_command_starts() {
     let config = format!(
         "{DOT_CONFIGS_APOLLO}\n[[keys.command]]\nkey = 'prefix+t'\ntype = 'popup'\ncommand = 'popup'\n"
     );
@@ -467,7 +469,7 @@ fn command_mode_ends_when_a_popup_command_starts() {
     };
     assert!(state.popup_pending);
     assert_eq!(state.mode, ClientShellMode::Terminal);
-    // A popup that never opens leaves the shell typing, not in command mode.
+    // A popup that never opens leaves the shell typing, not in control mode.
     state.handle_endpoint_result(
         "boot-1",
         &request.id,
@@ -481,7 +483,7 @@ fn command_mode_ends_when_a_popup_command_starts() {
 }
 
 #[test]
-fn command_mode_palette_still_reports_a_command_that_did_nothing() {
+fn control_mode_palette_still_reports_a_command_that_did_nothing() {
     let mut state = state();
     // Copy mode needs scroll metrics, so it cannot start on this surface.
     state.set_endpoint_snapshot_for_generation(
@@ -509,7 +511,7 @@ fn command_mode_palette_still_reports_a_command_that_did_nothing() {
 }
 
 #[test]
-fn command_mode_lasts_while_a_workspace_selection_is_pending() {
+fn control_mode_lasts_while_a_workspace_selection_is_pending() {
     let mut state = state();
     press(&mut state, PREFIX);
     state.set_launch_workspace("not-here-yet".into());

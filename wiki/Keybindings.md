@@ -24,22 +24,22 @@ Press `prefix+Up` for the previous agent or terminal and `prefix+Down` for the n
 
 Press `prefix+Alt+Down` or `prefix+Alt+Up` to preview another agent in the index without redirecting typing. Press `prefix+w` to select a tree row. `Up` and `Down` preview without changing server focus. `Left` folds a branch and `Right` expands it; `h` and `l` keep their pane-focus bindings. `>` and the selection highlight mark the preview while the active row uses its focus highlight. Press `Enter` after the preview is drawn to focus that workspace or agent. Inside the tree selector, bare `r` renames the selected workspace on the active machine without switching focus. Outside the selector, the default `prefix+r` reloads the config, and `prefix+Shift+R` opens pane resize mode. Workspace commands such as `W` (rename), `D` (close), and `Shift+N` (new workspace) use that displayed workspace, including through confirmation. On a verified Local connection, `r` on an agent renames that agent without focusing its pane. Switch machines before acting on a workspace on another machine. Pane commands require the focused context. If a selected row disappears, use `Up` or `Down` to choose a nearby row and wait for its highlight before pressing `Enter`. `Esc` or the prefix cancels. On a small screen or with a compact or hidden sidebar, selection is temporary and does not change your sidebar preference.
 
-## Command mode
+## Control mode
 
-Press the prefix to enter command mode. The hostname at the left of the tab bar turns red and reads `Command Mode`. Every key is now a command, and you stay in command mode until you press `Esc`. For example, press `ctrl+q`, then `Shift+Left` several times to narrow the sidebar, then `Esc` to type again.
+Press the prefix to enter control mode. The hostname at the left of the tab bar turns red and reads `CTRL`, short for control. Every key is now a command, and you stay in control mode until you press `Esc`. For example, press `ctrl+q`, then `Shift+Left` several times to narrow the sidebar, then `Esc` to type again.
 
-`prefix+x` in these pages means: press the prefix, then `x`. In command mode, `x` alone is enough.
+`prefix+x` in these pages means: press the prefix, then `x`. In control mode, `x` alone is enough.
 
-- Every command keeps command mode on, including splits, new tabs and closes. Press `Esc` before you type in a new pane.
+- Every command keeps control mode on, including splits, new tabs and closes. Press `Esc` before you type in a new pane.
 - A key without a command does nothing.
-- Prompts, menus and the command palette return to command mode when they close.
-- Copy mode, resize mode and the workspace tree have their own keys. Leaving resize mode or the tree returns to typing, and so does leaving copy mode. A popup command also returns to typing. If you enter command mode from copy mode, `Esc` goes back to copy mode.
+- Prompts, menus and the command palette return to control mode when they close.
+- Copy mode, resize mode and the workspace tree have their own keys. Leaving resize mode or the tree returns to typing, and so does leaving copy mode. A popup command also returns to typing. If you enter control mode from copy mode, `Esc` goes back to copy mode.
 - A left click or a paste returns to typing. The paste goes to the pane.
-- After a command, pressing the prefix again keeps you in command mode. To send the prefix key itself to a pane, press it twice with no other key between.
+- After a command, pressing the prefix again keeps you in control mode. To send the prefix key itself to a pane, press it twice with no other key between.
 - When the terminal reports held keys, holding a key repeats commands that move, resize or step. It does not repeat commands that create, close, open or toggle.
 - `prefix+x` and `prefix+&` close at once when they are the first key after the prefix. After any other key, Apollo asks first, because the key may be text you meant to type. Set `confirm_close = false` under `[ui]` to turn off all close questions.
 
-If the hostname is not on the tab bar, or there is no room for the full label, a bar on the bottom row shows `Command Mode`.
+If the hostname is not on the tab bar, or there is no room for the full label, a bar on the bottom row shows `CTRL`.
 
 ## Command palette
 
@@ -75,8 +75,8 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Agents | `previous_agent` | `prefix+up` |
 | Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
 | Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
-| Apollo (command mode) | `command_palette` | `prefix+p` |
 | Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
+| Apollo (control mode) | `command_palette` | `prefix+p` |
 | Apollo (copy mode, visible link) | `copy_link` | `o` |
 | Apollo (expanded agent index) | `index_next` | `prefix+alt+down` |
 | Apollo (expanded agent index) | `index_previous` | `prefix+alt+up` |

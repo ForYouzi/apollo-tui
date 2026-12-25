@@ -110,7 +110,7 @@ pub(crate) fn keybind_help_groups(
         (
             "global",
             vec![
-                entry(crate::config::format_prefix_combos(prefixes), "command mode"),
+                entry(crate::config::format_prefix_combos(prefixes), "control mode"),
                 entry(binding_label(&keybinds.help), "keybinds"),
                 entry(binding_label(&keybinds.settings), "settings"),
                 entry(binding_label(&keybinds.detach), "detach"),
@@ -361,6 +361,6 @@ mod tests {
         );
         let global = &groups[0].1;
         assert_eq!(global[0].0, "ctrl+space / ctrl+s");
-        assert_eq!(global[0].1, "command mode");
+        assert_eq!(global[0].1, "control mode");
     }
 }

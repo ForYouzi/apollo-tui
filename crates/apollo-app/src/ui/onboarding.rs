@@ -7,7 +7,7 @@ pub(crate) const ONBOARDING_DESCRIPTION: [&str; 3] = [
     "  click the sidebar to switch workspaces, drag pane",
     "  borders to resize, right-click for context menus.",
 ];
-pub(crate) const ONBOARDING_PREFIX_SUFFIX: &str = " for command mode · ";
+pub(crate) const ONBOARDING_PREFIX_SUFFIX: &str = " for control mode · ";
 pub(crate) const ONBOARDING_HELP_LABEL: &str = "?";
 pub(crate) const ONBOARDING_HELP_SUFFIX: &str = " shows keybinds and settings";
 pub(crate) const ONBOARDING_NEXT: &str =

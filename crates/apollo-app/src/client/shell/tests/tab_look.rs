@@ -1131,7 +1131,7 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
         put("\u{e0bc}", bg, chrome, false);
     };
     if prefix {
-        pill(&mut put, " Command Mode ", chrome, rgb(0xfb4934), true);
+        pill(&mut put, " CTRL ", chrome, rgb(0xfb4934), true);
     } else {
         pill(&mut put, " apollo ", chrome, yellow, true);
     }
@@ -1365,15 +1365,15 @@ fn prefix_pill_full_target_bottom_row() {
     assert_row(&got_row(&frame, 19), &want_row(true));
     assert!(!all_rows(&frame).contains("send prefix"));
     let (off, _) = full_target(false);
-    let wider = ("Command Mode".len() - "apollo".len()) as u16;
+    let narrower = ("apollo".len() - "CTRL".len()) as u16;
     let moved = tab_rects(&off).into_iter().map(|rect| Rect {
-        x: rect.x + wider,
+        x: rect.x - narrower,
         ..rect
     });
     assert_eq!(
         tab_rects(&state),
         moved.collect::<Vec<_>>(),
-        "the tabs follow the wider label"
+        "the tabs follow the shorter label"
     );
 }
 
@@ -1576,7 +1576,7 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
         put("\u{e0bc}", bg, chrome, false);
     };
     let (session, bg) = if prefix {
-        (" Command Mode ", red)
+        (" CTRL ", red)
     } else {
         (" apollo ", yellow)
     };

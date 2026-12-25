@@ -451,7 +451,7 @@ impl ClientShellConfig {
         add(
             "Global",
             crate::config::format_prefix_combos(&self.keybinds.prefix),
-            "command mode".into(),
+            "control mode".into(),
         );
         for spec in crate::input::COMMANDS {
             add(
