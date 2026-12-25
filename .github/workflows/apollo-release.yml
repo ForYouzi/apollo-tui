@@ -250,7 +250,9 @@ jobs:
         env:
           BUNDLE_DIR: .
         run: &verify-pair |
-          python3 -I - <<'PY'
+          python=python3
+          [ "${RUNNER_OS:-}" != Windows ] || python=python  # Windows runners name it python.
+          "$python" -I - <<'PY'
           import os, re, stat, struct, subprocess, sys, zipfile
           from pathlib import Path
 

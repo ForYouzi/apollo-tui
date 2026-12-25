@@ -12,26 +12,23 @@ if ($env:OS -ne 'Windows_NT') { throw 'Use install.sh on macOS and Linux.' }
 if ($BinaryDir -and ($Version -or $FromDir)) { throw 'Use -BinaryDir on its own.' }
 if ($FromDir -and -not $Version) { throw '-FromDir requires -Version.' }
 $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallRoot)
-$scratch = $null
+$repo = 'ForYouzi/apollo-tui'
+$number = '(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}'
+$web = @{ UseBasicParsing = $true; TimeoutSec = 300 }
+function Get-LatestVersion {
+    $release = Invoke-RestMethod @web -Uri "https://api.github.com/repos/$repo/releases/latest"
+    if ($release.draft -or $release.prerelease -or $release.tag_name -cnotmatch "^v($number)$") { throw 'No supported stable Apollo release found.' }
+    return $Matches[1]
+}
 # Downloads, or takes from -FromDir, one release zip; returns the verified pair's directory.
 function Get-ReleasePair([string]$Work) {
-    $repo = 'ForYouzi/apollo-tui'
-    $number = '(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}'
-    $web = @{ UseBasicParsing = $true; TimeoutSec = 300 }
-    # Windows PowerShell may default to older TLS, and its progress bar slows downloads.
+    # The progress bar makes Windows PowerShell downloads much slower.
     $ProgressPreference = 'SilentlyContinue'
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $wanted = $Version
-    if (-not $wanted) {
-        $release = Invoke-RestMethod @web -Uri "https://api.github.com/repos/$repo/releases/latest"
-        if ($release.draft -or $release.prerelease -or $release.tag_name -cnotmatch "^v($number)$") { throw 'No supported stable Apollo release found.' }
-        $wanted = $Matches[1]
-    } elseif ($wanted -cnotmatch "^$number$") { throw '-Version must be a stable numeric triplet, e.g. 0.5.0.' }
-    $archive = "apollo-$wanted-windows-x86_64.zip"
+    $archive = "apollo-$Version-windows-x86_64.zip"
     foreach ($name in 'SHA256SUMS', $archive) {
         $file = Join-Path $Work $name
         if ($FromDir) { Copy-Item -LiteralPath (Join-Path $FromDir $name) -Destination $file } else {
-            Invoke-WebRequest @web -Uri "https://github.com/$repo/releases/download/v$wanted/$name" -OutFile $file
+            Invoke-WebRequest @web -Uri "https://github.com/$repo/releases/download/v$Version/$name" -OutFile $file
         }
     }
     $entry = '^([0-9A-Fa-f]{64}) [ *]' + [regex]::Escape($archive) + '$'
@@ -56,26 +53,6 @@ function Get-ReleasePair([string]$Work) {
     } finally { $open.Dispose() }
     return $pair
 }
-# Piped into PowerShell there is no script directory, so there is no checkout to build.
-if (-not $BinaryDir -and ($Version -or -not $PSScriptRoot)) {
-    if (-not [Environment]::Is64BitOperatingSystem) { throw 'Apollo requires 64-bit Windows.' }
-    $scratch = Join-Path ([IO.Path]::GetTempPath()) ('apollo-download-' + [guid]::NewGuid().ToString('N'))
-    [IO.Directory]::CreateDirectory($scratch) | Out-Null
-    try { $BinaryDir = Get-ReleasePair $scratch } catch { [IO.Directory]::Delete($scratch, $true); throw }
-}
-if (-not $BinaryDir) {
-    if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Cargo.lock') -PathType Leaf)) {
-        throw 'Run install.ps1 from a trusted Apollo source checkout, or supply -Version to download a release or -BinaryDir with a trusted matching build.'
-    }
-    Push-Location -LiteralPath $PSScriptRoot
-    try {
-        $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
-        $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($target)
-        & cargo build --release --locked --features apollo --bin apollo --bin apollo-server --target x86_64-pc-windows-msvc --target-dir $target
-        if ($LASTEXITCODE -ne 0) { throw 'Apollo build failed. Check the Rust MSVC toolchain, Windows SDK and Zig 0.16.0.' }
-        $BinaryDir = Join-Path $target 'x86_64-pc-windows-msvc\release'
-    } finally { Pop-Location }
-}
 # A recently executed image can briefly prevent a directory move or cleanup.
 function Invoke-StageOperation([scriptblock]$Operation) {
     for ($attempt = 0; ; $attempt++) {
@@ -89,12 +66,38 @@ function Invoke-StageOperation([scriptblock]$Operation) {
 }
 
 $roles = @('apollo', 'apollo-server')
-$source = (Resolve-Path -LiteralPath $BinaryDir).ProviderPath
-[IO.Directory]::CreateDirectory($root) | Out-Null
-$stage = Join-Path $root ('.apollo-install-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+$scratch = $null
+$stage = $null
 $verified = $false
 try {
+    # Piped into PowerShell there is no script directory, so there is no checkout to build.
+    if (-not $BinaryDir -and ($Version -or -not $PSScriptRoot)) {
+        if (-not [Environment]::Is64BitOperatingSystem) { throw 'Apollo requires 64-bit Windows.' }
+        # Windows PowerShell may default to older TLS.
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        if (-not $Version) { $Version = Get-LatestVersion }
+        if ($Version -cnotmatch "^$number$") { throw '-Version must be a stable numeric triplet, e.g. 0.5.0.' }
+        $scratch = Join-Path ([IO.Path]::GetTempPath()) ('apollo-download-' + [guid]::NewGuid().ToString('N'))
+        [IO.Directory]::CreateDirectory($scratch) | Out-Null
+        $BinaryDir = Get-ReleasePair $scratch
+    }
+    if (-not $BinaryDir) {
+        if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Cargo.lock') -PathType Leaf)) {
+            throw 'Run install.ps1 from a trusted Apollo source checkout, or supply -Version to download a release or -BinaryDir with a trusted matching build.'
+        }
+        Push-Location -LiteralPath $PSScriptRoot
+        try {
+            $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+            $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($target)
+            & cargo build --release --locked --features apollo --bin apollo --bin apollo-server --target x86_64-pc-windows-msvc --target-dir $target
+            if ($LASTEXITCODE -ne 0) { throw 'Apollo build failed. Check the Rust MSVC toolchain, Windows SDK and Zig 0.16.0.' }
+            $BinaryDir = Join-Path $target 'x86_64-pc-windows-msvc\release'
+        } finally { Pop-Location }
+    }
+    $source = (Resolve-Path -LiteralPath $BinaryDir).ProviderPath
+    [IO.Directory]::CreateDirectory($root) | Out-Null
+    $stage = Join-Path $root ('.apollo-install-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
     $versions = foreach ($role in $roles) {
         $path = Join-Path $stage "$role.exe"
         [IO.File]::Copy((Join-Path $source "$role.exe"), $path, $false)
@@ -122,10 +125,10 @@ try {
     } else { Invoke-StageOperation { [IO.Directory]::Move($stage, $dest) } }
     $verified = $true
 } finally {
-    if ($scratch) {
+    if ($scratch -and [IO.Directory]::Exists($scratch)) {
         try { [IO.Directory]::Delete($scratch, $true) } catch { Write-Warning "Could not remove ${scratch}: $_" -WarningAction Continue }
     }
-    if ([IO.Directory]::Exists($stage)) {
+    if ($stage -and [IO.Directory]::Exists($stage)) {
         try { Invoke-StageOperation { [IO.Directory]::Delete($stage, $true) } } catch {
             # Keep the original verification or move error as the terminating error.
             Write-Warning "Could not remove staging directory ${stage}: $_" -WarningAction Continue
