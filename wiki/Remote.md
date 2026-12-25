@@ -21,4 +21,4 @@
 
 The remote machine runs Apollo. Install the same release there first, with the one-line installer from [Install](Install), so `apollo` and `apollo-server` sit in `~/.local/bin` (or on `PATH`). apollo looks for that `apollo` and uses it; the remote `apollo` starts its own `apollo-server` the same way it does locally.
 
-If no matching Apollo is found, apollo stops with `no matching Apollo <version> on <host> (looked for ...); install it there with: curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh`. It never uploads, downloads or installs anything on the remote machine, and it never replaces a running remote server.
+If no matching Apollo is found, apollo stops with `no matching Apollo <version> on <host> (looked for ...); install it there with: curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh`. For a Windows host it shows the PowerShell command from [Install](Install#install-on-windows) instead. It never uploads, downloads or installs anything on the remote machine, and it never replaces a running remote server.

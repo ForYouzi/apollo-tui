@@ -38,7 +38,15 @@ It downloads the latest Apollo release, verifies `SHA256SUMS`, installs `apollo`
 apollo
 ```
 
-Apollo starts its own `apollo-server` the first time. For a separate session, run `apollo-server --session NAME server`, then `apollo --session NAME` in another terminal. On **Windows x64**, run `.\install.ps1` from a checkout in PowerShell; it builds the pair locally (Rust 1.96.1, Zig 0.16.0, MSVC C++ Build Tools and the Windows SDK). See [Install](https://github.com/ForYouzi/apollo-tui/wiki/Install) for a manual install, upgrading from 0.1.x, and agent hooks.
+On **Windows x64** (Windows 10 October 2018 or newer), run this instead:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
+```
+
+It verifies the download the same way, installs the pair under `%LOCALAPPDATA%\Apollo\releases`, and prints the commands to run it and add it to `PATH`.
+
+Apollo starts its own `apollo-server` the first time. For a separate session, run `apollo-server --session NAME server`, then `apollo --session NAME` in another terminal. See [Install](https://github.com/ForYouzi/apollo-tui/wiki/Install) for a manual install, building on Windows, upgrading from 0.1.x, and agent hooks.
 
 For a manual install, place the zip and `SHA256SUMS` from the same release in a new directory. Run `shasum -a 256 -c SHA256SUMS --ignore-missing` there and check that your zip is listed as `OK` before extracting it.
 

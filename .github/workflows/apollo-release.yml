@@ -127,6 +127,31 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: python3 -I scripts/apollo_release_notes.py
 
+  # Runs beside the builds; both release paths wait for it.
+  gate:
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      # The pusher and any rerun actor must be admins.
+      - name: Require repository admins for publishing and reruns
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq .permission)"
+            if [ "$permission" != "admin" ]; then
+              echo "error: $actor must have repository admin permission to publish" >&2
+              exit 1
+            fi
+          done
+
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
         with:
@@ -160,9 +185,7 @@ jobs:
         id: gate
         run: |
           just lint
-          cargo nextest run --locked
           cargo nextest run --locked --features apollo
-          cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 
   build:
     needs: checks
@@ -172,25 +195,29 @@ jobs:
         include:
           # GitHub's macOS arm64 runners are often not acquired at all
           # ("capacity constraints"), so the arm64 build cross-compiles on
-          # Intel; check both framed identities without executing either file.
+          # Intel. macOS runners are scarce: one job builds both, in the same
+          # order in name and target. Both framed identities are checked
+          # without executing the arm64 files.
           - os: macos-15-intel
-            name: macos-aarch64
-            target: aarch64-apple-darwin
-          - os: macos-15-intel
-            name: macos-x86_64
-            target: x86_64-apple-darwin
+            name: macos-aarch64 macos-x86_64
+            target: aarch64-apple-darwin x86_64-apple-darwin
           - os: ubuntu-latest
             name: linux-x86_64
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             name: linux-aarch64
             target: aarch64-unknown-linux-gnu
+          - os: windows-2022
+            name: windows-x86_64
+            target: x86_64-pc-windows-msvc
+            ext: .exe
     runs-on: ${{ matrix.os }}
     env:
       APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
       VERSION: ${{ needs.checks.outputs.version }}
       PLATFORM: ${{ matrix.name }}
       TARGET: ${{ matrix.target }}
+      EXT: ${{ matrix.ext }}
     steps:
       # The pusher and any rerun actor must be admins.
       - name: Require repository admins for publishing and reruns
@@ -226,12 +253,29 @@ jobs:
       - name: Build
         id: build
         run: |
-          cargo build --release --locked --features apollo --bin apollo --bin apollo-server --target "$TARGET"
-          cp "target/$TARGET/release/apollo" "target/$TARGET/release/apollo-server" .
+          targets=()
+          for target in $TARGET; do targets+=(--target "$target"); done
+          cargo build --release --locked --features apollo --bin apollo --bin apollo-server "${targets[@]}"
 
       - name: Package
         id: package
-        run: zip -j "apollo-$VERSION-$PLATFORM.zip" apollo apollo-server
+        run: |
+          read -ra names <<< "$PLATFORM"
+          read -ra targets <<< "$TARGET"
+          if [ "${#names[@]}" -eq 0 ] || [ "${#names[@]}" -ne "${#targets[@]}" ]; then
+            echo "error: every target needs one platform name" >&2
+            exit 1
+          fi
+          for i in "${!names[@]}"; do
+            zip="$PWD/apollo-$VERSION-${names[i]}.zip"
+            pushd "target/${targets[i]}/release" > /dev/null
+            if [ "$EXT" = .exe ]; then  # The Windows runner has 7z, not zip.
+              7z a -tzip "$zip" apollo.exe apollo-server.exe
+            else
+              zip "$zip" apollo apollo-server
+            fi
+            popd > /dev/null
+          done
 
       # This exact verifier also runs after artifact transport. Never extract
       # or execute downloaded members, or import Python from the artifact dir.
@@ -240,7 +284,9 @@ jobs:
         env:
           BUNDLE_DIR: .
         run: &verify-pair |
-          python3 -I - <<'PY'
+          python=python3
+          [ "${RUNNER_OS:-}" != Windows ] || python=python  # Windows runners name it python.
+          "$python" -I - <<'PY'
           import os, re, stat, struct, subprocess, sys, zipfile
           from pathlib import Path
 
@@ -248,19 +294,23 @@ jobs:
           match = re.fullmatch(r"((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})(?:-dryrun)?", version, re.ASCII)
           if not match or not re.fullmatch(r"[0-9a-f]{40}", sha):
               sys.exit("error: invalid release version or commit")
-          platforms = ("macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64")
-          roles = ["apollo", "apollo-server"]
-          for platform in ([os.environ["PLATFORM"]] if "PLATFORM" in os.environ else platforms):
+          platforms = ("macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64", "windows-x86_64")
+          for platform in (os.environ["PLATFORM"].split(" ") if "PLATFORM" in os.environ else platforms):
               if platform not in platforms:
                   sys.exit("error: unknown release platform")
               path = Path(os.environ.get("BUNDLE_DIR", "dist")) / f"apollo-{version}-{platform}.zip"
+              windows = platform.startswith("windows-")
+              ext = ".exe" if windows else ""
               with zipfile.ZipFile(path) as archive:
-                  if sorted(m.orig_filename for m in archive.infolist()) != roles:
-                      sys.exit(f"error: {path.name} must contain exactly apollo and apollo-server")
+                  if sorted(m.orig_filename for m in archive.infolist()) != sorted(f"{r}{ext}" for r in ("apollo", "apollo-server")):
+                      sys.exit(f"error: {path.name} must contain exactly apollo{ext} and apollo-server{ext}")
                   for member in archive.infolist():
-                      role, mode = member.filename, member.external_attr >> 16
-                      where = f"{path.name}/{role}"
-                      if member.create_system != 3 or not stat.S_ISREG(mode) or not mode & stat.S_IXUSR:
+                      role, mode = member.filename.removesuffix(ext), member.external_attr >> 16
+                      where = f"{path.name}/{member.filename}"
+                      # A Windows zip has DOS attributes: no Unix mode, directory or reparse point.
+                      regular = (member.create_system == 0 and not mode and not member.external_attr & 0x410) if windows else (
+                          member.create_system == 3 and stat.S_ISREG(mode) and mode & stat.S_IXUSR)
+                      if not regular:
                           sys.exit(f"error: {where} is not a regular executable")
                       if member.file_size > 512 * 1024 * 1024:
                           sys.exit(f"error: {where} exceeds the binary scan limit")
@@ -270,6 +320,13 @@ jobs:
                           # Single little-endian 64-bit MH_EXECUTE, not a fat binary.
                           cpu, subtype = (0x100000c, 0) if arm else (0x1000007, 3)
                           arch_ok = len(data) >= 32 and struct.unpack_from("<4I", data) == (0xfeedfacf, cpu, subtype, 2)
+                      elif windows:
+                          # PE32+ for x64: an executable image, not a DLL, for the console.
+                          pe = struct.unpack_from("<I", data, 0x3c)[0] if len(data) >= 0x40 and data[:2] == b"MZ" else len(data)
+                          arch_ok = False
+                          if len(data) >= pe + 94 and data[pe:pe + 4] == b"PE\0\0":
+                              machine, flags, magic = (struct.unpack_from("<H", data, pe + at)[0] for at in (4, 22, 24))
+                              arch_ok = (machine, flags & 0x2002, magic, struct.unpack_from("<H", data, pe + 92)[0]) == (0x8664, 2, 0x20b, 3)
                       else:
                           machine = "ARM aarch64" if arm else "x86-64"
                           kind = subprocess.check_output(["file", "-b", "-"], input=data, env={**os.environ, "LC_ALL": "C"})
@@ -287,25 +344,30 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
-          if [ "$TARGET" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
-            exit 0  # Both cross-built identities were checked inside the zip.
-          fi
           brand="${VERSION%-dryrun}"
-          for role in apollo apollo-server; do
-            "./$role" --version | cmp - <(printf '%s\n' "$role $brand (${GITHUB_SHA:0:12})")
+          ran=0
+          for target in $TARGET; do
+            if [ "$target" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
+              continue  # Both cross-built identities were checked inside the zip.
+            fi
+            for role in apollo apollo-server; do
+              "target/$target/release/$role$EXT" --version | cmp - <(printf '%s\n' "$role $brand (${GITHUB_SHA:0:12})")
+            done
+            ran=1
           done
+          [ "$ran" = 1 ]
 
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: apollo-${{ matrix.name }}
-          path: apollo-${{ needs.checks.outputs.version }}-${{ matrix.name }}.zip
+          path: apollo-${{ needs.checks.outputs.version }}-*.zip
           if-no-files-found: error
 
-  # A dispatch: bundle and check the four zips, read-only, no release.
+  # A dispatch: bundle and check the five zips, read-only, no release.
   # No checkout: it only downloads, checks, sums and re-uploads artifacts.
   dry-run-bundle:
-    needs: [checks, build]
+    needs: [checks, gate, build]
     if: github.event_name == 'workflow_dispatch' && needs.checks.outputs.dry_run == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -341,7 +403,7 @@ jobs:
         working-directory: dist
         run: |
           shopt -s dotglob
-          expected="$(for platform in macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64; do
+          expected="$(for platform in macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64 windows-x86_64; do
             echo "apollo-$VERSION-$platform.zip"
           done | sort)"
           actual="$(printf '%s\n' * | sort)"
@@ -375,7 +437,7 @@ jobs:
 
   # A tag push: the only job that can write, and the only release creator.
   publish:
-    needs: [checks, build]
+    needs: [checks, gate, build]
     if: github.event_name == 'push' && needs.checks.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
     permissions:
@@ -422,7 +484,7 @@ jobs:
         working-directory: dist
         run: |
           shopt -s dotglob
-          expected="$(for platform in macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64; do
+          expected="$(for platform in macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64 windows-x86_64; do
             echo "apollo-$VERSION-$platform.zip"
           done | sort)"
           actual="$(printf '%s\n' * | sort)"
@@ -472,4 +534,5 @@ jobs:
             "apollo-$VERSION-macos-x86_64.zip" \
             "apollo-$VERSION-linux-x86_64.zip" \
             "apollo-$VERSION-linux-aarch64.zip" \
+            "apollo-$VERSION-windows-x86_64.zip" \
             SHA256SUMS

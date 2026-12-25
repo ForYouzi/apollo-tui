@@ -27,7 +27,30 @@ curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.
 
 在源码仓库中也可运行 `sh ./install.sh`。重复安装相同文件不会改动它们；冲突的安装绝不会被覆盖。脚本和 Apollo 都不会启动或停止服务。
 
-在 Windows x64 上，请在可信的 Git 仓库中用 PowerShell 运行 `.\install.ps1`。先安装 x64 MSVC Rust 工具链（仓库固定为 Rust 1.96.1）、带 Windows SDK 的 Visual Studio C++ 生成工具和 Zig 0.16.0。Windows 没有发行包：脚本用 Cargo 编译两个程序，并安装到 `%LOCALAPPDATA%\Apollo\releases`。要跳过编译，使用 `.\install.ps1 -BinaryDir C:\path\to\trusted-build` 并提供匹配的本机程序对。用 `-InstallRoot <directory>` 修改上级目录。
+## 在 Windows 上安装
+
+在 Windows x64（Windows 10 2018 年 10 月版或更新版本）上，用 PowerShell 或命令提示符运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
+```
+
+它选择最新的已发布版本，先校验再解压，把两个程序安装到 `%LOCALAPPDATA%\Apollo\releases\apollo-<version>-<build>`。它会打印启动 Apollo 的命令，以及把它加入当前终端 `PATH` 的那一行。要长期生效，请在 Windows 设置中把该目录加入用户的 `Path`。程序没有代码签名，因此 Windows 可能会显示警告。
+
+要传入选项，请在 PowerShell 中运行：
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 0.5.0
+```
+
+- `-Version <x.y.z>` 选择已发布的版本。Windows 下载从 0.5.0 开始提供。
+- `-InstallRoot <directory>` 修改版本目录的上级目录。
+- `-FromDir <directory>` 使用已下载的 zip 和可信的 `SHA256SUMS`，必须同时指定 `-Version`。
+- `-BinaryDir <directory>` 安装你自己编译的可信且匹配的两个程序。
+
+### 在 Windows 上编译
+
+在可信的 Git 仓库中，用 PowerShell 不带选项运行 `.\install.ps1`，即可编译并安装两个程序。请先安装 x64 MSVC Rust 工具链（仓库固定为 Rust 1.96.1）、带 Windows SDK 的 Visual Studio C++ 生成工具和 Zig 0.16.0。脚本使用 Cargo，安装位置与下载安装相同。
 
 如果编译时出现 `STL1000: Unexpected compiler version, expected Clang 22 or newer`，说明 MSVC 头文件要求的 Clang 版本比 Zig 0.16.0 自带的版本新。请在新的 PowerShell 会话中关闭 libghostty-vt 的 SIMD 支持后再编译。该设置只对当前会话及其子进程生效：
 
@@ -50,8 +73,9 @@ Apollo 0.2.0 不再与 herdr 共用目录。首次启动 `apollo` 时，会把 `
 - `apollo-<version>-macos-x86_64.zip`：Intel 芯片的 Mac
 - `apollo-<version>-linux-x86_64.zip`：x86_64 Linux
 - `apollo-<version>-linux-aarch64.zip`：arm64 Linux
+- `apollo-<version>-windows-x86_64.zip`：x64 Windows，从 0.5.0 开始提供
 
-不提供 Windows 发行包。新版本只使用 `vX.Y.Z` 格式的标签，例如 `v0.2.0`。每段数字只能是零，或以非零数字开头。不要添加其他前缀、预览版后缀或构建元数据。历史版本保留原有标签和下载地址。手动运行工作流只会构建并检查文件，不会发布。
+新版本只使用 `vX.Y.Z` 格式的标签，例如 `v0.2.0`。每段数字只能是零，或以非零数字开头。不要添加其他前缀、预览版后缀或构建元数据。历史版本保留原有标签和下载地址。手动运行工作流只会构建并检查文件，不会发布。
 
 GitHub 发行说明由 CI 自动生成，不作为文件保存在仓库或下载包中。比较起点为第一父提交链上最近发布的 Apollo 稳定版，且该版本须包含匹配的 Apollo 压缩包和校验和文件。上游标签和历史预览版不作为起点。说明列出已合入的 fork PR，以及由这些 PR 处理或归入确切版本里程碑（如 `apollo v0.2.0` 或 `v0.2.0`）且已完成的议题。在 PR 描述中可单独写一行 `Refs #28`，关联本次发布期间已完成的议题。未关闭或标记为不计划的议题不会列为已解决。
 
@@ -69,6 +93,15 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 mkdir apollo-0.2.0 && unzip apollo-0.2.0-macos-aarch64.zip -d apollo-0.2.0
 ./apollo-0.2.0/apollo --version
 ./apollo-0.2.0/apollo-server --version
+```
+
+在 Windows 上，先把哈希值与 `SHA256SUMS` 中对应 zip 的那一行比较，再解压：
+
+```powershell
+(Get-FileHash .\apollo-0.5.0-windows-x86_64.zip).Hash
+Expand-Archive .\apollo-0.5.0-windows-x86_64.zip -DestinationPath apollo-0.5.0
+.\apollo-0.5.0\apollo.exe --version
+.\apollo-0.5.0\apollo-server.exe --version
 ```
 
 zip 顶层恰好包含两个可执行文件。应看到 `apollo 0.2.0 (<commit>)` 和 `apollo-server 0.2.0 (<commit>)`，且提交号相同。把校验过的目录加入 `PATH`；两个文件放在一起，不要混用不同构建。两个程序都不会自我更新。`apollo update` 只打印一行安装命令，不会执行。旧命令 `apollo channel set stable` 和 `apollo channel set preview` 也只打印这行命令，不修改配置，也不重启服务。保留旧目录以便回滚。

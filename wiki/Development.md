@@ -18,13 +18,24 @@ Use the recipes in `justfile`:
 just test
 just lint
 just check
-cargo nextest run --locked --features apollo
 cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 ```
 
-Hosted CI gives the `check` job 45 minutes on Intel macOS and Windows, and 15 minutes on Linux. The budget includes smoke tests and cache uploads. All test and failure gates still apply. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before installing Rust tools.
+These recipes turn on the `apollo` feature. It only adds the Apollo CLI tests, so one run covers the default build too.
 
-The Intel macOS compatibility job downloads the official tmux 3.8a binary into a private runner-temporary directory instead of building Homebrew dependencies. Setup has a five-minute limit. It verifies a pinned SHA-256, accepts only the expected regular binary, and checks its version and terminal output on a private tmux socket before adding it to the job path. Setup failure stops the job; no fallback skips acceptance. An always-run step removes the temporary binary. The job still has 45 minutes for setup, the matching Apollo pair build, CLI tests and isolated local/remote acceptance.
+Each hosted CI run has these build jobs:
+
+| Job | Runner | What it does |
+|---|---|---|
+| `check` | Linux, macOS on Apple silicon, Windows | The full test suite once, the script suites, and the version of both programs. Linux and Windows also lint. |
+| `macos lint` | Linux | Lints the macOS code for Apple silicon and Intel. |
+| `windows installer` | Windows | Tests the installer, with a full release build. |
+
+macOS runners are scarce, so CI uses only one. A CI run does not test on an Intel Mac. The release workflow builds both macOS targets on one Intel runner and runs the Intel pair there.
+
+The `check` job has 45 minutes on macOS and Windows, and 20 minutes on Linux. The budget includes smoke tests and cache uploads. All test and failure gates still apply. After the test suite, the version, installer, acceptance and smoke steps still report when an earlier step failed. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before they build or test.
+
+The macOS `check` job downloads the official tmux 3.8a binary into a private runner-temporary directory instead of building Homebrew dependencies. Setup has a five-minute limit. It verifies a pinned SHA-256, accepts only the expected regular binary, and checks its version and terminal output on a private tmux socket before adding it to the job path. Setup failure stops the job; no fallback skips acceptance. An always-run step removes the temporary binary. The job then runs the isolated local and remote acceptance checks.
 
 On Unix, `just check` includes the Windows cross-check. Use an existing SDK through `LIBGHOSTTY_VT_WINDOWS_LIBC`, or run `just setup-windows-cross` with the license holder’s approval. Do not silently accept licenses or install shared toolchains. A cross-build is not a native runtime test. Run only one heavy Cargo gate per machine, and do not let simultaneous worktrees overwrite the same target binaries.
 
@@ -79,13 +90,13 @@ Apollo uses a virtual Cargo workspace at the repository root with shared metadat
 
 Use only new canonical `vX.Y.Z` tags, for example `v0.2.0`: three decimal numbers without leading zeroes, extra prefixes or suffixes. Confirm [Install](Install) and the release workflow at the candidate commit support this format; otherwise stop. Never retag or alter historical tags, releases, checksums or download links. A workflow dry run is not a release.
 
-Release only a reviewed commit on `origin/master` with all required checks successful on that SHA. Use Apollo’s workflow, never upstream channels. Before release, validate the bundled manifests:
+Release only a reviewed commit on `origin/master` with all required checks successful on that SHA. Use Apollo’s workflow, never upstream channels. The release gate and the builds run side by side; nothing is published until all of them pass. Before release, validate the bundled manifests:
 
 ```sh
 cargo nextest run --locked -E 'test(all_bundled_manifests_parse_and_validate)'
 ```
 
-Verify tag, version and embedded identity of both binaries. Each Unix archive contains exactly `apollo` and `apollo-server` for its platform and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
+Verify tag, version and embedded identity of both binaries. Each archive contains exactly `apollo` and `apollo-server` for its platform (`apollo.exe` and `apollo-server.exe` on Windows) and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
 
 ## Cleanup
 

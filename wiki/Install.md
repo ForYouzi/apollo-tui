@@ -27,7 +27,30 @@ Pass options after `-s --`, for example `curl -fsSL … | sh -s -- --version 0.2
 
 The same script runs from a checkout as `sh ./install.sh`. Reinstalling identical files leaves them untouched; a conflicting installation is never overwritten. Neither the script nor Apollo starts or stops a service.
 
-On Windows x64, run `.\install.ps1` in PowerShell from a trusted Git checkout. Install the x64 MSVC Rust toolchain (the repository pins Rust 1.96.1), Visual Studio C++ Build Tools with the Windows SDK, and Zig 0.16.0 first. There is no Windows release archive: the script builds both executables with Cargo and installs them under `%LOCALAPPDATA%\Apollo\releases`. To skip compilation, use `.\install.ps1 -BinaryDir C:\path\to\trusted-build` with a matching local pair. Use `-InstallRoot <directory>` to change the parent.
+## Install on Windows
+
+On Windows x64 (Windows 10 October 2018 or newer), run this in PowerShell or Command Prompt:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
+```
+
+It selects the latest published release, verifies the checksum before extraction, and installs both programs under `%LOCALAPPDATA%\Apollo\releases\apollo-<version>-<build>`. It prints the command to start Apollo and a line that adds it to `PATH` for the current shell. To keep it on `PATH`, add that directory to your user `Path` in Windows Settings. The programs are not code-signed, so Windows may show a warning.
+
+To pass options, run this in PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 0.5.0
+```
+
+- `-Version <x.y.z>` selects a published version. Windows downloads start with 0.5.0.
+- `-InstallRoot <directory>` changes the parent of the versioned directory.
+- `-FromDir <directory>` uses an already downloaded zip and its trusted `SHA256SUMS`; it requires `-Version`.
+- `-BinaryDir <directory>` installs a trusted matching pair that you built.
+
+### Build on Windows
+
+From a trusted Git checkout, run `.\install.ps1` without options in PowerShell to build and install the pair. Install the x64 MSVC Rust toolchain (the repository pins Rust 1.96.1), Visual Studio C++ Build Tools with the Windows SDK, and Zig 0.16.0 first. The script uses Cargo and installs to the same place as a download.
 
 If the build fails with `STL1000: Unexpected compiler version, expected Clang 22 or newer`, the MSVC headers require a newer Clang than Zig 0.16.0 provides. In a new PowerShell session, build without libghostty-vt SIMD support. The setting applies only to that session and its child processes:
 
@@ -50,8 +73,9 @@ Download `SHA256SUMS` and one zip from the same [GitHub release](https://github.
 - `apollo-<version>-macos-x86_64.zip` for Intel Macs
 - `apollo-<version>-linux-x86_64.zip` for x86_64 Linux
 - `apollo-<version>-linux-aarch64.zip` for arm64 Linux
+- `apollo-<version>-windows-x86_64.zip` for x64 Windows, from 0.5.0
 
-There is no Windows release zip. New Apollo releases use only `vX.Y.Z`, for example `v0.2.0`. Each number is zero or starts with a nonzero digit. Do not add a prefix, a preview suffix or build metadata. Historical releases keep their original tags and download URLs. A manual workflow run only builds and checks the files; it does not publish.
+New Apollo releases use only `vX.Y.Z`, for example `v0.2.0`. Each number is zero or starts with a nonzero digit. Do not add a prefix, a preview suffix or build metadata. Historical releases keep their original tags and download URLs. A manual workflow run only builds and checks the files; it does not publish.
 
 CI generates the GitHub Release description; there is no release-notes file in the repository or downloads. The comparison starts at the nearest published Apollo stable release on the first-parent history with matching Apollo archives and checksums. Upstream tags and historical previews do not set the boundary. The description links merged fork PRs and completed issues attributed to those PRs or to the exact version milestone (for example, `apollo v0.2.0` or `v0.2.0`). In a PR description, use a line such as `Refs #28` for a completed issue in this release window. Open and not-planned issues are not listed as resolved.
 
@@ -69,6 +93,15 @@ Continue only if the command succeeds and the zip you chose is listed as `OK`. U
 mkdir apollo-0.2.0 && unzip apollo-0.2.0-macos-aarch64.zip -d apollo-0.2.0
 ./apollo-0.2.0/apollo --version
 ./apollo-0.2.0/apollo-server --version
+```
+
+On Windows, compare the hash with the line for your zip in `SHA256SUMS`, then extract it:
+
+```powershell
+(Get-FileHash .\apollo-0.5.0-windows-x86_64.zip).Hash
+Expand-Archive .\apollo-0.5.0-windows-x86_64.zip -DestinationPath apollo-0.5.0
+.\apollo-0.5.0\apollo.exe --version
+.\apollo-0.5.0\apollo-server.exe --version
 ```
 
 The zip contains exactly two top-level executables. Expect `apollo 0.2.0 (<commit>)` and `apollo-server 0.2.0 (<commit>)` with the same commit. Put the verified directory on `PATH`; keep the files together and do not mix builds. Neither program updates itself. `apollo update` prints the one-line installer without running it. The legacy `apollo channel set stable` and `apollo channel set preview` commands print the same installer and do not change the config or restart the server. Keep the old directory for rollback.

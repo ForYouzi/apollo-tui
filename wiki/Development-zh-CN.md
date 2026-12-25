@@ -18,13 +18,24 @@ AI 智能体与人类贡献者使用同一套流程。先查找已有议题，�
 just test
 just lint
 just check
-cargo nextest run --locked --features apollo
 cargo build --release --locked --features apollo --bin apollo --bin apollo-server
 ```
 
-托管 CI 中，`check` 任务在 Intel macOS 和 Windows 上限时 45 分钟，在 Linux 上限时 15 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。两个 Windows 任务都会安装固定版本 `6.0.0.20250209` 的 Chocolatey `unzip`，并在安装 Rust 工具前通过 Bash 验证它。
+这些命令会启用 `apollo` 特性。它只增加 Apollo CLI 测试，因此运行一次也覆盖默认构建。
 
-Intel macOS 兼容性任务将官方 tmux 3.8a 二进制文件下载到私有的运行器临时目录，不再构建 Homebrew 依赖。安装步骤限时五分钟。它先核对固定 SHA-256，只接受预期的普通二进制文件，再通过私有 tmux socket 检查版本和终端输出，之后才加入任务路径。安装失败会使任务失败，不会通过后备路径跳过验收。始终运行的清理步骤会删除临时二进制文件。任务总预算仍为 45 分钟，包含安装、匹配的 Apollo 可执行文件对构建、CLI 测试及独立的本地和远程验收。
+每次托管 CI 运行包含以下构建任务：
+
+| 任务 | 运行器 | 内容 |
+|---|---|---|
+| `check` | Linux、Apple 芯片的 macOS、Windows | 完整测试套件一次、脚本测试，以及两个程序的版本检查。Linux 和 Windows 还会运行代码检查。 |
+| `macos lint` | Linux | 针对 Apple 芯片和 Intel 检查 macOS 代码。 |
+| `windows installer` | Windows | 测试安装脚本，包含一次完整的发布构建。 |
+
+macOS 运行器数量有限，因此 CI 只使用一个。CI 不在 Intel Mac 上运行测试。发布工作流在一个 Intel 运行器上构建两个 macOS 目标，并在其上运行 Intel 版本的两个程序。
+
+`check` 任务在 macOS 和 Windows 上限时 45 分钟，在 Linux 上限时 20 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。测试套件之后，即使前面的步骤失败，版本、安装脚本、验收和冒烟步骤仍会报告结果。两个 Windows 任务都会安装固定版本 `6.0.0.20250209` 的 Chocolatey `unzip`，并在构建或测试前通过 Bash 验证它。
+
+macOS 上的 `check` 任务将官方 tmux 3.8a 二进制文件下载到私有的运行器临时目录，不再构建 Homebrew 依赖。安装步骤限时五分钟。它先核对固定 SHA-256，只接受预期的普通二进制文件，再通过私有 tmux socket 检查版本和终端输出，之后才加入任务路径。安装失败会使任务失败，不会通过后备路径跳过验收。始终运行的清理步骤会删除临时二进制文件。之后该任务运行独立的本地和远程验收。
 
 在 Unix 上，`just check` 包含 Windows 交叉检查。通过 `LIBGHOSTTY_VT_WINDOWS_LIBC` 使用已有 SDK，或在许可证持有人同意后运行 `just setup-windows-cross`。不得擅自接受许可证或安装共享工具链。交叉编译不能代替原生运行测试。每台机器同时只运行一个大型 Cargo 检查，并避免并行工作树覆盖相同的目标二进制文件。
 
@@ -79,13 +90,13 @@ Apollo 在仓库根目录使用虚拟 Cargo 工作区，在 `Cargo.toml` 中统�
 
 新标签只能使用规范的 `vX.Y.Z`，例如 `v0.2.0`：三段十进制数字，无前导零、额外前缀或后缀。确认候选提交的[安装](Install-zh-CN)文档和发布工作流支持该格式，否则停止。不得重新指向标签，也不得更改历史标签、发行版本、校验和或下载地址。工作流试运行不是发布。
 
-仅发布 `origin/master` 上已审查且该 SHA 所有必需检查成功的提交。使用 Apollo 工作流，不使用上游渠道。发布前验证内置清单：
+仅发布 `origin/master` 上已审查且该 SHA 所有必需检查成功的提交。使用 Apollo 工作流，不使用上游渠道。发布门禁与各平台构建并行运行；全部通过后才会发布。发布前验证内置清单：
 
 ```sh
 cargo nextest run --locked -E 'test(all_bundled_manifests_parse_and_validate)'
 ```
 
-验证两个二进制文件的标签、版本和内嵌身份。每个 Unix 压缩包恰好包含对应平台的 `apollo` 和 `apollo-server`，并列在 `SHA256SUMS` 中。CI 生成发行说明；不要另行跟踪或上传发行说明文件。验证 GitHub Release 和附件后，才能报告已发布。
+验证两个二进制文件的标签、版本和内嵌身份。每个压缩包恰好包含对应平台的 `apollo` 和 `apollo-server`（Windows 上为 `apollo.exe` 和 `apollo-server.exe`），并列在 `SHA256SUMS` 中。CI 生成发行说明；不要另行跟踪或上传发行说明文件。验证 GitHub Release 和附件后，才能报告已发布。
 
 ## 清理
 

@@ -34,6 +34,8 @@ Invoke-CargoWithZigCacheRecovery @(
     "clippy",
     "--all-targets",
     "--locked",
+    "--features",
+    "apollo",
     "--",
     "-D",
     "warnings"
@@ -44,4 +46,4 @@ if ($Mode -eq "lint") {
 }
 
 Invoke-Checked just @("test")
-Invoke-Checked cargo @("build", "--locked")
+Invoke-Checked cargo @("build", "--locked", "--features", "apollo")

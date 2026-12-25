@@ -692,7 +692,14 @@ fn main() -> io::Result<()> {
 
     // Subcommands and flags (no TUI, no logging needed)
     if args.get(1).map(|s| s.as_str()) == Some("remote-client-bridge") {
-        return remote::run_remote_client_bridge(&args[2..]);
+        return match remote::run_remote_client_bridge(&args[2..]) {
+            // Print the install command as is; a returned error would escape its quotes.
+            Err(err) if brand::is_no_server(&err) => {
+                eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
+                std::process::exit(1);
+            }
+            result => result,
+        };
     }
 
     if args.get(1).map(|s| s.as_str()) == Some("server") {

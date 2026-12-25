@@ -28,7 +28,7 @@ Before remote writes, verify origin’s fetch/push URLs, `gh auth status`, the t
 
 ## Verify and protect
 
-Use `justfile`: `just test`, `just lint`, `just check`. For visible changes also run Apollo-feature tests and build the pair with `cargo build --release --locked --features apollo --bin apollo --bin apollo-server`. Record host, commit, results and checks not run. Cross-builds are not native runtime tests. Run only one heavy Cargo gate per machine; never silently install shared toolchains or accept SDK licenses.
+Use `justfile`: `just test`, `just lint`, `just check`. They include the Apollo-feature tests. For visible changes also build the pair with `cargo build --release --locked --features apollo --bin apollo --bin apollo-server`. Record host, commit, results and checks not run. Cross-builds are not native runtime tests. Run only one heavy Cargo gate per machine; never silently install shared toolchains or accept SDK licenses.
 
 Follow the [Development contracts](wiki/Development.md) for state/runtime separation, immutable generation-1 protocols, agent identity, hot-path measurements and vendor changes. Use `scripts/apollo-env.sh` for isolated acceptance tests. Never alter the operator’s config, sockets, SSH files, tmux server or launchd jobs.
 

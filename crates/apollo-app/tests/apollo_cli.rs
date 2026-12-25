@@ -88,7 +88,12 @@ fn empty_path(root: &Path) -> PathBuf {
     dir
 }
 
-const NO_SERVER: &str = "apollo-server was not found next to apollo; reinstall Apollo with: curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh";
+#[cfg(not(windows))]
+const INSTALL: &str =
+    "curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh";
+#[cfg(windows)]
+const INSTALL: &str = "powershell -ExecutionPolicy Bypass -c \"irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex\"";
+const NO_SERVER: &str = "apollo-server was not found next to apollo; reinstall Apollo with: ";
 
 /// Autostart (here through the remote bridge, which needs no terminal) runs
 /// the sibling `apollo-server`; with no sibling there, apollo fails and never
@@ -109,7 +114,10 @@ fn apollo_autostart_without_apollo_on_path_fails() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(stderr.contains(NO_SERVER), "{stderr}");
+    assert!(
+        stderr.contains(&format!("{NO_SERVER}{INSTALL}")),
+        "{stderr}"
+    );
     assert!(
         !root.join("config/apollo/apollo-client.sock").exists()
             && !root.join("config/apollo-dev/apollo-client.sock").exists(),
@@ -468,7 +476,7 @@ fn apollo_update_and_channel_set_only_print_a_notice() {
         assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh\n",
+            format!("{INSTALL}\n"),
             "{args:?}"
         );
         assert_eq!(sha256_of(&config), before_sha, "{args:?} changed config");
@@ -664,7 +672,7 @@ fn saved_machine_resolver_refusal(invalid_sibling: bool) {
             "{text}"
         );
     } else {
-        assert!(text.contains(NO_SERVER), "{text}");
+        assert!(text.contains(&format!("{NO_SERVER}{INSTALL}")), "{text}");
     }
     assert!(!ran, "neither sibling nor PATH apollo may run");
 }

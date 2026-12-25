@@ -272,6 +272,102 @@ try {
             self.assertIn('do not match', mismatched.stderr)
             self.assertEqual((target / 'apollo.exe').read_bytes(), b'preserve me')
 
+    def test_release_zip_is_verified_before_install(self):
+        source = Path(os.environ['APOLLO_TEST_BIN_DIR']).resolve()
+        pair = {name: (source / name).read_bytes() for name in ('apollo.exe', 'apollo-server.exe')}
+        # The scriptblock form has no $PSScriptRoot, like `irm ... | iex`.
+        piped = '& ([scriptblock]::Create((Get-Content -Raw -LiteralPath $env:INSTALLER))) -Version $env:VERSION -FromDir $env:FROM -InstallRoot $env:DEST'
+        for fault in (None, 'checksum', 'missing entry', 'duplicate digest', 'extra', 'nested', 'version'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                version = '99.0.0' if fault == 'version' else VERSION
+                root, dest, temp = Path(tmp) / 'from', Path(tmp) / 'installed pairs', Path(tmp) / 'temp'
+                root.mkdir(), temp.mkdir()
+                archive = root / f'apollo-{version}-windows-x86_64.zip'
+                with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+                    for name, data in pair.items():
+                        z.writestr(('sub/' if fault == 'nested' else '') + name, data)
+                    if fault == 'extra':
+                        z.writestr('../escaped', b'bad')
+                line = hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n'
+                if fault == 'checksum':
+                    line = '0' * 64 + line[64:]
+                (root / 'SHA256SUMS').write_text({'missing entry': '', 'duplicate digest': line * 2}.get(fault, line))
+                for _ in range(2):  # Installing the same release again changes nothing.
+                    result = subprocess.run(
+                        ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', piped],
+                        env=dict(os.environ, INSTALLER=str(ROOT / 'install.ps1'), VERSION=version, FROM=str(root),
+                                 DEST=str(dest), TEMP=str(temp), TMP=str(temp)),
+                        capture_output=True, text=True, timeout=120,
+                    )
+                    self.assertEqual(list(temp.iterdir()), [], 'the download directory is removed')
+                    if fault:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(dest.exists() and list(dest.iterdir()))
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        target, = dest.iterdir()
+                        self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, pair)
+                self.assertFalse((Path(tmp) / 'escaped').exists())
+
+    def test_latest_release_is_checked_and_downloads_never_stay(self):
+        source = Path(os.environ['APOLLO_TEST_BIN_DIR']).resolve()
+        # Stand-ins for the network: the latest tag, and the files of that release.
+        piped = r'''
+$ErrorActionPreference = 'Stop'
+function Invoke-RestMethod { param([switch]$UseBasicParsing, $TimeoutSec, $Uri)
+    if ($Uri -ne 'https://api.github.com/repos/ForYouzi/apollo-tui/releases/latest') { throw "unexpected $Uri" }
+    [pscustomobject]@{ draft = $false; prerelease = $false; tag_name = $env:TAG }
+}
+function Invoke-WebRequest { param([switch]$UseBasicParsing, $TimeoutSec, $Uri, $OutFile)
+    $base = "https://github.com/ForYouzi/apollo-tui/releases/download/$env:TAG/"
+    if (-not $Uri.StartsWith($base)) { throw "unexpected $Uri" }
+    Copy-Item -LiteralPath (Join-Path $env:FROM $Uri.Substring($base.Length)) -Destination $OutFile
+}
+& ([scriptblock]::Create((Get-Content -Raw -LiteralPath $env:INSTALLER))) -InstallRoot $env:DEST
+'''
+        for case, tag in (('good', f'v{VERSION}'), ('other version', 'v99.0.0'), ('bad tag', 'v1.2'), ('blocked root', f'v{VERSION}')):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root, dest, temp = Path(tmp) / 'from', Path(tmp) / 'installed', Path(tmp) / 'temp'
+                root.mkdir(), temp.mkdir()
+                if case == 'blocked root':
+                    dest.write_text('a file, not a directory')
+                archive = root / f'apollo-{tag[1:]}-windows-x86_64.zip'
+                with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+                    for name in ('apollo.exe', 'apollo-server.exe'):
+                        z.write(source / name, name)
+                (root / 'SHA256SUMS').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
+                result = subprocess.run(
+                    ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', piped],
+                    env=dict(os.environ, INSTALLER=str(ROOT / 'install.ps1'), TAG=tag, FROM=str(root),
+                             DEST=str(dest), TEMP=str(temp), TMP=str(temp)),
+                    capture_output=True, text=True, timeout=120,
+                )
+                self.assertEqual(list(temp.iterdir()), [], 'the download directory is removed')
+                if case == 'good':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    installed, = dest.iterdir()
+                    self.assertTrue(installed.name.startswith(f'apollo-{VERSION}-'))
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn('unexpected', result.stderr)
+                    self.assertFalse(dest.is_dir() and list(dest.iterdir()))
+                if case == 'other version':
+                    self.assertIn('not99.0.0', ''.join(result.stderr.split()))
+
+    def test_piped_script_parses_and_rejects_bad_options(self):
+        def run(command, **env):
+            return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
+                                  env=dict(os.environ, INSTALLER=str(ROOT / 'install.ps1'), **env),
+                                  capture_output=True, text=True, timeout=60)
+        # `iex` must accept the param block; stop at the first check, before any download.
+        piped = run('Get-Content -Raw -LiteralPath $env:INSTALLER | iex', OS='other')
+        self.assertNotEqual(piped.returncode, 0)
+        self.assertIn('Use install.sh', piped.stderr)
+        for options in ('-Version 1.2', '-Version v0.5.0', '-FromDir .', '-BinaryDir . -Version 0.5.0'):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as dest:
+                self.assertNotEqual(run(f'& $env:INSTALLER {options} -InstallRoot $env:DEST', DEST=dest).returncode, 0)
+                self.assertEqual(os.listdir(dest), [])
+
     def test_default_build_from_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / 'local build'
