@@ -378,7 +378,12 @@ impl ClientShellState {
             self.last_tab_bar_width = Some(layout.tab_bar.width);
             self.reveal_focused_tab = true;
         }
-        let status_widths = render::tab_bar_status_widths(snapshot, &self.config, &session);
+        let status_widths = render::tab_bar_status_widths(
+            snapshot,
+            &self.config,
+            &session,
+            self.mode == ClientShellMode::Prefix,
+        );
         if self.last_tab_bar_status_widths != Some(status_widths) {
             self.last_tab_bar_status_widths = Some(status_widths);
             self.reveal_focused_tab = true;

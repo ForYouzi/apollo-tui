@@ -314,19 +314,26 @@ fn command_mode_keeps_copy_mode_underneath() {
 }
 
 #[test]
-fn command_mode_turns_the_hostname_red_without_moving_tabs() {
+fn command_mode_turns_the_hostname_red_and_the_tabs_follow_its_width() {
     let mut state = state();
     let bar = state.layout(120, 30).tab_bar;
     let row = |frame: &FrameData| frame_rows(frame)[usize::from(bar.y)].clone();
     let typing = state.compose(120, 30).unwrap().frame;
-    let tabs = state.hits.tabs.clone();
+    let first_tab = |state: &ClientShellState| state.hits.tabs[0].0.x;
+    let pill = |state: &ClientShellState, text: &str| {
+        let caps = state.config.tab_look.cap_widths();
+        // One space of padding on each side, then one cell before the tabs.
+        caps.0 + caps.1 + text.chars().count() as u16 + 3
+    };
+    let host = state.active_session().to_owned();
+    assert_eq!(first_tab(&state), pill(&state, &host), "no gap");
     assert!(!row(&typing).contains("Command Mode"));
 
     press(&mut state, PREFIX);
     let frame = state.compose(120, 30).unwrap().frame;
     assert!(row(&frame).contains("Command Mode"), "{:?}", row(&frame));
     assert!(!row(&frame).contains("PREFIX"), "one indicator is enough");
-    assert_eq!(state.hits.tabs, tabs);
+    assert_eq!(first_tab(&state), pill(&state, "Command Mode"));
     let (x, y) = cell_symbol_position(&frame, bar, "Command Mode");
     let red = state.config.palette.red;
     assert_eq!(frame.to_ratatui_buffer().unwrap()[(x, y)].bg, red);
@@ -336,6 +343,29 @@ fn command_mode_turns_the_hostname_red_without_moving_tabs() {
     assert!(row(&frame).contains("Command Mode"), "it stays");
     press(&mut state, ESC);
     assert_eq!(row(&state.compose(120, 30).unwrap().frame), row(&typing));
+}
+
+#[test]
+fn command_mode_tab_click_selects_the_clicked_tab_as_the_row_moves() {
+    let mut state = state();
+    press(&mut state, PREFIX);
+    state.compose(120, 30).unwrap();
+    let (rect, id) = state.hits.tabs[1].clone();
+    click(&mut state, rect.x, rect.y);
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    // Leaving command mode moves the tabs before the button is released.
+    state.compose(120, 30).unwrap();
+    assert_ne!(state.hits.tabs[1].0, rect);
+    let released = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: rect.x,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    match methods(&released)[..] {
+        [Method::TabFocus(target)] => assert_eq!(target.tab_id, id),
+        ref other => panic!("{other:?}"),
+    }
 }
 
 #[test]

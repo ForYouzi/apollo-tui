@@ -1690,6 +1690,7 @@ impl ClientShellState {
         let previous_titles = std::mem::replace(&mut self.config.tab_look.titles, new_titles);
         let look = &self.config.tab_look;
         let session = self.active_session();
+        let command_mode = self.mode == ClientShellMode::Prefix;
         let tab_layout_changed = self.snapshot.as_deref().is_none_or(|current| {
             current.tabs.len() != snapshot.tabs.len()
                 || current
@@ -1706,8 +1707,8 @@ impl ClientShellState {
                             // a manual scroll.
                             || look.width_using(left, current, previous_titles.as_deref()) != look.width(right, &snapshot)
                     })
-                || render::tab_bar_status_widths(current, &self.config, session)
-                    != render::tab_bar_status_widths(&snapshot, &self.config, session)
+                || render::tab_bar_status_widths(current, &self.config, session, command_mode)
+                    != render::tab_bar_status_widths(&snapshot, &self.config, session, command_mode)
         });
         if self
             .snapshot

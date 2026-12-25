@@ -932,12 +932,10 @@ fn tab_row_left_pills_reserve_the_left_edge() {
     let (frame, bar) = compose_row(&mut state);
     let pill = Rect::new(bar.x, bar.y, 10, 1);
     assert_eq!(text(&frame, pill), "< apollo >");
-    let reserved = Rect::new(bar.x, bar.y, "< Command Mode >".len() as u16, 1);
-    assert_eq!(text(&frame, reserved), "< apollo >      ");
     assert_eq!(
         hit(&state, "tab_1").x,
-        reserved.right() + 1,
-        "tabs start one cell after the room the left pills keep for command mode"
+        pill.right() + 1,
+        "tabs start one cell after the left pills"
     );
 }
 
@@ -1030,9 +1028,8 @@ fn tab_row_default_look_keeps_manual_scroll_when_only_attention_changes() {
 
 #[test]
 fn tab_row_clock_tick_and_prefix_toggle_do_not_reflow() {
-    let config = dot_configs_config();
-    let mut top = config;
-    top.ui.tab_bar_position = TabBarPositionConfig::Top;
+    // A PREFIX pill keeps its cells; only the session pill changes width.
+    let top = prefix_config(true, TabBarPositionConfig::Top);
     let mut state = row_state(&top, numbered_snapshot(30, 20));
     compose_row(&mut state);
     let before = (tab_rects(&state), state.tab_scroll);
@@ -1137,7 +1134,6 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
         pill(&mut put, " Command Mode ", chrome, rgb(0xfb4934), true);
     } else {
         pill(&mut put, " apollo ", chrome, yellow, true);
-        put("      ", Color::Reset, chrome, false);
     }
     put(" ", Color::Reset, chrome, false);
     pill(&mut put, " \u{f0e7} apollo-tui #1 ", chrome, blue, true);
@@ -1188,9 +1184,9 @@ fn full_target_bottom_row_prefix_off() {
     assert_eq!(
         tab_rects(&state),
         [
-            Rect::new(17, 19, 19, 1),
-            Rect::new(37, 19, 18, 1),
-            Rect::new(56, 19, 19, 1)
+            Rect::new(11, 19, 19, 1),
+            Rect::new(31, 19, 18, 1),
+            Rect::new(50, 19, 19, 1)
         ],
         "hits are the drawn tabs, caps included"
     );
@@ -1369,10 +1365,15 @@ fn prefix_pill_full_target_bottom_row() {
     assert_row(&got_row(&frame, 19), &want_row(true));
     assert!(!all_rows(&frame).contains("send prefix"));
     let (off, _) = full_target(false);
+    let wider = ("Command Mode".len() - "apollo".len()) as u16;
+    let moved = tab_rects(&off).into_iter().map(|rect| Rect {
+        x: rect.x + wider,
+        ..rect
+    });
     assert_eq!(
         tab_rects(&state),
-        tab_rects(&off),
-        "PREFIX does not move the tabs"
+        moved.collect::<Vec<_>>(),
+        "the tabs follow the wider label"
     );
 }
 
@@ -1574,15 +1575,14 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
         put(&format!(" {name} "), fg, bg, bold);
         put("\u{e0bc}", bg, chrome, false);
     };
-    let (session, bg, rest) = if prefix {
-        (" Command Mode ", red, "")
+    let (session, bg) = if prefix {
+        (" Command Mode ", red)
     } else {
-        (" apollo ", yellow, "      ")
+        (" apollo ", yellow)
     };
     put("\u{e0ba}", bg, chrome, false);
     put(session, chrome, bg, true);
     put("\u{e0bc}", bg, chrome, false);
-    put(rest, Color::Reset, chrome, false);
     put(" ", Color::Reset, chrome, false);
     tab(
         &mut put,
@@ -1736,8 +1736,12 @@ fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
             );
         }
     }
+    // The PREFIX pill's cells leave a tab only part of its width.
+    let mut config = dot_configs_config();
+    let right = config.apollo.ui.tab_bar_right.as_mut();
+    right.expect("right pills").insert(0, prefix_pill());
     let projected = narrow_space(8, 5, "/tmp/demo/apollo");
-    let mut state = row_state(&dot_configs_config(), projected);
+    let mut state = row_state(&config, projected);
     let frame = state.compose(80, 24).expect("narrow frame").frame;
     let shown = state
         .hits
