@@ -4,6 +4,7 @@ mod actions;
 mod agent_rename;
 mod agent_sidebar;
 mod aggregate_navigation;
+mod machine_box;
 mod machine_diagnostics;
 mod tree;
 mod tree_age;

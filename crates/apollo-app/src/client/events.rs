@@ -1,5 +1,8 @@
 use super::*;
 
+/// Where background work reports to the event loop.
+pub(in crate::client) type ClientEndpointEvents = tokio::sync::mpsc::Sender<ClientLoopEvent>;
+
 /// Internal events for the client event loop.
 pub(super) enum ClientLoopEvent {
     #[cfg(unix)]
@@ -38,6 +41,8 @@ pub(super) enum ClientLoopEvent {
     HostLinkPaths(Vec<(std::path::PathBuf, bool)>),
     /// Whether the focused pane's folder may go to the host (`host_cwd`).
     HostCwd(super::host_cwd::HostCwdAnswer),
+    /// Adding, signing in to or removing a machine from the command palette.
+    Machine(super::machine_setup::MachineEvent),
     AgentRenamed(u64, Result<(), String>),
     Timer,
 }

@@ -127,12 +127,11 @@ pub(crate) fn guided_add(
     })
 }
 
-/// Signs in to a saved machine again.
+/// Signs in to a saved machine again, and brings its Apollo up to date if needed.
 pub(crate) fn guided_sign_in(id: &str, label: &str, target: &str, session: &str) -> i32 {
     run(target, |setup| {
         setup.sign_in(false)?;
-        setup.emit(&SetupStep::Checking)?;
-        super::check_saved_ssh(target, session)?;
+        setup.prepare(session)?;
         Ok((id.to_owned(), label.to_owned()))
     })
 }

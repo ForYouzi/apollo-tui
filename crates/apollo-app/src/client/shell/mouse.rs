@@ -694,6 +694,10 @@ impl ClientShellState {
         }
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
+        if matches!(self.overlay, Some(ClientShellOverlay::Machine(_))) {
+            self.machine_box_mouse(mouse, outcome);
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {

@@ -449,6 +449,38 @@ pub fn current_process_is_detached_server_daemon() -> bool {
     unsafe { libc::getsid(0) == libc::getpid() }
 }
 
+/// Starts `command` without this terminal and as the head of its own session,
+/// which [`kill_separate_session`] can end as a whole.
+#[cfg(unix)]
+pub(crate) fn configure_separate_session(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: setsid is async-signal-safe and touches only the child.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn configure_separate_session(command: &mut std::process::Command) {
+    configure_background_command(command);
+}
+
+/// The child must not be reaped yet, or its process ID may be someone else's.
+pub(crate) fn kill_separate_session(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(group) = i32::try_from(child.id()) {
+        // SAFETY: a plain system call; the group belongs to the child.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+}
+
 /// Raised by the SIGWINCH handler, consumed by the host resize watcher.
 #[cfg(unix)]
 static TERMINAL_RESIZE_SIGNALLED: std::sync::atomic::AtomicBool =

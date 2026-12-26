@@ -26,6 +26,12 @@ impl Drop for Secret {
 }
 
 impl Secret {
+    pub(crate) fn from_text(text: &str) -> Self {
+        let mut secret = Self::default();
+        secret.push_bytes(text.as_bytes());
+        secret
+    }
+
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.0
     }

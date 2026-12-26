@@ -18,7 +18,7 @@ pub(crate) use attach::*;
 pub(crate) use host::run_remote_client_bridge;
 pub(crate) use saved::*;
 pub(crate) use setup::*;
-pub(crate) use ssh_hosts::{ssh_hosts, typed_machine, TypedMachine};
+pub(crate) use ssh_hosts::{same_machine, ssh_hosts, typed_machine, TypedMachine};
 
 pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {
     match args {

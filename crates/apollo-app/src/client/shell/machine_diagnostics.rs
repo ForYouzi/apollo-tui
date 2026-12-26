@@ -19,6 +19,12 @@ impl MachineDiagnostics {
             .is_some_and(|message| crate::remote::ssh_error_requires_authentication(message))
     }
 
+    pub(super) fn message(&self, id: &ClientEndpointId) -> Option<String> {
+        self.errors
+            .get(id)
+            .map(|message| crate::remote::shown_text(message))
+    }
+
     pub(super) fn badge_style(
         &self,
         endpoint: &ClientShellEndpoint,

@@ -416,6 +416,11 @@ impl ClientShellState {
             };
             rows.push(row);
         }
+        let [typed, known] = self.machine_rows(palette);
+        if palette.machines {
+            rows.clear();
+        }
+        rows.extend(known);
         if palette.query.is_empty() {
             for row in &mut rows {
                 if let Some(stamp) = &row.stamp {
@@ -438,6 +443,7 @@ impl ClientShellState {
                 || (named(super::pills::CONTROL_MODE) || named(crate::input::NORMAL_MODE))
                     && r.key_chips().join(" ").to_lowercase().contains(query.trim())
         });
+        rows.splice(0..0, typed);
         rows
     }
 }

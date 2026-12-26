@@ -338,6 +338,7 @@ pub(super) enum ClientShellOverlayKind {
     ContextMenu,
     GlobalMenu,
     Settings,
+    Machine,
 }
 
 #[derive(Debug)]
@@ -755,6 +756,7 @@ pub(super) enum ClientShellOverlay {
     ContextMenu(ClientContextMenuOverlay),
     GlobalMenu(ClientGlobalMenuOverlay),
     Settings(ClientSettingsOverlay),
+    Machine(Box<super::machine_box::MachineBox>),
 }
 
 impl ClientShellOverlay {
@@ -775,6 +777,7 @@ impl ClientShellOverlay {
             Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
             Self::GlobalMenu(_) => ClientShellOverlayKind::GlobalMenu,
             Self::Settings(_) => ClientShellOverlayKind::Settings,
+            Self::Machine(_) => ClientShellOverlayKind::Machine,
         }
     }
 }
@@ -1030,6 +1033,12 @@ pub(crate) struct ClientShellState {
     pub(in crate::client) rename_worker:
         Option<std::sync::mpsc::SyncSender<super::super::agent_rename::Submission>>,
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
+    /// `None` in windows that cannot add machines.
+    pub(super) machine_events: Option<crate::client::events::ClientEndpointEvents>,
+    /// Hosts from the SSH files, read when the command palette opens.
+    pub(super) ssh_hosts: Vec<String>,
+    pub(super) machine_targets: HashMap<ClientEndpointId, String>,
+    pub(super) next_machine_box: u64,
     pub(super) palette_recents: preferences::PaletteRecents,
     pub(super) sidebar_memory: super::sidebar_memory::SidebarMemory,
     pub(super) tree: tree::Tree,
@@ -1226,6 +1235,10 @@ impl ClientShellState {
             rename_session: None,
             rename_worker: None,
             machine_diagnostics: Default::default(),
+            machine_events: None,
+            ssh_hosts: Vec::new(),
+            machine_targets: HashMap::new(),
+            next_machine_box: 0,
             tree: Default::default(),
             launch_workspace: None,
             navigator_frame: Default::default(),

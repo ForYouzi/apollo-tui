@@ -247,6 +247,17 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Whether `target` reaches the machine saved as `saved`. A target without a
+/// user leaves the user to the SSH settings, so it matches any user there.
+pub(crate) fn same_machine(target: &str, saved: &str) -> bool {
+    let (Ok(target), Ok(saved)) = (Address::parse(target), Address::parse(saved)) else {
+        return target == saved;
+    };
+    target.host.eq_ignore_ascii_case(&saved.host)
+        && target.port.unwrap_or(22) == saved.port.unwrap_or(22)
+        && (target.user.is_none() || target.user == saved.user)
+}
+
 /// The name `known_hosts` uses for a target: `host` or `[host]:port`.
 pub(super) fn host_key_name(target: &str) -> String {
     match Address::parse(target) {

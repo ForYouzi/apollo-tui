@@ -2,6 +2,8 @@ use super::*;
 
 mod settings_overlay;
 mod worktree_overlays;
+#[path = "machine_overlay.rs"]
+mod machine_overlay;
 
 #[derive(Default)]
 pub(crate) struct OverlayRender {
@@ -94,6 +96,7 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::WorktreeRemove(v) => {
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
+        ClientShellOverlay::Machine(v) => machine_overlay::render_machine_box(b, v, p),
         ClientShellOverlay::CommandPalette(_)
         | ClientShellOverlay::ContextMenu(_)
         | ClientShellOverlay::GlobalMenu(_) => None,
@@ -1465,7 +1468,11 @@ pub(crate) fn render_command_palette(
         inner.x,
         inner.y,
         inner.width,
-        "Command palette",
+        if palette.machines {
+            "Add machine"
+        } else {
+            "Command palette"
+        },
         base.add_modifier(Modifier::BOLD),
     );
     rendered.cursor = text_editor::render(
@@ -1503,7 +1510,11 @@ pub(crate) fn render_command_palette(
             inner.x,
             inner.y + 2,
             inner.width,
-            "No matching commands",
+            if palette.machines {
+                "Type you@host, or paste an ssh command"
+            } else {
+                "No matching commands"
+            },
             base,
         );
     }
@@ -1606,6 +1617,8 @@ pub(crate) fn render_command_palette(
             .notice
             .unwrap_or(if selected.is_none() && palette.anchor.is_some() {
                 "Target changed; use arrows or search again"
+            } else if palette.machines {
+                "Type you@host or paste an ssh command · Enter connect"
             } else {
                 "Enter run"
             });

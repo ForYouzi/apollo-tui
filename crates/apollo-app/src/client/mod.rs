@@ -33,6 +33,7 @@ mod host_links;
 mod image_files;
 mod input;
 mod loop_config;
+mod machine_setup;
 mod notifications;
 mod shell;
 mod shell_runtime;
@@ -737,6 +738,9 @@ async fn run_client_loop(
     let mut pending_catalog: Option<Result<Vec<endpoint::SavedSshEndpoint>, String>> = None;
     if state.shell.is_some() && !is_remote_client && state.attach_escape.is_none() {
         catalog_reload::watch_profiles(event_tx.clone(), should_quit.clone());
+        if let Some(shell) = state.shell.as_mut() {
+            shell.enable_machines(event_tx.clone());
+        }
     }
 
     // This (foreground) client owns the prefix ASCII input-source switch
@@ -851,6 +855,21 @@ async fn run_client_loop(
         if let Some(shell) = state.shell.as_mut() {
             for endpoint_id in shell.take_machine_retries() {
                 supervisors.retry_now(&endpoint_id, now);
+            }
+            let (changed, switch_to) = shell.advance_machine_box();
+            let frame = changed
+                .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
+                .flatten();
+            if let Some(frame) = frame {
+                state.present_frame(frame);
+            }
+            if let Some(endpoint_id) = switch_to {
+                scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
+                    endpoint_id,
+                    target: None,
+                    expected: None,
+                    force: false,
+                });
             }
         }
         if let Some(shell) = state.shell.as_ref() {
@@ -2379,6 +2398,15 @@ async fn run_client_loop(
                     &endpoint_id,
                     io::Error::new(io::ErrorKind::UnexpectedEof, "connection was lost"),
                 );
+            }
+            ClientLoopEvent::Machine(event) => {
+                if let Some(frame) = state.shell.as_mut().and_then(|s| {
+                    s.receive_machine_event(event)
+                        .then(|| s.compose(state.reported_size.0, state.reported_size.1))
+                        .flatten()
+                }) {
+                    state.present_frame(frame);
+                }
             }
             ClientLoopEvent::AgentRenamed(seq, result) => {
                 if let Some(frame) = state.shell.as_mut().and_then(|s| {
