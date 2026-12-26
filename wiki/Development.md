@@ -4,7 +4,7 @@
 
 ## Contribute to Apollo
 
-AI agents and people use the same process. Search for an existing issue, choose a milestone and labels, then work on a feature branch. A contributor without write access can submit a pull request from their own fork. The target is `ForYouzi/apollo-tui`, not the upstream project. Upstream history and licenses do not define Apollo’s contributor policy.
+AI agents and people use the same process. Search for an existing issue, choose a `vX.Y.Z` milestone and labels, then work on a feature branch. A contributor without write access can submit a pull request from their own fork. The target is `ForYouzi/apollo-tui`, not the upstream project. Upstream history and licenses do not define Apollo’s contributor policy.
 
 Maintainers own routine decisions and carry authorized work through verification, delivery and cleanup. Ask the user only for decisions that genuinely need them. This responsibility does not grant GitHub permissions or authorize actions outside the task.
 
