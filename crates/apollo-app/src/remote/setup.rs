@@ -346,7 +346,11 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Says what went wrong in plain words, and what to do about it.
 fn explain(error: &str, target: &str, shared: bool) -> SetupStep {
-    let host = host_key_name(target);
+    let key_name = host_key_name(target);
+    let host = key_name
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .map_or(key_name.as_str(), |(host, _)| host);
     let has = |text: &str| error.contains(text);
     let step = |message: String, hint: &str| SetupStep::Failed {
         message: shown_text(&message),
@@ -356,7 +360,7 @@ fn explain(error: &str, target: &str, shared: bool) -> SetupStep {
     if has("REMOTE HOST IDENTIFICATION HAS CHANGED") {
         step(
             format!("The identity of {host} has changed. It was reinstalled, or someone is in between."),
-            &format!("If the change is expected, run `ssh-keygen -R '{host}'` and try again."),
+            &format!("If the change is expected, run `ssh-keygen -R '{key_name}'` and try again."),
         )
     } else if has("Host key verification failed") {
         if shared {
@@ -392,14 +396,17 @@ fn explain(error: &str, target: &str, shared: bool) -> SetupStep {
     } else {
         // The reason is usually last; a login banner comes first.
         let lines = shown_lines(error);
-        step(lines[lines.len().saturating_sub(4)..].join("\n"), "")
+        match &lines[lines.len().saturating_sub(4)..] {
+            [] => step(format!("{host} closed the connection."), ""),
+            last => step(last.join("\n"), ""),
+        }
     }
 }
 
 fn shown_lines(text: &str) -> Vec<&str> {
     text.lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !line.starts_with("Warning: Permanently added"))
         .collect()
 }
 
@@ -465,6 +472,8 @@ mod tests {
             assert!(advice.contains(hint), "{error}: {advice}");
             assert!(!shown.contains('\u{1b}'));
         }
+        let warning = "Warning: Permanently added 'devbox' (ED25519) to the list of known hosts.";
+        assert_eq!(failed(warning, true).0, "devbox closed the connection.");
         assert!(failed("Host key verification failed.", false).1.contains("in a terminal"));
         assert!(failed("Permission denied (publickey).", false).1.contains("ssh-add"));
     }
