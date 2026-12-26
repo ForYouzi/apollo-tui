@@ -60,7 +60,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 - **智能体标签页。** 每个标签页显示自身焦点窗格中的智能体名称或目录名，并保留 `#n`。手动名称优先。会话胶囊标签显示所连主机，不再显示 `default`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
 - **tmux 的习惯。** Powerline 标签栏，类似 vim 的控制模式，标签栏会变红，按 `Esc` 退出，放大的标签页显示 ` ZOOM`。
 - **一份配置文件。** 所有设置都在 `~/.config/apollo/config.toml`；客户端外观写在其中的 `[apollo.ui]` 表里。
-- **本地或远程。** `apollo --remote <host>` 通过 SSH 连接另一台机器上的 Apollo。请先在那台机器上安装 Apollo；它不会上传自己。
+- **本地和远程。** 按 `prefix+p` 并输入 `you@host`，即可添加另一台机器。它的智能体会显示在本机智能体旁边。Apollo 在窗口中显示 SSH 的问题，并且只有在你确认后才会在那里安装自己。`apollo --remote <host>` 连接一台机器，但不保存它。
 
 ## 细节一览
 

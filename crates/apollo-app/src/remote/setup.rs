@@ -2,9 +2,11 @@
 //! JSON object per line, and what the window may show of it.
 
 use std::io::{self, Read as _, Write as _};
+#[cfg(unix)]
 use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
+#[cfg(unix)]
 use std::time::Duration;
 
 use super::attach::{logins_are_shared, SavedSshSetup};
@@ -99,6 +101,7 @@ enum Message {
     Input(SetupInput),
     #[cfg(unix)]
     Asked(super::askpass::Asked),
+    #[cfg(unix)]
     SignedIn(io::Result<Output>),
     Closed,
 }

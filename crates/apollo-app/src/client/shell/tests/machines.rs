@@ -363,6 +363,32 @@ fn a_machine_can_be_signed_in_to_again_and_removed() {
 }
 
 #[test]
+fn an_offline_machine_on_screen_can_still_be_signed_in_to() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    window.shell.active_endpoint_id = id.clone();
+    window
+        .shell
+        .set_endpoint_status(&id, ClientEndpointStatus::Attention);
+    window
+        .shell
+        .set_machine_diagnostic(&id, "Permission denied (password).".into());
+    let draw = |window: &mut Window| {
+        // The event loop draws this view as frozen, so no frame is confirmed.
+        window.shell.compose(106, 30).unwrap();
+    };
+    window.shell.handle_input_bytes(b"\x02p");
+    draw(&mut window);
+    window.shell.handle_input_bytes(b"split vert");
+    draw(&mut window);
+    let out = window.shell.handle_input_bytes(b"\r");
+    assert!(out.actions.is_empty() && out.requests.is_empty(), "no command runs there");
+    window.shell.handle_input_bytes(b"\x15sign in");
+    draw(&mut window);
+    window.shell.handle_input_bytes(b"\r");
+    assert_eq!(recorded::take(), [format!("start reconnect {ID}")]);
+}
+
+#[test]
 fn remote_windows_say_why_machines_cannot_be_added() {
     let mut window = Window::new();
     window.shell.machine_events = None;

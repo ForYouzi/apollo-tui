@@ -701,7 +701,7 @@ impl ClientShellState {
         if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if !self.navigator_frame.presented() {
+                    if !self.palette_presented() {
                         outcome.repaint = true;
                         return;
                     }

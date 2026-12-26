@@ -1292,8 +1292,9 @@ fn prepare_windows_remote_apollo(
     Err(remote_apollo_missing(ssh.target(), &remote_apollo))
 }
 
-/// Apollo never installs or uploads itself over SSH: a host without a
-/// matching Apollo gets this error with the one-line installer.
+/// Apollo never uploads itself, and installs itself over SSH only in the guided
+/// setup, after the person agreed to the shown command ([`SavedSshSetup::install`]).
+/// Everything else reports a host without a matching Apollo with this error.
 fn remote_apollo_missing(target: &str, remote_apollo: &RemoteApollo) -> io::Error {
     let installer = if remote_apollo.platform.is_windows() {
         crate::brand::WINDOWS_INSTALL_COMMAND

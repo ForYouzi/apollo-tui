@@ -292,6 +292,14 @@ impl ClientShellState {
         }
     }
 
+    /// Whether the shown rows may run. A frozen view of an offline machine never
+    /// counts as drawn; its own commands are refused by their missing stamp, and
+    /// what is left is how to reach a machine.
+    pub(super) fn palette_presented(&self) -> bool {
+        self.navigator_frame.presented()
+            || self.endpoint_status(&self.active_endpoint_id) != Some(ClientEndpointStatus::Online)
+    }
+
     pub(super) fn accept_palette_row(
         &mut self,
         row: Option<PaletteRow>,
@@ -300,7 +308,7 @@ impl ClientShellState {
         let Some(ClientShellOverlay::CommandPalette(palette)) = self.overlay.as_ref() else {
             return;
         };
-        if !self.navigator_frame.presented() {
+        if !self.palette_presented() {
             if let Some(ClientShellOverlay::CommandPalette(p)) = self.overlay.as_mut() {
                 p.notice = Some("Wait for the selected command to be displayed");
             }
