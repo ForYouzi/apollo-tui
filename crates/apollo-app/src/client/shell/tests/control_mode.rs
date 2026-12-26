@@ -329,20 +329,20 @@ fn control_mode_turns_the_hostname_red_and_the_tabs_follow_its_width() {
     };
     let host = state.active_session().to_owned();
     assert_eq!(first_tab(&state), pill(&state, &host), "no gap");
-    assert!(!row(&typing).contains("CTRL"));
+    assert!(!row(&typing).contains("Control"));
 
     press(&mut state, PREFIX);
     let frame = state.compose(120, 30).unwrap().frame;
-    assert!(row(&frame).contains("CTRL"), "{:?}", row(&frame));
-    assert!(!row(&frame).contains("PREFIX"), "one indicator is enough");
-    assert_eq!(first_tab(&state), pill(&state, "CTRL"));
-    let (x, y) = cell_symbol_position(&frame, bar, "CTRL");
-    let red = state.config.palette.red;
-    assert_eq!(frame.to_ratatui_buffer().unwrap()[(x, y)].bg, red);
+    assert!(row(&frame).contains("Control Mode"), "{:?}", row(&frame));
+    assert_eq!(first_tab(&state), pill(&state, "Control Mode"));
+    let (x, y) = cell_symbol_position(&frame, bar, "Control Mode");
+    let cell = frame.to_ratatui_buffer().unwrap()[(x, y)].clone();
+    assert_eq!(cell.fg, state.config.palette.red, "it stands out on the red row");
+    assert!(cell.modifier.contains(Modifier::BOLD));
 
     press(&mut state, ch('l'));
     let frame = state.compose(120, 30).unwrap().frame;
-    assert!(row(&frame).contains("CTRL"), "it stays");
+    assert!(row(&frame).contains("Control Mode"), "it stays");
     press(&mut state, ESC);
     assert_eq!(row(&state.compose(120, 30).unwrap().frame), row(&typing));
 }
@@ -371,19 +371,39 @@ fn control_mode_tab_click_selects_the_clicked_tab_as_the_row_moves() {
 }
 
 #[test]
-fn control_mode_without_a_hostname_pill_draws_the_mode_bar() {
+fn control_mode_without_a_hostname_pill_is_named_in_the_free_space_or_the_mode_bar() {
     let mut config = shipped();
     config.apollo.ui.tab_bar_left.clear();
     let mut state = state_with(&config);
     press(&mut state, PREFIX);
     let frame = state.compose(120, 30).unwrap().frame;
-    let text = frame_rows(&frame).join("\n");
-    assert!(text.contains(" CTRL "), "{text}");
-    assert!(text.contains("send prefix"));
+    let bar = state.layout(120, 30).tab_bar;
+    let row = frame_rows(&frame)[usize::from(bar.y)].clone();
+    assert!(row.contains(" Control Mode   esc back to typing   ? all keys"), "{row}");
+    assert_eq!(state.hits.tabs.len(), 2, "the tabs stay");
+    assert_all_red(&state, &frame, 120, 30, "no hostname");
+
+    // With no room on the tab row, the red bar takes it.
+    let bar_text = |state: &mut ClientShellState| {
+        let frame = state.compose(70, 30).unwrap().frame;
+        let bar = state.layout(70, 30).tab_bar;
+        assert!(!state.hits.control_mode_on_tab_row);
+        let red = state.config.palette.red;
+        let buffer = frame.to_ratatui_buffer().unwrap();
+        let row = frame_rows(&frame)[usize::from(bar.y)].clone();
+        let label = cell_symbol_position(&frame, bar, "Control Mode").0;
+        for x in bar.x..bar.right() {
+            let label = x + 1 >= label && x < label + 13;
+            assert_eq!(buffer[(x, bar.y)].bg == red, !label, "cell {x}: {row}");
+        }
+        row
+    };
+    let mut state = state_with(&config);
+    attention(&mut state);
+    press(&mut state, PREFIX);
+    assert!(bar_text(&mut state).contains("send ctrl+q"));
     press(&mut state, ch('u'));
-    let frame = state.compose(120, 30).unwrap().frame;
-    let text = frame_rows(&frame).join("\n");
-    assert!(text.contains(" CTRL ") && !text.contains("send prefix"));
+    assert!(!bar_text(&mut state).contains("send ctrl+q"));
 }
 
 #[test]
@@ -393,7 +413,7 @@ fn control_mode_is_named_in_full_at_every_width() {
     for cols in 24..=200 {
         let frame = state.compose(cols, 24).unwrap().frame;
         let text = frame_rows(&frame).join("\n");
-        assert!(text.contains("CTRL"), "{cols} columns: {text}");
+        assert!(text.contains("Control Mode"), "{cols} columns: {text}");
     }
 }
 
@@ -434,7 +454,7 @@ fn control_mode_keeps_partial_redraws_while_the_pill_shows_it() {
         else {
             panic!("rejected");
         };
-        assert_eq!(composed.is_some(), pill);
+        assert!(composed.is_some());
         if let Some(composed) = composed {
             let patched = apply_composed_surface_patch(&before, composed).unwrap();
             let full = state.compose(120, 30).unwrap().frame;
@@ -524,4 +544,282 @@ fn control_mode_lasts_while_a_workspace_selection_is_pending() {
     press(&mut state, ESC);
     assert!(!state.awaiting_workspace());
     assert_eq!(state.mode, ClientShellMode::Terminal);
+}
+
+/// The control mode row, with what may keep its own background: the label and
+/// the active tab.
+fn assert_all_red(state: &ClientShellState, frame: &FrameData, cols: u16, rows: u16, what: &str) {
+    let bar = state.layout(cols, rows).tab_bar;
+    let buffer = frame.to_ratatui_buffer().unwrap();
+    let red = state.config.palette.red;
+    let active = state
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.focused_tab_id.clone());
+    let active = state
+        .hits
+        .tabs
+        .iter()
+        .find(|(_, id)| Some(id) == active.as_ref())
+        .map(|(rect, _)| *rect)
+        .unwrap_or_default();
+    let label = state.hits.tab_bar_prefix;
+    for x in bar.x..bar.right() {
+        let cell = &buffer[(x, bar.y)];
+        let at = ratatui::layout::Position::new(x, bar.y);
+        if active.contains(at) || label.contains(at) {
+            continue;
+        }
+        assert_eq!(cell.bg, red, "{what}: {cols} columns, cell {x} {:?}", cell.symbol());
+        // The end cap of a red segment must not show as a patch of another color.
+        if ["\u{e0ba}", "\u{e0bc}"].contains(&cell.symbol()) {
+            let beside = |x: u16| active.contains(ratatui::layout::Position::new(x, bar.y));
+            assert!(cell.fg == red || beside(x), "{what}: cap at {x}");
+        }
+    }
+}
+
+fn attention(state: &mut ClientShellState) {
+    let mut projected = projected();
+    for (number, status) in [(3, AgentStatus::Blocked), (4, AgentStatus::Working)] {
+        let mut tab = projected.tabs[1].clone();
+        tab.tab_id = format!("tab_{number}");
+        tab.number = number;
+        tab.agent_status = status;
+        projected.tabs.push(tab);
+    }
+    state.set_snapshot(Box::new(projected));
+}
+
+#[test]
+fn control_mode_turns_the_whole_tab_row_red_with_any_colors() {
+    let full = include_str!("../../../../tests/fixtures/apollo_full.toml");
+    let mut plain = shipped();
+    plain.apollo.ui.tab_caps = None;
+    plain.apollo.ui.tab_label = None;
+    for (what, config) in [
+        ("shipped", shipped()),
+        ("custom colors", crate::config::config_with_apollo_for_test(full)),
+        ("stock tabs", plain),
+        ("defaults", Config::default()),
+    ] {
+        let mut state = state_with(&config);
+        attention(&mut state);
+        let typing = state.compose(120, 30).unwrap().frame;
+        press(&mut state, PREFIX);
+        for cols in 60..=200 {
+            let frame = state.compose(cols, 30).unwrap().frame;
+            if state.hits.control_mode_on_tab_row {
+                assert_all_red(&state, &frame, cols, 30, what);
+            }
+        }
+        state.compose(120, 30).unwrap();
+        assert!(state.hits.control_mode_on_tab_row, "{what}");
+        press(&mut state, ESC);
+        let after = state.compose(120, 30).unwrap().frame;
+        assert_eq!(after.cells, typing.cells, "{what}: Esc restores every cell");
+    }
+}
+
+#[test]
+fn control_mode_marks_the_active_tab_and_the_tabs_that_want_attention() {
+    let mut state = state();
+    attention(&mut state);
+    press(&mut state, PREFIX);
+    let frame = state.compose(160, 30).unwrap().frame;
+    let buffer = frame.to_ratatui_buffer().unwrap();
+    let cells = |id: &str| {
+        let (rect, _) = state.hits.tabs.iter().find(|(_, tab)| tab == id).unwrap();
+        (rect.x..rect.right())
+            .map(|x| buffer[(x, rect.y)].clone())
+            .filter(|cell| cell.symbol().chars().all(char::is_alphanumeric))
+            .collect::<Vec<_>>()
+    };
+    let red = state.config.palette.red;
+    let quiet = cells("tab_2");
+    assert!(quiet.iter().all(|c| c.bg == red && !c.modifier.contains(Modifier::BOLD)));
+    assert!(cells("tab_1").iter().all(|c| c.bg != red && c.modifier.contains(Modifier::BOLD)));
+    assert!(cells("tab_3")
+        .iter()
+        .all(|c| c.bg == red && c.modifier.contains(Modifier::BOLD | Modifier::UNDERLINED)));
+    assert!(cells("tab_4")
+        .iter()
+        .all(|c| c.modifier.contains(Modifier::BOLD) && !c.modifier.contains(Modifier::UNDERLINED)));
+    // Only words are underlined, not the padding around them.
+    let (rect, _) = &state.hits.tabs[2];
+    assert!((rect.x..rect.right())
+        .map(|x| &buffer[(x, rect.y)])
+        .filter(|cell| cell.symbol() == " ")
+        .all(|cell| !cell.modifier.contains(Modifier::UNDERLINED)));
+}
+
+#[test]
+fn control_mode_hint_uses_free_space_only() {
+    let mut state = state();
+    attention(&mut state);
+    press(&mut state, PREFIX);
+    let mut seen = std::collections::BTreeSet::new();
+    for cols in 24..=200 {
+        let frame = state.compose(cols, 30).unwrap().frame;
+        let bar = state.layout(cols, 30).tab_bar;
+        if !state.hits.control_mode_on_tab_row {
+            continue;
+        }
+        let row = frame_rows(&frame)[usize::from(bar.y)].clone();
+        let full = row.contains("esc back to typing   ? all keys");
+        let short = row.contains("esc back");
+        seen.insert((full, short));
+        // Every tab keeps the place it has without the hint.
+        let last = state.hits.tabs.last().unwrap().0.right();
+        if short {
+            let hint = cell_symbol_position(&frame, bar, "esc back").0;
+            assert!(hint >= last + 2, "{cols}: {row}");
+        }
+    }
+    assert_eq!(seen.len(), 3, "full, short and hidden: {seen:?}");
+
+    // With a popup open, Esc closes that first, so the hint goes away.
+    press(&mut state, ch('p'));
+    let frame = state.compose(200, 30).unwrap().frame;
+    let bar = state.layout(200, 30).tab_bar;
+    let row = &frame_rows(&frame)[usize::from(bar.y)];
+    assert!(row.contains("Control Mode") && !row.contains("esc"), "{row}");
+
+    // The hint names the key that is really bound.
+    let mut config = shipped();
+    config.keys.help = crate::config::BindingConfig::One("prefix+f1".into());
+    let mut state = state_with(&config);
+    press(&mut state, PREFIX);
+    let text = frame_rows(&state.compose(200, 30).unwrap().frame).join("\n");
+    assert!(text.contains("f1 all keys"), "{text}");
+}
+
+#[test]
+fn control_mode_changes_no_cell_outside_the_tab_row() {
+    let mut state = state();
+    for cols in 24..=200 {
+        let typing = state.compose(cols, 30).unwrap().frame;
+        press(&mut state, PREFIX);
+        let control = state.compose(cols, 30).unwrap().frame;
+        let bar = state.layout(cols, 30).tab_bar;
+        if state.hits.control_mode_on_tab_row {
+            for (index, (before, after)) in typing.cells.iter().zip(&control.cells).enumerate() {
+                let (x, y) = (index as u16 % cols, index as u16 / cols);
+                if !bar.contains(ratatui::layout::Position::new(x, y)) {
+                    assert_eq!(before, after, "{cols} columns: cell {x},{y}");
+                }
+            }
+        }
+        press(&mut state, ESC);
+    }
+}
+
+#[test]
+fn an_old_prefix_label_in_the_config_draws_nothing() {
+    let config = |label: &str| {
+        crate::config::config_with_apollo_for_test(&format!(
+            "[apollo.ui]\ntab_bar_left = [{{ type = \"session\", pad = 1 }}]\ntab_bar_right = [{label}{{ type = \"text\", text = \"end\" }}]\n"
+        ))
+    };
+    let mut old = state_with(&config("{ type = \"prefix\", text = \"PREFIX\", fg = \"#d5c4a1\", bg = \"#141617\" }, "));
+    let mut new = state_with(&config(""));
+    for _ in 0..2 {
+        let (a, b) = (old.compose(120, 30).unwrap(), new.compose(120, 30).unwrap());
+        assert_eq!(frame_rows(&a.frame), frame_rows(&b.frame));
+        press(&mut old, PREFIX);
+        press(&mut new, PREFIX);
+    }
+}
+
+/// Everything a popup draws stays inside its frame, and the frame is whole.
+fn assert_inside(frame: &FrameData, base: &FrameData, popup: Rect, what: &str) {
+    let (buffer, base) = (frame.to_ratatui_buffer().unwrap(), base.to_ratatui_buffer().unwrap());
+    for y in 0..frame.height {
+        for x in 0..frame.width {
+            let symbol = buffer[(x, y)].symbol();
+            if !popup.contains(ratatui::layout::Position::new(x, y)) {
+                assert_eq!(symbol, base[(x, y)].symbol(), "{what}: drew outside at {x},{y}");
+            } else if x == popup.x || x + 1 == popup.right() {
+                let corner = y == popup.y || y + 1 == popup.bottom();
+                assert!(corner || symbol == "│", "{what}: {symbol:?} on the frame at {x},{y}");
+            } else if y == popup.y || y + 1 == popup.bottom() {
+                assert_eq!(symbol, "─", "{what}: on the frame at {x},{y}");
+            }
+        }
+    }
+}
+
+fn long_names() -> Config {
+    crate::config::config_with_apollo_for_test(&format!(
+        "{DOT_CONFIGS_APOLLO}\n[[keys.command]]\nkey = ['prefix+ctrl+alt+shift+f1', 'prefix+ctrl+alt+shift+f2', 'ctrl+alt+shift+f3']\ntype = 'popup'\ncommand = 'popup'\ndescription = '{}'\n",
+        "a very long description 汉字 ".repeat(6)
+    ))
+}
+
+#[test]
+fn control_mode_palette_and_help_name_keys_without_prefix_and_stay_in_their_frame() {
+    for config in [shipped(), long_names()] {
+        for open in ['p', '?'] {
+            let mut state = state_with(&config);
+            let mut shown = String::new();
+            for (cols, rows) in (24..=160).map(|cols| (cols, 30)).chain((8..=50).map(|rows| (100, rows))) {
+                let Some(base) = state.compose(cols, rows).map(|composed| composed.frame) else {
+                    continue;
+                };
+                press(&mut state, PREFIX);
+                press(&mut state, ch(open));
+                for _ in 0..8 {
+                    // Too small for the popup: nothing new is drawn.
+                    let Some(frame) = state.compose(cols, rows).map(|composed| composed.frame) else {
+                        break;
+                    };
+                    let popup = if open == 'p' { state.hits.palette_popup } else { state.hits.help_popup };
+                    if popup.is_empty() {
+                        break;
+                    }
+                    // The tab row changes with the mode, not with the popup.
+                    let bar = state.layout(cols, rows).tab_bar;
+                    let mut under = base.clone();
+                    for x in bar.x..bar.right() {
+                        let at = usize::from(bar.y) * usize::from(cols) + usize::from(x);
+                        under.cells[at] = frame.cells[at].clone();
+                    }
+                    if !popup.intersects(bar) {
+                        assert_inside(&frame, &under, popup, &format!("{open} {cols}x{rows}"));
+                    }
+                    shown.push_str(&frame_rows(&frame).join("\n"));
+                    press(&mut state, (KeyCode::PageDown, KeyModifiers::NONE));
+                }
+                press(&mut state, ESC);
+                press(&mut state, ESC);
+                assert_eq!(state.mode, ClientShellMode::Terminal);
+            }
+            assert!(!shown.contains("prefix"), "{open}: the word is gone");
+            assert!(shown.contains("Control Mode"));
+        }
+    }
+}
+
+#[test]
+fn palette_shows_the_bare_key_and_still_finds_the_config_spelling() {
+    let mut state = state();
+    press(&mut state, PREFIX);
+    press(&mut state, ch('p'));
+    for c in "prefix+x".chars() {
+        press(&mut state, ch(c));
+    }
+    let text = frame_rows(&state.compose(120, 30).unwrap().frame).join("\n");
+    let row = text.lines().find(|line| line.contains("close pane")).expect(&text);
+    assert!(row.contains("[x]"), "{row}");
+
+    let mut config = shipped();
+    config.keys.zoom = crate::config::BindingConfig::Many(vec!["prefix+z".into(), "ctrl+alt+z".into()]);
+    let mut state = state_with(&config);
+    press(&mut state, PREFIX);
+    press(&mut state, ch('p'));
+    for c in "zoom pane".chars() {
+        press(&mut state, ch(c));
+    }
+    let text = frame_rows(&state.compose(120, 30).unwrap().frame).join("\n");
+    assert!(text.contains("[z] [ctrl+alt+z any time]"), "{text}");
 }

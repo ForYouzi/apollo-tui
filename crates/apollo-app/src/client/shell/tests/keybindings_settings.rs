@@ -383,8 +383,7 @@ detach = "prefix+x"
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("CTRL"), "frame: {text:?}");
-    assert!(text.contains("ctrl+a"), "frame: {text:?}");
+    assert!(text.contains("Control Mode"), "frame: {text:?}");
 
     let detach = state.handle_input_bytes(b"x");
     assert!(detach.detach);
@@ -1212,7 +1211,7 @@ fn palette_indexed_tab_uses_a_typed_displayed_target_not_the_current_slot() {
         let frame = client.shell.as_mut().unwrap().compose(100, 30).unwrap();
         assert!(frame_rows(&frame)
             .iter()
-            .any(|r| r.contains("Orchid") && r.contains("prefix+2")));
+            .any(|r| r.contains("Orchid") && r.contains("[2]")));
         assert!(client.try_present_frame_to(&mut Vec::new(), frame));
         let shell = client.shell.as_mut().unwrap();
         s.tabs.swap(0, 1);
@@ -1264,7 +1263,7 @@ fn palette_custom_command_requires_same_unambiguous_manifest_identity_at_activat
         let frame = client.shell.as_mut().unwrap().compose(100, 30).unwrap();
         assert!(frame_rows(&frame)
             .iter()
-            .any(|r| r.contains("inspect orchard") && r.contains("prefix+f12")));
+            .any(|r| r.contains("inspect orchard") && r.contains("[f12]")));
         assert!(client.try_present_frame_to(&mut Vec::new(), frame));
         let shell = client.shell.as_mut().unwrap();
         if change == "replaced" {

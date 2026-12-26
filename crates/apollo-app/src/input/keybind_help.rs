@@ -34,6 +34,39 @@ pub(crate) fn keybind_help_text_char(key: &TerminalKey) -> Option<char> {
     Some(character)
 }
 
+/// Key labels as screens show them: `x` for the config's `prefix+x`, because
+/// the key works on its own in control mode.
+pub(crate) fn shown_keys(labels: &str) -> String {
+    labels
+        .split(" / ")
+        .map(|label| label.strip_prefix("prefix+").unwrap_or(label))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+/// The keys among `labels` that work outside control mode.
+pub(crate) fn any_time_keys(labels: &str) -> Vec<&str> {
+    labels
+        .split(" / ")
+        .filter(|label| !label.is_empty() && *label != "unset" && !label.starts_with("prefix+"))
+        .collect()
+}
+
+/// `label`, saying which of its keys work outside control mode.
+pub(crate) fn with_any_time(keys: &str, label: Cow<'static, str>) -> Cow<'static, str> {
+    let any_time = any_time_keys(keys);
+    if any_time.is_empty() {
+        label
+    } else if any_time.len() == keys.split(" / ").count() {
+        format!("{label} (any time)").into()
+    } else {
+        format!("{label} ({} any time)", any_time.join(" / ")).into()
+    }
+}
+
+/// The help entry for the key that starts control mode.
+pub(crate) const CONTROL_MODE_HELP: &str = "Control Mode, then press any key below";
+
 fn entry(key: impl Into<String>, label: &'static str) -> KeybindHelpEntry {
     (key.into(), Cow::Borrowed(label))
 }
@@ -110,7 +143,7 @@ pub(crate) fn keybind_help_groups(
         (
             "global",
             vec![
-                entry(crate::config::format_prefix_combos(prefixes), "control mode"),
+                entry(crate::config::format_prefix_combos(prefixes), CONTROL_MODE_HELP),
                 entry(binding_label(&keybinds.help), "keybinds"),
                 entry(binding_label(&keybinds.settings), "settings"),
                 entry(binding_label(&keybinds.detach), "detach"),
@@ -361,6 +394,6 @@ mod tests {
         );
         let global = &groups[0].1;
         assert_eq!(global[0].0, "ctrl+space / ctrl+s");
-        assert_eq!(global[0].1, "control mode");
+        assert_eq!(global[0].1, CONTROL_MODE_HELP);
     }
 }

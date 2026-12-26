@@ -451,21 +451,18 @@ impl ClientShellConfig {
         add(
             "Global",
             crate::config::format_prefix_combos(&self.keybinds.prefix),
-            "control mode".into(),
+            crate::input::CONTROL_MODE_HELP.into(),
         );
         for spec in crate::input::COMMANDS {
-            add(
-                spec.group,
-                self.catalog_keys(spec.action, (spec.bindings)(keys)),
-                spec.label.into(),
-            );
+            let shown = self.catalog_keys(spec.action, (spec.bindings)(keys));
+            let label = crate::input::with_any_time(&shown, spec.label.into());
+            add(spec.group, shown, label);
         }
         for spec in crate::input::INDEXED {
-            add(
-                spec.group,
-                crate::input::indexed_label(&self.effective_indexed_bindings(spec)),
-                format!("{} 1-9", spec.label).into(),
-            );
+            let shown = crate::input::indexed_label(&self.effective_indexed_bindings(spec));
+            let label = format!("{} 1-9", spec.label).into();
+            let label = crate::input::with_any_time(&shown, label);
+            add(spec.group, shown, label);
         }
         for spec in crate::input::APOLLO_COMMANDS {
             add(
@@ -475,16 +472,14 @@ impl ClientShellConfig {
             );
         }
         for command in &keys.custom_commands {
-            if let Some(label) = self.effective_custom_keys(command) {
-                add(
-                    "Custom",
-                    label,
-                    command
-                        .description
-                        .clone()
-                        .unwrap_or_else(|| "custom command".into())
-                        .into(),
-                );
+            if let Some(shown) = self.effective_custom_keys(command) {
+                let label = command
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| "custom command".into())
+                    .into();
+                let label = crate::input::with_any_time(&shown, label);
+                add("Custom", shown, label);
             }
         }
         groups.push(crate::input::navigation_help(keys));

@@ -375,10 +375,10 @@ fn help_index_keys_do_not_claim_the_opener_and_remaining_keys_focus_the_shown_ta
     let rows = draw(&mut shell);
     assert!(rows.iter().any(|r| r.contains("switch tab")));
     assert!(
-        !rows.iter().any(|r| r.contains("prefix+1")),
+        !rows.iter().any(|r| r.contains(" 1 /") || r.contains("1..9")),
         "help advertised the palette opener as a tab binding"
     );
-    assert!(rows.iter().any(|r| r.contains("prefix+2")));
+    assert!(rows.iter().any(|r| r.contains(" 2 / 3")), "{rows:?}");
     shell.handle_input_bytes(b"\x1b");
     shell.handle_input_bytes(b"\x1b");
     let out = shell.handle_input_bytes(b"\x021");

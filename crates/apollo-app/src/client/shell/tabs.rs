@@ -1,7 +1,7 @@
 use super::*;
 
 use super::super::pills::{
-    pills_width, render_pills, shorten, PillContext, CONTROL_MODE, SESSION_MAX_CELLS,
+    pills_width, render_pills, shorten, ControlLook, PillContext, CONTROL_MODE, SESSION_MAX_CELLS,
 };
 use super::super::tab_look::{cell_width, stock_label, tab_attention, PieceKind, TabLook};
 
@@ -21,7 +21,9 @@ pub(crate) fn render_tab_bar(
     pills: &PillContext,
     hits: &mut ShellHitMap,
 ) {
-    let palette = &config.palette;
+    let control = pills.prefix.then(|| ControlLook::new(&config.palette));
+    let bar_palette = control.map(|control| control.bar_palette(&config.palette));
+    let palette = bar_palette.as_ref().unwrap_or(&config.palette);
     let look = &config.tab_look;
     buffer.set_style(area, Style::default().bg(palette.panel_bg));
     let tabs = snapshot
@@ -152,7 +154,7 @@ pub(crate) fn render_tab_bar(
             );
         }
         let rect = Rect::new(start, area.y, width, 1);
-        render_tab(buffer, rect, tab, snapshot, look, palette);
+        render_tab(buffer, rect, tab, snapshot, look, palette, control);
         hits.tabs.push((rect, tab.tab_id.clone()));
         first_visible.get_or_insert(index);
         last_visible = Some(index);
@@ -254,11 +256,90 @@ pub(crate) fn render_tab_bar(
                 area.y,
                 1,
                 "│",
-                Style::default().fg(palette.accent),
+                Style::default().fg(control.map_or(palette.accent, |_| palette.text)),
             );
         }
     }
-    hits.tab_bar_prefix = render_tab_bar_sides(buffer, &status, snapshot, config, pills);
+    hits.tab_bar_prefix = render_tab_bar_sides(buffer, &status, snapshot, config, pills, palette);
+    if let Some(control) = control.filter(|_| !overflow) {
+        let used = if first_visible.is_some() { x } else { content.x };
+        let from = used.max(hits.new_tab.right()).saturating_add(1);
+        let free = Rect {
+            x: from,
+            width: content.right().saturating_sub(1).saturating_sub(from),
+            ..content
+        };
+        let labelled = render_control_hint(
+            buffer,
+            free,
+            config,
+            control,
+            hits.tab_bar_prefix.is_empty(),
+            pills.hint,
+        );
+        if hits.tab_bar_prefix.is_empty() {
+            hits.tab_bar_prefix = labelled;
+        }
+    }
+}
+
+/// How to leave control mode and list its keys, right-aligned in the tab row's
+/// `free` cells. The longest form that fits is drawn, or nothing. `name_mode`
+/// puts the label first, for a bar without a session pill; its cells are
+/// returned. Without `hint` only that label is drawn.
+fn render_control_hint(
+    buffer: &mut Buffer,
+    free: Rect,
+    config: &ClientShellConfig,
+    control: ControlLook,
+    name_mode: bool,
+    hint: bool,
+) -> Rect {
+    let row = control.row();
+    let key = row.add_modifier(Modifier::BOLD);
+    let mut long = vec![("esc".to_owned(), key), (" back to typing".to_owned(), row)];
+    let short = vec![("esc".to_owned(), key), (" back".to_owned(), row)];
+    let mut full = long.clone();
+    if let Some(help) = config.keybinds.keybinds.help.prefix_rhs_label() {
+        full.extend([
+            ("   ".to_owned(), row),
+            (help, key),
+            (" all keys".to_owned(), row),
+        ]);
+    }
+    let label = (format!(" {CONTROL_MODE} "), control.label());
+    let forms = if name_mode {
+        let named = |mut hint: Vec<(String, Style)>| {
+            hint.splice(0..0, [label.clone(), ("  ".to_owned(), row)]);
+            hint
+        };
+        vec![named(full), named(std::mem::take(&mut long)), named(short), vec![label.clone()]]
+    } else {
+        vec![full, long, short]
+    };
+    let forms = match (hint, name_mode) {
+        (true, _) => forms,
+        // A popup is open: Esc closes that first.
+        (false, true) => vec![vec![label.clone()]],
+        (false, false) => return Rect::default(),
+    };
+    let width = |form: &[(String, Style)]| {
+        form.iter()
+            .fold(0u16, |sum, (text, _)| sum.saturating_add(cell_width(text)))
+    };
+    let Some(form) = forms.into_iter().find(|form| width(form) <= free.width) else {
+        return Rect::default();
+    };
+    let start = free.right().saturating_sub(width(&form));
+    let mut x = start;
+    for (text, style) in &form {
+        x = put_cells(buffer, x, free.y, free.right(), text, *style);
+    }
+    if name_mode {
+        Rect::new(start, free.y, cell_width(&label.0), 1)
+    } else {
+        Rect::default()
+    }
 }
 
 /// Draws one tab into `rect`, clipping from the right: left cap, body, right
@@ -271,8 +352,13 @@ fn render_tab(
     snapshot: &ClientShellSnapshot,
     look: &TabLook,
     palette: &Palette,
+    control: Option<ControlLook>,
 ) {
-    let style = look.style(tab, tab_attention(tab), palette);
+    let attention = tab_attention(tab);
+    let style = match control {
+        Some(control) => control.tab(tab.focused, attention),
+        None => look.style(tab, attention, palette),
+    };
     let cap_style = TabLook::cap_style(style, palette);
     let (left_cap, right_cap) = look.cap_widths();
     let body_desired = look
@@ -299,6 +385,7 @@ fn render_tab(
             right_padding = padding.saturating_sub(left) as usize,
         );
         put_text(buffer, x, rect.y, body, &text, style);
+        underline_words_only(buffer, rect);
         if let Some([_, right_glyph]) = look.caps.as_ref() {
             put_segment(
                 buffer,
@@ -320,7 +407,7 @@ fn render_tab(
     let pad = |cells: u16| " ".repeat(usize::from(cells));
     let mut cursor = put_cells(buffer, x, rect.y, body_right, &pad(left), style);
     for piece in &label.pieces {
-        let piece_style = if piece.kind == PieceKind::Status {
+        let piece_style = if piece.kind == PieceKind::Status && control.is_none() {
             look.mark_style(tab, style, palette)
         } else {
             style
@@ -337,6 +424,18 @@ fn render_tab(
     );
     if let Some([_, right_glyph]) = look.caps.as_ref() {
         put_cells(buffer, body_right, rect.y, right, right_glyph, cap_style);
+    }
+    underline_words_only(buffer, rect);
+}
+
+/// Takes the underline off a tab's blank cells.
+fn underline_words_only(buffer: &mut Buffer, tab: Rect) {
+    for x in tab.x..tab.right() {
+        if let Some(cell) = buffer.cell_mut((x, tab.y)) {
+            if cell.symbol() == " " {
+                cell.modifier.remove(Modifier::UNDERLINED);
+            }
+        }
     }
 }
 
@@ -477,6 +576,7 @@ fn render_tab_bar_sides(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     pills: &PillContext,
+    bar_palette: &Palette,
 ) -> Rect {
     let look = &config.tab_look;
     let palette = &config.palette;
@@ -527,7 +627,7 @@ fn render_tab_bar_sides(
                 prefix = drawn.prefix_rect;
             }
         }
-        None => render_server_status(buffer, right, snapshot, palette),
+        None => render_server_status(buffer, right, snapshot, bar_palette),
     }
     prefix
 }

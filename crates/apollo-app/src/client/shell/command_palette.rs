@@ -53,6 +53,24 @@ pub(super) struct PaletteRow {
 }
 
 impl PaletteRow {
+    /// `[x]` works in control mode; a key that works anywhere says so. An Apollo
+    /// command's own key, like `o` in copy mode, is neither.
+    pub(super) fn key_chips(&self) -> Vec<String> {
+        let own = matches!(self.action, PaletteAction::Apollo(_));
+        self.keys
+            .split(" / ")
+            .filter(|key| !key.is_empty())
+            .map(|key| {
+                let shown = crate::input::shown_keys(key);
+                if own || crate::input::any_time_keys(key).is_empty() {
+                    format!("[{shown}] ")
+                } else {
+                    format!("[{shown} any time] ")
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn same_selection(&self, other: &Self) -> bool {
         self.id == other.id
             && self.action == other.action

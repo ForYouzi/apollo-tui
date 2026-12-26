@@ -1,17 +1,17 @@
 //! Client-rendered tab bar pills from `[apollo.ui]` `tab_bar_left` and
-//! `tab_bar_right`: session, prefix, datetime, text and zoom. A pill with any
+//! `tab_bar_right`: session, datetime, text and zoom. A pill with any
 //! fg, bg or bold set is styled and gets the tab caps; others keep the stock
 //! status look. Nothing here needs a server change.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use time::format_description::OwnedFormatItem;
 
 use super::render::{put_cells, put_segment};
 use super::tab_look::{
-    cell_width as display_width, clamp_cells, parse_ui_colour, truncate_to_width, TabLook,
-    TabLookStyle, MAX_PART_CELLS,
+    cell_width as display_width, clamp_cells, parse_ui_colour, truncate_to_width, TabAttention,
+    TabLook, TabLookStyle, MAX_PART_CELLS,
 };
 use crate::app::state::Palette;
 use crate::config::{ApolloPillConfig, ApolloPillKind, ApolloUiConfig};
@@ -25,8 +25,93 @@ const WIDEST_TIME: (i32, time::Month, u8) = (2000, time::Month::September, 27);
 /// Most cells a session name takes, like the dot-configs tmux bar
 /// (`#{=19:session_name}`); a longer name ends in `…`.
 pub(crate) const SESSION_MAX_CELLS: u16 = 19;
-/// What the session pill reads, in red, while control mode lasts.
-pub(crate) const CONTROL_MODE: &str = "CTRL";
+/// What the session pill reads while control mode lasts.
+pub(crate) const CONTROL_MODE: &str = "Control Mode";
+
+/// The colours of the tab row in control mode. The row is red whatever the
+/// theme and the `[apollo.ui]` colours say; only the label and the active tab
+/// have their own background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ControlLook {
+    red: Color,
+    /// Text on red, and the label's background.
+    ink: Color,
+    /// The active tab's background.
+    light: Color,
+}
+
+impl ControlLook {
+    pub(crate) fn new(palette: &Palette) -> Self {
+        let red = palette.red;
+        let ink = readable_on(red, &[palette.fill_foreground()], 4.5);
+        let light = readable_on(ink, &[palette.text, palette.fill_foreground()], 7.0);
+        Self { red, ink, light }
+    }
+
+    /// `palette` for what the row draws around the pills and tabs.
+    pub(crate) fn bar_palette(self, palette: &Palette) -> Palette {
+        Palette {
+            panel_bg: self.red,
+            surface0: self.red,
+            overlay0: self.ink,
+            overlay1: self.ink,
+            text: self.ink,
+            accent: self.red,
+            accent_fg: Some(self.ink),
+            ..palette.clone()
+        }
+    }
+
+    pub(crate) fn row(self) -> Style {
+        Style::default().fg(self.ink).bg(self.red)
+    }
+
+    pub(crate) fn label(self) -> Style {
+        Style::default()
+            .fg(self.red)
+            .bg(self.ink)
+            .add_modifier(Modifier::BOLD)
+    }
+
+    pub(crate) fn tab(self, focused: bool, attention: Option<TabAttention>) -> Style {
+        if focused {
+            return Style::default()
+                .fg(self.ink)
+                .bg(self.light)
+                .add_modifier(Modifier::BOLD);
+        }
+        self.row().add_modifier(match attention {
+            Some(TabAttention::Bell) => Modifier::BOLD | Modifier::UNDERLINED,
+            Some(TabAttention::Activity) => Modifier::BOLD,
+            None => Modifier::empty(),
+        })
+    }
+}
+
+/// The first of `wanted` with at least `ratio` contrast on `bg`, else black or
+/// white, whichever reads better. A colour the terminal picks has no known
+/// contrast: it counts as light.
+fn readable_on(bg: Color, wanted: &[Color], ratio: f64) -> Color {
+    let rgb = |colour| match colour {
+        Color::Rgb(r, g, b) => Some(crate::terminal_theme::RgbColor { r, g, b }),
+        Color::Black => Some(crate::terminal_theme::RgbColor { r: 0, g: 0, b: 0 }),
+        _ => None,
+    };
+    let Some(bg) = rgb(bg) else {
+        return Color::Black;
+    };
+    let contrast = |colour| rgb(colour).map_or(0.0, |colour| bg.contrast_ratio(colour));
+    let (black, white) = (Color::Rgb(0, 0, 0), Color::Rgb(255, 255, 255));
+    wanted
+        .iter()
+        .copied()
+        .find(|colour| contrast(*colour) >= ratio)
+        .unwrap_or(if contrast(black) >= contrast(white) {
+            black
+        } else {
+            white
+        })
+}
 
 /// One pill, parsed once at startup and on reload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,20 +157,18 @@ impl Pill {
         }
     }
 
-    /// The stock look: zoom takes the stock zoom segment's bold accent, prefix
-    /// the plain accent; the rest take the plain status colours.
+    /// The stock look: zoom takes the stock zoom segment's bold accent; the
+    /// rest take the plain status colours.
     fn stock_style(&self, palette: &Palette) -> Style {
         match self.kind {
             ApolloPillKind::Zoom => Style::default()
                 .fg(palette.accent_foreground())
                 .bg(palette.accent)
                 .add_modifier(Modifier::BOLD),
-            ApolloPillKind::Prefix => Style::default()
-                .fg(palette.accent_foreground())
-                .bg(palette.accent),
-            ApolloPillKind::Session | ApolloPillKind::Datetime | ApolloPillKind::Text => {
-                Style::default().fg(palette.overlay1).bg(palette.panel_bg)
-            }
+            ApolloPillKind::Session
+            | ApolloPillKind::Prefix
+            | ApolloPillKind::Datetime
+            | ApolloPillKind::Text => Style::default().fg(palette.overlay1).bg(palette.panel_bg),
         }
     }
 }
@@ -139,6 +222,8 @@ pub(crate) struct PillContext<'a> {
     pub(crate) session_cells: u16,
     /// Control mode is on.
     pub(crate) prefix: bool,
+    /// Esc leaves control mode now: no popup would take it first.
+    pub(crate) hint: bool,
     pub(crate) now: Option<time::PrimitiveDateTime>,
     pub(crate) zoomed: bool,
 }
@@ -153,6 +238,7 @@ impl<'a> PillContext<'a> {
             session,
             session_cells,
             prefix,
+            hint: true,
             now: time::Date::from_calendar_date(year, month, day)
                 .and_then(|date| date.with_hms(23, 59, 59))
                 .ok(),
@@ -173,9 +259,8 @@ pub(crate) fn pill_text(pill: &Pill, ctx: &PillContext) -> Option<String> {
             let text = if ctx.prefix { CONTROL_MODE } else { ctx.session };
             Some(shorten(text, ctx.session_cells))
         }
-        ApolloPillKind::Prefix => ctx
-            .prefix
-            .then(|| pill.text.clone().unwrap_or_else(|| "PREFIX".to_owned())),
+        // The old label: the session pill and the red row show the mode now.
+        ApolloPillKind::Prefix => None,
         ApolloPillKind::Zoom => ctx
             .zoomed
             .then(|| pill.text.clone().unwrap_or_else(|| "ZOOM".to_owned())),
@@ -263,26 +348,15 @@ fn widest_item(item: &OwnedFormatItem, probes: &[time::PrimitiveDateTime]) -> u1
     }
 }
 
-/// A pill's place in its row: its text now and its width. A hidden PREFIX has
-/// no text but keeps its shown width.
+/// A shown pill's place in its row.
 struct Slot {
-    text: Option<String>,
+    text: String,
     width: u16,
 }
 
 fn slot(pill: &Pill, ctx: &PillContext, caps: Option<&[String; 2]>) -> Option<Slot> {
-    let text = pill_text(pill, ctx);
-    let width = match &text {
-        Some(text) => pill_width(pill, text, caps),
-        None if pill.kind == ApolloPillKind::Prefix => {
-            let shown = PillContext {
-                prefix: true,
-                ..*ctx
-            };
-            pill_width(pill, &pill_text(pill, &shown)?, caps)
-        }
-        None => return None,
-    };
+    let text = pill_text(pill, ctx)?;
+    let width = pill_width(pill, &text, caps);
     Some(Slot { text, width })
 }
 
@@ -296,8 +370,7 @@ fn pill_width(pill: &Pill, text: &str, caps: Option<&[String; 2]>) -> u16 {
     display_width(text).saturating_add(caps)
 }
 
-/// Cells the pills take: caps on styled pills, `separator` between, and a
-/// hidden PREFIX at its shown width.
+/// Cells the pills take: caps on styled pills and `separator` between.
 pub(crate) fn pills_width(
     pills: &[Pill],
     ctx: &PillContext,
@@ -322,21 +395,8 @@ pub(crate) struct PillLayout {
     pub(crate) prefix_rect: Rect,
 }
 
-/// Whether a drawn control mode pill can be read: its text has a non-blank
-/// character drawn in a fg that differs from its bg. Caps alone do not count.
-fn prefix_visible(text: &str, style: Style) -> bool {
-    use unicode_segmentation::UnicodeSegmentation;
-    // Some grapheme that is not blank must take a cell: a zero-width space
-    // (U+200B) is not whitespace to `char`, but draws nothing.
-    text.graphemes(true).any(|grapheme| {
-        !grapheme.chars().all(char::is_whitespace)
-            && !grapheme.contains(char::is_control)
-            && super::tab_look::cell_width(grapheme) > 0
-    }) && style.fg != style.bg
-}
-
-/// Draws the pills from `x`, clipped to `width` cells. A hidden PREFIX keeps
-/// its cells blank (bar bg, no caps), and so do the separators beside it.
+/// Draws the pills from `x`, clipped to `width` cells. In control mode every
+/// pill takes the row's colours, and the session pill is the label.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_pills(
     buffer: &mut Buffer,
@@ -350,50 +410,35 @@ pub(crate) fn render_pills(
     palette: &Palette,
 ) -> PillLayout {
     let right = x.saturating_add(width);
-    let blank = Style::default().bg(palette.panel_bg);
-    let blanks = |cells: u16| " ".repeat(usize::from(cells));
+    let control = ctx.prefix.then(|| ControlLook::new(palette));
+    let bar_palette = control.map(|control| control.bar_palette(palette));
+    let palette = bar_palette.as_ref().unwrap_or(palette);
     let mut layout = PillLayout::default();
     let mut cursor = x;
-    let mut previous_hidden = None;
+    let mut first = true;
     for (pill, slot) in pills
         .iter()
         .filter_map(|pill| slot(pill, ctx, caps).map(|slot| (pill, slot)))
     {
-        let hidden = slot.text.is_none();
-        if let Some(previous_hidden) = previous_hidden {
-            if previous_hidden || hidden {
-                cursor = put_segment(
-                    buffer,
-                    cursor,
-                    y,
-                    right,
-                    &blanks(display_width(separator)),
-                    blank,
-                );
-            } else {
-                cursor = put_segment(
-                    buffer,
-                    cursor,
-                    y,
-                    right,
-                    separator,
-                    Style::default().fg(palette.overlay0).bg(palette.panel_bg),
-                );
-            }
+        if !std::mem::take(&mut first) {
+            cursor = put_segment(
+                buffer,
+                cursor,
+                y,
+                right,
+                separator,
+                Style::default().fg(palette.overlay0).bg(palette.panel_bg),
+            );
         }
-        previous_hidden = Some(hidden);
-        let Some(text) = slot.text else {
-            cursor = put_segment(buffer, cursor, y, right, &blanks(slot.width), blank);
-            continue;
-        };
+        let text = slot.text;
         let start = cursor;
         let mut style = pill.style.over(pill.stock_style(palette));
-        let control_mode = pill.kind == ApolloPillKind::Session && ctx.prefix;
-        if control_mode {
-            style = style
-                .fg(palette.fill_foreground())
-                .bg(palette.red)
-                .add_modifier(Modifier::BOLD);
+        let label = control.filter(|_| pill.kind == ApolloPillKind::Session);
+        if let Some(label) = label {
+            style = label.label();
+        } else if let Some(control) = control {
+            // Bold stays; a configured colour would leave a patch on the row.
+            style = style.patch(control.row());
         }
         let cap_style = TabLook::cap_style(style, palette);
         let caps = caps.filter(|_| pill.styled);
@@ -405,17 +450,9 @@ pub(crate) fn render_pills(
             cursor = put_segment(buffer, cursor, y, right, right_cap, cap_style);
         }
         let drawn = cursor - start;
-        let shows_mode = match pill.kind {
-            ApolloPillKind::Prefix => drawn > 0,
-            // A cut label says too little; the mode bar takes over.
-            ApolloPillKind::Session => {
-                control_mode
-                    && text.contains(CONTROL_MODE)
-                    && drawn == slot.width
-            }
-            _ => false,
-        };
-        if shows_mode && layout.prefix_rect.is_empty() && prefix_visible(&text, style) {
+        // A cut label says too little; the mode bar takes over.
+        let shows_mode = label.is_some() && text.contains(CONTROL_MODE) && drawn == slot.width;
+        if shows_mode && layout.prefix_rect.is_empty() {
             layout.prefix_rect = Rect::new(start, y, drawn, 1);
         }
     }
@@ -464,6 +501,7 @@ mod tests {
             session: "apollo",
             session_cells: SESSION_MAX_CELLS,
             prefix,
+            hint: true,
             now: Some(at(9, 5)),
             zoomed: false,
         }
@@ -478,15 +516,35 @@ mod tests {
     }
 
     #[test]
-    fn pills_prefix_shows_only_in_prefix_mode() {
+    fn pills_old_prefix_label_is_never_drawn() {
         let prefix = parsed(ApolloPillConfig {
             text: Some("PREFIX".into()),
             ..pill(ApolloPillKind::Prefix)
         });
-        assert_eq!(pill_text(&prefix, &ctx(false)), None);
-        assert_eq!(pill_text(&prefix, &ctx(true)).as_deref(), Some("PREFIX"));
-        let bare = parsed(pill(ApolloPillKind::Prefix));
-        assert_eq!(pill_text(&bare, &ctx(true)).as_deref(), Some("PREFIX"));
+        for on in [false, true] {
+            assert_eq!(pill_text(&prefix, &ctx(on)), None);
+            assert_eq!(pills_width(std::slice::from_ref(&prefix), &ctx(on), Some(&caps()), " "), 0);
+        }
+    }
+
+    #[test]
+    fn control_look_is_readable_in_every_theme() {
+        let rgb = |colour| match colour {
+            Color::Rgb(r, g, b) => crate::terminal_theme::RgbColor { r, g, b },
+            other => panic!("{other:?}"),
+        };
+        for name in crate::config::THEME_NAMES {
+            let palette = Palette::from_name(name).unwrap();
+            let look = ControlLook::new(&palette);
+            if !matches!(palette.red, Color::Rgb(..)) {
+                assert_eq!(look.ink, Color::Black, "{name}: dark text on the terminal's red");
+                assert_ne!(look.light, look.ink, "{name}");
+                continue;
+            }
+            let contrast = |a, b| rgb(a).contrast_ratio(rgb(b));
+            assert!(contrast(look.ink, look.red) >= 4.5, "{name}: text on red");
+            assert!(contrast(look.ink, look.light) >= 7.0, "{name}: the active tab");
+        }
     }
 
     #[test]
@@ -657,34 +715,23 @@ mod tests {
     }
 
     #[test]
-    fn pills_prefix_rect_is_the_drawn_prefix_cells() {
-        let prefix = parsed(ApolloPillConfig {
-            text: Some("PREFIX".into()),
+    fn pills_prefix_rect_is_the_whole_label() {
+        let session = parsed(ApolloPillConfig {
             fg: Some("#d5c4a1".into()),
-            ..pill(ApolloPillKind::Prefix)
+            ..pill(ApolloPillKind::Session)
         });
         let clock = parsed(ApolloPillConfig {
             pad: 1,
             ..pill(ApolloPillKind::Datetime)
         });
-        let pills = [prefix, clock];
-        let (buffer, layout) = draw(&pills, &ctx(true), 20);
-        assert_eq!(row(&buffer), "<PREFIX>  09:05     ");
-        assert_eq!(layout.prefix_rect, Rect::new(0, 0, 8, 1));
-        assert_eq!(
-            layout.width,
-            pills_width(&pills, &ctx(true), Some(&caps()), " ")
-        );
-        let (buffer, hidden) = draw(&pills, &ctx(false), 20);
-        assert_eq!(hidden.prefix_rect, Rect::default());
-        assert_eq!(hidden.width, 16, "a hidden PREFIX keeps its cells");
-        assert_eq!(row(&buffer), "          09:05     ", "blank, without caps");
-        let (_, clipped) = draw(&pills, &ctx(true), 5);
-        assert_eq!(
-            clipped.prefix_rect,
-            Rect::new(0, 0, 5, 1),
-            "clipped to the room"
-        );
+        let pills = [session, clock];
+        let (buffer, layout) = draw(&pills, &ctx(true), 24);
+        assert_eq!(row(&buffer), "<Control Mode>  09:05   ");
+        assert_eq!(layout.prefix_rect, Rect::new(0, 0, 14, 1));
+        let (_, off) = draw(&pills, &ctx(false), 24);
+        assert_eq!(off.prefix_rect, Rect::default());
+        let (_, clipped) = draw(&pills, &ctx(true), 13);
+        assert_eq!(clipped.prefix_rect, Rect::default(), "a cut label does not count");
     }
 
     #[test]

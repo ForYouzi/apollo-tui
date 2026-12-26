@@ -1169,7 +1169,16 @@ pub(in crate::client::shell) fn help_lines(
             crate::input::keybind_help_groups(&config.keybinds.keybinds, &config.keybinds.prefix)
         },
         query,
-    );
+    )
+    .into_iter()
+    .map(|(group, entries)| {
+        let entries = entries
+            .into_iter()
+            .map(|(keys, label)| (crate::input::shown_keys(&keys), label))
+            .collect::<Vec<_>>();
+        (group, entries)
+    })
+    .collect::<Vec<_>>();
     let key_width = groups
         .iter()
         .flat_map(|(_, entries)| entries.iter().map(|(key, _)| key.chars().count()))
@@ -1465,13 +1474,24 @@ pub(crate) fn render_command_palette(
         &palette.query,
         base,
     );
+    let title_width = display_width("Command palette  ").min(inner.width);
+    put_text(
+        b,
+        inner.x + title_width,
+        inner.y,
+        inner.width - title_width,
+        &crate::ui::truncate_end(
+            "keys work in Control Mode",
+            usize::from(inner.width - title_width),
+        ),
+        base.fg(p.overlay0),
+    );
     let height = inner.height.saturating_sub(3);
     let row_height = |row: &PaletteRow| -> u16 {
         let chips: usize = row
-            .keys
-            .split(" / ")
-            .filter(|s| !s.is_empty())
-            .map(|key| usize::from(display_width(key)) + 3)
+            .key_chips()
+            .iter()
+            .map(|chip| usize::from(display_width(chip)))
             .sum();
         let width = usize::from(display_width(&row.label))
             + usize::from(display_width(row.group))
@@ -1552,13 +1572,13 @@ pub(crate) fn render_command_palette(
                 x = put_segment(b, x, detail_y, rect.right(), reason, style).saturating_add(1);
             }
         }
-        for chip in row.keys.split(" / ").filter(|s| !s.is_empty()) {
+        for chip in row.key_chips() {
             x = put_segment(
                 b,
                 x,
                 detail_y,
                 rect.right(),
-                &format!("[{chip}] "),
+                &chip,
                 style.add_modifier(Modifier::BOLD),
             );
         }

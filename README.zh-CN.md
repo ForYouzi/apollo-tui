@@ -56,9 +56,9 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 
 - **独立的运行时。** `apollo-server` 运行你的窗格和智能体，并在重启后恢复智能体名称。
 - **看到什么就点什么。** URL、`ls` 列出的名字和 `git status` 里的路径都会变成链接，开着鼠标捕获也能用。
-- **任务笔记。** 侧栏先列出智能体，再列出普通终端。彩色工作区标题下的条目分两行显示：粗体名称和状态，然后是会话或命令详情。选择 `Focus workspace` 只筛选当前窗口，或按 `prefix+w` 打开完整工作区树。
+- **任务笔记。** 侧栏先列出智能体，再列出普通终端。彩色工作区标题下的条目分两行显示：粗体名称和状态，然后是会话或命令详情。选择 `Focus workspace` 只筛选当前窗口，或按 `Ctrl+Q`，再按 `w` 打开完整工作区树。
 - **智能体标签页。** 每个标签页显示自身焦点窗格中的智能体名称或目录名，并保留 `#n`。手动名称优先。会话胶囊标签显示所连主机，不再显示 `default`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
-- **tmux 的习惯。** Powerline 标签栏，按前缀键进入类似 vim 的控制模式，按 `Esc` 退出，放大的标签页显示 ` ZOOM`。
+- **tmux 的习惯。** Powerline 标签栏，类似 vim 的控制模式，标签栏会变红，按 `Esc` 退出，放大的标签页显示 ` ZOOM`。
 - **一份配置文件。** 所有设置都在 `~/.config/apollo/config.toml`；客户端外观写在其中的 `[apollo.ui]` 表里。
 - **本地或远程。** `apollo --remote <host>` 通过 SSH 连接另一台机器上的 Apollo。请先在那台机器上安装 Apollo；它不会上传自己。
 
@@ -70,16 +70,16 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 
 <table>
   <tr>
-    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="工作区树中的光标位于 builder；另一个工作区的 reviewer 标为 blocked" width="100%"/></a><br/><sub><b>工作区树</b> — 按 <code>prefix+w</code>，用方向键预览智能体。<code>&gt;</code> 标记预览，活动行使用背景高亮；按 <code>Enter</code> 才会切换焦点。</sub></td>
-    <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="输入 rename 后，命令面板列出工作区、标签页、窗格和智能体的重命名操作" width="100%"/></a><br/><sub><b>命令面板</b> — 按 <code>prefix+p</code>，输入 <code>rename</code> 查找重命名操作。面板也会说明当前窗格为何不能执行某个命令。</sub></td>
+    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="工作区树中的光标位于 builder；另一个工作区的 reviewer 标为 blocked" width="100%"/></a><br/><sub><b>工作区树</b> — 按 <code>Ctrl+Q</code>，再按 <code>w</code>，用方向键预览智能体。<code>&gt;</code> 标记预览，活动行使用背景高亮；按 <code>Enter</code> 才会切换焦点。</sub></td>
+    <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="输入 rename 后，命令面板列出工作区、标签页、窗格和智能体的重命名操作" width="100%"/></a><br/><sub><b>命令面板</b> — 按 <code>Ctrl+Q</code>，再按 <code>p</code>，输入 <code>rename</code> 查找重命名操作。面板也会说明当前窗格为何不能执行某个命令。</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="assets/screenshots/navigator.png"><img src="assets/screenshots/navigator.png" alt="会话导航器中，changes 查询匹配到 apollo-demo 工作区的一个 shell 窗格" width="100%"/></a><br/><sub><b>跳转到窗格</b> — 按 <code>prefix+g</code>，用 <code>/</code> 搜索，再按 <code>Enter</code> 跳转到高亮的窗格。</sub></td>
-    <td width="50%"><a href="assets/screenshots/shortcut-help.png"><img src="assets/screenshots/shortcut-help.png" alt="快捷键面板按类别列出当前配置中的组合键，顶部提示可按斜杠筛选" width="100%"/></a><br/><sub><b>查看当前快捷键</b> — 按 <code>prefix+?</code> 查看实际生效的绑定；可用 <code>/</code> 按命令或快捷键筛选。</sub></td>
+    <td width="50%"><a href="assets/screenshots/navigator.png"><img src="assets/screenshots/navigator.png" alt="会话导航器中，changes 查询匹配到 apollo-demo 工作区的一个 shell 窗格" width="100%"/></a><br/><sub><b>跳转到窗格</b> — 按 <code>Ctrl+Q</code>，再按 <code>g</code>，用 <code>/</code> 搜索，再按 <code>Enter</code> 跳转到高亮的窗格。</sub></td>
+    <td width="50%"><a href="assets/screenshots/shortcut-help.png"><img src="assets/screenshots/shortcut-help.png" alt="快捷键面板按类别列出当前配置中的组合键，顶部提示可按斜杠筛选" width="100%"/></a><br/><sub><b>查看当前快捷键</b> — 按 <code>Ctrl+Q</code>，再按 <code>?</code> 查看实际生效的绑定；可用 <code>/</code> 按命令或快捷键筛选。</sub></td>
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/links.png"><img src="assets/screenshots/links.png" alt="一个 shell 标签页，其中的 URL、ls 名字和 git status 路径都带下划线，表示是链接" width="100%"/></a><br/><sub><b>可点击的链接</b> — URL、<code>ls</code> 名字和 <code>git status</code> 路径；下划线标出 apollo 发送链接的位置。</sub></td>
-    <td width="50%"><a href="assets/screenshots/prefix.png"><img src="assets/screenshots/prefix.png" alt="同一个工作区，主机名变为红色的 CTRL 标签" width="100%"/></a><br/><sub><b>控制模式</b> — 按 <code>ctrl+q</code> 后，主机名变为红色的 <code>CTRL</code> 标签。按键会执行命令，直到按 <code>Esc</code>。</sub></td>
+    <td width="50%"><a href="assets/screenshots/prefix.png"><img src="assets/screenshots/prefix.png" alt="同一个工作区，标签栏变为红色，主机名处显示 Control Mode" width="100%"/></a><br/><sub><b>控制模式</b> — 按 <code>ctrl+q</code> 后，整个标签栏变为红色，并显示 <code>Control Mode</code>。按键会执行命令，直到按 <code>Esc</code>。</sub></td>
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/split.png"><img src="assets/screenshots/split.png" alt="一个拆成两个窗格的标签页：左边是 git log，右边是一个 Rust 文件" width="100%"/></a><br/><sub><b>拆分</b> — <code>prefix |</code> 拆分标签页；窗格之间只有一条细分隔线。</sub></td>
