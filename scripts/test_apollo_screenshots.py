@@ -337,12 +337,14 @@ class CaptureStyleTest(unittest.TestCase):
                 "\n".join(" " * 120 + row for row in rows) + "\n", encoding="utf-8"
             )
 
+    TEXT = 250
+
     @staticmethod
     def ink(text: str, color: int, modifiers: str = "") -> str:
         return f"\x1b[0;48;5;235;38;5;{color}{';' + modifiers if modifiers else ''}m{text}\x1b[0m"
 
     def header(self, name: str) -> str:
-        return "│" + self.ink("┃  " + name, 176, "1") + " main"
+        return "│" + self.ink("┃", 176) + self.ink("  " + name, self.TEXT, "1") + " main"
 
     def item(self, marker: str, name: str, status: str, icon: str, item_ink: int = 111) -> list[str]:
         sel = ">" if marker == ">" else " "
@@ -350,7 +352,7 @@ class CaptureStyleTest(unittest.TestCase):
         task_edge = self.ink("┃", 176) + " " + self.ink("┃", item_ink) + " "
         glyph = {"idle": "○", "working": "●", "blocked": "!"}[status]
         return [
-            "│" + edge + icon + " " + self.ink(name, item_ink, "1")
+            "│" + edge + icon + " " + self.ink(name, self.TEXT, "1")
             + " " * (24 - len(name) - len(icon)) + self.ink(glyph + " " + status, 220, "1"),
             "│" + task_edge + " " * (len(icon) + 1)
             + self.ink("Checking CLI help        1s", 250, "2;3"),
@@ -465,7 +467,7 @@ pathlib.Path.read_text = _legacy_read_text
         text = path.read_text(encoding="utf-8")
         # The pane can underline text. RGB/256-colour operands are not SGR codes.
         text = "\x1b[4mnormal pane\x1b[24m\n" + text.replace(
-            "Checking CLI help", "\x1b[38;2;4;21;4mChecking CLI help\x1b[38;5;4m"
+            "38;5;250", "38;2;4;21;4"
         )
         path.write_text(text, encoding="utf-8")
         result = self.check_styles()
@@ -480,8 +482,10 @@ pathlib.Path.read_text = _legacy_read_text
         row, task = self.item(" ", "sh", "idle", ">_", item_ink=117)
         note = row + "\n" + " " * 120 + task
         mutations = [
-            (note, note.replace(";117m", ";111m").replace(";117;1m", ";111;1m"), "distinct item inks"),
-            (row, row.replace(";117m", ";220m").replace(";117;1m", ";220;1m"), "name or status styling"),
+            (note, note.replace(";117m", ";111m"), "distinct item inks"),
+            (row, row.replace(";117m", ";220m"), "item edge must differ"),
+            (row, row.replace(";250;1m", ";220;1m"), "name or status styling"),
+            (row, row.replace(";250;1m", ";117;1m"), "inactive name must use the text color"),
             (row, row.replace("┃", "│", 1), "workspace and item scope edges"),
             (row, row.replace(self.ink("┃", 117), " ", 1), "workspace and item scope edges"),
             (row, row.replace(self.ink("┃", 176) + " ", self.ink("┃", 176) + "▎", 1), "workspace and item scope edges"),
@@ -505,9 +509,9 @@ pathlib.Path.read_text = _legacy_read_text
     def test_header_identity_and_style_cover_the_whole_workspace_label(self) -> None:
         for original, changed, message in [
             ("apollo-demo", "WRONG-SPACE", "workspace header identity"),
-            ("apollo-demo", "a\x1b[22mpollo-demo", "bold and workspace-colored"),
-            ("apollo-demo", "a\x1b[3mpollo-demo", "bold and workspace-colored"),
-            ("apollo-demo", "a\x1b[38;5;111mpollo-demo", "bold and workspace-colored"),
+            ("apollo-demo", "a\x1b[22mpollo-demo", "bold in one color"),
+            ("apollo-demo", "a\x1b[3mpollo-demo", "bold in one color"),
+            ("apollo-demo", "a\x1b[38;5;111mpollo-demo", "bold in one color"),
         ]:
             with self.subTest(message=message, changed=changed):
                 self.assert_rejected("focus-single", original, changed, message)
@@ -516,7 +520,7 @@ pathlib.Path.read_text = _legacy_read_text
     def test_workspace_may_share_status_ink_but_item_identity_remains_distinct(self) -> None:
         for path in self.out.glob("*.ansi"):
             text = path.read_text(encoding="utf-8")
-            path.write_text(text.replace(";176m", ";220m").replace(";176;1m", ";220;1m"), encoding="utf-8")
+            path.write_text(text.replace(";176m", ";220m"), encoding="utf-8")
         result = self.check_styles()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -533,8 +537,8 @@ pathlib.Path.read_text = _legacy_read_text
         result = self.check_styles()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_rejected(
-            "focus-preview", "┃  release-review",
-            "┃  \x1b[38;2;213;141;161mrelease-review", "match its edge",
+            "focus-preview", "  release-review",
+            "  \x1b[38;2;213;141;161mrelease-review", "plain or match its edge",
         )
 
     def test_task_edge_ink_comparison_accounts_for_background(self) -> None:
@@ -556,7 +560,7 @@ pathlib.Path.read_text = _legacy_read_text
             encoding="utf-8",
         )
         original = "\n".join(" " * 120 + row for row in repeated[3:])
-        duplicate = original.replace(";117m", ";111m").replace(";117;1m", ";111;1m")
+        duplicate = original.replace(";117m", ";111m")
         self.assert_rejected("ledger-overview", original, duplicate, "distinct item inks")
         # Contrast-adjusted rows still represent the same workspace's item slots.
         changed_backdrop = duplicate.replace("48;5;235", "48;2;60;56;54")
@@ -574,7 +578,7 @@ pathlib.Path.read_text = _legacy_read_text
                 path.write_text("\n".join(rows) + "\n", encoding="utf-8")
                 note = "\n".join(rows[1:])
                 self.assert_rejected(
-                    scene, note, note.replace("38;2;211;134;155", "38;2;184;187;38"), "match its edge",
+                    scene, note, note.replace("38;2;211;134;155", "38;2;184;187;38"), "match its header",
                 )
 
     def test_task_edges_preserve_hue_across_backgrounds(self) -> None:
@@ -601,8 +605,28 @@ pathlib.Path.read_text = _legacy_read_text
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         note = "\n".join(rows[1:])
         self.assert_rejected(
-            "focus-single", note, note.replace("38;2;180;180;180", "38;2;180;0;0"), "match its edge",
+            "focus-single", note, note.replace("38;2;180;180;180", "38;2;180;0;0"), "match its header",
         )
+
+    def test_only_one_item_and_its_workspace_are_colored(self) -> None:
+        path = self.out / "workspace-tree.ansi"
+        plain = path.read_text(encoding="utf-8")
+        name = lambda text, color: f";{color};1m{text}"
+        header, builder = "  apollo-demo", "builder"
+        colored = plain.replace(name(header, 250), name(header, 176))
+        active = colored.replace(name(builder, 250), name(builder, 176))
+        self.assertNotEqual(plain, colored)
+        for text in [colored, active]:
+            path.write_text(text, encoding="utf-8")
+            result = self.check_styles()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for old, new, message in [
+            (name(header, 176), name(header, 250), "workspace must be colored"),
+            (name(header, 176), name(header, 111), "plain or match its edge"),
+            (name("sh", 250), name("sh", 176), "only one item can be active"),
+        ]:
+            with self.subTest(message=message):
+                self.assert_rejected("workspace-tree", old, new, message)
 
     def test_sidebar_rejects_hover_underline_without_confusing_color_parameters(self) -> None:
         for sgr in ["4", "4:1", "21"]:

@@ -118,6 +118,16 @@ pub(super) fn wait_with_output_timeout(
     wait_with_output(child, input, timeout, cancelled, None)
 }
 
+pub(super) fn wait_with_input_and_limit(
+    child: Child,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    cancelled: Arc<AtomicBool>,
+    limit: usize,
+) -> io::Result<Output> {
+    wait_with_output(child, input, timeout, cancelled, Some(limit))
+}
+
 #[cfg(any(unix, test))]
 pub(super) fn wait_with_output_limit(
     child: Child,

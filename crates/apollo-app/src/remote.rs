@@ -1,16 +1,24 @@
 mod args;
+#[cfg(unix)]
+mod askpass;
 mod attach;
 mod host;
 mod process;
 mod restart_policy;
 mod saved;
+mod setup;
+mod ssh_hosts;
 #[cfg(unix)]
 mod ssh_agent;
 
 pub(crate) use args::*;
+#[cfg(unix)]
+pub(crate) use askpass::run_if_helper as run_if_askpass_helper;
 pub(crate) use attach::*;
 pub(crate) use host::run_remote_client_bridge;
 pub(crate) use saved::*;
+pub(crate) use setup::*;
+pub(crate) use ssh_hosts::{same_machine, ssh_hosts, typed_machine, TypedMachine};
 
 pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {
     match args {

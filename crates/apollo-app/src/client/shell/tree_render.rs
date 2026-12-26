@@ -14,9 +14,9 @@ struct TreeHighlight {
     disabled_label_fg: Color,
     status: [Color; 5],
     identity: Color,
-    workspace: Color,
+    /// The workspace color for the active agent, terminal and workspace name.
+    name: Option<Color>,
     workspace_inks: [Color; 4],
-    cli_ink: [Color; 4],
     item_inks: [Color; 4],
 }
 
@@ -257,9 +257,8 @@ impl TreeHighlights {
             TreeHighlight {
                 status,
                 identity: signal_color(p.blue, bg),
-                workspace: signal_color(p.mauve, bg),
+                name: None,
                 workspace_inks,
-                cli_ink: [p.peach, p.teal, p.blue, p.yellow].map(|c| signal_color(c, bg)),
                 item_inks: item_bases.map(|c| signal_color(c, bg)),
                 row: Style::default().fg(readable(p.text, bg, 4.5)).bg(bg),
                 // Online is a glyph; the other badges also contain text.
@@ -321,7 +320,7 @@ fn draw_edge(buffer: &mut Buffer, rect: Rect, x: u16, style: Style) {
     }
 }
 
-/// Item rows draw their scope indicator and name in their item slot's color.
+/// Item rows draw their scope indicator in their item slot's color.
 fn item_colors(mut colors: TreeHighlight, item_ink: Option<usize>) -> TreeHighlight {
     if let Some(ink) = item_ink.and_then(|i| colors.item_inks.get(i % 4)).copied() {
         colors.identity = ink;
@@ -400,7 +399,7 @@ impl TreeView<'_> {
                     .and_then(|i| colors.workspace_inks.get(i))
                     .copied()
                 {
-                    colors.workspace = ink;
+                    colors.name = Some(ink);
                 }
                 let rect = Rect::new(content.x, content.y + 1, content.width, pin_height);
                 buffer.set_style(rect, colors.row);
@@ -643,6 +642,8 @@ impl TreeView<'_> {
                 .and_then(|i| highlight.workspace_inks.get(i))
                 .copied();
             let workspace_style = workspace_ink.map_or(style, |ink| style.fg(ink));
+            // Only the active names are colored; everything else is plain text.
+            let name_ink = workspace_ink.filter(|_| row.focused);
             let banded = row.workspace_ink.is_some();
             let header = banded && matches!(row.kind, RowKind::Workspace { .. });
             let item = banded && row.item_ink.is_some();
@@ -816,7 +817,9 @@ impl TreeView<'_> {
                         end,
                         name,
                         name_width,
-                        workspace_style.add_modifier(Modifier::BOLD),
+                        name_ink
+                            .map_or(style, |ink| style.fg(ink))
+                            .add_modifier(Modifier::BOLD),
                     );
                     if let ClientNavigatorTarget::Workspace {
                         endpoint_id,
@@ -843,9 +846,7 @@ impl TreeView<'_> {
                 } => {
                     let mut colors = item_colors(highlight, row.item_ink);
                     colors.row = style;
-                    if let Some(ink) = workspace_ink {
-                        colors.workspace = ink;
-                    }
+                    colors.name = name_ink;
                     Note {
                         cli: *cli,
                         name: &row.label,
@@ -867,9 +868,7 @@ impl TreeView<'_> {
                 RowKind::Terminal { detail, workspace } => {
                     let mut colors = item_colors(highlight, row.item_ink);
                     colors.row = style;
-                    if let Some(ink) = workspace_ink {
-                        colors.workspace = ink;
-                    }
+                    colors.name = name_ink;
                     Note {
                         cli: None,
                         name: &row.label,
@@ -988,6 +987,15 @@ mod item_color_tests {
                 ("hovered", highlights.hovered),
             ] {
                 let bg = colors.row.bg.unwrap_or(palette.sidebar_bg);
+                // Names and agent icons, on the same backdrops.
+                let brands = crate::detect::Agent::ALL
+                    .map(|cli| notebook::brand_color(cli).unwrap_or(palette.text));
+                let icons = brands.map(|brand| signal_color(brand, bg));
+                for ink in colors.workspace_inks.into_iter().chain(icons) {
+                    let ratio = contrast(ink, bg).unwrap();
+                    assert!(ratio >= 4.5, "{name}/{state}: {ink:?} on {bg:?} is {ratio:.1}");
+                }
+                assert!(contrast(colors.row.fg.unwrap(), bg).unwrap() >= 4.5, "{name}/{state}");
                 for (slot, &ink) in colors.item_inks.iter().enumerate() {
                     assert!(matches!(ink, Color::Rgb(..)), "{name}/{state}/{slot}: {ink:?}");
                     assert!(contrast(ink, bg).unwrap() >= 4.5, "{name}/{state}/{slot}: {ink:?} on {bg:?}");

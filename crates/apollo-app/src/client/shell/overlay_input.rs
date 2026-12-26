@@ -509,7 +509,7 @@ impl ClientShellState {
     }
 
     pub(super) fn insert_overlay_text(&mut self, text: &str) -> bool {
-        if self.insert_worktree_overlay_text(text) {
+        if self.insert_machine_text(text) || self.insert_worktree_overlay_text(text) {
             return true;
         }
         match self.overlay.as_mut() {
@@ -573,6 +573,10 @@ impl ClientShellState {
         }
         if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
             self.palette_key(key, outcome);
+            return;
+        }
+        if matches!(self.overlay, Some(ClientShellOverlay::Machine(_))) {
+            self.machine_box_key(key, outcome);
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {

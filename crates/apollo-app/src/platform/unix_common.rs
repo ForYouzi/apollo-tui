@@ -435,6 +435,19 @@ pub(crate) fn live_local_peer(stream: &crate::ipc::LocalStream) -> Option<super:
         .then_some(super::LocalPeer { pid, start })
 }
 
+/// True when `ancestor` started `pid`, directly or through other processes.
+pub(crate) fn is_descendant(mut pid: u32, ancestor: u32) -> bool {
+    // Deeper than any ProxyJump chain; also ends a loop from reused PIDs.
+    for _ in 0..32 {
+        match super::process_name_and_parent(pid) {
+            Some((_, parent)) if parent == ancestor => return true,
+            Some((_, parent)) if parent > 1 => pid = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Describes the process on the other end of a local socket, for logs.
 pub(crate) fn local_stream_peer_description(stream: &crate::ipc::LocalStream) -> Option<String> {
     use std::os::fd::{AsFd as _, AsRawFd as _};

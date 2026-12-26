@@ -837,6 +837,7 @@ for scene, marker, name, word in [("focus-single", " ", "test", "idle"), ("ledge
                 raise SystemExit(scene + ": unexpected blank below Terminals")
     found = terminal_found = False
     item_inks = {}
+    active = 0
     for y, (cells, text) in enumerate(zip(rows, texts)):
         match = item.match(text)
         if not match:
@@ -846,7 +847,8 @@ for scene, marker, name, word in [("focus-single", " ", "test", "idle"), ("ledge
         if match["outer"] != "┃" or match["inner"] != "┃" or match["gap"] != " " or match["select"] not in (" ", ">"):
             raise SystemExit(scene + ": item row must use workspace and item scope edges without active glyph")
         identity, state = cells[match.start("name")], cells[match.start("status")]
-        if not (identity.fg and state.fg and identity.fg != state.fg
+        # A workspace may share a status color; the active name then shares it too.
+        if not (identity.fg and state.fg and (identity.fg != state.fg or identity.fg == cells[1].fg)
                 and all(c.bold and c.fg == identity.fg for c in cells[slice(*match.span("name"))])
                 and all(c.bold and c.fg == state.fg for c in cells[match.start("status") - 2:len(text)] if c.char.strip())
                 and (not expected or identity.bg)):
@@ -863,16 +865,16 @@ for scene, marker, name, word in [("focus-single", " ", "test", "idle"), ("ledge
         workspace = rows[above][start]
         if not (all(c.bold and not c.dim and not c.italic and c.fg == workspace.fg
                                        for c in rows[above][start:start + len(label)])):
-            raise SystemExit(scene + ": workspace header must be bold and workspace-colored")
+            raise SystemExit(scene + ": workspace header must be bold in one color")
         expected_workspace = "release-review" if name == "reviewer" else "apollo-demo"
         if scene == "ledger-long-names":
             expected_workspace = "Command line tooling"
         if expected and not label.startswith(expected_workspace):
             raise SystemExit(scene + ": workspace header identity does not match item")
-        if not (workspace.fg and cells[1].fg and workspace.fg == rows[above][1].fg
-                and same_ink(rows[above][1], cells[1])
-                and cells[3].fg == identity.fg and identity.fg not in (cells[1].fg, state.fg)):
-            raise SystemExit(scene + ": item ink must differ from workspace/status and match its edge")
+        if not same_ink(rows[above][1], cells[1]):
+            raise SystemExit(scene + ": workspace edge must match its header")
+        if not cells[3].fg or cells[3].fg in (cells[1].fg, state.fg):
+            raise SystemExit(scene + ": item edge must differ from workspace and status")
         if y + 1 >= len(rows) or not texts[y + 1].startswith("│┃ ┃ "):
             raise SystemExit(scene + ": task row must use workspace and item scope edges")
         task = [c for c in rows[y + 1] if c.col > cells[3].col and c.char.strip()]
@@ -880,8 +882,17 @@ for scene, marker, name, word in [("focus-single", " ", "test", "idle"), ("ledge
             raise SystemExit(scene + ": task does not align with name")
         if not all(c.dim and c.italic for c in task):
             raise SystemExit(scene + ": task and age must be dim italic")
-        if not task[0].fg or task[0].fg == workspace.fg:
+        if not task[0].fg or task[0].fg == cells[1].fg:
             raise SystemExit(scene + ": workspace color is missing")
+        if workspace.fg != rows[above][1].fg and not same_ink(workspace, task[0]):
+            raise SystemExit(scene + ": workspace name must be plain or match its edge")
+        # Only the active names carry the workspace color; the others are plain text.
+        if identity.fg == cells[1].fg:
+            active += 1
+            if workspace.fg != rows[above][1].fg:
+                raise SystemExit(scene + ": the active item's workspace must be colored")
+        elif identity.fg != task[0].fg:
+            raise SystemExit(scene + ": an inactive name must use the text color")
         if any(not same_ink(cells[edge], rows[y + 1][edge]) for edge in (1, 3)):
             raise SystemExit(scene + ": task edge inks do not match workspace/item")
         if y + 2 < len(rows):
@@ -896,13 +907,15 @@ for scene, marker, name, word in [("focus-single", " ", "test", "idle"), ("ledge
         # Agents and Terminals can repeat a workspace header. Compare the same
         # identity hue even when focus or selection adjusts it for another backdrop.
         inks = item_inks.setdefault(label, [])
-        if any(same_ink(identity, previous) for previous in inks):
+        if any(same_ink(cells[3], previous) for previous in inks):
             raise SystemExit(scene + ": items in a workspace must have distinct item inks")
-        inks.append(identity)
+        inks.append(cells[3])
         terminal_found |= match["icon"] == ">_"
         if expected:
             print(f"{scene}: {name} {identity.fg}, {word} {state.fg}, background {state.bg}")
             found = True
+    if active > 1:
+        raise SystemExit(scene + ": only one item can be active")
     if not found:
         raise SystemExit(scene + ": expected styled row missing at 40 columns")
     if scene == "workspace-tree" and not terminal_found:

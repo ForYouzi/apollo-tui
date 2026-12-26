@@ -362,6 +362,7 @@ mod keyboard_display;
 mod keyboard_link;
 mod keyboard_reorder;
 mod link_hover;
+mod machines;
 mod mobile;
 mod mouse_selection;
 mod popup_focus_projection;

@@ -449,6 +449,62 @@ pub fn current_process_is_detached_server_daemon() -> bool {
     unsafe { libc::getsid(0) == libc::getpid() }
 }
 
+/// Everything a [`spawn_separate_session`] child starts, to be ended as a whole.
+pub(crate) struct SeparateSession {
+    /// Closing the job ends every process in it.
+    #[cfg(windows)]
+    job: StatusCommandGuard,
+}
+
+/// Starts `command` without this terminal and as the head of its own session.
+pub(crate) fn spawn_separate_session(
+    command: &mut std::process::Command,
+) -> std::io::Result<(std::process::Child, SeparateSession)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+
+        // SAFETY: setsid is async-signal-safe and touches only the child.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Ok((command.spawn()?, SeparateSession {}))
+    }
+    #[cfg(windows)]
+    {
+        configure_status_command(command);
+        let mut child = command.spawn()?;
+        match StatusCommandGuard::for_child(&child) {
+            Ok(job) => Ok((child, SeparateSession { job })),
+            Err(error) => {
+                // Still suspended: it did nothing yet.
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        }
+    }
+}
+
+impl SeparateSession {
+    /// The child must not be reaped yet, or its process ID may be someone else's.
+    pub(crate) fn kill(&mut self, child: &mut std::process::Child) {
+        #[cfg(unix)]
+        if let Ok(group) = i32::try_from(child.id()) {
+            // SAFETY: a plain system call; the group belongs to the child.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+        #[cfg(windows)]
+        self.job.terminate();
+        let _ = child.kill();
+    }
+}
+
 /// Raised by the SIGWINCH handler, consumed by the host resize watcher.
 #[cfg(unix)]
 static TERMINAL_RESIZE_SIGNALLED: std::sync::atomic::AtomicBool =
@@ -581,7 +637,7 @@ impl PtyInputGuard {
 pub(crate) mod unix_image_files;
 #[cfg(unix)]
 pub(crate) use unix_common::{
-    begin_cli_output, end_cli_output, forward_remote_bridge_stdio, ignore_server_hangup,
+    begin_cli_output, end_cli_output, forward_remote_bridge_stdio, ignore_server_hangup, is_descendant,
     live_local_peer, local_stream_peer_description, spawn_server_signal_monitor, ChildPipe,
     RemoteBridgeWake,
 };

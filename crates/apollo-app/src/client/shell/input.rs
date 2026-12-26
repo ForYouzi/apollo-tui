@@ -312,7 +312,10 @@ impl ClientShellState {
                         self.reconcile_input_source();
                         continue;
                     }
-                    if let Some(target) = self.popup_input_target() {
+                    // A password must not reach a pane, not even a popup on top.
+                    if self.insert_machine_text(&text) {
+                        outcome.repaint = true;
+                    } else if let Some(target) = self.popup_input_target() {
                         super::push_target_event(
                             target,
                             ClientPaneInputEvent::TextCommit(text),
@@ -347,7 +350,10 @@ impl ClientShellState {
                         self.reconcile_input_source();
                         continue;
                     }
-                    if let Some(target) = self.popup_input_target() {
+                    // A password must not reach a pane, not even a popup on top.
+                    if self.insert_machine_text(&text) {
+                        outcome.repaint = true;
+                    } else if let Some(target) = self.popup_input_target() {
                         super::push_target_event(
                             target,
                             ClientPaneInputEvent::Paste(text),
@@ -647,6 +653,9 @@ impl ClientShellState {
     }
 
     pub(super) fn modal_paste_target_active(&self) -> bool {
+        if let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_ref() {
+            return view.takes_text();
+        }
         if self.popup_pending
             || self.popup_input_target().is_some()
             || (self.overlay.is_none()
@@ -723,9 +732,14 @@ impl ClientShellState {
                     | ClientShellOverlay::ProductAnnouncement(_)
                     | ClientShellOverlay::ReleaseNotes(_)
                     | ClientShellOverlay::Inspection(_)
+                    | ClientShellOverlay::Machine(_)
             )
         ) {
-            if key.kind == KeyEventKind::Press {
+            // A held Enter must not answer the next question too.
+            let held = key.kind == KeyEventKind::Repeat
+                && key.code != KeyCode::Enter
+                && matches!(self.overlay, Some(ClientShellOverlay::Machine(_)));
+            if key.kind == KeyEventKind::Press || held {
                 self.route_overlay_key(key, outcome);
             }
             return None;
@@ -1314,6 +1328,7 @@ impl ClientShellState {
                     | ClientShellOverlay::ProductAnnouncement(_)
                     | ClientShellOverlay::ReleaseNotes(_)
                     | ClientShellOverlay::Inspection(_)
+                    | ClientShellOverlay::Machine(_)
             )
         ) || self
             .copy_mode

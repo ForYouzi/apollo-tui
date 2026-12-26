@@ -507,16 +507,11 @@ fn tree_layers_grouped_items_have_workspace_and_item_scope_indicators_with_activ
         for pane in ["alpha-child", "pane_1"] {
             let row = item_row(&shell, pane).unwrap();
             assert_eq!(row.height, 2, "{pane} management={management}");
-            let name_pos = if pane == "alpha-child" {
-                cell_symbol_position(&frame, row, "alpha-agent")
-            } else {
-                cell_symbol_position(&frame, row, "repo")
-            };
-            let item = buf[name_pos].fg;
+            let item = buf[(row.x + 2, row.y)].fg;
             for y in row.y..row.bottom() {
                 assert_eq!(buf[(row.x, y)].symbol(), "┃", "workspace scope indicator {pane}");
                 assert_eq!(buf[(row.x + 2, y)].symbol(), "┃", "agent/terminal scope indicator {pane}");
-                assert_eq!(buf[(row.x + 2, y)].fg, item, "item scope indicator matches name color {pane}");
+                assert_eq!(buf[(row.x + 2, y)].fg, item, "one scope indicator color {pane}");
                 assert_eq!(buf[(row.x + 3, y)].symbol(), " ", "gap after item scope indicator {pane}");
                 assert_ne!(buf[(row.x + 1, y)].symbol(), "▎", "no active marker glyph {pane}");
                 assert_ne!(buf[(row.x + 1, y)].symbol(), "·", "no inactive focus dot {pane}");
@@ -617,8 +612,8 @@ fn tree_layers_items_in_one_workspace_get_distinct_colors_never_the_workspace_or
         let buf = frame.to_ratatui_buffer().unwrap();
         let first = item_row(&shell, "alpha-child").unwrap();
         let second = item_row(&shell, "alpha-two").unwrap();
-        let a = buf[cell_symbol_position(&frame, first, "alpha-agent")].fg;
-        let b = buf[cell_symbol_position(&frame, second, "alpha-two")].fg;
+        let a = buf[(first.x + 2, first.y)].fg;
+        let b = buf[(second.x + 2, second.y)].fg;
         let workspace = buf[(first.x, first.y)].fg;
         assert_ne!(a, b, "items in one workspace differ");
         assert_ne!(a, workspace);
@@ -731,5 +726,107 @@ fn tree_layers_spaces_list_parent_has_leading_folder_and_no_triangle() {
             !text.contains('▾') && !text.contains('▸'),
             "no triangle: {text}"
         );
+    }
+}
+
+/// Moves the focus of `populated_tree_shell` to `pane` in workspace `number`.
+fn focus_pane(shell: &mut ClientShellState, number: usize, pane: &str) {
+    let mut snap = shell.snapshot.clone().unwrap();
+    let (workspace, tab) = (format!("ws_{number}"), format!("tab_{number}"));
+    for item in &mut snap.workspaces {
+        item.focused = item.workspace_id == workspace;
+    }
+    for item in &mut snap.tabs {
+        item.focused = item.tab_id == tab;
+    }
+    for item in &mut snap.panes {
+        item.focused = item.pane_id == pane;
+    }
+    for item in &mut snap.agents {
+        item.focused = item.pane_id == pane;
+    }
+    snap.focused_workspace_id = Some(workspace);
+    snap.focused_tab_id = Some(tab);
+    snap.focused_pane_id = Some(pane.into());
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+}
+
+#[test]
+fn only_the_active_names_carry_their_workspace_color() {
+    for palette in [
+        Palette::catppuccin(),
+        Palette::catppuccin_latte(),
+        Palette::terminal(),
+    ] {
+        for management in [false, true] {
+            let mut shell = populated_tree_shell();
+            shell.config.palette = palette.clone();
+            let names = [
+                ("alpha-space", "alpha-agent", 1, "alpha-child"),
+                ("beta-space", "review-beta", 2, "pane_2"),
+            ];
+            for (active, &(.., number, pane)) in names.iter().enumerate() {
+                focus_pane(&mut shell, number, pane);
+                if management {
+                    // Moving the focus closes this view.
+                    preview_tree(&mut shell, 0);
+                    // Keep the keyboard selection off the rows under test.
+                    let empty = shell.tree.rows.iter().find(|row| row.label == "empty-space");
+                    shell.tree.selected = Some(empty.unwrap().id.clone());
+                }
+                let frame = shell.compose(120, 40).unwrap();
+                let buf = frame.to_ratatui_buffer().unwrap();
+                let body = shell.hits.workspace_body;
+                for (at, (workspace, agent, ..)) in names.iter().enumerate() {
+                    for name in [workspace, agent] {
+                        let cell = cell_symbol_position(&frame, body, name);
+                        let context = format!("{name}, active {active}, management {management}");
+                        assert!(buf[cell].modifier.contains(Modifier::BOLD), "{context}");
+                        let edge = buf[(body.x, cell.1)].fg;
+                        if at == active {
+                            assert_eq!(buf[cell].fg, edge, "{context}");
+                            assert_ne!(edge, palette.text, "{context}");
+                        } else {
+                            assert_eq!(buf[cell].fg, palette.text, "{context}");
+                        }
+                    }
+                }
+                // The pinned box names the same agent and workspace.
+                let pin = Rect::new(body.x, 0, body.width, body.y);
+                if management {
+                    assert!(pin.height > 2, "the box is on screen");
+                    let (workspace, agent, ..) = names[active];
+                    let agent = buf[cell_symbol_position(&frame, pin, agent)].fg;
+                    let workspace = buf[cell_symbol_position(&frame, pin, workspace)].fg;
+                    assert_eq!(agent, workspace);
+                    assert_ne!(agent, palette.text);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn preview_and_hover_leave_names_uncolored() {
+    let mut shell = populated_tree_shell();
+    focus_pane(&mut shell, 1, "alpha-child");
+    shell.compose(120, 40).unwrap();
+    let row = item_row(&shell, "pane_2").unwrap();
+    let id = shell
+        .hits
+        .tree_rows
+        .iter()
+        .find(|(rect, _)| *rect == row)
+        .unwrap()
+        .1
+        .clone();
+    for preview in [false, true] {
+        shell.tree.hover = (!preview).then(|| id.clone());
+        shell.tree.index_preview = preview.then(|| id.clone());
+        let frame = shell.compose(120, 40).unwrap();
+        let buf = frame.to_ratatui_buffer().unwrap();
+        let cell = cell_symbol_position(&frame, row, "review-beta");
+        assert_ne!(buf[cell].fg, buf[(row.x, row.y)].fg, "preview {preview}");
+        assert_ne!(buf[cell].fg, buf[(row.x + 2, row.y)].fg, "preview {preview}");
     }
 }
