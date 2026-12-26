@@ -4,7 +4,7 @@
 use super::process::wait_with_output_limit;
 use super::{
     args::*,
-    process::{wait_with_output_timeout, CancellablePipe, OwnedSshChild, PipeControl},
+    process::{wait_with_input_and_limit, wait_with_output_timeout, CancellablePipe, OwnedSshChild, PipeControl},
     restart_policy::*,
     shell_quote,
 };
@@ -32,6 +32,9 @@ const BRIDGE_IO_POLL: Duration = Duration::from_millis(1);
 const BRIDGE_SOCKET_PERMISSION_MODE: u32 = 0o600;
 const REMOTE_SERVER_SHUTDOWN_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 const NONINTERACTIVE_SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(unix)]
+const SHARED_LOGIN_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const INSTALLER_OUTPUT_LIMIT: usize = 256 * 1024;
 /// A download on a slow connection, with the installer's own limits inside it.
 const REMOTE_INSTALL_TIMEOUT: Duration = Duration::from_secs(900);
 #[cfg(unix)]
@@ -206,8 +209,9 @@ impl SavedSshSetup {
         crate::brand::pinned_install_command(self.remote_apollo.platform.is_windows())
     }
 
-    /// Runs [`Self::install_command`] there. Call only after the person agreed to it.
-    pub(super) fn install(&self) -> io::Result<()> {
+    /// Runs [`Self::install_command`] there. Call only after the person agreed to
+    /// it. Returns what it complained about, for when Apollo is missing afterwards.
+    pub(super) fn install(&self) -> io::Result<String> {
         let mut command = self.ssh.command();
         let script = self.install_command();
         let input = if self.remote_apollo.platform.is_windows() {
@@ -222,15 +226,15 @@ impl SavedSshSetup {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let output = wait_with_output_timeout(
+        let output = wait_with_input_and_limit(
             child,
             input,
             REMOTE_INSTALL_TIMEOUT,
             Arc::clone(&self.ssh.cancelled),
+            INSTALLER_OUTPUT_LIMIT,
         )?;
-        // `curl ... | sh` succeeds when only the download failed.
-        if output.status.success() && (output.stderr.is_empty() || !output.stdout.is_empty()) {
-            Ok(())
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stderr).trim().to_owned())
         } else {
             Err(command_failed("the installer failed", &output))
         }
@@ -730,6 +734,39 @@ pub(super) fn logins_are_shared() -> bool {
             .config
             .remote
             .manage_ssh_config
+}
+
+/// Closes a shared login that no longer answers, for example after a sleep, so
+/// that signing in makes a new one. A working login is kept.
+#[cfg(unix)]
+pub(super) fn retire_unresponsive_login(target: &str, cancelled: Arc<AtomicBool>) {
+    let mut ssh = RemoteSsh::new_noninteractive(target.to_owned());
+    ssh.cancelled = cancelled;
+    let Some(options) = ssh.options() else {
+        return;
+    };
+    let Some(control_path) = &options.control_path else {
+        return;
+    };
+    let ask_master = |request: &str| {
+        let mut command = ssh.shared_control_command(options, control_path);
+        command.arg("-O").arg(request).arg(target);
+        ssh.bounded_control_output(command, SSH_CONTROL_TIMEOUT)
+            .is_ok_and(|output| output.status.success())
+    };
+    if !ask_master("check") {
+        return;
+    }
+    let mut probe = ssh.shared_control_command(options, control_path);
+    // Without the shared login this fails instead of connecting anew.
+    probe.args(["-o", "ProxyCommand=false", "-T"]);
+    probe.arg(target).arg("exit");
+    if !ssh
+        .bounded_control_output(probe, SHARED_LOGIN_PROBE_TIMEOUT)
+        .is_ok_and(|output| output.status.success())
+    {
+        ask_master("exit");
+    }
 }
 
 /// Signs in once, asking through `askpass`. Later commands reuse the login.
@@ -1571,9 +1608,9 @@ emit() {
 if [ -n "$home" ]; then
     emit "$home/.local/bin/apollo"
     # Installed, but another file kept the installer from linking it.
-    for path in "$home"/.local/opt/apollo-"$version"-*/apollo; do
+    (set +f; for path in "$home"/.local/opt/apollo-"$version"-*/apollo; do
         emit "$path"
-    done
+    done)
 fi
 "#,
     );
@@ -1950,16 +1987,41 @@ fn probe_remote_endpoint(
     remote_apollo: &RemoteApollo,
 ) -> io::Result<crate::client::endpoint::EndpointNegotiation> {
     let path = local_forward_socket_path(ssh.target(), &ssh.session_name);
+    // The bridge sets its own flag when it ends, so it cannot share the setup's.
+    let stop = Arc::new(AtomicBool::new(false));
+    let finished = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while !finished.load(Ordering::Acquire) {
+                if ssh.cancelled.load(Ordering::Acquire) {
+                    stop.store(true, Ordering::Release);
+                    return;
+                }
+                thread::sleep(BRIDGE_ACCEPT_POLL);
+            }
+        });
+        let result = probe_through_bridge(ssh, remote_apollo, &path, &stop);
+        finished.store(true, Ordering::Release);
+        result
+    })
+}
+
+fn probe_through_bridge(
+    ssh: &RemoteSsh,
+    remote_apollo: &RemoteApollo,
+    path: &Path,
+    stop: &Arc<AtomicBool>,
+) -> io::Result<crate::client::endpoint::EndpointNegotiation> {
     let bridge = SshStdioBridge::start(
         ssh.target.clone(),
         remote_apollo.clone(),
-        path.clone(),
+        path.to_owned(),
         ssh.session_name.clone(),
         ssh.options(),
         true,
-        Arc::new(AtomicBool::new(false)),
+        Arc::clone(stop),
     )?;
-    let mut stream = crate::ipc::connect_local_stream(&path)?;
+    let mut stream = crate::ipc::connect_local_stream(path)?;
     // Use the saved client's noninteractive path. This metadata-only attachment never
     // acquires a surface or sends pane input.
     match crate::client::probe_endpoint_negotiation(&mut stream) {

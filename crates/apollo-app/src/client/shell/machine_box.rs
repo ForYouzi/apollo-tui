@@ -472,7 +472,7 @@ impl ClientShellState {
             },
             SetupStep::Ready => {
                 if let Some(setup) = view.setup.as_mut() {
-                    setup.send(&SetupInput::Save);
+                    setup.send(SetupInput::Save);
                 }
                 Stage::Working("Saving…")
             }
@@ -630,13 +630,13 @@ impl ClientShellState {
                     _ => return,
                 };
                 if let Some(setup) = view.setup.as_mut() {
-                    setup.send(&SetupInput::Answer(input));
+                    setup.send(SetupInput::Answer(input));
                 }
                 view.show(Stage::Working("Signing in…"));
             }
             Stage::Missing { .. } if !early => {
                 if let Some(setup) = view.setup.as_mut() {
-                    setup.send(&SetupInput::Install);
+                    setup.send(SetupInput::Install);
                 }
                 view.show(Stage::Working("Installing Apollo…"));
             }

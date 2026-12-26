@@ -227,6 +227,7 @@ impl Setup<'_> {
         if !logins_are_shared() {
             return Ok(());
         }
+        super::attach::retire_unresponsive_login(self.target, Arc::clone(&self.cancelled));
         let questions = self.sender.clone();
         let server = super::askpass::AskpassServer::start(move |asked| {
             let _ = questions.send(Message::Asked(asked));
@@ -250,35 +251,32 @@ impl Setup<'_> {
 
     #[cfg(unix)]
     fn answer_questions(&self) -> io::Result<()> {
-        let mut waiting = std::collections::VecDeque::<super::askpass::Asked>::new();
+        use super::askpass::Asked;
+        let mut waiting = std::collections::VecDeque::<Asked>::new();
+        // A notice stays until `ssh` ends its helper, which waits for that.
+        let mut notices = Vec::<Asked>::new();
         let mut last_answered = String::new();
-        // A notice stays until `ssh` is done, so its helper keeps waiting too.
-        let mut notices = Vec::new();
-        let ask = |asked: &super::askpass::Asked, last: &str| {
-            self.emit(&SetupStep::Question {
+        let mut shown = SetupStep::SigningIn;
+        loop {
+            // A question goes before a notice, which cannot be answered.
+            notices.retain_mut(|notice| !notice.is_over());
+            let current = waiting.front().or(notices.last());
+            let step = current.map_or(SetupStep::SigningIn, |asked| SetupStep::Question {
                 kind: asked.kind,
                 text: asked.text.clone(),
-                again: asked.kind == QuestionKind::Secret && asked.text == last,
-            })
-        };
-        loop {
-            match self.messages.recv() {
+                again: asked.kind == QuestionKind::Secret && asked.text == last_answered,
+            });
+            if step != shown {
+                self.emit(&step)?;
+                shown = step;
+            }
+            match self.messages.recv_timeout(NOTICE_POLL) {
                 Ok(Message::Asked(asked)) if asked.kind == QuestionKind::Notice => {
-                    ask(&asked, "")?;
                     notices.push(asked);
                 }
-                Ok(Message::Asked(asked)) => {
-                    if waiting.is_empty() {
-                        ask(&asked, &last_answered)?;
-                    }
-                    waiting.push_back(asked);
-                }
-                Ok(Message::Input(input)) => {
+                Ok(Message::Asked(asked)) => waiting.push_back(asked),
+                Ok(Message::Input(SetupInput::Answer(answer))) => {
                     let Some(asked) = waiting.pop_front() else {
-                        continue;
-                    };
-                    let SetupInput::Answer(answer) = input else {
-                        waiting.push_front(asked);
                         continue;
                     };
                     last_answered.clone_from(&asked.text);
@@ -287,11 +285,12 @@ impl Setup<'_> {
                         QuestionKind::Trust => asked.answer(b"yes"),
                         _ => asked.answer(answer.bytes()),
                     };
-                    match waiting.front() {
-                        Some(next) => ask(next, &last_answered)?,
-                        None => self.emit(&SetupStep::SigningIn)?,
-                    }
+                    // The window left the question, so the next one is news even
+                    // when it is the same again.
+                    self.emit(&SetupStep::SigningIn)?;
+                    shown = SetupStep::SigningIn;
                 }
+                Ok(Message::Input(_)) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(Message::SignedIn(output)) => {
                     let output = output?;
                     return if output.status.success() {
@@ -302,7 +301,7 @@ impl Setup<'_> {
                         ))
                     };
                 }
-                Ok(Message::Closed) | Err(_) => {
+                Ok(Message::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     // Let the other thread stop `ssh` before this process ends.
                     drop(waiting);
                     while let Ok(message) = self.messages.recv_timeout(STOP_TIMEOUT) {
@@ -328,12 +327,12 @@ impl Setup<'_> {
             })?;
             self.wait_for(|input| matches!(input, SetupInput::Install))?;
             self.emit(&SetupStep::Installing)?;
-            found.install()?;
+            let complaint = found.install()?;
             found = connect()?;
             if !found.has_matching_apollo()? {
-                return Err(io::Error::other(
-                    "the installer finished, but Apollo was not found there",
-                ));
+                // `curl ... | sh` succeeds even when the download failed.
+                let reason = "Apollo was not found there after the installer ran.";
+                return Err(io::Error::other(format!("{complaint}\n{reason}")));
             }
         }
         self.emit(&SetupStep::Starting)?;
@@ -341,6 +340,9 @@ impl Setup<'_> {
     }
 }
 
+/// How soon a finished notice leaves the screen.
+#[cfg(unix)]
+const NOTICE_POLL: Duration = Duration::from_millis(200);
 #[cfg(unix)]
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(unix)]

@@ -331,13 +331,22 @@ fn take_progress(args: &[String]) -> Result<(Vec<String>, bool), String> {
 fn free_label(catalog: &EndpointCatalog, target: &str, session: &str) -> String {
     let address = target.strip_prefix("ssh://").unwrap_or(target);
     let host_and_port = address.rsplit_once('@').map_or(address, |(_, host)| host);
-    let names = [&default_label(target, session), host_and_port, address].map(str::to_owned);
-    let numbered = (2..).map(|n| format!("{} {n}", names[0]));
+    // Cut at a character, with room for a number after it.
+    let fit = |name: &str| {
+        let mut end = name.len().min(MAX_LABEL_BYTES - 4);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name[..end].to_owned()
+    };
+    let names = [&default_label(target, session), host_and_port, address].map(fit);
+    // The catalog holds far fewer machines than this offers names.
+    let numbered = (2..1000).map(|n| format!("{} {n}", names[0]));
     names
         .iter()
         .cloned()
         .chain(numbered)
-        .find(|name| check_default_label(catalog, name).is_ok() || name.len() > MAX_LABEL_BYTES)
+        .find(|name| check_default_label(catalog, name).is_ok())
         .unwrap_or_default()
 }
 
@@ -760,6 +769,13 @@ mod tests {
             let label = free_label(&catalog, target, "default");
             assert_eq!(label, expected);
             catalog.add_ssh(label, target, "default").unwrap();
+        }
+        // Names that are too long are cut, never refused after a whole setup.
+        let target = format!("you@{}\u{e9}.example", "h".repeat(MAX_LABEL_BYTES - 1));
+        for _ in 0..4 {
+            let label = free_label(&catalog, &target, "default");
+            assert!(label.len() <= MAX_LABEL_BYTES, "{label}");
+            catalog.add_ssh(label, &target, "default").unwrap();
         }
     }
 

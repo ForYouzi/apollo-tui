@@ -306,6 +306,36 @@ fn a_key_for_the_last_screen_does_not_confirm_the_next() {
 }
 
 #[test]
+fn a_restarted_server_or_a_popup_does_not_send_a_password_to_a_pane() {
+    for popup in [false, true] {
+        let mut window = Window::new();
+        window.search("you@devbox");
+        window.type_text("\r");
+        window.ask(QuestionKind::Secret, "Password:", false);
+        recorded::take();
+        window.type_text("se");
+        if popup {
+            let mut shown = surface_with_popup();
+            shown.surface_revision += 1;
+            window.shell.set_pane_surface(shown);
+        } else {
+            let mut restarted = snapshot();
+            restarted.boot_id = "another-boot".into();
+            window.shell.set_endpoint_snapshot_for_generation(
+                &ClientEndpointId::Local,
+                9,
+                Box::new(restarted),
+            );
+        }
+        for input in [&b"cret"[..], b"\x1b[200~ word\x1b[201~", b"\r"] {
+            let out = window.shell.handle_input_bytes(input);
+            assert!(out.requests.is_empty(), "popup {popup}: a pane got {input:?}");
+        }
+        assert_eq!(recorded::take(), ["answer secret word"], "popup {popup}");
+    }
+}
+
+#[test]
 fn a_failure_can_be_retried_or_edited() {
     let mut window = Window::new();
     window.search("you@devbx");

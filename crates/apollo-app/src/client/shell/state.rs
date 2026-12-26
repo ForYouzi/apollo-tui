@@ -1539,7 +1539,9 @@ impl ClientShellState {
         if matches!(&self.overlay, Some(ClientShellOverlay::Rename(p)) if matches!(p.target, ClientRenameTarget::Agent(_)))
         {
             self.retire_agent_rename();
-        } else {
+        } else if !matches!(self.overlay, Some(ClientShellOverlay::Machine(_))) {
+            // The machine box may be taking a password, and does not depend on
+            // the server on screen.
             self.overlay = self
                 .config
                 .startup_onboarding
@@ -1983,7 +1985,11 @@ impl ClientShellState {
             self.navigate_workspace_id = None;
             if !matches!(
                 self.overlay.as_ref(),
-                Some(ClientShellOverlay::Onboarding | ClientShellOverlay::ProductAnnouncement(_))
+                Some(
+                    ClientShellOverlay::Onboarding
+                        | ClientShellOverlay::ProductAnnouncement(_)
+                        | ClientShellOverlay::Machine(_)
+                )
             ) {
                 self.overlay = self
                     .config

@@ -2,9 +2,9 @@
 //! draws over it and one dropped handle stops everything the setup started.
 use super::events::{ClientEndpointEvents, ClientLoopEvent};
 use crate::remote::{SetupInput, SetupStep};
-use std::io::{BufRead as _, BufReader, Read as _, Write};
+use std::io::{BufRead as _, BufReader, Read as _};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long a canceled setup may take to stop its own children.
@@ -23,8 +23,14 @@ pub(super) enum MachineEvent {
 
 /// A running setup. Dropping it cancels the setup.
 pub(super) struct Setup {
-    input: Option<Box<dyn Write + Send>>,
-    child: Option<Arc<Mutex<Child>>>,
+    /// A thread writes, so a full pipe cannot stop the window.
+    input: Option<mpsc::Sender<SetupInput>>,
+    child: Option<Arc<Mutex<Running>>>,
+}
+
+struct Running {
+    child: Child,
+    session: crate::platform::SeparateSession,
 }
 
 impl std::fmt::Debug for Setup {
@@ -44,7 +50,7 @@ impl Setup {
         if recorded::is_on() {
             recorded::add(format!("start {}", arguments.join(" ")));
             return Ok(Self {
-                input: Some(Box::new(recorded::Input::default())),
+                input: None,
                 child: None,
             });
         }
@@ -65,18 +71,24 @@ impl Setup {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        crate::platform::configure_separate_session(&mut command);
-        let mut child = command.spawn()?;
-        let input = child.stdin.take();
-        let output = child
-            .stdout
-            .take()
-            .ok_or_else(|| std::io::Error::other("setup output was not captured"))?;
-        let child = Arc::new(Mutex::new(child));
+        let (mut child, session) = crate::platform::spawn_separate_session(&mut command)?;
+        let pipes = child.stdin.take().zip(child.stdout.take());
+        let child = Arc::new(Mutex::new(Running { child, session }));
+        let (input, answers) = mpsc::channel::<SetupInput>();
         let setup = Self {
-            input: input.map(|input| Box::new(input) as _),
+            input: Some(input),
             child: Some(Arc::clone(&child)),
         };
+        let (mut stdin, output) =
+            pipes.ok_or_else(|| std::io::Error::other("the setup has no pipes"))?;
+        crate::thread_spawn::spawn_named("apollo-machine-answers", move || {
+            // A failed write means that the setup ended; its last step says why.
+            for answer in answers {
+                if answer.send(&mut stdin).is_err() {
+                    break;
+                }
+            }
+        })?;
         let events = events.clone();
         crate::thread_spawn::spawn_named("apollo-machine-setup", move || {
             let mut ended = false;
@@ -115,20 +127,23 @@ impl Setup {
         Ok(setup)
     }
 
-    pub(super) fn send(&mut self, input: &SetupInput) {
-        // A failed write means that the setup ended; its last step says why.
-        let failed = self
-            .input
-            .as_mut()
-            .is_some_and(|pipe| input.send(pipe).is_err());
-        if failed {
-            self.input = None;
+    pub(super) fn send(&mut self, input: SetupInput) {
+        #[cfg(test)]
+        if recorded::is_on() {
+            return recorded::input(&input);
+        }
+        if let Some(pipe) = &self.input {
+            let _ = pipe.send(input);
         }
     }
 }
 
 impl Drop for Setup {
     fn drop(&mut self) {
+        #[cfg(test)]
+        if recorded::is_on() {
+            recorded::add("closed".into());
+        }
         // Closing the input asks the setup to stop and to remove its files.
         self.input = None;
         if let Some(child) = self.child.take() {
@@ -144,10 +159,10 @@ impl Drop for Setup {
 }
 
 /// Waits a moment for the setup to end by itself, then ends its whole session.
-fn stop(child: &Mutex<Child>) {
+fn stop(child: &Mutex<Running>) {
     let deadline = Instant::now() + STOP_GRACE;
     while Instant::now() < deadline {
-        match child.lock().map(|mut child| child.try_wait()) {
+        match child.lock().map(|mut running| running.child.try_wait()) {
             Ok(Ok(None)) => std::thread::sleep(Duration::from_millis(20)),
             _ => return,
         }
@@ -155,11 +170,12 @@ fn stop(child: &Mutex<Child>) {
     kill(child);
 }
 
-fn kill(child: &Mutex<Child>) {
-    if let Ok(mut child) = child.lock() {
+fn kill(child: &Mutex<Running>) {
+    if let Ok(mut running) = child.lock() {
+        let Running { child, session } = &mut *running;
         // Not reaped yet, so its process ID cannot belong to anyone else.
         if matches!(child.try_wait(), Ok(None)) {
-            crate::platform::kill_separate_session(&mut child);
+            session.kill(child);
             let _ = child.wait();
         }
     }
@@ -278,25 +294,10 @@ pub(super) mod recorded {
         LOG.with(|log| log.borrow_mut().replace(Vec::new()).unwrap_or_default())
     }
 
-    #[derive(Default)]
-    pub(super) struct Input(Vec<u8>);
-
-    impl std::io::Write for Input {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            let line = std::mem::take(&mut self.0);
-            add(String::from_utf8(line).unwrap().trim_end_matches('\n').into());
-            Ok(())
-        }
-    }
-
-    impl Drop for Input {
-        fn drop(&mut self) {
-            add("closed".into());
-        }
+    pub(super) fn input(input: &crate::remote::SetupInput) {
+        let mut line = Vec::new();
+        input.send(&mut line).unwrap();
+        add(String::from_utf8(line).unwrap().trim_end_matches('\n').into());
     }
 }
 
@@ -326,7 +327,7 @@ mod tests {
         assert_eq!(next(&mut rx), Some(SetupStep::SigningIn));
         let mut secret = crate::secret::Secret::default();
         secret.push_bytes(b"a b");
-        setup.send(&SetupInput::Answer(secret));
+        setup.send(SetupInput::Answer(secret));
         assert!(matches!(next(&mut rx), Some(SetupStep::Saved { .. })));
     }
 

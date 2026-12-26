@@ -6,7 +6,7 @@
 
 Apollo is a client, `apollo`, and its runtime, `apollo-server`. Both come from the same release and live in the same directory. `apollo` attaches to a compatible listener first, even if its build is older than the installed pair. If no listener runs, it starts the `apollo-server` next to its own executable. A missing sibling is an error that shows the install command; an invalid or mismatched sibling is an error too. Installing a new pair does not migrate a running session, and an incompatible listener is not taken over.
 
-Apollo keeps its config, sockets and sessions in `~/.config/apollo` and its state in `~/.local/state/apollo`. A herdr install on the same machine keeps working: Apollo uses its own folders, socket names, `APOLLO_*` environment variables and agent hook files. [Remote](Remote) attaches to an Apollo already installed on the other machine and never uploads or installs Apollo there.
+Apollo keeps its config, sockets and sessions in `~/.config/apollo` and its state in `~/.local/state/apollo`. A herdr install on the same machine keeps working: Apollo uses its own folders, socket names, `APOLLO_*` environment variables and agent hook files. [Remote](Remote) uses the Apollo that is installed on the other machine. Apollo never uploads itself, and [installs itself there](Remote#add-a-machine) only after you confirm the command it shows.
 
 ## One-line install
 

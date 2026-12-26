@@ -871,8 +871,9 @@ for scene, marker, name, word in [("focus-single", " ", "test", "idle"), ("ledge
             expected_workspace = "Command line tooling"
         if expected and not label.startswith(expected_workspace):
             raise SystemExit(scene + ": workspace header identity does not match item")
-        if not (workspace.fg and cells[1].fg and same_ink(rows[above][1], cells[1])
-                and cells[3].fg and cells[3].fg not in (cells[1].fg, state.fg)):
+        if not same_ink(rows[above][1], cells[1]):
+            raise SystemExit(scene + ": workspace edge must match its header")
+        if not cells[3].fg or cells[3].fg in (cells[1].fg, state.fg):
             raise SystemExit(scene + ": item edge must differ from workspace and status")
         if y + 1 >= len(rows) or not texts[y + 1].startswith("│┃ ┃ "):
             raise SystemExit(scene + ": task row must use workspace and item scope edges")
@@ -883,6 +884,8 @@ for scene, marker, name, word in [("focus-single", " ", "test", "idle"), ("ledge
             raise SystemExit(scene + ": task and age must be dim italic")
         if not task[0].fg or task[0].fg == cells[1].fg:
             raise SystemExit(scene + ": workspace color is missing")
+        if workspace.fg != rows[above][1].fg and not same_ink(workspace, task[0]):
+            raise SystemExit(scene + ": workspace name must be plain or match its edge")
         # Only the active names carry the workspace color; the others are plain text.
         if identity.fg == cells[1].fg:
             active += 1

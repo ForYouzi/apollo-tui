@@ -761,9 +761,6 @@ fn only_the_active_names_carry_their_workspace_color() {
         for management in [false, true] {
             let mut shell = populated_tree_shell();
             shell.config.palette = palette.clone();
-            if management {
-                preview_tree(&mut shell, 0);
-            }
             let names = [
                 ("alpha-space", "alpha-agent", 1, "alpha-child"),
                 ("beta-space", "review-beta", 2, "pane_2"),
@@ -771,6 +768,8 @@ fn only_the_active_names_carry_their_workspace_color() {
             for (active, &(.., number, pane)) in names.iter().enumerate() {
                 focus_pane(&mut shell, number, pane);
                 if management {
+                    // Moving the focus closes this view.
+                    preview_tree(&mut shell, 0);
                     // Keep the keyboard selection off the rows under test.
                     let empty = shell.tree.rows.iter().find(|row| row.label == "empty-space");
                     shell.tree.selected = Some(empty.unwrap().id.clone());
@@ -794,7 +793,8 @@ fn only_the_active_names_carry_their_workspace_color() {
                 }
                 // The pinned box names the same agent and workspace.
                 let pin = Rect::new(body.x, 0, body.width, body.y);
-                if !management && pin.height > 2 {
+                if management {
+                    assert!(pin.height > 2, "the box is on screen");
                     let (workspace, agent, ..) = names[active];
                     let agent = buf[cell_symbol_position(&frame, pin, agent)].fg;
                     let workspace = buf[cell_symbol_position(&frame, pin, workspace)].fg;

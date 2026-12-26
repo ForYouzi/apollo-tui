@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use interprocess::local_socket::traits::{Listener as _, Stream as _};
 use interprocess::local_socket::ListenerNonblockingMode;
@@ -78,24 +78,59 @@ fn ask(dir: &Path, question: &str, hint: &str) -> io::Result<Option<Secret>> {
     if status[0] != ANSWERED {
         return Ok(None);
     }
-    read_block(&mut stream, MAX_SECRET_BYTES).map(Some)
+    read_block(&mut stream, MAX_SECRET_BYTES, &AtomicBool::new(false)).map(Some)
 }
 
-fn read_block(stream: &mut LocalStream, limit: usize) -> io::Result<Secret> {
+/// Reads one length-prefixed block within [`READ_TIMEOUT`], however slowly it
+/// arrives, and gives up at once when `stop` is set.
+fn read_block(stream: &mut LocalStream, limit: usize, stop: &AtomicBool) -> io::Result<Secret> {
+    let deadline = Instant::now() + READ_TIMEOUT;
     let mut length = [0; 4];
-    stream.read_exact(&mut length)?;
+    read_before(stream, &mut length, deadline, stop)?;
     let length = u32::from_le_bytes(length) as usize;
     if length > limit {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut block = Secret::default();
-    let mut byte = [0];
-    for _ in 0..length {
-        stream.read_exact(&mut byte)?;
-        block.push_bytes(&byte);
+    let mut chunk = [0; 256];
+    let mut left = length;
+    while left > 0 {
+        let chunk = &mut chunk[..left.min(256)];
+        read_before(stream, chunk, deadline, stop)?;
+        block.push_bytes(chunk);
+        left -= chunk.len();
     }
-    crate::secret::wipe(&mut byte);
+    crate::secret::wipe(&mut chunk);
     Ok(block)
+}
+
+fn read_before(
+    stream: &mut LocalStream,
+    mut buffer: &mut [u8],
+    deadline: Instant,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    // Short waits, so that `stop` and the deadline are checked between them.
+    // macOS refuses this once the peer has closed; then no read waits anyway.
+    let _ = stream.set_recv_timeout(Some(ACCEPT_POLL));
+    while !buffer.is_empty() {
+        if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match stream.read(buffer) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(read) => buffer = &mut buffer[read..],
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// One question from `ssh`. Dropping it refuses to answer.
@@ -107,10 +142,17 @@ pub(super) struct Asked {
 }
 
 impl Asked {
+    /// Whether `ssh` ended the helper, as it does when a notice is over.
+    pub(super) fn is_over(&mut self) -> bool {
+        crate::ipc::set_local_stream_polling(&mut self.stream, true).is_err()
+            || crate::ipc::local_stream_peer_closed(&mut self.stream).unwrap_or(true)
+    }
+
     pub(super) fn answer(mut self, answer: &[u8]) -> io::Result<()> {
         if answer.is_empty() || self.kind == QuestionKind::Notice {
             return Ok(());
         }
+        self.stream.set_send_timeout(Some(READ_TIMEOUT))?;
         self.stream.write_all(&[ANSWERED])?;
         self.stream
             .write_all(&(answer.len() as u32).to_le_bytes())?;
@@ -164,7 +206,7 @@ impl Drop for AskpassServer {
 fn serve(listener: &LocalListener, stop: &AtomicBool, on_question: &dyn Fn(Asked)) {
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
-            Ok(stream) => match receive(stream) {
+            Ok(stream) => match receive(stream, stop) {
                 Ok(asked) => on_question(asked),
                 Err(error) => tracing::warn!(%error, "refused an SSH question"),
             },
@@ -179,16 +221,17 @@ fn serve(listener: &LocalListener, stop: &AtomicBool, on_question: &dyn Fn(Asked
     }
 }
 
-fn receive(mut stream: LocalStream) -> io::Result<Asked> {
+fn receive(mut stream: LocalStream, stop: &AtomicBool) -> io::Result<Asked> {
+    // An accepted socket can inherit the listener's polling mode.
+    crate::ipc::set_local_stream_polling(&mut stream, false)?;
     let peer = crate::platform::live_local_peer(&stream)
         .ok_or_else(|| io::Error::other("the asking process is unknown"))?;
     if !crate::platform::is_descendant(peer.pid, std::process::id()) {
         return Err(io::Error::other("asked by a process Apollo did not start"));
     }
-    stream.set_recv_timeout(Some(READ_TIMEOUT))?;
     let mut kind = [0];
-    stream.read_exact(&mut kind)?;
-    let text = read_block(&mut stream, MAX_QUESTION_BYTES)?;
+    read_before(&mut stream, &mut kind, Instant::now() + READ_TIMEOUT, stop)?;
+    let text = read_block(&mut stream, MAX_QUESTION_BYTES, stop)?;
     let text = String::from_utf8_lossy(text.bytes()).into_owned();
     Ok(Asked {
         kind: match kind[0] {
@@ -229,6 +272,16 @@ mod tests {
             return;
         };
         let question = std::env::var("APOLLO_ASK_FIXTURE_QUESTION").unwrap();
+        if question == "trickle" {
+            // Claims a long question and then sends it one byte at a time.
+            let path = Path::new(&dir).join(SOCKET);
+            let mut stream = crate::ipc::connect_local_stream(&path).unwrap();
+            stream.write_all(&[QUESTION, 0, 16, 0, 0]).unwrap();
+            while stream.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            return;
+        }
         let hint = std::env::var("APOLLO_ASK_FIXTURE_HINT").unwrap();
         let answer = ask(Path::new(&dir), &question, &hint).ok().flatten();
         let answer = answer.map(|answer| String::from_utf8(answer.bytes().to_vec()).unwrap());
@@ -264,12 +317,12 @@ mod tests {
         }
 
         fn result(&self) -> String {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 match std::fs::read_to_string(&self.out) {
                     Ok(text) if !text.is_empty() => return text,
                     _ => {
-                        assert!(std::time::Instant::now() < deadline, "helper did not finish");
+                        assert!(Instant::now() < deadline, "helper did not finish");
                         std::thread::sleep(ACCEPT_POLL);
                     }
                 }
@@ -313,6 +366,31 @@ mod tests {
             assert_eq!(helper.result(), "None");
             child.wait().unwrap();
         }
+    }
+
+    #[test]
+    fn a_trickling_client_blocks_neither_the_next_question_nor_the_end() {
+        let (server, asked) = server();
+        let mut slow = Helper::new(&server, "trickle", "");
+        let mut slow = slow.command.spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let mut helper = Helper::new(&server, "Password: ", "");
+        let mut child = helper.command.spawn().unwrap();
+        asked
+            .recv_timeout(READ_TIMEOUT * 3)
+            .expect("the real question is served")
+            .answer(b"pw")
+            .unwrap();
+        child.wait().unwrap();
+        slow.wait().unwrap();
+
+        let mut slow = Helper::new(&server, "trickle", "");
+        let mut slow = slow.command.spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        drop(server);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        slow.wait().unwrap();
     }
 
     #[test]

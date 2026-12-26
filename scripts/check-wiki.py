@@ -146,7 +146,7 @@ def navigation(pages: dict[str, str]):
 INSTALL_SAFETY = (
     ("listener selection", "attaches to a compatible listener first", "已有服务兼容，就会优先连接"),
     ("missing companion", "A missing sibling is an error", "缺少该文件时会报错"),
-    ("remote deployment", "never uploads or installs Apollo", "不会上传或安装 Apollo"),
+    ("remote deployment", "installs itself there](Remote#add-a-machine) only after you confirm", "只有在你确认它显示的命令后，才会[在那里安装自己]"),
     ("stop loses processes", "ends the named session’s panes and live processes", "终止指定会话的窗格及其活动进程"),
     ("executable overwrite", "don’t remove sockets or overwrite running executables", "不要删除套接字或覆盖运行中的程序"),
     ("session backup", "Back up `session.json` and `session-history.json`", "`session-history.json` 备份到会话外"),

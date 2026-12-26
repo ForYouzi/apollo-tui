@@ -356,6 +356,20 @@ impl ClientState {
 
     /// Present a composed error/chrome frame while retaining the handoff input freeze. The pane
     /// cells are still the last coherent surface; only client chrome (including the error) moves.
+    /// Draws a change in the machine box or the palette. It must also show while
+    /// the machine on screen is offline, but not in the middle of a switch.
+    pub(super) fn present_machine_frame(
+        &mut self,
+        frame: impl Into<frame_output::ComposedFrame>,
+        switching: bool,
+    ) {
+        if switching {
+            self.present_frame(frame);
+        } else {
+            self.present_frozen_chrome(frame);
+        }
+    }
+
     pub(super) fn present_frozen_chrome(
         &mut self,
         frame_data: impl Into<frame_output::ComposedFrame>,

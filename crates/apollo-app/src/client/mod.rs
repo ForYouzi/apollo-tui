@@ -861,7 +861,7 @@ async fn run_client_loop(
                 .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
                 .flatten();
             if let Some(frame) = frame {
-                state.present_frame(frame);
+                state.present_machine_frame(frame, pending_activation.is_some());
             }
             if let Some(endpoint_id) = switch_to {
                 scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
@@ -2405,7 +2405,7 @@ async fn run_client_loop(
                         .then(|| s.compose(state.reported_size.0, state.reported_size.1))
                         .flatten()
                 }) {
-                    state.present_frame(frame);
+                    state.present_machine_frame(frame, pending_activation.is_some());
                 }
             }
             ClientLoopEvent::AgentRenamed(seq, result) => {

@@ -6,7 +6,7 @@
 
 Apollo 由客户端 `apollo` 和运行时 `apollo-server` 组成，两者来自同一个发行版，放在同一目录。只要已有服务兼容，就会优先连接，即使其构建早于本机安装的配套程序。没有服务运行时，`apollo` 会启动与自身可执行文件同目录的 `apollo-server`。缺少该文件时会报错，并显示安装命令；文件无效或构建不匹配也会报错。安装新版本不会迁移正在运行的会话，也不会接管不兼容的服务。
 
-Apollo 把配置、套接字和会话放在 `~/.config/apollo`，把状态放在 `~/.local/state/apollo`。同一台机器上的 herdr 可照常使用：Apollo 有自己的目录、套接字名称、`APOLLO_*` 环境变量和智能体钩子文件。[远程连接](Remote-zh-CN)只连接对方机器上已安装的 Apollo，不会上传或安装 Apollo。
+Apollo 把配置、套接字和会话放在 `~/.config/apollo`，把状态放在 `~/.local/state/apollo`。同一台机器上的 herdr 可照常使用：Apollo 有自己的目录、套接字名称、`APOLLO_*` 环境变量和智能体钩子文件。[远程连接](Remote-zh-CN)使用对方机器上已安装的 Apollo。Apollo 从不上传自己，并且只有在你确认它显示的命令后，才会[在那里安装自己](Remote-zh-CN#添加机器)。
 
 ## 一行安装
 

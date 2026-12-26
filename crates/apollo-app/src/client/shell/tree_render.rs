@@ -987,6 +987,15 @@ mod item_color_tests {
                 ("hovered", highlights.hovered),
             ] {
                 let bg = colors.row.bg.unwrap_or(palette.sidebar_bg);
+                // Names and agent icons, on the same backdrops.
+                let brands = crate::detect::Agent::ALL
+                    .map(|cli| notebook::brand_color(cli).unwrap_or(palette.text));
+                let icons = brands.map(|brand| signal_color(brand, bg));
+                for ink in colors.workspace_inks.into_iter().chain(icons) {
+                    let ratio = contrast(ink, bg).unwrap();
+                    assert!(ratio >= 4.5, "{name}/{state}: {ink:?} on {bg:?} is {ratio:.1}");
+                }
+                assert!(contrast(colors.row.fg.unwrap(), bg).unwrap() >= 4.5, "{name}/{state}");
                 for (slot, &ink) in colors.item_inks.iter().enumerate() {
                     assert!(matches!(ink, Color::Rgb(..)), "{name}/{state}/{slot}: {ink:?}");
                     assert!(contrast(ink, bg).unwrap() >= 4.5, "{name}/{state}/{slot}: {ink:?} on {bg:?}");

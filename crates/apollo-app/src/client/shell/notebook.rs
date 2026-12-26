@@ -298,6 +298,11 @@ impl TreeView<'_> {
     }
 }
 
+#[cfg(test)]
+pub(super) fn brand_color(cli: crate::detect::Agent) -> Option<Color> {
+    cli_icon(Some(cli), &tab_look::TabLook::default()).1
+}
+
 /// The reported CLI, never the mutable alias, selects a mark. A user can replace
 /// or suppress any known mark through the existing per-agent icon table.
 /// The color is the product's own; `None` is for logos in black or white, which
@@ -366,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cli_mark_has_its_product_color_and_stays_readable() {
+    fn a_cli_mark_has_its_product_color() {
         use crate::detect::Agent;
         let look = tab_look::TabLook::default();
         let brand = |cli| cli_icon(Some(cli), &look).1;
@@ -374,13 +379,5 @@ mod tests {
         assert_eq!(brand(Agent::Codex), Some(Color::Rgb(0x7a, 0x9d, 0xff)));
         assert_eq!(brand(Agent::Cursor), None);
         assert_eq!(cli_icon(None, &look).1, None);
-        for name in ["gruvbox", "catppuccin", "catppuccin-latte"] {
-            let palette = Palette::from_name(name).unwrap();
-            for cli in Agent::ALL {
-                let ink = signal_color(brand(cli).unwrap_or(palette.text), palette.panel_bg);
-                let ratio = contrast(ink, palette.panel_bg);
-                assert!(ratio.is_none_or(|ratio| ratio >= 4.5), "{name} {cli:?} {ratio:?}");
-            }
-        }
     }
 }
