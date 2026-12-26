@@ -129,7 +129,7 @@ impl Setup {
 
     pub(super) fn send(&mut self, input: SetupInput) {
         #[cfg(test)]
-        if recorded::is_on() {
+        if self.child.is_none() {
             return recorded::input(&input);
         }
         if let Some(pipe) = &self.input {
@@ -141,7 +141,7 @@ impl Setup {
 impl Drop for Setup {
     fn drop(&mut self) {
         #[cfg(test)]
-        if recorded::is_on() {
+        if self.child.is_none() {
             recorded::add("closed".into());
         }
         // Closing the input asks the setup to stop and to remove its files.
