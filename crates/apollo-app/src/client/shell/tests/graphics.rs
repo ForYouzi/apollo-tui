@@ -618,7 +618,7 @@ fn palette_narrow_rows_keep_the_reason_and_bound_key_visible() {
         assert!(
             frame_rows(&frame)
                 .iter()
-                .any(|l| l.contains("[prefix+shift+w]")),
+                .any(|l| l.contains("shift+w]")),
             "partial key chip at {width}"
         );
     }

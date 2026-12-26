@@ -25,7 +25,7 @@ bold = true
 - 无效的颜色会回退为默认颜色，并给出一条指明其 `apollo.ui.*` 键的警告。颜色的写法与主题接受的相同，例如 `#83a598`、`#fff` 或 `rgb(131, 165, 152)`。
 - 胶囊标签的 `pad` 会被限制在 0–16 之间，并给出警告。
 
-`tab_style` 包含四个表：`active` `inactive` `activity` `bell`；胶囊标签的类型有 `session` `prefix` `datetime` `text` `zoom`。
+`tab_style` 包含四个表：`active` `inactive` `activity` `bell`；胶囊标签的类型有 `session` `datetime` `text` `zoom`。
 
 Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整。可在 `[ui]` 中用 `sidebar_width`、`sidebar_min_width` 和 `sidebar_max_width` 覆盖这些值。已保存的手动宽度优先；按 `prefix+Ctrl+Home` 可恢复配置的宽度。
 
@@ -85,7 +85,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 | 键 | 取值 | 默认值 |
 | --- | --- | --- |
 | `type` | `"session"`、`"prefix"`、`"datetime"`、`"text"` 或 `"zoom"` | 必填 |
-| `text` | `text` 胶囊标签的文字；在 prefix 或 zoom 胶囊标签上取代 `PREFIX` 或 `ZOOM`；超过 64 个单元格会被截断 | — |
+| `text` | `text` 胶囊标签的文字；在 zoom 胶囊标签上取代 `ZOOM`；超过 64 个单元格会被截断 | — |
 | `format` | `datetime` 胶囊标签的 strftime 风格时间格式；无效的格式会回退为默认值 | `"%H:%M"` |
 | `fg` | 文字颜色 | — |
 | `bg` | 背景颜色 | — |
@@ -94,8 +94,8 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 
 各类型显示的内容：
 
-- `session`：所连服务器的短主机名，不是会话名，最多 19 个单元格。在[控制模式](Keybindings-zh-CN#控制模式)中，它会变成红色并显示 `CTRL`；该标签的宽度随文字变化，标签页也随之移动。旧本机服务器使用本机名，未知远程主机显示 `Remote`；
-- `prefix`：在控制模式中显示 `PREFIX`。内置列表不使用它，因为 `session` 胶囊标签已显示该模式；
+- `session`：所连服务器的短主机名，不是会话名，最多 19 个单元格。在[控制模式](Keybindings-zh-CN#控制模式)中，它会显示 `Control Mode`；该标签的宽度随文字变化，标签页也随之移动。旧本机服务器使用本机名，未知远程主机显示 `Remote`；
+- `prefix`：旧的模式标签。现有配置仍可加载，但它不再显示任何内容；
 - `datetime`：按 `format` 显示的当前时间；
 - `text`：它的 `text`；
 - `zoom`：聚焦的标签页被放大时显示 `ZOOM`。

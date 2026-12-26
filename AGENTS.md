@@ -15,7 +15,7 @@ Check behavior against the commit being changed. Read English pages normally and
 
 ## Deliver work
 
-1. Search existing issues first. Every change needs an Apollo issue with a milestone and relevant labels; every PR must link to it.
+1. Search existing issues first. Every change needs an Apollo issue with a `vX.Y.Z` milestone (no `apollo` prefix) and relevant labels; every PR must link to it.
 2. Start a task branch from current `origin/master`. Use a separate worktree for concurrent work. Keep unrelated changes out and state dependencies.
 3. Reproduce bugs before fixing, add a regression, then replay. For features, define the observable result first. Test visible changes with the real CLI/TUI in disposable fixtures.
 4. Use lowercase conventional commit subjects, no emoji or AI co-author trailer. Propose the subject before committing; include `refs #123` in its body. Push only the task branch, after checking the diff for scope and secrets.

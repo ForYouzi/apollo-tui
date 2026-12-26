@@ -34,6 +34,42 @@ pub(crate) fn keybind_help_text_char(key: &TerminalKey) -> Option<char> {
     Some(character)
 }
 
+/// Key labels as screens show them: `x` for the config's `prefix+x`, because
+/// the key works on its own in control mode.
+pub(crate) fn shown_keys(labels: &str) -> String {
+    labels
+        .split(" / ")
+        .map(|label| label.strip_prefix("prefix+").unwrap_or(label))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+/// The keys among `labels` that work outside control mode.
+pub(crate) fn any_time_keys(labels: &str) -> Vec<&str> {
+    labels
+        .split(" / ")
+        .filter(|label| !label.is_empty() && *label != "unset" && !label.starts_with("prefix+"))
+        .collect()
+}
+
+/// `label`, saying which of its keys work outside control mode.
+pub(crate) fn with_any_time(keys: &str, label: Cow<'static, str>) -> Cow<'static, str> {
+    let any_time = any_time_keys(keys);
+    if any_time.is_empty() {
+        label
+    } else if any_time.len() == keys.split(" / ").count() {
+        format!("{label} (in {NORMAL_MODE})").into()
+    } else {
+        format!("{label} ({} in {NORMAL_MODE})", any_time.join(" / ")).into()
+    }
+}
+
+/// What screens call typing into a pane, the opposite of control mode.
+pub(crate) const NORMAL_MODE: &str = "Normal Mode";
+
+/// The help entry for the key that starts control mode.
+pub(crate) const CONTROL_MODE_HELP: &str = "Control Mode, then press any key below";
+
 fn entry(key: impl Into<String>, label: &'static str) -> KeybindHelpEntry {
     (key.into(), Cow::Borrowed(label))
 }
@@ -74,7 +110,7 @@ fn indexed_range_prefix(bindings: &[IndexedKeybind]) -> Option<&str> {
 
 pub(crate) fn navigation_help(keybinds: &Keybinds) -> KeybindHelpGroup {
     (
-        "navigation",
+        "inside workspace navigation",
         vec![
             entry("esc", "back"),
             entry(
@@ -106,11 +142,11 @@ pub(crate) fn keybind_help_groups(
     keybinds: &Keybinds,
     prefixes: &[crate::config::KeyCombo],
 ) -> Vec<KeybindHelpGroup> {
+    let start = entry(crate::config::format_prefix_combos(prefixes), CONTROL_MODE_HELP);
     let mut groups = vec![
         (
             "global",
             vec![
-                entry(crate::config::format_prefix_combos(prefixes), "control mode"),
                 entry(binding_label(&keybinds.help), "keybinds"),
                 entry(binding_label(&keybinds.settings), "settings"),
                 entry(binding_label(&keybinds.detach), "detach"),
@@ -121,7 +157,6 @@ pub(crate) fn keybind_help_groups(
                 ),
             ],
         ),
-        navigation_help(keybinds),
         (
             "workspaces / tabs",
             vec![
@@ -246,6 +281,11 @@ pub(crate) fn keybind_help_groups(
                 .collect(),
         ));
     }
+    for (keys, label) in groups.iter_mut().flat_map(|(_, entries)| entries) {
+        *label = with_any_time(keys, std::mem::take(label));
+    }
+    groups[0].1.insert(0, start);
+    groups.push(navigation_help(keybinds));
     groups
 }
 
@@ -263,7 +303,10 @@ pub(crate) fn filter_keybind_help_groups(
             let entries = entries
                 .into_iter()
                 .filter(|(key, label)| {
-                    key.to_lowercase().contains(&query) || label.to_lowercase().contains(&query)
+                    // The config spelling and the text on screen both match.
+                    key.to_lowercase().contains(&query)
+                        || shown_keys(key).to_lowercase().contains(&query)
+                        || label.to_lowercase().contains(&query)
                 })
                 .collect::<Vec<_>>();
             (!entries.is_empty()).then_some((group, entries))
@@ -338,7 +381,7 @@ mod tests {
                 vec![(
                     "panes",
                     vec![
-                        entry("prefix+f2 / ctrl+f3", "swap pane left"),
+                        entry("prefix+f2 / ctrl+f3", "swap pane left (ctrl+f3 in Normal Mode)"),
                         entry("prefix+alt+j", "swap pane down"),
                         entry("prefix+alt+k", "swap pane up"),
                         entry("unset", "swap pane right"),
@@ -361,6 +404,6 @@ mod tests {
         );
         let global = &groups[0].1;
         assert_eq!(global[0].0, "ctrl+space / ctrl+s");
-        assert_eq!(global[0].1, "control mode");
+        assert_eq!(global[0].1, CONTROL_MODE_HELP);
     }
 }

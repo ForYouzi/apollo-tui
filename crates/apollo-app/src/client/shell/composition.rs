@@ -212,6 +212,7 @@ impl ClientShellState {
             pills: super::pills::PillContext {
                 session: &session,
                 prefix: self.mode == ClientShellMode::Prefix,
+                hint: self.overlay.is_none(),
                 session_cells: super::pills::SESSION_MAX_CELLS,
                 now: self.pill_clock,
                 zoomed: false,
@@ -451,6 +452,7 @@ impl ClientShellState {
                 pills: super::pills::PillContext {
                     session: &session,
                     prefix: self.mode == ClientShellMode::Prefix,
+                hint: self.overlay.is_none(),
                 session_cells: super::pills::SESSION_MAX_CELLS,
                     now: self.pill_clock,
                     zoomed: focused_tab_zoomed,

@@ -67,14 +67,21 @@ pub(super) fn render_mode_bar(
         pane_area.width,
         1,
     );
-    let base = Style::default().fg(palette.overlay0).bg(palette.panel_bg);
+    let control = (mode == ClientShellMode::Prefix && endpoint_error.is_none())
+        .then(|| super::pills::ControlLook::new(palette));
+    let base = control.map_or(
+        Style::default().fg(palette.overlay0).bg(palette.panel_bg),
+        |control| control.row(),
+    );
     for x in bar.x..bar.x + bar.width {
         buffer[(x, bar.y)].set_symbol(" ").set_style(base);
     }
 
-    let key = Style::default()
-        .fg(palette.accent)
-        .bg(palette.panel_bg)
+    let key = control
+        .map_or(
+            Style::default().fg(palette.accent).bg(palette.panel_bg),
+            |control| control.row(),
+        )
         .add_modifier(Modifier::BOLD);
     let mode_style = Style::default()
         .fg(match palette.panel_bg {
@@ -104,20 +111,28 @@ pub(super) fn render_mode_bar(
         match mode {
             ClientShellMode::Prefix => {
                 segments.extend([
-                    (format!(" {} ", super::pills::CONTROL_MODE), mode_style),
+                    (
+                        format!(" {} ", super::pills::CONTROL_MODE),
+                        control.map_or(mode_style, |control| control.label()),
+                    ),
                     (" ".to_owned(), base),
                     ("esc".to_owned(), key),
-                    (" type  ".to_owned(), base),
+                    (format!(" {}  ", crate::input::NORMAL_MODE), base),
                 ]);
                 if !control_mode_used {
-                    segments.extend([(prefix, key), (" send prefix  ".to_owned(), base)]);
+                    let send = format!(" send {prefix}  ");
+                    segments.extend([(prefix, key), (send, base)]);
                 }
-                segments.extend([
-                    (prefix_rhs(&keybinds.keybinds.workspace_picker), key),
-                    (" workspace nav  ".to_owned(), base),
-                    (prefix_rhs(&keybinds.keybinds.help), key),
-                    (" keybinds".to_owned(), base),
-                ]);
+                use crate::input::KeybindAction::{Help, WorkspacePicker};
+                let keys = &keybinds.keybinds;
+                for (action, bindings, name) in [
+                    (WorkspacePicker, &keys.workspace_picker, " workspace nav  "),
+                    (Help, &keys.help, " all keys"),
+                ] {
+                    if let Some(shown) = config.control_key(action, bindings) {
+                        segments.extend([(shown, key), (name.to_owned(), base)]);
+                    }
+                }
             }
             ClientShellMode::Navigate if tree_selector => {
                 segments.extend([

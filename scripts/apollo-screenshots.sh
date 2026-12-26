@@ -496,9 +496,9 @@ prefix() {
 }
 # Leaves control mode, which stays on after a command.
 typing() {
-    cap "$1" | grep -q 'CTRL' || return 0
+    cap "$1" | grep -q 'Control Mode' || return 0
     tm send-keys -t "$SESSION:$1" Escape
-    wait_absent "$1" 'CTRL' 5 || scene_failed "$1" "Escape did not leave control mode"
+    wait_absent "$1" 'Control Mode' 5 || scene_failed "$1" "Escape did not leave control mode"
 }
 # Dies naming the scene, with the last screen lines (sanitized).
 scene_failed() {
@@ -646,7 +646,7 @@ wait_for ui '│┃ ┃ 󰏿 reviewer +! blocked *$' 5 && wait_highlighted ui '�
 shoot ui focus-blocked
 hcli workspace focus "$WS" >/dev/null || die "could not return to builder"
 wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "builder not focused"
-# Only the real hostname pill turns into CTRL, so this scene swaps it in
+# Only the real hostname pill turns into Control Mode, so this scene swaps it in
 # for the fixed label. The hostname is on screen only between captures.
 demo_label='type = "text", text = "apollo"'
 sed "s/$demo_label/type = \"session\"/" "$AE_CONFIG" >"$T/prefix-config" && cat "$T/prefix-config" >"$AE_CONFIG" ||
@@ -655,7 +655,7 @@ prefix ui r
 typing ui
 sleep 5 # The reload notice clears.
 prefix ui
-wait_for ui 'CTRL.*builder #1' 3 || scene_failed ui "the prefix drew no CTRL label on the tab bar"
+wait_for ui 'Control Mode.*builder #1' 3 || scene_failed ui "the prefix drew no Control Mode label on the tab bar"
 shoot ui prefix
 typing ui
 sed "s/type = \"session\"/$demo_label/" "$AE_CONFIG" >"$T/prefix-config" && cat "$T/prefix-config" >"$AE_CONFIG" ||
@@ -707,7 +707,7 @@ tm send-keys -t "$SESSION:ui" Escape
 sleep 0.3
 
 prefix ui '?'
-wait_for ui 'control mode' 5 || scene_failed ui "keybinding help did not open"
+wait_for ui 'then press any key' 5 || scene_failed ui "keybinding help did not open"
 wait_for ui 'press / to filter' 5 || scene_failed ui "keybinding search hint not visible"
 shoot ui shortcut-help
 tm send-keys -t "$SESSION:ui" Escape

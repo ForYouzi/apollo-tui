@@ -26,9 +26,9 @@ Press `prefix+Alt+Down` or `prefix+Alt+Up` to preview another agent in the index
 
 ## Control mode
 
-Press the prefix to enter control mode. The hostname at the left of the tab bar turns red and reads `CTRL`, short for control. Every key is now a command, and you stay in control mode until you press `Esc`. For example, press `ctrl+q`, then `Shift+Left` several times to narrow the sidebar, then `Esc` to type again.
+Press the prefix to enter control mode. The whole tab bar turns red, and the hostname at its left becomes `Control Mode`. The active tab gets a light background, and a tab with a blocked agent is bold and underlined. Free space shows how to go back to typing and how to list the keys. Every key is now a command, and you stay in control mode until you press `Esc`. For example, press `ctrl+q`, then `Shift+Left` several times to narrow the sidebar, then `Esc` to type again. Screens call typing `Normal Mode`.
 
-`prefix+x` in these pages means: press the prefix, then `x`. In control mode, `x` alone is enough.
+`prefix+x` in these pages and in `config.toml` means: `x` in control mode. Press the prefix, then `x`; once control mode is on, `x` alone is enough. The command palette says when each key works: `Control Mode + x`, or `ctrl+v in Normal Mode` for a key that works while you type. Keybinding help shows just `x`, and marks the keys that work in Normal Mode.
 
 - Every command keeps control mode on, including splits, new tabs and closes. Press `Esc` before you type in a new pane.
 - A key without a command does nothing.
@@ -39,7 +39,7 @@ Press the prefix to enter control mode. The hostname at the left of the tab bar 
 - When the terminal reports held keys, holding a key repeats commands that move, resize or step. It does not repeat commands that create, close, open or toggle.
 - `prefix+x` and `prefix+&` close at once when they are the first key after the prefix. After any other key, Apollo asks first, because the key may be text you meant to type. Set `confirm_close = false` under `[ui]` to turn off all close questions.
 
-If the hostname is not on the tab bar, or there is no room for the full label, a bar on the bottom row shows `CTRL`.
+If the hostname is not on the tab bar, free space there shows `Control Mode`. When there is no room for the full label, a red bar on the bottom row shows it instead.
 
 ## Command palette
 

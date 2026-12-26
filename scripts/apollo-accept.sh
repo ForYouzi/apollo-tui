@@ -302,8 +302,8 @@ dismiss_keyboard_overlay() {
 # Commands keep control mode on; Escape returns to typing. Call it once any
 # prompt is closed.
 end_control_mode() {
-    wait_for "$1" 'CTRL' 5 || { not_ok menu "$1: control mode ended early"; return 1; }
-    dismiss_keyboard_overlay "$1" 'CTRL'
+    wait_for "$1" 'Control Mode' 5 || { not_ok menu "$1: control mode ended early"; return 1; }
+    dismiss_keyboard_overlay "$1" 'Control Mode'
 }
 
 # Both isolated configs use the default ctrl+q prefix.
@@ -315,12 +315,12 @@ check_keyboard_menu() {
         return
     fi
     tm send-keys -t "$SESSION:$win" Down Enter
-    if ! wait_for "$win" 'control mode' 5; then
+    if ! wait_for "$win" 'then press any key' 5; then
         not_ok menu "$win: menu did not open keybinds"
         return
     fi
     ok menu "$win: prefix+F10 opened menu and Down/Enter opened keybinds"
-    dismiss_keyboard_overlay "$win" 'control mode' || return
+    dismiss_keyboard_overlay "$win" 'then press any key' || return
     for spec in 'F7:Rename' 'F8:New tab' 'F9:Rename pane'; do
         marker=${spec#*:}
         tm send-keys -t "$SESSION:$win" C-q "${spec%%:*}"

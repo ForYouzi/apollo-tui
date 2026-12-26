@@ -53,6 +53,34 @@ pub(super) struct PaletteRow {
 }
 
 impl PaletteRow {
+    /// The row's keys, each saying when it works: `[Control Mode + x]`,
+    /// `[ctrl+v in Normal Mode]`, or `[o in copy mode]` for a key that belongs
+    /// to one place.
+    pub(super) fn key_chips(&self) -> Vec<String> {
+        // By id: a fold row's action names the branch, not the command.
+        let place = crate::input::APOLLO_COMMANDS
+            .iter()
+            .find(|spec| spec.id == self.id)
+            .and_then(|spec| spec.context.split(',').next())
+            .unwrap_or(crate::input::NORMAL_MODE);
+        let elsewhere = crate::input::any_time_keys(&self.keys);
+        let control = self
+            .keys
+            .split(" / ")
+            .filter(|key| !key.is_empty() && !elsewhere.contains(key))
+            .map(crate::input::shown_keys)
+            .collect::<Vec<_>>();
+        let mut chips = Vec::new();
+        if !control.is_empty() {
+            let mode = super::pills::CONTROL_MODE;
+            chips.push(format!("[{mode} + {}]", control.join(" / ")));
+        }
+        if !elsewhere.is_empty() {
+            chips.push(format!("[{} in {place}]", elsewhere.join(" / ")));
+        }
+        chips
+    }
+
     pub(super) fn same_selection(&self, other: &Self) -> bool {
         self.id == other.id
             && self.action == other.action

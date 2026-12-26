@@ -25,7 +25,7 @@ bold = true
 - A bad colour falls back to the default colour, with a warning naming its `apollo.ui.*` key. Colours take the forms the theme accepts, such as `#83a598`, `#fff` or `rgb(131, 165, 152)`.
 - A pill's `pad` is clamped to 0–16, with a warning.
 
-`tab_style` holds four tables, `active` `inactive` `activity` `bell`, and the pill types are `session` `prefix` `datetime` `text` `zoom`.
+`tab_style` holds four tables, `active` `inactive` `activity` `bell`, and the pill types are `session` `datetime` `text` `zoom`.
 
 The expanded Apollo sidebar defaults to 40 columns (resize bounds: 18–64). Set `sidebar_width`, `sidebar_min_width`, and `sidebar_max_width` under `[ui]` to override these. A saved manual width still takes precedence; `prefix+Ctrl+Home` resets it to your configured width.
 
@@ -85,7 +85,7 @@ Each pill you define accepts these keys. Field defaults below apply to new pills
 | Key | Values | Default |
 | --- | --- | --- |
 | `type` | `"session"`, `"prefix"`, `"datetime"`, `"text"` or `"zoom"` | required |
-| `text` | the text of a `text` pill; replaces `PREFIX` or `ZOOM` on a prefix or zoom pill; cut at 64 cells | — |
+| `text` | the text of a `text` pill; replaces `ZOOM` on a zoom pill; cut at 64 cells | — |
 | `format` | strftime-style time format of a `datetime` pill; an invalid format falls back to the default | `"%H:%M"` |
 | `fg` | text colour | — |
 | `bg` | background colour | — |
@@ -94,8 +94,8 @@ Each pill you define accepts these keys. Field defaults below apply to new pills
 
 What each type shows:
 
-- `session`: the connected server’s short hostname, not the session name, up to 19 cells. In [control mode](Keybindings#control-mode) it turns red and reads `CTRL`; the pill grows or shrinks to fit its text, and the tabs move with it. A legacy local server uses the local hostname; an unknown remote host shows `Remote`;
-- `prefix`: `PREFIX` in control mode. The shipped list does not use it, because the `session` pill shows the mode;
+- `session`: the connected server’s short hostname, not the session name, up to 19 cells. In [control mode](Keybindings#control-mode) it reads `Control Mode`; the pill grows or shrinks to fit its text, and the tabs move with it. A legacy local server uses the local hostname; an unknown remote host shows `Remote`;
+- `prefix`: the old mode label. Existing configs still load, but it draws nothing;
 - `datetime`: the current time in `format`;
 - `text`: its `text`;
 - `zoom`: `ZOOM` while the focused tab is zoomed.

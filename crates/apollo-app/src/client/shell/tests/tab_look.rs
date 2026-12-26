@@ -1028,8 +1028,8 @@ fn tab_row_default_look_keeps_manual_scroll_when_only_attention_changes() {
 
 #[test]
 fn tab_row_clock_tick_and_prefix_toggle_do_not_reflow() {
-    // A PREFIX pill keeps its cells; only the session pill changes width.
-    let top = prefix_config(true, TabBarPositionConfig::Top);
+    // Without a session pill nothing changes width.
+    let top = prefix_config(false, TabBarPositionConfig::Top);
     let mut state = row_state(&top, numbered_snapshot(30, 20));
     compose_row(&mut state);
     let before = (tab_rects(&state), state.tab_scroll);
@@ -1038,10 +1038,10 @@ fn tab_row_clock_tick_and_prefix_toggle_do_not_reflow() {
     assert_eq!((tab_rects(&state), state.tab_scroll), before, "clock tick");
     state.mode = ClientShellMode::Prefix;
     compose_row(&mut state);
-    assert_eq!((tab_rects(&state), state.tab_scroll), before, "PREFIX on");
+    assert_eq!((tab_rects(&state), state.tab_scroll), before, "control mode on");
     state.mode = ClientShellMode::Terminal;
     compose_row(&mut state);
-    assert_eq!((tab_rects(&state), state.tab_scroll), before, "PREFIX off");
+    assert_eq!((tab_rects(&state), state.tab_scroll), before, "control mode off");
 }
 
 #[test]
@@ -1114,13 +1114,21 @@ type Want = (String, Color, Color, bool);
 
 pub(super) fn want_row(prefix: bool) -> Vec<Want> {
     let rgb = |hex: u32| Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
-    let (chrome, yellow, blue, dim, muted) = (
-        rgb(0x141617),
-        rgb(0xfabd2f),
-        rgb(0x83a598),
-        rgb(0x928374),
-        rgb(0xd5c4a1),
-    );
+    let (ink, red, light) = (rgb(0x141617), rgb(0xfb4934), rgb(0xcfbc97));
+    let (chrome, yellow, blue, dim, muted) = if prefix {
+        (red, ink, light, ink, ink)
+    } else {
+        (
+            rgb(0x141617),
+            rgb(0xfabd2f),
+            rgb(0x83a598),
+            rgb(0x928374),
+            rgb(0xd5c4a1),
+        )
+    };
+    let on_active = ink;
+    // The separators between tabs; the first gap is plain background.
+    let gap = if prefix { ink } else { Color::Reset };
     let mut row: Vec<Want> = Vec::new();
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
         row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
@@ -1131,22 +1139,32 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
         put("\u{e0bc}", bg, chrome, false);
     };
     if prefix {
-        pill(&mut put, " CTRL ", chrome, rgb(0xfb4934), true);
+        pill(&mut put, " Control Mode ", red, ink, true);
     } else {
         pill(&mut put, " apollo ", chrome, yellow, true);
     }
     put(" ", Color::Reset, chrome, false);
-    pill(&mut put, " \u{f0e7} apollo-tui #1 ", chrome, blue, true);
-    put(" ", Color::Reset, chrome, false);
+    pill(&mut put, " \u{f0e7} apollo-tui #1 ", on_active, blue, true);
+    put(" ", gap, chrome, false);
     pill(&mut put, " \u{f120} fix login #2 ", dim, chrome, false);
-    put(" ", Color::Reset, chrome, false);
+    put(" ", gap, chrome, false);
     pill(&mut put, " \u{f120} apollo-tui #3 ", dim, chrome, false);
     let used = row.len();
     let right = 9;
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
         row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
     };
-    put(&" ".repeat(120 - used - right), Color::Reset, chrome, false);
+    if prefix {
+        let hint = "esc Normal Mode   ? all keys".len();
+        put(&" ".repeat(120 - used - right - hint - 2), Color::Reset, chrome, false);
+        put("esc", ink, red, true);
+        put(" Normal Mode   ", ink, red, false);
+        put("?", ink, red, true);
+        put(" all keys", ink, red, false);
+        put("  ", Color::Reset, chrome, false);
+    } else {
+        put(&" ".repeat(120 - used - right), Color::Reset, chrome, false);
+    }
     pill(&mut put, " 09:05 ", muted, chrome, false);
     row
 }
@@ -1193,26 +1211,16 @@ fn full_target_bottom_row_prefix_off() {
     assert_eq!(state.hits.new_tab, Rect::default());
 }
 
-// ---- T15: PREFIX pill replaces the prefix mode bar (G6) ----
+// ---- T15: the Control Mode label replaces the mode bar (G6) ----
 
-fn prefix_pill() -> crate::config::ApolloPillConfig {
-    crate::config::ApolloPillConfig {
-        kind: crate::config::ApolloPillKind::Prefix,
-        text: Some("PREFIX".into()),
-        fg: Some("#d5c4a1".into()),
-        bg: Some("#141617".into()),
-        ..text_pill("")
-    }
-}
+/// Only the bottom-row mode bar says this.
+const MODE_BAR: &str = "workspace nav";
 
 fn prefix_config(with_pill: bool, position: TabBarPositionConfig) -> Config {
     let mut config = dot_configs_config();
     config.ui.tab_bar_position = position;
-    // A custom bar: PREFIX on the right, no session pill to show the mode.
-    config.apollo.ui.tab_bar_left.clear();
-    if with_pill {
-        let right = config.apollo.ui.tab_bar_right.as_mut();
-        right.expect("right pills").insert(0, prefix_pill());
+    if !with_pill {
+        config.apollo.ui.tab_bar_left.clear();
     }
     config
 }
@@ -1233,20 +1241,23 @@ fn prefix_pill_keeps_the_tab_row_and_shows_prefix() {
     let (frame, bar) = compose_row(&mut state);
     let row = text(&frame, bar);
     assert!(
-        !all_rows(&frame).contains("send prefix"),
+        !all_rows(&frame).contains(MODE_BAR),
         "mode bar drawn over tab row"
     );
-    assert!(row.contains("PREFIX"), "{row:?}");
+    assert!(row.contains("Control Mode"), "{row:?}");
     assert_eq!(state.hits.tabs.len(), 2, "the tab row keeps its hits");
     assert!(state.hits.tab_bar_prefix.width > 0);
 }
 
 #[test]
 fn prefix_pill_missing_keeps_the_stock_mode_bar() {
-    let mut state = prefix_state(&prefix_config(false, TabBarPositionConfig::Bottom));
+    // Too many tabs to leave room for the label.
+    let config = prefix_config(false, TabBarPositionConfig::Bottom);
+    let mut state = row_state(&config, numbered_snapshot(12, 1));
+    state.mode = ClientShellMode::Prefix;
     let (frame, bar) = compose_row(&mut state);
     assert!(
-        text(&frame, bar).contains("send prefix"),
+        text(&frame, bar).contains(MODE_BAR),
         "{:?}",
         text(&frame, bar)
     );
@@ -1261,8 +1272,8 @@ fn prefix_pill_missing_keeps_the_stock_mode_bar() {
     );
     let (frame, bar) = compose_row(&mut terminal);
     assert!(
-        !text(&frame, bar).contains("PREFIX"),
-        "PREFIX only in prefix mode"
+        !text(&frame, bar).contains("Control Mode"),
+        "the label shows only in control mode"
     );
 }
 
@@ -1276,7 +1287,7 @@ fn prefix_pill_with_an_overlay_open_keeps_the_stock_decision() {
     compose_row(&mut state);
     assert!(
         !state.prefix_pill_visible(layout, 106, 24),
-        "an overlay may cover PREFIX"
+        "an overlay may cover the label"
     );
 }
 
@@ -1304,30 +1315,30 @@ fn prefix_pill_under_a_toast_keeps_the_mode_bar() {
         (state, frame, bar)
     };
 
-    let (state, frame, bar) = render(crate::config::ToastApolloPosition::TopLeft);
+    let (state, frame, bar) = render(crate::config::ToastApolloPosition::TopRight);
     assert!(
         state.hits.notification_toast.width > 0,
         "the toast is drawn"
     );
     assert!(!state.hits.notification_toast.intersects(bar));
     assert!(
-        !all_rows(&frame).contains("send prefix"),
-        "a far toast leaves PREFIX visible"
+        !all_rows(&frame).contains(MODE_BAR),
+        "a far toast leaves the label visible"
     );
-    assert!(text(&frame, bar).contains("PREFIX"));
+    assert!(text(&frame, bar).contains("Control Mode"));
 
-    let (state, frame, _) = render(crate::config::ToastApolloPosition::BottomRight);
+    let (state, frame, _) = render(crate::config::ToastApolloPosition::BottomLeft);
     assert!(
         state
             .hits
             .notification_toast
             .intersects(state.hits.tab_bar_prefix)
-            || all_rows(&frame).contains("send prefix"),
-        "precondition: the toast covers PREFIX, or the bar shows"
+            || all_rows(&frame).contains(MODE_BAR),
+        "precondition: the toast covers the label, or the bar shows"
     );
     assert!(
-        all_rows(&frame).contains("send prefix"),
-        "a toast over PREFIX keeps the mode bar"
+        all_rows(&frame).contains(MODE_BAR),
+        "a toast over the label keeps the mode bar"
     );
 }
 
@@ -1337,15 +1348,18 @@ fn prefix_pill_under_the_config_warning_keeps_the_mode_bar() {
     let mut top = prefix_state(&prefix_config(true, TabBarPositionConfig::Top));
     let (frame, _) = compose_row(&mut top);
     assert!(
-        !all_rows(&frame).contains("send prefix"),
-        "PREFIX on the top row"
+        !all_rows(&frame).contains(MODE_BAR),
+        "the label on the top row"
     );
 
-    let mut top = prefix_state(&prefix_config(true, TabBarPositionConfig::Top));
+    // The warning is drawn at the right end of the top row.
+    let mut config = prefix_config(false, TabBarPositionConfig::Top);
+    config.apollo.ui.tab_bar_right = Some(dot_configs_config().apollo.ui.tab_bar_left);
+    let mut top = prefix_state(&config);
     top.set_local_config_diagnostic(warning.clone());
     let (frame, _) = compose_row(&mut top);
     assert!(
-        all_rows(&frame).contains("send prefix"),
+        all_rows(&frame).contains(MODE_BAR),
         "the warning covers the top row"
     );
 
@@ -1353,27 +1367,27 @@ fn prefix_pill_under_the_config_warning_keeps_the_mode_bar() {
     bottom.set_local_config_diagnostic(warning);
     let (frame, bar) = compose_row(&mut bottom);
     assert!(
-        !all_rows(&frame).contains("send prefix"),
+        !all_rows(&frame).contains(MODE_BAR),
         "the warning is not on the bottom row"
     );
-    assert!(text(&frame, bar).contains("PREFIX"));
+    assert!(text(&frame, bar).contains("Control Mode"));
 }
 
 #[test]
 fn prefix_pill_full_target_bottom_row() {
     let (state, frame) = full_target(true);
     assert_row(&got_row(&frame, 19), &want_row(true));
-    assert!(!all_rows(&frame).contains("send prefix"));
+    assert!(!all_rows(&frame).contains(MODE_BAR));
     let (off, _) = full_target(false);
-    let narrower = ("apollo".len() - "CTRL".len()) as u16;
+    let wider = ("Control Mode".len() - "apollo".len()) as u16;
     let moved = tab_rects(&off).into_iter().map(|rect| Rect {
-        x: rect.x - narrower,
+        x: rect.x + wider,
         ..rect
     });
     assert_eq!(
         tab_rects(&state),
         moved.collect::<Vec<_>>(),
-        "the tabs follow the shorter label"
+        "the tabs follow the longer label"
     );
 }
 
@@ -1552,14 +1566,13 @@ pub(super) fn status_target(prefix: bool) -> (ClientShellState, FrameData) {
 }
 
 pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
-    let (chrome, yellow, blue, dim, muted, red) = (
-        rgb(0x141617),
-        rgb(0xfabd2f),
-        rgb(0x83a598),
-        rgb(0x928374),
-        rgb(0xd5c4a1),
-        rgb(0xfb4934),
-    );
+    let (ink, red) = (rgb(0x141617), rgb(0xfb4934));
+    // In control mode the row is red, text is dark and marks take its color.
+    let (chrome, active, dim, muted, mark) = if prefix {
+        (red, rgb(0xcfbc97), ink, ink, ink)
+    } else {
+        (ink, rgb(0x83a598), rgb(0x928374), rgb(0xd5c4a1), red)
+    };
     let mut row: Vec<Want> = Vec::new();
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
         row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
@@ -1575,23 +1588,23 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
         put(&format!(" {name} "), fg, bg, bold);
         put("\u{e0bc}", bg, chrome, false);
     };
-    let (session, bg) = if prefix {
-        (" CTRL ", red)
+    let (session, fg, bg) = if prefix {
+        (" Control Mode ", red, ink)
     } else {
-        (" apollo ", yellow)
+        (" apollo ", ink, rgb(0xfabd2f))
     };
     put("\u{e0ba}", bg, chrome, false);
-    put(session, chrome, bg, true);
+    put(session, fg, bg, true);
     put("\u{e0bc}", bg, chrome, false);
     put(" ", Color::Reset, chrome, false);
     tab(
         &mut put,
         "\u{f0e7}",
-        ("!", red),
+        ("!", mark),
         "apollo-tui #1",
-        (chrome, blue, true),
+        (ink, active, true),
     );
-    put(" ", Color::Reset, chrome, false);
+    put(" ", if prefix { ink } else { Color::Reset }, chrome, false);
     tab(
         &mut put,
         "\u{f120}",
@@ -1599,20 +1612,28 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
         "fix login #2",
         (dim, chrome, false),
     );
-    put(" ", Color::Reset, chrome, false);
+    put(" ", if prefix { ink } else { Color::Reset }, chrome, false);
     tab(
         &mut put,
         "\u{f120}",
-        ("*", red),
+        ("*", mark),
         "apollo-tui #3",
-        (red, chrome, true),
+        (mark, chrome, true),
     );
     let used = row.len();
     let right = 9;
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
         row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
     };
-    put(&" ".repeat(120 - used - right), Color::Reset, chrome, false);
+    let hint = if prefix { "esc Normal Mode   ? all keys".len() + 2 } else { 0 };
+    put(&" ".repeat(120 - used - right - hint), Color::Reset, chrome, false);
+    if prefix {
+        put("esc", ink, red, true);
+        put(" Normal Mode   ", ink, red, false);
+        put("?", ink, red, true);
+        put(" all keys", ink, red, false);
+        put("  ", Color::Reset, chrome, false);
+    }
     put("\u{e0ba}", chrome, chrome, false);
     put(" 09:05 ", muted, chrome, false);
     put("\u{e0bc}", chrome, chrome, false);
@@ -1736,10 +1757,10 @@ fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
             );
         }
     }
-    // The PREFIX pill's cells leave a tab only part of its width.
+    // A wide right side leaves a tab only part of its width.
     let mut config = dot_configs_config();
     let right = config.apollo.ui.tab_bar_right.as_mut();
-    right.expect("right pills").insert(0, prefix_pill());
+    right.expect("right pills").insert(0, text_pill("aside!"));
     let projected = narrow_space(8, 5, "/tmp/demo/apollo");
     let mut state = row_state(&config, projected);
     let frame = state.compose(80, 24).expect("narrow frame").frame;
@@ -1946,30 +1967,6 @@ fn qa7_left_pills_shrink_when_the_right_side_is_wide() {
     );
 }
 
-#[test]
-fn qa8_blank_or_invisible_prefix_pill_keeps_the_stock_mode_bar() {
-    for (prefix_text, fg, caps) in [(" ", "#d5c4a1", true), ("PREFIX", "#141617", false)] {
-        let mut config = prefix_config(true, TabBarPositionConfig::Bottom);
-        if !caps {
-            config.apollo.ui.tab_caps = None;
-        }
-        let right = config
-            .apollo
-            .ui
-            .tab_bar_right
-            .as_mut()
-            .expect("right pills");
-        right[0].text = Some(prefix_text.into());
-        right[0].fg = Some(fg.into());
-        let mut state = prefix_state(&config);
-        let (frame, _) = compose_row(&mut state);
-        assert!(
-            all_rows(&frame).contains("send prefix"),
-            "{prefix_text:?} fg {fg}: the stock mode bar shows"
-        );
-    }
-}
-
 // ---- Lane C QA cycle 2 ----
 
 #[test]
@@ -2111,66 +2108,6 @@ fn qa2_3_overflow_marker_owns_its_cell() {
 }
 
 #[test]
-fn qa2_4_prefix_needs_readable_text_not_just_caps() {
-    let mut config = prefix_config(true, TabBarPositionConfig::Bottom);
-    let right = config
-        .apollo
-        .ui
-        .tab_bar_right
-        .as_mut()
-        .expect("right pills");
-    // Caps take the pill bg (yellow) over the bar bg, so they stand out; the
-    // text is yellow on yellow and cannot be read.
-    right[0].fg = Some("#fabd2f".into());
-    right[0].bg = Some("#fabd2f".into());
-    let mut state = prefix_state(&config);
-    let pill_style = Style::default().fg(rgb(0xfabd2f)).bg(rgb(0xfabd2f));
-    let cap = TabLook::cap_style(pill_style, &state.config.palette);
-    assert_ne!(cap.fg, cap.bg, "precondition: the caps are visible");
-    let (frame, _) = compose_row(&mut state);
-    assert_eq!(state.hits.tab_bar_prefix, Rect::default());
-    assert!(
-        all_rows(&frame).contains("send prefix"),
-        "caps alone do not make PREFIX readable"
-    );
-}
-
-#[test]
-fn qa2_6_right_pills_do_not_reflow_when_prefix_toggles() {
-    let mut config = prefix_config(true, TabBarPositionConfig::Bottom);
-    config
-        .apollo
-        .ui
-        .tab_bar_right
-        .as_mut()
-        .expect("right pills")
-        .reverse();
-    let render = |prefix: bool| {
-        let mut state = row_state(&config, numbered_snapshot(2, 1));
-        if prefix {
-            state.mode = ClientShellMode::Prefix;
-        }
-        let (frame, bar) = compose_row(&mut state);
-        let clock = cell_symbol_position(&frame, bar, "09:05").0;
-        (text(&frame, bar), clock, tab_rects(&state))
-    };
-    let (off, off_clock, off_tabs) = render(false);
-    let (on, on_clock, on_tabs) = render(true);
-    assert!(
-        on.contains("PREFIX") && !off.contains("PREFIX"),
-        "{on:?} / {off:?}"
-    );
-    assert_eq!(off_clock, on_clock, "the clock column stays");
-    assert_eq!(off_tabs, on_tabs);
-    assert_eq!(
-        off.matches('\u{e0ba}').count() + 1,
-        on.matches('\u{e0ba}').count(),
-        "the hidden PREFIX slot is blank, without caps"
-    );
-    assert_eq!(off.chars().count(), on.chars().count());
-}
-
-#[test]
 fn qa2_7_right_session_pill_shrinks_like_the_left() {
     let mut config = dot_configs_config();
     config.apollo.ui.tab_bar_left.clear();
@@ -2283,23 +2220,6 @@ fn final_no_marker_without_its_reserved_cell() {
             );
         }
     }
-}
-
-/// Final verify: a PREFIX that draws no cell (U+200B) keeps the stock hint.
-#[test]
-fn final_zero_width_prefix_keeps_the_mode_bar() {
-    let mut config = prefix_config(true, TabBarPositionConfig::Bottom);
-    let right = config
-        .apollo
-        .ui
-        .tab_bar_right
-        .as_mut()
-        .expect("right pills");
-    right[0].text = Some("\u{200b}".into());
-    let mut state = prefix_state(&config);
-    let (frame, _) = compose_row(&mut state);
-    assert_eq!(state.hits.tab_bar_prefix, Rect::default());
-    assert!(all_rows(&frame).contains("send prefix"));
 }
 
 #[test]
