@@ -29,6 +29,10 @@ impl Note<'_> {
         let right = rect.right();
         let mut x = rect.x;
         let style = colors.row;
+        let name_style = colors
+            .name
+            .map_or(style, |ink| style.fg(ink))
+            .add_modifier(Modifier::BOLD);
         let mut end = right;
         if let Some(status) = self.terminal.map(|detail| detail.status()).or(self.status) {
             let word =
@@ -58,14 +62,17 @@ impl Note<'_> {
                 end = right.saturating_sub(2);
             }
             let (icon, ink) = if self.terminal.is_some() {
-                (config.sidebar_icons.terminal.as_str(), 2)
+                (config.sidebar_icons.terminal.as_str(), config.palette.blue)
             } else {
-                cli_icon(self.cli, &config.tab_look)
+                let (icon, ink) = cli_icon(self.cli, &config.tab_look);
+                (icon, ink.unwrap_or(config.palette.text))
             };
             if !icon.is_empty()
                 && tab_look::cell_width(icon).saturating_add(2) <= end.saturating_sub(x)
             {
-                x = put_cells(buffer, x, rect.y, end, icon, style.fg(colors.cli_ink[ink])) + 1;
+                // Lightened or darkened only where the row's background needs it.
+                let ink = signal_color(ink, style.bg.unwrap_or(config.palette.sidebar_bg));
+                x = put_cells(buffer, x, rect.y, end, icon, style.fg(ink)) + 1;
             }
         }
         ledger_label(
@@ -75,7 +82,7 @@ impl Note<'_> {
             end,
             self.name,
             display_width(self.name),
-            style.fg(colors.identity).add_modifier(Modifier::BOLD),
+            name_style,
         );
         if rect.height < 2 {
             return;
@@ -121,7 +128,7 @@ impl Note<'_> {
             right,
             self.workspace,
             display_width(self.workspace),
-            style.fg(colors.workspace).add_modifier(Modifier::BOLD),
+            name_style,
         );
     }
 }
@@ -227,7 +234,7 @@ impl TreeView<'_> {
         } else {
             t.highlights.normal
         };
-        colors.workspace = colors.workspace_inks[pane.ink];
+        colors.name = pane.focused.then(|| colors.workspace_inks[pane.ink]);
         draw_workspace_edge(buffer, rect, colors, pane.ink);
         // Workspace edge at column 0, preview `>` at column 1, item edge at column 2, text from column 4.
         let marker = colors.row.fg(colors.identity);
@@ -293,7 +300,12 @@ impl TreeView<'_> {
 
 /// The reported CLI, never the mutable alias, selects a mark. A user can replace
 /// or suppress any known mark through the existing per-agent icon table.
-fn cli_icon(cli: Option<crate::detect::Agent>, look: &tab_look::TabLook) -> (&str, usize) {
+/// The color is the product's own; `None` is for logos in black or white, which
+/// follow the text color, and for products without a known color.
+fn cli_icon(
+    cli: Option<crate::detect::Agent>,
+    look: &tab_look::TabLook,
+) -> (&str, Option<Color>) {
     use crate::detect::Agent::*;
     let Some(cli) = cli else {
         return (
@@ -301,41 +313,41 @@ fn cli_icon(cli: Option<crate::detect::Agent>, look: &tab_look::TabLook) -> (&st
                 .get("default")
                 .map_or("\u{f120}", String::as_str)
                 .trim(),
-            1,
+            None,
         );
     };
-    let (glyph, ink) = match cli {
-        Claude => ("\u{ec82}", 0),
-        Codex => ("\u{ec81}", 1),
-        Gemini => ("\u{f0ae2}", 2),
-        Pi => ("\u{f03ff}", 3),
-        GithubCopilot => ("\u{ec1e}", 2),
-        Cursor => ("\u{ec5c}", 1),
-        Devin => ("\u{ec20}", 2),
-        Antigravity => ("\u{f0018}", 3),
-        Cline => ("\u{f07b7}", 0),
-        Omp => ("\u{ebd2}", 3),
-        Mastracode => ("\u{f0628}", 1),
-        OpenCode => ("\u{f1cb}", 2),
-        Kimi => ("\u{f0b12}", 2),
-        Kiro => ("\u{ebcf}", 0),
-        Droid => ("\u{f0032}", 1),
-        Amp => ("\u{f0241}", 3),
-        Grok => ("\u{ea61}", 0),
-        Hermes => ("\u{f06d3}", 1),
-        Kilo => ("\u{f029a}", 3),
-        Qodercli => ("\u{f0432}", 2),
-        Qwen => ("\u{f1b3}", 0),
-        Letta => ("\u{f01a7}", 2),
-        Maki => ("\u{ebd5}", 1),
-        Muse => ("\u{ec1b}", 3),
+    let (glyph, brand) = match cli {
+        Claude => ("\u{ec82}", Some(0xd97757)),
+        Codex => ("\u{ec81}", Some(0x7a9dff)),
+        Gemini => ("\u{f0ae2}", Some(0x3186ff)),
+        Pi => ("\u{f03ff}", None),
+        GithubCopilot => ("\u{ec1e}", Some(0x8534f3)),
+        Cursor => ("\u{ec5c}", None),
+        Devin => ("\u{ec20}", Some(0x3969ca)),
+        Antigravity => ("\u{f0018}", Some(0x3186ff)),
+        Cline => ("\u{f07b7}", None),
+        Omp => ("\u{ebd2}", None),
+        Mastracode => ("\u{f0628}", None),
+        OpenCode => ("\u{f1cb}", None),
+        Kimi => ("\u{f0b12}", Some(0x1783ff)),
+        Kiro => ("\u{ebcf}", Some(0x9046ff)),
+        Droid => ("\u{f0032}", None),
+        Amp => ("\u{f0241}", Some(0xf34e3f)),
+        Grok => ("\u{ea61}", None),
+        Hermes => ("\u{f06d3}", None),
+        Kilo => ("\u{f029a}", Some(0xf8f676)),
+        Qodercli => ("\u{f0432}", Some(0x2adb5c)),
+        Qwen => ("\u{f1b3}", Some(0x082dff)),
+        Letta => ("\u{f01a7}", None),
+        Maki => ("\u{ebd5}", None),
+        Muse => ("\u{ec1b}", None),
     };
     (
         look.icons
             .get(crate::detect::agent_label(cli))
             .map_or(glyph, String::as_str)
             .trim(),
-        ink,
+        brand.map(Color::from_u32),
     )
 }
 
@@ -351,5 +363,24 @@ mod tests {
             marks.iter().collect::<std::collections::HashSet<_>>().len(),
             marks.len()
         );
+    }
+
+    #[test]
+    fn a_cli_mark_has_its_product_color_and_stays_readable() {
+        use crate::detect::Agent;
+        let look = tab_look::TabLook::default();
+        let brand = |cli| cli_icon(Some(cli), &look).1;
+        assert_eq!(brand(Agent::Claude), Some(Color::Rgb(0xd9, 0x77, 0x57)));
+        assert_eq!(brand(Agent::Codex), Some(Color::Rgb(0x7a, 0x9d, 0xff)));
+        assert_eq!(brand(Agent::Cursor), None);
+        assert_eq!(cli_icon(None, &look).1, None);
+        for name in ["gruvbox", "catppuccin", "catppuccin-latte"] {
+            let palette = Palette::from_name(name).unwrap();
+            for cli in Agent::ALL {
+                let ink = signal_color(brand(cli).unwrap_or(palette.text), palette.panel_bg);
+                let ratio = contrast(ink, palette.panel_bg);
+                assert!(ratio.is_none_or(|ratio| ratio >= 4.5), "{name} {cli:?} {ratio:?}");
+            }
+        }
     }
 }

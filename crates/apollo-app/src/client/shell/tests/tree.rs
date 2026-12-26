@@ -2160,8 +2160,9 @@ fn management_tree_uses_sidebar_workspace_colors_for_labels_and_branches() {
         let sidebar = s.compose(120, 40).unwrap();
         let body = s.hits.workspace_body;
         let sidebar_buf = sidebar.to_ratatui_buffer().unwrap();
-        let alpha_ink = sidebar_buf[cell_symbol_position(&sidebar, body, "alpha-space")].fg;
-        let beta_ink = sidebar_buf[cell_symbol_position(&sidebar, body, "beta-space")].fg;
+        let edge = |frame, name| (body.x, cell_symbol_position(frame, body, name).1);
+        let alpha_ink = sidebar_buf[edge(&sidebar, "alpha-space")].fg;
+        let beta_ink = sidebar_buf[edge(&sidebar, "beta-space")].fg;
         assert_ne!(alpha_ink, beta_ink);
         preview_tree(&mut s, 0);
         // Select the empty workspace, leaving both populated branches normal.
@@ -2178,14 +2179,12 @@ fn management_tree_uses_sidebar_workspace_colors_for_labels_and_branches() {
             // Focus backgrounds may adjust the hue for contrast. The unfocused
             // beta workspace should match the same normal sidebar ink exactly.
             if workspace == "beta-space" {
-                assert_eq!(buf[ws].fg, expected);
+                assert_eq!(buf[(body.x, ws.1)].fg, expected);
+                assert_ne!(buf[ws].fg, expected, "an inactive name is plain text");
+            } else {
+                assert_eq!(buf[(body.x, ws.1)].fg, buf[ws].fg, "the active name");
             }
             assert_eq!(buf[(body.x, ws.1)].symbol(), "┃");
-            assert_eq!(
-                buf[(body.x, ws.1)].fg,
-                buf[ws].fg,
-                "header edge carries the workspace ink"
-            );
             assert_eq!(buf[(body.x, name.1)].symbol(), "┃");
             assert_eq!(buf[(body.x, name.1)].fg, buf[(body.x, name.1 + 1)].fg);
             assert_ne!(buf[(body.x, name.1)].fg, buf[name].fg);
@@ -2196,7 +2195,7 @@ fn management_tree_uses_sidebar_workspace_colors_for_labels_and_branches() {
         s.tree.dirty = true;
         let folded = s.compose(120, 40).unwrap();
         let buf = folded.to_ratatui_buffer().unwrap();
-        assert_eq!(buf[cell_symbol_position(&folded, body, "beta-space")].fg, beta_ink);
+        assert_eq!(buf[(body.x, cell_symbol_position(&folded, body, "beta-space").1)].fg, beta_ink);
     }
 }
 
