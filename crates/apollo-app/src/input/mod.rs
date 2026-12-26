@@ -6,7 +6,7 @@ pub(crate) mod mouse;
 mod parse;
 
 pub(crate) use keybind_help::{
-    filter_keybind_help_groups, indexed_label, keybind_help_groups, keybind_help_text_char, any_time_keys, shown_keys, with_any_time, CONTROL_MODE_HELP,
+    filter_keybind_help_groups, indexed_label, keybind_help_groups, keybind_help_text_char, any_time_keys, shown_keys, with_any_time, CONTROL_MODE_HELP, NORMAL_MODE,
     navigation_help, KeybindHelpGroup,
 };
 pub(crate) use keybindings::{

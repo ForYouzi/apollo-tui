@@ -379,7 +379,7 @@ fn control_mode_without_a_hostname_pill_is_named_in_the_free_space_or_the_mode_b
     let frame = state.compose(120, 30).unwrap().frame;
     let bar = state.layout(120, 30).tab_bar;
     let row = frame_rows(&frame)[usize::from(bar.y)].clone();
-    assert!(row.contains(" Control Mode   esc back to typing   ? all keys"), "{row}");
+    assert!(row.contains(" Control Mode   esc Normal Mode   ? all keys"), "{row}");
     assert_eq!(state.hits.tabs.len(), 2, "the tabs stay");
     assert_all_red(&state, &frame, 120, 30, "no hostname");
 
@@ -666,13 +666,13 @@ fn control_mode_hint_uses_free_space_only() {
             continue;
         }
         let row = frame_rows(&frame)[usize::from(bar.y)].clone();
-        let full = row.contains("esc back to typing   ? all keys");
-        let short = row.contains("esc back");
+        let full = row.contains("esc Normal Mode   ? all keys");
+        let short = row.contains("esc back") || row.contains("esc Normal Mode");
         seen.insert((full, short));
         // Every tab keeps the place it has without the hint.
         let last = state.hits.tabs.last().unwrap().0.right();
         if short {
-            let hint = cell_symbol_position(&frame, bar, "esc back").0;
+            let hint = cell_symbol_position(&frame, bar, "esc").0;
             assert!(hint >= last + 2, "{cols}: {row}");
         }
     }
@@ -801,7 +801,7 @@ fn control_mode_palette_and_help_name_keys_without_prefix_and_stay_in_their_fram
 }
 
 #[test]
-fn palette_shows_the_bare_key_and_still_finds_the_config_spelling() {
+fn palette_says_when_each_key_works_and_still_finds_the_config_spelling() {
     let mut state = state();
     press(&mut state, PREFIX);
     press(&mut state, ch('p'));
@@ -810,7 +810,19 @@ fn palette_shows_the_bare_key_and_still_finds_the_config_spelling() {
     }
     let text = frame_rows(&state.compose(120, 30).unwrap().frame).join("\n");
     let row = text.lines().find(|line| line.contains("close pane")).expect(&text);
-    assert!(row.contains("[x]"), "{row}");
+    assert!(row.contains("[Control Mode + x]"), "{row}");
+    // Two keys share one label, and a key of another place names it.
+    for (query, want) in [
+        ("rename workspace", "[Control Mode + $ / shift+w]"),
+        ("open cursor link", "[o in copy mode]"),
+    ] {
+        press(&mut state, ESC);
+        for c in query.chars() {
+            press(&mut state, ch(c));
+        }
+        let text = frame_rows(&state.compose(140, 30).unwrap().frame).join("\n");
+        assert!(text.contains(want), "{query}: {text}");
+    }
 
     let mut config = shipped();
     config.keys.zoom = crate::config::BindingConfig::Many(vec!["prefix+z".into(), "ctrl+alt+z".into()]);
@@ -821,5 +833,5 @@ fn palette_shows_the_bare_key_and_still_finds_the_config_spelling() {
         press(&mut state, ch(c));
     }
     let text = frame_rows(&state.compose(120, 30).unwrap().frame).join("\n");
-    assert!(text.contains("[z] [ctrl+alt+z any time]"), "{text}");
+    assert!(text.contains("[Control Mode + z] [ctrl+alt+z in Normal Mode]"), "{text}");
 }

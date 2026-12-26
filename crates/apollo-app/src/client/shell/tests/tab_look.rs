@@ -1153,10 +1153,10 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
         row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
     };
     if prefix {
-        let hint = "esc back to typing   ? all keys".len();
+        let hint = "esc Normal Mode   ? all keys".len();
         put(&" ".repeat(120 - used - right - hint - 2), Color::Reset, chrome, false);
         put("esc", ink, red, true);
-        put(" back to typing   ", ink, red, false);
+        put(" Normal Mode   ", ink, red, false);
         put("?", ink, red, true);
         put(" all keys", ink, red, false);
         put("  ", Color::Reset, chrome, false);
@@ -1623,11 +1623,13 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
         row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
     };
-    let hint = if prefix { "esc back to typing".len() + 2 } else { 0 };
+    let hint = if prefix { "esc Normal Mode   ? all keys".len() + 2 } else { 0 };
     put(&" ".repeat(120 - used - right - hint), Color::Reset, chrome, false);
     if prefix {
         put("esc", ink, red, true);
-        put(" back to typing", ink, red, false);
+        put(" Normal Mode   ", ink, red, false);
+        put("?", ink, red, true);
+        put(" all keys", ink, red, false);
         put("  ", Color::Reset, chrome, false);
     }
     put("\u{e0ba}", chrome, chrome, false);

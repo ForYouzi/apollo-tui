@@ -58,11 +58,14 @@ pub(crate) fn with_any_time(keys: &str, label: Cow<'static, str>) -> Cow<'static
     if any_time.is_empty() {
         label
     } else if any_time.len() == keys.split(" / ").count() {
-        format!("{label} (any time)").into()
+        format!("{label} (in {NORMAL_MODE})").into()
     } else {
-        format!("{label} ({} any time)", any_time.join(" / ")).into()
+        format!("{label} ({} in {NORMAL_MODE})", any_time.join(" / ")).into()
     }
 }
+
+/// What screens call typing into a pane, the opposite of control mode.
+pub(crate) const NORMAL_MODE: &str = "Normal Mode";
 
 /// The help entry for the key that starts control mode.
 pub(crate) const CONTROL_MODE_HELP: &str = "Control Mode, then press any key below";

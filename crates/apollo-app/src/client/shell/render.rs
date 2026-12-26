@@ -117,7 +117,7 @@ pub(super) fn render_mode_bar(
                     ),
                     (" ".to_owned(), base),
                     ("esc".to_owned(), key),
-                    (" back to typing  ".to_owned(), base),
+                    (format!(" {}  ", crate::input::NORMAL_MODE), base),
                 ]);
                 if !control_mode_used {
                     let send = format!(" send {prefix}  ");

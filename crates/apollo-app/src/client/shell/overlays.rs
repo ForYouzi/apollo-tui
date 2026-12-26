@@ -1474,18 +1474,6 @@ pub(crate) fn render_command_palette(
         &palette.query,
         base,
     );
-    let title_width = display_width("Command palette  ").min(inner.width);
-    put_text(
-        b,
-        inner.x + title_width,
-        inner.y,
-        inner.width - title_width,
-        &crate::ui::truncate_end(
-            "keys work in Control Mode",
-            usize::from(inner.width - title_width),
-        ),
-        base.fg(p.overlay0),
-    );
     let height = inner.height.saturating_sub(3);
     let row_height = |row: &PaletteRow| -> u16 {
         let chips: usize = row
@@ -1573,6 +1561,9 @@ pub(crate) fn render_command_palette(
             }
         }
         for chip in row.key_chips() {
+            // A chip that does not fit ends in `…` inside the frame.
+            let room = usize::from(rect.right().saturating_sub(x));
+            let chip = crate::ui::truncate_end(&chip, room);
             x = put_segment(
                 b,
                 x,

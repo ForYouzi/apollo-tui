@@ -297,7 +297,8 @@ fn render_control_hint(
 ) -> Rect {
     let row = control.row();
     let key = row.add_modifier(Modifier::BOLD);
-    let mut long = vec![("esc".to_owned(), key), (" back to typing".to_owned(), row)];
+    let back = format!(" {}", crate::input::NORMAL_MODE);
+    let mut long = vec![("esc".to_owned(), key), (back, row)];
     let short = vec![("esc".to_owned(), key), (" back".to_owned(), row)];
     let mut full = long.clone();
     if let Some(help) = config.keybinds.keybinds.help.prefix_rhs_label() {

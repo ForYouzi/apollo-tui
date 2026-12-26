@@ -53,22 +53,34 @@ pub(super) struct PaletteRow {
 }
 
 impl PaletteRow {
-    /// `[x]` works in control mode; a key that works anywhere says so. An Apollo
-    /// command's own key, like `o` in copy mode, is neither.
+    /// The row's keys, each saying when it works: `[Control Mode + x]`,
+    /// `[ctrl+v in Normal Mode]`, or `[o in copy mode]` for a key that belongs
+    /// to one place.
     pub(super) fn key_chips(&self) -> Vec<String> {
-        let own = matches!(self.action, PaletteAction::Apollo(_));
-        self.keys
+        let place = match self.action {
+            PaletteAction::Apollo(action) => crate::input::APOLLO_COMMANDS
+                .iter()
+                .find(|spec| spec.action == action)
+                .and_then(|spec| spec.context.split(',').next())
+                .unwrap_or_default(),
+            _ => crate::input::NORMAL_MODE,
+        };
+        let elsewhere = crate::input::any_time_keys(&self.keys);
+        let control = self
+            .keys
             .split(" / ")
-            .filter(|key| !key.is_empty())
-            .map(|key| {
-                let shown = crate::input::shown_keys(key);
-                if own || crate::input::any_time_keys(key).is_empty() {
-                    format!("[{shown}] ")
-                } else {
-                    format!("[{shown} any time] ")
-                }
-            })
-            .collect()
+            .filter(|key| !key.is_empty() && !elsewhere.contains(key))
+            .map(crate::input::shown_keys)
+            .collect::<Vec<_>>();
+        let mut chips = Vec::new();
+        if !control.is_empty() {
+            let mode = super::pills::CONTROL_MODE;
+            chips.push(format!("[{mode} + {}] ", control.join(" / ")));
+        }
+        if !elsewhere.is_empty() {
+            chips.push(format!("[{} in {place}] ", elsewhere.join(" / ")));
+        }
+        chips
     }
 
     pub(super) fn same_selection(&self, other: &Self) -> bool {

@@ -26,9 +26,9 @@ Press `prefix+Alt+Down` or `prefix+Alt+Up` to preview another agent in the index
 
 ## Control mode
 
-Press the prefix to enter control mode. The whole tab bar turns red, and the hostname at its left becomes `Control Mode`. The active tab gets a light background, and a tab with a blocked agent is bold and underlined. Free space shows how to go back to typing and how to list the keys. Every key is now a command, and you stay in control mode until you press `Esc`. For example, press `ctrl+q`, then `Shift+Left` several times to narrow the sidebar, then `Esc` to type again.
+Press the prefix to enter control mode. The whole tab bar turns red, and the hostname at its left becomes `Control Mode`. The active tab gets a light background, and a tab with a blocked agent is bold and underlined. Free space shows how to go back to typing and how to list the keys. Every key is now a command, and you stay in control mode until you press `Esc`. For example, press `ctrl+q`, then `Shift+Left` several times to narrow the sidebar, then `Esc` to type again. Screens call typing `Normal Mode`.
 
-`prefix+x` in these pages and in `config.toml` means: `x` in control mode. Press the prefix, then `x`; once control mode is on, `x` alone is enough. The command palette and keybinding help show just `x`. A key that works without control mode is marked `any time`.
+`prefix+x` in these pages and in `config.toml` means: `x` in control mode. Press the prefix, then `x`; once control mode is on, `x` alone is enough. The command palette says when each key works: `Control Mode + x`, or `ctrl+v in Normal Mode` for a key that works while you type. Keybinding help shows just `x`, and marks the keys that work in Normal Mode.
 
 - Every command keeps control mode on, including splits, new tabs and closes. Press `Esc` before you type in a new pane.
 - A key without a command does nothing.
