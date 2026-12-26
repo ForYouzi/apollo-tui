@@ -247,6 +247,19 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// The name `known_hosts` uses for a target: `host` or `[host]:port`.
+pub(super) fn host_key_name(target: &str) -> String {
+    match Address::parse(target) {
+        Ok(Address {
+            host,
+            port: Some(port),
+            ..
+        }) if port != 22 => format!("[{host}]:{port}"),
+        Ok(address) => address.host,
+        Err(_) => target.to_owned(),
+    }
+}
+
 fn is_code_host(host: &str) -> bool {
     CODE_HOSTS
         .iter()

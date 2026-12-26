@@ -164,6 +164,19 @@ macro_rules! install_command {
 pub const UNIX_INSTALL_COMMAND: &str = unix_install_command!();
 pub const WINDOWS_INSTALL_COMMAND: &str = windows_install_command!();
 
+/// The installer of exactly this release, for a computer that must match this one.
+/// The script comes from the same tag, so a later change cannot alter it.
+pub fn pinned_install_command(windows: bool) -> String {
+    let base = format!("https://raw.githubusercontent.com/ForYouzi/apollo-tui/v{APOLLO_VERSION}");
+    if windows {
+        format!(
+            "powershell -ExecutionPolicy Bypass -c \"& ([scriptblock]::Create((irm {base}/install.ps1))) -Version {APOLLO_VERSION}\""
+        )
+    } else {
+        format!("curl -fsSL {base}/install.sh | sh -s -- --version {APOLLO_VERSION}")
+    }
+}
+
 /// This computer's one-line installer, shown wherever Apollo tells a user to
 /// install it.
 pub const INSTALL_COMMAND: &str = install_command!();

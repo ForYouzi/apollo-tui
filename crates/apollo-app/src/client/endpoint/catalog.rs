@@ -139,6 +139,12 @@ impl EndpointCatalog {
         Ok(catalog)
     }
 
+    /// Hold this from loading until storing, so that two Apollo programs cannot
+    /// overwrite each other's change. Released on drop.
+    pub(crate) fn lock_profiles() -> std::io::Result<std::fs::File> {
+        lock_beside(&catalog_path())
+    }
+
     pub(crate) fn store_profiles(&self) -> Result<(), String> {
         self.store_to_path(&catalog_path())
     }
@@ -370,6 +376,19 @@ pub(super) fn store_private_json(
         .map_err(|error| format!("failed to persist {description} directory: {error}"))
 }
 
+fn lock_beside(path: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 pub(crate) fn catalog_path() -> PathBuf {
     crate::config::state_dir()
         .join("client")
@@ -422,6 +441,28 @@ mod tests {
         let first = catalog.add_ssh("One", "build", "default").unwrap();
         let second = catalog.add_ssh("Two", "build", "default").unwrap();
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn concurrent_changes_keep_every_machine() {
+        let dir = std::env::temp_dir().join(format!("apollo-lock-{}", std::process::id()));
+        let path = dir.join("endpoints.json");
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    let _lock = lock_beside(path).unwrap();
+                    let mut catalog = EndpointCatalog::load_from_path(path).unwrap();
+                    let name = format!("box{n}");
+                    catalog.add_ssh(&name, &name, "default").unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    catalog.store_to_path(path).unwrap();
+                });
+            }
+        });
+        let saved = EndpointCatalog::load_from_path(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(saved.ssh.len(), 8);
     }
 
     #[test]

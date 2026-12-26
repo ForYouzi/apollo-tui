@@ -593,6 +593,11 @@ fn launch_workspace(args: &[String]) -> Result<Option<String>, &'static str> {
 }
 
 fn main() -> io::Result<()> {
+    // First: `ssh` passes its question as an argument, which is not a command.
+    #[cfg(unix)]
+    if let Some(code) = remote::run_if_askpass_helper() {
+        std::process::exit(code);
+    }
     let raw_args: Vec<String> = match args_as_utf8(std::env::args_os()) {
         Ok(args) => args,
         Err(err) => {

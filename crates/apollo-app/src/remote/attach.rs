@@ -32,12 +32,14 @@ const BRIDGE_IO_POLL: Duration = Duration::from_millis(1);
 const BRIDGE_SOCKET_PERMISSION_MODE: u32 = 0o600;
 const REMOTE_SERVER_SHUTDOWN_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 const NONINTERACTIVE_SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+/// A download on a slow connection, with the installer's own limits inside it.
+const REMOTE_INSTALL_TIMEOUT: Duration = Duration::from_secs(900);
 #[cfg(unix)]
 const SSH_CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
 #[cfg(unix)]
 // Diagnostic commands may print remote-controlled banners; drain them with a
 // fixed memory budget. An oversized local configuration is never parsed.
-const SSH_DIAGNOSTIC_OUTPUT_LIMIT: usize = 256 * 1024;
+pub(super) const SSH_DIAGNOSTIC_OUTPUT_LIMIT: usize = 256 * 1024;
 const NONINTERACTIVE_SSH_STDERR_LIMIT: usize = 16 * 1024;
 const BRIDGE_FAILURE_REPORT_TIMEOUT: Duration = Duration::from_secs(1);
 const REMOTE_SERVER_SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -174,6 +176,64 @@ impl SavedSshSetup {
             remote_apollo,
             candidates,
         })
+    }
+
+    /// Like [`Self::connect`], but never asks anything and never writes to the
+    /// terminal. The shared login must exist already.
+    pub(super) fn connect_quietly(target: &str, cancelled: Arc<AtomicBool>) -> io::Result<Self> {
+        remote_binary_override_path()?;
+        let mut ssh = RemoteSsh::new_noninteractive(target.to_owned());
+        ssh.cancelled = cancelled;
+        let remote_apollo = RemoteApollo::for_platform(detect_remote_platform(&ssh)?.platform);
+        let candidates = remote_binary_candidates(&ssh, &remote_apollo)?;
+        Ok(Self {
+            ssh,
+            remote_apollo,
+            candidates,
+        })
+    }
+
+    pub(super) fn has_matching_apollo(&self) -> io::Result<bool> {
+        for candidate in &self.candidates {
+            if remote_binary_supports_endpoint_requirement(&self.ssh, candidate, true)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(super) fn install_command(&self) -> String {
+        crate::brand::pinned_install_command(self.remote_apollo.platform.is_windows())
+    }
+
+    /// Runs [`Self::install_command`] there. Call only after the person agreed to it.
+    pub(super) fn install(&self) -> io::Result<()> {
+        let mut command = self.ssh.command();
+        let script = self.install_command();
+        let input = if self.remote_apollo.platform.is_windows() {
+            command.arg("-n").arg(&script).stdin(Stdio::null());
+            None
+        } else {
+            // Through stdin, so a login shell that is not POSIX cannot misread it.
+            command.arg("/bin/sh -s").stdin(Stdio::piped());
+            Some(format!("{script}\n").into_bytes())
+        };
+        let child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let output = wait_with_output_timeout(
+            child,
+            input,
+            REMOTE_INSTALL_TIMEOUT,
+            Arc::clone(&self.ssh.cancelled),
+        )?;
+        // `curl ... | sh` succeeds when only the download failed.
+        if output.status.success() && (output.stderr.is_empty() || !output.stdout.is_empty()) {
+            Ok(())
+        } else {
+            Err(command_failed("the installer failed", &output))
+        }
     }
 
     pub(crate) fn running_sessions(&self) -> io::Result<Vec<String>> {
@@ -661,6 +721,50 @@ pub(crate) fn ssh_authentication_command(target: &str) -> io::Result<SshAuthenti
     }
     let config = write_managed_ssh_config(target)?;
     Ok(authentication_command_with_config(target, config))
+}
+
+/// Whether one login can serve every later command. Without that, only keys work.
+pub(super) fn logins_are_shared() -> bool {
+    crate::platform::remote_ssh_config_paths().multiplexing
+        && crate::config::Config::load()
+            .config
+            .remote
+            .manage_ssh_config
+}
+
+/// Signs in once, asking through `askpass`. Later commands reuse the login.
+#[cfg(unix)]
+pub(super) fn guided_sign_in_command(
+    target: &str,
+    new_machine: bool,
+    askpass: &Path,
+) -> io::Result<SshAuthenticationCommand> {
+    let config = write_managed_ssh_config(target)?;
+    let mut command = Command::new("ssh");
+    apply_managed_ssh_options(&mut command, Some(&config.options));
+    command
+        .env("SSH_ASKPASS", askpass)
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env_remove("SSH_ASKPASS_PROMPT")
+        // `ask` also overrules a personal setting that trusts new keys silently.
+        .args(["-o", "BatchMode=no", "-o"])
+        .arg(if new_machine {
+            "StrictHostKeyChecking=ask"
+        } else {
+            "StrictHostKeyChecking=yes"
+        })
+        .args(["-o", "NumberOfPasswordPrompts=3"])
+        .args(["-o", "ConnectTimeout=10", "-o", "ConnectionAttempts=1"])
+        .arg("-T")
+        .arg(target)
+        .arg("exit")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    Ok(SshAuthenticationCommand {
+        command,
+        _config: config,
+    })
 }
 
 fn authentication_command_with_config(
@@ -1419,7 +1523,8 @@ fn remote_binary_candidates(
 
 fn windows_remote_binary_candidate_command() -> String {
     windows_powershell_script_command(&format!(
-        r#"function Emit-ApolloPath([string]$CandidatePath) {{ if ([string]::IsNullOrWhiteSpace($CandidatePath) -or -not (Test-Path -LiteralPath $CandidatePath -PathType Leaf)) {{ return }}; $candidateFullPath = [System.IO.Path]::GetFullPath($CandidatePath); $encodedCandidate = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($candidateFullPath)); [Console]::Out.WriteLine('{WINDOWS_REMOTE_PATH_MARKER}' + $encodedCandidate) }}; $pathCommand = Get-Command apollo.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($null -ne $pathCommand) {{ Emit-ApolloPath $pathCommand.Source }}; $userSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; Get-CimInstance Win32_Process -Filter "Name = 'apollo.exe' OR Name = 'apollo-dev.exe'" -ErrorAction SilentlyContinue | ForEach-Object {{ $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue; if ($owner.ReturnValue -eq 0 -and $owner.Sid -eq $userSid) {{ Emit-ApolloPath $_.ExecutablePath }} }}; $apolloHome = if ([string]::IsNullOrWhiteSpace($env:APOLLO_HOME)) {{ Join-Path $env:USERPROFILE '.apollo' }} else {{ $env:APOLLO_HOME }}; $activeJunction = Get-Item -LiteralPath (Join-Path $apolloHome 'packages\standalone\current') -Force -ErrorAction SilentlyContinue; if ($null -ne $activeJunction -and -not [string]::IsNullOrWhiteSpace([string]$activeJunction.Target)) {{ Emit-ApolloPath (Join-Path ([string]$activeJunction.Target) 'apollo.exe') }}; exit 0"#
+        r#"function Emit-ApolloPath([string]$CandidatePath) {{ if ([string]::IsNullOrWhiteSpace($CandidatePath) -or -not (Test-Path -LiteralPath $CandidatePath -PathType Leaf)) {{ return }}; $candidateFullPath = [System.IO.Path]::GetFullPath($CandidatePath); $encodedCandidate = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($candidateFullPath)); [Console]::Out.WriteLine('{WINDOWS_REMOTE_PATH_MARKER}' + $encodedCandidate) }}; $pathCommand = Get-Command apollo.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($null -ne $pathCommand) {{ Emit-ApolloPath $pathCommand.Source }}; $userSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; Get-CimInstance Win32_Process -Filter "Name = 'apollo.exe' OR Name = 'apollo-dev.exe'" -ErrorAction SilentlyContinue | ForEach-Object {{ $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue; if ($owner.ReturnValue -eq 0 -and $owner.Sid -eq $userSid) {{ Emit-ApolloPath $_.ExecutablePath }} }}; $apolloHome = if ([string]::IsNullOrWhiteSpace($env:APOLLO_HOME)) {{ Join-Path $env:USERPROFILE '.apollo' }} else {{ $env:APOLLO_HOME }}; $activeJunction = Get-Item -LiteralPath (Join-Path $apolloHome 'packages\standalone\current') -Force -ErrorAction SilentlyContinue; if ($null -ne $activeJunction -and -not [string]::IsNullOrWhiteSpace([string]$activeJunction.Target)) {{ Emit-ApolloPath (Join-Path ([string]$activeJunction.Target) 'apollo.exe') }}; Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Apollo\releases\apollo-{}-*\apollo.exe') -ErrorAction SilentlyContinue | ForEach-Object {{ Emit-ApolloPath $_.FullName }}; exit 0"#,
+        current_version()
     ))
 }
 
@@ -1464,6 +1569,10 @@ emit() {
 }
 if [ -n "$home" ]; then
     emit "$home/.local/bin/apollo"
+    # Installed, but another file kept the installer from linking it.
+    for path in "$home"/.local/opt/apollo-"$version"-*/apollo; do
+        emit "$path"
+    done
 fi
 "#,
     );

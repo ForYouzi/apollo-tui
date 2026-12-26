@@ -10,15 +10,17 @@ use crate::client::endpoint::{EndpointCatalog, ProfileId, MAX_LABEL_BYTES};
 const HELP: &str = "Usage:
   apollo machine list [--json]
   apollo machine status [<label-or-id>] [--json]
-  apollo machine reconnect <label-or-id>
-  apollo machine add <ssh-target> [--label <label>] [--remote-session <name>]
+  apollo machine reconnect <label-or-id> [--progress json]
+  apollo machine add <ssh-target> [--label <label>] [--remote-session <name>] [--progress json]
   apollo machine rename <profile-id> --label <label>
   apollo machine remove <profile-id>
   apollo machine enable <profile-id>
   apollo machine disable <profile-id>
 
 Add prepares the remote Apollo installation and starts its server before saving.
-Missing or incompatible installations require approval in an interactive terminal.
+With --progress json, a program can guide the setup: Apollo prints one JSON object per
+step and reads the lines \"answer <text>\", \"install\" and \"save\". The command palette uses this.
+Apollo is installed on the other machine only after \"install\".
 Changes apply automatically to open local Apollo clients.
 Removing or disabling a machine leaves its remote sessions running.
 Saved machines contain only a label, SSH target, explicit Apollo session, and enabled state.
@@ -178,8 +180,15 @@ fn status(args: &[String]) -> std::io::Result<i32> {
 
 fn reconnect(args: &[String]) -> std::io::Result<i32> {
     use std::io::IsTerminal;
-    let [selector] = args else {
-        eprintln!("usage: apollo machine reconnect <label-or-id>");
+    let (args, guided) = match take_progress(args) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("{error}");
+            return Ok(2);
+        }
+    };
+    let [selector] = args.as_slice() else {
+        eprintln!("usage: apollo machine reconnect <label-or-id> [--progress json]");
         return Ok(2);
     };
     let catalog = load_catalog()?;
@@ -190,6 +199,14 @@ fn reconnect(args: &[String]) -> std::io::Result<i32> {
             return Ok(2);
         }
     };
+    if guided {
+        return Ok(crate::remote::guided_sign_in(
+            profile.id.as_str(),
+            &profile.label,
+            &profile.target,
+            &profile.session,
+        ));
+    }
     if !std::io::stdin().is_terminal() {
         eprintln!("reconnect requires an interactive terminal; use apollo machine status for noninteractive checks");
         return Ok(2);
@@ -296,18 +313,90 @@ fn check_default_label(catalog: &EndpointCatalog, label: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Removes `--progress json` and reports whether it was there.
+fn take_progress(args: &[String]) -> Result<(Vec<String>, bool), String> {
+    let mut args = super::expand_equals_args(args, &["--progress"]);
+    let Some(at) = args.iter().position(|arg| arg == "--progress") else {
+        return Ok((args, false));
+    };
+    if args.get(at + 1).map(String::as_str) != Some("json") {
+        return Err("--progress takes only the value json".into());
+    }
+    args.drain(at..at + 2);
+    Ok((args, true))
+}
+
+/// A name for a machine that nobody named: the host, or with more of the
+/// address when another machine has that name.
+fn free_label(catalog: &EndpointCatalog, target: &str, session: &str) -> String {
+    let address = target.strip_prefix("ssh://").unwrap_or(target);
+    let host_and_port = address.rsplit_once('@').map_or(address, |(_, host)| host);
+    let names = [&default_label(target, session), host_and_port, address].map(str::to_owned);
+    let numbered = (2..).map(|n| format!("{} {n}", names[0]));
+    names
+        .iter()
+        .cloned()
+        .chain(numbered)
+        .find(|name| check_default_label(catalog, name).is_ok() || name.len() > MAX_LABEL_BYTES)
+        .unwrap_or_default()
+}
+
+fn save_guided(
+    target: &str,
+    label: Option<String>,
+    session: &str,
+    metadata: Option<crate::client::endpoint::SshMachineMetadata>,
+) -> std::io::Result<(String, String)> {
+    let _lock = EndpointCatalog::lock_profiles()?;
+    let mut catalog = load_catalog()?;
+    let saved = catalog
+        .ssh
+        .iter()
+        .find(|profile| profile.target == target && profile.session == session);
+    let (id, label) = match saved {
+        // Another window was faster.
+        Some(profile) => (profile.id.clone(), profile.label.clone()),
+        None => {
+            let label = label.unwrap_or_else(|| free_label(&catalog, target, session));
+            let id = catalog
+                .add_ssh(label.clone(), target, session)
+                .map_err(std::io::Error::other)?;
+            store_catalog(&catalog)?;
+            (id, label)
+        }
+    };
+    if let Some(metadata) = metadata {
+        crate::client::endpoint::SshMetadataCache::new(id.as_str(), target, session)?
+            .store(&metadata);
+    }
+    Ok((id.as_str().to_owned(), label))
+}
+
 fn add(args: &[String]) -> std::io::Result<i32> {
+    let (args, guided) = match take_progress(args) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("{error}");
+            return Ok(2);
+        }
+    };
     let AddArgs {
         target,
         label,
         session,
-    } = match parse_add_args(args) {
+    } = match parse_add_args(&args) {
         Ok(args) => args,
         Err(error) => {
             eprintln!("{error}");
             return Ok(2);
         }
     };
+    if guided {
+        let session = session.unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned());
+        return Ok(crate::remote::guided_add(&target, &session, |metadata| {
+            save_guided(&target, label, &session, metadata)
+        }));
+    }
     let mut setup = None;
     let session =
         if session.is_none() && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
@@ -358,6 +447,7 @@ fn add(args: &[String]) -> std::io::Result<i32> {
         }
     };
     // Setup can wait for human approval. Do not overwrite catalog edits made meanwhile.
+    let _lock = EndpointCatalog::lock_profiles()?;
     let mut catalog = load_catalog().map_err(|error| {
         std::io::Error::other(format!(
             "remote prepared, but machine was not saved: {error}"
@@ -484,6 +574,7 @@ fn rename(args: &[String]) -> std::io::Result<i32> {
             return Ok(2);
         }
     };
+    let _lock = EndpointCatalog::lock_profiles()?;
     let mut catalog = load_catalog()?;
     match catalog.rename_ssh(&id, label) {
         Ok(true) => {}
@@ -505,6 +596,7 @@ fn remove(args: &[String]) -> std::io::Result<i32> {
     let Some(id) = one_profile_id(args, "usage: apollo machine remove <profile-id>")? else {
         return Ok(2);
     };
+    let _lock = EndpointCatalog::lock_profiles()?;
     let mut catalog = load_catalog()?;
     let previous_selection = catalog.selected_profile.clone();
     let metadata_cache = catalog
@@ -540,6 +632,7 @@ fn set_enabled(args: &[String], enabled: bool) -> std::io::Result<i32> {
     let Some(id) = one_profile_id(args, &usage)? else {
         return Ok(2);
     };
+    let _lock = EndpointCatalog::lock_profiles()?;
     let mut catalog = load_catalog()?;
     let previous_selection = catalog.selected_profile.clone();
     if !catalog.set_enabled(&id, enabled) {
@@ -640,6 +733,33 @@ mod tests {
             ("ssh://dev@workbox:2222/", "agents", "workbox/agents"),
         ] {
             assert_eq!(default_label(target, session), label, "{target} {session}");
+        }
+    }
+
+    #[test]
+    fn progress_is_taken_out_of_the_arguments() {
+        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            take_progress(&args(&["box", "--progress", "json", "--label", "b"])),
+            Ok((args(&["box", "--label", "b"]), true))
+        );
+        assert_eq!(
+            take_progress(&args(&["--progress=json", "box"])),
+            Ok((args(&["box"]), true))
+        );
+        assert_eq!(take_progress(&args(&["box"])), Ok((args(&["box"]), false)));
+        assert!(take_progress(&args(&["box", "--progress"])).is_err());
+        assert!(take_progress(&args(&["box", "--progress", "text"])).is_err());
+    }
+
+    #[test]
+    fn an_unnamed_machine_gets_a_free_name() {
+        let mut catalog = EndpointCatalog::default();
+        for expected in ["devbox", "devbox:2222", "you@devbox:2222", "devbox 2", "devbox 3"] {
+            let target = "ssh://you@devbox:2222";
+            let label = free_label(&catalog, target, "default");
+            assert_eq!(label, expected);
+            catalog.add_ssh(label, target, "default").unwrap();
         }
     }
 
