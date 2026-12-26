@@ -110,7 +110,7 @@ fn indexed_range_prefix(bindings: &[IndexedKeybind]) -> Option<&str> {
 
 pub(crate) fn navigation_help(keybinds: &Keybinds) -> KeybindHelpGroup {
     (
-        "navigation",
+        "inside workspace navigation",
         vec![
             entry("esc", "back"),
             entry(
@@ -142,11 +142,11 @@ pub(crate) fn keybind_help_groups(
     keybinds: &Keybinds,
     prefixes: &[crate::config::KeyCombo],
 ) -> Vec<KeybindHelpGroup> {
+    let start = entry(crate::config::format_prefix_combos(prefixes), CONTROL_MODE_HELP);
     let mut groups = vec![
         (
             "global",
             vec![
-                entry(crate::config::format_prefix_combos(prefixes), CONTROL_MODE_HELP),
                 entry(binding_label(&keybinds.help), "keybinds"),
                 entry(binding_label(&keybinds.settings), "settings"),
                 entry(binding_label(&keybinds.detach), "detach"),
@@ -157,7 +157,6 @@ pub(crate) fn keybind_help_groups(
                 ),
             ],
         ),
-        navigation_help(keybinds),
         (
             "workspaces / tabs",
             vec![
@@ -282,6 +281,11 @@ pub(crate) fn keybind_help_groups(
                 .collect(),
         ));
     }
+    for (keys, label) in groups.iter_mut().flat_map(|(_, entries)| entries) {
+        *label = with_any_time(keys, std::mem::take(label));
+    }
+    groups[0].1.insert(0, start);
+    groups.push(navigation_help(keybinds));
     groups
 }
 
@@ -299,7 +303,10 @@ pub(crate) fn filter_keybind_help_groups(
             let entries = entries
                 .into_iter()
                 .filter(|(key, label)| {
-                    key.to_lowercase().contains(&query) || label.to_lowercase().contains(&query)
+                    // The config spelling and the text on screen both match.
+                    key.to_lowercase().contains(&query)
+                        || shown_keys(key).to_lowercase().contains(&query)
+                        || label.to_lowercase().contains(&query)
                 })
                 .collect::<Vec<_>>();
             (!entries.is_empty()).then_some((group, entries))
@@ -374,7 +381,7 @@ mod tests {
                 vec![(
                     "panes",
                     vec![
-                        entry("prefix+f2 / ctrl+f3", "swap pane left"),
+                        entry("prefix+f2 / ctrl+f3", "swap pane left (ctrl+f3 in Normal Mode)"),
                         entry("prefix+alt+j", "swap pane down"),
                         entry("prefix+alt+k", "swap pane up"),
                         entry("unset", "swap pane right"),

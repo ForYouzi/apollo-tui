@@ -1127,6 +1127,8 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
         )
     };
     let on_active = ink;
+    // The separators between tabs; the first gap is plain background.
+    let gap = if prefix { ink } else { Color::Reset };
     let mut row: Vec<Want> = Vec::new();
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
         row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
@@ -1143,9 +1145,9 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
     }
     put(" ", Color::Reset, chrome, false);
     pill(&mut put, " \u{f0e7} apollo-tui #1 ", on_active, blue, true);
-    put(" ", Color::Reset, chrome, false);
+    put(" ", gap, chrome, false);
     pill(&mut put, " \u{f120} fix login #2 ", dim, chrome, false);
-    put(" ", Color::Reset, chrome, false);
+    put(" ", gap, chrome, false);
     pill(&mut put, " \u{f120} apollo-tui #3 ", dim, chrome, false);
     let used = row.len();
     let right = 9;
@@ -1602,7 +1604,7 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
         "apollo-tui #1",
         (ink, active, true),
     );
-    put(" ", Color::Reset, chrome, false);
+    put(" ", if prefix { ink } else { Color::Reset }, chrome, false);
     tab(
         &mut put,
         "\u{f120}",
@@ -1610,7 +1612,7 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
         "fix login #2",
         (dim, chrome, false),
     );
-    put(" ", Color::Reset, chrome, false);
+    put(" ", if prefix { ink } else { Color::Reset }, chrome, false);
     tab(
         &mut put,
         "\u{f120}",

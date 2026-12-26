@@ -150,7 +150,7 @@ pub(crate) fn render_tab_bar(
                 area.y,
                 separator,
                 &look.separator,
-                Style::default().bg(palette.panel_bg),
+                control.map_or(Style::default().bg(palette.panel_bg), |control| control.row()),
             );
         }
         let rect = Rect::new(start, area.y, width, 1);
@@ -301,7 +301,7 @@ fn render_control_hint(
     let mut long = vec![("esc".to_owned(), key), (back, row)];
     let short = vec![("esc".to_owned(), key), (" back".to_owned(), row)];
     let mut full = long.clone();
-    if let Some(help) = config.keybinds.keybinds.help.prefix_rhs_label() {
+    if let Some(help) = config.control_key(crate::input::KeybindAction::Help, &config.keybinds.keybinds.help) {
         full.extend([
             ("   ".to_owned(), row),
             (help, key),

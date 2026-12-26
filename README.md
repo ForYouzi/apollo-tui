@@ -82,8 +82,8 @@ These captures come from an isolated Apollo demo session. Demo programs report s
     <td width="50%"><a href="assets/screenshots/prefix.png"><img src="assets/screenshots/prefix.png" alt="The same workspace with a red tab bar and a Control Mode label in place of the hostname" width="100%"/></a><br/><sub><b>Control mode</b> — <code>ctrl+q</code> turns the whole tab bar red and shows <code>Control Mode</code>. Keys run commands until <code>Esc</code>.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="assets/screenshots/split.png"><img src="assets/screenshots/split.png" alt="A tab split into two panes: git log on the left, a Rust file on the right" width="100%"/></a><br/><sub><b>Splits</b> — <code>prefix |</code> splits a tab; panes share one thin divider.</sub></td>
-    <td width="50%"><a href="assets/screenshots/zoom.png"><img src="assets/screenshots/zoom.png" alt="The split tab with one pane zoomed and ZOOM on its tab" width="100%"/></a><br/><sub><b>Zoom</b> — <code>prefix z</code> fills the tab with one pane and marks it <code>ZOOM</code>.</sub></td>
+    <td width="50%"><a href="assets/screenshots/split.png"><img src="assets/screenshots/split.png" alt="A tab split into two panes: git log on the left, a Rust file on the right" width="100%"/></a><br/><sub><b>Splits</b> — <code>Ctrl+Q</code>, then <code>|</code> splits a tab; panes share one thin divider.</sub></td>
+    <td width="50%"><a href="assets/screenshots/zoom.png"><img src="assets/screenshots/zoom.png" alt="The split tab with one pane zoomed and ZOOM on its tab" width="100%"/></a><br/><sub><b>Zoom</b> — <code>Ctrl+Q</code>, then <code>z</code> fills the tab with one pane and marks it <code>ZOOM</code>.</sub></td>
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/remote.png"><img src="assets/screenshots/remote.png" alt="apollo --remote attached to a remote host, with a web-api tab" width="100%"/></a><br/><sub><b>Remote</b> — <code>apollo --remote demo-host</code> shows the remote server's tabs in the same tab row.</sub></td>

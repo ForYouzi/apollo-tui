@@ -835,3 +835,122 @@ fn palette_says_when_each_key_works_and_still_finds_the_config_spelling() {
     let text = frame_rows(&state.compose(120, 30).unwrap().frame).join("\n");
     assert!(text.contains("[Control Mode + z] [ctrl+alt+z in Normal Mode]"), "{text}");
 }
+
+#[test]
+fn control_mode_label_is_never_cut_on_a_narrow_tab_row() {
+    for position in [TabBarPositionConfig::Top, TabBarPositionConfig::Bottom] {
+        let mut config = shipped();
+        config.ui.tab_bar_position = position;
+        let mut state = state_with(&config);
+        attention(&mut state);
+        press(&mut state, PREFIX);
+        for popup in [false, true] {
+            if popup {
+                press(&mut state, ch('p'));
+            }
+            for cols in 24..=200 {
+                let Some(frame) = state.compose(cols, 30) else {
+                    continue;
+                };
+                let text = frame_rows(&frame).join("\n");
+                assert!(!text.contains("Contro\u{2026}") && !text.contains("Control\u{2026}"), "{cols}: {text}");
+                let bar = state.layout(cols, 30).tab_bar;
+                let row = &frame_rows(&frame)[usize::from(bar.y)];
+                assert!(row.matches("Control").count() <= 1, "{cols}: {row}");
+                assert_eq!(row.contains("Control"), row.contains("Control Mode"), "{cols}: {row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn control_mode_hint_names_only_a_key_that_works_there() {
+    let hint = |help: Option<&str>, palette: &str| {
+        let mut config = shipped();
+        if let Some(help) = help {
+            config.keys.help = crate::config::BindingConfig::one(help);
+        }
+        config.apollo.ui.command_palette_key = palette.into();
+        let mut state = state_with(&config);
+        press(&mut state, PREFIX);
+        frame_rows(&state.compose(200, 30).unwrap().frame).join("\n")
+    };
+    assert!(hint(None, "prefix+p").contains("? all keys"));
+    // The palette took the key, or it works only in Normal Mode.
+    assert!(!hint(None, "prefix+?").contains("all keys"));
+    assert!(!hint(Some("ctrl+f1"), "prefix+p").contains("all keys"));
+}
+
+#[test]
+fn palette_and_help_find_the_text_they_show() {
+    let mut config = shipped();
+    config.keys.zoom =
+        crate::config::BindingConfig::Many(vec!["prefix+z".into(), "ctrl+alt+z".into()]);
+    for (open, query, want) in [
+        ('p', "control mode + x", "close pane"),
+        ('p', "ctrl+alt+z in normal mode", "zoom pane"),
+        ('p', "resize mode", "resize mode"),
+        ('?', "w / s", "workspace navigation"),
+        ('?', "prefix+x", "close pane"),
+    ] {
+        let mut state = state_with(&config);
+        press(&mut state, PREFIX);
+        press(&mut state, ch(open));
+        if open == '?' {
+            press(&mut state, ch('/'));
+        }
+        for c in query.chars() {
+            press(&mut state, ch(c));
+        }
+        let text = frame_rows(&state.compose(140, 30).unwrap().frame).join("\n");
+        assert!(text.contains(want), "{query}: {text}");
+        // Every row names a mode; that must not make every row a match.
+        assert!(query != "resize mode" || !text.contains("resize pane"), "{text}");
+    }
+}
+
+#[test]
+fn palette_names_the_place_of_a_key_whatever_its_row_does_now() {
+    let state = state();
+    let rows = state.palette_rows(&CommandPalette::default());
+    let mut checked = 0;
+    for spec in crate::input::APOLLO_COMMANDS {
+        if spec.key.is_empty() || spec.key.contains("prefix+") {
+            continue;
+        }
+        let row = rows.iter().find(|row| row.id == spec.id).unwrap();
+        let place = spec.context.split(',').next().unwrap();
+        assert_eq!(row.key_chips(), [format!("[{} in {place}]", spec.key)], "{}", spec.id);
+        checked += 1;
+    }
+    assert!(checked >= 4);
+}
+
+#[test]
+fn palette_key_labels_are_whole_or_end_in_an_ellipsis() {
+    let mut state = state();
+    press(&mut state, PREFIX);
+    press(&mut state, ch('p'));
+    for c in "close pane".chars() {
+        press(&mut state, ch(c));
+    }
+    let mut whole = 0;
+    for cols in 20..=120 {
+        let Some(frame) = state.compose(cols, 30) else {
+            continue;
+        };
+        let rows = frame_rows(&frame);
+        let Some(line) = rows.iter().find(|line| line.contains("[Con")) else {
+            continue;
+        };
+        let label = &line[line.find("[Con").unwrap()..line.rfind('│').unwrap()];
+        let shown = label.split('│').next().unwrap().trim_end();
+        let room = state.hits.palette_popup.width.saturating_sub(2);
+        assert!(
+            shown == "[Control Mode + x]" || (shown.ends_with('…') && room < 18),
+            "{cols}: {shown:?} in {room}"
+        );
+        whole += usize::from(room == 18 && shown.ends_with(']'));
+    }
+    assert_eq!(whole, 1, "an exact fit keeps its bracket");
+}

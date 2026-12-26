@@ -432,7 +432,11 @@ impl ClientShellState {
         let query = palette.query.to_lowercase();
         rows.retain(|r| {
             let fields = format!("{} {} {}", r.group, r.label, r.keys).to_lowercase();
+            // Every row names a mode, so the shown keys count only when asked for.
+            let named = |mode: &str| query.contains(&mode.to_lowercase());
             query.split_whitespace().all(|w| fields.contains(w))
+                || (named(super::pills::CONTROL_MODE) || named(crate::input::NORMAL_MODE))
+                    && r.key_chips().join(" ").to_lowercase().contains(query.trim())
         });
         rows
     }

@@ -1479,7 +1479,7 @@ pub(crate) fn render_command_palette(
         let chips: usize = row
             .key_chips()
             .iter()
-            .map(|chip| usize::from(display_width(chip)))
+            .map(|chip| usize::from(display_width(chip)) + 1)
             .sum();
         let width = usize::from(display_width(&row.label))
             + usize::from(display_width(row.group))
@@ -1572,6 +1572,7 @@ pub(crate) fn render_command_palette(
                 &chip,
                 style.add_modifier(Modifier::BOLD),
             );
+            x = x.saturating_add(1);
         }
         if let Some(reason) = row.disabled.filter(|_| row_height == 1) {
             put_segment(

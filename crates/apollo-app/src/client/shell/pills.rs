@@ -256,8 +256,13 @@ pub(crate) fn session_label(active: Option<String>) -> String {
 pub(crate) fn pill_text(pill: &Pill, ctx: &PillContext) -> Option<String> {
     let text = match pill.kind {
         ApolloPillKind::Session => {
-            let text = if ctx.prefix { CONTROL_MODE } else { ctx.session };
-            Some(shorten(text, ctx.session_cells))
+            // The label is never cut: without room for it the pill is left out,
+            // and the free space or the mode bar names the mode.
+            if ctx.prefix {
+                (ctx.session_cells >= display_width(CONTROL_MODE)).then(|| CONTROL_MODE.to_owned())
+            } else {
+                Some(shorten(ctx.session, ctx.session_cells))
+            }
         }
         // The old label: the session pill and the red row show the mode now.
         ApolloPillKind::Prefix => None,

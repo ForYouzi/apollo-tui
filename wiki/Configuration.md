@@ -85,7 +85,7 @@ Each pill you define accepts these keys. Field defaults below apply to new pills
 | Key | Values | Default |
 | --- | --- | --- |
 | `type` | `"session"`, `"prefix"`, `"datetime"`, `"text"` or `"zoom"` | required |
-| `text` | the text of a `text` pill; replaces `PREFIX` or `ZOOM` on a prefix or zoom pill; cut at 64 cells | — |
+| `text` | the text of a `text` pill; replaces `ZOOM` on a zoom pill; cut at 64 cells | — |
 | `format` | strftime-style time format of a `datetime` pill; an invalid format falls back to the default | `"%H:%M"` |
 | `fg` | text colour | — |
 | `bg` | background colour | — |

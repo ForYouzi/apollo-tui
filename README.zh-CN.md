@@ -82,8 +82,8 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
     <td width="50%"><a href="assets/screenshots/prefix.png"><img src="assets/screenshots/prefix.png" alt="同一个工作区，标签栏变为红色，主机名处显示 Control Mode" width="100%"/></a><br/><sub><b>控制模式</b> — 按 <code>ctrl+q</code> 后，整个标签栏变为红色，并显示 <code>Control Mode</code>。按键会执行命令，直到按 <code>Esc</code>。</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="assets/screenshots/split.png"><img src="assets/screenshots/split.png" alt="一个拆成两个窗格的标签页：左边是 git log，右边是一个 Rust 文件" width="100%"/></a><br/><sub><b>拆分</b> — <code>prefix |</code> 拆分标签页；窗格之间只有一条细分隔线。</sub></td>
-    <td width="50%"><a href="assets/screenshots/zoom.png"><img src="assets/screenshots/zoom.png" alt="拆分的标签页中一个窗格被放大，标签页上显示 ZOOM" width="100%"/></a><br/><sub><b>放大</b> — <code>prefix z</code> 让一个窗格占满标签页，并标上 <code>ZOOM</code>。</sub></td>
+    <td width="50%"><a href="assets/screenshots/split.png"><img src="assets/screenshots/split.png" alt="一个拆成两个窗格的标签页：左边是 git log，右边是一个 Rust 文件" width="100%"/></a><br/><sub><b>拆分</b> — <code>Ctrl+Q</code>，再按 <code>|</code> 拆分标签页；窗格之间只有一条细分隔线。</sub></td>
+    <td width="50%"><a href="assets/screenshots/zoom.png"><img src="assets/screenshots/zoom.png" alt="拆分的标签页中一个窗格被放大，标签页上显示 ZOOM" width="100%"/></a><br/><sub><b>放大</b> — <code>Ctrl+Q</code>，再按 <code>z</code> 让一个窗格占满标签页，并标上 <code>ZOOM</code>。</sub></td>
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/remote.png"><img src="assets/screenshots/remote.png" alt="apollo --remote 连接到远程主机，显示 web-api 标签页" width="100%"/></a><br/><sub><b>远程</b> — <code>apollo --remote demo-host</code> 在同一行标签栏里显示远程服务器的标签页。</sub></td>

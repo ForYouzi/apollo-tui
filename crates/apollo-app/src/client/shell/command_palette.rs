@@ -57,14 +57,12 @@ impl PaletteRow {
     /// `[ctrl+v in Normal Mode]`, or `[o in copy mode]` for a key that belongs
     /// to one place.
     pub(super) fn key_chips(&self) -> Vec<String> {
-        let place = match self.action {
-            PaletteAction::Apollo(action) => crate::input::APOLLO_COMMANDS
-                .iter()
-                .find(|spec| spec.action == action)
-                .and_then(|spec| spec.context.split(',').next())
-                .unwrap_or_default(),
-            _ => crate::input::NORMAL_MODE,
-        };
+        // By id: a fold row's action names the branch, not the command.
+        let place = crate::input::APOLLO_COMMANDS
+            .iter()
+            .find(|spec| spec.id == self.id)
+            .and_then(|spec| spec.context.split(',').next())
+            .unwrap_or(crate::input::NORMAL_MODE);
         let elsewhere = crate::input::any_time_keys(&self.keys);
         let control = self
             .keys
@@ -75,10 +73,10 @@ impl PaletteRow {
         let mut chips = Vec::new();
         if !control.is_empty() {
             let mode = super::pills::CONTROL_MODE;
-            chips.push(format!("[{mode} + {}] ", control.join(" / ")));
+            chips.push(format!("[{mode} + {}]", control.join(" / ")));
         }
         if !elsewhere.is_empty() {
-            chips.push(format!("[{} in {place}] ", elsewhere.join(" / ")));
+            chips.push(format!("[{} in {place}]", elsewhere.join(" / ")));
         }
         chips
     }

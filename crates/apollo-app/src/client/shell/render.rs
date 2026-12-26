@@ -123,12 +123,16 @@ pub(super) fn render_mode_bar(
                     let send = format!(" send {prefix}  ");
                     segments.extend([(prefix, key), (send, base)]);
                 }
-                segments.extend([
-                    (prefix_rhs(&keybinds.keybinds.workspace_picker), key),
-                    (" workspace nav  ".to_owned(), base),
-                    (prefix_rhs(&keybinds.keybinds.help), key),
-                    (" keybinds".to_owned(), base),
-                ]);
+                use crate::input::KeybindAction::{Help, WorkspacePicker};
+                let keys = &keybinds.keybinds;
+                for (action, bindings, name) in [
+                    (WorkspacePicker, &keys.workspace_picker, " workspace nav  "),
+                    (Help, &keys.help, " all keys"),
+                ] {
+                    if let Some(shown) = config.control_key(action, bindings) {
+                        segments.extend([(shown, key), (name.to_owned(), base)]);
+                    }
+                }
             }
             ClientShellMode::Navigate if tree_selector => {
                 segments.extend([

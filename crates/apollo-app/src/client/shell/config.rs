@@ -557,6 +557,18 @@ impl ClientShellConfig {
         labels.join(" / ")
     }
 
+    /// The key that runs `action` in control mode, as screens show it.
+    pub(super) fn control_key(
+        &self,
+        action: crate::input::KeybindAction,
+        bindings: &crate::config::ActionKeybinds,
+    ) -> Option<String> {
+        self.catalog_keys(action, bindings)
+            .split(" / ")
+            .find_map(|key| key.strip_prefix("prefix+"))
+            .map(str::to_owned)
+    }
+
     fn prefix_occupied(&self, code: KeyCode, mods: crossterm::event::KeyModifiers) -> bool {
         let key = crate::input::TerminalKey::new(code, mods);
         code == KeyCode::Esc

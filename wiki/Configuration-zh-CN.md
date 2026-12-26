@@ -85,7 +85,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 | 键 | 取值 | 默认值 |
 | --- | --- | --- |
 | `type` | `"session"`、`"prefix"`、`"datetime"`、`"text"` 或 `"zoom"` | 必填 |
-| `text` | `text` 胶囊标签的文字；在 prefix 或 zoom 胶囊标签上取代 `PREFIX` 或 `ZOOM`；超过 64 个单元格会被截断 | — |
+| `text` | `text` 胶囊标签的文字；在 zoom 胶囊标签上取代 `ZOOM`；超过 64 个单元格会被截断 | — |
 | `format` | `datetime` 胶囊标签的 strftime 风格时间格式；无效的格式会回退为默认值 | `"%H:%M"` |
 | `fg` | 文字颜色 | — |
 | `bg` | 背景颜色 | — |
