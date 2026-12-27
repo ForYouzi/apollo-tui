@@ -176,31 +176,31 @@ guard_dir() { mkdir -p "$1"; }
             )
         }
         examples = {
-            "idle pane title missing": "│┃ ┃   Claude Code                    1s",
+            "idle pane title missing": "│┃ │   Claude Code                    1s",
             "single agent workspace missing": "│┃  apollo-demo                  main",
-            "scope action redirected input": "│┃ ┃  builder               ● working",
-            "cancel changed the original workspace": "│┃ ┃  builder               ● working",
+            "scope action redirected input": "│┃ │  builder               ● working",
+            "cancel changed the original workspace": "│┃ │  builder               ● working",
             "named workspace did not open": "│┃  named-demo",
-            "fixture workspaces did not round-trip": "│┃ ┃  builder               ● working",
-            "reviewer not previewed in index": "│┃>┃ 󰏿 reviewer              ! blocked",
-            "preview moved input focus": "│┃ ┃  builder               ● working",
-            "blocked reviewer is not pinned": "│┃ ┃ 󰏿 reviewer              ! blocked",
-            "builder not focused": "│┃ ┃  builder               ● working",
-            "builder is not the input pane": "│┃ ┃  builder               ● working",
+            "fixture workspaces did not round-trip": "│┃ │  builder               ● working",
+            "reviewer not previewed in index": "│┃>│ 󰏿 reviewer              ! blocked",
+            "preview moved input focus": "│┃ │  builder               ● working",
+            "blocked reviewer is not pinned": "│┃ │ 󰏿 reviewer              ! blocked",
+            "builder not focused": "│┃ │  builder               ● working",
+            "builder is not the input pane": "│┃ │  builder               ● working",
             "workspace selection is not visible": "│┃> apollo-demo                  main",
-            "builder is not selected": "│┃>┃  builder               ● working",
+            "builder is not selected": "│┃>│  builder               ● working",
             "review workspace not selected": "│┃> release-review                main",
             "folded review lost its urgency": "│┃  release-review           1·blocked",
             "folded index lost hidden urgency": "│┃  release-review           1·blocked",
             "workspace picker did not return": "│┃> apollo-demo                  main",
             "folded workspace not selected": "│┃> release-review           1·blocked",
-            "unfold did not restore the reviewer": "│┃ ┃ 󰏿 reviewer              ! blocked",
-            "long label did not preserve state": "│┃ ┃  integration-…         ● working",
+            "unfold did not restore the reviewer": "│┃ │ 󰏿 reviewer              ! blocked",
+            "long label did not preserve state": "│┃ │  integration-…         ● working",
         }
         for message, row in examples.items():
             variants = [row]
             if message == "unfold did not restore the reviewer":
-                variants.append(row.replace("│┃ ┃ ", "│┃>┃ ", 1))
+                variants.append(row.replace("│┃ │ ", "│┃>│ ", 1))
             if row.startswith(("│┃ ", "│┃ ")):
                 variants.append(row.replace("│┃ ", "│┃>", 1))
             for variant in variants:
@@ -271,7 +271,7 @@ SESSION=shots
 row=0
 cap() {
     case $row in
-        0) echo '┃>·┃ builder' ;;
+        0) echo '┃>·│ builder' ;;
         1|2) echo '┃> ┃ terminal' ;;
         3) echo '┃>folder release-review' ;;
         *) echo '┃> unknown' ;;
@@ -348,8 +348,8 @@ class CaptureStyleTest(unittest.TestCase):
 
     def item(self, marker: str, name: str, status: str, icon: str, item_ink: int = 111) -> list[str]:
         sel = ">" if marker == ">" else " "
-        edge = self.ink("┃", 176) + sel + self.ink("┃", item_ink) + " "
-        task_edge = self.ink("┃", 176) + " " + self.ink("┃", item_ink) + " "
+        edge = self.ink("┃", 176) + sel + self.ink("│", item_ink) + " "
+        task_edge = self.ink("┃", 176) + " " + self.ink("│", item_ink) + " "
         glyph = {"idle": "○", "working": "●", "blocked": "!"}[status]
         return [
             "│" + edge + icon + " " + self.ink(name, self.TEXT, "1")
@@ -431,7 +431,7 @@ pathlib.Path.read_text = _legacy_read_text
 
     def test_task_edges_keep_the_workspace_and_item_inks(self) -> None:
         task = self.item(" ", "test", "idle", "")[1]
-        for old, new in [(self.ink("┃", 176), self.ink("┃", 111)), (self.ink("┃", 111), self.ink("┃", 176))]:
+        for old, new in [(self.ink("┃", 176), self.ink("┃", 111)), (self.ink("│", 111), self.ink("│", 176))]:
             with self.subTest(edge=old):
                 self.assert_rejected("focus-single", task, task.replace(old, new), "task edge inks")
 
@@ -487,9 +487,9 @@ pathlib.Path.read_text = _legacy_read_text
             (row, row.replace(";250;1m", ";220;1m"), "name or status styling"),
             (row, row.replace(";250;1m", ";117;1m"), "inactive name must use the text color"),
             (row, row.replace("┃", "│", 1), "workspace and item scope edges"),
-            (row, row.replace(self.ink("┃", 117), " ", 1), "workspace and item scope edges"),
+            (row, row.replace(self.ink("│", 117), " ", 1), "workspace and item scope edges"),
             (row, row.replace(self.ink("┃", 176) + " ", self.ink("┃", 176) + "▎", 1), "workspace and item scope edges"),
-            (task, task.replace("┃\x1b[0m    ", "┃\x1b[0m     "), "task does not align"),
+            (task, task.replace("│\x1b[0m    ", "│\x1b[0m     "), "task does not align"),
             (task, task.replace("2;3m", "3m"), "dim italic"),
             (task, task.replace("2;3m", "2m"), "dim italic"),
         ]

@@ -306,17 +306,18 @@ fn draw_workspace_edge(buffer: &mut Buffer, rect: Rect, colors: TreeHighlight, i
         rect,
         rect.x,
         colors.row.fg(colors.workspace_inks[ink]),
+        "┃",
     );
 }
 
-/// The agent/terminal scope indicator: a second vertical edge inside the workspace edge.
+/// The agent/terminal scope indicator: a thinner edge inside the workspace edge.
 fn draw_item_edge(buffer: &mut Buffer, rect: Rect, colors: TreeHighlight) {
-    draw_edge(buffer, rect, rect.x + 2, colors.row.fg(colors.identity));
+    draw_edge(buffer, rect, rect.x + 2, colors.row.fg(colors.identity), "│");
 }
 
-fn draw_edge(buffer: &mut Buffer, rect: Rect, x: u16, style: Style) {
+fn draw_edge(buffer: &mut Buffer, rect: Rect, x: u16, style: Style, line: &str) {
     for y in rect.y..rect.bottom() {
-        put_cells(buffer, x, y, rect.right(), "┃", style);
+        put_cells(buffer, x, y, rect.right(), line, style);
     }
 }
 

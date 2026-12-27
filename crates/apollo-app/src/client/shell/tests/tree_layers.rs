@@ -510,7 +510,7 @@ fn tree_layers_grouped_items_have_workspace_and_item_scope_indicators_with_activ
             let item = buf[(row.x + 2, row.y)].fg;
             for y in row.y..row.bottom() {
                 assert_eq!(buf[(row.x, y)].symbol(), "┃", "workspace scope indicator {pane}");
-                assert_eq!(buf[(row.x + 2, y)].symbol(), "┃", "agent/terminal scope indicator {pane}");
+                assert_eq!(buf[(row.x + 2, y)].symbol(), "│", "agent/terminal scope indicator {pane}");
                 assert_eq!(buf[(row.x + 2, y)].fg, item, "one scope indicator color {pane}");
                 assert_eq!(buf[(row.x + 3, y)].symbol(), " ", "gap after item scope indicator {pane}");
                 assert_ne!(buf[(row.x + 1, y)].symbol(), "▎", "no active marker glyph {pane}");
