@@ -1,7 +1,7 @@
 //! Connecting to other machines: the rows in the command palette, and the one
 //! box with the list, the form, SSH's questions and the progress.
 use super::machine_form::{Edited, Filled, Form, Mistake, HOST};
-use super::machine_list::{selected_row, Choice, ListRow};
+use super::machine_list::{selected_row, Choice, ListRow, THIS_COMPUTER};
 use super::*;
 use crate::client::machine_setup::{self as lane, MachineEvent, Setup};
 use crate::remote::{QuestionKind, SetupInput, SetupStep, TypedMachine};
@@ -334,6 +334,9 @@ impl ClientShellState {
         let known = !words.is_empty()
             && (crate::remote::typed_machine(query) != TypedMachine::None
                 || self.ssh_hosts.iter().any(|host| named(&shown(host)))
+                || self
+                    .local_to_return_to()
+                    .is_some_and(|local| named(&format!("{} {THIS_COMPUTER}", local.label)))
                 || self.endpoints.iter().any(|endpoint| {
                     let target = self.machine_targets.get(&endpoint.endpoint_id);
                     target.is_some_and(|t| named(&format!("{} {}", endpoint.label, shown(t))))
@@ -720,12 +723,21 @@ impl ClientShellState {
         };
         if let (Stage::Working(_), Some(Job::TurnOff(machine))) = (&view.stage, &view.job) {
             let machine = machine.clone();
-            let off = self.endpoint_status(&machine) == Some(ClientEndpointStatus::Disabled);
-            if let Some(view) = self.open_box().filter(|_| off) {
+            let status = self.endpoint_status(&machine);
+            // It can also be gone, when another window removed it.
+            if status.is_some_and(|status| status != ClientEndpointStatus::Disabled) {
+                return (false, None);
+            }
+            self.next_machine_box += 1;
+            let id = self.next_machine_box;
+            if let Some(view) = self.open_box() {
+                // The command may report its end only now; nobody waits for it.
+                view.id = id;
+                view.job = None;
                 view.chosen = Some(Choice::Saved(machine));
                 view.show(Stage::List);
             }
-            return (off, None);
+            return (true, None);
         }
         let Stage::Connecting(machine) = &view.stage else {
             return (false, None);
@@ -991,12 +1003,15 @@ impl ClientShellState {
     fn leave_box_screen(&mut self, outcome: &mut ClientShellInput) {
         self.next_machine_box += 1;
         let id = self.next_machine_box;
+        // Without a machine on screen there are no commands to go back to.
+        let palette = self.snapshot.is_some();
         let Some(view) = self.open_box() else {
             return;
         };
         // What still arrives for the old job is ignored from here on.
         view.id = id;
         match view.stage {
+            Stage::List if view.query.is_empty() && !palette => self.overlay = None,
             Stage::List if view.query.is_empty() => {
                 self.run_apollo_command(crate::input::ApolloCommand::Palette, outcome);
             }

@@ -172,6 +172,16 @@ fn the_palette_has_one_entry_for_every_machine() {
         window.type_text("\x1b");
         window.type_text("\x1b");
     }
+    // Even when the name is also one of the command's own words.
+    window
+        .shell
+        .receive_machine_event(MachineEvent::Hosts(vec!["server.lab".into(), "db".into()]));
+    window.search("server");
+    window.type_text("\r");
+    let view = window.draw();
+    assert!(view.contains("› server") && !view.contains("  db "), "{view}");
+    window.type_text("\x1b");
+    window.type_text("\x1b");
     assert!(window.search("no such thing").is_empty());
     assert!(recorded::take().is_empty(), "the palette itself starts nothing");
 }
@@ -199,6 +209,9 @@ fn the_list_leads_back_to_this_computer() {
     assert!(!window.list().contains("this computer"), "already there");
     window.shell.overlay = None;
     window.shell.active_endpoint_id = id;
+    assert_eq!(window.search("local"), ["Connect to remote"]);
+    window.type_text("\x1b");
+    window.type_text("\x1b");
     let view = window.list();
     assert!(view.contains("this computer") && view.contains("you are here"), "{view}");
     window.type_text("local");
@@ -457,10 +470,49 @@ fn a_machine_is_turned_off_and_on_in_the_list() {
     window.type_text("\x14");
     assert!(recorded::take().is_empty());
 
+    // The list may be read before the command reports its end.
     window.shell.set_endpoint_status(&id, ClientEndpointStatus::Online);
+    window.type_text("\x14");
+    let late = window.shell.next_machine_box;
+    window.shell.set_endpoint_catalog(&[]);
+    assert_eq!(window.shell.advance_machine_box(), (true, None), "removed meanwhile");
+    window.draw();
+    window.type_text("\r");
+    let late = MachineEvent::Changed(late, Ok(()));
+    assert!(!window.shell.receive_machine_event(late));
+    assert!(window.draw().contains("Host"), "the form stays");
+    recorded::take();
+
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    window.list();
     window.type_text("\x14");
     let view = window.changed(Err("the list is locked".into()));
     assert!(view.contains("Could not change workbox") && view.contains("locked"), "{view}");
+}
+
+#[test]
+fn the_box_stays_visible_without_any_machine_on_screen() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    window.list();
+    window
+        .shell
+        .set_endpoint_status(&ClientEndpointId::Local, ClientEndpointStatus::Reconnecting);
+    window.shell.select_unavailable_local();
+    let compose = |window: &mut Window| {
+        let frame = window.shell.compose(106, 30).unwrap();
+        frame_rows(&frame).join("\n")
+    };
+    let view = compose(&mut window);
+    assert!(view.contains("Connect to remote") && view.contains("you@workbox"), "{view}");
+    assert!(!window.shell.hits.machine_box.is_empty(), "and the mouse works");
+    let out = window.shell.handle_input_bytes(b"\r");
+    assert!(matches!(
+        out.actions.as_slice(),
+        [ClientShellAction::ActivateEndpoint { endpoint_id, .. }] if endpoint_id == &id
+    ));
+    window.shell.open_machine_box("");
+    window.shell.handle_input_bytes(b"\x1b");
+    assert!(window.shell.overlay.is_none(), "there is no palette to go back to");
 }
 
 #[test]

@@ -30,7 +30,17 @@ pub(super) struct ListRow {
     pub(super) on: bool,
 }
 
+pub(super) const THIS_COMPUTER: &str = "this computer";
+
 impl ClientShellState {
+    /// The machine this window runs on, while another one is on screen.
+    pub(super) fn local_to_return_to(&self) -> Option<&ClientShellEndpoint> {
+        let local = &ClientEndpointId::Local;
+        let away = &self.active_endpoint_id != local && self.endpoint_is_online(local);
+        let mut endpoints = self.endpoints.iter();
+        endpoints.find(|endpoint| away && &endpoint.endpoint_id == local)
+    }
+
     pub(super) fn machine_list(&self, view: &MachineBox) -> Vec<ListRow> {
         let query = view.query.trim().to_lowercase();
         let matches = |text: &str| {
@@ -58,12 +68,9 @@ impl ClientShellState {
                 rows.push(self.saved_row(endpoint, address));
             }
         }
-        let local = ClientEndpointId::Local;
-        let away = self.active_endpoint_id != local && self.endpoint_is_online(&local);
-        let address = "this computer".to_owned();
-        if let Some(endpoint) = self.endpoints.iter().find(|e| away && e.endpoint_id == local) {
-            if matches(&format!("{} {address}", endpoint.label)) {
-                let row = self.saved_row(endpoint, address);
+        if let Some(endpoint) = self.local_to_return_to() {
+            if matches(&format!("{} {THIS_COMPUTER}", endpoint.label)) {
+                let row = self.saved_row(endpoint, THIS_COMPUTER.to_owned());
                 rows.insert(0, ListRow { choice: Choice::Local, ..row });
             }
         }

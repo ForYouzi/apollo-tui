@@ -422,7 +422,8 @@ impl ClientShellState {
             "Machines",
             "Connect to remote".into(),
             String::new(),
-            PaletteAction::Remote(String::new()),
+            // A machine's name or address goes into the list as its search.
+            PaletteAction::Remote(named.clone().unwrap_or_default()),
         );
         // It works on machines, not on what is focused in the active one.
         (remote.workspace, remote.tab, remote.pane, remote.stamp) = (None, None, None, None);
@@ -455,9 +456,7 @@ impl ClientShellState {
                 || (named(super::pills::CONTROL_MODE) || named(crate::input::NORMAL_MODE))
                     && r.key_chips().join(" ").to_lowercase().contains(query.trim())
         });
-        // A machine's name or address finds the same row, which takes it along.
-        if let Some(search) = named.filter(|_| rows.iter().all(|row| row.id != remote.id)) {
-            remote.action = PaletteAction::Remote(search);
+        if named.is_some() && rows.iter().all(|row| row.id != remote.id) {
             rows.push(remote);
         }
         rows
