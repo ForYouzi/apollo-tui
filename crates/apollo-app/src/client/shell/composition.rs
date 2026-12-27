@@ -885,6 +885,17 @@ impl ClientShellState {
                 );
                 occlusion.cover(rendered.area);
                 rendered.cursor
+            } else if let ClientShellOverlay::Machine(view) = overlay {
+                let shown = self.shown_in_box(view);
+                let rendered = render::render_machine_overlay(
+                    &mut composed,
+                    view,
+                    &shown,
+                    &self.config.palette,
+                )?;
+                occlusion.cover(rendered.area);
+                self.hits.machine_box = rendered.machine_box;
+                rendered.cursor
             } else if let ClientShellOverlay::GlobalMenu(menu) = overlay {
                 let rendered = render::render_global_menu(
                     &mut composed,

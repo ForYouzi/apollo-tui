@@ -417,9 +417,6 @@ impl ClientShellState {
             rows.push(row);
         }
         let [typed, known] = self.machine_rows(palette);
-        if palette.machines {
-            rows.clear();
-        }
         rows.extend(known);
         if palette.query.is_empty() {
             for row in &mut rows {
@@ -436,7 +433,12 @@ impl ClientShellState {
         }
         let query = palette.query.to_lowercase();
         rows.retain(|r| {
-            let fields = format!("{} {} {}", r.group, r.label, r.keys).to_lowercase();
+            // Other words for the same thing.
+            let also = match r.id {
+                "connect_to_remote" => "add machine ssh host server edit remove",
+                _ => "",
+            };
+            let fields = format!("{} {} {} {also}", r.group, r.label, r.keys).to_lowercase();
             // Every row names a mode, so the shown keys count only when asked for.
             let named = |mode: &str| query.contains(&mode.to_lowercase());
             query.split_whitespace().all(|w| fields.contains(w))

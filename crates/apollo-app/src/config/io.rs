@@ -2528,7 +2528,7 @@ bold = false
             assert_eq!(config.keybinds().next_tab.labels(), ["prefix+right"]);
             if crate::brand::IS_APOLLO {
                 assert_eq!(ui.tab_label.as_deref(), Some(" {icon} {name}{zoom} "));
-                assert_eq!(ui.tab_style.inactive.fg.as_deref(), Some("#928374"));
+                assert_eq!(ui.tab_style.inactive.fg.as_deref(), Some("#d5c4a1"));
             }
         }
     }
@@ -2820,7 +2820,7 @@ link_detect = "urls_and_paths"
 tab_label = " {icon} {name}{zoom} "
 tab_zoom_text = " ZOOM"
 tab_caps = ["", ""]
-tab_separator = " "
+tab_separator = ""
 tab_bar_new_tab_button = false
 tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
 tab_bar_right = [{ type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
@@ -2833,11 +2833,11 @@ fg = "#141617"
 bg = "#83a598"
 bold = true
 [apollo.ui.tab_style.inactive]
-fg = "#928374"
-bg = "#141617"
+fg = "#d5c4a1"
+bg = "#504945"
 [apollo.ui.tab_style.activity]
-fg = "#fb4934"
-bg = "#141617"
+fg = "#ffa598"
+bg = "#504945"
 bold = true
 [apollo.ui.tab_style.bell]
 fg = "#141617"

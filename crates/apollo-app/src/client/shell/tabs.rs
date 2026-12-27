@@ -492,8 +492,10 @@ fn tab_bar_status_areas(
     pills: &PillContext,
     area: Rect,
 ) -> TabBarAreas {
-    let fits = |room: u16, width: u16| {
-        width > 0 && room.saturating_sub(width.saturating_add(1)) >= MIN_TAB_STRIP_WIDTH
+    // The first tab is as far from the pills as tabs are from each other.
+    let left_gap = cell_width(&config.tab_look.separator);
+    let fits = |room: u16, width: u16, gap: u16| {
+        width > 0 && room.saturating_sub(width.saturating_add(gap)) >= MIN_TAB_STRIP_WIDTH
     };
     let (left_width, right_width) = tab_bar_status_widths(snapshot, config, pills.session, pills.prefix);
     let (right_session_cells, right_width) = match config.pills.right.as_deref() {
@@ -508,7 +510,7 @@ fn tab_bar_status_areas(
         ),
         None => (SESSION_MAX_CELLS, right_width),
     };
-    let right = fits(area.width, right_width).then(|| {
+    let right = fits(area.width, right_width, 1).then(|| {
         Rect::new(
             area.right().saturating_sub(right_width),
             area.y,
@@ -524,13 +526,14 @@ fn tab_bar_status_areas(
     };
     let room = content
         .width
-        .saturating_sub(1)
+        .saturating_sub(left_gap)
         .saturating_sub(MIN_TAB_STRIP_WIDTH);
     let (left_session_cells, left_width) =
         fit_side(config, &config.pills.left, pills, left_width, room);
-    let left = fits(content.width, left_width).then(|| Rect::new(content.x, area.y, left_width, 1));
+    let left = fits(content.width, left_width, left_gap)
+        .then(|| Rect::new(content.x, area.y, left_width, 1));
     if let Some(left) = left {
-        let reserved = left.width.saturating_add(1);
+        let reserved = left.width.saturating_add(left_gap);
         content.x = content.x.saturating_add(reserved);
         content.width = content.width.saturating_sub(reserved);
     }

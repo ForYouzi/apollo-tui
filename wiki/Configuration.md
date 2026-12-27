@@ -48,7 +48,7 @@ Setting `name` explicitly, including `"gruvbox"`, uses that built-in theme's own
 | `tab_label` | template with `{number}`, `{icon}`, `{name}`, `{zoom}` and `{status}` | `" {icon} {name}{zoom} "` |
 | `tab_zoom_text` | what `{zoom}` expands to on a zoomed tab | `" ZOOM"` |
 | `tab_caps` | two strings: the left and right caps drawn around each tab | `["", ""]` |
-| `tab_separator` | text between tabs | `" "` |
+| `tab_separator` | text between tabs. The first tab keeps the same distance from the left pills, as blank space. Use `" "` for a one-cell gap | `""` |
 | `tab_bar_new_tab_button` | show the `+` new-tab button | `false` |
 | `tab_icons` | maps CLI kind to icon; overrides the notebook mark for that CLI (empty hides it). `default` covers tabs with no known agent | `claude = ""`, `copilot = ""`, `default = ""` |
 | `sidebar_icons` | table of sidebar glyph overrides: `folder_open`, `folder_closed` and `terminal`. An omitted key keeps its built-in glyph. Use `"[-]"` and `"[+]"` for plain text folders. An empty string hides that icon; an empty folder icon also removes its mouse fold target, and keyboard folding still works | built-in Nerd Font open and closed folders, and `>_` |
@@ -65,11 +65,11 @@ Each of `[apollo.ui.tab_style.active]`, `inactive`, `activity` and `bell` accept
 | Table | `fg` | `bg` | `bold` |
 | --- | --- | --- | --- |
 | `active` | `"#141617"` | `"#83a598"` | `true` |
-| `inactive` | `"#928374"` | `"#141617"` | unset |
-| `activity` | `"#fb4934"` | `"#141617"` | `true` |
+| `inactive` | `"#d5c4a1"` | `"#504945"` | unset |
+| `activity` | `"#ffa598"` | `"#504945"` | `true` |
 | `bell` | `"#141617"` | `"#fb4934"` | `true` |
 
-The focused tab takes `active`. Other tabs take `inactive`, then `bell` while their agent is blocked or `activity` while it works. A partial style table changes only its listed fields. For example, setting only `active.fg` keeps the default blue background and bold text. Use `bold = false` to turn bold off, or `fg = "reset"` / `bg = "reset"` for the host terminal's default colors. The `{status}` mark uses `bell` `bg` when blocked and `activity` `fg` when working. Both default to `#fb4934`.
+The focused tab takes `active`. Other tabs take `inactive`, then `bell` while their agent is blocked or `activity` while it works. A partial style table changes only its listed fields. For example, setting only `active.fg` keeps the default blue background and bold text. Use `bold = false` to turn bold off, or `fg = "reset"` / `bg = "reset"` for the host terminal's default colors. The `{status}` mark uses `bell` `bg` when blocked and `activity` `fg` when working.
 
 ## Pills
 

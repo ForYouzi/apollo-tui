@@ -310,6 +310,8 @@ class RepositoryWikiTest(unittest.TestCase):
                 keys[key] = f'`{m.group(1).replace(".into()", "")}`'
             elif m := re.search(rf"{key}: if apollo \{{\s*\w+Config::(\w+)", body):
                 keys[key] = '`"%s"`' % snake(m.group(1))
+            elif m := re.fullmatch(r'if apollo \{ "([^"]*)" \} else \{ "[^"]*" \}\.to_string\(\)', expr):
+                keys[key] = f'`"{m.group(1)}"`'
             elif expr == "!apollo":
                 keys[key] = "`false`"
             elif key not in ("tab_icons", "tab_style", "tab_bar_left", "tab_bar_right"):

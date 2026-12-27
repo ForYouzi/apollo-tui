@@ -12,20 +12,36 @@
 
 ### 添加机器
 
-1. 按 `prefix+p`，输入或粘贴地址：`you@devbox`、`you@devbox:2222` 或 `ssh -p 2222 you@devbox`。选择 `connect to ...` 并按 `Enter`。
-2. 在弹出的框中回答 SSH 的问题：是否信任这台机器，以及 SSH 要求的密码、密钥口令或验证码。按 `Esc` 取消，此时不会保存任何内容。
-3. 如果那台机器上没有 Apollo，框中会显示安装命令。按 `Enter` 会在那里运行这条命令，一字不差。按 `c` 复制命令。
-4. 连接成功后，可以在那里启动 Claude Code、Codex 或终端，也可以按 `Esc`。
+1. 按 `prefix+p`，选择 `Connect to remote`，再选择 `Add new remote machine`。
+2. 填写表单。只有 `Host` 是必填项。`User` 会显示 SSH 将使用的用户名；输入其他名称即可更改。也可以把 `you@devbox:2222` 或 `ssh -p 2222 you@devbox` 粘贴到 `Host`。最后一行显示与所填内容对应的 `ssh` 命令。按 `Tab` 转到下一个字段，按 `Enter` 连接。
+3. 在框中回答 SSH 的问题：是否信任这台机器，以及 SSH 要求的密码、密钥口令或验证码。按 `Esc` 取消，此时不会保存任何内容。
+4. 如果那台机器上没有 Apollo，框中会显示安装命令。按 `Enter` 会在那里运行这条命令，一字不差。按 `c` 复制命令。
+5. 连接成功后，可以在那里启动 Claude Code、Codex 或终端，也可以按 `Esc`。
 
-命令面板中的 `Add machine` 会列出已知的机器。输入名称的一部分也能找到它们，例如 `devb`。Apollo 从 `~/.ssh/config`、它包含的文件和 `~/.ssh/known_hosts` 中读取名称，并跳过通配模式、哈希过的名称和代码托管网站。Apollo 从不修改这些文件；你信任一台机器后，由 `ssh` 把它写入 `known_hosts`。
+也可以在命令面板或列表中输入或粘贴地址。此时 `connect to ...` 会直接连接，不经过表单。
+
+列表在已保存的机器下方显示 SSH 文件中的主机。Apollo 从 `~/.ssh/config`、它包含的文件和 `~/.ssh/known_hosts` 中读取名称，并跳过通配模式、哈希过的名称和代码托管网站。选择一台主机会打开已填好名称的表单。Apollo 从不修改这些文件；你信任一台机器后，由 `ssh` 把它写入 `known_hosts`。
 
 粘贴的命令只支持 `-p` 和 `-l`。其他 SSH 选项请写入 `~/.ssh/config`，再用其中的名称添加机器。
 
-### 使用、重新登录和移除
+### 管理机器
 
-命令面板还提供 `go to <machine>`、在 SSH 需要你重新登录时出现的 `sign in to <machine>`、遇到其他问题后的 `reconnect <machine>`，以及 `remove machine <machine>`。移除前会先询问，那里的智能体会继续运行。
+`Connect to remote` 会列出已保存的机器，以及它们的地址、状态和智能体数量。输入文字即可搜索。以下按键作用于选中的机器：
 
-在 shell 中可使用 `apollo machine add <ssh-target>`、`apollo machine list` 和 `apollo machine --help`。用 `--remote` 启动的窗口不能添加机器。
+| 按键 | 操作 |
+| --- | --- |
+| `Enter` | 转到那台机器。如有需要，会先登录、重新连接或启用它。 |
+| `Tab` | 编辑主机、用户、端口和名称。 |
+| `Ctrl+d` | 从列表中移除。Apollo 会先询问，那里的智能体会继续运行。 |
+| `Esc` | 先清除搜索，再返回上一级。 |
+
+使用鼠标时，单击一行将其选中，再次单击即可打开。底部的按键也可以点击。
+
+新名称会立即保存。新的主机、用户或端口只有在 Apollo 用它连接成功后才会保存。如果连接失败或你取消，这台机器会保留原来的地址。更改地址不会停止原地址上运行的智能体。
+
+命令面板还提供 `go to <machine>`、在 SSH 需要你重新登录时出现的 `sign in to <machine>`，以及遇到其他问题后的 `reconnect <machine>`。
+
+在 shell 中可使用 `apollo machine add <ssh-target>`、`apollo machine edit <machine> --target <ssh-target>`、`apollo machine list` 和 `apollo machine --help`。用 `--remote` 启动的窗口不能添加或更改机器。
 
 ### 密码和密钥
 

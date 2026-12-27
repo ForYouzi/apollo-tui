@@ -12,12 +12,15 @@ const HELP: &str = "Usage:
   apollo machine status [<label-or-id>] [--json]
   apollo machine reconnect <label-or-id> [--progress json]
   apollo machine add <ssh-target> [--label <label>] [--remote-session <name>] [--progress json]
+  apollo machine edit <label-or-id> [--target <ssh-target>] [--label <label>] [--progress json]
   apollo machine rename <profile-id> --label <label>
   apollo machine remove <profile-id>
   apollo machine enable <profile-id>
   apollo machine disable <profile-id>
 
 Add prepares the remote Apollo installation and starts its server before saving.
+Edit does the same for a new target, for example with another username. Until that works,
+the machine stays as it is. A new label alone needs no connection.
 With --progress json, a program can guide the setup: Apollo prints one JSON object per
 step and reads the lines \"answer <text>\", \"install\" and \"save\". The command palette uses this.
 Apollo is installed on the other machine only after \"install\".
@@ -42,6 +45,7 @@ pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
         Some("status") => status(&args[1..]),
         Some("reconnect") => reconnect(&args[1..]),
         Some("add") => add(&args[1..]),
+        Some("edit") => edit(&args[1..]),
         Some("rename") => rename(&args[1..]),
         Some("remove") => remove(&args[1..]),
         Some("enable") => set_enabled(&args[1..], true),
@@ -195,7 +199,11 @@ fn reconnect(args: &[String]) -> std::io::Result<i32> {
     let profile = match super::target::resolve_machine(&catalog.ssh, selector) {
         Ok(profile) => profile,
         Err(error) => {
-            eprintln!("{error}");
+            if guided {
+                crate::remote::guided_refusal(&error);
+            } else {
+                eprintln!("{error}");
+            }
             return Ok(2);
         }
     };
@@ -566,6 +574,130 @@ fn render_remote_session_picker(
     output.flush()
 }
 
+const EDIT_USAGE: &str =
+    "usage: apollo machine edit <label-or-id> [--target <ssh-target>] [--label <label>] [--progress json]";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct EditArgs {
+    selector: String,
+    target: Option<String>,
+    label: Option<String>,
+}
+
+fn parse_edit_args(args: &[String]) -> Result<EditArgs, String> {
+    let args = super::expand_equals_args(args, &["--target", "--label"]);
+    let mut parsed = EditArgs::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "--target" => &mut parsed.target,
+            "--label" => &mut parsed.label,
+            _ if !arg.starts_with('-') && parsed.selector.is_empty() => {
+                parsed.selector = arg;
+                continue;
+            }
+            _ => return Err(format!("unknown machine edit option: {arg}")),
+        };
+        let value = args.next().ok_or(format!("missing value for {arg}"))?;
+        if slot.replace(value).is_some() {
+            return Err(format!("{arg} can only be specified once"));
+        }
+    }
+    if parsed.selector.is_empty() || parsed.target.is_none() && parsed.label.is_none() {
+        return Err(EDIT_USAGE.into());
+    }
+    Ok(parsed)
+}
+
+fn edit(args: &[String]) -> std::io::Result<i32> {
+    let parsed = take_progress(args)
+        .and_then(|(args, guided)| parse_edit_args(&args).map(|edit| (edit, guided)));
+    let (edit, guided) = match parsed {
+        Ok((edit, true)) if edit.target.is_none() => {
+            eprintln!("--progress guides a new connection; add --target");
+            return Ok(2);
+        }
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("{error}");
+            return Ok(2);
+        }
+    };
+    let refuse = |error: String| {
+        if guided {
+            crate::remote::guided_refusal(&error);
+        } else {
+            eprintln!("error: {error}");
+        }
+        Ok(2)
+    };
+    let catalog = load_catalog()?;
+    let profile = match super::target::find_machine(&catalog.ssh, &edit.selector) {
+        Ok(profile) => profile,
+        Err(error) => return refuse(error),
+    };
+    let (id, session) = (profile.id.clone(), profile.session.clone());
+    let Some(target) = edit.target else {
+        let label = format!("--label={}", edit.label.unwrap_or_default());
+        return rename(&[id.to_string(), label]);
+    };
+    // Refuse what cannot be saved before anyone signs in.
+    if let Err(error) = catalog.clone().edit_ssh(&id, &target, edit.label.clone()) {
+        return refuse(error);
+    }
+    if guided {
+        return Ok(crate::remote::guided_add(&target, &session, |metadata| {
+            save_edited(&id, &target, edit.label, &session, metadata)
+        }));
+    }
+    let saved = crate::remote::SavedSshSetup::connect(&target)
+        .and_then(|setup| setup.prepare(&session))
+        .and_then(|metadata| save_edited(&id, &target, edit.label, &session, metadata));
+    if let Err(error) = saved {
+        eprintln!("error: {error}; machine was not changed");
+        crate::remote::print_saved_ssh_error_hint(&error, &target);
+        return Ok(1);
+    }
+    println!("Saved SSH machine {id}. Remote server is ready.");
+    println!("Open Apollo clients connect automatically.");
+    Ok(0)
+}
+
+/// Saves a new address only now that it works.
+fn save_edited(
+    id: &ProfileId,
+    target: &str,
+    label: Option<String>,
+    session: &str,
+    metadata: Option<crate::client::endpoint::SshMachineMetadata>,
+) -> std::io::Result<(String, String)> {
+    let _lock = EndpointCatalog::lock_profiles()?;
+    let mut catalog = load_catalog()?;
+    let previous = catalog.ssh.iter().find(|profile| &profile.id == id).cloned();
+    let edited = catalog.edit_ssh(id, target, label);
+    let (true, Some(previous)) = (edited.map_err(std::io::Error::other)?, previous) else {
+        return Err(std::io::Error::other(
+            "the machine was removed in the meantime",
+        ));
+    };
+    store_catalog(&catalog)?;
+    let cache = |target: &str| {
+        crate::client::endpoint::SshMetadataCache::new(id.as_str(), target, session)
+    };
+    if previous.target != target {
+        cache(&previous.target)?.invalidate();
+    }
+    if let Some(metadata) = metadata {
+        cache(target)?.store(&metadata);
+    }
+    let label = catalog
+        .ssh
+        .iter()
+        .find(|profile| &profile.id == id)
+        .map(|profile| profile.label.clone());
+    Ok((id.to_string(), label.unwrap_or_default()))
+}
+
 fn rename(args: &[String]) -> std::io::Result<i32> {
     let args = super::expand_equals_args(args, &["--label"]);
     let [raw_id, flag, label] = args.as_slice() else {
@@ -759,6 +891,94 @@ mod tests {
         assert_eq!(take_progress(&args(&["box"])), Ok((args(&["box"]), false)));
         assert!(take_progress(&args(&["box", "--progress"])).is_err());
         assert!(take_progress(&args(&["box", "--progress", "text"])).is_err());
+    }
+
+    #[test]
+    fn edit_takes_a_machine_and_what_to_change() {
+        let parse = |list: &[&str]| {
+            parse_edit_args(&list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+        };
+        let edit = |target: Option<&str>, label: Option<&str>| EditArgs {
+            selector: "box".into(),
+            target: target.map(str::to_owned),
+            label: label.map(str::to_owned),
+        };
+        assert_eq!(parse(&["box", "--target", "a@b"]), Ok(edit(Some("a@b"), None)));
+        assert_eq!(
+            parse(&["--label=new name", "--target=a@b", "box"]),
+            Ok(edit(Some("a@b"), Some("new name")))
+        );
+        for wrong in [
+            &["box"][..],
+            &["--target", "a@b"],
+            &["box", "--target"],
+            &["box", "other", "--label", "x"],
+            &["box", "--label", "x", "--label", "y"],
+            &["box", "--user", "x"],
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_working_address_is_saved_into_the_current_list() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let state = std::env::temp_dir().join(format!("apollo-edit-{}", std::process::id()));
+        let previous = std::env::var_os("XDG_STATE_HOME");
+        std::env::set_var("XDG_STATE_HOME", &state);
+        let mut catalog = EndpointCatalog::default();
+        let id = catalog.add_ssh("box", "you@box", "default").unwrap();
+        store_catalog(&catalog).unwrap();
+        // Another window renames it, and adds a machine, during the sign-in.
+        catalog.rename_ssh(&id, "prod").unwrap();
+        catalog.add_ssh("lab", "me@lab", "default").unwrap();
+        store_catalog(&catalog).unwrap();
+        let saved = save_edited(&id, "alice@box", None, "default", None);
+        let list = load_catalog().unwrap();
+        // Then it is removed while someone edits it once more.
+        catalog.remove_ssh(&id);
+        store_catalog(&catalog).unwrap();
+        let removed = save_edited(&id, "bob@box", None, "default", None);
+        let after = load_catalog().unwrap();
+        match previous {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&state);
+
+        assert_eq!(saved.unwrap(), (id.to_string(), "prod".to_owned()));
+        let rows = |catalog: &EndpointCatalog| {
+            let row = |p: &crate::client::endpoint::SavedSshEndpoint| {
+                format!("{} {}", p.label, p.target)
+            };
+            catalog.ssh.iter().map(row).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&list), ["prod alice@box", "lab me@lab"]);
+        assert!(removed.unwrap_err().to_string().contains("removed in the meantime"));
+        assert_eq!(rows(&after), ["lab me@lab"]);
+    }
+
+    #[test]
+    fn an_edit_keeps_the_machine_and_refuses_a_second_copy() {
+        let mut catalog = EndpointCatalog::default();
+        let id = catalog.add_ssh("box", "you@box", "agents").unwrap();
+        catalog.add_ssh("lab", "me@lab", "agents").unwrap();
+        catalog.set_enabled(&id, false);
+        assert_eq!(catalog.edit_ssh(&id, "alice@box", None), Ok(true));
+        let saved = &catalog.ssh[0];
+        assert_eq!((&saved.id, saved.label.as_str()), (&id, "box"));
+        assert_eq!((saved.target.as_str(), saved.session.as_str()), ("alice@box", "agents"));
+        assert!(saved.enabled, "it was edited to connect");
+
+        let before = catalog.clone();
+        let error = catalog.edit_ssh(&id, "me@LAB", None).unwrap_err();
+        assert!(error.contains("'lab'"), "{error}");
+        assert!(catalog.edit_ssh(&id, "-oProxyCommand=x", None).is_err());
+        assert!(catalog.edit_ssh(&id, "a@b", Some(" ".into())).is_err());
+        assert_eq!(catalog, before);
+        catalog.remove_ssh(&id);
+        assert_eq!(catalog.edit_ssh(&id, "a@b", None), Ok(false));
     }
 
     #[test]

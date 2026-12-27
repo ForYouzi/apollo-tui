@@ -20,6 +20,7 @@ pub(crate) struct OverlayRender {
     pub(crate) navigator_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) worktree_search: Rect,
     pub(crate) worktree_rows: Vec<(Rect, usize)>,
+    pub(crate) machine_box: Vec<(Rect, crate::client::shell::machine_box::BoxHit)>,
     pub(crate) help_popup: Rect,
     pub(crate) help_scrollbar: Rect,
     pub(crate) help_scroll_metrics: Option<crate::pane::ScrollMetrics>,
@@ -37,6 +38,25 @@ pub(crate) struct OverlayRender {
     pub(crate) cursor: Option<crate::protocol::CursorState>,
 }
 
+fn dim_behind(b: &mut Buffer) {
+    for y in b.area.y..b.area.bottom() {
+        for x in b.area.x..b.area.right() {
+            let c = &mut b[(x, y)];
+            c.set_style(c.style().add_modifier(Modifier::DIM));
+        }
+    }
+}
+
+pub(crate) fn render_machine_overlay(
+    b: &mut Buffer,
+    view: &super::super::machine_box::MachineBox,
+    shown: &super::super::machine_box::Shown,
+    p: &Palette,
+) -> Option<OverlayRender> {
+    dim_behind(b);
+    machine_overlay::render_machine_box(b, view, shown, p)
+}
+
 pub(crate) fn render_client_overlay(
     b: &mut Buffer,
     o: &ClientShellOverlay,
@@ -52,12 +72,7 @@ pub(crate) fn render_client_overlay(
             | ClientShellOverlay::ContextMenu(_)
             | ClientShellOverlay::GlobalMenu(_)
     ) {
-        for y in b.area.y..b.area.bottom() {
-            for x in b.area.x..b.area.right() {
-                let c = &mut b[(x, y)];
-                c.set_style(c.style().add_modifier(Modifier::DIM));
-            }
-        }
+        dim_behind(b);
     }
     match o {
         ClientShellOverlay::Onboarding => render_onboarding_overlay(b, k, p),
@@ -96,10 +111,10 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::WorktreeRemove(v) => {
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
-        ClientShellOverlay::Machine(v) => machine_overlay::render_machine_box(b, v, p),
         ClientShellOverlay::CommandPalette(_)
         | ClientShellOverlay::ContextMenu(_)
-        | ClientShellOverlay::GlobalMenu(_) => None,
+        | ClientShellOverlay::GlobalMenu(_)
+        | ClientShellOverlay::Machine(_) => None,
     }
 }
 
@@ -1468,11 +1483,7 @@ pub(crate) fn render_command_palette(
         inner.x,
         inner.y,
         inner.width,
-        if palette.machines {
-            "Add machine"
-        } else {
-            "Command palette"
-        },
+        "Command palette",
         base.add_modifier(Modifier::BOLD),
     );
     rendered.cursor = text_editor::render(
@@ -1510,11 +1521,7 @@ pub(crate) fn render_command_palette(
             inner.x,
             inner.y + 2,
             inner.width,
-            if palette.machines {
-                "Type you@host, or paste an ssh command"
-            } else {
-                "No matching commands"
-            },
+            "No matching commands",
             base,
         );
     }
@@ -1617,8 +1624,6 @@ pub(crate) fn render_command_palette(
             .notice
             .unwrap_or(if selected.is_none() && palette.anchor.is_some() {
                 "Target changed; use arrows or search again"
-            } else if palette.machines {
-                "Type you@host or paste an ssh command · Enter connect"
             } else {
                 "Enter run"
             });

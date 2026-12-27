@@ -12,20 +12,36 @@ A saved machine shows its agents in the same window as your local ones. One tab 
 
 ### Add a machine
 
-1. Press `prefix+p` and type or paste an address: `you@devbox`, `you@devbox:2222` or `ssh -p 2222 you@devbox`. Choose `connect to ...` and press `Enter`.
-2. Answer SSH's questions in the box: whether to trust the machine, and a password, key passphrase or code if SSH asks for one. `Esc` cancels, and then nothing is saved.
-3. If Apollo is not on that machine, the box shows the install command. `Enter` runs exactly that command there. `c` copies it.
-4. When the machine is connected, start Claude Code, Codex or a terminal there, or press `Esc`.
+1. Press `prefix+p`, choose `Connect to remote`, then `Add new remote machine`.
+2. Fill in the form. Only `Host` is needed. `User` shows the name SSH would use; type another one to change it. You can also paste `you@devbox:2222` or `ssh -p 2222 you@devbox` into `Host`. The last line shows the `ssh` command for what you typed. `Tab` goes to the next field, and `Enter` connects.
+3. Answer SSH's questions in the box: whether to trust the machine, and a password, key passphrase or code if SSH asks for one. `Esc` cancels, and then nothing is saved.
+4. If Apollo is not on that machine, the box shows the install command. `Enter` runs exactly that command there. `c` copies it.
+5. When the machine is connected, start Claude Code, Codex or a terminal there, or press `Esc`.
 
-`Add machine` in the palette lists known machines. Part of a name also finds them, for example `devb`. Apollo reads the names from `~/.ssh/config`, the files it includes, and `~/.ssh/known_hosts`. It skips patterns, hashed names and code hosting sites. It never changes these files; `ssh` adds a machine to `known_hosts` after you trust it.
+You can also type or paste an address in the command palette or in the list. `connect to ...` then connects without the form.
+
+Below your saved machines, the list shows hosts from your SSH files. Apollo reads the names from `~/.ssh/config`, the files it includes, and `~/.ssh/known_hosts`. It skips patterns, hashed names and code hosting sites. Choose a host to open the form with its name filled in. Apollo never changes these files; `ssh` adds a machine to `known_hosts` after you trust it.
 
 Only `-p` and `-l` work in a pasted command. Put other SSH options in `~/.ssh/config` and add the machine by its name there.
 
-### Use, sign in again, remove
+### Manage machines
 
-The palette also has `go to <machine>`, `sign in to <machine>` when SSH needs you again, `reconnect <machine>` after another problem, and `remove machine <machine>`. Removing asks first and leaves the agents there running.
+`Connect to remote` lists your saved machines with their address, state and number of agents. Type to search. These keys work on the selected machine:
 
-In a shell, use `apollo machine add <ssh-target>`, `apollo machine list` and `apollo machine --help`. A window started with `--remote` cannot add machines.
+| Key | Action |
+| --- | --- |
+| `Enter` | Go there. If the machine needs it, sign in, reconnect or turn it on first. |
+| `Tab` | Edit the host, user, port and name. |
+| `Ctrl+d` | Remove it from the list. Apollo asks first, and the agents there keep running. |
+| `Esc` | Clear the search, then go back one level. |
+
+With the mouse, click a row to select it and click it again to open it. The keys at the bottom are buttons too.
+
+A new name is saved at once. A new host, user or port is saved only after Apollo has connected with it. If that fails or you cancel, the machine keeps its old address. Changing the address does not stop the agents that run on the old one.
+
+The palette also has `go to <machine>`, `sign in to <machine>` when SSH needs you again, and `reconnect <machine>` after another problem.
+
+In a shell, use `apollo machine add <ssh-target>`, `apollo machine edit <machine> --target <ssh-target>`, `apollo machine list` and `apollo machine --help`. A window started with `--remote` cannot add or change machines.
 
 ### Passwords and keys
 

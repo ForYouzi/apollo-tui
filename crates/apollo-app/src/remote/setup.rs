@@ -196,13 +196,25 @@ fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::ConnectionAborted, "canceled")
 }
 
+/// Ends a setup before it starts, and tells the window why.
+pub(crate) fn guided_refusal(reason: &str) {
+    let _ = print_step(&SetupStep::Failed {
+        message: shown_text(reason),
+        hint: None,
+    });
+}
+
+fn print_step(step: &SetupStep) -> io::Result<()> {
+    let mut line = serde_json::to_vec(step)?;
+    line.push(b'\n');
+    let mut out = io::stdout().lock();
+    out.write_all(&line)?;
+    out.flush()
+}
+
 impl Setup<'_> {
     fn emit(&self, step: &SetupStep) -> io::Result<()> {
-        let mut line = serde_json::to_vec(step)?;
-        line.push(b'\n');
-        let mut out = io::stdout().lock();
-        out.write_all(&line)?;
-        out.flush()
+        print_step(step)
     }
 
     fn wait_for(&self, wanted: impl Fn(&SetupInput) -> bool) -> io::Result<()> {

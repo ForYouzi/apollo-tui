@@ -1,7 +1,7 @@
 //! Runs this program's own machine commands beside the window, so setup never
 //! draws over it and one dropped handle stops everything the setup started.
 use super::events::{ClientEndpointEvents, ClientLoopEvent};
-use crate::remote::{SetupInput, SetupStep};
+use crate::remote::{SetupInput, SetupStep, SshDefaults};
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
@@ -16,7 +16,10 @@ pub(super) enum MachineEvent {
     /// Hosts from the SSH files, for the command palette.
     Hosts(Vec<String>),
     Step(u64, SetupStep),
-    Removed(u64, Result<(), String>),
+    /// What OpenSSH fills in for the host in the form.
+    Defaults(SshDefaults),
+    /// The end of [`change`].
+    Changed(u64, Result<(), String>),
     /// An agent could not be started on a machine.
     LaunchFailed(String),
 }
@@ -193,15 +196,32 @@ pub(super) fn load_hosts(events: &ClientEndpointEvents) {
     });
 }
 
-pub(super) fn remove(id: u64, profile: &str, events: &ClientEndpointEvents) {
+/// Asks `ssh` which user and port it would use for `host`.
+pub(super) fn load_defaults(host: &str, events: &ClientEndpointEvents) {
     #[cfg(test)]
     if recorded::is_on() {
-        return recorded::add(format!("remove {profile}"));
+        return;
     }
-    let profile = profile.to_owned();
+    let (host, events) = (host.to_owned(), events.clone());
+    let _ = crate::thread_spawn::spawn_named("apollo-ssh-defaults", move || {
+        if let Some(defaults) = crate::remote::ssh_defaults(&host) {
+            let event = MachineEvent::Defaults(defaults);
+            let _ = events.blocking_send(ClientLoopEvent::Machine(event));
+        }
+    });
+}
+
+/// Changes the saved list with `apollo machine <arguments>`. It needs no connection.
+pub(super) fn change(id: u64, arguments: &[&str], events: &ClientEndpointEvents) {
+    #[cfg(test)]
+    if recorded::is_on() {
+        return recorded::add(arguments.join(" "));
+    }
+    let arguments = arguments.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
     run(events, move || {
-        let result = output(&["machine", "remove", &profile]).map(|_| ());
-        MachineEvent::Removed(id, result)
+        let mut all = vec!["machine"];
+        all.extend(arguments.iter().map(String::as_str));
+        MachineEvent::Changed(id, output(&all).map(|_| ()))
     });
 }
 

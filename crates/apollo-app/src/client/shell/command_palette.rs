@@ -12,8 +12,6 @@ pub(super) struct CommandPalette {
     pub anchor: Option<Box<PaletteRow>>,
     pub query: TextEditor,
     pub notice: Option<&'static str>,
-    /// Lists only machines, after the command `Add machine`.
-    pub machines: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
