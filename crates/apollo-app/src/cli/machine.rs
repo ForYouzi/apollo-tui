@@ -894,6 +894,19 @@ mod tests {
     }
 
     #[test]
+    fn help_and_completions_know_every_machine_command() {
+        let documented = HELP
+            .lines()
+            .filter_map(|line| line.strip_prefix("  apollo machine ")?.split(' ').next())
+            .collect::<Vec<_>>();
+        let command = super::super::spec::command();
+        let machine = command.find_subcommand("machine").unwrap();
+        let mut offered = machine.get_subcommands().map(|c| c.get_name()).collect::<Vec<_>>();
+        offered.sort_by_key(|name| documented.iter().position(|known| known == name));
+        assert_eq!(offered, documented);
+    }
+
+    #[test]
     fn edit_takes_a_machine_and_what_to_change() {
         let parse = |list: &[&str]| {
             parse_edit_args(&list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())

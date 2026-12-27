@@ -40,6 +40,17 @@ pub(super) fn command() -> Command {
                 ),
         )
         .subcommand(
+            Command::new("edit")
+                .about("Change the SSH target or the label of a saved machine")
+                .arg(Arg::new("machine").value_name("LABEL_OR_ID").required(true))
+                .arg(
+                    option("target", "SSH_TARGET")
+                        .required_unless_present("label")
+                        .help("Connect to this SSH target and save it once that works"),
+                )
+                .arg(option("label", "LABEL").help("Set the machine label shown in the sidebar")),
+        )
+        .subcommand(
             profile_command("rename", "Rename a saved SSH machine").arg(
                 option("label", "LABEL")
                     .required(true)
