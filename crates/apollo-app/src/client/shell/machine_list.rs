@@ -7,6 +7,8 @@ use crate::remote::TypedMachine;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Choice {
     Add,
+    /// This computer, while another machine is on screen.
+    Local,
     Typed(String),
     Refused,
     Saved(ClientEndpointId),
@@ -24,6 +26,8 @@ pub(super) struct ListRow {
     pub(super) color: ratatui::style::Color,
     /// What Enter does.
     pub(super) enter: &'static str,
+    /// Whether it can be turned off.
+    pub(super) on: bool,
 }
 
 impl ClientShellState {
@@ -42,6 +46,7 @@ impl ClientShellState {
             state: state.into(),
             color: if glyph == "+" { palette.accent } else { palette.red },
             enter,
+            on: false,
         };
         let mut rows = Vec::new();
         for endpoint in self.endpoints.iter().filter(|e| !e.endpoint_id.is_local()) {
@@ -51,6 +56,15 @@ impl ClientShellState {
             let address = crate::remote::shown_target(target);
             if matches(&format!("{} {address}", endpoint.label)) {
                 rows.push(self.saved_row(endpoint, address));
+            }
+        }
+        let local = ClientEndpointId::Local;
+        let away = self.active_endpoint_id != local && self.endpoint_is_online(&local);
+        let address = "this computer".to_owned();
+        if let Some(endpoint) = self.endpoints.iter().find(|e| away && e.endpoint_id == local) {
+            if matches(&format!("{} {address}", endpoint.label)) {
+                let row = self.saved_row(endpoint, address);
+                rows.insert(0, ListRow { choice: Choice::Local, ..row });
             }
         }
         let unsaved = |target: &str| {
@@ -139,8 +153,9 @@ impl ClientShellState {
                 ("sign in".to_owned(), "sign in")
             }
             ClientEndpointStatus::Attention => ("not connected".to_owned(), "reconnect"),
+            // It may wait for an answer that only a person can give.
             ClientEndpointStatus::Connecting | ClientEndpointStatus::Reconnecting => {
-                (state.to_owned(), "go there")
+                (state.to_owned(), "reconnect")
             }
             ClientEndpointStatus::Disabled => ("off".to_owned(), "turn on"),
         };
@@ -152,6 +167,7 @@ impl ClientShellState {
             state,
             color,
             enter,
+            on: endpoint.status != ClientEndpointStatus::Disabled,
         }
     }
 }
