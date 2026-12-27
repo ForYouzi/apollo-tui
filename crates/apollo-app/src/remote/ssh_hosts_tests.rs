@@ -221,3 +221,49 @@ fn a_named_pipe_does_not_block() {
         .success());
     assert!(files.hosts().is_empty());
 }
+
+#[test]
+fn separate_fields_make_the_same_targets_as_typed_addresses() {
+    for (host, user, port, made, shown) in [
+        ("devbox", "", "", "devbox", "devbox"),
+        (" devbox ", " alice ", "", "alice@devbox", "alice@devbox"),
+        ("devbox", "alice", "2222", "ssh://alice@devbox:2222", "alice@devbox:2222"),
+        ("::1", "a@corp", "22", "ssh://a%40corp@[::1]:22", "a@corp@[::1]:22"),
+    ] {
+        let address = Address::from_parts(host, user, port).unwrap();
+        assert_eq!(address.target().unwrap(), made);
+        assert_eq!(Address::parse(made).unwrap(), address, "{made}");
+        assert_eq!(shown_target(made), shown);
+    }
+    let part = |host, user, port| Address::from_parts(host, user, port).unwrap_err();
+    for host in ["", " ", "-oProxyCommand=x", "a b", "a;b"] {
+        assert!(matches!(part(host, "", ""), BadPart::Host(_)), "{host:?}");
+    }
+    for user in ["-l", "a b", "a:b", "$(id)"] {
+        assert!(matches!(part("devbox", user, ""), BadPart::User(_)), "{user:?}");
+    }
+    for port in ["0", "65536", "ssh", "-1"] {
+        assert!(matches!(part("devbox", "", port), BadPart::Port(_)), "{port:?}");
+    }
+}
+
+#[test]
+fn the_same_target_has_the_same_user() {
+    assert!(same_target("you@DEVBOX", "ssh://you@devbox:22"));
+    assert!(!same_target("you@devbox", "devbox"));
+    assert!(!same_target("devbox", "you@devbox"));
+    assert!(!same_target("you@devbox", "you@devbox2"));
+}
+
+#[test]
+fn defaults_come_from_what_ssh_prints() {
+    let settings = "host devbox\nuser alice\nhostname 10.0.0.5\nport 2222\nuserknownhostsfile x\n";
+    let expected = SshDefaults {
+        host: "devbox".into(),
+        user: "alice".into(),
+        port: 2222,
+    };
+    assert_eq!(parse_defaults("devbox", settings), Some(expected));
+    assert_eq!(parse_defaults("devbox", "user \nport 22\n"), None);
+    assert_eq!(ssh_defaults("-V"), None);
+}

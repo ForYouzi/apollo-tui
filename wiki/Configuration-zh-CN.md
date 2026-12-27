@@ -48,7 +48,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 | `tab_label` | 模板，可用 `{number}`、`{icon}`、`{name}`、`{zoom}` 和 `{status}` | `" {icon} {name}{zoom} "` |
 | `tab_zoom_text` | 标签页被放大时 `{zoom}` 展开成的文本 | `" ZOOM"` |
 | `tab_caps` | 两个字符串：画在每个标签页左右两侧的端帽 | `["", ""]` |
-| `tab_separator` | 标签页之间的文本 | `" "` |
+| `tab_separator` | 标签页之间的文本，也用于左侧胶囊标签与第一个标签页之间。使用 `" "` 可留出一个单元格的间隔 | `""` |
 | `tab_bar_new_tab_button` | 显示 `+` 新建标签页按钮 | `false` |
 | `tab_icons` | CLI 类型到图标的表，也覆盖笔记中该 CLI 的图标（空字符串表示隐藏）。`default` 用于没有已知智能体的标签页 | `claude = ""`、`copilot = ""`、`default = ""` |
 | `sidebar_icons` | 侧栏图标覆盖表：`folder_open`、`folder_closed` 和 `terminal`。省略的键使用内置图标。设为 `"[-]"` 和 `"[+]"` 可使用纯文本文件夹。空字符串隐藏该图标；空文件夹图标还会移除鼠标折叠目标，键盘折叠仍可用 | 内置 Nerd Font 打开和关闭的文件夹图标，以及 `>_` |
@@ -65,11 +65,11 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 | 表 | `fg` | `bg` | `bold` |
 | --- | --- | --- | --- |
 | `active` | `"#141617"` | `"#83a598"` | `true` |
-| `inactive` | `"#928374"` | `"#141617"` | 未设置 |
-| `activity` | `"#fb4934"` | `"#141617"` | `true` |
+| `inactive` | `"#d5c4a1"` | `"#504945"` | 未设置 |
+| `activity` | `"#ffa598"` | `"#504945"` | `true` |
 | `bell` | `"#141617"` | `"#fb4934"` | `true` |
 
-聚焦的标签页使用 `active`。其他标签页使用 `inactive`，其智能体被阻塞时再叠加 `bell`，工作中时叠加 `activity`。部分样式表只修改列出的字段。例如，只设置 `active.fg` 会保留默认的蓝色背景和粗体文字。使用 `bold = false` 可关闭粗体，使用 `fg = "reset"` 或 `bg = "reset"` 可采用宿主终端的默认颜色。`{status}` 标记在被阻塞时使用 `bell` 的 `bg`，工作中时使用 `activity` 的 `fg`。两者默认均为 `#fb4934`。
+聚焦的标签页使用 `active`。其他标签页使用 `inactive`，其智能体被阻塞时再叠加 `bell`，工作中时叠加 `activity`。部分样式表只修改列出的字段。例如，只设置 `active.fg` 会保留默认的蓝色背景和粗体文字。使用 `bold = false` 可关闭粗体，使用 `fg = "reset"` 或 `bg = "reset"` 可采用宿主终端的默认颜色。`{status}` 标记在被阻塞时使用 `bell` 的 `bg`，工作中时使用 `activity` 的 `fg`。
 
 ## 胶囊标签
 

@@ -2,7 +2,7 @@
 use super::*;
 use crate::client::endpoint::{ProfileId, SavedSshEndpoint};
 use crate::client::machine_setup::{recorded, MachineEvent};
-use crate::remote::{QuestionKind, SetupStep};
+use crate::remote::{QuestionKind, SetupStep, SshDefaults};
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
 const TRUST: &str = "The authenticity of host 'devbox (10.0.0.5)' can't be established.\n\
@@ -94,6 +94,30 @@ impl Window {
         rows.into_iter().map(|row| row.label).collect()
     }
 
+    /// Opens the list of machines from the command palette.
+    fn list(&mut self) -> String {
+        self.search("connect to remote");
+        self.type_text("\r");
+        self.draw()
+    }
+
+    fn defaults(&mut self, host: &str, user: &str) {
+        self.shell
+            .receive_machine_event(MachineEvent::Defaults(SshDefaults {
+                host: host.into(),
+                user: user.into(),
+                port: 22,
+            }));
+    }
+
+    fn changed(&mut self, result: Result<(), String>) -> String {
+        let id = self.shell.next_machine_box;
+        assert!(self
+            .shell
+            .receive_machine_event(MachineEvent::Changed(id, result)));
+        self.draw()
+    }
+
     /// The box that `step` belongs to is always the newest one.
     fn step(&mut self, step: SetupStep) -> String {
         let id = self.shell.next_machine_box;
@@ -120,8 +144,11 @@ impl Window {
 #[test]
 fn hosts_follow_commands_and_typed_machines_lead() {
     let mut window = Window::new();
-    assert!(window.search("").contains(&"Add machine".to_owned()));
-    assert!(!window.rows().iter().any(|row| row.starts_with("connect to")));
+    assert!(window.search("").contains(&"Connect to remote".to_owned()));
+    assert!(!window.rows().iter().any(|row| row == "connect to devbox"));
+    for words in ["add machine", "ssh", "remote"] {
+        assert!(window.search(words).contains(&"Connect to remote".to_owned()), "{words}");
+    }
 
     assert_eq!(window.search("devb"), ["connect to devbox"]);
     let split = window.search("lab");
@@ -129,8 +156,8 @@ fn hosts_follow_commands_and_typed_machines_lead() {
 
     for (typed, first) in [
         ("you@new", "connect to you@new"),
-        ("ssh -p 2222 you@new", "connect to ssh://you@new:2222"),
-        ("new:2222", "connect to ssh://new:2222"),
+        ("ssh -p 2222 you@new", "connect to you@new:2222"),
+        ("new:2222", "connect to new:2222"),
     ] {
         assert_eq!(window.search(typed)[0], first, "{typed}");
     }
@@ -144,8 +171,7 @@ fn hosts_follow_commands_and_typed_machines_lead() {
 #[test]
 fn saved_machines_are_offered_once_and_not_added_again() {
     let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
-    let rows = window.search("workbox");
-    assert_eq!(rows, ["go to workbox", "remove machine workbox"]);
+    assert_eq!(window.search("workbox"), ["go to workbox"]);
     assert_eq!(window.search("you@workbox")[0], "go to workbox");
     assert_eq!(window.search("ssh workbox")[0], "go to workbox");
     assert_eq!(window.search("root@workbox")[0], "connect to root@workbox");
@@ -159,20 +185,236 @@ fn saved_machines_are_offered_once_and_not_added_again() {
 }
 
 #[test]
-fn the_add_command_lists_machines_and_takes_bare_names() {
+fn a_new_machine_is_added_with_another_username() {
     let mut window = Window::new();
-    window.search("add machine");
+    let view = window.list();
+    assert!(view.contains("Add new remote machine") && view.contains("gpu.lab"), "{view}");
+    assert!(view.contains("old:2222") && !view.contains("ssh://"), "{view}");
+    // Nothing is saved yet, so Enter opens the form.
     window.type_text("\r");
+    let view = window.draw();
+    assert!(view.contains("Host") && view.contains("User") && view.contains("Port"), "{view}");
+    window.type_text("\r");
+    let view = window.draw();
+    assert!(view.contains("Add the machine's name"), "{view}");
+    assert!(recorded::take().is_empty());
+
+    window.type_text("gpu.lab\t");
+    window.defaults("gpu.lab", "me");
+    let view = window.draw();
+    assert!(view.contains("me") && view.contains("ssh gpu.lab"), "{view}");
+    window.type_text("alice\t");
+    let view = window.draw();
+    assert!(view.contains("SSH would use me") && view.contains("ssh alice@gpu.lab"), "{view}");
+    window.type_text("99999\r");
+    let view = window.draw();
+    assert!(view.contains("1 to 65535") && !view.contains("$ ssh"), "{view}");
+    assert!(recorded::take().is_empty(), "a wrong port starts nothing");
+    window.type_text("\x152222\tGPU box\r");
     assert_eq!(
-        window.rows(),
-        ["connect to devbox", "connect to gpu.lab", "connect to ssh://old:2222"]
+        recorded::take(),
+        ["start add ssh://alice@gpu.lab:2222 --label GPU box"]
     );
     let view = window.draw();
-    assert!(view.contains("Add machine") && view.contains("you@host"), "{view}");
-    window.type_text("brandnew");
-    assert_eq!(window.rows(), ["connect to brandnew"]);
+    assert!(view.contains("Connecting to GPU box") && view.contains("Sign in as alice"), "{view}");
+
+    // Escape stops the setup and keeps what was typed.
+    window.type_text("\x1b");
+    assert_eq!(recorded::take(), ["closed"]);
+    let view = window.draw();
+    assert!(view.contains("Add new remote machine") && view.contains("alice"), "{view}");
+}
+
+#[test]
+fn a_known_host_opens_the_form_and_a_typed_one_connects() {
+    let mut window = Window::new();
+    window.search("devb");
     window.type_text("\r");
-    assert_eq!(recorded::take(), ["start add brandnew"]);
+    let view = window.draw();
+    assert!(view.contains("$ ssh devbox"), "{view}");
+    // The host is there already; typing goes to the user.
+    window.type_text("bob");
+    assert!(window.draw().contains("$ ssh bob@devbox"));
+    window.type_text("\r");
+    assert_eq!(recorded::take(), ["start add bob@devbox"]);
+
+    let mut window = Window::new();
+    window.list();
+    window.type_text("lab");
+    let view = window.draw();
+    assert!(view.contains("gpu.lab") && !view.contains("devbox"), "{view}");
+    assert!(view.contains("connect to lab"), "any name can be added: {view}");
+    window.type_text("\x15root@lab");
+    assert!(window.draw().contains("connect to root@lab"));
+    window.type_text("\t");
+    let view = window.draw();
+    assert!(view.contains("$ ssh root@lab") && view.contains("Port"), "{view}");
+    window.type_text("\x1b");
+    window.type_text("\r");
+    assert_eq!(recorded::take(), ["start add root@lab"]);
+}
+
+#[test]
+fn a_pasted_address_fills_the_fields() {
+    for paste in ["ssh -p 2222 -l alice gpu.lab", "alice@gpu.lab:2222", "ssh://alice@gpu.lab:2222/"] {
+        let mut window = Window::new();
+        window.list();
+        window.type_text("\r");
+        window
+            .shell
+            .handle_input_bytes(format!("\x1b[200~{paste}\n\x1b[201~").as_bytes());
+        let view = window.draw();
+        assert!(view.contains("$ ssh -p 2222 alice@gpu.lab"), "{paste}: {view}");
+        window.type_text("\r");
+        assert_eq!(recorded::take(), ["start add ssh://alice@gpu.lab:2222"], "{paste}");
+    }
+}
+
+#[test]
+fn a_saved_machine_gets_another_username_only_when_it_works() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    let view = window.list();
+    assert!(view.contains("1 saved") && view.contains("you@workbox"), "{view}");
+    assert!(view.contains("online") && view.contains("edit"), "{view}");
+    window.type_text("\t");
+    let view = window.draw();
+    assert!(view.contains("Edit workbox") && view.contains("↵ save"), "{view}");
+    assert!(!view.contains("save and connect"), "nothing changed yet: {view}");
+    window.type_text("\x15alice");
+    let view = window.draw();
+    assert!(view.contains("save and connect") && view.contains("stays as it is"), "{view}");
+    window.type_text("\r");
+    let edit = format!("start edit {ID} --target alice@workbox --label workbox");
+    assert_eq!(recorded::take(), [edit]);
+    let view = window.step(SetupStep::Failed {
+        message: "alice@workbox: Permission denied.".into(),
+        hint: None,
+    });
+    assert!(view.contains("workbox still uses you@workbox"), "{view}");
+    window.type_text("\t");
+    assert!(window.draw().contains("$ ssh alice@workbox"), "the form is still filled in");
+    window.type_text("\r");
+    recorded::take();
+    window.step(SetupStep::Ready);
+    window.step(SetupStep::Saved {
+        id: ID.into(),
+        label: "workbox".into(),
+    });
+    // The window still shows the old connection until it reads the list again.
+    assert_eq!(window.shell.advance_machine_box(), (false, None));
+    window.save("workbox", "alice@workbox");
+    window.connect(&id);
+    assert_eq!(window.shell.advance_machine_box(), (true, Some(id)));
+    assert!(window.shell.overlay.is_none());
+}
+
+#[test]
+fn a_new_name_is_saved_without_connecting() {
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    window.list();
+    window.type_text("\t\t\t");
+    window.type_text("\x15Local\r");
+    assert!(window.draw().contains("This name is taken"));
+    window.type_text("\x15\r");
+    assert!(window.draw().contains("Give it a name"));
+    window.type_text("big box\r");
+    assert_eq!(recorded::take(), [format!("rename {ID} --label big box")]);
+    let view = window.changed(Ok(()));
+    assert!(view.contains("Connect to remote") && view.contains("big box"), "{view}");
+
+    // Enter on an unchanged form only goes back.
+    window.type_text("\t\r");
+    assert!(window.draw().contains("Connect to remote"));
+    assert!(recorded::take().is_empty());
+}
+
+#[test]
+fn the_same_address_is_not_saved_twice() {
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    window.list();
+    window.type_text("root@workbox\t");
+    window.type_text("\x15you\r");
+    assert!(window.draw().contains("Already in your list"));
+    assert!(recorded::take().is_empty());
+}
+
+#[test]
+fn escape_goes_back_one_level_at_a_time() {
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    window.list();
+    window.type_text("work\t");
+    assert!(window.draw().contains("Edit workbox"));
+    window.type_text("\x1b");
+    let view = window.draw();
+    assert!(view.contains("Connect to remote") && view.contains("› work"), "{view}");
+    window.type_text("\x1b");
+    assert!(window.draw().contains("search, or type"));
+    window.type_text("\x1b");
+    assert!(window.draw().contains("Command palette"));
+    window.type_text("\x1b");
+    assert!(window.shell.overlay.is_none());
+}
+
+#[test]
+fn enter_does_what_the_state_of_a_machine_needs() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    assert!(window.list().contains("go there"));
+    let out = window.type_text("\r");
+    assert!(matches!(
+        out.actions.as_slice(),
+        [ClientShellAction::ActivateEndpoint { endpoint_id, .. }] if endpoint_id == &id
+    ));
+    assert!(window.shell.overlay.is_none());
+
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Connecting);
+    assert!(window.list().contains("connecting"));
+    window.type_text("\r");
+    assert!(window.draw().contains("Connecting to workbox"));
+    window.connect(&id);
+    assert_eq!(window.shell.advance_machine_box(), (true, Some(id)));
+
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Disabled);
+    assert!(window.list().contains("turn on"));
+    window.type_text("\r");
+    assert_eq!(recorded::take(), [format!("enable {ID}")]);
+    window.changed(Ok(()));
+    assert_eq!(window.shell.advance_machine_box(), (false, None));
+    window.connect(&id);
+    assert_eq!(window.shell.advance_machine_box(), (true, Some(id)));
+}
+
+#[test]
+fn the_mouse_selects_a_row_and_presses_the_keys() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    window.list();
+    let click = |window: &mut Window, text: &str| {
+        let view = window.draw();
+        let (row, line) = view
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains(text))
+            .unwrap_or_else(|| panic!("no {text}: {view}"));
+        let column = line[..line.find(text).unwrap()].chars().count();
+        let mut out = ClientShellInput::default();
+        let mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: column as u16,
+            row: row as u16,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        window.shell.handle_mouse(mouse, &mut out);
+        window.draw()
+    };
+    let view = click(&mut window, "gpu.lab");
+    assert!(view.contains("set up"), "the keys follow the row: {view}");
+    let view = click(&mut window, "gpu.lab");
+    assert!(view.contains("$ ssh gpu.lab"), "{view}");
+    let view = click(&mut window, "esc back");
+    assert!(view.contains("1 saved"), "{view}");
+    click(&mut window, "you@workbox");
+    let view = click(&mut window, "^D remove");
+    assert!(view.contains("Remove workbox?"), "{view}");
 }
 
 #[test]
@@ -182,7 +424,7 @@ fn a_whole_setup_needs_only_the_keyboard() {
     window.type_text("\r");
     assert_eq!(recorded::take(), ["start add you@devbox"]);
     let view = window.draw();
-    assert!(view.contains("Connect to you@devbox") && view.contains("Signing in"), "{view}");
+    assert!(view.contains("Connecting to you@devbox") && view.contains("Sign in as you…"), "{view}");
 
     let view = window.ask(QuestionKind::Trust, TRUST, false);
     assert!(view.contains("SHA256:abcdef") && !view.contains("yes/no"), "{view}");
@@ -214,7 +456,12 @@ fn a_whole_setup_needs_only_the_keyboard() {
         [ClientShellAction::ClipboardWrite(bytes)] if bytes == command.as_bytes()
     ));
     window.type_text("\r");
-    window.step(SetupStep::Starting);
+    let view = window.step(SetupStep::Checking);
+    assert!(view.contains("› Install Apollo…"), "still part of the installation: {view}");
+    let view = window.step(SetupStep::Starting);
+    for line in ["✓ Trust this machine", "✓ Sign in as you", "✓ Install Apollo", "› Start Apollo…"] {
+        assert!(view.contains(line), "{line}: {view}");
+    }
     window.step(SetupStep::Ready);
     assert_eq!(recorded::take(), ["install", "save"]);
     window.step(SetupStep::Saved {
@@ -259,10 +506,10 @@ fn escape_cancels_at_every_step_and_late_steps_are_ignored() {
         window.type_text("\r");
         window.step(step.clone());
         recorded::take();
-        window.type_text("abc\x1b");
-        assert!(window.shell.overlay.is_none(), "{step:?}");
-        assert_eq!(recorded::take(), ["closed"], "{step:?}");
         let id = window.shell.next_machine_box;
+        window.type_text("abc\x1b");
+        assert!(window.draw().contains("connect to you@devbox"), "{step:?}: back to the list");
+        assert_eq!(recorded::take(), ["closed"], "{step:?}");
         let late = MachineEvent::Step(id, SetupStep::Ready);
         assert!(!window.shell.receive_machine_event(late));
         assert!(recorded::take().is_empty(), "a canceled setup is never saved");
@@ -352,8 +599,9 @@ fn a_failure_can_be_retried_or_edited() {
         ["start add you@devbx", "closed", "start add you@devbx"]
     );
     window.step(failed);
-    window.type_text("e");
-    assert_eq!(window.rows()[0], "connect to you@devbx");
+    window.type_text("\t");
+    let view = window.draw();
+    assert!(view.contains("$ ssh you@devbx"), "{view}");
 }
 
 #[test]
@@ -362,10 +610,7 @@ fn a_machine_can_be_signed_in_to_again_and_removed() {
     window
         .shell
         .set_machine_diagnostic(&id, "you@workbox: Permission denied (publickey).".into());
-    assert_eq!(
-        window.search("workbox"),
-        ["sign in to workbox", "remove machine workbox"]
-    );
+    assert_eq!(window.search("workbox"), ["sign in to workbox"]);
     window.type_text("\r");
     assert_eq!(recorded::take(), [format!("start reconnect {ID}")]);
     window.step(SetupStep::Saved {
@@ -377,19 +622,18 @@ fn a_machine_can_be_signed_in_to_again_and_removed() {
     assert!(window.shell.overlay.is_none());
     recorded::take();
 
-    window.search("remove machine");
-    window.type_text("\r");
+    window.list();
+    window.type_text("\x04");
     let view = window.draw();
     assert!(view.contains("Remove workbox?") && view.contains("keep running"), "{view}");
+    window.type_text("\x1b");
+    window.type_text("\x04");
     assert!(recorded::take().is_empty());
     window.settle();
     window.type_text("\r");
     assert_eq!(recorded::take(), [format!("remove {ID}")]);
-    let box_id = window.shell.next_machine_box;
-    window
-        .shell
-        .receive_machine_event(MachineEvent::Removed(box_id, Ok(())));
-    assert!(window.shell.overlay.is_none());
+    let view = window.changed(Ok(()));
+    assert!(view.contains("Connect to remote") && !view.contains("you@workbox"), "{view}");
 }
 
 #[test]
@@ -422,12 +666,61 @@ fn an_offline_machine_on_screen_can_still_be_signed_in_to() {
 fn remote_windows_say_why_machines_cannot_be_added() {
     let mut window = Window::new();
     window.shell.machine_events = None;
-    window.search("add machine");
+    window.search("connect to remote");
     let view = window.draw();
     assert!(view.contains("without --remote"), "{view}");
     window.type_text("\r");
     assert!(recorded::take().is_empty());
 }
+
+/// Draws the window with and without its box: only the box may differ, and its
+/// frame stays whole.
+fn assert_inside_the_frame(window: &mut Window, size: (u16, u16), name: &str) {
+    // The tab bar's own hint changes under any prompt in control mode.
+    window.shell.mode = ClientShellMode::Terminal;
+    let before = {
+        let overlay = window.shell.overlay.take();
+        let frame = window.shell.compose(size.0, size.1).unwrap();
+        window.shell.overlay = overlay;
+        frame.to_ratatui_buffer().unwrap()
+    };
+    let frame = window.shell.compose(size.0, size.1).unwrap();
+    let after = frame.to_ratatui_buffer().unwrap();
+    let cells = || (0..size.1).flat_map(|y| (0..size.0).map(move |x| (x, y)));
+    let corner = |symbol| {
+        cells()
+            .filter(|&at| after[at].symbol() == symbol && before[at].symbol() != symbol)
+            .collect::<Vec<_>>()
+    };
+    let (top, bottom) = (corner("\u{250c}")[0], *corner("\u{2518}").last().unwrap());
+    let inside = |(x, y): (u16, u16)| {
+        (top.0..=bottom.0).contains(&x) && (top.1..=bottom.1).contains(&y)
+    };
+    for at in cells().filter(|&at| before[at].symbol() != after[at].symbol()) {
+        assert!(inside(at), "{size:?} {name}: {at:?} is outside {top:?}..{bottom:?}");
+    }
+    for y in top.1 + 1..bottom.1 {
+        for x in [top.0, bottom.0] {
+            assert_eq!(after[(x, y)].symbol(), "\u{2502}", "{size:?} {name}");
+        }
+    }
+    for x in top.0 + 1..bottom.0 {
+        for y in [top.1, bottom.1] {
+            assert_eq!(after[(x, y)].symbol(), "\u{2500}", "{size:?} {name}");
+        }
+    }
+    let hits = &window.shell.hits.machine_box;
+    assert!(!hits.is_empty(), "{size:?} {name}: Escape is always there");
+    for (rect, hit) in hits {
+        assert!(rect.is_empty() || inside((rect.x, rect.y)), "{hit:?}");
+        assert!(rect.right() <= bottom.0 && rect.bottom() <= bottom.1, "{hit:?}");
+    }
+    if let Some(cursor) = &frame.cursor {
+        assert!(!cursor.visible || inside((cursor.x, cursor.y)), "{size:?} {name}");
+    }
+}
+
+const SIZES: [(u16, u16); 5] = [(106, 30), (80, 24), (50, 14), (30, 10), (20, 8)];
 
 #[test]
 fn nothing_is_drawn_outside_the_box() {
@@ -452,47 +745,50 @@ fn nothing_is_drawn_outside_the_box() {
             hint: Some(long.clone()),
         },
     ];
-    for size in [(106, 30), (80, 24), (50, 14), (30, 10), (20, 8)] {
+    for size in SIZES {
         for (index, step) in steps.iter().enumerate() {
             let mut window = Window::new();
             window.search(&format!("you@{}", "h".repeat(200)));
             window.type_text("\r");
-            // The tab bar's own hint changes under any prompt in control mode.
-            window.shell.mode = ClientShellMode::Terminal;
             window.step(step.clone());
             if index == 2 {
                 window.type_text(&"p".repeat(200));
             }
-            let before = {
-                let overlay = window.shell.overlay.take();
-                let frame = window.shell.compose(size.0, size.1).unwrap();
-                window.shell.overlay = overlay;
-                frame.to_ratatui_buffer().unwrap()
-            };
-            let frame = window.shell.compose(size.0, size.1).unwrap();
-            let after = frame.to_ratatui_buffer().unwrap();
-            let changed = (0..size.1)
-                .flat_map(|y| (0..size.0).map(move |x| (x, y)))
-                .filter(|&at| before[at].symbol() != after[at].symbol())
-                .collect::<Vec<_>>();
-            let corner = |symbol| {
-                (0..size.1)
-                    .flat_map(|y| (0..size.0).map(move |x| (x, y)))
-                    .filter(|&at| after[at].symbol() == symbol && before[at].symbol() != symbol)
-                    .collect::<Vec<_>>()
-            };
-            let (top, bottom) = (corner("\u{250c}")[0], *corner("\u{2518}").last().unwrap());
-            for (x, y) in changed {
-                assert!(
-                    (top.0..=bottom.0).contains(&x) && (top.1..=bottom.1).contains(&y),
-                    "{size:?} step {index}: ({x},{y}) is outside {top:?}..{bottom:?}"
-                );
-            }
-            // The frame itself stays whole.
-            for y in top.1 + 1..bottom.1 {
-                assert_eq!(after[(top.0, y)].symbol(), "\u{2502}", "{size:?} {index}");
-                assert_eq!(after[(bottom.0, y)].symbol(), "\u{2502}", "{size:?} {index}");
-            }
+            assert_inside_the_frame(&mut window, size, &format!("step {index}"));
         }
+    }
+}
+
+#[test]
+fn the_list_and_the_form_fit_every_window() {
+    let long = "w\u{754c}de".repeat(20);
+    for size in SIZES {
+        let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+        window.save(&long, &format!("{}@{}", "u".repeat(60), "h".repeat(90)));
+        let hosts = (0..60).map(|n| format!("host{n}.{}", "x".repeat(80)));
+        window
+            .shell
+            .receive_machine_event(MachineEvent::Hosts(hosts.collect()));
+        window.list();
+        assert_inside_the_frame(&mut window, size, "list");
+        window.type_text("\t");
+        for field in 0..4 {
+            assert_inside_the_frame(&mut window, size, &format!("edit, field {field}"));
+            window.type_text("\t");
+        }
+        window.type_text("\x1b");
+        window.type_text("\x04");
+        assert_inside_the_frame(&mut window, size, "remove");
+        window.type_text("\x1b");
+        for _ in 0..70 {
+            window.type_text("\x1b[B");
+        }
+        assert_inside_the_frame(&mut window, size, "the end of the list");
+        let frame = window.shell.compose(size.0, size.1).unwrap();
+        assert!(frame_rows(&frame).join("\n").contains("host59"), "{size:?}: scrolled");
+        window.type_text(&"q".repeat(200));
+        assert_inside_the_frame(&mut window, size, "a long search");
+        window.type_text("\x15ssh -J jump you@new");
+        assert_inside_the_frame(&mut window, size, "a refused address");
     }
 }

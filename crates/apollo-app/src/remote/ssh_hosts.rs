@@ -130,15 +130,47 @@ fn parse_port(text: &str) -> Result<u16, &'static str> {
 }
 
 /// The parts of a target. `user` is plain text, never percent-encoded.
-#[derive(Debug)]
-struct Address {
-    user: Option<String>,
-    host: String,
-    port: Option<u16>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Address {
+    pub(crate) user: Option<String>,
+    pub(crate) host: String,
+    pub(crate) port: Option<u16>,
+}
+
+/// A part of an address that a person filled in wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BadPart {
+    Host(&'static str),
+    User(&'static str),
+    Port(&'static str),
 }
 
 impl Address {
-    fn parse(text: &str) -> Result<Self, &'static str> {
+    /// Builds an address from separate fields. An empty user or port is left to
+    /// the SSH settings.
+    pub(crate) fn from_parts(host: &str, user: &str, port: &str) -> Result<Self, BadPart> {
+        let (host, user, port) = (host.trim(), user.trim(), port.trim());
+        if host.is_empty() {
+            return Err(BadPart::Host("Add the machine's name or address"));
+        }
+        if !valid_host(host) || host.len() > MAX_TARGET_BYTES / 2 {
+            return Err(BadPart::Host(BAD_NAME));
+        }
+        if !user.is_empty() && !valid_user(user) || user.len() > MAX_TARGET_BYTES / 8 {
+            return Err(BadPart::User("Not a valid username"));
+        }
+        let port = match port {
+            "" => None,
+            port => Some(parse_port(port).map_err(|_| BadPart::Port("1 to 65535"))?),
+        };
+        Ok(Self {
+            user: (!user.is_empty()).then(|| user.to_owned()),
+            host: host.to_owned(),
+            port,
+        })
+    }
+
+    pub(crate) fn parse(text: &str) -> Result<Self, &'static str> {
         let url = text.strip_prefix("ssh://");
         let rest = url.map_or(text, |rest| rest.strip_suffix('/').unwrap_or(rest));
         let (user, host) = match rest.rsplit_once('@') {
@@ -179,7 +211,7 @@ impl Address {
     }
 
     /// The form `ssh` accepts as its destination: a URL only when a port needs it.
-    fn target(&self) -> Result<String, &'static str> {
+    pub(crate) fn target(&self) -> Result<String, &'static str> {
         let Some(port) = self.port else {
             return Ok(match &self.user {
                 Some(user) => format!("{user}@{}", self.host),
@@ -200,6 +232,70 @@ impl Address {
             format!("ssh://{user}{}:{port}", self.host)
         })
     }
+}
+
+/// `you@host:2222`, as a person writes it.
+impl std::fmt::Display for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(user) = &self.user {
+            write!(f, "{user}@")?;
+        }
+        match self.port {
+            Some(port) if self.host.contains(':') => write!(f, "[{}]:{port}", self.host),
+            Some(port) => write!(f, "{}:{port}", self.host),
+            None => f.write_str(&self.host),
+        }
+    }
+}
+
+/// A target without the URL form that a port needs.
+pub(crate) fn shown_target(target: &str) -> String {
+    Address::parse(target).map_or_else(|_| target.to_owned(), |address| address.to_string())
+}
+
+/// What OpenSSH uses for a host when the target leaves it out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SshDefaults {
+    pub(crate) host: String,
+    pub(crate) user: String,
+    pub(crate) port: u16,
+}
+
+/// Asks `ssh` itself, so every rule in the SSH settings counts.
+pub(crate) fn ssh_defaults(host: &str) -> Option<SshDefaults> {
+    if !valid_host(host) {
+        return None;
+    }
+    let mut command = std::process::Command::new("ssh");
+    command
+        .args(["-G", host])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    crate::platform::configure_background_command(&mut command);
+    let output = super::process::wait_with_output_limit(
+        command.spawn().ok()?,
+        std::time::Duration::from_secs(5),
+        Default::default(),
+        MAX_FILE_BYTES as usize,
+    )
+    .ok()?;
+    output.status.success().then_some(())?;
+    parse_defaults(host, &String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_defaults(host: &str, settings: &str) -> Option<SshDefaults> {
+    let value = |name: &str| {
+        settings
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+            .map(str::trim)
+    };
+    Some(SshDefaults {
+        host: host.to_owned(),
+        user: value("user").filter(|user| valid_user(user))?.to_owned(),
+        port: value("port").and_then(|port| parse_port(port).ok())?,
+    })
 }
 
 /// A name, an IPv4 address or an IPv6 address with an optional zone.
@@ -256,6 +352,11 @@ pub(crate) fn same_machine(target: &str, saved: &str) -> bool {
     target.host.eq_ignore_ascii_case(&saved.host)
         && target.port.unwrap_or(22) == saved.port.unwrap_or(22)
         && (target.user.is_none() || target.user == saved.user)
+}
+
+/// Whether two targets are the same address, user included.
+pub(crate) fn same_target(a: &str, b: &str) -> bool {
+    same_machine(a, b) && same_machine(b, a)
 }
 
 /// The name `known_hosts` uses for a target: `host` or `[host]:port`.

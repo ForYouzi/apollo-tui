@@ -309,7 +309,7 @@ fn from_ui_reads_the_dot_configs_contract() {
         look.caps,
         Some(["\u{e0ba}".to_string(), "\u{e0bc}".to_string()])
     );
-    assert_eq!(look.separator, " ");
+    assert_eq!(look.separator, "");
     assert!(!look.new_tab_button);
     assert_eq!(
         look.icons.get("claude").map(String::as_str),
@@ -327,12 +327,12 @@ fn from_ui_reads_the_dot_configs_contract() {
     assert_eq!(
         look.inactive,
         TabLookStyle {
-            fg: Some(rgb(0x928374)),
-            bg: Some(rgb(0x141617)),
+            fg: Some(rgb(0xd5c4a1)),
+            bg: Some(rgb(0x504945)),
             bold: None,
         }
     );
-    assert_eq!(look.activity.fg, Some(rgb(0xfb4934)));
+    assert_eq!(look.activity.fg, Some(rgb(0xffa598)));
     assert_eq!(look.bell.bg, Some(rgb(0xfb4934)));
 }
 
@@ -340,13 +340,14 @@ fn from_ui_reads_the_dot_configs_contract() {
 fn default_look_is_the_default_apollo_ui() {
     let look = TabLook::default();
     assert_eq!(look, TabLook::from_ui(&Config::default().apollo.ui));
-    assert_eq!(look.separator, " ");
     if crate::brand::IS_APOLLO {
+        assert_eq!(look.separator, "");
         assert_eq!(look, TabLook::from_ui(&dot_configs_config().apollo.ui));
         assert_eq!(look.label.as_deref(), Some(" {icon} {name}{zoom} "));
         assert_eq!(look.caps, Some(["\u{e0ba}".into(), "\u{e0bc}".into()]));
         assert!(!look.new_tab_button);
     } else {
+        assert_eq!(look.separator, " ");
         assert_eq!(look.label, None);
         assert_eq!(look.caps, None);
         assert!(look.new_tab_button);
@@ -928,15 +929,17 @@ fn tab_row_left_pills_reserve_the_left_edge() {
         bg: Some("#fabd2f".into()),
         ..text_pill("")
     }];
-    let mut state = row_state(&config, numbered_snapshot(2, 1));
-    let (frame, bar) = compose_row(&mut state);
-    let pill = Rect::new(bar.x, bar.y, 10, 1);
-    assert_eq!(text(&frame, pill), "< apollo >");
-    assert_eq!(
-        hit(&state, "tab_1").x,
-        pill.right() + 1,
-        "tabs start one cell after the left pills"
-    );
+    for separator in ["", " ", " | "] {
+        config.apollo.ui.tab_separator = separator.into();
+        let mut state = row_state(&config, numbered_snapshot(2, 1));
+        let (frame, bar) = compose_row(&mut state);
+        let pill = Rect::new(bar.x, bar.y, 10, 1);
+        assert_eq!(text(&frame, pill), "< apollo >");
+        let first = hit(&state, "tab_1");
+        let gap = separator.len() as u16;
+        assert_eq!(first.x, pill.right() + gap, "{separator:?}: like between tabs");
+        assert_eq!(hit(&state, "tab_2").x, first.right() + gap, "{separator:?}");
+    }
 }
 
 #[test]
@@ -1066,7 +1069,7 @@ fn tab_row_attention_styles_unfocused_tabs_only() {
     );
     assert_eq!(
         body("tab_2"),
-        (rgb(0xfb4934), rgb(0x141617), Modifier::BOLD, rgb(0x141617)),
+        (rgb(0xffa598), rgb(0x504945), Modifier::BOLD, rgb(0x504945)),
         "Working: activity"
     );
     assert_eq!(
@@ -1115,20 +1118,18 @@ type Want = (String, Color, Color, bool);
 pub(super) fn want_row(prefix: bool) -> Vec<Want> {
     let rgb = |hex: u32| Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
     let (ink, red, light) = (rgb(0x141617), rgb(0xfb4934), rgb(0xcfbc97));
-    let (chrome, yellow, blue, dim, muted) = if prefix {
-        (red, ink, light, ink, ink)
+    let (chrome, yellow, blue, other, muted) = if prefix {
+        (red, ink, light, red, ink)
     } else {
         (
             rgb(0x141617),
             rgb(0xfabd2f),
             rgb(0x83a598),
-            rgb(0x928374),
+            rgb(0x504945),
             rgb(0xd5c4a1),
         )
     };
     let on_active = ink;
-    // The separators between tabs; the first gap is plain background.
-    let gap = if prefix { ink } else { Color::Reset };
     let mut row: Vec<Want> = Vec::new();
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
         row.extend(text.chars().map(|c| (c.to_string(), fg, bg, bold)));
@@ -1143,12 +1144,9 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
     } else {
         pill(&mut put, " apollo ", chrome, yellow, true);
     }
-    put(" ", Color::Reset, chrome, false);
     pill(&mut put, " \u{f0e7} apollo-tui #1 ", on_active, blue, true);
-    put(" ", gap, chrome, false);
-    pill(&mut put, " \u{f120} fix login #2 ", dim, chrome, false);
-    put(" ", gap, chrome, false);
-    pill(&mut put, " \u{f120} apollo-tui #3 ", dim, chrome, false);
+    pill(&mut put, " \u{f120} fix login #2 ", muted, other, false);
+    pill(&mut put, " \u{f120} apollo-tui #3 ", muted, other, false);
     let used = row.len();
     let right = 9;
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
@@ -1202,9 +1200,9 @@ fn full_target_bottom_row_prefix_off() {
     assert_eq!(
         tab_rects(&state),
         [
-            Rect::new(11, 19, 19, 1),
-            Rect::new(31, 19, 18, 1),
-            Rect::new(50, 19, 19, 1)
+            Rect::new(10, 19, 19, 1),
+            Rect::new(29, 19, 18, 1),
+            Rect::new(47, 19, 19, 1)
         ],
         "hits are the drawn tabs, caps included"
     );
@@ -1488,7 +1486,7 @@ fn status_mark_stays_when_a_blocked_tab_is_selected() {
     assert_eq!(working.symbol(), "*");
     assert_eq!(
         (working.fg, working.bg),
-        (rgb(0xfb4934), rgb(0x141617)),
+        (rgb(0xffa598), rgb(0x504945)),
         "activity.fg"
     );
     assert_eq!(
@@ -1568,10 +1566,11 @@ pub(super) fn status_target(prefix: bool) -> (ClientShellState, FrameData) {
 pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
     let (ink, red) = (rgb(0x141617), rgb(0xfb4934));
     // In control mode the row is red, text is dark and marks take its color.
-    let (chrome, active, dim, muted, mark) = if prefix {
-        (red, rgb(0xcfbc97), ink, ink, ink)
+    let (chrome, active, other, muted, mark, working) = if prefix {
+        (red, rgb(0xcfbc97), red, ink, ink, ink)
     } else {
-        (ink, rgb(0x83a598), rgb(0x928374), rgb(0xd5c4a1), red)
+        let (blue, gray) = (rgb(0x83a598), rgb(0x504945));
+        (ink, blue, gray, rgb(0xd5c4a1), red, rgb(0xffa598))
     };
     let mut row: Vec<Want> = Vec::new();
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
@@ -1596,7 +1595,6 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
     put("\u{e0ba}", bg, chrome, false);
     put(session, fg, bg, true);
     put("\u{e0bc}", bg, chrome, false);
-    put(" ", Color::Reset, chrome, false);
     tab(
         &mut put,
         "\u{f0e7}",
@@ -1604,21 +1602,19 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
         "apollo-tui #1",
         (ink, active, true),
     );
-    put(" ", if prefix { ink } else { Color::Reset }, chrome, false);
     tab(
         &mut put,
         "\u{f120}",
-        (" ", dim),
+        (" ", muted),
         "fix login #2",
-        (dim, chrome, false),
+        (muted, other, false),
     );
-    put(" ", if prefix { ink } else { Color::Reset }, chrome, false);
     tab(
         &mut put,
         "\u{f120}",
-        ("*", mark),
+        ("*", working),
         "apollo-tui #3",
-        (mark, chrome, true),
+        (working, other, true),
     );
     let used = row.len();
     let right = 9;
@@ -1760,7 +1756,7 @@ fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
     // A wide right side leaves a tab only part of its width.
     let mut config = dot_configs_config();
     let right = config.apollo.ui.tab_bar_right.as_mut();
-    right.expect("right pills").insert(0, text_pill("aside!"));
+    right.expect("right pills").insert(0, text_pill("aside note"));
     let projected = narrow_space(8, 5, "/tmp/demo/apollo");
     let mut state = row_state(&config, projected);
     let frame = state.compose(80, 24).expect("narrow frame").frame;
@@ -1958,8 +1954,8 @@ fn qa7_left_pills_shrink_when_the_right_side_is_wide() {
     state.local_host = "a-much-longer-session".into();
     let frame = state.compose(80, 24).expect("narrow frame").frame;
     let bar = state.layout(80, 24).tab_bar;
-    let left: String = text(&frame, bar).chars().take(16).collect();
-    assert_eq!(left, "\u{e0ba} a-much-long\u{2026} \u{e0bc}");
+    let left: String = text(&frame, bar).chars().take(17).collect();
+    assert_eq!(left, "\u{e0ba} a-much-longe\u{2026} \u{e0bc}");
     assert_eq!(
         hit(&state, "tab_1").x,
         17,
@@ -2126,7 +2122,7 @@ fn qa2_7_right_session_pill_shrinks_like_the_left() {
     let bar = state.layout(80, 24).tab_bar;
     let row = text(&frame, bar);
     assert!(
-        row.ends_with("\u{e0ba} a-much-long\u{2026} \u{e0bc}"),
+        row.ends_with("\u{e0ba} a-much-longe\u{2026} \u{e0bc}"),
         "{row:?}"
     );
     assert_eq!(state.hits.tabs.len(), 1);

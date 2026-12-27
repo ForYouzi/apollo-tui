@@ -1,5 +1,6 @@
 # Portable Apollo config from dot-configs at 87a54dc.
-# Values below match config/apollo/config.toml at that commit.
+# Values below match config/apollo/config.toml at that commit, with the tab
+# spacing and colors Apollo ships since v0.5.3.
 onboarding = false
 
 [ui]
@@ -75,7 +76,7 @@ rename_agent_key = "prefix+a"
 tab_label = " {icon} {name}{zoom} "
 tab_zoom_text = " ZOOM"
 tab_caps = ["", ""]
-tab_separator = " "
+tab_separator = ""
 tab_bar_new_tab_button = false
 tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
 tab_bar_right = [{ type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
@@ -91,12 +92,12 @@ bg = "#83a598"
 bold = true
 
 [apollo.ui.tab_style.inactive]
-fg = "#928374"
-bg = "#141617"
+fg = "#d5c4a1"
+bg = "#504945"
 
 [apollo.ui.tab_style.activity]
-fg = "#fb4934"
-bg = "#141617"
+fg = "#ffa598"
+bg = "#504945"
 bold = true
 
 [apollo.ui.tab_style.bell]

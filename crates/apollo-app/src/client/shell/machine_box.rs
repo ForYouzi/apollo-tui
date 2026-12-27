@@ -1,5 +1,7 @@
-//! Adding, signing in to and removing a machine: the rows in the command
-//! palette, and the one box that shows SSH's questions and the progress.
+//! Connecting to other machines: the rows in the command palette, and the one
+//! box with the list, the form, SSH's questions and the progress.
+use super::machine_form::{Edited, Filled, Form, Mistake, HOST};
+use super::machine_list::{selected_row, Choice, ListRow};
 use super::*;
 use crate::client::machine_setup::{self as lane, MachineEvent, Setup};
 use crate::remote::{QuestionKind, SetupInput, SetupStep, TypedMachine};
@@ -14,24 +16,39 @@ const CONFIRM_DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum MachineCommand {
-    /// Turns the palette into a list of machines.
+    /// Opens the list of machines.
     Browse,
     Connect(String),
+    /// Opens the form for a host that SSH knows.
+    SetUp(String),
     Go(ClientEndpointId),
     SignIn(ClientEndpointId),
-    Remove(ClientEndpointId),
 }
 
 /// What the box works on, kept for another try.
 #[derive(Clone, Debug, PartialEq)]
 enum Job {
-    Add(String),
+    Add {
+        target: String,
+        label: Option<String>,
+    },
     SignIn(ClientEndpointId),
+    /// Moves a saved machine to another address, once that works.
+    Edit {
+        id: ClientEndpointId,
+        target: String,
+        label: String,
+    },
+    Rename(ClientEndpointId, String),
+    TurnOn(ClientEndpointId),
     Remove(ClientEndpointId),
 }
 
 #[derive(Debug)]
 pub(super) enum Stage {
+    List,
+    Form,
+    /// Something runs. The checklist says what, or this text.
     Working(&'static str),
     Question {
         kind: QuestionKind,
@@ -50,11 +67,53 @@ pub(super) enum Stage {
         machine: ClientEndpointId,
         selected: usize,
     },
-    ConfirmRemove,
+    ConfirmRemove(ClientEndpointId),
     Failed {
         message: String,
         hint: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub(super) enum Step {
+    Trust,
+    SignIn,
+    Find,
+    Install,
+    Start,
+    Connect,
+}
+
+/// The checklist of a setup.
+#[derive(Debug)]
+pub(super) struct Progress {
+    pub(super) at: Step,
+    user: Option<String>,
+    /// Steps that only some machines need.
+    trusted: bool,
+    installs: bool,
+}
+
+impl Progress {
+    pub(super) fn steps(&self) -> Vec<(Step, String)> {
+        let sign_in = match &self.user {
+            Some(user) => format!("Sign in as {user}"),
+            None => "Sign in".into(),
+        };
+        let mut steps = Vec::new();
+        if self.trusted {
+            steps.push((Step::Trust, "Trust this machine".into()));
+        }
+        steps.extend([(Step::SignIn, sign_in), (Step::Find, "Find Apollo".into())]);
+        if self.installs {
+            steps.push((Step::Install, "Install Apollo".into()));
+        }
+        steps.extend([
+            (Step::Start, "Start Apollo".into()),
+            (Step::Connect, "Connect".into()),
+        ]);
+        steps
+    }
 }
 
 /// Choices once a new machine is connected: label and agent kind.
@@ -64,19 +123,66 @@ pub(super) const LAUNCHES: [(&str, Option<&str>); 3] = [
     ("Just a terminal", None),
 ];
 
+/// What the keys at the bottom of the box do. A click on one does the same.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum BoxKey {
+    Accept,
+    Edit,
+    NextField,
+    Remove,
+    Copy,
+    Back,
+}
+
+/// What a click in the box means.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum BoxHit {
+    Key(BoxKey),
+    Row(Choice),
+    Field(usize),
+    Launch(usize),
+}
+
+/// What the box shows from the window's state, made for every frame.
+pub(super) struct Shown {
+    pub(super) rows: Vec<ListRow>,
+    pub(super) selected: usize,
+    pub(super) filled: Option<Result<Filled, Mistake>>,
+}
+
 #[derive(Debug)]
 pub(super) struct MachineBox {
-    /// Marks this box's events; a late one from an older box is ignored.
+    /// Marks this job's events; a late one from an older job is ignored.
     id: u64,
-    job: Job,
+    job: Option<Job>,
     pub(super) name: String,
     pub(super) stage: Stage,
     since: Instant,
-    /// Dropping it cancels the setup, so replacing the box is always safe.
+    /// Dropping it cancels the setup, so replacing it is always safe.
     setup: Option<Setup>,
+    pub(super) query: TextEditor,
+    pub(super) chosen: Option<Choice>,
+    /// Kept during a setup, to come back to it.
+    pub(super) form: Option<Form>,
+    pub(super) progress: Option<Progress>,
 }
 
 impl MachineBox {
+    fn new(query: &str) -> Self {
+        Self {
+            id: 0,
+            job: None,
+            name: String::new(),
+            stage: Stage::List,
+            since: Instant::now(),
+            setup: None,
+            query: TextEditor::new(query, false),
+            chosen: None,
+            form: None,
+            progress: None,
+        }
+    }
+
     fn show(&mut self, stage: Stage) {
         self.stage = stage;
         self.since = Instant::now();
@@ -89,47 +195,104 @@ impl MachineBox {
     }
 
     pub(super) fn title(&self) -> String {
-        match (&self.job, &self.stage) {
-            (_, Stage::Ready { .. }) => format!("{} is connected", self.name),
-            (Job::Add(_), _) => format!("Connect to {}", self.name),
-            (Job::SignIn(_), _) => format!("Sign in to {}", self.name),
-            (Job::Remove(_), _) => format!("Remove {}?", self.name),
-        }
-    }
-
-    /// The Enter button, or nothing while there is nothing to confirm.
-    pub(super) fn primary(&self) -> Option<&'static str> {
-        match &self.stage {
-            Stage::Question { kind, .. } => match kind {
-                QuestionKind::Trust => Some(" ↵ trust this machine "),
-                QuestionKind::Secret => Some(" ↵ continue "),
-                QuestionKind::Notice => None,
+        let name = &self.name;
+        match (&self.stage, &self.job) {
+            (Stage::List, _) => "Connect to remote".into(),
+            (Stage::Form, _) => match self.form.as_ref().and_then(|form| form.edited.as_ref()) {
+                Some(edited) => format!("Edit {}", edited.label),
+                None => "Add new remote machine".into(),
             },
-            Stage::Missing { .. } => Some(" ↵ install it there "),
-            Stage::Ready { .. } => Some(" ↵ start "),
-            Stage::ConfirmRemove => Some(" ↵ remove "),
-            Stage::Failed { .. } => Some(" ↵ try again "),
-            Stage::Working(_) | Stage::Connecting(_) => None,
+            (Stage::Ready { .. }, _) => format!("{name} is connected"),
+            (Stage::ConfirmRemove(_), _) => format!("Remove {name}?"),
+            (Stage::Failed { .. }, Some(Job::Remove(_))) => format!("Could not remove {name}"),
+            (Stage::Failed { .. }, Some(Job::Rename(..) | Job::TurnOn(_))) => {
+                format!("Could not change {name}")
+            }
+            (Stage::Failed { .. }, _) => format!("Could not connect to {name}"),
+            (_, Some(Job::Remove(_))) => format!("Remove {name}"),
+            (_, Some(Job::Rename(..))) => format!("Rename {name}"),
+            _ => format!("Connecting to {name}"),
         }
     }
 
-    pub(super) fn secondary(&self) -> Option<&'static str> {
-        match (&self.job, &self.stage) {
-            (_, Stage::Missing { copied: false, .. }) => Some(" c copy "),
-            (_, Stage::Missing { copied: true, .. }) => Some(" copied "),
-            (Job::Add(_), Stage::Failed { .. }) => Some(" e edit "),
-            _ => None,
-        }
+    /// The keys of this screen: the one Enter does first, the way back last.
+    pub(super) fn keys(&self, shown: &Shown) -> Vec<(BoxKey, &'static str, &'static str)> {
+        let accept = |label| (BoxKey::Accept, "↵", label);
+        let edit = (BoxKey::Edit, "tab", "edit");
+        let mut keys = Vec::new();
+        let back = match &self.stage {
+            Stage::List => {
+                if let Some(row) = shown.rows.get(shown.selected) {
+                    match row.choice {
+                        Choice::Refused => {}
+                        Choice::Add | Choice::Host(_) => keys.push(accept(row.enter)),
+                        Choice::Typed(_) => keys.extend([accept(row.enter), edit]),
+                        Choice::Saved(_) => {
+                            let remove = (BoxKey::Remove, "^D", "remove");
+                            keys.extend([accept(row.enter), edit, remove]);
+                        }
+                    }
+                }
+                if self.query.is_empty() {
+                    "back"
+                } else {
+                    "clear"
+                }
+            }
+            Stage::Form => {
+                let form = self.form.as_ref();
+                let label = match form.and_then(|form| form.edited.as_ref()) {
+                    None => "connect",
+                    // Only a new address needs a new connection.
+                    Some(_) => match (form, &shown.filled) {
+                        (Some(form), Some(Ok(filled))) if !form.moves(filled) => "save",
+                        _ => "save and connect",
+                    },
+                };
+                keys.extend([accept(label), (BoxKey::NextField, "tab", "next field")]);
+                "back"
+            }
+            Stage::Question { kind, .. } => {
+                match kind {
+                    QuestionKind::Trust => keys.push(accept("trust this machine")),
+                    QuestionKind::Secret => keys.push(accept("continue")),
+                    QuestionKind::Notice => {}
+                }
+                "cancel"
+            }
+            Stage::Missing { copied, .. } => {
+                let copy = if *copied { "copied" } else { "copy" };
+                keys.extend([accept("install it there"), (BoxKey::Copy, "c", copy)]);
+                "cancel"
+            }
+            Stage::Working(_) => "cancel",
+            Stage::Connecting(_) => "close",
+            Stage::Ready { .. } => {
+                keys.push(accept("start"));
+                "close"
+            }
+            Stage::ConfirmRemove(_) => {
+                keys.push(accept("remove"));
+                "back"
+            }
+            Stage::Failed { .. } => {
+                keys.push(accept("try again"));
+                if !matches!(self.job, Some(Job::Remove(_)) | None) {
+                    keys.push(edit);
+                }
+                "back"
+            }
+        };
+        keys.push((BoxKey::Back, "esc", back));
+        keys
     }
 
-    pub(super) fn cancel(&self) -> &'static str {
-        match self.stage {
-            Stage::Connecting(_) | Stage::Ready { .. } | Stage::Failed { .. } => " esc close ",
-            _ => " esc cancel ",
-        }
-    }
-
+    /// Whether a paste belongs to this screen.
     pub(super) fn takes_text(&self) -> bool {
+        matches!(self.stage, Stage::List | Stage::Form) || self.takes_secret()
+    }
+
+    pub(super) fn takes_secret(&self) -> bool {
         matches!(
             self.stage,
             Stage::Question {
@@ -139,18 +302,11 @@ impl MachineBox {
         )
     }
 
-    fn insert(&mut self, text: &str) {
-        if let Stage::Question {
-            kind: QuestionKind::Secret,
-            answer,
-            ..
-        } = &mut self.stage
-        {
-            // A copied password often ends in a line break.
-            for ch in text.chars().filter(|ch| !matches!(ch, '\r' | '\n')) {
-                answer.push(ch);
-            }
-        }
+    /// Says what a failed change left alone.
+    fn unchanged(&self) -> Option<String> {
+        let edited = self.form.as_ref()?.edited.as_ref()?;
+        let address = crate::remote::shown_target(&edited.target);
+        Some(format!("Nothing changed: {} still uses {address}.", edited.label))
     }
 }
 
@@ -172,26 +328,19 @@ impl ClientShellState {
     /// Rows for typed machines, which come first, and for known ones, which come last.
     pub(super) fn machine_rows(&self, palette: &CommandPalette) -> [Vec<PaletteRow>; 2] {
         let row = |command: MachineCommand, label: String| {
-            let (id, disabled) = match &command {
-                MachineCommand::Browse => ("add_machine", self.machines_unavailable()),
-                MachineCommand::Connect(_) => ("connect_machine", self.machines_unavailable()),
-                MachineCommand::SignIn(_) => ("sign_in_machine", self.machines_unavailable()),
-                MachineCommand::Remove(_) => ("remove_machine", self.machines_unavailable()),
-                MachineCommand::Go(_) => ("go_to_machine", None),
+            let (id, needs_list) = match &command {
+                MachineCommand::Browse => ("connect_to_remote", true),
+                MachineCommand::Connect(_) | MachineCommand::SetUp(_) => ("connect_machine", true),
+                MachineCommand::SignIn(_) => ("sign_in_machine", true),
+                MachineCommand::Go(_) => ("go_to_machine", false),
             };
             let mut row = self.machine_row(id, label, command);
-            row.disabled = disabled;
+            // A window opened with --remote does not keep the list.
+            row.disabled = (needs_list && self.machine_events.is_none())
+                .then_some("run apollo without --remote");
             row
         };
-        let saved = self
-            .endpoints
-            .iter()
-            .filter(|endpoint| !endpoint.endpoint_id.is_local())
-            .collect::<Vec<_>>();
-        let mut known = Vec::new();
-        if !palette.machines {
-            known.push(row(MachineCommand::Browse, "Add machine".into()));
-        }
+        let mut known = vec![row(MachineCommand::Browse, "Connect to remote".into())];
         if self.endpoints.len() > 1 {
             for endpoint in &self.endpoints {
                 let id = &endpoint.endpoint_id;
@@ -209,23 +358,16 @@ impl ClientShellState {
                     ));
                 }
             }
-            if !palette.machines {
-                for endpoint in &saved {
-                    known.push(row(
-                        MachineCommand::Remove(endpoint.endpoint_id.clone()),
-                        format!("remove machine {}", endpoint.label),
-                    ));
-                }
-            }
         }
         let query = palette.query.trim();
         let saved_as = |target: &str| {
-            saved.iter().find(|endpoint| {
+            self.endpoints.iter().find(|endpoint| {
                 self.machine_targets
                     .get(&endpoint.endpoint_id)
                     .is_some_and(|saved| crate::remote::same_machine(target, saved))
             })
         };
+        let shown = |target: &str| format!("connect to {}", crate::remote::shown_target(target));
         let mut typed = Vec::new();
         let mut typed_target = None;
         match crate::remote::typed_machine(query) {
@@ -256,7 +398,7 @@ impl ClientShellState {
                     }
                     None => typed.push(row(
                         MachineCommand::Connect(target.clone()),
-                        format!("connect to {target}"),
+                        shown(&target),
                     )),
                 }
                 typed_target = Some(target);
@@ -270,53 +412,25 @@ impl ClientShellState {
                 refused.disabled = refused.disabled.or(Some(reason));
                 typed.push(refused);
             }
-            TypedMachine::None if palette.machines && !query.is_empty() => {
-                // In the machine list, a bare name is a machine too.
-                if let TypedMachine::Target(target) =
-                    crate::remote::typed_machine(&format!("ssh {query}"))
-                {
-                    if saved_as(&target).is_none() && !self.ssh_hosts.contains(&target) {
-                        typed.push(row(
-                            MachineCommand::Connect(target.clone()),
-                            format!("connect to {target}"),
-                        ));
-                    }
-                }
-            }
             TypedMachine::None => {}
         }
-        if palette.machines || !query.is_empty() {
-            let limit = if palette.machines {
-                usize::MAX
-            } else {
-                MAX_HOST_ROWS
-            };
+        if !query.is_empty() {
             let words = query.to_lowercase();
             known.extend(
                 self.ssh_hosts
                     .iter()
                     .filter(|host| typed_target.as_ref() != Some(host) && saved_as(host).is_none())
-                    .filter(|host| {
+                    .map(|host| (host, shown(host)))
+                    .filter(|(_, label)| {
                         // The cap must count matching hosts only.
-                        let label = format!("machines connect to {}", host.to_lowercase());
+                        let label = format!("machines {}", label.to_lowercase());
                         words.split_whitespace().all(|word| label.contains(word))
                     })
-                    .take(limit)
-                    .map(|host| {
-                        row(
-                            MachineCommand::Connect(host.clone()),
-                            format!("connect to {host}"),
-                        )
-                    }),
+                    .take(MAX_HOST_ROWS)
+                    .map(|(host, label)| row(MachineCommand::SetUp(host.clone()), label)),
             );
         }
         [typed, known]
-    }
-
-    fn machines_unavailable(&self) -> Option<&'static str> {
-        self.machine_events
-            .is_none()
-            .then_some("run apollo without --remote")
     }
 
     pub(super) fn run_machine_command(
@@ -325,26 +439,117 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         match command {
-            MachineCommand::Browse => self.browse_machines(""),
-            MachineCommand::Connect(target) => self.start_machine_job(Job::Add(target)),
-            MachineCommand::SignIn(id) => self.start_machine_job(Job::SignIn(id)),
-            MachineCommand::Remove(id) => {
-                let name = self.endpoint_label(&id).to_owned();
-                self.open_machine_box(Job::Remove(id), name, Stage::ConfirmRemove, None);
+            MachineCommand::Browse => self.open_machine_box(""),
+            MachineCommand::Connect(target) => {
+                self.open_machine_box(&crate::remote::shown_target(&target));
+                self.start_machine_job(Job::Add {
+                    target,
+                    label: None,
+                });
+            }
+            MachineCommand::SetUp(target) => {
+                self.open_machine_box("");
+                self.open_machine_form(Form::new(&target, "", None));
+            }
+            MachineCommand::SignIn(id) => {
+                self.open_machine_box("");
+                self.start_machine_job(Job::SignIn(id));
             }
             MachineCommand::Go(id) => self.go_to_machine(id, outcome),
         }
         outcome.repaint = true;
     }
 
-    fn browse_machines(&mut self, query: &str) {
+    fn open_machine_box(&mut self, query: &str) {
         self.navigator_frame.reset_selection();
         self.load_ssh_hosts();
-        self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette {
-            machines: true,
-            query: TextEditor::new(query, false),
-            ..Default::default()
-        }));
+        self.overlay = Some(ClientShellOverlay::Machine(Box::new(MachineBox::new(query))));
+    }
+
+    fn open_box(&mut self) -> Option<&mut MachineBox> {
+        match self.overlay.as_mut() {
+            Some(ClientShellOverlay::Machine(view)) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub(super) fn shown_in_box(&self, view: &MachineBox) -> Shown {
+        let rows = match view.stage {
+            Stage::List => self.machine_list(view),
+            _ => Vec::new(),
+        };
+        let selected = selected_row(view, &rows);
+        let filled = match (&view.stage, &view.form) {
+            (Stage::Form, Some(form)) => Some(self.check_form(form)),
+            _ => None,
+        };
+        Shown {
+            rows,
+            selected,
+            filled,
+        }
+    }
+
+    /// Checks the fields, and that no other machine is the same.
+    fn check_form(&self, form: &Form) -> Result<Filled, Mistake> {
+        let filled = form.filled()?;
+        let own = form.edited.as_ref().map(|edited| &edited.id);
+        let session = own.map_or(crate::session::DEFAULT_SESSION_NAME, |id| {
+            self.machine_session(id)
+        });
+        for endpoint in &self.endpoints {
+            let id = &endpoint.endpoint_id;
+            if Some(id) == own {
+                continue;
+            }
+            if filled.label.as_deref() == Some(endpoint.label.as_str()) {
+                return Err((super::machine_form::NAME, "This name is taken"));
+            }
+            let same = |saved: &String| crate::remote::same_target(saved, &filled.target);
+            if self.machine_targets.get(id).is_some_and(same) && self.machine_session(id) == session
+            {
+                return Err((HOST, "Already in your list"));
+            }
+        }
+        Ok(filled)
+    }
+
+    fn machine_session(&self, id: &ClientEndpointId) -> &str {
+        self.endpoints
+            .iter()
+            .find(|endpoint| &endpoint.endpoint_id == id)
+            .and_then(|endpoint| endpoint.session.as_deref())
+            .unwrap_or(crate::session::DEFAULT_SESSION_NAME)
+    }
+
+    fn open_machine_form(&mut self, form: Form) {
+        if let Some(view) = self.open_box() {
+            view.form = Some(form);
+            view.show(Stage::Form);
+        }
+        self.load_form_defaults();
+    }
+
+    fn edit_form(&self, id: &ClientEndpointId) -> Form {
+        let target = self.machine_targets.get(id).cloned().unwrap_or_default();
+        let label = self.endpoint_label(id).to_owned();
+        let edited = Edited {
+            id: id.clone(),
+            target: target.clone(),
+            label: label.clone(),
+        };
+        Form::new(&target, &label, Some(edited))
+    }
+
+    /// Looks up what SSH would use, so the form can show it.
+    fn load_form_defaults(&self) {
+        if let (Some(ClientShellOverlay::Machine(view)), Some(events)) =
+            (&self.overlay, &self.machine_events)
+        {
+            if let Some(host) = view.form.as_ref().and_then(Form::wants_defaults) {
+                lane::load_defaults(host, events);
+            }
+        }
     }
 
     fn go_to_machine(&mut self, id: ClientEndpointId, outcome: &mut ClientShellInput) {
@@ -357,59 +562,94 @@ impl ClientShellState {
         });
     }
 
-    fn open_machine_box(&mut self, job: Job, name: String, stage: Stage, setup: Option<Setup>) {
-        self.overlay = Some(ClientShellOverlay::Machine(Box::new(MachineBox {
-            id: self.next_machine_box,
-            job,
-            name,
-            stage,
-            since: Instant::now(),
-            setup,
-        })));
-    }
-
     fn start_machine_job(&mut self, job: Job) {
+        let Some(events) = self.machine_events.clone() else {
+            return;
+        };
+        let machine = match &job {
+            Job::Add { .. } => None,
+            Job::SignIn(id)
+            | Job::Edit { id, .. }
+            | Job::Rename(id, _)
+            | Job::TurnOn(id)
+            | Job::Remove(id) => Some(id),
+        };
+        let profile = match machine {
+            Some(ClientEndpointId::Ssh(profile)) => profile.as_str(),
+            Some(ClientEndpointId::Local) => return,
+            None => "",
+        };
+        let name = match (&job, machine) {
+            (Job::Add { target, label }, _) => label
+                .clone()
+                .unwrap_or_else(|| crate::remote::shown_text(&crate::remote::shown_target(target))),
+            (_, Some(id)) => self.endpoint_label(id).to_owned(),
+            _ => String::new(),
+        };
         self.next_machine_box += 1;
-        let (name, arguments) = match &job {
-            Job::Add(target) => (
-                crate::remote::shown_text(target),
-                vec!["add", target.as_str()],
-            ),
-            Job::SignIn(id) => {
-                let ClientEndpointId::Ssh(profile) = id else {
-                    return;
-                };
-                (
-                    self.endpoint_label(id).to_owned(),
-                    vec!["reconnect", profile.as_str()],
-                )
+        let id = self.next_machine_box;
+        // These only change the list; the others connect.
+        let quick = match &job {
+            Job::Remove(_) => Some((vec!["remove", profile], "Removing…")),
+            Job::Rename(_, label) => {
+                Some((vec!["rename", profile, "--label", label], "Saving…"))
             }
-            Job::Remove(id) => {
-                let (ClientEndpointId::Ssh(profile), Some(events)) = (id, &self.machine_events)
-                else {
-                    return;
-                };
-                lane::remove(self.next_machine_box, profile.as_str(), events);
-                let name = self.endpoint_label(id).to_owned();
-                self.open_machine_box(job, name, Stage::Working("Removing…"), None);
-                return;
+            Job::TurnOn(_) => Some((vec!["enable", profile], "Turning it on…")),
+            _ => None,
+        };
+        let (stage, setup, progress) = if let Some((arguments, text)) = quick {
+            lane::change(id, &arguments, &events);
+            (Stage::Working(text), None, None)
+        } else {
+            let (arguments, target) = match &job {
+                Job::Add { target, label } => {
+                    let mut arguments = vec!["add", target.as_str()];
+                    if let Some(label) = label {
+                        arguments.extend(["--label", label]);
+                    }
+                    (arguments, Some(target))
+                }
+                Job::Edit { target, label, .. } => {
+                    let arguments = vec!["edit", profile, "--target", target, "--label", label];
+                    (arguments, Some(target))
+                }
+                _ => (
+                    vec!["reconnect", profile],
+                    machine.and_then(|id| self.machine_targets.get(id)),
+                ),
+            };
+            let user = target
+                .and_then(|target| crate::remote::Address::parse(target).ok())
+                .and_then(|address| address.user);
+            match Setup::start(id, &arguments, &events) {
+                Ok(setup) => {
+                    let progress = Progress {
+                        at: Step::SignIn,
+                        user,
+                        trusted: false,
+                        installs: false,
+                    };
+                    (Stage::Working(""), Some(setup), Some(progress))
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    (Stage::Failed { message, hint: None }, None, None)
+                }
             }
         };
-        let started = match &self.machine_events {
-            Some(events) => Setup::start(self.next_machine_box, &arguments, events),
-            None => Err(std::io::Error::other("this window cannot add machines")),
+        let Some(view) = self.open_box() else {
+            return;
         };
-        let (stage, setup) = match started {
-            Ok(setup) => (Stage::Working("Signing in…"), Some(setup)),
-            Err(error) => (
-                Stage::Failed {
-                    message: error.to_string(),
-                    hint: None,
-                },
-                None,
-            ),
-        };
-        self.open_machine_box(job, name, stage, setup);
+        view.id = id;
+        view.job = Some(job);
+        view.name = name;
+        view.setup = setup;
+        view.progress = progress.map(|mut progress| {
+            let defaults = view.form.as_ref().and_then(Form::defaults);
+            progress.user = progress.user.or_else(|| Some(defaults?.user.clone()));
+            progress
+        });
+        view.show(stage);
     }
 
     /// Returns whether the screen changed.
@@ -418,69 +658,143 @@ impl ClientShellState {
             MachineEvent::Hosts(hosts) => {
                 let changed = self.ssh_hosts != hosts;
                 self.ssh_hosts = hosts;
-                changed && matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_)))
+                changed
+                    && matches!(
+                        self.overlay,
+                        Some(ClientShellOverlay::CommandPalette(_) | ClientShellOverlay::Machine(_))
+                    )
             }
+            MachineEvent::Defaults(defaults) => self
+                .open_box()
+                .and_then(|view| view.form.as_mut())
+                .is_some_and(|form| form.set_defaults(defaults)),
             MachineEvent::LaunchFailed(message) => self.push_endpoint_notice(
                 ClientEndpointNoticeKind::Rejected,
                 message.clone(),
                 "Agent not started",
                 message,
             ),
-            MachineEvent::Removed(id, result) => {
-                let Some(view) = self.machine_box(id) else {
-                    return false;
-                };
-                match result {
-                    Ok(()) => self.overlay = None,
-                    Err(message) => view.show(Stage::Failed {
-                        message: crate::remote::shown_text(&message),
-                        hint: None,
-                    }),
-                }
-                true
-            }
+            MachineEvent::Changed(id, result) => self.finish_machine_change(id, result),
             MachineEvent::Step(id, step) => self.receive_setup_step(id, step),
         }
     }
 
-    fn machine_box(&mut self, id: u64) -> Option<&mut MachineBox> {
-        match self.overlay.as_mut() {
-            Some(ClientShellOverlay::Machine(view)) if view.id == id => Some(view),
-            _ => None,
+    fn working_box(&mut self, id: u64) -> Option<&mut MachineBox> {
+        self.open_box().filter(|view| view.id == id)
+    }
+
+    fn finish_machine_change(&mut self, id: u64, result: Result<(), String>) -> bool {
+        let Some(view) = self.working_box(id) else {
+            return false;
+        };
+        if let Err(message) = result {
+            let message = crate::remote::shown_text(&message);
+            view.show(Stage::Failed {
+                message,
+                hint: None,
+            });
+            return true;
         }
+        view.form = None;
+        match view.job.take() {
+            Some(Job::TurnOn(machine)) => {
+                view.job = Some(Job::SignIn(machine.clone()));
+                view.show(Stage::Connecting(machine));
+            }
+            // The saved list is read again within a second; the box does not wait.
+            Some(Job::Remove(machine)) => {
+                view.chosen = None;
+                view.show(Stage::List);
+                self.machine_targets.remove(&machine);
+            }
+            Some(Job::Rename(machine, label)) => {
+                view.chosen = Some(Choice::Saved(machine.clone()));
+                view.show(Stage::List);
+                let endpoint = self
+                    .endpoints
+                    .iter_mut()
+                    .find(|endpoint| endpoint.endpoint_id == machine);
+                if let Some(endpoint) = endpoint {
+                    endpoint.label = label;
+                }
+            }
+            _ => view.show(Stage::List),
+        }
+        true
     }
 
     fn receive_setup_step(&mut self, id: u64, step: SetupStep) -> bool {
-        let Some(view) = self.machine_box(id) else {
+        let Some(view) = self.working_box(id) else {
             return false;
         };
+        let mut progress = view.progress.take();
+        let mut reach = |at: Step| {
+            if let Some(progress) = &mut progress {
+                progress.trusted |= at == Step::Trust;
+                progress.installs |= at == Step::Install;
+                // After the installation Apollo is looked for once more.
+                if !(at == Step::Find && progress.at == Step::Install) {
+                    progress.at = at;
+                }
+            }
+        };
         let stage = match step {
-            SetupStep::SigningIn => Stage::Working("Signing in…"),
-            SetupStep::Checking => Stage::Working("Looking for Apollo…"),
-            SetupStep::Installing => Stage::Working("Installing Apollo…"),
-            SetupStep::Starting => Stage::Working("Starting Apollo…"),
-            SetupStep::Question { kind, text, again } => Stage::Question {
-                kind,
-                // Cleaned by the setup too; the screen does not rely on it.
-                text: crate::remote::shown_text(&text),
-                again,
-                answer: Secret::default(),
-            },
-            SetupStep::Missing { command } => Stage::Missing {
-                command,
-                copied: false,
-            },
+            SetupStep::SigningIn => {
+                reach(Step::SignIn);
+                Stage::Working("")
+            }
+            SetupStep::Checking => {
+                reach(Step::Find);
+                Stage::Working("")
+            }
+            SetupStep::Installing => {
+                reach(Step::Install);
+                Stage::Working("")
+            }
+            SetupStep::Starting => {
+                reach(Step::Start);
+                Stage::Working("")
+            }
+            SetupStep::Question { kind, text, again } => {
+                reach(if kind == QuestionKind::Trust {
+                    Step::Trust
+                } else {
+                    Step::SignIn
+                });
+                Stage::Question {
+                    kind,
+                    // Cleaned by the setup too; the screen does not rely on it.
+                    text: crate::remote::shown_text(&text),
+                    again,
+                    answer: Secret::default(),
+                }
+            }
+            SetupStep::Missing { command } => {
+                reach(Step::Install);
+                Stage::Missing {
+                    command,
+                    copied: false,
+                }
+            }
             SetupStep::Ready => {
+                reach(Step::Connect);
                 if let Some(setup) = view.setup.as_mut() {
                     setup.send(SetupInput::Save);
                 }
-                Stage::Working("Saving…")
+                Stage::Working("")
             }
             SetupStep::Failed { message, hint } => {
                 view.setup = None;
+                let left = view.unchanged();
+                let hint = match (hint, left) {
+                    (Some(hint), Some(left)) => Some(format!("{hint}\n{left}")),
+                    (hint, left) => hint.or(left),
+                };
                 Stage::Failed { message, hint }
             }
             SetupStep::Saved { id, label } => {
+                reach(Step::Connect);
+                view.progress = progress;
                 view.setup = None;
                 let Ok(profile) = crate::client::endpoint::ProfileId::parse(id) else {
                     return false;
@@ -492,6 +806,7 @@ impl ClientShellState {
                 return true;
             }
         };
+        view.progress = progress;
         view.show(stage);
         true
     }
@@ -506,14 +821,20 @@ impl ClientShellState {
             return (false, None);
         };
         let machine = machine.clone();
-        let add = matches!(view.job, Job::Add(_));
+        if let Some(Job::Edit { target, .. }) = &view.job {
+            // Until the saved list is read again, this is still the old connection.
+            if self.machine_targets.get(&machine) != Some(target) {
+                return (false, None);
+            }
+        }
+        let add = matches!(view.job, Some(Job::Add { .. }));
         if self.endpoint_is_online(&machine) {
             if !add {
                 self.overlay = None;
-                let back = (machine != self.active_endpoint_id).then_some(machine);
-                return (true, back);
+                let there = (machine != self.active_endpoint_id).then_some(machine);
+                return (true, there);
             }
-            if let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_mut() {
+            if let Some(view) = self.open_box() {
                 view.show(Stage::Ready {
                     machine,
                     selected: 0,
@@ -525,7 +846,7 @@ impl ClientShellState {
             return (false, None);
         }
         let hint = self.machine_diagnostics.message(&machine);
-        if let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_mut() {
+        if let Some(view) = self.open_box() {
             let message = format!("{} is saved, but it did not connect.", view.name);
             view.show(Stage::Failed { message, hint });
         }
@@ -533,10 +854,36 @@ impl ClientShellState {
     }
 
     pub(super) fn insert_machine_text(&mut self, text: &str) -> bool {
-        let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_mut() else {
+        let Some(view) = self.open_box() else {
             return false;
         };
-        view.insert(text);
+        match &mut view.stage {
+            Stage::Question {
+                kind: QuestionKind::Secret,
+                answer,
+                ..
+            } => {
+                // A copied password often ends in a line break.
+                for ch in text.chars().filter(|ch| !matches!(ch, '\r' | '\n')) {
+                    answer.push(ch);
+                }
+            }
+            Stage::List => {
+                view.query.insert(text);
+                view.chosen = None;
+            }
+            Stage::Form => {
+                if let Some(form) = &mut view.form {
+                    form.fields[form.on].insert(text);
+                    let pasted = text.trim().len() > 1 && text.contains([' ', '@', ':']);
+                    if form.on == HOST && pasted {
+                        form.spread_host();
+                        self.load_form_defaults();
+                    }
+                }
+            }
+            _ => {}
+        }
         true
     }
 
@@ -545,22 +892,53 @@ impl ClientShellState {
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) {
-        let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_mut() else {
+        outcome.repaint = true;
+        let Some(view) = self.open_box() else {
             return;
         };
-        outcome.repaint = true;
-        match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => {
-                self.overlay = None;
-                return;
-            }
-            (KeyCode::Enter, KeyModifiers::NONE) => {
-                self.accept_machine_box(outcome);
-                return;
-            }
-            _ => {}
+        let control = key.modifiers == KeyModifiers::CONTROL;
+        let pressed = match (key.code, &view.stage) {
+            (KeyCode::Esc, _) => Some(BoxKey::Back),
+            (KeyCode::Enter, _) if key.modifiers.is_empty() => Some(BoxKey::Accept),
+            (KeyCode::Tab, Stage::List | Stage::Failed { .. }) => Some(BoxKey::Edit),
+            (KeyCode::Char('d'), Stage::List) if control => Some(BoxKey::Remove),
+            (KeyCode::Char('c'), Stage::Missing { .. }) => Some(BoxKey::Copy),
+            _ => None,
+        };
+        if let Some(pressed) = pressed {
+            return self.press_box_key(pressed, outcome);
         }
+        let step = match key.code {
+            KeyCode::Up | KeyCode::BackTab => -1,
+            KeyCode::Tab if key.modifiers.contains(KeyModifiers::SHIFT) => -1,
+            KeyCode::Down | KeyCode::Tab => 1,
+            KeyCode::Char('p') if control => -1,
+            KeyCode::Char('n') if control => 1,
+            KeyCode::PageUp => -8,
+            KeyCode::PageDown => 8,
+            _ => 0,
+        };
         match &mut view.stage {
+            Stage::List if step != 0 => self.move_in_box(step),
+            Stage::List => {
+                if view.query.handle_key(key) == Some(true) {
+                    view.chosen = None;
+                }
+            }
+            Stage::Form if step.abs() == 1 => self.leave_field(None, step < 0),
+            Stage::Form => {
+                if let Some(form) = &mut view.form {
+                    form.fields[form.on].handle_key(key);
+                }
+            }
+            Stage::Ready { .. } => {
+                let step = match key.code {
+                    KeyCode::Char('k') => -1,
+                    KeyCode::Char('j') => 1,
+                    _ => step,
+                };
+                self.move_in_box(step);
+            }
             Stage::Question {
                 kind: QuestionKind::Secret,
                 answer,
@@ -581,48 +959,155 @@ impl ClientShellState {
                     }
                 }
             },
-            Stage::Missing { .. } if key.code == KeyCode::Char('c') => {
-                self.machine_box_secondary(outcome);
-            }
-            Stage::Failed { .. } if key.code == KeyCode::Char('e') => {
-                self.machine_box_secondary(outcome);
-            }
-            Stage::Ready { selected, .. } => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => {
-                    *selected = (*selected + 1).min(LAUNCHES.len() - 1);
-                }
-                _ => {}
-            },
             _ => {}
         }
     }
 
-    fn machine_box_secondary(&mut self, outcome: &mut ClientShellInput) {
-        let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_mut() else {
+    fn move_in_box(&mut self, step: isize) {
+        let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_ref() else {
             return;
         };
-        match (&view.job, &mut view.stage) {
-            (_, Stage::Missing { command, copied }) => {
-                *copied = true;
-                outcome.actions.push(ClientShellAction::ClipboardWrite(
-                    command.clone().into_bytes(),
-                ));
+        let shown = self.shown_in_box(view);
+        let Some(view) = self.open_box() else {
+            return;
+        };
+        match &mut view.stage {
+            Stage::List => {
+                let last = shown.rows.len().saturating_sub(1);
+                let next = shown.selected.saturating_add_signed(step).min(last);
+                view.chosen = shown.rows.get(next).map(|row| row.choice.clone());
             }
-            (Job::Add(target), Stage::Failed { .. }) => {
-                let target = target.clone();
-                self.browse_machines(&target);
+            Stage::Ready { selected, .. } => {
+                *selected = selected.saturating_add_signed(step).min(LAUNCHES.len() - 1);
             }
             _ => {}
+        }
+    }
+
+    /// Goes to `field`, or to the next or last one.
+    fn leave_field(&mut self, field: Option<usize>, back: bool) {
+        if let Some(form) = self.open_box().and_then(|view| view.form.as_mut()) {
+            if form.on == HOST {
+                form.spread_host();
+            }
+            match field {
+                Some(field) => form.on = field,
+                None => form.step(back),
+            }
+        }
+        self.load_form_defaults();
+    }
+
+    fn press_box_key(&mut self, key: BoxKey, outcome: &mut ClientShellInput) {
+        match key {
+            BoxKey::Accept => self.accept_machine_box(outcome),
+            BoxKey::Edit => self.edit_in_box(),
+            BoxKey::NextField => self.leave_field(None, false),
+            BoxKey::Back => self.leave_box_screen(outcome),
+            BoxKey::Remove => {
+                if let Some(Choice::Saved(id)) = self.selected_choice() {
+                    let name = self.endpoint_label(&id).to_owned();
+                    if let Some(view) = self.open_box() {
+                        view.name = name;
+                        view.show(Stage::ConfirmRemove(id));
+                    }
+                }
+            }
+            BoxKey::Copy => {
+                if let Some(Stage::Missing { command, copied }) =
+                    self.open_box().map(|view| &mut view.stage)
+                {
+                    *copied = true;
+                    outcome.actions.push(ClientShellAction::ClipboardWrite(
+                        command.clone().into_bytes(),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn selected_choice(&self) -> Option<Choice> {
+        let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_ref() else {
+            return None;
+        };
+        let mut shown = self.shown_in_box(view);
+        (shown.selected < shown.rows.len()).then(|| shown.rows.swap_remove(shown.selected).choice)
+    }
+
+    /// Opens the form for the selected row, or for what just failed.
+    fn edit_in_box(&mut self) {
+        let Some(view) = self.open_box() else {
+            return;
+        };
+        let form = match &view.stage {
+            Stage::Failed { .. } => {
+                if view.form.is_some() {
+                    return view.show(Stage::Form);
+                }
+                match view.job.clone() {
+                    Some(Job::Add { target, label }) => {
+                        Form::new(&target, &label.unwrap_or_default(), None)
+                    }
+                    Some(Job::SignIn(id) | Job::TurnOn(id) | Job::Edit { id, .. }) => {
+                        self.edit_form(&id)
+                    }
+                    _ => return,
+                }
+            }
+            Stage::List => match self.selected_choice() {
+                Some(Choice::Add) => Form::default(),
+                Some(Choice::Typed(target) | Choice::Host(target)) => Form::new(&target, "", None),
+                Some(Choice::Saved(id)) => self.edit_form(&id),
+                Some(Choice::Refused) | None => return,
+            },
+            _ => return,
+        };
+        self.open_machine_form(form);
+    }
+
+    /// One level back: a setup stops, the form goes to the list, and the list to
+    /// the command palette.
+    fn leave_box_screen(&mut self, outcome: &mut ClientShellInput) {
+        self.next_machine_box += 1;
+        let id = self.next_machine_box;
+        let Some(view) = self.open_box() else {
+            return;
+        };
+        // What still arrives for the old job is ignored from here on.
+        view.id = id;
+        match view.stage {
+            Stage::List if view.query.is_empty() => {
+                self.run_apollo_command(crate::input::ApolloCommand::Palette, outcome);
+            }
+            Stage::List => {
+                view.query.clear();
+                view.chosen = None;
+            }
+            Stage::Connecting(_) | Stage::Ready { .. } => self.overlay = None,
+            Stage::Form => {
+                view.form = None;
+                view.show(Stage::List);
+            }
+            _ => {
+                view.setup = None;
+                view.progress = None;
+                view.show(if view.form.is_some() {
+                    Stage::Form
+                } else {
+                    Stage::List
+                });
+            }
         }
     }
 
     fn accept_machine_box(&mut self, outcome: &mut ClientShellInput) {
-        let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_mut() else {
+        let Some(view) = self.open_box() else {
             return;
         };
         let early = view.since.elapsed() < CONFIRM_DELAY;
         match &mut view.stage {
+            Stage::List => self.accept_machine_row(outcome),
+            Stage::Form => self.accept_machine_form(),
             Stage::Question { kind, answer, .. } => {
                 let input = match kind {
                     QuestionKind::Trust if !early => Secret::from_text("yes"),
@@ -632,21 +1117,25 @@ impl ClientShellState {
                 if let Some(setup) = view.setup.as_mut() {
                     setup.send(SetupInput::Answer(input));
                 }
-                view.show(Stage::Working("Signing in…"));
+                if let Some(progress) = &mut view.progress {
+                    progress.at = Step::SignIn;
+                }
+                view.show(Stage::Working(""));
             }
             Stage::Missing { .. } if !early => {
                 if let Some(setup) = view.setup.as_mut() {
                     setup.send(SetupInput::Install);
                 }
-                view.show(Stage::Working("Installing Apollo…"));
+                view.show(Stage::Working(""));
             }
-            Stage::ConfirmRemove if !early => {
-                let job = view.job.clone();
+            Stage::ConfirmRemove(id) if !early => {
+                let job = Job::Remove(id.clone());
                 self.start_machine_job(job);
             }
             Stage::Failed { .. } => {
-                let job = view.job.clone();
-                self.start_machine_job(job);
+                if let Some(job) = view.job.clone() {
+                    self.start_machine_job(job);
+                }
             }
             Stage::Ready { machine, selected } => {
                 let (machine, kind) = (machine.clone(), LAUNCHES[*selected].1);
@@ -660,6 +1149,86 @@ impl ClientShellState {
                 self.go_to_machine(machine, outcome);
             }
             _ => {}
+        }
+    }
+
+    fn accept_machine_row(&mut self, outcome: &mut ClientShellInput) {
+        let id = match self.selected_choice() {
+            Some(Choice::Typed(target)) => {
+                return self.start_machine_job(Job::Add {
+                    target,
+                    label: None,
+                });
+            }
+            Some(Choice::Saved(id)) => id,
+            _ => return self.edit_in_box(),
+        };
+        match self.endpoint_status(&id) {
+            Some(ClientEndpointStatus::Attention) => self.start_machine_job(Job::SignIn(id)),
+            Some(ClientEndpointStatus::Disabled) => self.start_machine_job(Job::TurnOn(id)),
+            _ if self.endpoint_is_online(&id) => {
+                self.overlay = None;
+                if id != self.active_endpoint_id {
+                    self.go_to_machine(id, outcome);
+                }
+            }
+            _ => {
+                // It is on its way; go there when it is up.
+                let name = self.endpoint_label(&id).to_owned();
+                if let Some(view) = self.open_box() {
+                    view.name = name;
+                    view.progress = None;
+                    view.job = Some(Job::SignIn(id.clone()));
+                    view.show(Stage::Connecting(id));
+                }
+            }
+        }
+    }
+
+    fn accept_machine_form(&mut self) {
+        if let Some(form) = self.open_box().and_then(|view| view.form.as_mut()) {
+            form.spread_host();
+        }
+        let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_ref() else {
+            return;
+        };
+        let Some(form) = &view.form else {
+            return;
+        };
+        let checked = self.check_form(form).map(|filled| {
+            let moves = form.moves(&filled);
+            let label = filled.label.clone();
+            match &form.edited {
+                None => Some(Job::Add {
+                    target: filled.target,
+                    label,
+                }),
+                Some(edited) if moves => Some(Job::Edit {
+                    id: edited.id.clone(),
+                    target: filled.target,
+                    label: label.unwrap_or_else(|| edited.label.clone()),
+                }),
+                Some(edited) => label
+                    .filter(|label| label != &edited.label)
+                    .map(|label| Job::Rename(edited.id.clone(), label)),
+            }
+        });
+        let Some(view) = self.open_box() else {
+            return;
+        };
+        match checked {
+            Ok(Some(job)) => self.start_machine_job(job),
+            // Nothing was changed.
+            Ok(None) => {
+                view.form = None;
+                view.show(Stage::List);
+            }
+            Err((field, _)) => {
+                if let Some(form) = &mut view.form {
+                    form.on = field;
+                    form.tried = true;
+                }
+            }
         }
     }
 
@@ -691,29 +1260,41 @@ impl ClientShellState {
         mouse: MouseEvent,
         outcome: &mut ClientShellInput,
     ) {
-        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
-            return;
-        }
-        let point = (mouse.column, mouse.row);
-        outcome.repaint = true;
-        if contains(self.hits.overlay_cancel, point) {
-            self.overlay = None;
-        } else if contains(self.hits.overlay_clear, point) {
-            self.machine_box_secondary(outcome);
-        } else if contains(self.hits.overlay_primary, point) {
-            self.accept_machine_box(outcome);
-        } else if let Some(&(_, index)) = self
-            .hits
-            .worktree_rows
-            .iter()
-            .find(|(rect, _)| contains(*rect, point))
-        {
-            if let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_mut() {
-                if let Stage::Ready { selected, .. } = &mut view.stage {
-                    *selected = index;
-                    self.accept_machine_box(outcome);
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.move_in_box(-1),
+            MouseEventKind::ScrollDown => self.move_in_box(1),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let point = (mouse.column, mouse.row);
+                let hit = self
+                    .hits
+                    .machine_box
+                    .iter()
+                    .find(|(rect, _)| contains(*rect, point))
+                    .map(|(_, hit)| hit.clone());
+                match hit {
+                    Some(BoxHit::Key(key)) => self.press_box_key(key, outcome),
+                    // The first click selects, so the keys below fit the row.
+                    Some(BoxHit::Row(choice)) => {
+                        if self.selected_choice().as_ref() == Some(&choice) {
+                            self.accept_machine_box(outcome);
+                        } else if let Some(view) = self.open_box() {
+                            view.chosen = Some(choice);
+                        }
+                    }
+                    Some(BoxHit::Field(field)) => self.leave_field(Some(field), false),
+                    Some(BoxHit::Launch(index)) => {
+                        if let Some(Stage::Ready { selected, .. }) =
+                            self.open_box().map(|view| &mut view.stage)
+                        {
+                            *selected = index;
+                            self.accept_machine_box(outcome);
+                        }
+                    }
+                    None => {}
                 }
             }
+            _ => return,
         }
+        outcome.repaint = true;
     }
 }

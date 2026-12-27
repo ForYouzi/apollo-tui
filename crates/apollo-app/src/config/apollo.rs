@@ -134,7 +134,8 @@ impl Default for ApolloUiConfig {
             tab_label: apollo.then(|| " {icon} {name}{zoom} ".into()),
             tab_zoom_text: " ZOOM".to_string(),
             tab_caps: apollo.then(|| ["".into(), "".into()]),
-            tab_separator: " ".to_string(),
+            // The slanted caps already keep tabs apart.
+            tab_separator: if apollo { "" } else { " " }.to_string(),
             tab_bar_new_tab_button: !apollo,
             tab_icons: default_tab_icons(),
             tab_style: ApolloTabStyles::default(),
@@ -344,13 +345,14 @@ impl Default for ApolloTabStyles {
                     bold: Some(true),
                 },
                 inactive: ApolloTabStyle {
-                    fg: Some("#928374".into()),
-                    bg: Some("#141617".into()),
+                    fg: Some("#d5c4a1".into()),
+                    bg: Some("#504945".into()),
                     bold: None,
                 },
                 activity: ApolloTabStyle {
-                    fg: Some("#fb4934".into()),
-                    bg: Some("#141617".into()),
+                    // Lighter than the theme's red, to stay readable on this fill.
+                    fg: Some("#ffa598".into()),
+                    bg: Some("#504945".into()),
                     bold: Some(true),
                 },
                 bell: ApolloTabStyle {

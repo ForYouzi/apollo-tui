@@ -324,8 +324,8 @@ fn control_mode_turns_the_hostname_red_and_the_tabs_follow_its_width() {
     let first_tab = |state: &ClientShellState| state.hits.tabs[0].0.x;
     let pill = |state: &ClientShellState, text: &str| {
         let caps = state.config.tab_look.cap_widths();
-        // One space of padding on each side, then one cell before the tabs.
-        caps.0 + caps.1 + text.chars().count() as u16 + 3
+        // One space of padding on each side; the first tab follows directly.
+        caps.0 + caps.1 + text.chars().count() as u16 + 2
     };
     let host = state.active_session().to_owned();
     assert_eq!(first_tab(&state), pill(&state, &host), "no gap");

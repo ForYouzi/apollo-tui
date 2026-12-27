@@ -45,7 +45,7 @@ If the hostname is not on the tab bar, free space there shows `Control Mode`. Wh
 
 Press `prefix+p` to search by command, group, or shortcut. Words can be in any order; case does not matter. Select with `Up` / `Down` or `Ctrl+p` / `Ctrl+n`, then press `Enter` or click the displayed row. `Esc` clears the query first and closes the palette when the query is empty. Actions use the usual prompts and confirmations. Recent commands belong to the endpoint and its current server boot.
 
-Type an address such as `you@devbox`, or choose `Add machine`, to [add another machine](Remote#add-a-machine).
+Choose `Connect to remote` to [add another machine](Remote#add-a-machine), or to [go to, edit or remove a saved one](Remote#manage-machines). You can also type an address such as `you@devbox`.
 
 With the default tab bindings, Apollo uses `prefix+Left` for the previous tab and `prefix+Right` or `prefix+n` for the next. Explicit remaps, disabled tab bindings, and occupied arrow shortcuts take precedence. Set `command_palette_key` in `[apollo.ui]` to move or disable the palette.
 

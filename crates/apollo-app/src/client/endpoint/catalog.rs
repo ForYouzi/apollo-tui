@@ -193,6 +193,35 @@ impl EndpointCatalog {
         Ok(true)
     }
 
+    /// Points a saved machine at another address, and names it. The person asked
+    /// to connect there, so the machine is on again.
+    pub(crate) fn edit_ssh(
+        &mut self,
+        id: &ProfileId,
+        target: &str,
+        label: Option<String>,
+    ) -> Result<bool, String> {
+        let Some(index) = self.ssh.iter().position(|profile| &profile.id == id) else {
+            return Ok(false);
+        };
+        let mut edited = self.ssh[index].clone();
+        edited.target = target.to_owned();
+        edited.enabled = true;
+        if let Some(label) = label {
+            edited.label = label;
+        }
+        edited.validate()?;
+        if let Some(other) = self.ssh.iter().find(|other| {
+            &other.id != id
+                && other.session == edited.session
+                && crate::remote::same_target(&other.target, target)
+        }) {
+            return Err(format!("this address is already saved as '{}'", other.label));
+        }
+        self.ssh[index] = edited;
+        Ok(true)
+    }
+
     pub(crate) fn remove_ssh(&mut self, id: &ProfileId) -> bool {
         let previous_len = self.ssh.len();
         self.ssh.retain(|profile| &profile.id != id);
