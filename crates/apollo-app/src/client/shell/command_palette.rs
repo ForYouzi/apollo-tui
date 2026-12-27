@@ -30,7 +30,8 @@ enum PaletteAction {
     TabDetachClose,
     About,
     Apollo(ApolloCommand),
-    Machine(super::machine_box::MachineCommand),
+    /// The list of machines, with this search.
+    Remote(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -194,30 +195,8 @@ impl ClientShellState {
         }));
     }
 
-    /// The machine a `go to` or `sign in to` row leads to.
-    pub(super) fn machine_destination(row: &PaletteRow) -> Option<&ClientEndpointId> {
-        use super::machine_box::MachineCommand;
-        match &row.action {
-            PaletteAction::Machine(MachineCommand::Go(id) | MachineCommand::SignIn(id)) => Some(id),
-            _ => None,
-        }
-    }
-
-    pub(super) fn machine_row(
-        &self,
-        id: &'static str,
-        label: String,
-        command: super::machine_box::MachineCommand,
-    ) -> PaletteRow {
-        let action = PaletteAction::Machine(command);
-        let mut row = self.catalog_row(id, "Machines", label, String::new(), action);
-        // It works on a machine, not on what is focused in the active one.
-        (row.workspace, row.tab, row.pane, row.stamp) = (None, None, None, None);
-        row
-    }
-
     pub(super) fn palette_target_current(&self, row: &PaletteRow) -> bool {
-        if matches!(row.action, PaletteAction::Machine(_)) {
+        if matches!(row.action, PaletteAction::Remote(_)) {
             return true;
         }
         if row.stamp.is_none() || self.palette_stamp(&row.endpoint) != row.stamp {
@@ -384,8 +363,9 @@ impl ClientShellState {
                     self.clear_workspace_pin();
                 }
             }
-            PaletteAction::Machine(command) => {
-                self.run_machine_command(command.clone(), outcome);
+            PaletteAction::Remote(search) => {
+                self.open_machine_box(search);
+                outcome.repaint = true;
                 return;
             }
             PaletteAction::About => self.open_about(),

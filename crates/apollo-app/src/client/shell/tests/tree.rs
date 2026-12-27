@@ -1719,7 +1719,7 @@ fn tree_tiny_rows_keep_the_marker_gutter_and_clip_wide_names_before_the_badge() 
             assert_eq!(buf[(r.x + 1, r.y)].symbol(), ">", "width={width}");
         }
         if r.width >= 3 {
-            assert_eq!(buf[(r.x + 2, r.y)].symbol(), "┃", "item scope indicator at col 2");
+            assert_eq!(buf[(r.x + 2, r.y)].symbol(), "│", "item scope indicator at col 2");
             assert!(
                 !s.tree.rows[1].focused,
                 "ambiguous focus flags must not invent input focus"

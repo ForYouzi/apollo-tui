@@ -416,8 +416,19 @@ impl ClientShellState {
             };
             rows.push(row);
         }
-        let [typed, known] = self.machine_rows(palette);
-        rows.extend(known);
+        let named = self.remote_search(&palette.query);
+        let mut remote = self.catalog_row(
+            "connect_to_remote",
+            "Machines",
+            "Connect to remote".into(),
+            String::new(),
+            // A machine's name or address goes into the list as its search.
+            PaletteAction::Remote(named.clone().unwrap_or_default()),
+        );
+        // It works on machines, not on what is focused in the active one.
+        (remote.workspace, remote.tab, remote.pane, remote.stamp) = (None, None, None, None);
+        remote.disabled = self.remote_unavailable();
+        rows.push(remote.clone());
         if palette.query.is_empty() {
             for row in &mut rows {
                 if let Some(stamp) = &row.stamp {
@@ -435,7 +446,7 @@ impl ClientShellState {
         rows.retain(|r| {
             // Other words for the same thing.
             let also = match r.id {
-                "connect_to_remote" => "add machine ssh host server edit remove",
+                "connect_to_remote" => "add machine ssh host server go to sign in reconnect edit turn on off disable enable remove",
                 _ => "",
             };
             let fields = format!("{} {} {} {also}", r.group, r.label, r.keys).to_lowercase();
@@ -445,7 +456,9 @@ impl ClientShellState {
                 || (named(super::pills::CONTROL_MODE) || named(crate::input::NORMAL_MODE))
                     && r.key_chips().join(" ").to_lowercase().contains(query.trim())
         });
-        rows.splice(0..0, typed);
+        if named.is_some() && rows.iter().all(|row| row.id != remote.id) {
+            rows.push(remote);
+        }
         rows
     }
 }

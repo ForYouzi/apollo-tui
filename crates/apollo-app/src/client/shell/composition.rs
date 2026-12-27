@@ -299,8 +299,17 @@ impl ClientShellState {
             );
         }
         // A retired rename still owns the draft and keyboard input. Show its reason
-        // and cancel control even before the replacement's first pane surface.
+        // and cancel control even before the replacement's first pane surface. The
+        // machine box is how to reach a machine at all.
         let cursor = match &self.overlay {
+            Some(ClientShellOverlay::Machine(view)) => {
+                let shown = self.shown_in_box(view);
+                render::render_machine_overlay(&mut buffer, view, &shown, &self.config.palette)
+                    .and_then(|rendered| {
+                        self.hits.machine_box = rendered.machine_box;
+                        rendered.cursor
+                    })
+            }
             Some(ClientShellOverlay::Rename(prompt))
                 if matches!(prompt.target, ClientRenameTarget::Agent(_)) =>
             {

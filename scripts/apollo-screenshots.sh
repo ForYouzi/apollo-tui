@@ -555,7 +555,7 @@ prefix ui b
 typing ui
 wait_for ui '│ Agents +1 live *$' 8 || scene_failed ui "agent section did not open"
 wait_for ui '│.* test +○ idle *$' 8 || scene_failed ui "focused idle agent missing"
-wait_for ui '│┃ ┃ +Claude Code +[^ ]* *$' 5 || scene_failed ui "idle pane title missing"
+wait_for ui '│┃ │ +Claude Code +[^ ]* *$' 5 || scene_failed ui "idle pane title missing"
 wait_for ui '│┃( |>) apollo-demo +main *$' 5 || scene_failed ui "single agent workspace missing"
 shoot ui focus-single
 hcli pane send-keys "$P1" enter >/dev/null || die "could not start demo work"
@@ -613,7 +613,7 @@ for scope in 'Focus workspace' 'All workspaces'; do
         wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "all-workspaces scope not restored"
     fi
     typing ui
-    wait_for ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "scope action redirected input"
+    wait_for ui '│┃ │  builder +● working *$' 5 || scene_failed ui "scope action redirected input"
 done
 # Check the first-create prompt against the isolated stock API, not just its pixels.
 workspace_ids() {
@@ -626,7 +626,7 @@ tm send-keys -t "$SESSION:ui" C-c Enter
 wait_for ui 'esc cancel' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "blank name created a workspace"
 tm send-keys -t "$SESSION:ui" Escape
 wait_absent ui 'esc cancel' 5 || die "cancel did not close new workspace prompt"
-wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "cancel changed the original workspace"
+wait_for ui '│┃ │  builder +● working *$' 5 && wait_highlighted ui '│┃ │  builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "cancel changed the original workspace"
 prefix ui N
 wait_for ui 'esc cancel' 5 || scene_failed ui "cannot enter a workspace name"
 tm send-keys -t "$SESSION:ui" -l 'named-demo'
@@ -635,17 +635,17 @@ wait_for ui '│┃( |>) named-demo( +.*)?$' 8 || scene_failed ui "named work
 NAMED_WS=$(hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys; w, = [w for w in json.load(sys.stdin)["result"]["workspaces"] if w["label"]=="named-demo" and w["focused"]]; print(w["workspace_id"])') || die "expected exactly one named focused workspace"
 hcli workspace focus "$WS" >/dev/null || die "cannot refocus fixture workspace"
 hcli workspace close "$NAMED_WS" >/dev/null || die "cannot close named fixture workspace"
-wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "fixture workspaces did not round-trip"
+wait_for ui '│┃ │  builder +● working *$' 5 && wait_highlighted ui '│┃ │  builder +● working *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "fixture workspaces did not round-trip"
 prefix ui M-Down
-wait_for ui '│┃>┃ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "reviewer not previewed in index"
-wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "preview moved input focus"
+wait_for ui '│┃>│ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "reviewer not previewed in index"
+wait_for ui '│┃ │  builder +● working *$' 5 && wait_highlighted ui '│┃ │  builder +● working *$' 5 || scene_failed ui "preview moved input focus"
 shoot ui focus-preview
 typing ui
 hcli workspace focus "$REVIEW_WS" >/dev/null || die "cannot focus blocked reviewer"
-wait_for ui '│┃ ┃ 󰏿 reviewer +! blocked *$' 5 && wait_highlighted ui '│┃ ┃ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "blocked reviewer is not pinned"
+wait_for ui '│┃ │ 󰏿 reviewer +! blocked *$' 5 && wait_highlighted ui '│┃ │ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "blocked reviewer is not pinned"
 shoot ui focus-blocked
 hcli workspace focus "$WS" >/dev/null || die "could not return to builder"
-wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "builder not focused"
+wait_for ui '│┃ │  builder +● working *$' 5 && wait_highlighted ui '│┃ │  builder +● working *$' 5 || scene_failed ui "builder not focused"
 # Only the real hostname pill turns into Control Mode, so this scene swaps it in
 # for the fixed label. The hostname is on screen only between captures.
 demo_label='type = "text", text = "apollo"'
@@ -674,11 +674,11 @@ note "links capture holds $links OSC 8 link(s)"
 [ "$links" -gt 0 ] || die "links capture holds no OSC 8 link"
 
 hcli tab focus "$T1" >/dev/null || die "could not focus builder before browsing"
-wait_for ui '│┃ ┃  builder +● working *$' 5 && wait_highlighted ui '│┃ ┃  builder +● working *$' 5 || scene_failed ui "builder is not the input pane"
+wait_for ui '│┃ │  builder +● working *$' 5 && wait_highlighted ui '│┃ │  builder +● working *$' 5 || scene_failed ui "builder is not the input pane"
 prefix ui w
 wait_for ui '│┃> apollo-demo( +.*)?$' 5 || scene_failed ui "workspace selection is not visible"
 tm send-keys -t "$SESSION:ui" Down
-wait_for ui '│┃>┃  builder +● working *$' 5 || scene_failed ui "builder is not selected"
+wait_for ui '│┃>│  builder +● working *$' 5 || scene_failed ui "builder is not selected"
 shoot ui workspace-tree
 select_tree_row ui '│┃>(|) release-review( +.*)?$' || scene_failed ui "review workspace not selected"
 tm send-keys -t "$SESSION:ui" Left
@@ -691,7 +691,7 @@ prefix ui w
 wait_for ui '│┃> apollo-demo( +.*)?$' 5 || scene_failed ui "workspace picker did not return"
 select_tree_row ui '│┃>(|) release-review( +.*)?$' || scene_failed ui "folded workspace not selected"
 tm send-keys -t "$SESSION:ui" Right
-wait_for ui '│┃[ >]┃ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
+wait_for ui '│┃[ >]│ 󰏿 reviewer +! blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
 prefix ui
 wait_for ui '│ Agents +2 live *$' 5 || scene_failed ui "tree selection did not close"
 
@@ -750,7 +750,7 @@ shoot remote remote
 hcli workspace rename "$WS" "Command line tooling / release validation workspace" >/dev/null || die "could not set long workspace name"
 hcli agent rename "$P1" integration-builder-release-abc >/dev/null || die "could not set long agent name"
 hcli tab focus "$T1" >/dev/null || die "could not focus long agent"
-wait_for ui '│┃ ┃  integration-.*… +● working *$' 5 && wait_highlighted ui '│┃ ┃  integration-.*… +● working *$' 5 || scene_failed ui "long label did not preserve state"
+wait_for ui '│┃ │  integration-.*… +● working *$' 5 && wait_highlighted ui '│┃ │  integration-.*… +● working *$' 5 || scene_failed ui "long label did not preserve state"
 shoot ui ledger-long-names
 hcli workspace rename "$WS" apollo-demo >/dev/null || die "could not restore workspace label"
 hcli agent rename "$P1" builder >/dev/null || die "could not restore builder name"
@@ -844,7 +844,7 @@ for scene, marker, name, word in [("focus-single", " ", "test", "idle"), ("ledge
             continue
         expected = (match["name"].startswith(name) and match["status"] == word
                     and match["select"] == marker)
-        if match["outer"] != "┃" or match["inner"] != "┃" or match["gap"] != " " or match["select"] not in (" ", ">"):
+        if match["outer"] != "┃" or match["inner"] != "│" or match["gap"] != " " or match["select"] not in (" ", ">"):
             raise SystemExit(scene + ": item row must use workspace and item scope edges without active glyph")
         identity, state = cells[match.start("name")], cells[match.start("status")]
         # A workspace may share a status color; the active name then shares it too.
@@ -875,7 +875,7 @@ for scene, marker, name, word in [("focus-single", " ", "test", "idle"), ("ledge
             raise SystemExit(scene + ": workspace edge must match its header")
         if not cells[3].fg or cells[3].fg in (cells[1].fg, state.fg):
             raise SystemExit(scene + ": item edge must differ from workspace and status")
-        if y + 1 >= len(rows) or not texts[y + 1].startswith("│┃ ┃ "):
+        if y + 1 >= len(rows) or not texts[y + 1].startswith("│┃ │ "):
             raise SystemExit(scene + ": task row must use workspace and item scope edges")
         task = [c for c in rows[y + 1] if c.col > cells[3].col and c.char.strip()]
         if not task or task[0].col != identity.col:

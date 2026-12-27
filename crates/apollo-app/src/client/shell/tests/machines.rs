@@ -101,6 +101,12 @@ impl Window {
         self.draw()
     }
 
+    fn add(&mut self, target: &str) {
+        self.list();
+        self.type_text(target);
+        self.type_text("\r");
+    }
+
     fn defaults(&mut self, host: &str, user: &str) {
         self.shell
             .receive_machine_event(MachineEvent::Defaults(SshDefaults {
@@ -142,46 +148,82 @@ impl Window {
 }
 
 #[test]
-fn hosts_follow_commands_and_typed_machines_lead() {
-    let mut window = Window::new();
-    assert!(window.search("").contains(&"Connect to remote".to_owned()));
-    assert!(!window.rows().iter().any(|row| row == "connect to devbox"));
-    for words in ["add machine", "ssh", "remote"] {
-        assert!(window.search(words).contains(&"Connect to remote".to_owned()), "{words}");
+fn the_palette_has_one_entry_for_every_machine() {
+    let remote = ["Connect to remote"];
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Attention);
+    let rows = window.search("");
+    assert_eq!(rows.iter().filter(|row| *row == remote[0]).count(), 1);
+    assert!(!rows.iter().any(|row| row.contains("workbox") || row.contains("devbox")), "{rows:?}");
+    for words in ["add machine", "ssh", "remote", "sign in", "reconnect"] {
+        assert!(window.search(words).contains(&remote[0].to_owned()), "{words}");
     }
-
-    assert_eq!(window.search("devb"), ["connect to devbox"]);
-    let split = window.search("lab");
-    assert_eq!(split.last().unwrap(), "connect to gpu.lab");
-
-    for (typed, first) in [
-        ("you@new", "connect to you@new"),
+    // Any machine finds it too, and the list opens with the same search.
+    for (typed, listed) in [
+        ("workb", "you@workbox"),
+        ("devb", "devbox"),
+        ("root@new", "connect to root@new"),
         ("ssh -p 2222 you@new", "connect to you@new:2222"),
-        ("new:2222", "connect to new:2222"),
+        ("ssh -J jump you@new", "~/.ssh/config"),
     ] {
-        assert_eq!(window.search(typed)[0], first, "{typed}");
+        assert_eq!(window.search(typed), remote, "{typed}");
+        window.type_text("\r");
+        let view = window.draw();
+        assert!(view.contains(&format!("› {typed}")) && view.contains(listed), "{view}");
+        window.type_text("\x1b");
+        window.type_text("\x1b");
     }
-    window.search("ssh -J jump you@new");
-    let view = window.draw();
-    assert!(view.contains("~/.ssh/config"), "{view}");
+    // Even when the name is also one of the command's own words.
+    window
+        .shell
+        .receive_machine_event(MachineEvent::Hosts(vec!["server.lab".into(), "db".into()]));
+    window.search("server");
     window.type_text("\r");
-    assert!(recorded::take().is_empty(), "a refused address starts nothing");
+    let view = window.draw();
+    assert!(view.contains("› server") && !view.contains("  db "), "{view}");
+    window.type_text("\x1b");
+    window.type_text("\x1b");
+    assert!(window.search("no such thing").is_empty());
+    assert!(recorded::take().is_empty(), "the palette itself starts nothing");
 }
 
 #[test]
-fn saved_machines_are_offered_once_and_not_added_again() {
+fn a_typed_address_of_a_saved_machine_goes_there() {
     let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
-    assert_eq!(window.search("workbox"), ["go to workbox"]);
-    assert_eq!(window.search("you@workbox")[0], "go to workbox");
-    assert_eq!(window.search("ssh workbox")[0], "go to workbox");
-    assert_eq!(window.search("root@workbox")[0], "connect to root@workbox");
-    window.search("you@workbox");
+    window.list();
+    for typed in ["you@workbox", "ssh workbox", "workbox"] {
+        window.type_text(&format!("\x15{typed}"));
+        let view = window.draw();
+        assert!(view.contains("go there") && !view.contains("connect to you"), "{typed}: {view}");
+    }
     let out = window.type_text("\r");
     assert!(matches!(
         out.actions.as_slice(),
         [ClientShellAction::ActivateEndpoint { endpoint_id, target: None, .. }] if endpoint_id == &id
     ));
     assert!(recorded::take().is_empty());
+}
+
+#[test]
+fn the_list_leads_back_to_this_computer() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    assert!(!window.list().contains("this computer"), "already there");
+    window.shell.overlay = None;
+    window.shell.active_endpoint_id = id;
+    assert_eq!(window.search("local"), ["Connect to remote"]);
+    window.type_text("\x1b");
+    window.type_text("\x1b");
+    let view = window.list();
+    assert!(view.contains("this computer") && view.contains("you are here"), "{view}");
+    window.type_text("local");
+    let view = window.draw();
+    assert!(view.contains("go there") && !view.contains("^D"), "nothing to edit: {view}");
+    window.type_text("\t\x04");
+    assert!(window.draw().contains("Connect to remote"));
+    let out = window.type_text("\r");
+    assert!(matches!(
+        out.actions.as_slice(),
+        [ClientShellAction::ActivateEndpoint { endpoint_id, .. }] if endpoint_id.is_local()
+    ));
 }
 
 #[test]
@@ -228,7 +270,9 @@ fn a_new_machine_is_added_with_another_username() {
 #[test]
 fn a_known_host_opens_the_form_and_a_typed_one_connects() {
     let mut window = Window::new();
-    window.search("devb");
+    window.list();
+    window.type_text("devb");
+    assert!(window.draw().contains("tab edit"), "its user can be changed too");
     window.type_text("\r");
     let view = window.draw();
     assert!(view.contains("$ ssh devbox"), "{view}");
@@ -379,6 +423,7 @@ fn enter_does_what_the_state_of_a_machine_needs() {
     let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
     assert!(window.list().contains("go there"));
     let out = window.type_text("\r");
+    assert_eq!(window.shell.mode, ClientShellMode::Terminal, "typing goes there");
     assert!(matches!(
         out.actions.as_slice(),
         [ClientShellAction::ActivateEndpoint { endpoint_id, .. }] if endpoint_id == &id
@@ -388,7 +433,11 @@ fn enter_does_what_the_state_of_a_machine_needs() {
     let (mut window, id) = Window::with_saved(ClientEndpointStatus::Connecting);
     assert!(window.list().contains("connecting"));
     window.type_text("\r");
-    assert!(window.draw().contains("Connecting to workbox"));
+    assert_eq!(recorded::take(), [format!("start reconnect {ID}")]);
+    window.step(SetupStep::Saved {
+        id: ID.into(),
+        label: "workbox".into(),
+    });
     window.connect(&id);
     assert_eq!(window.shell.advance_machine_box(), (true, Some(id)));
 
@@ -400,6 +449,79 @@ fn enter_does_what_the_state_of_a_machine_needs() {
     assert_eq!(window.shell.advance_machine_box(), (false, None));
     window.connect(&id);
     assert_eq!(window.shell.advance_machine_box(), (true, Some(id)));
+}
+
+#[test]
+fn a_machine_is_turned_off_and_on_in_the_list() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    assert!(window.list().contains("^T turn off"));
+    window.type_text("\x14");
+    assert_eq!(recorded::take(), [format!("disable {ID}")]);
+    let view = window.changed(Ok(()));
+    assert!(view.contains("Turning it off"), "{view}");
+    assert_eq!(window.shell.advance_machine_box(), (false, None));
+    window
+        .shell
+        .set_endpoint_status(&id, ClientEndpointStatus::Disabled);
+    assert_eq!(window.shell.advance_machine_box(), (true, None));
+    let view = window.draw();
+    assert!(view.contains("off") && view.contains("↵ turn on"), "{view}");
+    assert!(!view.contains("^T"), "it is off already: {view}");
+    window.type_text("\x14");
+    assert!(recorded::take().is_empty());
+
+    // The list may be read before the command reports its end.
+    window.shell.set_endpoint_status(&id, ClientEndpointStatus::Online);
+    window.type_text("\x14");
+    let late = window.shell.next_machine_box;
+    window.shell.set_endpoint_catalog(&[]);
+    assert_eq!(window.shell.advance_machine_box(), (true, None), "removed meanwhile");
+    window.draw();
+    window.type_text("\r");
+    let late = MachineEvent::Changed(late, Ok(()));
+    assert!(!window.shell.receive_machine_event(late));
+    assert!(window.draw().contains("Host"), "the form stays");
+    recorded::take();
+
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    window.list();
+    window.type_text("\x14");
+    let view = window.changed(Err("the list is locked".into()));
+    assert!(view.contains("Could not change workbox") && view.contains("locked"), "{view}");
+}
+
+#[test]
+fn the_box_stays_visible_without_any_machine_on_screen() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    window.list();
+    window
+        .shell
+        .set_endpoint_status(&ClientEndpointId::Local, ClientEndpointStatus::Reconnecting);
+    window.shell.select_unavailable_local();
+    let compose = |window: &mut Window| {
+        let frame = window.shell.compose(106, 30).unwrap();
+        frame_rows(&frame).join("\n")
+    };
+    let view = compose(&mut window);
+    assert!(view.contains("Connect to remote") && view.contains("you@workbox"), "{view}");
+    assert!(!window.shell.hits.machine_box.is_empty(), "and the mouse works");
+    let out = window.shell.handle_input_bytes(b"\r");
+    assert!(matches!(
+        out.actions.as_slice(),
+        [ClientShellAction::ActivateEndpoint { endpoint_id, .. }] if endpoint_id == &id
+    ));
+    window.shell.open_machine_box("");
+    window.shell.handle_input_bytes(b"\x1b");
+    assert!(window.shell.overlay.is_none(), "there is no palette to go back to");
+
+    // The same after a disconnect and a new window size.
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    window.list();
+    window.shell.invalidate_pane_surface();
+    assert!(window.shell.snapshot.is_some());
+    assert!(compose(&mut window).contains("Connect to remote"));
+    window.shell.handle_input_bytes(b"\x1b");
+    assert!(window.shell.overlay.is_none(), "the palette would be invisible");
 }
 
 #[test]
@@ -439,8 +561,7 @@ fn the_mouse_selects_a_row_and_presses_the_keys() {
 #[test]
 fn a_whole_setup_needs_only_the_keyboard() {
     let mut window = Window::new();
-    window.search("you@devbox");
-    window.type_text("\r");
+    window.add("you@devbox");
     assert_eq!(recorded::take(), ["start add you@devbox"]);
     let view = window.draw();
     assert!(view.contains("Connecting to you@devbox") && view.contains("Sign in as you…"), "{view}");
@@ -521,8 +642,7 @@ fn escape_cancels_at_every_step_and_late_steps_are_ignored() {
         SetupStep::Starting,
     ] {
         let mut window = Window::new();
-        window.search("you@devbox");
-        window.type_text("\r");
+        window.add("you@devbox");
         window.step(step.clone());
         recorded::take();
         let id = window.shell.next_machine_box;
@@ -548,8 +668,7 @@ fn a_key_for_the_last_screen_does_not_confirm_the_next() {
         },
     ] {
         let mut window = Window::new();
-        window.search("you@devbox");
-        window.type_text("\r");
+        window.add("you@devbox");
         let id = window.shell.next_machine_box;
         window
             .shell
@@ -563,8 +682,7 @@ fn a_key_for_the_last_screen_does_not_confirm_the_next() {
     }
     // An empty password is not an answer either.
     let mut window = Window::new();
-    window.search("you@devbox");
-    window.type_text("\r");
+    window.add("you@devbox");
     window.ask(QuestionKind::Secret, "Password:", false);
     recorded::take();
     window.type_text("\r");
@@ -575,8 +693,7 @@ fn a_key_for_the_last_screen_does_not_confirm_the_next() {
 fn a_restarted_server_or_a_popup_does_not_send_a_password_to_a_pane() {
     for popup in [false, true] {
         let mut window = Window::new();
-        window.search("you@devbox");
-        window.type_text("\r");
+        window.add("you@devbox");
         window.ask(QuestionKind::Secret, "Password:", false);
         recorded::take();
         window.type_text("se");
@@ -604,8 +721,7 @@ fn a_restarted_server_or_a_popup_does_not_send_a_password_to_a_pane() {
 #[test]
 fn a_failure_can_be_retried_or_edited() {
     let mut window = Window::new();
-    window.search("you@devbx");
-    window.type_text("\r");
+    window.add("you@devbx");
     let failed = SetupStep::Failed {
         message: "There is no machine named devbx.".into(),
         hint: Some("Check the name.".into()),
@@ -629,7 +745,7 @@ fn a_machine_can_be_signed_in_to_again_and_removed() {
     window
         .shell
         .set_machine_diagnostic(&id, "you@workbox: Permission denied (publickey).".into());
-    assert_eq!(window.search("workbox"), ["sign in to workbox"]);
+    assert!(window.list().contains("sign in"));
     window.type_text("\r");
     assert_eq!(recorded::take(), [format!("start reconnect {ID}")]);
     window.step(SetupStep::Saved {
@@ -676,7 +792,9 @@ fn an_offline_machine_on_screen_can_still_be_signed_in_to() {
     draw(&mut window);
     let out = window.shell.handle_input_bytes(b"\r");
     assert!(out.actions.is_empty() && out.requests.is_empty(), "no command runs there");
-    window.shell.handle_input_bytes(b"\x15sign in");
+    window.shell.handle_input_bytes(b"\x15remote");
+    draw(&mut window);
+    window.shell.handle_input_bytes(b"\r");
     draw(&mut window);
     window.shell.handle_input_bytes(b"\r");
     assert_eq!(recorded::take(), [format!("start reconnect {ID}")]);
@@ -768,8 +886,7 @@ fn nothing_is_drawn_outside_the_box() {
     for size in SIZES {
         for (index, step) in steps.iter().enumerate() {
             let mut window = Window::new();
-            window.search(&format!("you@{}", "h".repeat(200)));
-            window.type_text("\r");
+            window.add(&format!("you@{}", "h".repeat(200)));
             window.step(step.clone());
             if index == 2 {
                 window.type_text(&"p".repeat(200));

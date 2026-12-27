@@ -70,7 +70,7 @@ if apollo_sentinel_check; then exit 5; fi
         samples = {
             "no presented workspace preview": "│┃> tree-alpha",
             "could not preview other workspace": "│┃> tree-beta",
-            "child was not visibly selected": "│┃>┃ 󰏿 ink-agent ! blocked",
+            "child was not visibly selected": "│┃>│ 󰏿 ink-agent ! blocked",
         }
         for message, row in samples.items():
             line = next(line for line in text.splitlines() if message in line)
@@ -85,7 +85,7 @@ if apollo_sentinel_check; then exit 5; fi
     def test_reorder_frame_checks_folder_headers_without_changing_server_labels(self) -> None:
         text = ACCEPT.read_text(encoding="utf-8")
         function = re.search(r"(?ms)^reorder_frame_matches\(\) \{\n.*?^\}", text).group()
-        fixture = "│ workspaces grouped\n│┃  order-A\n│┃ ┃ >_ shell\n│┃> order-B\n"
+        fixture = "│ workspaces grouped\n│┃  order-A\n│┃ │ >_ shell\n│┃> order-B\n"
         script = 'cap() { printf "%s" "$FRAME"; }\n' + function + '\nreorder_frame_matches "$1"\n'
         cases = [(fixture, "order-A,order-B", 0), (fixture, "order-B,order-A", 1)]
         cases += [(fixture.replace("", glyph), "order-A,order-B", 1) for glyph in ("»", "▼")]
@@ -126,7 +126,7 @@ sleep() { exit 88; }
     def test_status_waits_match_whole_closing_dividers(self) -> None:
         text = ACCEPT.read_text(encoding="utf-8")
         cases = [("tree-observer", "blocked", "│ demo ! blocked"),
-                 ("fold", "remote-reviewer", "│┃ ┃ 󰏿 remote-reviewer ● working")]
+                 ("fold", "remote-reviewer", "│┃ │ 󰏿 remote-reviewer ● working")]
         for window, token, row in cases:
             line = next(line for line in text.splitlines() if f"wait_for {window}" in line
                         and token in line and "[[:space:]" in line)
