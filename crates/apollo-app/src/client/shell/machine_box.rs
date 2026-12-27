@@ -1003,8 +1003,8 @@ impl ClientShellState {
     fn leave_box_screen(&mut self, outcome: &mut ClientShellInput) {
         self.next_machine_box += 1;
         let id = self.next_machine_box;
-        // Without a machine on screen there are no commands to go back to.
-        let palette = self.snapshot.is_some();
+        // Without a machine on screen the palette is not drawn.
+        let palette = self.snapshot.is_some() && self.pane_surface.is_some();
         let Some(view) = self.open_box() else {
             return;
         };

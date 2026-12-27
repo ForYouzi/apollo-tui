@@ -513,6 +513,15 @@ fn the_box_stays_visible_without_any_machine_on_screen() {
     window.shell.open_machine_box("");
     window.shell.handle_input_bytes(b"\x1b");
     assert!(window.shell.overlay.is_none(), "there is no palette to go back to");
+
+    // The same after a disconnect and a new window size.
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    window.list();
+    window.shell.invalidate_pane_surface();
+    assert!(window.shell.snapshot.is_some());
+    assert!(compose(&mut window).contains("Connect to remote"));
+    window.shell.handle_input_bytes(b"\x1b");
+    assert!(window.shell.overlay.is_none(), "the palette would be invisible");
 }
 
 #[test]
