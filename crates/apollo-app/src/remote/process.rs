@@ -128,7 +128,6 @@ pub(super) fn wait_with_input_and_limit(
     wait_with_output(child, input, timeout, cancelled, Some(limit))
 }
 
-#[cfg(any(unix, test))]
 pub(super) fn wait_with_output_limit(
     child: Child,
     timeout: Duration,

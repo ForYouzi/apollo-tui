@@ -354,9 +354,15 @@ pub(crate) fn same_machine(target: &str, saved: &str) -> bool {
         && (target.user.is_none() || target.user == saved.user)
 }
 
-/// Whether two targets are the same address, user included.
+/// Whether two targets are written differently but mean the same. A missing user
+/// or port is not a default here: the SSH settings may set another one.
 pub(crate) fn same_target(a: &str, b: &str) -> bool {
-    same_machine(a, b) && same_machine(b, a)
+    match (Address::parse(a), Address::parse(b)) {
+        (Ok(a), Ok(b)) => {
+            a.host.eq_ignore_ascii_case(&b.host) && a.user == b.user && a.port == b.port
+        }
+        _ => a == b,
+    }
 }
 
 /// The name `known_hosts` uses for a target: `host` or `[host]:port`.

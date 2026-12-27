@@ -249,7 +249,9 @@ fn separate_fields_make_the_same_targets_as_typed_addresses() {
 
 #[test]
 fn the_same_target_has_the_same_user() {
-    assert!(same_target("you@DEVBOX", "ssh://you@devbox:22"));
+    assert!(same_target("you@DEVBOX", "ssh://you@devbox"));
+    // `Port` in the SSH settings may be another one.
+    assert!(!same_target("devbox", "ssh://devbox:22"));
     assert!(!same_target("you@devbox", "devbox"));
     assert!(!same_target("devbox", "you@devbox"));
     assert!(!same_target("you@devbox", "you@devbox2"));

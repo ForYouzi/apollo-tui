@@ -199,7 +199,11 @@ fn reconnect(args: &[String]) -> std::io::Result<i32> {
     let profile = match super::target::resolve_machine(&catalog.ssh, selector) {
         Ok(profile) => profile,
         Err(error) => {
-            eprintln!("{error}");
+            if guided {
+                crate::remote::guided_refusal(&error);
+            } else {
+                eprintln!("{error}");
+            }
             return Ok(2);
         }
     };
@@ -619,23 +623,27 @@ fn edit(args: &[String]) -> std::io::Result<i32> {
             return Ok(2);
         }
     };
+    let refuse = |error: String| {
+        if guided {
+            crate::remote::guided_refusal(&error);
+        } else {
+            eprintln!("error: {error}");
+        }
+        Ok(2)
+    };
     let catalog = load_catalog()?;
     let profile = match super::target::find_machine(&catalog.ssh, &edit.selector) {
         Ok(profile) => profile,
-        Err(error) => {
-            eprintln!("{error}");
-            return Ok(2);
-        }
+        Err(error) => return refuse(error),
     };
     let (id, session) = (profile.id.clone(), profile.session.clone());
     let Some(target) = edit.target else {
-        let label = edit.label.unwrap_or_default();
-        return rename(&[id.to_string(), "--label".into(), label]);
+        let label = format!("--label={}", edit.label.unwrap_or_default());
+        return rename(&[id.to_string(), label]);
     };
     // Refuse what cannot be saved before anyone signs in.
     if let Err(error) = catalog.clone().edit_ssh(&id, &target, edit.label.clone()) {
-        eprintln!("error: {error}");
-        return Ok(2);
+        return refuse(error);
     }
     if guided {
         return Ok(crate::remote::guided_add(&target, &session, |metadata| {
@@ -912,6 +920,45 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_working_address_is_saved_into_the_current_list() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let state = std::env::temp_dir().join(format!("apollo-edit-{}", std::process::id()));
+        let previous = std::env::var_os("XDG_STATE_HOME");
+        std::env::set_var("XDG_STATE_HOME", &state);
+        let mut catalog = EndpointCatalog::default();
+        let id = catalog.add_ssh("box", "you@box", "default").unwrap();
+        store_catalog(&catalog).unwrap();
+        // Another window renames it, and adds a machine, during the sign-in.
+        catalog.rename_ssh(&id, "prod").unwrap();
+        catalog.add_ssh("lab", "me@lab", "default").unwrap();
+        store_catalog(&catalog).unwrap();
+        let saved = save_edited(&id, "alice@box", None, "default", None);
+        let list = load_catalog().unwrap();
+        // Then it is removed while someone edits it once more.
+        catalog.remove_ssh(&id);
+        store_catalog(&catalog).unwrap();
+        let removed = save_edited(&id, "bob@box", None, "default", None);
+        let after = load_catalog().unwrap();
+        match previous {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&state);
+
+        assert_eq!(saved.unwrap(), (id.to_string(), "prod".to_owned()));
+        let rows = |catalog: &EndpointCatalog| {
+            let row = |p: &crate::client::endpoint::SavedSshEndpoint| {
+                format!("{} {}", p.label, p.target)
+            };
+            catalog.ssh.iter().map(row).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&list), ["prod alice@box", "lab me@lab"]);
+        assert!(removed.unwrap_err().to_string().contains("removed in the meantime"));
+        assert_eq!(rows(&after), ["lab me@lab"]);
+    }
+
     #[test]
     fn an_edit_keeps_the_machine_and_refuses_a_second_copy() {
         let mut catalog = EndpointCatalog::default();
@@ -925,7 +972,7 @@ mod tests {
         assert!(saved.enabled, "it was edited to connect");
 
         let before = catalog.clone();
-        let error = catalog.edit_ssh(&id, "ssh://me@LAB:22", None).unwrap_err();
+        let error = catalog.edit_ssh(&id, "me@LAB", None).unwrap_err();
         assert!(error.contains("'lab'"), "{error}");
         assert!(catalog.edit_ssh(&id, "-oProxyCommand=x", None).is_err());
         assert!(catalog.edit_ssh(&id, "a@b", Some(" ".into())).is_err());

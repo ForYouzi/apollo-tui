@@ -37,7 +37,8 @@ enum Job {
     Edit {
         id: ClientEndpointId,
         target: String,
-        label: String,
+        /// Only a new name, so a rename in another window is not undone.
+        label: Option<String>,
     },
     Rename(ClientEndpointId, String),
     TurnOn(ClientEndpointId),
@@ -588,36 +589,36 @@ impl ClientShellState {
         };
         self.next_machine_box += 1;
         let id = self.next_machine_box;
+        // One argument, so a name that looks like an option stays a name.
+        let label = match &job {
+            Job::Add { label, .. } | Job::Edit { label, .. } => label.as_ref(),
+            Job::Rename(_, label) => Some(label),
+            _ => None,
+        }
+        .map(|label| format!("--label={label}"));
         // These only change the list; the others connect.
         let quick = match &job {
             Job::Remove(_) => Some((vec!["remove", profile], "Removing…")),
-            Job::Rename(_, label) => {
-                Some((vec!["rename", profile, "--label", label], "Saving…"))
-            }
+            Job::Rename(..) => Some((vec!["rename", profile], "Saving…")),
             Job::TurnOn(_) => Some((vec!["enable", profile], "Turning it on…")),
             _ => None,
         };
-        let (stage, setup, progress) = if let Some((arguments, text)) = quick {
+        let (stage, setup, progress) = if let Some((mut arguments, text)) = quick {
+            arguments.extend(label.as_deref());
             lane::change(id, &arguments, &events);
             (Stage::Working(text), None, None)
         } else {
-            let (arguments, target) = match &job {
-                Job::Add { target, label } => {
-                    let mut arguments = vec!["add", target.as_str()];
-                    if let Some(label) = label {
-                        arguments.extend(["--label", label]);
-                    }
-                    (arguments, Some(target))
-                }
-                Job::Edit { target, label, .. } => {
-                    let arguments = vec!["edit", profile, "--target", target, "--label", label];
-                    (arguments, Some(target))
+            let (mut arguments, target) = match &job {
+                Job::Add { target, .. } => (vec!["add", target.as_str()], Some(target)),
+                Job::Edit { target, .. } => {
+                    (vec!["edit", profile, "--target", target], Some(target))
                 }
                 _ => (
                     vec!["reconnect", profile],
                     machine.and_then(|id| self.machine_targets.get(id)),
                 ),
             };
+            arguments.extend(label.as_deref());
             let user = target
                 .and_then(|target| crate::remote::Address::parse(target).ok())
                 .and_then(|address| address.user);
@@ -802,7 +803,15 @@ impl ClientShellState {
                 let machine = ClientEndpointId::Ssh(profile);
                 view.name = label;
                 view.show(Stage::Connecting(machine.clone()));
-                self.retry_machine(&machine);
+                // Until the saved list is read again, a retry would go to the old
+                // address and hold up the new one.
+                let moved = match &view.job {
+                    Some(Job::Edit { target, .. }) => Some(target.clone()),
+                    _ => None,
+                };
+                if moved.is_none() || moved.as_ref() == self.machine_targets.get(&machine) {
+                    self.retry_machine(&machine);
+                }
                 return true;
             }
         };
@@ -1197,20 +1206,16 @@ impl ClientShellState {
         };
         let checked = self.check_form(form).map(|filled| {
             let moves = form.moves(&filled);
-            let label = filled.label.clone();
-            match &form.edited {
-                None => Some(Job::Add {
-                    target: filled.target,
-                    label,
-                }),
-                Some(edited) if moves => Some(Job::Edit {
-                    id: edited.id.clone(),
-                    target: filled.target,
-                    label: label.unwrap_or_else(|| edited.label.clone()),
-                }),
-                Some(edited) => label
-                    .filter(|label| label != &edited.label)
-                    .map(|label| Job::Rename(edited.id.clone(), label)),
+            let (target, label) = (filled.target, filled.label);
+            let Some(edited) = &form.edited else {
+                return Some(Job::Add { target, label });
+            };
+            let id = edited.id.clone();
+            let label = label.filter(|label| label != &edited.label);
+            if moves {
+                Some(Job::Edit { id, target, label })
+            } else {
+                label.map(|label| Job::Rename(id, label))
             }
         });
         let Some(view) = self.open_box() else {

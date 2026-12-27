@@ -103,14 +103,15 @@ fn list_row(row: &ListRow, name_width: u16, width: u16, selected: bool, looks: &
     let gap = if state_width > 0 { 2 } else { 0 };
     // The state comes first, then the name; the address gets what is left.
     let room = width.saturating_sub(2 + state_width + gap);
-    let name = truncate_end(&row.name, usize::from(room));
-    let mut texts = vec![
-        (0, row.glyph.to_owned(), looks.bold.fg(row.color)),
-        (2, name, looks.bold),
-    ];
     let address_at = 2 + name_width + 2;
     let address_room = (room + 2).saturating_sub(address_at);
-    if address_room >= 8 {
+    let addressed = !row.address.is_empty() && address_room >= 8;
+    let name_room = if addressed { name_width } else { room };
+    let mut texts = vec![
+        (0, row.glyph.to_owned(), looks.bold.fg(row.color)),
+        (2, truncate_end(&row.name, usize::from(name_room)), looks.bold),
+    ];
+    if addressed {
         let address = truncate_end(&row.address, usize::from(address_room));
         texts.push((address_at, address, looks.quiet));
     }

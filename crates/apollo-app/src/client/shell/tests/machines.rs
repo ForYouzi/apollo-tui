@@ -213,7 +213,7 @@ fn a_new_machine_is_added_with_another_username() {
     window.type_text("\x152222\tGPU box\r");
     assert_eq!(
         recorded::take(),
-        ["start add ssh://alice@gpu.lab:2222 --label GPU box"]
+        ["start add ssh://alice@gpu.lab:2222 --label=GPU box"]
     );
     let view = window.draw();
     assert!(view.contains("Connecting to GPU box") && view.contains("Sign in as alice"), "{view}");
@@ -284,7 +284,7 @@ fn a_saved_machine_gets_another_username_only_when_it_works() {
     let view = window.draw();
     assert!(view.contains("save and connect") && view.contains("stays as it is"), "{view}");
     window.type_text("\r");
-    let edit = format!("start edit {ID} --target alice@workbox --label workbox");
+    let edit = format!("start edit {ID} --target alice@workbox");
     assert_eq!(recorded::take(), [edit]);
     let view = window.step(SetupStep::Failed {
         message: "alice@workbox: Permission denied.".into(),
@@ -318,7 +318,7 @@ fn a_new_name_is_saved_without_connecting() {
     window.type_text("\x15\r");
     assert!(window.draw().contains("Give it a name"));
     window.type_text("big box\r");
-    assert_eq!(recorded::take(), [format!("rename {ID} --label big box")]);
+    assert_eq!(recorded::take(), [format!("rename {ID} --label=big box")]);
     let view = window.changed(Ok(()));
     assert!(view.contains("Connect to remote") && view.contains("big box"), "{view}");
 
@@ -326,6 +326,25 @@ fn a_new_name_is_saved_without_connecting() {
     window.type_text("\t\r");
     assert!(window.draw().contains("Connect to remote"));
     assert!(recorded::take().is_empty());
+}
+
+#[test]
+fn port_22_can_replace_the_port_from_the_ssh_settings() {
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    window.list();
+    window.type_text("\t\t22\r");
+    assert_eq!(
+        recorded::take(),
+        [format!("start edit {ID} --target ssh://you@workbox:22")]
+    );
+}
+
+#[test]
+fn a_long_name_leaves_the_address_readable() {
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    window.save("production-ml-training-cluster-us-west-2", "me@gpu");
+    let view = window.list();
+    assert!(view.contains("production-ml-training-clus…  me@gpu"), "{view}");
 }
 
 #[test]
@@ -628,7 +647,8 @@ fn a_machine_can_be_signed_in_to_again_and_removed() {
     assert!(view.contains("Remove workbox?") && view.contains("keep running"), "{view}");
     window.type_text("\x1b");
     window.type_text("\x04");
-    assert!(recorded::take().is_empty());
+    window.type_text("\r");
+    assert!(recorded::take().is_empty(), "Enter was meant for the list");
     window.settle();
     window.type_text("\r");
     assert_eq!(recorded::take(), [format!("remove {ID}")]);
