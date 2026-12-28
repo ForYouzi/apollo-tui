@@ -681,11 +681,14 @@ impl ClientShellState {
         });
         let mut message_area = layout.pane_surface;
         if let Some(drawer) = drawer {
-            let right = if self.config.sidebar_right { drawer.x } else { message_area.right() };
-            if !self.config.sidebar_right {
-                message_area.x = drawer.right().min(right);
+            let (mut left, mut right) = (message_area.x, message_area.right());
+            if self.config.sidebar_right {
+                right = right.min(drawer.x);
+            } else {
+                left = left.max(drawer.right());
             }
-            message_area.width = right.saturating_sub(message_area.x);
+            message_area.x = left.min(right);
+            message_area.width = right.saturating_sub(left);
         }
         let mut taken = Vec::new();
         if has_config_diagnostic
@@ -824,7 +827,7 @@ impl ClientShellState {
             if let Some(notice) = self.visible_endpoint_notice.as_ref().filter(|_| mobile) {
                 self.hits.notification_toast = endpoint_notices::render_mobile_banner(
                     &mut composed,
-                    Rect::new(0, 0, cols, rows),
+                    layout.pane_surface,
                     notice,
                     active_lifecycle.is_some(),
                     &self.config,

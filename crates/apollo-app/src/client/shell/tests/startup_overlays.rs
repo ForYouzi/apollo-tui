@@ -1407,6 +1407,24 @@ fn messages_stay_beside_a_temporary_sidebar() {
 }
 
 #[test]
+fn messages_stay_off_a_compact_sidebar_wider_than_the_temporary_one() {
+    for right in [false, true] {
+        let mut state = shell_with_messages(true);
+        state.config.sidebar_right = right;
+        state.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Compact;
+        state.config.sidebar_min_width = 1;
+        state.sidebar_collapsed = true;
+        state.sidebar_width = 2;
+        state.mode = ClientShellMode::Navigate;
+        state.start_tree_selector();
+        state.compose(120, 24).unwrap();
+        let panes = state.layout(120, 24).pane_surface;
+        let toast = state.hits.notification_toast;
+        assert_eq!(toast.intersection(panes), toast, "right={right}: {toast:?} {panes:?}");
+    }
+}
+
+#[test]
 fn narrow_messages_leave_the_header_alone_in_tiny_windows() {
     for notice in [false, true] {
         for warning in [false, true] {
@@ -1422,6 +1440,10 @@ fn narrow_messages_leave_the_header_alone_in_tiny_windows() {
                 assert!(!header.is_empty());
                 let toast = state.hits.notification_toast;
                 assert!(!toast.intersects(header), "{rows} {notice} {warning}: {toast:?}");
+                state.mode = ClientShellMode::Navigate;
+                state.compose(40, rows);
+                let toast = state.hits.notification_toast;
+                assert!(!toast.intersects(header), "switcher {rows} {notice}: {toast:?}");
             }
         }
     }
