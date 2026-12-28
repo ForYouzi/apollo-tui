@@ -402,7 +402,8 @@ fn a_right_click_renames_a_machine_but_not_this_computer() {
         window.type_text("\x15big box\r");
         assert_eq!(recorded::take(), [format!("rename {ID} --label=big box")]);
         let view = window.changed(Ok(()));
-        assert!(window.shell.overlay.is_none() && view.contains("big box"), "{view}");
+        assert!(window.shell.overlay.is_none() && view.contains(" big "), "{view}");
+        assert_eq!(window.shell.endpoint_label(&id), "big box");
 
         // Without a change, or with Esc, it only closes.
         for key in ["\r", "\x1b"] {
@@ -461,6 +462,17 @@ fn the_palette_renames_the_machine_on_screen_or_asks_which() {
     assert_eq!(recorded::take(), [format!("rename {other} --label=fast")]);
     window.changed(Ok(()));
     assert!(window.shell.overlay.is_none());
+
+    // The list only picks one: the keys of the full list do nothing here.
+    window.search("rename machine");
+    window.type_text("\r");
+    window.type_text("\x14");
+    window.type_text("\x04");
+    let view = window.draw();
+    assert!(view.contains("Rename machine") && !view.contains("Remove"), "{view}");
+    assert!(recorded::take().is_empty());
+    window.type_text("\x1b");
+    window.type_text("\x1b");
 
     // The machine on screen, without asking.
     window.connect(&first);
@@ -1027,4 +1039,21 @@ fn the_list_and_the_form_fit_every_window() {
         window.type_text("\x15ssh -J jump you@new");
         assert_inside_the_frame(&mut window, size, "a refused address");
     }
+}
+
+#[test]
+fn remote_windows_cannot_rename_a_machine() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    window.shell.machine_events = None;
+    right_click_machine(&mut window, &id);
+    assert!(window.shell.overlay.is_none());
+    window.search("rename machine");
+    let Some(ClientShellOverlay::CommandPalette(palette)) = &window.shell.overlay else {
+        panic!("no palette");
+    };
+    let rows = window.shell.palette_rows(palette);
+    let row = rows.iter().find(|row| row.label == "Rename machine").unwrap();
+    assert_eq!(row.disabled, Some("run apollo without --remote"));
+    window.type_text("\r");
+    assert!(matches!(window.shell.overlay, Some(ClientShellOverlay::CommandPalette(_))));
 }

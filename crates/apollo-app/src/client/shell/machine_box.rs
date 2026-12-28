@@ -860,6 +860,8 @@ impl ClientShellState {
             (KeyCode::Esc, _) => Some(BoxKey::Back),
             (KeyCode::Enter, _) if key.modifiers.is_empty() => Some(BoxKey::Accept),
             (KeyCode::Tab, Stage::List | Stage::Failed { .. }) => Some(BoxKey::Edit),
+            // A list that only picks a machine has no other keys, and shows none.
+            (KeyCode::Char('d' | 't'), Stage::List) if control && view.renames => return,
             (KeyCode::Char('d'), Stage::List) if control => Some(BoxKey::Remove),
             (KeyCode::Char('t'), Stage::List) if control => Some(BoxKey::TurnOff),
             (KeyCode::Char('c'), Stage::Missing { .. }) => Some(BoxKey::Copy),

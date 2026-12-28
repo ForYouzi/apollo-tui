@@ -330,7 +330,9 @@ impl Roster {
     ) {
         let in_view = |row: &TreeRow| !scoped || row.id.target.endpoint() == active;
         let is_machine = |row: &TreeRow| matches!(row.kind, RowKind::Machine { .. });
-        self.federated = management.iter().filter(|row| is_machine(row)).count() > 0;
+        let machines: Vec<_> = management.iter().filter(|row| is_machine(row)).collect();
+        // A computer on its own that is offline keeps its row, which says so.
+        self.federated = machines.len() > 1 || machines.iter().any(|row| row.folded.is_some());
         let mut folded_machines = HashSet::new();
         let mut controls = Vec::new();
         // Folded headers have no entry below them, so they lead their machine's agents.
@@ -443,6 +445,10 @@ impl Roster {
             .map(|(index, row)| (row.id.target.endpoint(), index))
             .collect();
         let online = rows.iter().any(|row| matches!(row, RosterEntry::Terminals));
+        // With one machine an empty section is named too. A folded one has one title.
+        let lone = machines.values().next().copied().filter(|&i| {
+            machines.len() == 1 && management[i].folded == Some(false)
+        });
         let mut sections = [Vec::new(), Vec::new()];
         let mut background = Vec::new();
         for row in rows {
@@ -514,11 +520,22 @@ impl Roster {
                 out.extend(headers);
             }
             if online && empty {
-                if terminals {
+                let words = if terminals { "No terminals" } else { "No agents" };
+                if let Some(machine) = lone {
+                    // A folded workspace may have put the title there already.
+                    let titled = |row: &RosterEntry| {
+                        matches!(row, RosterEntry::Title(title) if title.terminals == terminals)
+                    };
+                    if !out.iter().any(titled) {
+                        out.extend([title(machine), RosterEntry::Empty(words)]);
+                    }
+                } else if machines.len() == 1 {
+                    // Folded: its one title answers for both sections.
+                } else if terminals {
                     out.push(RosterEntry::Terminals);
-                    out.push(RosterEntry::Empty("No terminals"));
+                    out.push(RosterEntry::Empty(words));
                 } else if out.is_empty() {
-                    out.push(RosterEntry::Empty("No agents"));
+                    out.push(RosterEntry::Empty(words));
                 }
             }
         }
