@@ -1,5 +1,6 @@
 //! Flat notebook projection; the workspace management tree has independent fold state.
 use super::*;
+use std::collections::BTreeMap;
 
 pub(in crate::client::shell) struct RosterPane {
     pub id: TreeId,
@@ -7,8 +8,6 @@ pub(in crate::client::shell) struct RosterPane {
     pub label: String,
     pub workspace_label: String,
     pub ink: usize,
-    /// Item-layer color slot within its workspace.
-    pub item_ink: Option<usize>,
     pub focused: bool,
 }
 
@@ -34,6 +33,18 @@ pub(in crate::client::shell) enum RosterEntry {
     },
     Empty(&'static str),
     Management(usize),
+    /// With several machines, each section starts again for each of them.
+    Title(MachineTitle),
+    /// The machines without a title, as management rows.
+    Machines(Vec<usize>),
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::client::shell) struct MachineTitle {
+    pub terminals: bool,
+    /// The machine's management row.
+    pub machine: usize,
+    pub count: usize,
 }
 impl RosterEntry {
     pub(in crate::client::shell) fn pane(&self) -> Option<&RosterPane> {
@@ -46,6 +57,10 @@ impl RosterEntry {
 #[derive(Default)]
 pub(in crate::client::shell) struct Roster {
     pub rows: Vec<RosterEntry>,
+    /// The first title. It is drawn in the fixed heading, not in the list.
+    pub first_title: Option<MachineTitle>,
+    /// Whether titles name their machine.
+    pub federated: bool,
     pub heights: Vec<u16>,
     pub gaps: Vec<u16>,
     pub agents: usize,
@@ -79,64 +94,22 @@ pub(super) fn workspace_inks<'a>(
     inks
 }
 
-/// Item color slots for grouped agents and plain terminals, keyed by endpoint and pane.
-/// Persisted slots keep item colors stable across reorders and restarts.
-pub(super) fn item_slots(
-    endpoints: &[ClientShellEndpoint],
-    memory: &super::sidebar_memory::SidebarMemory,
-) -> HashMap<(ClientEndpointId, String), usize> {
-    let mut slots = HashMap::new();
-    for e in endpoints {
-        let Some(s) = e
-            .snapshot
-            .as_deref()
-            .filter(|_| e.status == ClientEndpointStatus::Online)
-        else {
-            continue;
-        };
-        let storage_key = e.endpoint_id.storage_key();
-        let tabs: HashMap<_, _> = s
-            .tabs
-            .iter()
-            .map(|t| (t.tab_id.as_str(), t.workspace_id.as_str()))
-            .collect();
-        let occupied: HashSet<_> = s.agents.iter().map(|a| a.pane_id.as_str()).collect();
-        let agents = s
-            .agents
-            .iter()
-            .map(|a| (a.workspace_id.as_str(), a.pane_id.as_str()));
-        let plain = s
-            .panes
-            .iter()
-            .filter(|p| {
-                !occupied.contains(p.pane_id.as_str())
-                    && tabs.get(p.tab_id.as_str()) == Some(&p.workspace_id.as_str())
-            })
-            .map(|p| (p.workspace_id.as_str(), p.pane_id.as_str()));
-        let mut positions = HashMap::<&str, usize>::new();
-        for (workspace, pane) in agents.chain(plain) {
-            let position = positions.entry(workspace).or_default();
-            let slot = memory
-                .item_ink(&storage_key, pane)
-                .unwrap_or_else(|| item_slot(*position));
-            slots
-                .entry((e.endpoint_id.clone(), pane.to_owned()))
-                .or_insert(slot);
-            *position += 1;
-        }
-    }
-    slots
-}
-
-fn item_slot(position: usize) -> usize {
-    position % 4
-}
-
 impl Roster {
+    /// Whether the focused entry is below the workspace header at `index`. A
+    /// workspace can lead a group in both sections; only one of them holds the
+    /// focus. When no entry shows the focus, every header of its workspace counts.
+    pub(in crate::client::shell) fn leads_to_focus(&self, index: usize) -> bool {
+        let focused = |row: &RosterEntry| row.pane().is_some_and(|pane| pane.focused);
+        self.rows[index + 1..]
+            .iter()
+            .take_while(|row| row.pane().is_some())
+            .any(focused)
+            || !self.rows.iter().any(focused)
+    }
+
     pub(super) fn project(
         endpoints: &[ClientShellEndpoint],
         inks: &HashMap<(usize, &str), usize>,
-        items: &HashMap<(ClientEndpointId, String), usize>,
         agents: &[aggregate_navigation::AggregateAgentRow<'_>],
         tree: &Tree,
         focus: Option<&FocusPane>,
@@ -155,13 +128,6 @@ impl Roster {
                     label,
                     ink| RosterPane {
             focused: focus.is_some_and(|f| f.id == id),
-            item_ink: match &id.target {
-                ClientNavigatorTarget::Pane {
-                    endpoint_id,
-                    pane_id,
-                } => items.get(&(endpoint_id.clone(), pane_id.clone())).copied(),
-                _ => None,
-            },
             id,
             workspace: TreeId::new(
                 e,
@@ -362,18 +328,23 @@ impl Roster {
         scoped: bool,
         collapsed: &HashSet<TreeId>,
     ) {
+        let in_view = |row: &TreeRow| !scoped || row.id.target.endpoint() == active;
+        let is_machine = |row: &TreeRow| matches!(row.kind, RowKind::Machine { .. });
+        self.federated = management.iter().filter(|row| is_machine(row)).count() > 1;
         let mut folded_machines = HashSet::new();
         let mut controls = Vec::new();
-        for (i, r) in management.iter().enumerate() {
-            if scoped && r.id.target.endpoint() != active {
-                continue;
-            }
+        // Folded headers have no entry below them, so they lead their machine's agents.
+        let mut folded = BTreeMap::<usize, Vec<RosterEntry>>::new();
+        let mut machine = 0;
+        for (i, r) in management.iter().enumerate().filter(|(_, r)| in_view(r)) {
             match &r.kind {
                 RowKind::Machine { .. } => {
+                    machine = i;
                     if r.folded == Some(true) {
                         folded_machines.insert(r.id.target.endpoint());
+                        folded.entry(machine).or_default();
                     }
-                    if !scoped || r.folded != Some(false) {
+                    if !self.federated && (!scoped || r.folded != Some(false)) {
                         controls.push(RosterEntry::Management(i));
                     }
                 }
@@ -383,7 +354,7 @@ impl Roster {
                             || Some(workspace_id.as_str()) == scope
                             || (group.is_some() && group.as_deref() == scoped_group)
                         {
-                            controls.push(RosterEntry::Management(i));
+                            folded.entry(machine).or_default().push(RosterEntry::Management(i));
                         }
                     }
                 }
@@ -396,30 +367,54 @@ impl Roster {
             .filter(|(_, row)| matches!(row.kind, RowKind::Workspace { .. }))
             .map(|(index, row)| (&row.id, index))
             .collect();
-        let mut previous = None;
-        for row in std::mem::take(&mut self.rows) {
-            if let Some(pane) = row.pane() {
-                if folded_machines.contains(pane.id.target.endpoint())
-                    || collapsed.contains(&pane.workspace)
-                {
+        let hidden = |pane: &RosterPane| {
+            folded_machines.contains(pane.id.target.endpoint())
+                || collapsed.contains(&pane.workspace)
+        };
+        let rows = std::mem::take(&mut self.rows);
+        // Decorate runs after sorting: never regroup a priority/custom view.
+        if self.federated {
+            controls = self.title_machines(management, rows, folded, &workspace_rows, hidden);
+            let listed: HashSet<_> = controls
+                .iter()
+                .filter_map(|row| match row {
+                    RosterEntry::Title(title) => Some(title.machine),
+                    _ => None,
+                })
+                .collect();
+            let others: Vec<_> = (0..management.len())
+                .filter(|i| {
+                    let row = &management[*i];
+                    is_machine(row) && in_view(row) && !listed.contains(i)
+                })
+                .collect();
+            if !others.is_empty() {
+                controls.push(RosterEntry::Machines(others));
+            }
+            if let Some(RosterEntry::Title(title)) = controls.first() {
+                self.first_title = Some(*title);
+                controls.remove(0);
+            }
+        } else {
+            controls.extend(folded.into_values().flatten());
+            let mut previous = None;
+            for row in rows {
+                if row.pane().is_some_and(hidden) {
                     continue;
                 }
-                // Decorate runs after sorting: never regroup a priority/custom view.
-                if previous.as_ref() != Some(&pane.workspace) {
-                    if let Some(&index) = workspace_rows.get(&pane.workspace) {
-                        controls.push(RosterEntry::Management(index));
-                    }
-                    previous = Some(pane.workspace.clone());
-                }
-            } else {
-                previous = None;
+                lead_with_workspace(&mut controls, &mut previous, row.pane(), &workspace_rows);
+                controls.push(row);
             }
-            controls.push(row);
         }
         self.rows = controls;
         // A section separator, never padding between two-line items.
         self.gaps = (0..self.rows.len())
-            .map(|i| u16::from(matches!(self.rows.get(i + 1), Some(RosterEntry::Terminals))))
+            .map(|i| {
+                u16::from(matches!(
+                    self.rows.get(i + 1),
+                    Some(RosterEntry::Terminals | RosterEntry::Title(_) | RosterEntry::Machines(_))
+                ))
+            })
             .collect();
         self.heights = self
             .rows
@@ -432,9 +427,136 @@ impl Roster {
             })
             .collect();
     }
+    /// Start both sections again for each machine, in the order of their entries.
+    fn title_machines(
+        &self,
+        management: &[TreeRow],
+        rows: Vec<RosterEntry>,
+        mut folded: BTreeMap<usize, Vec<RosterEntry>>,
+        workspace_rows: &HashMap<&TreeId, usize>,
+        hidden: impl Fn(&RosterPane) -> bool,
+    ) -> Vec<RosterEntry> {
+        let machines: HashMap<_, _> = management
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row.kind, RowKind::Machine { .. }))
+            .map(|(index, row)| (row.id.target.endpoint(), index))
+            .collect();
+        let online = rows.iter().any(|row| matches!(row, RosterEntry::Terminals));
+        let mut sections = [Vec::new(), Vec::new()];
+        let mut background = Vec::new();
+        for row in rows {
+            match &row {
+                RosterEntry::Agent(..) => sections[0].push(row),
+                RosterEntry::Terminal(..) => sections[1].push(row),
+                RosterEntry::DetachedHeader | RosterEntry::DetachedAgent { .. } => {
+                    background.push(row)
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for (terminals, entries) in [false, true].into_iter().zip(sections) {
+            let empty = entries.is_empty();
+            let mut counts = HashMap::<usize, usize>::new();
+            for pane in entries.iter().filter_map(RosterEntry::pane) {
+                if let Some(&machine) = machines.get(pane.id.target.endpoint()) {
+                    *counts.entry(machine).or_default() += 1;
+                }
+            }
+            let title = |machine| {
+                RosterEntry::Title(MachineTitle {
+                    terminals,
+                    machine,
+                    count: counts.get(&machine).copied().unwrap_or(0),
+                })
+            };
+            let machine_of = |pane: &RosterPane| machines.get(pane.id.target.endpoint()).copied();
+            let shown: Vec<_> = entries
+                .into_iter()
+                .filter_map(|row| {
+                    let machine = row.pane().filter(|pane| !hidden(pane)).map(machine_of)??;
+                    Some((machine, row))
+                })
+                .collect();
+            // Folded headers go with the first run of their machine. A machine without a
+            // run keeps its place, unless the entries follow another order than machines.
+            let mut waiting = std::mem::take(&mut folded);
+            let mut alone = BTreeMap::new();
+            for (machine, headers) in std::mem::take(&mut waiting) {
+                if shown.iter().any(|(shown, _)| *shown == machine) {
+                    waiting.insert(machine, headers);
+                } else {
+                    alone.insert(machine, headers);
+                }
+            }
+            let ordered = shown.is_sorted_by_key(|(machine, _)| *machine);
+            let (mut current, mut previous) = (None, None);
+            for (machine, row) in shown {
+                if current != Some(machine) {
+                    if ordered {
+                        let later = alone.split_off(&machine);
+                        for (machine, headers) in std::mem::replace(&mut alone, later) {
+                            out.push(title(machine));
+                            out.extend(headers);
+                        }
+                    }
+                    out.push(title(machine));
+                    out.extend(waiting.remove(&machine).into_iter().flatten());
+                    current = Some(machine);
+                    previous = None;
+                }
+                lead_with_workspace(&mut out, &mut previous, row.pane(), workspace_rows);
+                out.push(row);
+            }
+            for (machine, headers) in alone {
+                out.push(title(machine));
+                out.extend(headers);
+            }
+            if online && empty {
+                if terminals {
+                    out.push(RosterEntry::Terminals);
+                    out.push(RosterEntry::Empty("No terminals"));
+                } else if out.is_empty() {
+                    out.push(RosterEntry::Empty("No agents"));
+                }
+            }
+        }
+        out.extend(background);
+        out
+    }
+
+    /// The title of the section at the top of a list scrolled to `start`.
+    pub(in crate::client::shell) fn title_at(&self, start: usize) -> Option<MachineTitle> {
+        self.rows[..start.min(self.rows.len())]
+            .iter()
+            .rev()
+            .find_map(|row| match row {
+                RosterEntry::Title(title) => Some(*title),
+                _ => None,
+            })
+            .or(self.first_title)
+    }
+
     pub(in crate::client::shell) fn position(&self, id: &TreeId) -> Option<usize> {
         self.rows
             .iter()
             .position(|r| r.pane().is_some_and(|p| &p.id == id))
+    }
+}
+
+/// Put a workspace header before the first entry of each run of its entries.
+fn lead_with_workspace(
+    out: &mut Vec<RosterEntry>,
+    previous: &mut Option<TreeId>,
+    pane: Option<&RosterPane>,
+    workspace_rows: &HashMap<&TreeId, usize>,
+) {
+    let workspace = pane.map(|pane| &pane.workspace);
+    if previous.as_ref() != workspace {
+        if let Some(&index) = workspace.and_then(|workspace| workspace_rows.get(workspace)) {
+            out.push(RosterEntry::Management(index));
+        }
+        *previous = workspace.cloned();
     }
 }

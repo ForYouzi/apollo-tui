@@ -47,16 +47,16 @@ Setting `name` explicitly, including `"gruvbox"`, uses that built-in theme's own
 | `host_cwd` | `"off"`, or `"osc7"` to report the focused local pane's folder (macOS and Linux) | `"osc7"` |
 | `tab_label` | template with `{number}`, `{icon}`, `{name}`, `{zoom}` and `{status}` | `" {icon} {name}{zoom} "` |
 | `tab_zoom_text` | what `{zoom}` expands to on a zoomed tab | `" ZOOM"` |
-| `tab_caps` | two strings: the left and right caps drawn around each tab | `["", ""]` |
+| `tab_caps` | two strings: the left and right caps drawn around each tab; the sidebar's workspace pills use them too | `["", ""]` |
 | `tab_separator` | text between tabs. The first tab keeps the same distance from the left pills, as blank space. Use `" "` for a one-cell gap | `""` |
 | `tab_bar_new_tab_button` | show the `+` new-tab button | `false` |
 | `tab_icons` | maps CLI kind to icon; overrides the notebook mark for that CLI (empty hides it). `default` covers tabs with no known agent | `claude = ""`, `copilot = ""`, `default = ""` |
-| `sidebar_icons` | table of sidebar glyph overrides: `folder_open`, `folder_closed` and `terminal`. An omitted key keeps its built-in glyph. Use `"[-]"` and `"[+]"` for plain text folders. An empty string hides that icon; an empty folder icon also removes its mouse fold target, and keyboard folding still works | built-in Nerd Font open and closed folders, and `>_` |
+| `sidebar_icons` | table of sidebar glyph overrides: `folder_open`, `folder_closed`, `terminal`, `local` and `remote`. The last two mark this machine and the other machines. An omitted key keeps its built-in glyph. Use `"[-]"` and `"[+]"` for plain text folders. An empty string hides that icon; an empty folder icon also removes its mouse fold target, and keyboard folding still works | built-in Nerd Font folders, laptop and server, and `>_` |
 | `tab_style` | tables `active`, `inactive`, `activity` and `bell`; see Tab styles | colors listed below |
 | `tab_bar_left` | pills drawn left of the tabs; see Pills | one styled `session` pill |
 | `tab_bar_right` | pills drawn right of the tabs; replaces the server's right-hand segments | one styled `datetime` pill |
 
-See [Usage](Usage#tabs) for the label tokens and [Usage](Usage#links) for links. The default caps and icons need a font with those glyphs. Set `tab_caps = ["", ""]` to remove the caps. A supplied `tab_icons` table changes only the keys it lists; omitted keys keep the built-in icons. Set an icon to an empty string to hide it.
+See [Usage](Usage#tabs) for the label tokens and [Usage](Usage#links) for links. The default caps and icons need a font with those glyphs. Set `tab_caps = ["", ""]` to remove the caps from the tabs and the sidebar. The active sidebar entry has slanted ends only with the default caps. A supplied `tab_icons` table changes only the keys it lists; omitted keys keep the built-in icons. Set an icon to an empty string to hide it.
 
 ## Tab styles
 

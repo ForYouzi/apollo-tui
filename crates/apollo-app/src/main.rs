@@ -484,6 +484,8 @@ pane_history = false
 # folder_open = "[-]"
 # folder_closed = "[+]"
 # terminal = ">_"
+# local = "@"
+# remote = "#"
 
 # Tab icon overrides; an omitted key keeps the built-in icon.
 # [apollo.ui.tab_icons]

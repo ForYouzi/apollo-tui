@@ -56,7 +56,7 @@ For a manual install, place the zip and `SHA256SUMS` from the same release in a 
 
 - **Its own runtime.** `apollo-server` runs your panes and agents and recovers agent names after a restart.
 - **Click what you see.** URLs, `ls` names and `git status` paths become links. They work even with mouse capture on.
-- **Task notebook.** The sidebar lists agents first, then ordinary terminals. Two-line entries show a bold name and status, then session or command details, under a colored workspace header. Use `Focus workspace` to filter just this window, or press `Ctrl+Q`, then `w` to open the full tree.
+- **Task notebook.** The sidebar lists agents first, then ordinary terminals. Two-line entries show a bold name and status, then session or command details, under a workspace name in its own color. The active one is a solid block. Use `Focus workspace` to filter just this window, or press `Ctrl+Q`, then `w` to open the full tree.
 - **Agent tabs.** Each tab shows its own focused agent’s name or folder and `#n`. A manual label wins. The session pill shows the connected host, not `default`; add `{status}` to the label for a mark (`!` blocked, `*` working).
 - **tmux habits.** A Powerline tab bar, a vim-style control mode that turns the tab bar red until `Esc`, and ` ZOOM` on a zoomed tab.
 - **One config file.** Everything lives in `~/.config/apollo/config.toml`; client looks go in its `[apollo.ui]` table.

@@ -59,6 +59,8 @@ pub struct SidebarIconsConfig {
     pub folder_open: Option<String>,
     pub folder_closed: Option<String>,
     pub terminal: Option<String>,
+    pub local: Option<String>,
+    pub remote: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

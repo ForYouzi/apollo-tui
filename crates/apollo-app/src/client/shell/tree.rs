@@ -6,7 +6,7 @@ use tree_age::{Age, Ages};
 
 #[path = "roster.rs"]
 mod roster;
-pub(super) use roster::{Roster, RosterEntry};
+pub(super) use roster::{MachineTitle, Roster, RosterEntry};
 #[path = "pane_details.rs"]
 pub(super) mod pane_details;
 pub(super) use pane_details::TerminalDetail;
@@ -198,8 +198,6 @@ pub(super) struct TreeRow {
     pub(super) status: AgentStatus,
     pub(super) folded: Option<bool>,
     pub(super) workspace_ink: Option<usize>,
-    /// Item-layer color slot; only grouped agents and terminals have one.
-    pub(super) item_ink: Option<usize>,
 }
 pub(super) struct FocusPane {
     pub id: TreeId,
@@ -445,7 +443,6 @@ impl ClientShellState {
             AgentPanelSortConfig::Spaces,
         );
         let workspace_inks = roster::workspace_inks(&self.endpoints, &self.sidebar_memory);
-        let item_slots = roster::item_slots(&self.endpoints, &self.sidebar_memory);
         if let Some(focus) = focus.as_mut() {
             focus.workspace_ink = self
                 .endpoints
@@ -457,7 +454,6 @@ impl ClientShellState {
         let mut roster = Roster::project(
             &self.endpoints,
             &workspace_inks,
-            &item_slots,
             &agent_rows,
             &self.tree,
             focus.as_ref(),
@@ -533,7 +529,6 @@ impl ClientShellState {
                     status: highest,
                     folded: (e.status == ClientEndpointStatus::Online).then_some(machine_fold),
                     workspace_ink: None,
-                    item_ink: None,
                 });
                 let lines =
                     if (machine_fold && e.status == ClientEndpointStatus::Online && count > 0)
@@ -569,7 +564,6 @@ impl ClientShellState {
                     status: agent.agent_status,
                     folded: None,
                     workspace_ink: None,
-                    item_ink: None,
                     kind: RowKind::Agent {
                         detail: "missing workspace".into(),
                         age: None,
@@ -718,7 +712,6 @@ impl ClientShellState {
                         && (count > 0 || !terminals.is_empty() || group.is_some()))
                     .then_some(fold),
                     workspace_ink,
-                    item_ink: None,
                     kind: RowKind::Workspace {
                         group,
                         indented: entry.indented,
@@ -737,7 +730,6 @@ impl ClientShellState {
                     let agent_id = TreeId::agent(e, a);
                     rows.push(TreeRow {
                         focused: focus.as_ref().is_some_and(|focus| focus.id == agent_id),
-                        item_ink: item_slots.get(&(id.clone(), a.pane_id.clone())).copied(),
                         id: agent_id,
                         label: agent_label(a).into(),
                         depth: depth + 1,
@@ -760,7 +752,6 @@ impl ClientShellState {
                     let detail = TerminalDetail::from_endpoint(e, &pane.pane_id);
                     rows.push(TreeRow {
                         focused: focus.as_ref().is_some_and(|focus| focus.id == pane_id),
-                        item_ink: item_slots.get(&(id.clone(), pane.pane_id.clone())).copied(),
                         id: pane_id,
                         label: terminal_name(pane),
                         depth: depth + 1,
@@ -791,7 +782,6 @@ impl ClientShellState {
                         label: detached_agent_label(detached).into(),
                         depth: u16::from(header),
                         focused: false,
-                        item_ink: None,
                         status: parse_detached_status(&detached.agent_status),
                         folded: None,
                         workspace_ink: None,

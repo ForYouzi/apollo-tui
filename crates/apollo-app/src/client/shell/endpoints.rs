@@ -828,55 +828,14 @@ impl ClientShellState {
             return;
         };
         let storage_key = endpoint.endpoint_id.storage_key();
-        let tabs: HashMap<&str, &str> = snapshot
-            .tabs
-            .iter()
-            .map(|t| (t.tab_id.as_str(), t.workspace_id.as_str()))
-            .collect();
-        let occupied: HashSet<&str> = snapshot
-            .agents
-            .iter()
-            .map(|a| a.pane_id.as_str())
-            .collect();
-        let mut items_by_ws: HashMap<&str, Vec<&str>> = HashMap::new();
-        for agent in &snapshot.agents {
-            items_by_ws
-                .entry(agent.workspace_id.as_str())
-                .or_default()
-                .push(agent.pane_id.as_str());
-        }
-        for pane in &snapshot.panes {
-            if !occupied.contains(pane.pane_id.as_str())
-                && tabs.get(pane.tab_id.as_str()) == Some(&pane.workspace_id.as_str())
-            {
-                items_by_ws
-                    .entry(pane.workspace_id.as_str())
-                    .or_default()
-                    .push(pane.pane_id.as_str());
-            }
-        }
         let live_workspaces: Vec<&str> = snapshot
             .workspaces
             .iter()
             .map(|w| w.workspace_id.as_str())
             .collect();
-        let live_panes: Vec<&str> = snapshot
-            .panes
-            .iter()
-            .map(|p| p.pane_id.as_str())
-            .chain(snapshot.agents.iter().map(|a| a.pane_id.as_str()))
-            .collect();
-        let workspace_items: Vec<(&str, Vec<&str>)> = live_workspaces
-            .iter()
-            .map(|&ws| (ws, items_by_ws.remove(ws).unwrap_or_default()))
-            .collect();
-        let workspace_refs: Vec<(&str, &[&str])> = workspace_items
-            .iter()
-            .map(|(ws, panes)| (*ws, panes.as_slice()))
-            .collect();
         self.sidebar_memory
-            .forget_closed(&storage_key, &live_workspaces, &live_panes);
-        self.sidebar_memory.assign(&storage_key, &workspace_refs);
+            .forget_closed(&storage_key, &live_workspaces);
+        self.sidebar_memory.assign(&storage_key, &live_workspaces);
         if let Err(error) = self.flush_sidebar_memory() {
             self.set_endpoint_error(error);
         }

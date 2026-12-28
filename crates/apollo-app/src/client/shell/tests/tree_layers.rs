@@ -66,7 +66,7 @@ fn compact_grouped_items_keep_reveal_and_footer_bounds_in_short_views() {
             }
             if !body.is_empty() {
                 for x in body.x..body.right() {
-                    assert_ne!(buf[(x, body.bottom())].symbol(), "┃", "footer contains a scope edge");
+                    assert_eq!(buf[(x, body.bottom())].bg, shell.config.palette.sidebar_bg, "footer contains a card");
                 }
             }
         }
@@ -117,17 +117,18 @@ fn section_gap_preserves_sorting_and_endpoint_boundaries() {
                 }
             }
             saw_detached |= matches!(row, RosterEntry::DetachedAgent { .. });
-            saw_terminals |= matches!(row, RosterEntry::Terminals);
+            saw_terminals |= matches!(row, RosterEntry::Title(title) if title.terminals);
             let siblings = row.pane().zip(roster.rows.get(i + 1).and_then(RosterEntry::pane));
             if let Some((a, b)) = siblings {
                 assert_eq!(gap, 0);
+                assert_eq!(a.id.target.endpoint(), b.id.target.endpoint());
                 if a.workspace == b.workspace {
                     let a = shell.hits.tree_rows.iter().find(|(_, id)| id == &a.id).unwrap().0;
                     let b = shell.hits.tree_rows.iter().find(|(_, id)| id == &b.id).unwrap().0;
                     assert_eq!(b.y, a.bottom());
                 }
             } else {
-                assert_eq!(gap, u16::from(matches!(roster.rows.get(i + 1), Some(RosterEntry::Terminals))), "only a section gap before Terminals");
+                assert_eq!(gap, u16::from(matches!(roster.rows.get(i + 1), Some(RosterEntry::Title(_)))), "only a section gap before a title");
             }
         }
         assert!(saw_detached && saw_terminals);
@@ -327,34 +328,139 @@ fn workspace_toggle(shell: &ClientShellState, workspace: &str) -> Rect {
         .0
 }
 
+fn slants() -> Option<[String; 2]> {
+    Some(["\u{e0ba}".into(), "\u{e0bc}".into()])
+}
+
 #[test]
-fn tree_layers_workspace_header_has_heavy_edge_folder_and_real_name() {
+fn tree_layers_workspace_header_is_a_pill_on_a_lighter_row() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
+        shell.config.tab_look.caps = slants();
         if management {
             preview_tree(&mut shell, 0);
+            shell.tree.selected = Some(shell.tree.rows.last().unwrap().id.clone());
         }
         let frame = shell.compose(120, 40).unwrap();
         let buf = frame.to_ratatui_buffer().unwrap();
-        let header = workspace_header(&shell, "ws_1");
-        let edge = &buf[(header.x, header.y)];
-        assert_eq!(edge.symbol(), "┃", "management={management}");
-        assert_eq!(buf[(header.x + 2, header.y)].symbol(), OPEN);
-        assert_eq!(buf[(header.x + 3, header.y)].symbol(), " ");
-        let name = cell_symbol_position(&frame, header, "alpha-space");
-        assert_eq!(name, (header.x + 4, header.y), "management={management}");
-        assert!(buf[name].modifier.contains(Modifier::BOLD));
-        assert_eq!(
-            buf[name].fg, edge.fg,
-            "name and edge share the workspace ink"
-        );
-        let row = (header.x..header.right())
-            .map(|x| buf[(x, header.y)].symbol())
-            .collect::<String>();
-        assert!(
-            !row.contains("ALPHA-SPACE") && !row.contains('▾') && !row.contains('▸'),
-            "{row}"
-        );
+        let [strip, ..] = shell.tree.highlights.backgrounds();
+        let mut fills = Vec::new();
+        for (workspace, label) in [("ws_1", "alpha-space"), ("ws_2", "beta-space")] {
+            let header = workspace_header(&shell, workspace);
+            let row = (header.x..header.right())
+                .map(|x| buf[(x, header.y)].symbol())
+                .collect::<String>();
+            assert!(
+                row.starts_with(&format!("\u{e0ba} {OPEN} {label} \u{e0bc}"))
+                    && row.ends_with("main  "),
+                "management={management}: {row}"
+            );
+            let fill = buf[(header.x + 1, header.y)].bg;
+            let end = header.x + 5 + label.len() as u16;
+            for x in header.x + 1..end {
+                assert_eq!(buf[(x, header.y)].bg, fill, "{label} {x}");
+            }
+            for cap in [header.x, end] {
+                assert_eq!((buf[(cap, header.y)].fg, buf[(cap, header.y)].bg), (fill, strip));
+            }
+            assert_eq!(buf[(header.right() - 1, header.y)].bg, strip);
+            assert!(buf[(header.x + 4, header.y)].modifier.contains(Modifier::BOLD));
+            fills.push(fill);
+        }
+        assert_eq!(fills[1], {
+            // Dimmed: 30% of the workspace color on the panel color.
+            let (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) =
+                (shell.config.palette.green, shell.config.palette.panel_bg)
+            else {
+                panic!("RGB theme")
+            };
+            let part = |c: u8, base: u8| {
+                (f32::from(base) + (f32::from(c) - f32::from(base)) * 0.3).round() as u8
+            };
+            Color::Rgb(part(r, br), part(g, bg), part(b, bb))
+        });
+        assert_ne!(fills[0], fills[1]);
+    }
+}
+
+#[test]
+fn tree_layers_only_the_section_with_the_focus_has_a_bright_pill() {
+    let mut shell = populated_tree_shell();
+    let headers = |shell: &mut ClientShellState| {
+        let buf = shell.compose(120, 40).unwrap().to_ratatui_buffer().unwrap();
+        shell
+            .hits
+            .tree_rows
+            .iter()
+            .filter(|(_, id)| matches!(&id.target, ClientNavigatorTarget::Workspace { workspace_id, .. } if workspace_id == "ws_1"))
+            .map(|(rect, _)| buf[(rect.x + 1, rect.y)].bg)
+            .collect::<Vec<_>>()
+    };
+    // `alpha-space` has an agent and a terminal; the terminal has the focus.
+    let bright = shell.config.palette.mauve;
+    let [agents, terminals] = headers(&mut shell)[..] else { panic!("two headers") };
+    assert_ne!(agents, bright);
+    assert_eq!(terminals, bright);
+    focus_pane(&mut shell, 1, "alpha-child");
+    let [agents, terminals] = headers(&mut shell)[..] else { panic!("two headers") };
+    assert_eq!(agents, bright);
+    assert_ne!(terminals, bright);
+}
+
+#[test]
+fn tree_layers_the_active_entry_is_a_solid_slanted_block_in_both_views() {
+    for management in [false, true] {
+        for (caps, right) in [(true, true), (true, false), (false, true)] {
+            let mut shell = populated_tree_shell();
+            shell.config.sidebar_right = right;
+            shell.sidebar_width = 40;
+            shell.config.tab_look.caps = if caps { slants() } else { None };
+            focus_pane(&mut shell, 1, "alpha-child");
+            if management {
+                preview_tree(&mut shell, 0);
+                shell.tree.selected = Some(shell.tree.rows.last().unwrap().id.clone());
+            }
+            let frame = shell.compose(120, 40).unwrap();
+            let buf = frame.to_ratatui_buffer().unwrap();
+            let context = format!("management={management} caps={caps} right={right}");
+            let [_, card, ..] = shell.tree.highlights.backgrounds();
+            let accent = shell.config.palette.accent;
+            let row = item_row(&shell, "alpha-child").unwrap();
+            assert_eq!(row.height, 2);
+            for (y, left, end) in [
+                (row.y, row.x + 1, row.right() - 1),
+                (row.y + 1, row.x, row.right() - 2),
+            ] {
+                for x in row.x..row.right() {
+                    let cell = &buf[(x, y)];
+                    if !caps || (left < x && x < end) {
+                        assert_eq!(cell.bg, accent, "{context} {x},{y}");
+                        assert_ne!(cell.symbol(), "┃", "{context}");
+                    } else {
+                        assert_eq!(cell.bg, card, "{context} {x},{y}");
+                    }
+                }
+                if caps {
+                    assert_eq!(buf[(left, y)].symbol(), "\u{e0ba}", "{context}");
+                    assert_eq!(buf[(end, y)].symbol(), "\u{e0bc}", "{context}");
+                    assert_eq!((buf[(left, y)].fg, buf[(end, y)].fg), (accent, accent));
+                    assert_eq!(buf[(end - 1, y)].symbol(), " ", "text keeps off the slope");
+                }
+            }
+            // One ink for the icon, the name and the status.
+            let name = cell_symbol_position(&frame, row, "alpha-agent");
+            assert_eq!(name, (row.x + 6, row.y), "{context}");
+            for text in ["blocked", "!"] {
+                assert_eq!(buf[cell_symbol_position(&frame, row, text)].fg, buf[name].fg);
+            }
+            assert_eq!(buf[(row.x + 4, row.y)].fg, buf[name].fg);
+            let detail = &buf[cell_symbol_position(&frame, row, "checking")];
+            assert!(!detail.modifier.contains(Modifier::DIM), "{context}");
+            // The next column belongs to the divider or the panes.
+            if row.right() < buf.area.right() {
+                assert_ne!(buf[(row.right(), row.y)].bg, accent, "{context}");
+            }
+        }
     }
 }
 
@@ -496,7 +602,7 @@ fn tree_layers_workspace_without_items_keeps_a_folder_but_no_fold_target() {
 }
 
 #[test]
-fn tree_layers_grouped_items_have_workspace_and_item_scope_indicators_with_active_highlight() {
+fn tree_layers_entries_are_cards_without_colored_lines() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
         if management {
@@ -504,52 +610,25 @@ fn tree_layers_grouped_items_have_workspace_and_item_scope_indicators_with_activ
         }
         let frame = shell.compose(120, 40).unwrap();
         let buf = frame.to_ratatui_buffer().unwrap();
-        for pane in ["alpha-child", "pane_1"] {
+        let [_, card, ..] = shell.tree.highlights.backgrounds();
+        for pane in ["alpha-child", "pane_2"] {
             let row = item_row(&shell, pane).unwrap();
             assert_eq!(row.height, 2, "{pane} management={management}");
-            let item = buf[(row.x + 2, row.y)].fg;
             for y in row.y..row.bottom() {
-                assert_eq!(buf[(row.x, y)].symbol(), "┃", "workspace scope indicator {pane}");
-                assert_eq!(buf[(row.x + 2, y)].symbol(), "│", "agent/terminal scope indicator {pane}");
-                assert_eq!(buf[(row.x + 2, y)].fg, item, "one scope indicator color {pane}");
-                assert_eq!(buf[(row.x + 3, y)].symbol(), " ", "gap after item scope indicator {pane}");
-                assert_ne!(buf[(row.x + 1, y)].symbol(), "▎", "no active marker glyph {pane}");
-                assert_ne!(buf[(row.x + 1, y)].symbol(), "·", "no inactive focus dot {pane}");
+                for x in row.x..row.x + 4 {
+                    assert_eq!(buf[(x, y)].symbol(), " ", "{pane} management={management}");
+                }
+                for x in row.x..row.right() {
+                    assert_eq!(buf[(x, y)].bg, card, "{pane} management={management}");
+                }
             }
-            assert_ne!(
-                item,
-                buf[(row.x, row.y)].fg,
-                "item color is not the workspace ink"
-            );
-            assert_ne!(
-                buf[(row.x + 4, row.y)].symbol(),
-                " ",
-                "indented icon starts at column 4"
-            );
+            assert_ne!(buf[(row.x + 4, row.y)].symbol(), " ", "the icon starts at column 4");
         }
         let agent = item_row(&shell, "alpha-child").unwrap();
         let name = cell_symbol_position(&frame, agent, "alpha-agent");
         assert_eq!(name, (agent.x + 6, agent.y));
         let blocked = cell_symbol_position(&frame, agent, "blocked");
         assert_ne!(buf[blocked].fg, buf[name].fg, "status keeps its own color");
-        let focused = item_row(&shell, "pane_1").unwrap();
-        assert_eq!(
-            buf[(focused.x + 4, focused.y)].bg,
-            shell.config.palette.active_row_bg,
-            "active row uses background highlight, management={management}"
-        );
-        assert_eq!(
-            buf[(agent.x + 4, agent.y)].bg,
-            shell.config.palette.sidebar_bg,
-            "unfocused row stays on sidebar background, management={management}"
-        );
-        // Unfocused workspace header does not steal the active highlight.
-        let unfocused_ws = workspace_header(&shell, "ws_2");
-        assert_eq!(
-            buf[(unfocused_ws.x + 2, unfocused_ws.y)].bg,
-            shell.config.palette.sidebar_bg,
-            "unfocused workspace header stays neutral, management={management}"
-        );
     }
 }
 
@@ -590,48 +669,6 @@ fn tree_layers_collapsed_worktree_group_hides_unfocused_linked_child_items_in_bo
             item_row(&shell, "pane_2").is_none() && !text.contains("review-beta"),
             "collapsed worktree group must hide unfocused linked child rows, management={management}: {text}"
         );
-    }
-}
-
-#[test]
-fn tree_layers_items_in_one_workspace_get_distinct_colors_never_the_workspace_or_status_ink() {
-    for palette in [Palette::catppuccin(), Palette::terminal()] {
-        let mut shell = populated_tree_shell();
-        let mut snap = shell.snapshot.clone().unwrap();
-        let mut pane = snap.panes[0].clone();
-        pane.pane_id = "alpha-two".into();
-        pane.focused = false;
-        snap.panes.push(pane);
-        let mut two = agent("alpha-two", AgentStatus::Idle, 5);
-        two.pane_id = "alpha-two".into();
-        two.focused = false;
-        snap.agents.push(two);
-        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
-        shell.config.palette = palette.clone();
-        let frame = shell.compose(120, 40).unwrap();
-        let buf = frame.to_ratatui_buffer().unwrap();
-        let first = item_row(&shell, "alpha-child").unwrap();
-        let second = item_row(&shell, "alpha-two").unwrap();
-        let a = buf[(first.x + 2, first.y)].fg;
-        let b = buf[(second.x + 2, second.y)].fg;
-        let workspace = buf[(first.x, first.y)].fg;
-        assert_ne!(a, b, "items in one workspace differ");
-        assert_ne!(a, workspace);
-        assert_ne!(b, workspace);
-        if palette == Palette::terminal() {
-            for taken in [
-                Color::Gray,
-                Color::Green,
-                Color::Yellow,
-                Color::Cyan,
-                Color::LightRed,
-            ] {
-                assert!(
-                    a != taken && b != taken,
-                    "{a:?}/{b:?} collides with {taken:?}"
-                );
-            }
-        }
     }
 }
 
@@ -752,7 +789,7 @@ fn focus_pane(shell: &mut ClientShellState, number: usize, pane: &str) {
 }
 
 #[test]
-fn only_the_active_names_carry_their_workspace_color() {
+fn only_the_active_entry_and_its_workspace_are_bright() {
     for palette in [
         Palette::catppuccin(),
         Palette::catppuccin_latte(),
@@ -762,10 +799,10 @@ fn only_the_active_names_carry_their_workspace_color() {
             let mut shell = populated_tree_shell();
             shell.config.palette = palette.clone();
             let names = [
-                ("alpha-space", "alpha-agent", 1, "alpha-child"),
-                ("beta-space", "review-beta", 2, "pane_2"),
+                ("alpha-space", "alpha-agent", 1, "alpha-child", palette.mauve),
+                ("beta-space", "review-beta", 2, "pane_2", palette.green),
             ];
-            for (active, &(.., number, pane)) in names.iter().enumerate() {
+            for (active, &(_, _, number, pane, _)) in names.iter().enumerate() {
                 focus_pane(&mut shell, number, pane);
                 if management {
                     // Moving the focus closes this view.
@@ -777,18 +814,18 @@ fn only_the_active_names_carry_their_workspace_color() {
                 let frame = shell.compose(120, 40).unwrap();
                 let buf = frame.to_ratatui_buffer().unwrap();
                 let body = shell.hits.workspace_body;
-                for (at, (workspace, agent, ..)) in names.iter().enumerate() {
-                    for name in [workspace, agent] {
-                        let cell = cell_symbol_position(&frame, body, name);
-                        let context = format!("{name}, active {active}, management {management}");
-                        assert!(buf[cell].modifier.contains(Modifier::BOLD), "{context}");
-                        let edge = buf[(body.x, cell.1)].fg;
-                        if at == active {
-                            assert_eq!(buf[cell].fg, edge, "{context}");
-                            assert_ne!(edge, palette.text, "{context}");
-                        } else {
-                            assert_eq!(buf[cell].fg, palette.text, "{context}");
-                        }
+                let [_, card, ..] = shell.tree.highlights.backgrounds();
+                for (at, (workspace, agent, _, _, color)) in names.iter().enumerate() {
+                    let context = format!("{agent}, active {active}, management {management}");
+                    let workspace = &buf[cell_symbol_position(&frame, body, workspace)];
+                    let agent = &buf[cell_symbol_position(&frame, body, agent)];
+                    assert!(workspace.modifier.contains(Modifier::BOLD), "{context}");
+                    assert!(agent.modifier.contains(Modifier::BOLD), "{context}");
+                    if at == active {
+                        assert_eq!((workspace.bg, agent.bg), (*color, palette.accent), "{context}");
+                    } else {
+                        assert_ne!(workspace.bg, *color, "{context}");
+                        assert_eq!((agent.fg, agent.bg), (palette.text, card), "{context}");
                     }
                 }
                 // The pinned box names the same agent and workspace.
@@ -826,7 +863,433 @@ fn preview_and_hover_leave_names_uncolored() {
         let frame = shell.compose(120, 40).unwrap();
         let buf = frame.to_ratatui_buffer().unwrap();
         let cell = cell_symbol_position(&frame, row, "review-beta");
-        assert_ne!(buf[cell].fg, buf[(row.x, row.y)].fg, "preview {preview}");
-        assert_ne!(buf[cell].fg, buf[(row.x + 2, row.y)].fg, "preview {preview}");
+        assert_eq!(buf[cell].fg, shell.config.palette.text, "preview {preview}");
+        let [.., selected, hovered] = shell.tree.highlights.backgrounds();
+        assert_eq!(buf[cell].bg, if preview { selected } else { hovered });
+    }
+}
+
+/// Local, an online machine with the focused agent, and three that list nothing.
+fn shell_with_machines() -> (ClientShellState, ClientEndpointId) {
+    let mut shell = populated_tree_shell();
+    shell.config.tab_look.caps = slants();
+    shell.config.sidebar_max_width = 80;
+    shell.sidebar_width = 40;
+    let profile = |n: u8, label: &str| {
+        let mut profile = remote_profile();
+        profile.id = ProfileId::parse(format!("{n:032x}")).unwrap();
+        profile.label = label.into();
+        profile
+    };
+    let profiles = [
+        profile(1, "build-host"),
+        profile(2, "lab"),
+        profile(3, "gpu-box"),
+        profile(4, "old-mac"),
+    ];
+    shell.set_endpoint_catalog(&profiles);
+    let id = |n: usize| ClientEndpointId::Ssh(profiles[n].id.clone());
+    let mut remote = shell.snapshot.clone().unwrap();
+    remote.boot_id = "remote-boot".into();
+    remote.workspaces.truncate(2);
+    remote.tabs.truncate(2);
+    remote.panes.retain(|pane| pane.pane_id != "pane_3");
+    shell.set_endpoint_status(&id(0), ClientEndpointStatus::Online);
+    shell.set_endpoint_snapshot_for_generation(&id(0), 7, remote);
+    shell.set_endpoint_status(&id(1), ClientEndpointStatus::Reconnecting);
+    shell.set_endpoint_status(&id(2), ClientEndpointStatus::Attention);
+    shell.set_machine_diagnostic(&id(2), "Permission denied (publickey)".into());
+    shell.set_endpoint_status(&id(3), ClientEndpointStatus::Disabled);
+    (shell, id(0))
+}
+
+fn sidebar_lines(shell: &mut ClientShellState, height: u16) -> Vec<String> {
+    let frame = shell.compose(120, height).unwrap();
+    let body = shell.hits.workspace_body;
+    let buf = frame.to_ratatui_buffer().unwrap();
+    (0..height - 1)
+        .map(|y| {
+            (body.x..body.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn titles_name_each_machine_and_the_others_share_one_row() {
+    let (mut shell, _) = shell_with_machines();
+    let lines = sidebar_lines(&mut shell, 60);
+    let titles: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("  Agents") || line.starts_with("  Terminals"))
+        .collect();
+    let shown: Vec<_> = titles
+        .iter()
+        .map(|(_, line)| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "Agents \u{e0ba} \u{f109} Local \u{e0bc} 2",
+            "Agents \u{e0ba} \u{f233} build-host \u{e0bc} 2",
+            "Terminals \u{e0ba} \u{f109} Local \u{e0bc} 2",
+            "Terminals \u{e0ba} \u{f233} build-host \u{e0bc} 1",
+        ]
+    );
+    for (y, line) in &titles[1..] {
+        assert_eq!(lines[y - 1], "", "one blank row before {line}");
+        assert_ne!(lines[y - 2], "");
+        assert!(lines[y + 1].contains("-space"), "a workspace follows {line}");
+    }
+    let last = lines.iter().rposition(|line| !line.is_empty()).unwrap();
+    assert_eq!(lines[last], "  \u{f233} lab ◐  gpu-box !  old-mac off");
+    assert_eq!(lines[last - 1], "");
+    // Every machine can still be clicked: titles, and names on the last row.
+    let labels = ["Local", "build-host", "lab", "gpu-box", "old-mac"];
+    for (endpoint, label) in shell.endpoints.clone().iter().zip(labels) {
+        assert_eq!(endpoint.label, label);
+        let hit = shell.hits.machines.iter().find(|hit| hit.endpoint_id == endpoint.endpoint_id);
+        let rect = hit.unwrap_or_else(|| panic!("{label} has no hit")).rect;
+        let text: String = lines[rect.y as usize]
+            .chars()
+            .skip((rect.x - shell.hits.workspace_body.x) as usize)
+            .take(rect.width as usize)
+            .collect();
+        assert!(text.contains(label), "{label}: {text}");
+        assert!(shell.hits.tree_rows.iter().any(|(row, _)| *row == rect), "{label}");
+    }
+}
+
+#[test]
+fn a_narrow_title_drops_its_count_before_it_cuts_the_machine_name() {
+    let (mut shell, _) = shell_with_machines();
+    for (width, count) in [(40, true), (32, false)] {
+        shell.sidebar_width = width;
+        let lines = sidebar_lines(&mut shell, 60);
+        let title = |word: &str| {
+            let mut titles = lines.iter().filter(|line| line.starts_with(word));
+            titles.find(|line| line.contains("build-host")).cloned().expect("whole name")
+        };
+        assert_eq!(title("  Terminals").ends_with(" 1"), count, "{width}");
+    }
+}
+
+#[test]
+fn a_single_machine_keeps_the_plain_titles() {
+    let mut shell = populated_tree_shell();
+    let lines = sidebar_lines(&mut shell, 40);
+    assert!(lines[0].starts_with("  Agents ") && lines[0].ends_with("2 live"), "{}", lines[0]);
+    assert!(!lines.iter().any(|line| line.contains("Local")));
+}
+
+#[test]
+fn a_few_offline_machines_have_words_and_many_say_how_many_more() {
+    let (mut shell, _) = shell_with_machines();
+    let last = |shell: &mut ClientShellState| {
+        let lines = sidebar_lines(shell, 60);
+        lines.into_iter().rev().find(|line| !line.is_empty()).unwrap()
+    };
+    shell.sidebar_width = 60;
+    assert_eq!(last(&mut shell), "  \u{f233} lab ◐ reconnecting  gpu-box ! auth  old-mac off");
+    shell.sidebar_width = 30;
+    assert_eq!(last(&mut shell), "  \u{f233} lab ◐  gpu-box !  +1");
+    for width in 1..=40 {
+        for right in [false, true] {
+            shell.config.sidebar_min_width = 1;
+            shell.config.sidebar_right = right;
+            shell.sidebar_width = width;
+            for height in [1, 2, 3, 6, 12, 60] {
+                shell.compose(120, height);
+                let sidebar = shell.layout(120, height).sidebar;
+                for hit in &shell.hits.machines {
+                    for rect in [hit.rect, hit.status_badge, hit.collapse_toggle] {
+                        let inside = rect.is_empty() || sidebar.intersection(rect) == rect;
+                        assert!(inside, "{width}x{height}: {rect:?} outside {sidebar:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_folded_machine_keeps_one_title_with_its_urgency() {
+    let (mut shell, remote) = shell_with_machines();
+    show_tree(&mut shell, 120, 60);
+    let toggle = shell
+        .hits
+        .machines
+        .iter()
+        .find(|hit| hit.endpoint_id == remote)
+        .unwrap()
+        .collapse_toggle;
+    assert!(!toggle.is_empty());
+    let out = press(&mut shell, toggle.x, toggle.y);
+    assert!(out.actions.is_empty(), "folding does not switch machines");
+    let lines = sidebar_lines(&mut shell, 60);
+    let titles: Vec<_> = lines.iter().filter(|line| line.contains("build-host")).collect();
+    let [title] = titles[..] else { panic!("one title: {titles:?}") };
+    assert!(title.contains("Agents") && title.contains("▸ build-host"), "{title}");
+    assert!(title.ends_with("2·blocked"), "{title}");
+    shell.sidebar_width = 34;
+    let lines = sidebar_lines(&mut shell, 60);
+    let title = lines.iter().find(|line| line.contains("▸ build-host")).unwrap();
+    assert!(title.ends_with(" 2 !"), "a mark replaces the word: {title}");
+    shell.sidebar_width = 40;
+    show_tree(&mut shell, 120, 60);
+    let toggle = shell
+        .hits
+        .machines
+        .iter()
+        .find(|hit| hit.endpoint_id == remote)
+        .unwrap()
+        .collapse_toggle;
+    press(&mut shell, toggle.x, toggle.y);
+    let lines = sidebar_lines(&mut shell, 60);
+    assert_eq!(lines.iter().filter(|line| line.contains("build-host")).count(), 2);
+    // The name goes to the machine instead.
+    show_tree(&mut shell, 120, 60);
+    let out = press(&mut shell, toggle.right() + 2, toggle.y);
+    assert!(
+        matches!(out.actions.as_slice(), [ClientShellAction::ActivateEndpoint { endpoint_id, .. }] if endpoint_id == &remote),
+        "{:?}",
+        out.actions
+    );
+}
+
+#[test]
+fn the_fixed_heading_names_the_machine_at_the_top_of_the_list() {
+    let (mut shell, _) = shell_with_machines();
+    let mut seen = Vec::new();
+    shell.compose(120, 14).unwrap();
+    for start in 0..=shell.hits.workspace_max_scroll {
+        shell.workspace_scroll = start;
+        let lines = sidebar_lines(&mut shell, 14);
+        let title = |line: &str| {
+            let words: Vec<_> = line.split_whitespace().collect();
+            (words.len() > 3).then(|| format!("{} {}", words[0], words[3]))
+        };
+        let heading = title(&lines[0]).unwrap();
+        if seen.last() != Some(&heading) {
+            seen.push(heading);
+        }
+    }
+    let all = ["Agents Local", "Agents build-host", "Terminals Local", "Terminals build-host"];
+    assert_eq!(seen, all[..seen.len()], "in list order");
+    assert!(seen.len() >= 3, "{seen:?}");
+}
+
+#[test]
+fn the_workspaces_view_names_machines_in_the_same_pills() {
+    let (mut shell, remote) = shell_with_machines();
+    preview_tree(&mut shell, 0);
+    let lines = sidebar_lines(&mut shell, 60);
+    let row = |label: &str| lines.iter().find(|line| line.contains(&format!(" {label} "))).unwrap();
+    assert!(row("build-host").starts_with("\u{e0ba} \u{f233} build-host \u{e0bc}"));
+    assert!(row("build-host").ends_with('●'));
+    assert!(row("lab").ends_with("◐ reconnecting"));
+    assert!(row("gpu-box").ends_with("! auth"));
+    assert!(row("old-mac").ends_with("off"));
+    let id = shell.tree.rows.iter().find(|row| row.label == "build-host").unwrap().id.clone();
+    assert_eq!(id.target.endpoint(), &remote);
+    shell.tree.selected = Some(id);
+    let lines = sidebar_lines(&mut shell, 60);
+    assert!(lines.iter().any(|line| line.starts_with("\u{e0ba}>\u{f233} build-host \u{e0bc}")));
+}
+
+/// Cells outside the sidebar must look the same whatever the sidebar shows.
+#[test]
+fn indented_rows_stay_inside_every_narrow_sidebar() {
+    let mut shell = populated_tree_shell();
+    let mut snap = shell.snapshot.clone().unwrap();
+    for (index, linked) in [(0, false), (1, true)] {
+        snap.workspaces[index].worktree = Some(ClientShellWorktree {
+            key: "repo".into(),
+            label: "repo".into(),
+            is_linked_worktree: linked,
+        });
+    }
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    shell.config.tab_look.caps = slants();
+    shell.config.sidebar_min_width = 1;
+    shell.config.sidebar_right = false;
+    for width in 1..=40 {
+        shell.sidebar_width = width;
+        for height in [3, 9, 40] {
+            let Some(frame) = shell.compose(120, height) else { continue };
+            let buf = frame.to_ratatui_buffer().unwrap();
+            for y in 0..height - 1 {
+                let cell = &buf[(width + 1, y)];
+                assert!(!cell.symbol().contains('\u{e0bc}'), "{width}x{height}");
+                assert_ne!(cell.bg, shell.config.palette.green, "{width}x{height}");
+            }
+        }
+    }
+    shell.sidebar_width = 40;
+    preview_tree(&mut shell, 1);
+    let child = shell.tree.rows.iter().find(|row| row.label == "beta-space").unwrap();
+    shell.tree.selected = Some(child.id.clone());
+    let lines = sidebar_lines(&mut shell, 40);
+    assert!(
+        lines.iter().any(|line| line.starts_with(&format!("  \u{e0ba}>{OPEN} beta-space \u{e0bc}"))),
+        "the marker sits in the indented pill: {lines:?}"
+    );
+}
+
+#[test]
+fn a_pinned_workspace_keeps_its_button_beside_the_machine_title() {
+    for mouse in [true, false] {
+        for width in 14..=60 {
+            let (mut shell, _) = shell_with_machines();
+            shell.config.mouse_capture = mouse;
+            shell.config.sidebar_min_width = 1;
+            shell.sidebar_width = width;
+            begin_test_pin(&mut shell, "ws_1");
+            shell.compose(120, 40).unwrap();
+            if shell.tree.pin.is_none() {
+                continue;
+            }
+            let lines = sidebar_lines(&mut shell, 40);
+            if width >= 24 {
+                assert!(lines[0].ends_with("All workspaces"), "{width} {mouse}: {}", lines[0]);
+            }
+            let button = shell.hits.clear_workspace_pin;
+            for hit in &shell.hits.machines {
+                assert!(!hit.rect.intersects(button), "{width}: {:?} {button:?}", hit.rect);
+            }
+        }
+    }
+}
+
+#[test]
+fn priority_order_is_not_broken_by_folded_workspaces_of_another_machine() {
+    let (mut shell, remote) = shell_with_machines();
+    shell.config.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    let mut local = shell.snapshot.clone().unwrap();
+    for agent in &mut local.agents {
+        agent.agent_status = AgentStatus::Idle;
+    }
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, local);
+    shell.project_tree();
+    let folded = shell
+        .tree
+        .rows
+        .iter()
+        .find(|row| row.label == "beta-space" && row.id.target.endpoint().is_local())
+        .unwrap()
+        .id
+        .clone();
+    shell.fold_tree(&folded, true, &mut ClientShellInput::default());
+    let lines = sidebar_lines(&mut shell, 60);
+    let titles: Vec<_> = lines.iter().filter(|line| line.starts_with("  Agents")).collect();
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert!(titles[0].contains("build-host") && titles[1].contains("Local"), "{titles:?}");
+    let at = |text: &str| lines.iter().position(|line| line.contains(text)).unwrap();
+    assert!(at("! blocked") < at("\u{f07b} beta-space"), "urgent agents stay first");
+    assert!(shell.endpoints.iter().any(|endpoint| endpoint.endpoint_id == remote));
+}
+
+#[test]
+fn a_header_never_covers_its_branch_or_summary() {
+    let mut shell = populated_tree_shell();
+    let mut snap = shell.snapshot.clone().unwrap();
+    snap.workspaces[0].label = "a-very-long-workspace-name".into();
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    shell.config.sidebar_min_width = 1;
+    for caps in [slants(), None] {
+        shell.config.tab_look.caps = caps.clone();
+        for folded in [false, true] {
+            shell.project_tree();
+            let id = shell.tree.rows[0].id.clone();
+            shell.fold_tree(&id, folded, &mut ClientShellInput::default());
+            for width in 16..=48 {
+                shell.sidebar_width = width;
+                let frame = shell.compose(120, 40).unwrap();
+                let buf = frame.to_ratatui_buffer().unwrap();
+                let header = workspace_header(&shell, "ws_1");
+                let line = (header.x..header.right())
+                    .map(|x| buf[(x, header.y)].symbol())
+                    .collect::<String>();
+                let end = line.trim_end();
+                let context = format!("{width} caps={} {line:?}", caps.is_some());
+                if folded {
+                    let tail: String = "1·blocked".chars().rev().collect();
+                    let shown: String = end.chars().rev().collect();
+                    assert!(shown.starts_with(&tail), "{context}");
+                }
+                if folded || end.ends_with("main") {
+                    let start = header.x + end.chars().count() as u16 - if folded { 9 } else { 4 };
+                    let row_bg = buf[(header.right() - 1, header.y)].bg;
+                    let last = header.x + end.chars().count() as u16 - 1;
+                    assert_eq!(buf[(start, header.y)].bg, buf[(last, header.y)].bg, "{context}");
+                    if width > 24 {
+                        assert_eq!(buf[(start, header.y)].bg, row_bg, "{context}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_list_without_agents_says_so_in_the_title() {
+    let (mut shell, remote) = shell_with_machines();
+    for id in [ClientEndpointId::Local, remote] {
+        let endpoint = shell.endpoints.iter().find(|e| e.endpoint_id == id).unwrap();
+        let mut snap = endpoint.snapshot.clone().unwrap();
+        snap.agents.clear();
+        let generation = if id.is_local() { 1 } else { 7 };
+        shell.set_endpoint_snapshot_for_generation(&id, generation, snap);
+    }
+    let lines = sidebar_lines(&mut shell, 60);
+    assert!(lines[0].starts_with("  Agents") && lines[0].ends_with("0 live"), "{}", lines[0]);
+    assert!(lines[1].contains("No agents"));
+    assert!(lines[3].contains("Terminals") && lines[3].contains("Local"), "{lines:?}");
+}
+
+#[test]
+fn a_wide_first_machine_still_leaves_room_for_the_number_of_others() {
+    let (mut shell, _) = shell_with_machines();
+    let index = shell.endpoints.iter().position(|endpoint| endpoint.label == "lab").unwrap();
+    shell.endpoints[index].label = "a-machine-with-a-very-long-name".into();
+    shell.tree.dirty = true;
+    for width in 26..=40 {
+        shell.sidebar_width = width;
+        let lines = sidebar_lines(&mut shell, 60);
+        let last = lines.iter().rev().find(|line| !line.is_empty()).unwrap();
+        assert!(last.contains('◐') && last.contains("+2"), "{width}: {last}");
+    }
+    shell.config.sidebar_min_width = 1;
+    shell.sidebar_width = 8;
+    let lines = sidebar_lines(&mut shell, 60);
+    let last = lines.iter().rev().find(|line| !line.is_empty()).unwrap();
+    assert!(last.ends_with("+3"), "no room for a name: {last:?}");
+}
+
+#[test]
+fn machine_icons_can_be_replaced_or_hidden() {
+    let icons = icons_from("[apollo.ui.sidebar_icons]\nlocal = \"@\"\nremote = \"\"\n");
+    assert_eq!((icons.local.as_str(), icons.remote.as_str()), ("@", ""));
+    assert_eq!(icons.folder_open, SidebarIcons::default().folder_open);
+    let mut live = ClientShellConfig::from_config_for(&legacy_shell_config(), true);
+    let both = "[apollo.ui.sidebar_icons]\nlocal = \"@\"\nremote = \"\"\n";
+    live.apply_live_config(&legacy_shell_config_with(both), &[], &[]);
+    assert_eq!(live.sidebar_icons, icons, "live reload matches startup");
+    let (mut shell, remote) = shell_with_machines();
+    shell.config.sidebar_icons = icons;
+    let lines = sidebar_lines(&mut shell, 60);
+    assert!(lines.iter().any(|line| line.contains("\u{e0ba} @ Local \u{e0bc}")));
+    assert!(lines.iter().any(|line| line.contains("\u{e0ba} build-host \u{e0bc}")));
+    // A folded machine shows its own mark, so the name needs room for that one.
+    shell.collapsed_endpoints.insert(remote);
+    shell.tree.dirty = true;
+    for width in 32..=44 {
+        shell.sidebar_width = width;
+        let lines = sidebar_lines(&mut shell, 60);
+        assert!(lines.iter().any(|line| line.contains("▸ build-host")), "{width}: {lines:?}");
     }
 }
