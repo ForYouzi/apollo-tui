@@ -226,27 +226,11 @@ fn sidebar_memory_preserves_colors_and_folds_across_reorder_close_and_restart() 
             })
             .and_then(|r| r.workspace_ink)
     };
-    let pane_ink = |s: &ClientShellState, pane: &str| {
-        s.tree
-            .rows
-            .iter()
-            .find(|r| {
-                matches!(&r.id.target, ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == pane)
-            })
-            .and_then(|r| r.item_ink)
-    };
-
     let orig_ws = (
         ws_ink(&shell, "ws_1").unwrap(),
         ws_ink(&shell, "ws_2").unwrap(),
         ws_ink(&shell, "ws_3").unwrap(),
     );
-    let orig_panes = (
-        pane_ink(&shell, "alpha-child").unwrap(),
-        pane_ink(&shell, "pane_1").unwrap(),
-    );
-    assert_ne!(orig_panes.0, orig_panes.1);
-
     // Fold ws_2 and persist.
     let ws2_id = shell
         .tree
@@ -280,8 +264,6 @@ fn sidebar_memory_preserves_colors_and_folds_across_reorder_close_and_restart() 
     assert_eq!(ws_ink(&reloaded, "ws_1"), Some(orig_ws.0));
     assert_eq!(ws_ink(&reloaded, "ws_2"), Some(orig_ws.1));
     assert_eq!(ws_ink(&reloaded, "ws_3"), Some(orig_ws.2));
-    assert_eq!(pane_ink(&reloaded, "alpha-child"), Some(orig_panes.0));
-    assert_eq!(pane_ink(&reloaded, "pane_1"), Some(orig_panes.1));
     // ws_2 remains folded across restart in both management and everyday views.
     let ws2_row = reloaded
         .tree
@@ -293,7 +275,9 @@ fn sidebar_memory_preserves_colors_and_folds_across_reorder_close_and_restart() 
         .unwrap();
     assert_eq!(ws2_row.folded, Some(true));
     assert!(
-        pane_ink(&reloaded, "pane_2").is_none(),
+        !reloaded.tree.rows.iter().any(|r| {
+            matches!(&r.id.target, ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_2")
+        }),
         "folded ws_2 hides its items after restart"
     );
     std::fs::remove_dir_all(root).unwrap();

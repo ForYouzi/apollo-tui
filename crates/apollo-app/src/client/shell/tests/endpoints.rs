@@ -4000,7 +4000,7 @@ fn tree_rename_dispatches_only_the_displayed_nonfocused_local_agent() {
     }
     let mut shell =
         ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
-    shell.sidebar_width = 32;
+    shell.sidebar_width = 36;
     let (_peer, mut snap) = rename_fixture(&mut shell);
     let mut second_pane = snap.panes[0].clone();
     second_pane.pane_id = "w1:p2".into();

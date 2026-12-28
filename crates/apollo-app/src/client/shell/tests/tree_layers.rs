@@ -66,7 +66,7 @@ fn compact_grouped_items_keep_reveal_and_footer_bounds_in_short_views() {
             }
             if !body.is_empty() {
                 for x in body.x..body.right() {
-                    assert_ne!(buf[(x, body.bottom())].symbol(), "┃", "footer contains a scope edge");
+                    assert_eq!(buf[(x, body.bottom())].bg, shell.config.palette.sidebar_bg, "footer contains a card");
                 }
             }
         }
@@ -327,34 +327,139 @@ fn workspace_toggle(shell: &ClientShellState, workspace: &str) -> Rect {
         .0
 }
 
+fn slants() -> Option<[String; 2]> {
+    Some(["\u{e0ba}".into(), "\u{e0bc}".into()])
+}
+
 #[test]
-fn tree_layers_workspace_header_has_heavy_edge_folder_and_real_name() {
+fn tree_layers_workspace_header_is_a_pill_on_a_lighter_row() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
+        shell.config.tab_look.caps = slants();
         if management {
             preview_tree(&mut shell, 0);
+            shell.tree.selected = Some(shell.tree.rows.last().unwrap().id.clone());
         }
         let frame = shell.compose(120, 40).unwrap();
         let buf = frame.to_ratatui_buffer().unwrap();
-        let header = workspace_header(&shell, "ws_1");
-        let edge = &buf[(header.x, header.y)];
-        assert_eq!(edge.symbol(), "┃", "management={management}");
-        assert_eq!(buf[(header.x + 2, header.y)].symbol(), OPEN);
-        assert_eq!(buf[(header.x + 3, header.y)].symbol(), " ");
-        let name = cell_symbol_position(&frame, header, "alpha-space");
-        assert_eq!(name, (header.x + 4, header.y), "management={management}");
-        assert!(buf[name].modifier.contains(Modifier::BOLD));
-        assert_eq!(
-            buf[name].fg, edge.fg,
-            "name and edge share the workspace ink"
-        );
-        let row = (header.x..header.right())
-            .map(|x| buf[(x, header.y)].symbol())
-            .collect::<String>();
-        assert!(
-            !row.contains("ALPHA-SPACE") && !row.contains('▾') && !row.contains('▸'),
-            "{row}"
-        );
+        let [strip, ..] = shell.tree.highlights.backgrounds();
+        let mut fills = Vec::new();
+        for (workspace, label) in [("ws_1", "alpha-space"), ("ws_2", "beta-space")] {
+            let header = workspace_header(&shell, workspace);
+            let row = (header.x..header.right())
+                .map(|x| buf[(x, header.y)].symbol())
+                .collect::<String>();
+            assert!(
+                row.starts_with(&format!("\u{e0ba} {OPEN} {label} \u{e0bc}"))
+                    && row.ends_with("main  "),
+                "management={management}: {row}"
+            );
+            let fill = buf[(header.x + 1, header.y)].bg;
+            let end = header.x + 5 + label.len() as u16;
+            for x in header.x + 1..end {
+                assert_eq!(buf[(x, header.y)].bg, fill, "{label} {x}");
+            }
+            for cap in [header.x, end] {
+                assert_eq!((buf[(cap, header.y)].fg, buf[(cap, header.y)].bg), (fill, strip));
+            }
+            assert_eq!(buf[(header.right() - 1, header.y)].bg, strip);
+            assert!(buf[(header.x + 4, header.y)].modifier.contains(Modifier::BOLD));
+            fills.push(fill);
+        }
+        assert_eq!(fills[1], {
+            // Dimmed: 30% of the workspace color on the panel color.
+            let (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) =
+                (shell.config.palette.green, shell.config.palette.panel_bg)
+            else {
+                panic!("RGB theme")
+            };
+            let part = |c: u8, base: u8| {
+                (f32::from(base) + (f32::from(c) - f32::from(base)) * 0.3).round() as u8
+            };
+            Color::Rgb(part(r, br), part(g, bg), part(b, bb))
+        });
+        assert_ne!(fills[0], fills[1]);
+    }
+}
+
+#[test]
+fn tree_layers_only_the_section_with_the_focus_has_a_bright_pill() {
+    let mut shell = populated_tree_shell();
+    let headers = |shell: &mut ClientShellState| {
+        let buf = shell.compose(120, 40).unwrap().to_ratatui_buffer().unwrap();
+        shell
+            .hits
+            .tree_rows
+            .iter()
+            .filter(|(_, id)| matches!(&id.target, ClientNavigatorTarget::Workspace { workspace_id, .. } if workspace_id == "ws_1"))
+            .map(|(rect, _)| buf[(rect.x + 1, rect.y)].bg)
+            .collect::<Vec<_>>()
+    };
+    // `alpha-space` has an agent and a terminal; the terminal has the focus.
+    let bright = shell.config.palette.mauve;
+    let [agents, terminals] = headers(&mut shell)[..] else { panic!("two headers") };
+    assert_ne!(agents, bright);
+    assert_eq!(terminals, bright);
+    focus_pane(&mut shell, 1, "alpha-child");
+    let [agents, terminals] = headers(&mut shell)[..] else { panic!("two headers") };
+    assert_eq!(agents, bright);
+    assert_ne!(terminals, bright);
+}
+
+#[test]
+fn tree_layers_the_active_entry_is_a_solid_slanted_block_in_both_views() {
+    for management in [false, true] {
+        for (caps, right) in [(true, true), (true, false), (false, true)] {
+            let mut shell = populated_tree_shell();
+            shell.config.sidebar_right = right;
+            shell.sidebar_width = 40;
+            shell.config.tab_look.caps = if caps { slants() } else { None };
+            focus_pane(&mut shell, 1, "alpha-child");
+            if management {
+                preview_tree(&mut shell, 0);
+                shell.tree.selected = Some(shell.tree.rows.last().unwrap().id.clone());
+            }
+            let frame = shell.compose(120, 40).unwrap();
+            let buf = frame.to_ratatui_buffer().unwrap();
+            let context = format!("management={management} caps={caps} right={right}");
+            let [_, card, ..] = shell.tree.highlights.backgrounds();
+            let accent = shell.config.palette.accent;
+            let row = item_row(&shell, "alpha-child").unwrap();
+            assert_eq!(row.height, 2);
+            for (y, left, end) in [
+                (row.y, row.x + 1, row.right() - 1),
+                (row.y + 1, row.x, row.right() - 2),
+            ] {
+                for x in row.x..row.right() {
+                    let cell = &buf[(x, y)];
+                    if !caps || (left < x && x < end) {
+                        assert_eq!(cell.bg, accent, "{context} {x},{y}");
+                        assert_ne!(cell.symbol(), "┃", "{context}");
+                    } else {
+                        assert_eq!(cell.bg, card, "{context} {x},{y}");
+                    }
+                }
+                if caps {
+                    assert_eq!(buf[(left, y)].symbol(), "\u{e0ba}", "{context}");
+                    assert_eq!(buf[(end, y)].symbol(), "\u{e0bc}", "{context}");
+                    assert_eq!((buf[(left, y)].fg, buf[(end, y)].fg), (accent, accent));
+                    assert_eq!(buf[(end - 1, y)].symbol(), " ", "text keeps off the slope");
+                }
+            }
+            // One ink for the icon, the name and the status.
+            let name = cell_symbol_position(&frame, row, "alpha-agent");
+            assert_eq!(name, (row.x + 6, row.y), "{context}");
+            for text in ["blocked", "!"] {
+                assert_eq!(buf[cell_symbol_position(&frame, row, text)].fg, buf[name].fg);
+            }
+            assert_eq!(buf[(row.x + 4, row.y)].fg, buf[name].fg);
+            let detail = &buf[cell_symbol_position(&frame, row, "checking")];
+            assert!(!detail.modifier.contains(Modifier::DIM), "{context}");
+            // The next column belongs to the divider or the panes.
+            if row.right() < buf.area.right() {
+                assert_ne!(buf[(row.right(), row.y)].bg, accent, "{context}");
+            }
+        }
     }
 }
 
@@ -496,7 +601,7 @@ fn tree_layers_workspace_without_items_keeps_a_folder_but_no_fold_target() {
 }
 
 #[test]
-fn tree_layers_grouped_items_have_workspace_and_item_scope_indicators_with_active_highlight() {
+fn tree_layers_entries_are_cards_without_colored_lines() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
         if management {
@@ -504,52 +609,25 @@ fn tree_layers_grouped_items_have_workspace_and_item_scope_indicators_with_activ
         }
         let frame = shell.compose(120, 40).unwrap();
         let buf = frame.to_ratatui_buffer().unwrap();
-        for pane in ["alpha-child", "pane_1"] {
+        let [_, card, ..] = shell.tree.highlights.backgrounds();
+        for pane in ["alpha-child", "pane_2"] {
             let row = item_row(&shell, pane).unwrap();
             assert_eq!(row.height, 2, "{pane} management={management}");
-            let item = buf[(row.x + 2, row.y)].fg;
             for y in row.y..row.bottom() {
-                assert_eq!(buf[(row.x, y)].symbol(), "┃", "workspace scope indicator {pane}");
-                assert_eq!(buf[(row.x + 2, y)].symbol(), "│", "agent/terminal scope indicator {pane}");
-                assert_eq!(buf[(row.x + 2, y)].fg, item, "one scope indicator color {pane}");
-                assert_eq!(buf[(row.x + 3, y)].symbol(), " ", "gap after item scope indicator {pane}");
-                assert_ne!(buf[(row.x + 1, y)].symbol(), "▎", "no active marker glyph {pane}");
-                assert_ne!(buf[(row.x + 1, y)].symbol(), "·", "no inactive focus dot {pane}");
+                for x in row.x..row.x + 4 {
+                    assert_eq!(buf[(x, y)].symbol(), " ", "{pane} management={management}");
+                }
+                for x in row.x..row.right() {
+                    assert_eq!(buf[(x, y)].bg, card, "{pane} management={management}");
+                }
             }
-            assert_ne!(
-                item,
-                buf[(row.x, row.y)].fg,
-                "item color is not the workspace ink"
-            );
-            assert_ne!(
-                buf[(row.x + 4, row.y)].symbol(),
-                " ",
-                "indented icon starts at column 4"
-            );
+            assert_ne!(buf[(row.x + 4, row.y)].symbol(), " ", "the icon starts at column 4");
         }
         let agent = item_row(&shell, "alpha-child").unwrap();
         let name = cell_symbol_position(&frame, agent, "alpha-agent");
         assert_eq!(name, (agent.x + 6, agent.y));
         let blocked = cell_symbol_position(&frame, agent, "blocked");
         assert_ne!(buf[blocked].fg, buf[name].fg, "status keeps its own color");
-        let focused = item_row(&shell, "pane_1").unwrap();
-        assert_eq!(
-            buf[(focused.x + 4, focused.y)].bg,
-            shell.config.palette.active_row_bg,
-            "active row uses background highlight, management={management}"
-        );
-        assert_eq!(
-            buf[(agent.x + 4, agent.y)].bg,
-            shell.config.palette.sidebar_bg,
-            "unfocused row stays on sidebar background, management={management}"
-        );
-        // Unfocused workspace header does not steal the active highlight.
-        let unfocused_ws = workspace_header(&shell, "ws_2");
-        assert_eq!(
-            buf[(unfocused_ws.x + 2, unfocused_ws.y)].bg,
-            shell.config.palette.sidebar_bg,
-            "unfocused workspace header stays neutral, management={management}"
-        );
     }
 }
 
@@ -590,48 +668,6 @@ fn tree_layers_collapsed_worktree_group_hides_unfocused_linked_child_items_in_bo
             item_row(&shell, "pane_2").is_none() && !text.contains("review-beta"),
             "collapsed worktree group must hide unfocused linked child rows, management={management}: {text}"
         );
-    }
-}
-
-#[test]
-fn tree_layers_items_in_one_workspace_get_distinct_colors_never_the_workspace_or_status_ink() {
-    for palette in [Palette::catppuccin(), Palette::terminal()] {
-        let mut shell = populated_tree_shell();
-        let mut snap = shell.snapshot.clone().unwrap();
-        let mut pane = snap.panes[0].clone();
-        pane.pane_id = "alpha-two".into();
-        pane.focused = false;
-        snap.panes.push(pane);
-        let mut two = agent("alpha-two", AgentStatus::Idle, 5);
-        two.pane_id = "alpha-two".into();
-        two.focused = false;
-        snap.agents.push(two);
-        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
-        shell.config.palette = palette.clone();
-        let frame = shell.compose(120, 40).unwrap();
-        let buf = frame.to_ratatui_buffer().unwrap();
-        let first = item_row(&shell, "alpha-child").unwrap();
-        let second = item_row(&shell, "alpha-two").unwrap();
-        let a = buf[(first.x + 2, first.y)].fg;
-        let b = buf[(second.x + 2, second.y)].fg;
-        let workspace = buf[(first.x, first.y)].fg;
-        assert_ne!(a, b, "items in one workspace differ");
-        assert_ne!(a, workspace);
-        assert_ne!(b, workspace);
-        if palette == Palette::terminal() {
-            for taken in [
-                Color::Gray,
-                Color::Green,
-                Color::Yellow,
-                Color::Cyan,
-                Color::LightRed,
-            ] {
-                assert!(
-                    a != taken && b != taken,
-                    "{a:?}/{b:?} collides with {taken:?}"
-                );
-            }
-        }
     }
 }
 
@@ -752,7 +788,7 @@ fn focus_pane(shell: &mut ClientShellState, number: usize, pane: &str) {
 }
 
 #[test]
-fn only_the_active_names_carry_their_workspace_color() {
+fn only_the_active_entry_and_its_workspace_are_bright() {
     for palette in [
         Palette::catppuccin(),
         Palette::catppuccin_latte(),
@@ -762,10 +798,10 @@ fn only_the_active_names_carry_their_workspace_color() {
             let mut shell = populated_tree_shell();
             shell.config.palette = palette.clone();
             let names = [
-                ("alpha-space", "alpha-agent", 1, "alpha-child"),
-                ("beta-space", "review-beta", 2, "pane_2"),
+                ("alpha-space", "alpha-agent", 1, "alpha-child", palette.mauve),
+                ("beta-space", "review-beta", 2, "pane_2", palette.green),
             ];
-            for (active, &(.., number, pane)) in names.iter().enumerate() {
+            for (active, &(_, _, number, pane, _)) in names.iter().enumerate() {
                 focus_pane(&mut shell, number, pane);
                 if management {
                     // Moving the focus closes this view.
@@ -777,18 +813,18 @@ fn only_the_active_names_carry_their_workspace_color() {
                 let frame = shell.compose(120, 40).unwrap();
                 let buf = frame.to_ratatui_buffer().unwrap();
                 let body = shell.hits.workspace_body;
-                for (at, (workspace, agent, ..)) in names.iter().enumerate() {
-                    for name in [workspace, agent] {
-                        let cell = cell_symbol_position(&frame, body, name);
-                        let context = format!("{name}, active {active}, management {management}");
-                        assert!(buf[cell].modifier.contains(Modifier::BOLD), "{context}");
-                        let edge = buf[(body.x, cell.1)].fg;
-                        if at == active {
-                            assert_eq!(buf[cell].fg, edge, "{context}");
-                            assert_ne!(edge, palette.text, "{context}");
-                        } else {
-                            assert_eq!(buf[cell].fg, palette.text, "{context}");
-                        }
+                let [_, card, ..] = shell.tree.highlights.backgrounds();
+                for (at, (workspace, agent, _, _, color)) in names.iter().enumerate() {
+                    let context = format!("{agent}, active {active}, management {management}");
+                    let workspace = &buf[cell_symbol_position(&frame, body, workspace)];
+                    let agent = &buf[cell_symbol_position(&frame, body, agent)];
+                    assert!(workspace.modifier.contains(Modifier::BOLD), "{context}");
+                    assert!(agent.modifier.contains(Modifier::BOLD), "{context}");
+                    if at == active {
+                        assert_eq!((workspace.bg, agent.bg), (*color, palette.accent), "{context}");
+                    } else {
+                        assert_ne!(workspace.bg, *color, "{context}");
+                        assert_eq!((agent.fg, agent.bg), (palette.text, card), "{context}");
                     }
                 }
                 // The pinned box names the same agent and workspace.
@@ -826,7 +862,8 @@ fn preview_and_hover_leave_names_uncolored() {
         let frame = shell.compose(120, 40).unwrap();
         let buf = frame.to_ratatui_buffer().unwrap();
         let cell = cell_symbol_position(&frame, row, "review-beta");
-        assert_ne!(buf[cell].fg, buf[(row.x, row.y)].fg, "preview {preview}");
-        assert_ne!(buf[cell].fg, buf[(row.x + 2, row.y)].fg, "preview {preview}");
+        assert_eq!(buf[cell].fg, shell.config.palette.text, "preview {preview}");
+        let [.., selected, hovered] = shell.tree.highlights.backgrounds();
+        assert_eq!(buf[cell].bg, if preview { selected } else { hovered });
     }
 }

@@ -388,57 +388,6 @@ fn edge_bands_contiguous_workspace_runs_preserve_priority_and_custom_order() {
 }
 
 #[test]
-fn edge_bands_workspace_strip_is_continuous_in_both_views_and_not_a_focus_marker() {
-    for management in [false, true] {
-        let mut shell = populated_tree_shell();
-        shell.sidebar_width = 40;
-        if management {
-            preview_tree(&mut shell, 0);
-        }
-        let frame = shell.compose(120, 40).unwrap();
-        let agent = pane_rect(&shell, "alpha-child");
-        let header = shell.hits.tree_rows.iter().find(|(rect, id)| {
-            rect.bottom() == agent.y && matches!(&id.target, ClientNavigatorTarget::Workspace { workspace_id, .. } if workspace_id == "ws_1")
-        }).expect("workspace header immediately before its first member").0;
-        let buffer = frame.to_ratatui_buffer().unwrap();
-        let edge = &buffer[(header.x, header.y)];
-        assert_eq!(
-            edge.symbol(),
-            "┃",
-            "workspace edge has a separate column from preview/input markers"
-        );
-        let name = cell_symbol_position(&frame, header, "alpha-space");
-        assert_eq!(
-            edge.fg, buffer[name].fg,
-            "edge uses its workspace's ink adjusted for the same row background"
-        );
-        for y in header.y..agent.bottom() {
-            assert_eq!(
-                buffer[(header.x, y)].symbol(),
-                "┃",
-                "broken band at {y}, management={management}"
-            );
-        }
-        for y in agent.y..agent.bottom() {
-            assert_eq!(
-                buffer[(agent.x, y)].fg,
-                buffer[(agent.x, agent.y)].fg,
-                "one workspace ink for every line of the block"
-            );
-        }
-        let blocked = cell_symbol_position(&frame, agent, "blocked");
-        assert_ne!(
-            buffer[blocked].fg, edge.fg,
-            "workspace color must not replace status color"
-        );
-        assert_ne!(
-            buffer[name].bg, edge.fg,
-            "the header has a neutral fill, not a workspace-color fill"
-        );
-    }
-}
-
-#[test]
 fn edge_bands_everyday_workspace_header_fold_does_not_redirect_input() {
     let mut shell = populated_tree_shell();
     shell.sidebar_width = 40;

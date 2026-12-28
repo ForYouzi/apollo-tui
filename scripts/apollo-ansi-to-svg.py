@@ -217,7 +217,8 @@ def _shape(cell: Cell, x: float, y: float) -> str:
             f"{_fmt(x - CAP_OVERLAP + px * (CELL_W + 2 * CAP_OVERLAP))},{_fmt(y + py * CELL_H)}"
             for px, py in TRIANGLES[cell.char]
         )
-        return f'<polygon points="{points}" fill="{fill}"/>'
+        # A hairline stroke closes the seam between triangles on adjacent rows.
+        return f'<polygon points="{points}" fill="{fill}" stroke="{fill}" stroke-width="0.6"/>'
     arms = BOX[cell.char]
     cx, cy = x + CELL_W / 2, y + CELL_H / 2
     ends = {"u": (cx, y), "r": (x + CELL_W, cy), "d": (cx, y + CELL_H), "l": (x, cy)}

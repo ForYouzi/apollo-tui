@@ -29,6 +29,12 @@ impl Note<'_> {
         let right = rect.right();
         let mut x = rect.x;
         let style = colors.row;
+        let detail = colors.solid.map_or(
+            style.add_modifier(Modifier::DIM | Modifier::ITALIC),
+            |ink| style.fg(ink).add_modifier(Modifier::ITALIC),
+        );
+        // The slanted end of the active block moves one cell left on each row.
+        let lean = u16::from(colors.solid.is_some() && leans(config.tab_look.caps.as_ref()));
         let name_style = colors
             .name
             .map_or(style, |ink| style.fg(ink))
@@ -71,7 +77,10 @@ impl Note<'_> {
                 && tab_look::cell_width(icon).saturating_add(2) <= end.saturating_sub(x)
             {
                 // Lightened or darkened only where the row's background needs it.
-                let ink = signal_color(ink, style.bg.unwrap_or(config.palette.sidebar_bg));
+                let ink = match colors.solid {
+                    Some(_) => colors.identity,
+                    None => signal_color(ink, style.bg.unwrap_or(config.palette.sidebar_bg)),
+                };
                 x = put_cells(buffer, x, rect.y, end, icon, style.fg(ink)) + 1;
             }
         }
@@ -87,6 +96,7 @@ impl Note<'_> {
         if rect.height < 2 {
             return;
         }
+        let right = right.saturating_sub(lean).max(x);
         let mut end = right;
         let label = self
             .terminal
@@ -101,7 +111,7 @@ impl Note<'_> {
                     rect.y + 1,
                     right,
                     &label,
-                    style.add_modifier(Modifier::DIM | Modifier::ITALIC),
+                    detail,
                 );
                 end = at - 1;
                 if let Some(next) = next {
@@ -116,7 +126,7 @@ impl Note<'_> {
             end,
             self.task,
             display_width(self.task),
-            style.add_modifier(Modifier::DIM | Modifier::ITALIC),
+            detail,
         );
         if rect.height < 3 {
             return;
@@ -125,7 +135,7 @@ impl Note<'_> {
             buffer,
             x,
             rect.y + 2,
-            right,
+            right.saturating_sub(lean).max(x),
             self.workspace,
             display_width(self.workspace),
             name_style,
@@ -145,14 +155,14 @@ impl TreeView<'_> {
     ) {
         let t = self.tree;
         let x = (rect.x + 3).min(rect.right());
-        let right = rect.right();
+        let right = (rect.right() - row_pad(rect.width)).max(x);
         let title = Style::default()
             .fg(config.palette.text)
             .add_modifier(Modifier::BOLD);
         let muted = Style::default().fg(config.palette.subtext0);
         let pane = match row {
             RosterEntry::Terminals => {
-                let at = put_cells(buffer, rect.x, rect.y, right, " Terminals", title);
+                let at = put_cells(buffer, rect.x, rect.y, right, "  Terminals", title);
                 put_right_text(
                     buffer,
                     Rect::new(at, rect.y, right.saturating_sub(at), 1),
@@ -163,7 +173,7 @@ impl TreeView<'_> {
                 return;
             }
             RosterEntry::DetachedHeader => {
-                let at = put_cells(buffer, rect.x, rect.y, right, " BACKGROUND", title);
+                let at = put_cells(buffer, rect.x, rect.y, right, "  BACKGROUND", title);
                 put_right_text(
                     buffer,
                     Rect::new(at, rect.y, right.saturating_sub(at), 1),
@@ -185,7 +195,7 @@ impl TreeView<'_> {
                 let colors = if t.hover.as_ref() == Some(id) {
                     t.highlights.hovered
                 } else {
-                    t.highlights.normal
+                    t.highlights.card
                 };
                 put_cells(buffer, rect.x, rect.y, right, "bg", muted);
                 Note {
@@ -227,32 +237,24 @@ impl TreeView<'_> {
         let active_row = pane.focused && self.input_to_pane;
         let mut colors = if preview {
             t.highlights.selected
+        } else if active_row {
+            t.highlights.active
         } else if t.hover.as_ref() == Some(&pane.id) {
             t.highlights.hovered
-        } else if active_row {
-            t.highlights.focused
         } else {
-            t.highlights.normal
+            t.highlights.card
         };
         colors.name = pane.focused.then(|| colors.workspace_inks[pane.ink]);
-        draw_workspace_edge(buffer, rect, colors, pane.ink);
-        // Workspace edge at column 0, preview `>` at column 1, item edge at column 2, text from column 4.
-        let marker = colors.row.fg(colors.identity);
+        // Preview `>` at column 1, text from column 4.
         put_cells(
             buffer,
             rect.x + 1,
             rect.y,
             right,
             if preview { ">" } else { " " },
-            marker,
+            colors.row.fg(colors.identity),
         );
-        let colors = item_colors(colors, pane.item_ink);
-        let x = if pane.item_ink.is_some() {
-            draw_item_edge(buffer, rect, colors);
-            (rect.x + 4).min(right)
-        } else {
-            x
-        };
+        let x = (rect.x + 4).min(right);
         match row {
             RosterEntry::Agent(_, cli, status, task, age) => Note {
                 cli: *cli,
@@ -293,6 +295,11 @@ impl TreeView<'_> {
         // The workspace header before each group is the workspace click target.
         if let Some(bg) = colors.row.bg {
             buffer.set_style(rect, Style::default().bg(bg));
+        }
+        if colors.solid.is_some() {
+            let palette = &config.palette;
+            let behind = t.highlights.card.row.bg.unwrap_or(palette.sidebar_bg);
+            shape_ends(buffer, rect, palette.accent, behind, row_caps(config, rect.width));
         }
         hits.tree_rows.push((rect, pane.id.clone()));
     }

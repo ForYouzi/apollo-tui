@@ -65,8 +65,9 @@ fn focus_index_pins_the_real_pane_once_and_keeps_color_on_the_focus_band() {
     let name = cell_symbol_position(&frame, pane, "test");
     let idle = cell_symbol_position(&frame, pane, "idle");
     assert_eq!(name.1, idle.1);
-    assert_ne!(buf[name].fg, buf[idle].fg);
-    assert_ne!(buf[idle].fg, shell.config.palette.text);
+    let palette = &shell.config.palette;
+    assert_eq!((buf[name].bg, buf[idle].bg), (palette.accent, palette.accent));
+    assert_eq!(buf[name].fg, buf[idle].fg, "one ink on the solid block");
     assert!(buf[name].modifier.contains(Modifier::BOLD));
     let rows = frame_rows(&frame);
     assert!(rows[0].contains("Agents") && rows[0].trim_end().ends_with("3 live"));
@@ -113,7 +114,7 @@ fn focus_index_preview_browses_in_place_and_typing_stays_on_the_pinned_pane() {
         let text = frame_rows(&frame).join("\n");
         let buf = frame.to_ratatui_buffer().unwrap();
         assert!(
-            text.lines().any(|l| l.contains("┃>") && l.contains(label)),
+            text.lines().any(|l| l.contains("│ >") && l.contains(label)),
             "{text}"
         );
         let focused_row = shell
@@ -125,7 +126,7 @@ fn focus_index_preview_browses_in_place_and_typing_stays_on_the_pinned_pane() {
             .0;
         assert!(
             text.contains("Agents")
-                && buf[(focused_row.x + 4, focused_row.y)].bg == shell.config.palette.active_row_bg,
+                && buf[(focused_row.x + 4, focused_row.y)].bg == shell.config.palette.accent,
             "{text}"
         );
         shell.handle_input_bytes(b"\x1b");
@@ -226,7 +227,7 @@ fn focus_index_short_resize_preserves_pin_footer_and_the_previewed_identity() {
         assert_eq!(s.hits.workspace_body.bottom(), h - 1);
         assert!(
             text.lines()
-                .any(|l| l.contains("┃>") && l.contains("review-beta")),
+                .any(|l| l.contains("│ >") && l.contains("review-beta")),
             "{text}"
         );
     }
@@ -279,9 +280,10 @@ fn focus_index_light_and_dark_pins_and_previews_keep_readable_status_ink() {
                     rgb(cell.fg).contrast_ratio(rgb(cell.bg)) >= 4.5,
                     "{status:?}: {cell:?}"
                 );
-                assert_ne!(cell.fg, palette.text);
-                assert_ne!(cell.fg, identity.fg);
             }
+            let status = &buf[cell_symbol_position(&f, preview, status_text(status))];
+            assert_ne!(status.fg, buf[cell_symbol_position(&f, preview, "alpha-agent")].fg);
+            assert_eq!(identity.bg, palette.accent, "the preview leaves the active block solid");
         }
     }
 }
@@ -327,7 +329,7 @@ fn focus_index_counts_remote_namesakes_but_drops_a_disconnected_endpoint() {
 #[test]
 fn focus_index_refuses_ambiguous_focus_and_keeps_popups_off_the_input_pin() {
     let mut shell = populated_tree_shell();
-    let active_bg = shell.config.palette.active_row_bg;
+    let active_bg = shell.config.palette.accent;
     let frame = shell.compose(120, 30).unwrap();
     let buf = frame.to_ratatui_buffer().unwrap();
     let focused_row = shell
@@ -344,7 +346,7 @@ fn focus_index_refuses_ambiguous_focus_and_keeps_popups_off_the_input_pin() {
     let buf = frame.to_ratatui_buffer().unwrap();
     assert_eq!(
         buf[(focused_row.x + 4, focused_row.y)].bg,
-        shell.config.palette.sidebar_bg,
+        shell.tree.highlights.backgrounds()[1],
         "pending popup must drop the live active highlight"
     );
     shell.popup_pending = false;
@@ -454,15 +456,11 @@ fn ledger_groups_siblings_and_aligns_states_at_32_and_40_columns() {
         assert_eq!(rows[0].0.height, 1);
         let parent = text(rows[0].0);
         assert!(
-            parent.contains("alpha-space") && parent.ends_with("main"),
+            parent.contains("alpha-space") && parent.ends_with("main  "),
             "{parent}"
         );
         for child in [rows[1].0, rows[2].0] {
             assert_eq!(child.height, 2);
-            for y in child.y..child.bottom() {
-                assert_eq!(buf[(child.x, y)].symbol(), "┃");
-                assert_eq!(buf[(child.x, y)].fg, buf[(child.x, child.y)].fg);
-            }
         }
         for (rect, id) in rows {
             if let ClientNavigatorTarget::Pane { pane_id, .. } = &id.target {
@@ -472,7 +470,7 @@ fn ledger_groups_siblings_and_aligns_states_at_32_and_40_columns() {
                     "pane_1" => "idle",
                     _ => "unknown",
                 };
-                assert!(text(*rect).ends_with(word), "{} lacks {word}", text(*rect));
+                assert!(text(*rect).ends_with(&format!("{word}  ")), "{} lacks {word}", text(*rect));
             }
         }
     }
@@ -494,8 +492,7 @@ fn ledger_narrow_rows_keep_urgent_state_and_grapheme_ellipsis_without_empty_deta
         .map(|x| buf[(x, child.y)].symbol())
         .collect::<String>();
     assert!(
-        text.contains('┃')
-            && text.contains('墨')
+        text.contains('墨')
             && text.contains('…')
             && text.ends_with("blocked"),
         "{text}"
@@ -871,15 +868,10 @@ fn apollo_tree_wide_unicode_and_hover_do_not_obscure_keyboard_and_server_markers
             })]);
             let f = s.compose(width, 40).unwrap();
             let b = f.to_ratatui_buffer().unwrap();
-            assert_eq!(b[(rect.x, rect.y)].symbol(), "┃");
             assert_eq!(b[(rect.x + 1, rect.y)].symbol(), ">");
             assert_eq!(b[(ws.x + 1, ws.y)].symbol(), " ");
-            let expected_ws_bg = if s.config.palette.selection_bg == ratatui::style::Color::Reset {
-                s.config.palette.sidebar_bg
-            } else {
-                s.config.palette.active_row_bg
-            };
-            assert_eq!(b[(ws.x + 2, ws.y)].bg, expected_ws_bg);
+            let [strip, ..] = s.tree.highlights.backgrounds();
+            assert_eq!(b[(ws.right() - 1, ws.y)].bg, strip);
             assert!(!b[(rect.x + 1, rect.y)]
                 .modifier
                 .contains(Modifier::UNDERLINED));
@@ -1600,7 +1592,6 @@ fn tree_child_icon_and_three_text_lines_read_as_banded_without_color() {
         let col = |s| cell_symbol_position(&frame, sidebar, s).0;
         let child = shell.hits.tree_rows[1].0;
         assert_eq!(child.height, 2);
-        assert!(col("┃") < col("*"), "the workspace edge leads into the CLI icon");
         assert!(col("*") < col("墨"));
         if width > 24 {
             assert_eq!(col("墨"), cell_symbol_position(&frame, child, "checking").0, "align session detail with the child name");
@@ -1639,9 +1630,9 @@ fn tree_row_background_covers_three_lines_but_not_the_divider() {
             let workspace = s.hits.tree_rows[0].0;
             let child = s.hits.tree_rows[1].0;
             let sibling = s.hits.tree_rows[2].0;
+            let beta = s.hits.tree_rows[4].0;
             let divider_x = s.hits.sidebar_divider.x;
-            let fallback = palette.selection_bg == ratatui::style::Color::Reset;
-            for hovered in [child, sibling] {
+            for hovered in [child, sibling, beta] {
                 s.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
                     kind: MouseEventKind::Moved,
                     column: hovered.right() - 1,
@@ -1649,43 +1640,25 @@ fn tree_row_background_covers_three_lines_but_not_the_divider() {
                     modifiers: KeyModifiers::NONE,
                 })]);
                 let buf = s.compose(120, 24).unwrap().to_ratatui_buffer().unwrap();
-                assert_eq!(buf[(child.x, child.y)].symbol(), "┃");
+                let [strip, card, selected, hover] = s.tree.highlights.backgrounds();
                 assert_eq!(buf[(child.x + 1, child.y)].symbol(), ">");
                 assert_eq!(buf[(workspace.x + 1, workspace.y)].symbol(), " ");
                 for (rect, bg) in [
-                    (
-                        child,
-                        if fallback {
-                            palette.active_row_bg
-                        } else {
-                            palette.selection_bg
-                        },
-                    ),
-                    (
-                        workspace,
-                        if fallback {
-                            palette.sidebar_bg
-                        } else {
-                            palette.active_row_bg
-                        },
-                    ),
-                    (
-                        sibling,
-                        if hovered == sibling {
-                            if palette == Palette::catppuccin_latte() {
-                                palette.surface0
-                            } else {
-                                palette.surface1
-                            }
-                        } else {
-                            palette.active_row_bg
-                        },
-                    ),
+                    (child, selected),
+                    (workspace, strip),
+                    // The focused entry stays solid under the pointer.
+                    (sibling, palette.accent),
+                    (beta, if hovered == beta { hover } else { card }),
                 ] {
                     assert_eq!(rect.height, if rect == workspace { 1 } else { 2 });
                     for y in rect.y..rect.bottom() {
                         for x in rect.x..rect.right() {
-                            assert_eq!(buf[(x, y)].bg, bg, "width={width}, cell=({x}, {y})");
+                            // A pill or a slanted end covers its own cells.
+                            let own = if rect == workspace { x < rect.x + 17 } else { false }
+                                || (rect == sibling && (x < rect.x + 2 || x + 2 >= rect.right()));
+                            if !own {
+                                assert_eq!(buf[(x, y)].bg, bg, "width={width}, cell=({x}, {y})");
+                            }
                         }
                         assert_eq!(buf[(divider_x, y)].symbol(), "│");
                         assert_eq!(buf[(divider_x, y)].bg, palette.sidebar_bg);
@@ -1714,12 +1687,10 @@ fn tree_tiny_rows_keep_the_marker_gutter_and_clip_wide_names_before_the_badge() 
         let buf = s.compose(120, 24).unwrap().to_ratatui_buffer().unwrap();
         let r = s.hits.tree_rows[1].0;
         assert_eq!(r.width, width - 1);
-        assert_eq!(buf[(r.x, r.y)].symbol(), "┃", "width={width}");
         if r.width >= 2 {
             assert_eq!(buf[(r.x + 1, r.y)].symbol(), ">", "width={width}");
         }
         if r.width >= 3 {
-            assert_eq!(buf[(r.x + 2, r.y)].symbol(), "│", "item scope indicator at col 2");
             assert!(
                 !s.tree.rows[1].focused,
                 "ambiguous focus flags must not invent input focus"
@@ -1897,11 +1868,10 @@ fn builtin_tree_hover_remains_readable_and_distinct_from_focus_and_selection() {
         let p = Palette::from_name(name).unwrap();
         s.config.palette = p.clone();
         let buf = s.compose(120, 40).unwrap().to_ratatui_buffer().unwrap();
-        assert_eq!(buf[(selected.x, selected.y)].symbol(), "┃");
         assert_eq!(buf[(selected.x + 1, selected.y)].symbol(), ">");
         assert_eq!(buf[(focus.x + 1, focus.y)].symbol(), " ");
         if name != "terminal" {
-            assert_eq!(buf[(focus.x, focus.y)].bg, p.active_row_bg);
+            assert_eq!(buf[(focus.right() - 1, focus.y)].bg, s.tree.highlights.backgrounds()[0]);
         }
         // Hover changes the background only; it never underlines.
         assert!(!buf[(hover.x + 1, hover.y)]
@@ -1912,17 +1882,15 @@ fn builtin_tree_hover_remains_readable_and_distinct_from_focus_and_selection() {
             continue;
         }
         let hover_bg = buf[(hover.x, hover.y)].bg;
-        if [buf[(focus.x, focus.y)].bg, buf[(selected.x, selected.y)].bg].contains(&hover_bg) {
+        if [buf[(focus.right() - 1, focus.y)].bg, buf[(selected.x, selected.y)].bg].contains(&hover_bg) {
             errors.push(format!("{name} hover shares focus or selection"));
-        }
-        if matches!(name, "one-dark" | "tokyo-night") && hover_bg != p.surface1 {
-            errors.push(format!("{name} lost its distinct, readable hover color"));
         }
         for (rect, role) in [(focus, "focus"), (selected, "selection"), (hover, "hover")] {
             for y in rect.y..rect.bottom() {
                 for x in rect.x..rect.right() {
                     let c = &buf[(x, y)];
-                    if c.symbol().trim().is_empty() || matches!(c.symbol(), "●" | "○" | "·") {
+                    let shape = matches!(c.symbol(), "●" | "○" | "·" | "\u{e0ba}" | "\u{e0bc}");
+                    if c.symbol().trim().is_empty() || shape {
                         continue;
                     }
                     let ratio = rgb(c.fg).contrast_ratio(rgb(c.bg));
@@ -2152,50 +2120,30 @@ fn notebook_aligns_renamed_agent_task_and_colored_workspace_in_terminal_cells() 
 }
 
 #[test]
-fn management_tree_uses_sidebar_workspace_colors_for_labels_and_branches() {
+fn both_views_give_a_workspace_the_same_pill_and_folding_keeps_the_others() {
     for palette in [Palette::catppuccin(), Palette::catppuccin_latte(), Palette::terminal()] {
         let mut s = populated_tree_shell();
         s.config.palette = palette;
         s.sidebar_width = 40;
-        let sidebar = s.compose(120, 40).unwrap();
-        let body = s.hits.workspace_body;
-        let sidebar_buf = sidebar.to_ratatui_buffer().unwrap();
-        let edge = |frame, name| (body.x, cell_symbol_position(frame, body, name).1);
-        let alpha_ink = sidebar_buf[edge(&sidebar, "alpha-space")].fg;
-        let beta_ink = sidebar_buf[edge(&sidebar, "beta-space")].fg;
-        assert_ne!(alpha_ink, beta_ink);
+        let pill = |s: &mut ClientShellState, name: &str| {
+            let frame = s.compose(120, 40).unwrap();
+            let cell = cell_symbol_position(&frame, s.hits.workspace_body, name);
+            let buf = frame.to_ratatui_buffer().unwrap();
+            (buf[cell].fg, buf[cell].bg)
+        };
+        let beta = pill(&mut s, "beta-space");
         preview_tree(&mut s, 0);
         // Select the empty workspace, leaving both populated branches normal.
         s.tree.selected = Some(s.tree.rows.iter().find(|row| row.label == "empty-space").unwrap().id.clone());
-        let frame = s.compose(120, 40).unwrap();
-        let body = s.hits.workspace_body;
-        let buf = frame.to_ratatui_buffer().unwrap();
-        for (workspace, agent, expected) in [
-            ("alpha-space", "alpha-agent", alpha_ink),
-            ("beta-space", "review-beta", beta_ink),
-        ] {
-            let ws = cell_symbol_position(&frame, body, workspace);
-            let name = cell_symbol_position(&frame, body, agent);
-            // Focus backgrounds may adjust the hue for contrast. The unfocused
-            // beta workspace should match the same normal sidebar ink exactly.
-            if workspace == "beta-space" {
-                assert_eq!(buf[(body.x, ws.1)].fg, expected);
-                assert_ne!(buf[ws].fg, expected, "an inactive name is plain text");
-            } else {
-                assert_eq!(buf[(body.x, ws.1)].fg, buf[ws].fg, "the active name");
-            }
-            assert_eq!(buf[(body.x, ws.1)].symbol(), "┃");
-            assert_eq!(buf[(body.x, name.1)].symbol(), "┃");
-            assert_eq!(buf[(body.x, name.1)].fg, buf[(body.x, name.1 + 1)].fg);
-            assert_ne!(buf[(body.x, name.1)].fg, buf[name].fg);
-        }
+        assert_eq!(pill(&mut s, "beta-space"), beta);
+        let alpha = pill(&mut s, "alpha-space");
+        assert_ne!(alpha, beta);
         // Folding does not renumber the remaining workspace colors.
         let id = s.tree.rows.iter().find(|row| row.label == "alpha-space").unwrap().id.clone();
         s.tree.folded.insert(id);
         s.tree.dirty = true;
-        let folded = s.compose(120, 40).unwrap();
-        let buf = folded.to_ratatui_buffer().unwrap();
-        assert_eq!(buf[(body.x, cell_symbol_position(&folded, body, "beta-space").1)].fg, beta_ink);
+        assert_eq!(pill(&mut s, "beta-space"), beta);
+        assert_eq!(pill(&mut s, "alpha-space"), alpha, "the active pill stays bright when folded");
     }
 }
 
@@ -2227,9 +2175,6 @@ fn workspace_colors_qualify_endpoints_and_color_disclosure_and_continuation() {
     assert_eq!(ink(&s, &remote, "ws_1"), None);
     s.set_endpoint_catalog(&[]);
     s.sidebar_width = 40;
-    let sidebar = s.compose(120, 40).unwrap();
-    let expected_ink = sidebar.to_ratatui_buffer().unwrap()[cell_symbol_position(
-        &sidebar, s.hits.workspace_body, "alpha-space")].fg;
     preview_tree(&mut s, 0);
     s.tree.selected = Some(s.tree.rows.iter().find(|r| r.label == "empty-space").unwrap().id.clone());
     let frame = s.compose(120, 40).unwrap();
@@ -2238,14 +2183,10 @@ fn workspace_colors_qualify_endpoints_and_color_disclosure_and_continuation() {
     let ws = cell_symbol_position(&frame, body, "alpha-space");
     let disclosure = (body.x..ws.0).find(|&x| buf[(x, ws.1)].symbol() == "\u{f07c}").unwrap();
     assert_eq!(buf[(disclosure, ws.1)].fg, buf[ws].fg);
+    // The box above names the active workspace in the same color as its pill.
     let focus_area = Rect::new(body.x, 0, body.width, body.y);
     let focus_workspace = cell_symbol_position(&frame, focus_area, "alpha-space");
-    assert_eq!(buf[focus_workspace].fg, expected_ink);
-    let edge = (body.x, ws.1);
-    assert_eq!(buf[edge].symbol(), "┃");
-    let continuation = (edge.0, edge.1 + 1);
-    assert_eq!(buf[continuation].symbol(), "┃");
-    assert_eq!(buf[continuation].fg, buf[(edge.0, edge.1 + 2)].fg);
+    assert_eq!(buf[focus_workspace].fg, buf[ws].bg);
 }
 
 #[test]
@@ -2567,12 +2508,9 @@ fn mixed_notebook_lists_agents_then_each_plain_terminal_once() {
         .modifier
         .contains(Modifier::DIM | Modifier::ITALIC));
     assert!(buf[at("build shell")].modifier.contains(Modifier::BOLD));
-    // Workspace identity is the column-0 edge now that grouped rows drop the workspace line.
-    let edge = |rect: Rect| buf[(rect.x, rect.y)].fg;
-    assert_eq!(edge(agent), edge(terminal));
-    assert_ne!(edge(agent), edge(pane_hit("pane_2")));
-    assert_eq!(buf[(terminal.x + 4, terminal.y)].bg, shell.config.palette.active_row_bg);
-    assert_eq!(buf[(agent.x + 4, agent.y)].bg, shell.config.palette.sidebar_bg);
+    let [_, card, ..] = shell.tree.highlights.backgrounds();
+    assert_eq!(buf[(terminal.x + 4, terminal.y)].bg, shell.config.palette.accent);
+    assert_eq!(buf[(agent.x + 4, agent.y)].bg, card);
     for id in ["pane_2", "pane_3"] {
         pane_hit(id);
     }

@@ -7,8 +7,6 @@ pub(in crate::client::shell) struct RosterPane {
     pub label: String,
     pub workspace_label: String,
     pub ink: usize,
-    /// Item-layer color slot within its workspace.
-    pub item_ink: Option<usize>,
     pub focused: bool,
 }
 
@@ -79,64 +77,22 @@ pub(super) fn workspace_inks<'a>(
     inks
 }
 
-/// Item color slots for grouped agents and plain terminals, keyed by endpoint and pane.
-/// Persisted slots keep item colors stable across reorders and restarts.
-pub(super) fn item_slots(
-    endpoints: &[ClientShellEndpoint],
-    memory: &super::sidebar_memory::SidebarMemory,
-) -> HashMap<(ClientEndpointId, String), usize> {
-    let mut slots = HashMap::new();
-    for e in endpoints {
-        let Some(s) = e
-            .snapshot
-            .as_deref()
-            .filter(|_| e.status == ClientEndpointStatus::Online)
-        else {
-            continue;
-        };
-        let storage_key = e.endpoint_id.storage_key();
-        let tabs: HashMap<_, _> = s
-            .tabs
-            .iter()
-            .map(|t| (t.tab_id.as_str(), t.workspace_id.as_str()))
-            .collect();
-        let occupied: HashSet<_> = s.agents.iter().map(|a| a.pane_id.as_str()).collect();
-        let agents = s
-            .agents
-            .iter()
-            .map(|a| (a.workspace_id.as_str(), a.pane_id.as_str()));
-        let plain = s
-            .panes
-            .iter()
-            .filter(|p| {
-                !occupied.contains(p.pane_id.as_str())
-                    && tabs.get(p.tab_id.as_str()) == Some(&p.workspace_id.as_str())
-            })
-            .map(|p| (p.workspace_id.as_str(), p.pane_id.as_str()));
-        let mut positions = HashMap::<&str, usize>::new();
-        for (workspace, pane) in agents.chain(plain) {
-            let position = positions.entry(workspace).or_default();
-            let slot = memory
-                .item_ink(&storage_key, pane)
-                .unwrap_or_else(|| item_slot(*position));
-            slots
-                .entry((e.endpoint_id.clone(), pane.to_owned()))
-                .or_insert(slot);
-            *position += 1;
-        }
-    }
-    slots
-}
-
-fn item_slot(position: usize) -> usize {
-    position % 4
-}
-
 impl Roster {
+    /// Whether the focused entry is below the workspace header at `index`. A
+    /// workspace can lead a group in both sections; only one of them holds the
+    /// focus. When no entry shows the focus, every header of its workspace counts.
+    pub(in crate::client::shell) fn leads_to_focus(&self, index: usize) -> bool {
+        let focused = |row: &RosterEntry| row.pane().is_some_and(|pane| pane.focused);
+        self.rows[index + 1..]
+            .iter()
+            .take_while(|row| row.pane().is_some())
+            .any(focused)
+            || !self.rows.iter().any(focused)
+    }
+
     pub(super) fn project(
         endpoints: &[ClientShellEndpoint],
         inks: &HashMap<(usize, &str), usize>,
-        items: &HashMap<(ClientEndpointId, String), usize>,
         agents: &[aggregate_navigation::AggregateAgentRow<'_>],
         tree: &Tree,
         focus: Option<&FocusPane>,
@@ -155,13 +111,6 @@ impl Roster {
                     label,
                     ink| RosterPane {
             focused: focus.is_some_and(|f| f.id == id),
-            item_ink: match &id.target {
-                ClientNavigatorTarget::Pane {
-                    endpoint_id,
-                    pane_id,
-                } => items.get(&(endpoint_id.clone(), pane_id.clone())).copied(),
-                _ => None,
-            },
             id,
             workspace: TreeId::new(
                 e,
