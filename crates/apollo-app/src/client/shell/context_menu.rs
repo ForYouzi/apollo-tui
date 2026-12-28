@@ -74,6 +74,9 @@ impl ClientContextMenuOverlay {
                 }
                 items
             }
+            ClientContextMenuTarget::Machine(_) => {
+                vec![item("Rename machine", Action::RenameMachine)]
+            }
             ClientContextMenuTarget::DetachedAgent { .. } => vec![
                 item("Reattach", Action::ReattachDetachedAgent),
                 item("Stop", Action::StopDetachedAgent),
@@ -252,6 +255,17 @@ impl ClientShellState {
         }));
     }
 
+    pub(super) fn open_machine_context_menu(&mut self, id: ClientEndpointId, x: u16, y: u16) {
+        if self.remote_unavailable().is_none() && self.saved_machines().any(|saved| saved == &id) {
+            self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+                target: ClientContextMenuTarget::Machine(id),
+                x,
+                y,
+                highlighted: 0,
+            }));
+        }
+    }
+
     pub(super) fn open_detached_agent_context_menu(
         &mut self,
         endpoint_id: ClientEndpointId,
@@ -394,6 +408,13 @@ impl ClientShellState {
                 workspace_id,
                 ..
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
+            ClientContextMenuTarget::Machine(id) => {
+                // It may have been removed in another window.
+                if self.saved_machines().any(|saved| saved == &id) {
+                    self.open_machine_rename(Some(id));
+                }
+                outcome.repaint = true;
+            }
             ClientContextMenuTarget::DetachedAgent {
                 endpoint_id,
                 terminal_id,

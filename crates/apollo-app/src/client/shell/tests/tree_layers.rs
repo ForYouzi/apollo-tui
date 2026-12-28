@@ -61,7 +61,8 @@ fn compact_grouped_items_keep_reveal_and_footer_bounds_in_short_views() {
         for height in 1..=13 {
             let buf = shell.compose(120, height).unwrap().to_ratatui_buffer().unwrap();
             let body = shell.hits.workspace_body;
-            for (hit, _) in &shell.hits.tree_rows {
+            // The fixed heading above the list names the machine.
+            for (hit, _) in shell.hits.tree_rows.iter().filter(|(hit, _)| hit.y >= body.y) {
                 assert_eq!(hit.intersection(body), *hit, "management={management}, height={height}");
             }
             if !body.is_empty() {
@@ -213,7 +214,7 @@ fn v024_section_separator_scrolls_off_and_terminal_reveal_crosses_it() {
     }
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
     shell.compose(120, 12).unwrap();
-    let heading_index = shell.tree.roster.rows.iter().position(|row| matches!(row, RosterEntry::Terminals)).unwrap();
+    let heading_index = shell.tree.roster.rows.iter().position(|row| matches!(row, RosterEntry::Title(title) if title.terminals)).unwrap();
     shell.workspace_scroll = heading_index;
     shell.reveal_navigation_workspace = false;
     let frame = shell.compose(120, 12).unwrap();
@@ -979,11 +980,17 @@ fn a_narrow_title_drops_its_count_before_it_cuts_the_machine_name() {
 }
 
 #[test]
-fn a_single_machine_keeps_the_plain_titles() {
+fn this_computer_is_named_also_when_it_is_the_only_machine() {
     let mut shell = populated_tree_shell();
+    shell.config.tab_look.caps = slants();
     let lines = sidebar_lines(&mut shell, 40);
-    assert!(lines[0].starts_with("  Agents ") && lines[0].ends_with("2 live"), "{}", lines[0]);
-    assert!(!lines.iter().any(|line| line.contains("Local")));
+    let icon = shell.config.sidebar_icons.local.clone();
+    let pill = format!("\u{e0ba} {icon} Local \u{e0bc}");
+    assert!(lines[0].starts_with(&format!("  Agents {pill}")) && lines[0].ends_with(" 2"), "{}", lines[0]);
+    assert!(lines.iter().any(|line| line.starts_with(&format!("  Terminals {pill}"))), "{lines:?}");
+    preview_tree(&mut shell, 0);
+    let lines = sidebar_lines(&mut shell, 40);
+    assert!(lines.iter().any(|line| line.starts_with(&pill)), "{lines:?}");
 }
 
 #[test]
@@ -1204,7 +1211,7 @@ fn a_header_never_covers_its_branch_or_summary() {
         shell.config.tab_look.caps = caps.clone();
         for folded in [false, true] {
             shell.project_tree();
-            let id = shell.tree.rows[0].id.clone();
+            let id = shell.tree.rows[1].id.clone();
             shell.fold_tree(&id, folded, &mut ClientShellInput::default());
             for width in 16..=48 {
                 shell.sidebar_width = width;

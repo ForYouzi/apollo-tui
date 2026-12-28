@@ -26,7 +26,7 @@ Only `-p` and `-l` work in a pasted command. Put other SSH options in `~/.ssh/co
 
 ### Manage machines
 
-`Connect to remote` is the only machine command in the palette. A machine name or an address typed there finds it too, and opens the list with that search.
+`Connect to remote` does everything below. A machine name or an address typed there finds it too, and opens the list with that search.
 
 The list shows your saved machines with their address, state and number of agents. While another machine is on screen, it also shows this computer, so you can go back. Type to search. These keys work on the selected machine:
 
@@ -39,6 +39,8 @@ The list shows your saved machines with their address, state and number of agent
 | `Esc` | Clear the search, then go back one level. |
 
 With the mouse, click a row to select it and click it again to open it. The keys at the bottom are buttons too.
+
+To change only the name, right-click the machine in the sidebar and choose `Rename machine`, or choose `Rename machine` in the palette. The palette renames the machine on screen, or your only saved one; otherwise it asks which. `Local`, this computer, keeps its name.
 
 A new name is saved at once. A new host, user or port is saved only after Apollo has connected with it. If that fails or you cancel, the machine keeps its old address. Changing the address does not stop the agents that run on the old one.
 

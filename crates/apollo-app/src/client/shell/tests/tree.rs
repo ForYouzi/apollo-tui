@@ -70,7 +70,7 @@ fn focus_index_pins_the_real_pane_once_and_keeps_color_on_the_focus_band() {
     assert_eq!(buf[name].fg, buf[idle].fg, "one ink on the solid block");
     assert!(buf[name].modifier.contains(Modifier::BOLD));
     let rows = frame_rows(&frame);
-    assert!(rows[0].contains("Agents") && rows[0].trim_end().ends_with("3 live"));
+    assert!(rows[0].contains("Agents") && rows[0].contains(" Local ") && rows[0].trim_end().ends_with(" 3"));
     assert_eq!(
         rows.iter()
             .filter(|line| line
@@ -146,7 +146,7 @@ fn focus_index_single_idle_and_disconnected_states_do_not_invent_other_agents() 
     let text = show_tree(&mut shell, 120, 24);
     let text = sidebar_only(&text, shell.layout(120, 24).sidebar);
     assert!(
-        text.contains("1 live") && text.lines().filter(|l| l.contains(" test ")).count() == 1,
+        text.lines().next().unwrap().trim_end().ends_with(" 1") && text.lines().filter(|l| l.contains(" test ")).count() == 1,
         "{text}"
     );
     shell.mark_endpoint_disconnected(&ClientEndpointId::Local);
@@ -452,7 +452,7 @@ fn ledger_groups_siblings_and_aligns_states_at_32_and_40_columns() {
                 .map(|x| buf[(x, rect.y)].symbol())
                 .collect::<String>()
         };
-        let rows = &shell.hits.tree_rows;
+        let rows = &shell.hits.tree_rows[1..];
         assert_eq!(rows[0].0.height, 1);
         let parent = text(rows[0].0);
         assert!(
@@ -485,7 +485,7 @@ fn ledger_narrow_rows_keep_urgent_state_and_grapheme_ellipsis_without_empty_deta
     shell.sidebar_width = 24;
     preview_tree(&mut shell, 0);
     let frame = shell.compose(120, 30).unwrap();
-    let child = shell.hits.tree_rows[1].0;
+    let child = shell.hits.tree_rows[2].0;
     assert_eq!(child.height, 2);
     let buf = frame.to_ratatui_buffer().unwrap();
     let text = (child.x..child.right())
@@ -858,8 +858,8 @@ fn apollo_tree_wide_unicode_and_hover_do_not_obscure_keyboard_and_server_markers
             show_tree(&mut s, width, 40);
             s.handle_input_bytes(b"\x1b[B");
             show_tree(&mut s, width, 40);
-            let rect = s.hits.tree_rows[1].0;
-            let ws = s.hits.tree_rows[0].0;
+            let rect = s.hits.tree_rows[2].0;
+            let ws = s.hits.tree_rows[1].0;
             s.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
                 kind: MouseEventKind::Moved,
                 column: rect.x + 4,
@@ -1590,7 +1590,7 @@ fn tree_child_icon_and_three_text_lines_read_as_banded_without_color() {
         let frame = shell.compose(120, 24).unwrap();
         let sidebar = shell.hits.workspace_body;
         let col = |s| cell_symbol_position(&frame, sidebar, s).0;
-        let child = shell.hits.tree_rows[1].0;
+        let child = shell.hits.tree_rows[2].0;
         assert_eq!(child.height, 2);
         assert!(col("*") < col("墨"));
         if width > 24 {
@@ -1627,10 +1627,10 @@ fn tree_row_background_covers_three_lines_but_not_the_divider() {
             show_tree(&mut s, 120, 24);
             s.handle_input_bytes(b"\x1b[B");
             show_tree(&mut s, 120, 24);
-            let workspace = s.hits.tree_rows[0].0;
-            let child = s.hits.tree_rows[1].0;
-            let sibling = s.hits.tree_rows[2].0;
-            let beta = s.hits.tree_rows[4].0;
+            let workspace = s.hits.tree_rows[1].0;
+            let child = s.hits.tree_rows[2].0;
+            let sibling = s.hits.tree_rows[3].0;
+            let beta = s.hits.tree_rows[5].0;
             let divider_x = s.hits.sidebar_divider.x;
             for hovered in [child, sibling, beta] {
                 s.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
@@ -1685,14 +1685,14 @@ fn tree_tiny_rows_keep_the_marker_gutter_and_clip_wide_names_before_the_badge() 
     for width in 2..=22 {
         s.sidebar_width = width;
         let buf = s.compose(120, 24).unwrap().to_ratatui_buffer().unwrap();
-        let r = s.hits.tree_rows[1].0;
+        let r = s.hits.tree_rows[2].0;
         assert_eq!(r.width, width - 1);
         if r.width >= 2 {
             assert_eq!(buf[(r.x + 1, r.y)].symbol(), ">", "width={width}");
         }
         if r.width >= 3 {
             assert!(
-                !s.tree.rows[1].focused,
+                !s.tree.rows[2].focused,
                 "ambiguous focus flags must not invent input focus"
             );
         }
@@ -1854,9 +1854,9 @@ fn builtin_tree_hover_remains_readable_and_distinct_from_focus_and_selection() {
     };
     let mut s = populated_tree_shell();
     preview_tree(&mut s, 1);
-    let focus = s.hits.tree_rows[0].0;
-    let selected = s.hits.tree_rows[1].0;
-    let hover = s.hits.tree_rows[2].0;
+    let focus = s.hits.tree_rows[1].0;
+    let selected = s.hits.tree_rows[2].0;
+    let hover = s.hits.tree_rows[3].0;
     s.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Moved,
         column: hover.x + 2,

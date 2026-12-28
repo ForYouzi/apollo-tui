@@ -155,6 +155,8 @@ pub(super) struct MachineBox {
     /// Kept during a setup, to come back to it.
     pub(super) form: Option<Form>,
     pub(super) progress: Option<Progress>,
+    /// Opened to rename a machine: the list only picks one, and it closes after that.
+    pub(super) renames: bool,
 }
 
 impl MachineBox {
@@ -170,6 +172,7 @@ impl MachineBox {
             chosen: None,
             form: None,
             progress: None,
+            renames: false,
         }
     }
 
@@ -187,6 +190,7 @@ impl MachineBox {
     pub(super) fn title(&self) -> String {
         let name = &self.name;
         match (&self.stage, &self.job) {
+            (Stage::List, _) if self.renames => "Rename machine".into(),
             (Stage::List, _) => "Connect to remote".into(),
             (Stage::Form, _) => match self.form.as_ref().and_then(|form| form.edited.as_ref()) {
                 Some(edited) => format!("Edit {}", edited.label),
@@ -220,6 +224,7 @@ impl MachineBox {
                         Choice::Typed(_) | Choice::Host(_) => {
                             keys.extend([accept(row.enter), edit]);
                         }
+                        Choice::Saved(_) if self.renames => keys.push(accept("rename")),
                         Choice::Saved(_) => {
                             keys.extend([accept(row.enter), edit]);
                             if row.on {
@@ -356,6 +361,30 @@ impl ClientShellState {
         self.overlay = Some(ClientShellOverlay::Machine(Box::new(MachineBox::new(query))));
     }
 
+    /// Opens the form of a saved machine on its name. Without an `id` that is the
+    /// machine on screen, or the only one; else a list asks which one.
+    pub(super) fn open_machine_rename(&mut self, id: Option<ClientEndpointId>) {
+        let id = id.or_else(|| {
+            let saved: Vec<_> = self.saved_machines().collect();
+            let here = saved.iter().find(|id| **id == &self.active_endpoint_id);
+            let only = saved.first().filter(|_| saved.len() == 1);
+            here.or(only).map(|id| (*id).clone())
+        });
+        self.open_machine_box("");
+        if let Some(view) = self.open_box() {
+            view.renames = true;
+        }
+        if let Some(id) = id {
+            self.open_machine_form(self.edit_form(&id));
+        }
+    }
+
+    /// The machines that can be edited: every one but this computer.
+    pub(super) fn saved_machines(&self) -> impl Iterator<Item = &ClientEndpointId> {
+        let ids = self.endpoints.iter().map(|endpoint| &endpoint.endpoint_id);
+        ids.filter(|id| !id.is_local() && self.machine_targets.contains_key(id))
+    }
+
     fn open_box(&mut self) -> Option<&mut MachineBox> {
         match self.overlay.as_mut() {
             Some(ClientShellOverlay::Machine(view)) => Some(view),
@@ -412,8 +441,11 @@ impl ClientShellState {
             .unwrap_or(crate::session::DEFAULT_SESSION_NAME)
     }
 
-    fn open_machine_form(&mut self, form: Form) {
+    fn open_machine_form(&mut self, mut form: Form) {
         if let Some(view) = self.open_box() {
+            if view.renames {
+                form.on = super::machine_form::NAME;
+            }
             view.form = Some(form);
             view.show(Stage::Form);
         }
@@ -604,6 +636,7 @@ impl ClientShellState {
                 self.machine_targets.remove(&machine);
             }
             Some(Job::Rename(machine, label)) => {
+                let done = view.renames;
                 view.chosen = Some(Choice::Saved(machine.clone()));
                 view.show(Stage::List);
                 let endpoint = self
@@ -612,6 +645,9 @@ impl ClientShellState {
                     .find(|endpoint| endpoint.endpoint_id == machine);
                 if let Some(endpoint) = endpoint {
                     endpoint.label = label;
+                }
+                if done {
+                    self.overlay = None;
                 }
             }
             _ => view.show(Stage::List),
@@ -1020,6 +1056,7 @@ impl ClientShellState {
                 view.chosen = None;
             }
             Stage::Connecting(_) | Stage::Ready { .. } => self.overlay = None,
+            Stage::Form if view.renames => self.overlay = None,
             Stage::Form => {
                 view.form = None;
                 view.show(Stage::List);
@@ -1087,6 +1124,7 @@ impl ClientShellState {
     }
 
     fn accept_machine_row(&mut self, outcome: &mut ClientShellInput) {
+        let renames = self.open_box().is_some_and(|view| view.renames);
         let id = match self.selected_choice() {
             Some(Choice::Typed(target)) => {
                 return self.start_machine_job(Job::Add {
@@ -1094,6 +1132,7 @@ impl ClientShellState {
                     label: None,
                 });
             }
+            Some(Choice::Saved(_)) if renames => return self.edit_in_box(),
             Some(Choice::Saved(id)) => id,
             Some(Choice::Local) => ClientEndpointId::Local,
             _ => return self.edit_in_box(),
@@ -1140,6 +1179,7 @@ impl ClientShellState {
         match checked {
             Ok(Some(job)) => self.start_machine_job(job),
             // Nothing was changed.
+            Ok(None) if view.renames => self.overlay = None,
             Ok(None) => {
                 view.form = None;
                 view.show(Stage::List);

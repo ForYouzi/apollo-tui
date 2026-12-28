@@ -526,6 +526,7 @@ pub(super) struct ClientGlobalMenuOverlay {
 pub(super) enum ClientSettingsSection {
     Theme,
     Indicators,
+    Sidebar,
     Sound,
     Toast,
     Integrations,
@@ -535,6 +536,7 @@ impl ClientSettingsSection {
     pub(super) const ALL: &[Self] = &[
         Self::Theme,
         Self::Indicators,
+        Self::Sidebar,
         Self::Sound,
         Self::Toast,
         Self::Integrations,
@@ -544,6 +546,7 @@ impl ClientSettingsSection {
         match self {
             Self::Theme => "theme",
             Self::Indicators => "indicators",
+            Self::Sidebar => "sidebar",
             Self::Sound => "sound",
             Self::Toast => "toasts",
             Self::Integrations => "integrations",
@@ -665,6 +668,7 @@ pub(super) enum ClientContextMenuAction {
     ToggleGroup,
     NewTab,
     RenameAgent,
+    RenameMachine,
     RenamePane,
     ClearPaneName,
     SwapWithFocusedPane,
@@ -707,6 +711,8 @@ pub(super) enum ClientContextMenuTarget {
         endpoint_id: ClientEndpointId,
         terminal_id: String,
     },
+    /// A saved machine; this computer keeps its name.
+    Machine(ClientEndpointId),
 }
 
 #[derive(Debug)]
@@ -2224,8 +2230,11 @@ impl ClientShellState {
             }
             return if self.panes_are_local() {
                 &self.local_host
-            } else {
+            } else if self.active_endpoint_id.is_local() {
                 "Remote"
+            } else {
+                // Not connected, or an older server: its name in the sidebar.
+                self.active_endpoint_label()
             };
         }
         if self.active_endpoint_id.is_local() {

@@ -372,6 +372,105 @@ fn a_new_name_is_saved_without_connecting() {
     assert!(recorded::take().is_empty());
 }
 
+/// Presses the right button on the name of `id` in the sidebar.
+fn right_click_machine(window: &mut Window, id: &ClientEndpointId) {
+    window.draw();
+    let hits = &window.shell.hits.machines;
+    let rect = hits.iter().find(|hit| &hit.endpoint_id == id).expect("a name in the sidebar").rect;
+    window.shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: rect.right() - 3,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    })]);
+}
+
+#[test]
+fn a_right_click_renames_a_machine_but_not_this_computer() {
+    for status in [ClientEndpointStatus::Online, ClientEndpointStatus::Disabled] {
+        let (mut window, id) = Window::with_saved(status);
+        right_click_machine(&mut window, &ClientEndpointId::Local);
+        assert!(window.shell.overlay.is_none(), "Local keeps its name");
+
+        right_click_machine(&mut window, &id);
+        assert!(window.draw().contains("Rename machine"));
+        window.type_text("\r");
+        assert!(window.draw().contains("Edit workbox"));
+        // The name is ready to be typed over.
+        window.type_text("\x15Local\r");
+        assert!(window.draw().contains("This name is taken"));
+        window.type_text("\x15big box\r");
+        assert_eq!(recorded::take(), [format!("rename {ID} --label=big box")]);
+        let view = window.changed(Ok(()));
+        assert!(window.shell.overlay.is_none() && view.contains("big box"), "{view}");
+
+        // Without a change, or with Esc, it only closes.
+        for key in ["\r", "\x1b"] {
+            right_click_machine(&mut window, &id);
+            window.type_text("\r");
+            window.type_text(key);
+            assert!(window.shell.overlay.is_none());
+        }
+        assert!(recorded::take().is_empty());
+
+        right_click_machine(&mut window, &id);
+        window.shell.set_endpoint_catalog(&[]);
+        window.type_text("\r");
+        assert!(window.shell.overlay.is_none(), "it was removed in another window");
+    }
+}
+
+#[test]
+fn the_palette_renames_the_machine_on_screen_or_asks_which() {
+    let mut window = Window::new();
+    let disabled = |window: &mut Window| {
+        window.search("rename machine");
+        let Some(ClientShellOverlay::CommandPalette(palette)) = &window.shell.overlay else {
+            panic!("no palette");
+        };
+        let rows = window.shell.palette_rows(palette);
+        rows.iter().find(|row| row.label == "Rename machine").expect("the command").disabled
+    };
+    assert_eq!(disabled(&mut window), Some("no saved machine"));
+
+    // The only one, also while this computer is on screen.
+    let (mut window, first) = Window::with_saved(ClientEndpointStatus::Online);
+    assert_eq!(disabled(&mut window), None);
+    window.type_text("\r");
+    assert!(window.draw().contains("Edit workbox"));
+    window.type_text("\x1b");
+    assert!(window.shell.overlay.is_none());
+
+    let saved = |id: &str, label: &str| SavedSshEndpoint {
+        id: ProfileId::parse(id).unwrap(),
+        label: label.into(),
+        target: format!("you@{label}"),
+        session: "default".into(),
+        enabled: true,
+    };
+    let other = "11111111111111111111111111111111";
+    window.shell.set_endpoint_catalog(&[saved(ID, "workbox"), saved(other, "gpu")]);
+    window.search("rename machine");
+    window.type_text("\r");
+    let view = window.draw();
+    assert!(view.contains("Rename machine") && view.contains("you@gpu"), "{view}");
+    assert!(!view.contains("Add new") && !view.contains("devbox") && !view.contains("remove"), "{view}");
+    window.type_text("gpu\r");
+    assert!(window.draw().contains("Edit gpu"));
+    window.type_text("\x15fast\r");
+    assert_eq!(recorded::take(), [format!("rename {other} --label=fast")]);
+    window.changed(Ok(()));
+    assert!(window.shell.overlay.is_none());
+
+    // The machine on screen, without asking.
+    window.connect(&first);
+    assert!(window.shell.activate_endpoint_projection(&first));
+    window.shell.set_pane_surface(surface());
+    window.search("rename machine");
+    window.type_text("\r");
+    assert!(window.draw().contains("Edit workbox"));
+}
+
 #[test]
 fn port_22_can_replace_the_port_from_the_ssh_settings() {
     let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);

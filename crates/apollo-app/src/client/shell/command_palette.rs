@@ -32,6 +32,7 @@ enum PaletteAction {
     Apollo(ApolloCommand),
     /// The list of machines, with this search.
     Remote(String),
+    RenameMachine,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -196,7 +197,7 @@ impl ClientShellState {
     }
 
     pub(super) fn palette_target_current(&self, row: &PaletteRow) -> bool {
-        if matches!(row.action, PaletteAction::Remote(_)) {
+        if matches!(row.action, PaletteAction::Remote(_) | PaletteAction::RenameMachine) {
             return true;
         }
         if row.stamp.is_none() || self.palette_stamp(&row.endpoint) != row.stamp {
@@ -365,6 +366,11 @@ impl ClientShellState {
             }
             PaletteAction::Remote(search) => {
                 self.open_machine_box(search);
+                outcome.repaint = true;
+                return;
+            }
+            PaletteAction::RenameMachine => {
+                self.open_machine_rename(None);
                 outcome.repaint = true;
                 return;
             }

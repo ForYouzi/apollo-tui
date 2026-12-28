@@ -170,6 +170,18 @@ pub(super) fn render_settings_overlay(
                 &mut choice_hits,
             );
         }
+        ClientSettingsSection::Sidebar => {
+            render_choice_section(
+                buffer,
+                content,
+                "sidebar position",
+                "choose which side of the window the sidebar opens on",
+                &["left", "right"],
+                settings.selected,
+                palette,
+                &mut choice_hits,
+            );
+        }
         ClientSettingsSection::Sound => {
             render_choice_section(
                 buffer,

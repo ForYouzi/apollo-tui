@@ -33,7 +33,7 @@ pub(in crate::client::shell) enum RosterEntry {
     },
     Empty(&'static str),
     Management(usize),
-    /// With several machines, each section starts again for each of them.
+    /// Each section starts again for each machine, and names it.
     Title(MachineTitle),
     /// The machines without a title, as management rows.
     Machines(Vec<usize>),
@@ -330,7 +330,7 @@ impl Roster {
     ) {
         let in_view = |row: &TreeRow| !scoped || row.id.target.endpoint() == active;
         let is_machine = |row: &TreeRow| matches!(row.kind, RowKind::Machine { .. });
-        self.federated = management.iter().filter(|row| is_machine(row)).count() > 1;
+        self.federated = management.iter().filter(|row| is_machine(row)).count() > 0;
         let mut folded_machines = HashSet::new();
         let mut controls = Vec::new();
         // Folded headers have no entry below them, so they lead their machine's agents.

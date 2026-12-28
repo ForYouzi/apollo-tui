@@ -39,7 +39,7 @@ Setting `name` explicitly, including `"gruvbox"`, uses that built-in theme's own
 
 | Key | Values | Default |
 | --- | --- | --- |
-| `sidebar_side` | Desktop sidebar edge: `"right"` or `"left"`. Invalid values warn and fall back to the right. | `"right"` |
+| `sidebar_side` | Desktop sidebar edge: `"right"` or `"left"`. You can also choose it in the `sidebar` section of Settings (`prefix+shift+s`). Invalid values warn and fall back to the right. | `"right"` |
 | `host_hyperlinks` | `"without_mouse_capture"` sends links to your terminal only while mouse capture is off; `"always"` sends them with it on too | `"always"` |
 | `rename_agent_key` | Prefix shortcut for Rename agent. An empty string disables only the shortcut; an invalid chord warns and uses the default. Occupied bindings and the palette opener take precedence. | `"prefix+a"` |
 | `command_palette_key` | A prefix shortcut for the command palette. An empty string disables it; an invalid shortcut warns and falls back to the default. | `"prefix+p"` |
@@ -94,7 +94,7 @@ Each pill you define accepts these keys. Field defaults below apply to new pills
 
 What each type shows:
 
-- `session`: the connected server’s short hostname, not the session name, up to 19 cells. In [control mode](Keybindings#control-mode) it reads `Control Mode`; the pill grows or shrinks to fit its text, and the tabs move with it. A legacy local server uses the local hostname; an unknown remote host shows `Remote`;
+- `session`: the connected server’s short hostname, not the session name, up to 19 cells. In [control mode](Keybindings#control-mode) it reads `Control Mode`; the pill grows or shrinks to fit its text, and the tabs move with it. A legacy local server uses the local hostname; a saved machine that is not connected, or whose server does not send a hostname, shows its name in the sidebar; an unknown host with `--remote` shows `Remote`;
 - `prefix`: the old mode label. Existing configs still load, but it draws nothing;
 - `datetime`: the current time in `format`;
 - `text`: its `text`;
