@@ -323,7 +323,7 @@ fn focus_index_counts_remote_namesakes_but_drops_a_disconnected_endpoint() {
     assert_eq!(shell.tree.roster.agents, 1);
     assert!(text.contains("reconnecting") && !text.contains("blocked"));
     let frame = shell.compose(120, 30).unwrap();
-    cell_symbol_position(&frame, shell.hits.workspace_body, "no live agent data");
+    cell_symbol_position(&frame, shell.hits.workspace_body, "Build ◐ reconnecting");
 }
 
 #[test]
@@ -905,7 +905,7 @@ fn apollo_tree_palette_machine_fold_is_available_only_for_visible_online_machine
     assert!(s.collapsed_endpoints.contains(&ClientEndpointId::Local));
     assert!(!s.collapsed_endpoints.contains(&remote));
     let text = show_tree(&mut s, 120, 40);
-    assert!(text.contains("2 agents · blocked"));
+    assert!(text.contains("▸ Local") && text.contains("2·blocked"), "{text}");
     assert!(!text.contains("alpha-agent"));
 }
 
@@ -1735,19 +1735,14 @@ fn folded_machine_status_has_the_header_background_on_both_lines() {
             .unwrap()
             .rect;
         let divider = shell.hits.sidebar_divider.x;
-        assert_eq!(machine.height, 2);
-        assert!(frame_rows(&frame)[machine.y as usize + 1].contains("2 agents · blocked"));
+        assert_eq!(machine.height, 1);
+        let row = &frame_rows(&frame)[machine.y as usize];
+        assert!(row.contains("Agents") && row.contains("▸ Local") && row.contains("2·blocked"));
         let buf = frame.to_ratatui_buffer().unwrap();
-        for y in machine.y..machine.bottom() {
-            for x in machine.x..machine.right() {
-                assert_eq!(
-                    buf[(x, y)].bg,
-                    palette.sidebar_bg,
-                    "index machine is not a second input target ({x},{y})"
-                );
-            }
-            assert_eq!(buf[(divider, y)].bg, palette.sidebar_bg);
+        for x in machine.x..machine.x + 8 {
+            assert_eq!(buf[(x, machine.y)].bg, palette.sidebar_bg, "a title is not a second input target");
         }
+        assert_eq!(buf[(divider, machine.y)].bg, palette.sidebar_bg);
         present_shell_test_frame(&mut shell, frame);
         shell.handle_input_bytes(b"\x02w");
         let frame = shell.compose(120, 40).unwrap();
@@ -1758,10 +1753,15 @@ fn folded_machine_status_has_the_header_background_on_both_lines() {
             .find(|h| h.endpoint_id.is_local())
             .unwrap()
             .rect;
-        assert!(frame_rows(&frame)[machine.y as usize].contains('>'));
+        assert_eq!(machine.height, 2);
+        let rows = frame_rows(&frame);
+        assert!(rows[machine.y as usize].contains(">▸ Local"));
+        assert!(rows[machine.y as usize + 1].contains("2 agents · blocked"));
         let buf = frame.to_ratatui_buffer().unwrap();
         for y in machine.y..machine.bottom() {
-            for x in machine.x..machine.right() {
+            // The pill with the machine name covers the start of the first line.
+            let start = if y == machine.y { machine.x + 11 } else { machine.x };
+            for x in start..machine.right() {
                 assert_eq!(
                     buf[(x, y)].bg,
                     palette.selection_bg,
@@ -1953,7 +1953,7 @@ fn highlighted_machine_keeps_semantic_badges_and_disabled_label_colors() {
             (
                 ClientEndpointStatus::Disabled,
                 false,
-                "· disabled",
+                "off",
                 palette.overlay0,
             ),
         ] {
@@ -1969,6 +1969,9 @@ fn highlighted_machine_keeps_semantic_badges_and_disabled_label_colors() {
             );
             for state in ["focused", "hovered", "selected"] {
                 let hovered = state == "hovered";
+                if status == ClientEndpointStatus::Online && state != "selected" {
+                    continue; // Its title names it; only a machine row has a mark.
+                }
                 show_tree(&mut shell, 120, 40);
                 let hit = shell
                     .hits
@@ -2014,34 +2017,22 @@ fn highlighted_machine_keeps_semantic_badges_and_disabled_label_colors() {
                 for x in badge.x..badge.right() {
                     let cell = &buf[(x, badge.y)];
                     if !cell.symbol().trim().is_empty() {
-                        if status != ClientEndpointStatus::Disabled
-                            || rgb(color).contrast_ratio(rgb(cell.bg)) >= 4.5
+                        // Hover reverses a mark that a click retries.
+                        if !cell.modifier.contains(Modifier::REVERSED)
+                            && rgb(color).contrast_ratio(rgb(cell.bg)) >= 4.5
                         {
                             assert_eq!(cell.fg, color, "machine status color {status:?} {state}");
                         }
-                        if status == ClientEndpointStatus::Disabled {
-                            assert_eq!(
-                                cell.bg,
-                                buf[(body.x, body.y)].bg,
-                                "disabled badge should not outshine the active row"
-                            );
-                        }
                         assert!(
-                            rgb(cell.fg).contrast_ratio(rgb(cell.bg))
-                                >= if status == ClientEndpointStatus::Online {
-                                    3.0
-                                } else {
-                                    4.5
-                                },
+                            rgb(cell.fg).contrast_ratio(rgb(cell.bg)) >= 4.5,
                             "unreadable machine badge {status:?} hover={hovered}"
                         );
                     }
                 }
                 let (name_x, name_y) = cell_symbol_position(&frame, body, "Build");
-                assert_eq!(
-                    buf[(body.x, body.y)].symbol(),
-                    if state == "selected" { ">" } else { " " }
-                );
+                if state == "selected" {
+                    assert_eq!(buf[(body.x + 1, body.y)].symbol(), ">");
+                }
                 for x in name_x..name_x + 5 {
                     let cell = &buf[(x, name_y)];
                     let ratio = rgb(cell.fg).contrast_ratio(rgb(cell.bg));
@@ -2281,7 +2272,7 @@ fn notebook_review_scoped_machine_keeps_unfold_and_disconnect_evidence() {
     s.tree.workspace_only = true;
     s.collapsed_endpoints.insert(ClientEndpointId::Local);
     let text = show_tree(&mut s, 120, 40);
-    assert!(text.contains("1 agent · blocked"), "{text}");
+    assert!(text.contains("▸ Local") && text.contains("1·blocked"), "{text}");
     let hit = s
         .hits
         .machines
@@ -2300,7 +2291,7 @@ fn notebook_review_scoped_machine_keeps_unfold_and_disconnect_evidence() {
     s.mark_endpoint_disconnected(&ClientEndpointId::Local);
     let text = show_tree(&mut s, 120, 40);
     assert!(
-        text.contains("no live agent data") && !text.contains("alpha-agent"),
+        text.contains("Local ◐ reconnecting") && !text.contains("alpha-agent"),
         "{text}"
     );
 }

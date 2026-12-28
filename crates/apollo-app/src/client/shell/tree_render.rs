@@ -8,10 +8,6 @@ use tree::{RosterEntry, RowKind};
 #[derive(Clone, Copy, Default)]
 struct TreeHighlight {
     row: Style,
-    online_badge_bg: Color,
-    reconnect_badge_bg: Color,
-    attention_badge_bg: Color,
-    disabled_label_fg: Color,
     status: [Color; 5],
     identity: Color,
     /// The workspace color for the active agent or terminal name.
@@ -39,6 +35,9 @@ pub(super) struct TreeHighlights {
     bright_pills: [(Color, Color); 4],
     dim_pills: [(Color, Color); 4],
     folded_pill: (Color, Color),
+    /// Machine name pills.
+    remote_pill: (Color, Color),
+    disabled_pill: (Color, Color),
 }
 
 fn contrast(fg: Color, bg: Color) -> Option<f64> {
@@ -172,15 +171,6 @@ impl TreeHighlights {
                 workspace_inks: workspaces.map(|c| signal_color(c, bg)),
                 solid: None,
                 row: Style::default().fg(readable(p.text, bg, 4.5)).bg(bg),
-                // Online is a glyph; the other badges also contain text.
-                online_badge_bg: readable(bg, p.green, 3.0),
-                reconnect_badge_bg: readable(bg, p.yellow, 4.5),
-                attention_badge_bg: readable(bg, p.red, 4.5),
-                disabled_label_fg: if contrast(p.overlay0, bg).is_some_and(|ratio| ratio < 4.5) {
-                    readable(p.subtext0, bg, 4.5)
-                } else {
-                    p.overlay0
-                },
             }
         };
         self.normal = style(p.sidebar_bg);
@@ -213,6 +203,12 @@ impl TreeHighlights {
             bg => bg,
         };
         self.folded_pill = (folded, signal_color(p.text, folded));
+        self.disabled_pill = (strip, signal_color(p.overlay0, strip));
+        let remote = match base {
+            Color::Rgb(..) => mix(base, p.blue, 0.45),
+            _ => p.active_row_bg,
+        };
+        self.remote_pill = (remote, signal_color(p.text, remote));
     }
 }
 
@@ -284,6 +280,8 @@ fn shape_ends(
 #[path = "notebook.rs"]
 mod notebook;
 use notebook::Note;
+#[path = "machine_titles.rs"]
+mod machine_titles;
 
 pub(super) struct TreeView<'a> {
     pub tree: &'a tree::Tree,
@@ -397,12 +395,14 @@ impl TreeView<'_> {
             "  workspaces"
         };
         let text_right = content.right() - row_pad(content.width);
+        // A title that names its machine follows the scroll position; it is drawn below.
+        let titled = index && tree.roster.title_at(usize::MAX).is_some();
         let title_end = put_cells(
             buffer,
             content.x,
             heading_y,
             content.right(),
-            title,
+            if titled { "" } else { title },
             style.add_modifier(Modifier::BOLD),
         );
         let custom = self.active.and_then(|s| s.agent_view_label.as_deref());
@@ -414,6 +414,8 @@ impl TreeView<'_> {
         if index {
             let label = if tree.pin.is_some() {
                 "All workspaces".to_owned()
+            } else if titled {
+                String::new()
             } else {
                 format!("{} live", tree.roster.agents)
             };
@@ -507,7 +509,23 @@ impl TreeView<'_> {
             footer.saturating_sub(body_y),
         );
         hits.workspace_body = body;
+        let heading = |buffer: &mut Buffer, hits: &mut ShellHitMap, scroll: usize| {
+            if !titled {
+                return;
+            }
+            let Some(title) = tree.roster.title_at(scroll) else {
+                let bold = style.add_modifier(Modifier::BOLD);
+                put_cells(buffer, content.x, heading_y, content.right(), title, bold);
+                return;
+            };
+            let pinned = tree.pin.is_some();
+            let taken = if pinned { hits.clear_workspace_pin.width + 1 } else { 0 };
+            let width = content.width.saturating_sub(taken);
+            let rect = Rect::new(content.x, heading_y, width, 1);
+            self.draw_machine_title(buffer, rect, title, !pinned, config, hits);
+        };
         if body.is_empty() {
+            heading(buffer, hits, 0);
             return;
         }
         let heights = tree.view_heights(body.width, index);
@@ -531,6 +549,7 @@ impl TreeView<'_> {
         }
         let metrics = scroll::list_scroll_metrics(heights, gaps, body.height, *scroll);
         *scroll = metrics.max_offset_from_bottom - metrics.offset_from_bottom;
+        heading(buffer, hits, *scroll);
         hits.workspace_max_scroll = metrics.max_offset_from_bottom;
         hits.workspace_scroll_metrics = Some(metrics);
         let bar = metrics.max_offset_from_bottom > 0 && body.width > 1;
@@ -590,7 +609,6 @@ impl TreeView<'_> {
             } else {
                 tree.highlights.normal
             };
-            let mut badge_backdrop = None;
             let style = style.patch(highlight.row);
             let secondary = if selected || previewed || hover || active {
                 style
@@ -647,81 +665,34 @@ impl TreeView<'_> {
                     count,
                 } => {
                     let e = &self.endpoints[*endpoint_index];
-                    let inner = Rect::new(x, rect.y, right - x, 1);
-                    let marker = if row.folded == Some(true) {
-                        "▸"
-                    } else {
-                        "▾"
-                    };
-                    let badge = endpoint_sidebar::render_endpoint_row(
+                    let marker = selected || previewed;
+                    self.draw_machine_row(
                         buffer,
-                        inner,
+                        rect,
+                        (e, row.folded),
+                        highlight,
                         marker,
-                        e,
-                        false,
-                        self.diagnostics,
-                        palette,
+                        config,
+                        hits,
                     );
                     let (count, status) = tree
                         .roster
                         .scoped_summary
                         .filter(|_| index)
                         .unwrap_or((*count, row.status));
+                    let detail = (rect.x + 4).min(right);
                     if rect.height > 1 && row.folded == Some(true) {
                         let summary = format!(
                             "{count} agent{} · {}",
                             if count == 1 { "" } else { "s" },
                             status_text(status)
                         );
-                        put_cells(
-                            buffer,
-                            x,
-                            rect.y + 1,
-                            right,
-                            &summary,
-                            secondary.fg(highlight.state_ink(status)),
-                        );
+                        let ink = secondary.fg(highlight.state_ink(status));
+                        put_cells(buffer, detail, rect.y + 1, right, &summary, ink);
                     }
                     if rect.height > 1 && e.status == ClientEndpointStatus::Reconnecting {
-                        put_cells(
-                            buffer,
-                            if self.selecting { x + 1 } else { rect.x + 4 },
-                            rect.y + 1,
-                            right,
-                            "no live agent data",
-                            secondary,
-                        );
+                        put_cells(buffer, detail, rect.y + 1, right, "no live agent data", secondary);
                     }
-                    if e.status == ClientEndpointStatus::Disabled {
-                        if highlight.disabled_label_fg != palette.overlay0 {
-                            buffer
-                                .set_style(inner, Style::default().fg(highlight.disabled_label_fg));
-                        }
-                    } else if let Some(fg) = highlight.row.fg.filter(|&fg| fg != palette.text) {
-                        buffer.set_style(
-                            Rect::new(inner.x, inner.y, badge.x.saturating_sub(inner.x), 1),
-                            Style::default().fg(fg),
-                        );
-                    }
-                    if !badge.is_empty() {
-                        let row_bg = highlight.row.bg.unwrap_or(palette.sidebar_bg);
-                        let bg = match e.status {
-                            ClientEndpointStatus::Online => highlight.online_badge_bg,
-                            ClientEndpointStatus::Connecting
-                            | ClientEndpointStatus::Reconnecting => highlight.reconnect_badge_bg,
-                            ClientEndpointStatus::Attention => highlight.attention_badge_bg,
-                            ClientEndpointStatus::Disabled => row_bg,
-                        };
-                        if bg != row_bg {
-                            badge_backdrop = Some((badge, bg));
-                        }
-                    }
-                    hits.machines.push(MachineHit {
-                        rect,
-                        status_badge: badge,
-                        collapse_toggle: Rect::new(x + 1, rect.y, 1, 1),
-                        endpoint_id: e.endpoint_id.clone(),
-                    });
                 }
                 RowKind::Workspace {
                     group,
@@ -893,7 +864,9 @@ impl TreeView<'_> {
                 }
             }
             // Apply after the text: writing a wide glyph resets its continuation cells.
-            if let Some(bg) = highlight.row.bg {
+            // A machine row has painted its own background, under its pill.
+            let machine = matches!(row.kind, RowKind::Machine { .. });
+            if let Some(bg) = highlight.row.bg.filter(|_| !machine) {
                 buffer.set_style(rect, Style::default().bg(bg));
             }
             let behind = highlight.row.bg.unwrap_or(palette.sidebar_bg);
@@ -903,9 +876,6 @@ impl TreeView<'_> {
             } else if highlight.solid.is_some() {
                 let behind = tree.highlights.card.row.bg.unwrap_or(palette.sidebar_bg);
                 shape_ends(buffer, rect, palette.accent, behind, caps);
-            }
-            if let Some((badge, bg)) = badge_backdrop {
-                buffer.set_style(badge, Style::default().bg(bg));
             }
             hits.tree_rows.push((rect, row.id.clone()));
         }

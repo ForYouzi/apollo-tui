@@ -10,6 +10,8 @@ pub(in crate::client::shell) struct SidebarIcons {
     pub(in crate::client::shell) folder_open: String,
     pub(in crate::client::shell) folder_closed: String,
     pub(in crate::client::shell) terminal: String,
+    pub(in crate::client::shell) local: String,
+    pub(in crate::client::shell) remote: String,
 }
 
 impl SidebarIcons {
@@ -30,6 +32,17 @@ impl SidebarIcons {
             folder_open: pick(&icons.folder_open, "\u{f07c}", "folder_open"),
             folder_closed: pick(&icons.folder_closed, "\u{f07b}", "folder_closed"),
             terminal: pick(&icons.terminal, ">_", "terminal"),
+            local: pick(&icons.local, "\u{f109}", "local"),
+            remote: pick(&icons.remote, "\u{f233}", "remote"),
+        }
+    }
+
+    /// A folded machine shows the way to unfold it, whatever its icon is.
+    pub(in crate::client::shell) fn machine(&self, local: bool, folded: bool) -> &str {
+        match (folded, local) {
+            (true, _) => "▸",
+            (false, true) => &self.local,
+            (false, false) => &self.remote,
         }
     }
 

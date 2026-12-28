@@ -6,7 +6,7 @@ use tree_age::{Age, Ages};
 
 #[path = "roster.rs"]
 mod roster;
-pub(super) use roster::{Roster, RosterEntry};
+pub(super) use roster::{MachineTitle, Roster, RosterEntry};
 #[path = "pane_details.rs"]
 pub(super) mod pane_details;
 pub(super) use pane_details::TerminalDetail;

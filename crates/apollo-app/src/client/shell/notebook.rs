@@ -230,6 +230,14 @@ impl TreeView<'_> {
                 put_cells(buffer, x, rect.y, right, text, muted);
                 return;
             }
+            RosterEntry::Title(title) => {
+                self.draw_machine_title(buffer, rect, *title, true, config, hits);
+                return;
+            }
+            RosterEntry::Machines(machines) => {
+                self.draw_machines(buffer, rect, machines, config, hits);
+                return;
+            }
             RosterEntry::Management(_) => unreachable!("management rows use the tree renderer"),
             RosterEntry::Terminal(p, ..) | RosterEntry::Agent(p, ..) => p,
         };

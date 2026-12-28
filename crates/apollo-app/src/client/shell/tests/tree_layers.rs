@@ -117,17 +117,18 @@ fn section_gap_preserves_sorting_and_endpoint_boundaries() {
                 }
             }
             saw_detached |= matches!(row, RosterEntry::DetachedAgent { .. });
-            saw_terminals |= matches!(row, RosterEntry::Terminals);
+            saw_terminals |= matches!(row, RosterEntry::Title(title) if title.terminals);
             let siblings = row.pane().zip(roster.rows.get(i + 1).and_then(RosterEntry::pane));
             if let Some((a, b)) = siblings {
                 assert_eq!(gap, 0);
+                assert_eq!(a.id.target.endpoint(), b.id.target.endpoint());
                 if a.workspace == b.workspace {
                     let a = shell.hits.tree_rows.iter().find(|(_, id)| id == &a.id).unwrap().0;
                     let b = shell.hits.tree_rows.iter().find(|(_, id)| id == &b.id).unwrap().0;
                     assert_eq!(b.y, a.bottom());
                 }
             } else {
-                assert_eq!(gap, u16::from(matches!(roster.rows.get(i + 1), Some(RosterEntry::Terminals))), "only a section gap before Terminals");
+                assert_eq!(gap, u16::from(matches!(roster.rows.get(i + 1), Some(RosterEntry::Title(_)))), "only a section gap before a title");
             }
         }
         assert!(saw_detached && saw_terminals);
@@ -866,4 +867,216 @@ fn preview_and_hover_leave_names_uncolored() {
         let [.., selected, hovered] = shell.tree.highlights.backgrounds();
         assert_eq!(buf[cell].bg, if preview { selected } else { hovered });
     }
+}
+
+/// Local, an online machine with the focused agent, and three that list nothing.
+fn shell_with_machines() -> (ClientShellState, ClientEndpointId) {
+    let mut shell = populated_tree_shell();
+    shell.config.tab_look.caps = slants();
+    let profile = |n: u8, label: &str| {
+        let mut profile = remote_profile();
+        profile.id = ProfileId::parse(&format!("{n:032x}")).unwrap();
+        profile.label = label.into();
+        profile
+    };
+    let profiles = [
+        profile(1, "build-host"),
+        profile(2, "lab"),
+        profile(3, "gpu-box"),
+        profile(4, "old-mac"),
+    ];
+    shell.set_endpoint_catalog(&profiles);
+    let id = |n: usize| ClientEndpointId::Ssh(profiles[n].id.clone());
+    let mut remote = shell.snapshot.clone().unwrap();
+    remote.boot_id = "remote-boot".into();
+    remote.workspaces.truncate(2);
+    remote.tabs.truncate(2);
+    remote.panes.retain(|pane| pane.pane_id != "pane_3");
+    shell.set_endpoint_status(&id(0), ClientEndpointStatus::Online);
+    shell.set_endpoint_snapshot_for_generation(&id(0), 7, remote);
+    shell.set_endpoint_status(&id(1), ClientEndpointStatus::Reconnecting);
+    shell.set_endpoint_status(&id(2), ClientEndpointStatus::Attention);
+    shell.set_machine_diagnostic(&id(2), "Permission denied (publickey)".into());
+    shell.set_endpoint_status(&id(3), ClientEndpointStatus::Disabled);
+    (shell, id(0))
+}
+
+fn sidebar_lines(shell: &mut ClientShellState, height: u16) -> Vec<String> {
+    let frame = shell.compose(120, height).unwrap();
+    let body = shell.hits.workspace_body;
+    let buf = frame.to_ratatui_buffer().unwrap();
+    (0..height - 1)
+        .map(|y| {
+            (body.x..body.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn titles_name_each_machine_and_the_others_share_one_row() {
+    let (mut shell, _) = shell_with_machines();
+    let lines = sidebar_lines(&mut shell, 60);
+    let titles: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("  Agents") || line.starts_with("  Terminals"))
+        .collect();
+    let shown: Vec<_> = titles
+        .iter()
+        .map(|(_, line)| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "Agents \u{e0ba} \u{f109} Local \u{e0bc} 2",
+            "Agents \u{e0ba} \u{f233} build-host \u{e0bc} 2",
+            "Terminals \u{e0ba} \u{f109} Local \u{e0bc} 2",
+            "Terminals \u{e0ba} \u{f233} build-host \u{e0bc} 1",
+        ]
+    );
+    for (y, line) in &titles[1..] {
+        assert_eq!(lines[y - 1], "", "one blank row before {line}");
+        assert_ne!(lines[y - 2], "");
+        assert!(lines[y + 1].contains("-space"), "a workspace follows {line}");
+    }
+    let last = lines.iter().rposition(|line| !line.is_empty()).unwrap();
+    assert_eq!(lines[last], "  \u{f233} lab ◐  gpu-box !  old-mac off");
+    assert_eq!(lines[last - 1], "");
+    // Every machine can still be clicked: titles, and names on the last row.
+    let labels = ["Local", "build-host", "lab", "gpu-box", "old-mac"];
+    for (endpoint, label) in shell.endpoints.clone().iter().zip(labels) {
+        assert_eq!(endpoint.label, label);
+        let hit = shell.hits.machines.iter().find(|hit| hit.endpoint_id == endpoint.endpoint_id);
+        let rect = hit.unwrap_or_else(|| panic!("{label} has no hit")).rect;
+        let text: String = lines[rect.y as usize]
+            .chars()
+            .skip((rect.x - shell.hits.workspace_body.x) as usize)
+            .take(rect.width as usize)
+            .collect();
+        assert!(text.contains(label), "{label}: {text}");
+        assert!(shell.hits.tree_rows.iter().any(|(row, _)| *row == rect), "{label}");
+    }
+}
+
+#[test]
+fn a_single_machine_keeps_the_plain_titles() {
+    let mut shell = populated_tree_shell();
+    let lines = sidebar_lines(&mut shell, 40);
+    assert!(lines[0].starts_with("  Agents ") && lines[0].ends_with("2 live"), "{}", lines[0]);
+    assert!(!lines.iter().any(|line| line.contains("Local")));
+}
+
+#[test]
+fn a_few_offline_machines_have_words_and_many_say_how_many_more() {
+    let (mut shell, _) = shell_with_machines();
+    shell.config.sidebar_max_width = 80;
+    let last = |shell: &mut ClientShellState| {
+        let lines = sidebar_lines(shell, 60);
+        lines.into_iter().rev().find(|line| !line.is_empty()).unwrap()
+    };
+    shell.sidebar_width = 60;
+    assert_eq!(last(&mut shell), "  \u{f233} lab ◐ reconnecting  gpu-box ! auth  old-mac off");
+    shell.sidebar_width = 30;
+    assert_eq!(last(&mut shell), "  \u{f233} lab ◐  gpu-box !  +1");
+    for width in 1..=40 {
+        for right in [false, true] {
+            shell.config.sidebar_min_width = 1;
+            shell.config.sidebar_right = right;
+            shell.sidebar_width = width;
+            for height in [1, 2, 3, 6, 12, 60] {
+                shell.compose(120, height);
+                let sidebar = shell.layout(120, height).sidebar;
+                for hit in &shell.hits.machines {
+                    for rect in [hit.rect, hit.status_badge, hit.collapse_toggle] {
+                        let inside = rect.is_empty() || sidebar.intersection(rect) == rect;
+                        assert!(inside, "{width}x{height}: {rect:?} outside {sidebar:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_folded_machine_keeps_one_title_with_its_urgency() {
+    let (mut shell, remote) = shell_with_machines();
+    show_tree(&mut shell, 120, 60);
+    let toggle = shell
+        .hits
+        .machines
+        .iter()
+        .find(|hit| hit.endpoint_id == remote)
+        .unwrap()
+        .collapse_toggle;
+    assert!(!toggle.is_empty());
+    let out = press(&mut shell, toggle.x, toggle.y);
+    assert!(out.actions.is_empty(), "folding does not switch machines");
+    let lines = sidebar_lines(&mut shell, 60);
+    let titles: Vec<_> = lines.iter().filter(|line| line.contains("build-host")).collect();
+    let [title] = titles[..] else { panic!("one title: {titles:?}") };
+    assert!(title.contains("Agents") && title.contains("▸ build-host"), "{title}");
+    assert!(title.ends_with("2·blocked"), "{title}");
+    show_tree(&mut shell, 120, 60);
+    let toggle = shell
+        .hits
+        .machines
+        .iter()
+        .find(|hit| hit.endpoint_id == remote)
+        .unwrap()
+        .collapse_toggle;
+    press(&mut shell, toggle.x, toggle.y);
+    let lines = sidebar_lines(&mut shell, 60);
+    assert_eq!(lines.iter().filter(|line| line.contains("build-host")).count(), 2);
+    // The name goes to the machine instead.
+    show_tree(&mut shell, 120, 60);
+    let out = press(&mut shell, toggle.right() + 2, toggle.y);
+    assert!(
+        matches!(out.actions.as_slice(), [ClientShellAction::ActivateEndpoint { endpoint_id, .. }] if endpoint_id == &remote),
+        "{:?}",
+        out.actions
+    );
+}
+
+#[test]
+fn the_fixed_heading_names_the_machine_at_the_top_of_the_list() {
+    let (mut shell, _) = shell_with_machines();
+    let mut seen = Vec::new();
+    shell.compose(120, 14).unwrap();
+    for start in 0..=shell.hits.workspace_max_scroll {
+        shell.workspace_scroll = start;
+        let lines = sidebar_lines(&mut shell, 14);
+        let title = |line: &str| {
+            let words: Vec<_> = line.split_whitespace().collect();
+            (words.len() > 3).then(|| format!("{} {}", words[0], words[3]))
+        };
+        let heading = title(&lines[0]).unwrap();
+        if seen.last() != Some(&heading) {
+            seen.push(heading);
+        }
+    }
+    let all = ["Agents Local", "Agents build-host", "Terminals Local", "Terminals build-host"];
+    assert_eq!(seen, all[..seen.len()], "in list order");
+    assert!(seen.len() >= 3, "{seen:?}");
+}
+
+#[test]
+fn the_workspaces_view_names_machines_in_the_same_pills() {
+    let (mut shell, remote) = shell_with_machines();
+    preview_tree(&mut shell, 0);
+    let lines = sidebar_lines(&mut shell, 60);
+    let row = |label: &str| lines.iter().find(|line| line.contains(&format!(" {label} "))).unwrap();
+    assert!(row("build-host").starts_with("\u{e0ba} \u{f233} build-host \u{e0bc}"));
+    assert!(row("build-host").ends_with('●'));
+    assert!(row("lab").ends_with("◐ reconnecting"));
+    assert!(row("gpu-box").ends_with("! auth"));
+    assert!(row("old-mac").ends_with("off"));
+    let id = shell.tree.rows.iter().find(|row| row.label == "build-host").unwrap().id.clone();
+    assert_eq!(id.target.endpoint(), &remote);
+    shell.tree.selected = Some(id);
+    let lines = sidebar_lines(&mut shell, 60);
+    assert!(lines.iter().any(|line| line.starts_with("\u{e0ba}>\u{f233} build-host \u{e0bc}")));
 }

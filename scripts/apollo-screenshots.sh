@@ -728,8 +728,7 @@ for appdir in apollo apollo-dev; do
     [ ! -e "$catalog" ] || die "unexpected fixture catalog"
     printf '%s\n' '{"version":1,"ssh":[{"id":"0123456789abcdef0123456789abcdef","label":"Build host","target":"offline-host","session":"default","enabled":true}]}' >"$catalog"
 done
-wait_for ui 'Build host.*reconnecting' 16 || scene_failed ui "fixture did not enter reconnecting state"
-wait_for ui 'no live agent data' 5 || scene_failed ui "missing unavailable data indicator"
+wait_for ui 'Build host ◐ reconnecting' 16 || scene_failed ui "fixture did not enter reconnecting state"
 shoot ui ledger-reconnecting
 
 # --- render, gate, write PNGs -------------------------------------------------------

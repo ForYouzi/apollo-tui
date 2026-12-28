@@ -43,7 +43,7 @@ fn tree_qa_folded_machine_reports_all_projected_agents_and_highest_state() {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            lines.contains("2 agents") && lines.contains("blocked") && !lines.contains("2 blocked"),
+            lines.contains("▸ Local") && lines.contains("·blocked"),
             "{lines}"
         );
         assert!(
