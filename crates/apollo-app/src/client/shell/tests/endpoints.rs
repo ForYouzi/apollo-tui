@@ -2823,7 +2823,8 @@ fn navigator_uses_machine_parents_only_for_federated_clients() {
     local.set_snapshot(Box::new(snapshot()));
     local.set_pane_surface(surface());
     let frame = local.compose(100, 28).expect("local-only sidebar");
-    assert!(local.hits.machines.is_empty());
+    // The sidebar always names the machine; the navigator only when it has a choice.
+    assert!(local.hits.machines.iter().all(|hit| hit.endpoint_id.is_local()));
     assert!(!frame
         .cells
         .chunks(frame.width as usize)

@@ -33,7 +33,7 @@ pub(in crate::client::shell) enum RosterEntry {
     },
     Empty(&'static str),
     Management(usize),
-    /// With several machines, each section starts again for each of them.
+    /// Each section starts again for each machine, and names it.
     Title(MachineTitle),
     /// The machines without a title, as management rows.
     Machines(Vec<usize>),
@@ -330,7 +330,9 @@ impl Roster {
     ) {
         let in_view = |row: &TreeRow| !scoped || row.id.target.endpoint() == active;
         let is_machine = |row: &TreeRow| matches!(row.kind, RowKind::Machine { .. });
-        self.federated = management.iter().filter(|row| is_machine(row)).count() > 1;
+        let machines: Vec<_> = management.iter().filter(|row| is_machine(row)).collect();
+        // A computer on its own that is offline keeps its row, which says so.
+        self.federated = machines.len() > 1 || machines.iter().any(|row| row.folded.is_some());
         let mut folded_machines = HashSet::new();
         let mut controls = Vec::new();
         // Folded headers have no entry below them, so they lead their machine's agents.
@@ -374,7 +376,7 @@ impl Roster {
         let rows = std::mem::take(&mut self.rows);
         // Decorate runs after sorting: never regroup a priority/custom view.
         if self.federated {
-            controls = self.title_machines(management, rows, folded, &workspace_rows, hidden);
+            controls = self.title_machines(management, in_view, rows, folded, &workspace_rows, hidden);
             let listed: HashSet<_> = controls
                 .iter()
                 .filter_map(|row| match row {
@@ -431,6 +433,7 @@ impl Roster {
     fn title_machines(
         &self,
         management: &[TreeRow],
+        in_view: impl Fn(&TreeRow) -> bool,
         rows: Vec<RosterEntry>,
         mut folded: BTreeMap<usize, Vec<RosterEntry>>,
         workspace_rows: &HashMap<&TreeId, usize>,
@@ -439,10 +442,14 @@ impl Roster {
         let machines: HashMap<_, _> = management
             .iter()
             .enumerate()
-            .filter(|(_, row)| matches!(row.kind, RowKind::Machine { .. }))
+            .filter(|(_, row)| matches!(row.kind, RowKind::Machine { .. }) && in_view(row))
             .map(|(index, row)| (row.id.target.endpoint(), index))
             .collect();
         let online = rows.iter().any(|row| matches!(row, RosterEntry::Terminals));
+        // With one machine an empty section is named too. A folded one has one title.
+        let lone = machines.values().next().copied().filter(|&i| {
+            machines.len() == 1 && management[i].folded == Some(false)
+        });
         let mut sections = [Vec::new(), Vec::new()];
         let mut background = Vec::new();
         for row in rows {
@@ -514,11 +521,22 @@ impl Roster {
                 out.extend(headers);
             }
             if online && empty {
-                if terminals {
+                let words = if terminals { "No terminals" } else { "No agents" };
+                if let Some(machine) = lone {
+                    // A folded workspace may have put the title there already.
+                    let titled = |row: &RosterEntry| {
+                        matches!(row, RosterEntry::Title(title) if title.terminals == terminals)
+                    };
+                    if !out.iter().any(titled) {
+                        out.extend([title(machine), RosterEntry::Empty(words)]);
+                    }
+                } else if machines.len() == 1 {
+                    // Folded: its one title answers for both sections.
+                } else if terminals {
                     out.push(RosterEntry::Terminals);
-                    out.push(RosterEntry::Empty("No terminals"));
+                    out.push(RosterEntry::Empty(words));
                 } else if out.is_empty() {
-                    out.push(RosterEntry::Empty("No agents"));
+                    out.push(RosterEntry::Empty(words));
                 }
             }
         }

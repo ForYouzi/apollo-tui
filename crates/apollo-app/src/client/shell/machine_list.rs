@@ -68,6 +68,9 @@ impl ClientShellState {
                 rows.push(self.saved_row(endpoint, address));
             }
         }
+        if view.renames {
+            return rows;
+        }
         if let Some(endpoint) = self.local_to_return_to() {
             if matches(&format!("{} {THIS_COMPUTER}", endpoint.label)) {
                 let row = self.saved_row(endpoint, THIS_COMPUTER.to_owned());

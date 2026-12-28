@@ -508,43 +508,37 @@ impl ClientShellState {
         for (i, e) in self.endpoints.iter().enumerate() {
             let id = &e.endpoint_id;
             let active = id == &self.active_endpoint_id;
-            let header = self.endpoints.len() > 1
-                || orphans.contains_key(&i)
-                || e.snapshot.is_none()
-                || e.status != ClientEndpointStatus::Online;
             let machine_fold = self.collapsed_endpoints.contains(id);
-            if header {
-                let (count, highest) = machine_totals[i];
-                rows.push(TreeRow {
-                    id: TreeId::new(
-                        e,
-                        ClientNavigatorTarget::Machine {
-                            endpoint_id: id.clone(),
-                        },
-                    ),
-                    label: e.label.clone(),
-                    depth: 0,
-                    focused: active,
-                    kind: RowKind::Machine { index: i, count },
-                    status: highest,
-                    folded: (e.status == ClientEndpointStatus::Online).then_some(machine_fold),
-                    workspace_ink: None,
-                });
-                let lines =
-                    if (machine_fold && e.status == ClientEndpointStatus::Online && count > 0)
-                        || e.status == ClientEndpointStatus::Reconnecting
-                    {
-                        2
-                    } else {
-                        1
-                    };
-                heights.push(lines);
-                compact_heights.push(lines);
-            }
+            let (count, highest) = machine_totals[i];
+            rows.push(TreeRow {
+                id: TreeId::new(
+                    e,
+                    ClientNavigatorTarget::Machine {
+                        endpoint_id: id.clone(),
+                    },
+                ),
+                label: e.label.clone(),
+                depth: 0,
+                focused: active,
+                kind: RowKind::Machine { index: i, count },
+                status: highest,
+                folded: (e.status == ClientEndpointStatus::Online).then_some(machine_fold),
+                workspace_ink: None,
+            });
+            let lines =
+                if (machine_fold && e.status == ClientEndpointStatus::Online && count > 0)
+                    || e.status == ClientEndpointStatus::Reconnecting
+                {
+                    2
+                } else {
+                    1
+                };
+            heights.push(lines);
+            compact_heights.push(lines);
             let Some(s) = e
                 .snapshot
                 .as_deref()
-                .filter(|_| e.status == ClientEndpointStatus::Online && !(header && machine_fold))
+                .filter(|_| e.status == ClientEndpointStatus::Online && !machine_fold)
             else {
                 continue;
             };
@@ -638,7 +632,7 @@ impl ClientShellState {
                     continue;
                 }
                 let workspace_ink = workspace_inks.get(&(i, w.workspace_id.as_str())).copied();
-                let depth = u16::from(header) + u16::from(entry.indented);
+                let depth = 1 + u16::from(entry.indented);
                 let target = TreeId::new(
                     e,
                     ClientNavigatorTarget::Workspace {
@@ -780,7 +774,7 @@ impl ClientShellState {
                     rows.push(TreeRow {
                         id: TreeId::detached_agent(e, &detached.terminal_id),
                         label: detached_agent_label(detached).into(),
-                        depth: u16::from(header),
+                        depth: 1,
                         focused: false,
                         status: parse_detached_status(&detached.agent_status),
                         folded: None,

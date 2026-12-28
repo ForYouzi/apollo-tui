@@ -520,7 +520,7 @@ hcli agent rename "$P1" test >/dev/null || die "could not name idle agent"
 hcli tab focus "$T1" >/dev/null || die "could not focus idle agent"
 prefix ui b
 typing ui
-wait_for ui '│  Agents +1 live *$' 8 || scene_failed ui "agent section did not open"
+wait_for ui '│  Agents .* Local .* 1 *$' 8 || scene_failed ui "agent section did not open"
 wait_for ui '│.* test +○ idle *()? *$' 8 || scene_failed ui "focused idle agent missing"
 wait_for ui '│ +Claude Code +[^ ]+ * *$' 5 || scene_failed ui "idle pane title missing"
 wait_for ui '│( |>) apollo-demo  +main *$' 5 || scene_failed ui "single agent workspace missing"
@@ -552,10 +552,10 @@ hcli pane wait-output "$P2" --match 'no changes added' --timeout 10000 >/dev/nul
 hcli tab focus "$T1" >/dev/null
 sleep 1.5
 wait_for ui 'builder #1' 10 || die "no focused agent name on tab 1"
-wait_for ui '│  Agents +2 live *$' 5 || scene_failed ui "index count does not match"
+wait_for ui '│  Agents .* Local .* 2 *$' 5 || scene_failed ui "index count does not match"
 wait_for ui '│.* builder +● working *()? *$' 5 || scene_failed ui "working builder is not pinned"
 wait_for ui '│.* reviewer +○ idle *()? *$' 5 || scene_failed ui "idle reviewer missing"
-wait_for ui '│  Terminals +2 *$' 5 || scene_failed ui "mixed roster is missing its two ordinary terminals"
+wait_for ui '│  Terminals .* Local .* 2 *$' 5 || scene_failed ui "mixed roster is missing its two ordinary terminals"
 shoot ui ledger-overview
 hcli pane send-keys "$review_pane" enter >/dev/null || die "could not advance reviewer"
 wait_agent "$review_pane" blocked || die "review fixture did not report blocked"
@@ -574,10 +574,10 @@ for scope in 'Focus workspace' 'All workspaces'; do
     wait_for ui "$scope" 5 || scene_failed ui "scope action not displayed"
     tm send-keys -t "$SESSION:ui" Enter
     if [ "$scope" = 'Focus workspace' ]; then
-        wait_for ui '│  Agents +All workspaces *$' 5 || scene_failed ui "workspace was not pinned"
+        wait_for ui '│  Agents .*All workspaces *$' 5 || scene_failed ui "workspace was not pinned"
         cap ui | grep -Eq '│.*reviewer +! blocked' && scene_failed ui "hidden reviewer still visible"
     else
-        wait_for ui '│  Agents +2 live *$' 5 || scene_failed ui "all-workspaces scope not restored"
+        wait_for ui '│  Agents .* Local .* 2 *$' 5 || scene_failed ui "all-workspaces scope not restored"
     fi
     typing ui
     wait_for ui '│    builder +● working * *$' 5 || scene_failed ui "scope action redirected input"
@@ -651,7 +651,7 @@ select_tree_row ui '│>(|) release-review ( +.*)?$' || scene_failed
 tm send-keys -t "$SESSION:ui" Left
 wait_for ui '│( |>) release-review  +1·blocked *$' 5 || scene_failed ui "folded review lost its urgency"
 prefix ui
-wait_for ui '│  Agents +2 live *$' 5 || scene_failed ui "folded index lost a live agent"
+wait_for ui '│  Agents .* Local .* 2 *$' 5 || scene_failed ui "folded index lost a live agent"
 wait_for ui '│( |>) release-review  +1·blocked *$' 5 || scene_failed ui "folded index lost hidden urgency"
 shoot ui ledger-folded
 prefix ui w
@@ -660,7 +660,7 @@ select_tree_row ui '│>(|) release-review ( +.*)?$' || scene_failed
 tm send-keys -t "$SESSION:ui" Right
 wait_for ui '│ [ >]  󰏿 reviewer +! blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
 prefix ui
-wait_for ui '│  Agents +2 live *$' 5 || scene_failed ui "tree selection did not close"
+wait_for ui '│  Agents .* Local .* 2 *$' 5 || scene_failed ui "tree selection did not close"
 
 prefix ui p
 wait_for ui 'Command palette' 5 || scene_failed ui "command palette did not open"
@@ -779,7 +779,7 @@ for scene, marker, name, word in [("focus-single", "", "test", "idle"), ("led
     rows = [[c for c in parse(line) if 120 <= c.col < 160] for line in lines]
     texts = ["".join(c.char for c in cells).rstrip() for cells in rows]
     for y, text in enumerate(texts):
-        if re.match(r"^│  Terminals(?: +\d+)?$", text):
+        if re.match(r"^│  Terminals(?: .*\d)?$", text):
             if y < 2 or texts[y - 1] != "│" or texts[y - 2] == "│":
                 raise SystemExit(scene + ": Terminals separator must be exactly one plain blank row")
             heading_bg = next((c.bg for c in rows[y] if c.char == "T"), None)

@@ -428,7 +428,14 @@ impl ClientShellState {
         // It works on machines, not on what is focused in the active one.
         (remote.workspace, remote.tab, remote.pane, remote.stamp) = (None, None, None, None);
         remote.disabled = self.remote_unavailable();
-        rows.push(remote.clone());
+        let mut rename = remote.clone();
+        (rename.id, rename.label) = ("rename_machine", "Rename machine".into());
+        rename.action = PaletteAction::RenameMachine;
+        rename.disabled = rename.disabled.or_else(|| {
+            let none = self.saved_machines().next().is_none();
+            none.then_some("no saved machine")
+        });
+        rows.extend([remote.clone(), rename]);
         if palette.query.is_empty() {
             for row in &mut rows {
                 if let Some(stamp) = &row.stamp {
@@ -447,6 +454,7 @@ impl ClientShellState {
             // Other words for the same thing.
             let also = match r.id {
                 "connect_to_remote" => "add machine ssh host server go to sign in reconnect edit turn on off disable enable remove",
+                "rename_machine" => "remote server host edit name",
                 _ => "",
             };
             let fields = format!("{} {} {} {also}", r.group, r.label, r.keys).to_lowercase();

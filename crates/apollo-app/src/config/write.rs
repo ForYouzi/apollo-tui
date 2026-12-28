@@ -2,6 +2,7 @@
 pub(crate) enum ConfigEdit<'a> {
     Theme(&'a str),
     StatusIndicators(super::StatusIndicatorStyle),
+    SidebarSide(super::SidebarSideConfig),
     Sound(bool),
     ToastDelivery(super::ToastDelivery),
 }
@@ -11,6 +12,7 @@ impl ConfigEdit<'_> {
         match self {
             Self::Theme(_) => "theme",
             Self::StatusIndicators(_) => "status indicators",
+            Self::SidebarSide(_) => "sidebar position",
             Self::Sound(_) => "sound setting",
             Self::ToastDelivery(_) => "toast setting",
         }
@@ -29,6 +31,15 @@ impl ConfigEdit<'_> {
                 "status_indicators",
                 &format!("\"{}\"", style.as_str()),
             ),
+            Self::SidebarSide(side) => {
+                let value = match side {
+                    super::SidebarSideConfig::Left => "\"left\"",
+                    super::SidebarSideConfig::Right | super::SidebarSideConfig::Invalid => {
+                        "\"right\""
+                    }
+                };
+                super::upsert_section_value(content, "apollo.ui", "sidebar_side", value)
+            }
             Self::Sound(enabled) => {
                 super::upsert_section_bool(content, "ui.sound", "enabled", enabled)
             }

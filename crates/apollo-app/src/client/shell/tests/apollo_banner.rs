@@ -222,3 +222,67 @@ fn startup_suppression_follows_the_parsed_content_not_a_later_file() {
 
     assert_hidden_in_apollo(&state, &summary);
 }
+
+#[test]
+fn settings_choose_the_sidebar_side_and_move_it_at_once() {
+    let config = TempConfig::new(
+        "sidebar-side",
+        "[ui]\nsidebar_start_collapsed = false\n\n[apollo.ui] # client only\nsidebar_side = \"right\"\ntab_separator = \"\"\n",
+    );
+    if !crate::brand::IS_APOLLO {
+        return; // Only the client reads `[apollo]`.
+    }
+    let mut state = shell(true);
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    let written = || std::fs::read_to_string(&config.path).unwrap();
+    let selected = |state: &ClientShellState| match state.overlay.as_ref() {
+        Some(ClientShellOverlay::Settings(settings)) => {
+            assert_eq!(settings.section, ClientSettingsSection::Sidebar);
+            settings.selected
+        }
+        _ => panic!("Settings should stay open"),
+    };
+    let text = |state: &mut ClientShellState| {
+        let frame = state.compose(106, 30).unwrap();
+        frame.cells.iter().map(|cell| cell.symbol.as_str()).collect::<String>()
+    };
+
+    // Keyboard: the section opens on the side in use; Enter saves and moves it.
+    state.open_settings_overlay();
+    state.handle_input_bytes(b"\t");
+    state.handle_input_bytes(b"\t");
+    assert_eq!(selected(&state), 1);
+    assert!(text(&mut state).contains("sidebar position"));
+    assert!(state.layout(106, 30).sidebar.x > 0);
+    state.handle_input_bytes(b"k");
+    assert!(state.layout(106, 30).sidebar.x > 0, "moving the marker saves nothing");
+    let applied = state.handle_input_bytes(b"\r");
+    assert!(applied.repaint);
+    assert_eq!(selected(&state), 0);
+    assert_eq!(state.layout(106, 30).sidebar.x, 0);
+    assert!(written().contains("[apollo.ui] # client only\nsidebar_side = \"left\"\ntab_separator"));
+    assert_eq!(written().matches("[apollo.ui]").count(), 1);
+
+    // Mouse: one click on a choice saves it.
+    text(&mut state);
+    let right = state.hits.settings_choices.iter().find(|(_, index)| *index == 1).unwrap().0;
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: right.x + 2,
+        row: right.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    assert_eq!(selected(&state), 1);
+    assert!(state.layout(106, 30).sidebar.x > 0);
+    assert!(written().contains("sidebar_side = \"right\""));
+
+    // A file without the table gets it, and stays valid.
+    config.write("[ui]\nsidebar_start_collapsed = false\n[apollo.ui.tab_icons]\ndefault = \"x\"\n");
+    state.handle_input_bytes(b"k");
+    state.handle_input_bytes(b"\r");
+    assert_eq!(state.layout(106, 30).sidebar.x, 0);
+    let parsed: toml::Value = toml::from_str(&written()).unwrap();
+    assert_eq!(parsed["apollo"]["ui"]["sidebar_side"].as_str(), Some("left"));
+    assert_eq!(parsed["apollo"]["ui"]["tab_icons"]["default"].as_str(), Some("x"));
+}

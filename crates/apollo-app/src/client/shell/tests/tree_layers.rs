@@ -61,7 +61,8 @@ fn compact_grouped_items_keep_reveal_and_footer_bounds_in_short_views() {
         for height in 1..=13 {
             let buf = shell.compose(120, height).unwrap().to_ratatui_buffer().unwrap();
             let body = shell.hits.workspace_body;
-            for (hit, _) in &shell.hits.tree_rows {
+            // The fixed heading above the list names the machine.
+            for (hit, _) in shell.hits.tree_rows.iter().filter(|(hit, _)| hit.y >= body.y) {
                 assert_eq!(hit.intersection(body), *hit, "management={management}, height={height}");
             }
             if !body.is_empty() {
@@ -213,7 +214,7 @@ fn v024_section_separator_scrolls_off_and_terminal_reveal_crosses_it() {
     }
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
     shell.compose(120, 12).unwrap();
-    let heading_index = shell.tree.roster.rows.iter().position(|row| matches!(row, RosterEntry::Terminals)).unwrap();
+    let heading_index = shell.tree.roster.rows.iter().position(|row| matches!(row, RosterEntry::Title(title) if title.terminals)).unwrap();
     shell.workspace_scroll = heading_index;
     shell.reveal_navigation_workspace = false;
     let frame = shell.compose(120, 12).unwrap();
@@ -979,11 +980,17 @@ fn a_narrow_title_drops_its_count_before_it_cuts_the_machine_name() {
 }
 
 #[test]
-fn a_single_machine_keeps_the_plain_titles() {
+fn this_computer_is_named_also_when_it_is_the_only_machine() {
     let mut shell = populated_tree_shell();
+    shell.config.tab_look.caps = slants();
     let lines = sidebar_lines(&mut shell, 40);
-    assert!(lines[0].starts_with("  Agents ") && lines[0].ends_with("2 live"), "{}", lines[0]);
-    assert!(!lines.iter().any(|line| line.contains("Local")));
+    let icon = shell.config.sidebar_icons.local.clone();
+    let pill = format!("\u{e0ba} {icon} Local \u{e0bc}");
+    assert!(lines[0].starts_with(&format!("  Agents {pill}")) && lines[0].ends_with(" 2"), "{}", lines[0]);
+    assert!(lines.iter().any(|line| line.starts_with(&format!("  Terminals {pill}"))), "{lines:?}");
+    preview_tree(&mut shell, 0);
+    let lines = sidebar_lines(&mut shell, 40);
+    assert!(lines.iter().any(|line| line.starts_with(&pill)), "{lines:?}");
 }
 
 #[test]
@@ -1204,7 +1211,7 @@ fn a_header_never_covers_its_branch_or_summary() {
         shell.config.tab_look.caps = caps.clone();
         for folded in [false, true] {
             shell.project_tree();
-            let id = shell.tree.rows[0].id.clone();
+            let id = shell.tree.rows[1].id.clone();
             shell.fold_tree(&id, folded, &mut ClientShellInput::default());
             for width in 16..=48 {
                 shell.sidebar_width = width;
@@ -1249,6 +1256,57 @@ fn a_list_without_agents_says_so_in_the_title() {
     assert!(lines[0].starts_with("  Agents") && lines[0].ends_with("0 live"), "{}", lines[0]);
     assert!(lines[1].contains("No agents"));
     assert!(lines[3].contains("Terminals") && lines[3].contains("Local"), "{lines:?}");
+}
+
+#[test]
+fn an_empty_or_offline_computer_on_its_own_keeps_its_name() {
+    let mut shell = populated_tree_shell();
+    shell.config.tab_look.caps = slants();
+    let icons = shell.config.sidebar_icons.clone();
+    let pill = format!("\u{e0ba} {} Local \u{e0bc}", icons.local);
+    let mut snap = shell.snapshot.clone().unwrap();
+    snap.agents.clear();
+    snap.panes.clear();
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    let lines = sidebar_lines(&mut shell, 40);
+    let shown: Vec<_> = lines.iter().filter(|line| !line.is_empty()).collect();
+    assert_eq!(shown.len(), 4, "{lines:?}");
+    assert!(shown[0].starts_with(&format!("  Agents {pill}")) && shown[0].ends_with(" 0"), "{lines:?}");
+    assert!(shown[1].contains("No agents"));
+    assert!(shown[2].starts_with(&format!("  Terminals {pill}")) && shown[2].ends_with(" 0"), "{lines:?}");
+    assert!(shown[3].contains("No terminals"));
+
+    // Folded, one title is enough.
+    show_tree(&mut shell, 120, 40);
+    let toggle = shell.hits.machines[0].collapse_toggle;
+    press(&mut shell, toggle.x, toggle.y);
+    let lines = sidebar_lines(&mut shell, 40);
+    assert_eq!(lines.iter().filter(|line| line.contains("▸ Local")).count(), 1, "{lines:?}");
+    assert!(!lines.iter().any(|line| line.contains("No ")), "{lines:?}");
+
+    shell.mark_endpoint_disconnected(&ClientEndpointId::Local);
+    let text = sidebar_lines(&mut shell, 40).join("\n");
+    assert!(text.contains(&format!("{} Local", icons.local)), "{text}");
+    assert!(text.contains("no live agent data") && !text.contains(&icons.remote), "{text}");
+}
+
+#[test]
+fn a_focused_workspace_without_entries_still_names_its_machine() {
+    let (mut shell, _) = shell_with_machines();
+    let mut snap = shell.snapshot.clone().unwrap();
+    snap.agents.clear();
+    snap.panes.clear();
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    shell.tree.pin = shell.navigation_target(&ClientEndpointId::Local, "ws_1");
+    assert!(shell.tree.pin.is_some());
+    shell.tree.dirty = true;
+    let lines = sidebar_lines(&mut shell, 40);
+    let shown: Vec<_> = lines.iter().filter(|line| !line.is_empty()).collect();
+    assert_eq!(shown.len(), 4, "{lines:?}");
+    assert!(shown[0].contains("Agents") && shown[0].contains(" Local "), "{lines:?}");
+    assert!(shown[1].contains("No agents"));
+    assert!(shown[2].contains("Terminals") && shown[2].contains(" Local "), "{lines:?}");
+    assert!(shown[3].contains("No terminals"));
 }
 
 #[test]

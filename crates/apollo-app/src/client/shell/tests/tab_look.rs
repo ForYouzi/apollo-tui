@@ -1867,7 +1867,7 @@ fn qa5_session_pill_follows_the_active_endpoint() {
     assert!(bar_text(&mut state).starts_with("\u{e0ba} apollo \u{e0bc}"));
     switch_to_ssh(&mut state, "build", projected);
     let row = bar_text(&mut state);
-    assert!(row.starts_with("\u{e0ba} Remote \u{e0bc}"), "{row:?}");
+    assert!(row.starts_with("\u{e0ba} Build \u{e0bc}"), "{row:?}");
     assert!(state.activate_endpoint_projection(&ClientEndpointId::Local));
     state.set_pane_surface(surface());
     let row = bar_text(&mut state);
@@ -2247,7 +2247,7 @@ fn endpoint_tab_focus_is_atomic_across_machines_revisions_and_reconnects() {
     legacy.session_facts = None;
     s.install_endpoint_snapshot(&rid, 3, legacy, true);
     assert!(labels(&s).contains("web #2"));
-    assert_eq!(s.active_session(), "Remote");
+    assert_eq!(s.active_session(), "Build", "its name in the sidebar");
     assert!(s.activate_endpoint_projection(&local));
     assert!(labels(&s).contains("Agent Hello #2"));
     assert_eq!(s.active_session(), "orbit");

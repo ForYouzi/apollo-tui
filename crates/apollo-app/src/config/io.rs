@@ -748,6 +748,15 @@ pub fn upsert_section_bool(content: &str, section: &str, key: &str, value: bool)
     upsert_section_raw(content, section, key, &value.to_string())
 }
 
+/// A table header line without its comment; any other line as is.
+fn without_header_comment(line: &str) -> &str {
+    let line = line.trim();
+    match line.split_once('#') {
+        Some((header, _)) if line.starts_with('[') => header.trim_end(),
+        _ => line,
+    }
+}
+
 pub fn remove_section_key(content: &str, section: &str, key: &str) -> String {
     let header = format!("[{section}]");
     let lines: Vec<&str> = content.lines().collect();
@@ -757,7 +766,7 @@ pub fn remove_section_key(content: &str, section: &str, key: &str) -> String {
 
     while i < lines.len() {
         let line = lines[i];
-        let trimmed = line.trim();
+        let trimmed = without_header_comment(line);
 
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
             in_section = trimmed == header;
@@ -843,7 +852,7 @@ fn upsert_section_raw(content: &str, section: &str, key: &str, value: &str) -> S
 
     while i < lines.len() {
         let line = lines[i];
-        let trimmed = line.trim();
+        let trimmed = without_header_comment(line);
 
         if trimmed == header {
             found_section = true;
@@ -852,7 +861,7 @@ fn upsert_section_raw(content: &str, section: &str, key: &str, value: &str) -> S
 
             while i < lines.len() {
                 let current = lines[i];
-                let current_trimmed = current.trim();
+                let current_trimmed = without_header_comment(current);
                 if current_trimmed.starts_with('[') && current_trimmed.ends_with(']') {
                     if !inserted {
                         result.push(assignment.clone());
@@ -1289,6 +1298,17 @@ mod tests {
         let updated = upsert_section_bool("", "ui.toast", "enabled", true);
         assert!(updated.contains("[ui.toast]"));
         assert!(updated.contains("enabled = true"));
+    }
+
+    #[test]
+    fn section_edits_find_a_header_with_a_comment() {
+        for header in ["[ui.toast] # popups", "[ui.toast]# popups", "  [ui.toast]"] {
+            let content = format!("{header}\nenabled = true\n\n[ui.sound] # beeps\nenabled = true\n");
+            let updated = upsert_section_bool(&content, "ui.toast", "enabled", false);
+            assert_eq!(updated, content.replacen("true", "false", 1), "{header}");
+            let removed = remove_section_key(&content, "ui.toast", "enabled");
+            assert_eq!(removed, content.replacen("enabled = true\n", "", 1), "{header}");
+        }
     }
 
     #[test]

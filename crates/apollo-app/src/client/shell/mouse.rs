@@ -1617,6 +1617,7 @@ impl ClientShellState {
                         self.overlay,
                         Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
                             section: ClientSettingsSection::Indicators
+                                | ClientSettingsSection::Sidebar
                                 | ClientSettingsSection::Sound
                                 | ClientSettingsSection::Toast,
                             ..
@@ -1878,6 +1879,14 @@ impl ClientShellState {
                 }) {
                     if self.config.mouse_capture && self.navigator_frame.presented() {
                         self.open_sidebar_pane_menu(id.clone(), mouse.column, mouse.row);
+                        outcome.repaint = true;
+                    }
+                    return;
+                }
+                if let Some(hit) = self.hits.machines.iter().find(|hit| contains(hit.rect, point)) {
+                    if self.config.mouse_capture && self.navigator_frame.presented() {
+                        let id = hit.endpoint_id.clone();
+                        self.open_machine_context_menu(id, mouse.column, mouse.row);
                         outcome.repaint = true;
                     }
                     return;
