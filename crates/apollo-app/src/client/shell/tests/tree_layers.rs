@@ -873,9 +873,11 @@ fn preview_and_hover_leave_names_uncolored() {
 fn shell_with_machines() -> (ClientShellState, ClientEndpointId) {
     let mut shell = populated_tree_shell();
     shell.config.tab_look.caps = slants();
+    shell.config.sidebar_max_width = 80;
+    shell.sidebar_width = 40;
     let profile = |n: u8, label: &str| {
         let mut profile = remote_profile();
-        profile.id = ProfileId::parse(&format!("{n:032x}")).unwrap();
+        profile.id = ProfileId::parse(format!("{n:032x}")).unwrap();
         profile.label = label.into();
         profile
     };
@@ -963,6 +965,20 @@ fn titles_name_each_machine_and_the_others_share_one_row() {
 }
 
 #[test]
+fn a_narrow_title_drops_its_count_before_it_cuts_the_machine_name() {
+    let (mut shell, _) = shell_with_machines();
+    for (width, count) in [(40, true), (32, false)] {
+        shell.sidebar_width = width;
+        let lines = sidebar_lines(&mut shell, 60);
+        let title = |word: &str| {
+            let mut titles = lines.iter().filter(|line| line.starts_with(word));
+            titles.find(|line| line.contains("build-host")).cloned().expect("whole name")
+        };
+        assert_eq!(title("  Terminals").ends_with(" 1"), count, "{width}");
+    }
+}
+
+#[test]
 fn a_single_machine_keeps_the_plain_titles() {
     let mut shell = populated_tree_shell();
     let lines = sidebar_lines(&mut shell, 40);
@@ -973,7 +989,6 @@ fn a_single_machine_keeps_the_plain_titles() {
 #[test]
 fn a_few_offline_machines_have_words_and_many_say_how_many_more() {
     let (mut shell, _) = shell_with_machines();
-    shell.config.sidebar_max_width = 80;
     let last = |shell: &mut ClientShellState| {
         let lines = sidebar_lines(shell, 60);
         lines.into_iter().rev().find(|line| !line.is_empty()).unwrap()
@@ -1020,6 +1035,11 @@ fn a_folded_machine_keeps_one_title_with_its_urgency() {
     let [title] = titles[..] else { panic!("one title: {titles:?}") };
     assert!(title.contains("Agents") && title.contains("▸ build-host"), "{title}");
     assert!(title.ends_with("2·blocked"), "{title}");
+    shell.sidebar_width = 34;
+    let lines = sidebar_lines(&mut shell, 60);
+    let title = lines.iter().find(|line| line.contains("▸ build-host")).unwrap();
+    assert!(title.ends_with(" 2 !"), "a mark replaces the word: {title}");
+    shell.sidebar_width = 40;
     show_tree(&mut shell, 120, 60);
     let toggle = shell
         .hits
@@ -1079,4 +1099,184 @@ fn the_workspaces_view_names_machines_in_the_same_pills() {
     shell.tree.selected = Some(id);
     let lines = sidebar_lines(&mut shell, 60);
     assert!(lines.iter().any(|line| line.starts_with("\u{e0ba}>\u{f233} build-host \u{e0bc}")));
+}
+
+/// Cells outside the sidebar must look the same whatever the sidebar shows.
+#[test]
+fn indented_rows_stay_inside_every_narrow_sidebar() {
+    let mut shell = populated_tree_shell();
+    let mut snap = shell.snapshot.clone().unwrap();
+    for (index, linked) in [(0, false), (1, true)] {
+        snap.workspaces[index].worktree = Some(ClientShellWorktree {
+            key: "repo".into(),
+            label: "repo".into(),
+            is_linked_worktree: linked,
+        });
+    }
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    shell.config.tab_look.caps = slants();
+    shell.config.sidebar_min_width = 1;
+    shell.config.sidebar_right = false;
+    for width in 1..=40 {
+        shell.sidebar_width = width;
+        for height in [3, 9, 40] {
+            let Some(frame) = shell.compose(120, height) else { continue };
+            let buf = frame.to_ratatui_buffer().unwrap();
+            for y in 0..height - 1 {
+                let cell = &buf[(width + 1, y)];
+                assert!(!cell.symbol().contains('\u{e0bc}'), "{width}x{height}");
+                assert_ne!(cell.bg, shell.config.palette.green, "{width}x{height}");
+            }
+        }
+    }
+    shell.sidebar_width = 40;
+    preview_tree(&mut shell, 1);
+    let child = shell.tree.rows.iter().find(|row| row.label == "beta-space").unwrap();
+    shell.tree.selected = Some(child.id.clone());
+    let lines = sidebar_lines(&mut shell, 40);
+    assert!(
+        lines.iter().any(|line| line.starts_with(&format!("  \u{e0ba}>{OPEN} beta-space \u{e0bc}"))),
+        "the marker sits in the indented pill: {lines:?}"
+    );
+}
+
+#[test]
+fn a_pinned_workspace_keeps_its_button_beside_the_machine_title() {
+    for mouse in [true, false] {
+        for width in 14..=60 {
+            let (mut shell, _) = shell_with_machines();
+            shell.config.mouse_capture = mouse;
+            shell.config.sidebar_min_width = 1;
+            shell.sidebar_width = width;
+            begin_test_pin(&mut shell, "ws_1");
+            shell.compose(120, 40).unwrap();
+            if shell.tree.pin.is_none() {
+                continue;
+            }
+            let lines = sidebar_lines(&mut shell, 40);
+            if width >= 24 {
+                assert!(lines[0].ends_with("All workspaces"), "{width} {mouse}: {}", lines[0]);
+            }
+            let button = shell.hits.clear_workspace_pin;
+            for hit in &shell.hits.machines {
+                assert!(!hit.rect.intersects(button), "{width}: {:?} {button:?}", hit.rect);
+            }
+        }
+    }
+}
+
+#[test]
+fn priority_order_is_not_broken_by_folded_workspaces_of_another_machine() {
+    let (mut shell, remote) = shell_with_machines();
+    shell.config.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    let mut local = shell.snapshot.clone().unwrap();
+    for agent in &mut local.agents {
+        agent.agent_status = AgentStatus::Idle;
+    }
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, local);
+    shell.project_tree();
+    let folded = shell
+        .tree
+        .rows
+        .iter()
+        .find(|row| row.label == "beta-space" && row.id.target.endpoint().is_local())
+        .unwrap()
+        .id
+        .clone();
+    shell.fold_tree(&folded, true, &mut ClientShellInput::default());
+    let lines = sidebar_lines(&mut shell, 60);
+    let titles: Vec<_> = lines.iter().filter(|line| line.starts_with("  Agents")).collect();
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert!(titles[0].contains("build-host") && titles[1].contains("Local"), "{titles:?}");
+    let at = |text: &str| lines.iter().position(|line| line.contains(text)).unwrap();
+    assert!(at("! blocked") < at("\u{f07b} beta-space"), "urgent agents stay first");
+    assert!(shell.endpoints.iter().any(|endpoint| endpoint.endpoint_id == remote));
+}
+
+#[test]
+fn a_header_never_covers_its_branch_or_summary() {
+    let mut shell = populated_tree_shell();
+    let mut snap = shell.snapshot.clone().unwrap();
+    snap.workspaces[0].label = "a-very-long-workspace-name".into();
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    shell.config.sidebar_min_width = 1;
+    for caps in [slants(), None] {
+        shell.config.tab_look.caps = caps.clone();
+        for folded in [false, true] {
+            shell.project_tree();
+            let id = shell.tree.rows[0].id.clone();
+            shell.fold_tree(&id, folded, &mut ClientShellInput::default());
+            for width in 16..=48 {
+                shell.sidebar_width = width;
+                let frame = shell.compose(120, 40).unwrap();
+                let buf = frame.to_ratatui_buffer().unwrap();
+                let header = workspace_header(&shell, "ws_1");
+                let line = (header.x..header.right())
+                    .map(|x| buf[(x, header.y)].symbol())
+                    .collect::<String>();
+                let end = line.trim_end();
+                let context = format!("{width} caps={} {line:?}", caps.is_some());
+                if folded {
+                    let tail: String = "1·blocked".chars().rev().collect();
+                    let shown: String = end.chars().rev().collect();
+                    assert!(shown.starts_with(&tail), "{context}");
+                }
+                if folded || end.ends_with("main") {
+                    let start = header.x + end.chars().count() as u16 - if folded { 9 } else { 4 };
+                    let row_bg = buf[(header.right() - 1, header.y)].bg;
+                    let last = header.x + end.chars().count() as u16 - 1;
+                    assert_eq!(buf[(start, header.y)].bg, buf[(last, header.y)].bg, "{context}");
+                    if width > 24 {
+                        assert_eq!(buf[(start, header.y)].bg, row_bg, "{context}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_list_without_agents_says_so_in_the_title() {
+    let (mut shell, remote) = shell_with_machines();
+    for id in [ClientEndpointId::Local, remote] {
+        let endpoint = shell.endpoints.iter().find(|e| e.endpoint_id == id).unwrap();
+        let mut snap = endpoint.snapshot.clone().unwrap();
+        snap.agents.clear();
+        let generation = if id.is_local() { 1 } else { 7 };
+        shell.set_endpoint_snapshot_for_generation(&id, generation, snap);
+    }
+    let lines = sidebar_lines(&mut shell, 60);
+    assert!(lines[0].starts_with("  Agents") && lines[0].ends_with("0 live"), "{}", lines[0]);
+    assert!(lines[1].contains("No agents"));
+    assert!(lines[3].contains("Terminals") && lines[3].contains("Local"), "{lines:?}");
+}
+
+#[test]
+fn a_wide_first_machine_still_leaves_room_for_the_number_of_others() {
+    let (mut shell, _) = shell_with_machines();
+    let index = shell.endpoints.iter().position(|endpoint| endpoint.label == "lab").unwrap();
+    shell.endpoints[index].label = "a-machine-with-a-very-long-name".into();
+    shell.tree.dirty = true;
+    for width in 26..=40 {
+        shell.sidebar_width = width;
+        let lines = sidebar_lines(&mut shell, 60);
+        let last = lines.iter().rev().find(|line| !line.is_empty()).unwrap();
+        assert!(last.contains('◐') && last.contains("+2"), "{width}: {last}");
+    }
+}
+
+#[test]
+fn machine_icons_can_be_replaced_or_hidden() {
+    let icons = icons_from("[apollo.ui.sidebar_icons]\nlocal = \"@\"\nremote = \"\"\n");
+    assert_eq!((icons.local.as_str(), icons.remote.as_str()), ("@", ""));
+    assert_eq!(icons.folder_open, SidebarIcons::default().folder_open);
+    let mut live = ClientShellConfig::from_config_for(&legacy_shell_config(), true);
+    let both = "[apollo.ui.sidebar_icons]\nlocal = \"@\"\nremote = \"\"\n";
+    live.apply_live_config(&legacy_shell_config_with(both), &[], &[]);
+    assert_eq!(live.sidebar_icons, icons, "live reload matches startup");
+    let (mut shell, _) = shell_with_machines();
+    shell.config.sidebar_icons = icons;
+    let lines = sidebar_lines(&mut shell, 60);
+    assert!(lines.iter().any(|line| line.contains("\u{e0ba} @ Local \u{e0bc}")));
+    assert!(lines.iter().any(|line| line.contains("\u{e0ba} build-host \u{e0bc}")));
 }

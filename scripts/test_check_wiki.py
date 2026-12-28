@@ -333,7 +333,7 @@ class RepositoryWikiTest(unittest.TestCase):
             zh = page.endswith("-zh-CN.md")
             expected_keys = keys | {
                 "tab_icons": ("、" if zh else ", ").join(icons),
-                "sidebar_icons": "内置 Nerd Font 打开和关闭的文件夹图标，以及 `>_`" if zh else "built-in Nerd Font open and closed folders, and `>_`",
+                "sidebar_icons": "内置 Nerd Font 文件夹、笔记本电脑和服务器图标，以及 `>_`" if zh else "built-in Nerd Font folders, laptop and server, and `>_`",
                 "tab_style": "下表中的颜色" if zh else "colors listed below",
                 "tab_bar_left": "一个带样式的 `session` 胶囊标签" if zh else "one styled `session` pill",
                 "tab_bar_right": "一个带样式的 `datetime` 胶囊标签" if zh else "one styled `datetime` pill",

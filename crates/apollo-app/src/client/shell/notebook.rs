@@ -231,7 +231,7 @@ impl TreeView<'_> {
                 return;
             }
             RosterEntry::Title(title) => {
-                self.draw_machine_title(buffer, rect, *title, true, config, hits);
+                self.draw_machine_title(buffer, rect, right, (*title, true), config, hits);
                 return;
             }
             RosterEntry::Machines(machines) => {

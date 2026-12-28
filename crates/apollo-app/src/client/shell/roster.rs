@@ -471,27 +471,45 @@ impl Roster {
                     count: counts.get(&machine).copied().unwrap_or(0),
                 })
             };
+            let machine_of = |pane: &RosterPane| machines.get(pane.id.target.endpoint()).copied();
+            let shown: Vec<_> = entries
+                .into_iter()
+                .filter_map(|row| {
+                    let machine = row.pane().filter(|pane| !hidden(pane)).map(machine_of)??;
+                    Some((machine, row))
+                })
+                .collect();
+            // Folded headers go with the first run of their machine. A machine without a
+            // run keeps its place, unless the entries follow another order than machines.
+            let mut waiting = std::mem::take(&mut folded);
+            let mut alone = BTreeMap::new();
+            for (machine, headers) in std::mem::take(&mut waiting) {
+                if shown.iter().any(|(shown, _)| *shown == machine) {
+                    waiting.insert(machine, headers);
+                } else {
+                    alone.insert(machine, headers);
+                }
+            }
+            let ordered = shown.is_sorted_by_key(|(machine, _)| *machine);
             let (mut current, mut previous) = (None, None);
-            for row in entries {
-                let Some(pane) = row.pane().filter(|pane| !hidden(pane)) else {
-                    continue;
-                };
-                let machine = machines.get(pane.id.target.endpoint()).copied();
-                if let Some(machine) = machine.filter(|_| machine != current) {
-                    let later = folded.split_off(&machine);
-                    for (machine, headers) in std::mem::replace(&mut folded, later) {
-                        out.push(title(machine));
-                        out.extend(headers);
+            for (machine, row) in shown {
+                if current != Some(machine) {
+                    if ordered {
+                        let later = alone.split_off(&machine);
+                        for (machine, headers) in std::mem::replace(&mut alone, later) {
+                            out.push(title(machine));
+                            out.extend(headers);
+                        }
                     }
                     out.push(title(machine));
-                    out.extend(folded.remove(&machine).into_iter().flatten());
+                    out.extend(waiting.remove(&machine).into_iter().flatten());
+                    current = Some(machine);
                     previous = None;
                 }
-                current = machine;
-                lead_with_workspace(&mut out, &mut previous, Some(pane), workspace_rows);
+                lead_with_workspace(&mut out, &mut previous, row.pane(), workspace_rows);
                 out.push(row);
             }
-            for (machine, headers) in std::mem::take(&mut folded) {
+            for (machine, headers) in alone {
                 out.push(title(machine));
                 out.extend(headers);
             }

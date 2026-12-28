@@ -80,33 +80,49 @@ impl TreeView<'_> {
         &self,
         buffer: &mut Buffer,
         rect: Rect,
-        title: MachineTitle,
-        show_count: bool,
+        right: u16,
+        (title, show_count): (MachineTitle, bool),
         config: &ClientShellConfig,
         hits: &mut ShellHitMap,
     ) {
         let palette = &config.palette;
         let row = &self.tree.rows[title.machine];
-        let RowKind::Machine { index, .. } = row.kind else {
+        let RowKind::Machine { index, count } = row.kind else {
             return;
         };
         let endpoint = &self.endpoints[index];
         let word = if title.terminals { "  Terminals " } else { "  Agents " };
         let style = Style::default().fg(palette.text).add_modifier(Modifier::BOLD);
-        let x = put_cells(buffer, rect.x, rect.y, rect.right(), word, style);
-        let mut right = (rect.right() - row_pad(rect.width)).max(x);
+        let x = put_cells(buffer, rect.x, rect.y, right, word, style);
+        let mut right = right.max(x);
         if show_count {
-            let status = self.tree.roster.scoped_summary.map_or(row.status, |(_, status)| status);
-            let (text, ink) = if row.folded == Some(true) && title.count > 0 {
-                let ink = self.tree.highlights.normal.state_ink(status);
-                (format!("{}·{}", title.count, status_text(status)), ink)
+            // A folded machine answers for all its agents, also those not listed below a title.
+            let summary = self.tree.roster.scoped_summary.unwrap_or((count, row.status));
+            let (agents, status) = summary;
+            // In a narrow sidebar the name matters more than a plain count or a long word.
+            let icon = config.sidebar_icons.machine(endpoint.endpoint_id.is_local(), false);
+            let pill = display_width(icon) + display_width(&endpoint.label) + 5;
+            let fits = |text: &str| pill + display_width(text) < right - x;
+            let (text, ink) = if row.folded == Some(true) && agents > 0 {
+                let long = format!("{agents}·{}", status_text(status));
+                let text = if fits(&long) {
+                    long
+                } else if status == crate::api::schema::AgentStatus::Blocked {
+                    format!("{agents} !")
+                } else {
+                    format!("{agents} {}", status_icon(status, config.status_indicators))
+                };
+                (text, self.tree.highlights.normal.state_ink(status))
             } else {
-                (title.count.to_string(), palette.subtext0)
+                let text = title.count.to_string();
+                (if fits(&text) { text } else { String::new() }, palette.subtext0)
             };
             let width = display_width(&text).min(right - x);
-            let at = right - width;
-            put_cells(buffer, at, rect.y, right, &text, Style::default().fg(ink));
-            right = at.saturating_sub(1).max(x);
+            if width > 0 {
+                let at = right - width;
+                put_cells(buffer, at, rect.y, right, &text, Style::default().fg(ink));
+                right = at.saturating_sub(1).max(x);
+            }
         }
         let hover = config.mouse_capture && self.tree.hover.as_ref() == Some(&row.id);
         let (pill, toggle) = self.draw_machine_pill(
@@ -210,7 +226,8 @@ impl TreeView<'_> {
             shown
                 .iter()
                 .map(|(_, endpoint, (glyph, word, _))| {
-                    display_width(&endpoint.label) + display_width(&text((glyph, word), words)) + 3
+                    let state = display_width(&text((glyph, word), words));
+                    display_width(&endpoint.label) + u16::from(state > 0) + state + 2
                 })
                 .sum::<u16>()
                 .saturating_sub(2)
@@ -224,13 +241,20 @@ impl TreeView<'_> {
             let state = text((glyph, word), words);
             let (name, state_width) = (display_width(&endpoint.label), display_width(&state));
             // Keep room to say how many more there are; the workspaces view lists them.
-            let more = format!("+{}", shown.len() - at);
-            let room = right.saturating_sub(if all { 0 } else { display_width(&more) + 2 });
-            if x.saturating_add(name + 1 + state_width) > room && at > 0 {
-                put_cells(buffer, x, rect.y, right, &more, muted);
+            let more = |count: usize| format!("+{count}");
+            let left = shown.len() - at;
+            let reserved = |count| if count == 0 { 0 } else { display_width(&more(count)) + 2 };
+            let gap = u16::from(state_width > 0);
+            let needed = name + gap + state_width;
+            if !all && at > 0 && x + needed + reserved(left - 1) > right {
+                put_cells(buffer, x, rect.y, right, &more(left), muted);
                 break;
             }
-            let end = x.saturating_add(name + 1 + state_width).min(right);
+            let room = right.saturating_sub(if all { 0 } else { reserved(left - 1) }).max(x);
+            let end = x.saturating_add(needed).min(room);
+            if end == x {
+                break;
+            }
             let hover = config.mouse_capture && self.tree.hover.as_ref() == Some(&row.id);
             let base = if hover { self.tree.highlights.hovered.row } else { card };
             let under = base.bg.unwrap_or(backdrop);
@@ -244,7 +268,7 @@ impl TreeView<'_> {
             let badge_x = end.saturating_sub(state_width).max(x);
             let badge = Rect::new(badge_x, rect.y, end - badge_x, 1);
             let bold = ink.add_modifier(Modifier::BOLD);
-            let name_end = badge.x.saturating_sub(1).max(x);
+            let name_end = badge.x.saturating_sub(gap).max(x);
             ledger_label(buffer, x, rect.y, name_end, &endpoint.label, name, bold);
             let style = bold.fg(signal_color(*color, under));
             let style = self.diagnostics.badge_style(endpoint, palette, style);

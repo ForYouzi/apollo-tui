@@ -19,7 +19,7 @@ struct TreeHighlight {
 
 #[derive(Default)]
 pub(super) struct TreeHighlights {
-    inputs: Option<[Color; 17]>,
+    inputs: Option<Palette>,
     normal: TreeHighlight,
     /// Workspace header rows.
     strip: TreeHighlight,
@@ -104,29 +104,10 @@ impl TreeHighlights {
 
     pub(super) fn refresh(&mut self, p: &Palette) {
         let selection = sidebar::workspace_selection_background(p);
-        let inputs = [
-            p.text,
-            selection,
-            p.active_row_bg,
-            p.sidebar_bg,
-            p.surface1,
-            p.surface0,
-            p.green,
-            p.yellow,
-            p.red,
-            p.overlay0,
-            p.subtext0,
-            p.teal,
-            p.blue,
-            p.mauve,
-            p.peach,
-            p.accent,
-            p.accent_foreground(),
-        ];
-        if self.inputs == Some(inputs) {
+        if self.inputs.as_ref() == Some(p) {
             return;
         }
-        self.inputs = Some(inputs);
+        self.inputs = Some(p.clone());
         // Themes that keep the terminal's own background still name a panel color.
         let base = match p.sidebar_bg {
             Color::Rgb(..) => p.sidebar_bg,
@@ -203,7 +184,11 @@ impl TreeHighlights {
             bg => bg,
         };
         self.folded_pill = (folded, signal_color(p.text, folded));
-        self.disabled_pill = (strip, signal_color(p.overlay0, strip));
+        let off = match strip {
+            Color::Reset => p.active_row_bg,
+            bg => bg,
+        };
+        self.disabled_pill = (off, signal_color(p.overlay0, off));
         let remote = match base {
             Color::Rgb(..) => mix(base, p.blue, 0.45),
             _ => p.active_row_bg,
@@ -262,7 +247,8 @@ fn shape_ends(
 ) {
     let Some([left, right]) = caps else { return };
     let lean = leans(caps);
-    if (rect.height > 1 && !lean) || rect.width < 2 * rect.height {
+    // A fill without a color would draw the ends in the text color.
+    if fill == Color::Reset || (rect.height > 1 && !lean) || rect.width < 2 * rect.height {
         return;
     }
     let outside = Style::reset().fg(fill).bg(behind);
@@ -411,6 +397,7 @@ impl TreeView<'_> {
             crate::config::AgentPanelSortConfig::Priority => "priority",
         });
         let mut sort = Rect::default();
+        let mut title_right = text_right;
         if index {
             let label = if tree.pin.is_some() {
                 "All workspaces".to_owned()
@@ -420,6 +407,7 @@ impl TreeView<'_> {
                 format!("{} live", tree.roster.agents)
             };
             let room = Rect::new(title_end, heading_y, text_right.saturating_sub(title_end), 1);
+            title_right = title_right.min(room.right() - display_width(&label).min(room.width));
             put_right_text(buffer, room, heading_y, &label, secondary);
             if tree.pin.is_some() && config.mouse_capture {
                 let width = display_width(&label).min(room.width);
@@ -513,16 +501,20 @@ impl TreeView<'_> {
             if !titled {
                 return;
             }
-            let Some(title) = tree.roster.title_at(scroll) else {
-                let bold = style.add_modifier(Modifier::BOLD);
-                put_cells(buffer, content.x, heading_y, content.right(), title, bold);
-                return;
-            };
             let pinned = tree.pin.is_some();
-            let taken = if pinned { hits.clear_workspace_pin.width + 1 } else { 0 };
-            let width = content.width.saturating_sub(taken);
-            let rect = Rect::new(content.x, heading_y, width, 1);
-            self.draw_machine_title(buffer, rect, title, !pinned, config, hits);
+            // Leave one cell before the button that ends the pin.
+            let right = title_right.saturating_sub(u16::from(pinned)).max(content.x);
+            let rect = Rect::new(content.x, heading_y, content.width, 1);
+            if let Some(title) = tree.roster.title_at(scroll) {
+                self.draw_machine_title(buffer, rect, right, (title, !pinned), config, hits);
+                return;
+            }
+            let bold = style.add_modifier(Modifier::BOLD);
+            let end = put_cells(buffer, content.x, heading_y, right, title, bold);
+            if !pinned {
+                let room = Rect::new(end, heading_y, right.saturating_sub(end), 1);
+                put_right_text(buffer, room, heading_y, "0 live", secondary);
+            }
         };
         if body.is_empty() {
             heading(buffer, hits, 0);
@@ -647,7 +639,7 @@ impl TreeView<'_> {
                 (rect.right() - row_pad(rect.width)).max(x)
             };
             let mut pill = None;
-            let marker_x = rect.x + u16::from(banded);
+            let marker_x = rect.x + indent + u16::from(banded);
             put_cells(
                 buffer,
                 marker_x,
@@ -748,12 +740,16 @@ impl TreeView<'_> {
                         } else {
                             tree.highlights.dim_pills[ink]
                         };
-                        // The pill ends one blank cell and one cap after the name.
-                        end = end.saturating_sub(2 * u16::from(caps.is_some())).max(x);
-                        let name_end = x.saturating_add(name_width).min(end);
+                        // One blank cell, and one end when it has a shape, follow the name.
+                        // The pill never reaches the branch or the summary.
+                        let limit = end;
+                        let tail = 1 + u16::from(caps.is_some());
+                        end = end.saturating_sub(tail).max(x);
                         let left = rect.x + indent;
-                        let pill_end = (name_end + 2).min(rect.right());
-                        pill = Some((Rect::new(left, rect.y, pill_end - left, 1), colors));
+                        let pill_end = (x.saturating_add(name_width).min(end) + tail).min(limit);
+                        if pill_end > left {
+                            pill = Some((Rect::new(left, rect.y, pill_end - left, 1), colors));
+                        }
                     }
                     ledger_label(
                         buffer,
@@ -916,7 +912,8 @@ mod highlight_tests {
                 }
             }
             let pills = highlights.bright_pills.into_iter().chain(highlights.dim_pills);
-            for (fill, ink) in pills.chain([highlights.folded_pill]) {
+            let machines = [highlights.remote_pill, highlights.disabled_pill];
+            for (fill, ink) in pills.chain([highlights.folded_pill]).chain(machines) {
                 let ratio = contrast(ink, fill).unwrap();
                 assert!(ratio >= 4.5, "{name}: pill {ink:?} on {fill:?} is {ratio:.1}");
             }
@@ -934,6 +931,36 @@ mod highlight_tests {
                 assert!(contrast(bg(highlights.hovered), under).unwrap() >= 1.1, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn colors_follow_every_part_of_the_palette() {
+        let mut palette = Palette::catppuccin();
+        palette.accent_fg = Some(Color::Rgb(0, 0, 0));
+        let mut highlights = TreeHighlights::default();
+        highlights.refresh(&palette);
+        let before = highlights.backgrounds();
+        palette.panel_bg = Color::Rgb(0, 60, 0);
+        highlights.refresh(&palette);
+        assert_ne!(highlights.backgrounds()[0], before[0], "a new panel color");
+        let before = highlights.backgrounds();
+        palette.selection_bg = Color::Rgb(90, 0, 0);
+        highlights.refresh(&palette);
+        assert_ne!(highlights.backgrounds()[2], before[2], "a new selection color");
+    }
+
+    #[test]
+    fn a_theme_without_known_colors_gets_no_text_colored_ends() {
+        let palette = Palette::terminal();
+        let mut highlights = TreeHighlights::default();
+        highlights.refresh(&palette);
+        for (fill, _) in [highlights.disabled_pill, highlights.remote_pill, highlights.folded_pill] {
+            assert_ne!(fill, Color::Reset);
+        }
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 1));
+        let caps = SLANTS.map(str::to_owned);
+        shape_ends(&mut buffer, Rect::new(0, 0, 8, 1), Color::Reset, Color::Black, Some(&caps));
+        assert_eq!(buffer[(0, 0)].symbol(), " ");
     }
 
     #[test]
