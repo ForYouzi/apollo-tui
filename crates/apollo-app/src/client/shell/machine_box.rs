@@ -251,7 +251,7 @@ impl MachineBox {
                     },
                 };
                 keys.extend([accept(label), (BoxKey::NextField, "tab", "next field")]);
-                "back"
+                if self.renames { "close" } else { "back" }
             }
             Stage::Question { kind, .. } => {
                 match kind {

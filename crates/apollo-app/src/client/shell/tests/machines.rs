@@ -395,7 +395,8 @@ fn a_right_click_renames_a_machine_but_not_this_computer() {
         right_click_machine(&mut window, &id);
         assert!(window.draw().contains("Rename machine"));
         window.type_text("\r");
-        assert!(window.draw().contains("Edit workbox"));
+        let view = window.draw();
+        assert!(view.contains("Edit workbox") && view.contains("close"), "{view}");
         // The name is ready to be typed over.
         window.type_text("\x15Local\r");
         assert!(window.draw().contains("This name is taken"));

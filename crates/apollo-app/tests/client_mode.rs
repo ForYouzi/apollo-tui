@@ -2178,7 +2178,11 @@ fn graceful_shutdown_sends_server_shutdown_to_client() {
         Duration::from_secs(5),
         SERVER_MESSAGE_SERVER_SHUTDOWN,
     );
-    assert_eq!(got, Ok(true), "expected ServerShutdown before the connection closed");
+    assert_eq!(
+        got,
+        Ok(true),
+        "expected ServerShutdown before the connection closed"
+    );
 
     // Wait for the server to exit.
     spawned.close_master();
