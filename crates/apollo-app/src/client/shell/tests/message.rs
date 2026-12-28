@@ -206,3 +206,57 @@ fn messages_start_in_the_top_left_corner_of_the_panes() {
     assert_eq!(config.ui.toast.apollo.position, crate::config::ToastApolloPosition::TopLeft);
     assert_eq!(config.ui.toast.clipboard.position, crate::config::ToastClipboardPosition::TopLeft);
 }
+
+#[test]
+fn hidden_caps_give_banners_plain_marks_too() {
+    let mut config = config(true);
+    config.tab_look.caps = Some([String::new(), String::new()]);
+    let mut buffer = panes(30, 3);
+    let area = buffer.area;
+    let message = Message { kind: MessageKind::Finished, title: "done", body: "" };
+    let rect = message.draw_banner(&mut buffer, area, 0, &config);
+    assert!(row(&buffer, rect, rect.y).starts_with(" ● done"));
+}
+
+#[test]
+fn a_banner_never_leaves_the_buffer() {
+    let config = config(true);
+    let message = Message { kind: MessageKind::Error, title: "offline", body: "why" };
+    for area in [
+        Rect::new(0, 0, 60, 9),
+        Rect::new(28, 0, 9, 3),
+        Rect::new(40, 9, 5, 5),
+        Rect::new(0, 2, 30, 1),
+    ] {
+        for above in [0, 1, 7, u16::MAX] {
+            let mut buffer = panes(30, 3);
+            let rect = message.draw_banner(&mut buffer, area, above, &config);
+            let inside = rect.intersection(buffer.area).intersection(area) == rect;
+            assert!(rect.is_empty() || inside, "{area:?} {above}: {rect:?}");
+        }
+    }
+}
+
+#[test]
+fn a_kind_without_a_known_color_has_straight_ends() {
+    let mut config = config(true);
+    config.palette.overlay0 = Color::Reset;
+    let mut buffer = panes(30, 3);
+    let area = buffer.area;
+    let message = Message { kind: MessageKind::Off, title: "off", body: "" };
+    let rect = message.draw(&mut buffer, area, Place::top_left(0), &config);
+    assert_eq!(row(&buffer, rect, 0), "   · off   ");
+}
+
+#[test]
+fn control_characters_take_the_room_they_are_drawn_with() {
+    let config = config(true);
+    let message = Message { kind: MessageKind::Info, title: "a\tb\tc", body: "x\ty" };
+    let mut buffer = panes(40, 3);
+    let area = buffer.area;
+    let rect = message.draw(&mut buffer, area, Place::top_left(0), &config);
+    assert!(row(&buffer, rect, 0).contains("a b c") && row(&buffer, rect, 1).contains("x y"));
+    let mut buffer = panes(40, 3);
+    let rect = message.draw_banner(&mut buffer, area, 0, &config);
+    assert!(row(&buffer, rect, rect.y).contains("a b c · x y"));
+}

@@ -2,8 +2,9 @@
 //! with a mark, a bold title, an optional second line, and ends like the tabs.
 use super::tree_render::{ledger_label, leans, mix, readable, signal_color};
 use super::*;
-use render::{display_width, put_cells};
 use ratatui::style::Color;
+use render::put_cells;
+use tab_look::cell_width;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MessageKind {
@@ -134,7 +135,7 @@ impl Place {
 impl Message<'_> {
     /// Three cells before the mark, the mark and a blank, the text, three cells after it.
     fn wanted_width(&self) -> u16 {
-        let text = display_width(self.title).max(display_width(self.body));
+        let text = cell_width(self.title).max(cell_width(self.body));
         text.saturating_add(8)
     }
 
@@ -188,13 +189,13 @@ impl Message<'_> {
         if rect.is_empty() {
             return Rect::default();
         }
-        let icons = config.tab_look.caps.as_ref().filter(|caps| {
-            caps.iter().all(|cap| tab_look::cell_width(cap) == 1)
-        });
-        let tight = rect.width < self.wanted_width();
-        // Only the slanted caps can shape two rows as one block.
-        let caps = icons.filter(|_| !tight && (rect.height == 1 || leans(icons)));
+        let icons = tab_caps(config);
         let (fill, ink, dim) = self.colors(&config.palette);
+        let tight = rect.width < self.wanted_width();
+        // A fill without a color would draw the ends in the text color.
+        let shaped = !tight && fill != Color::Reset;
+        // Only the slanted caps can shape two rows as one block.
+        let caps = icons.filter(|_| shaped && (rect.height == 1 || leans(icons)));
         let style = Style::default().fg(ink).bg(fill);
         let slope = if leans(caps) { rect.height } else { 1 };
         for y in rect.y..rect.bottom() {
@@ -223,11 +224,11 @@ impl Message<'_> {
         };
         let bold = style.add_modifier(Modifier::BOLD);
         put_cells(buffer, mark_x, rect.y, right, self.kind.mark(icons.is_some()), bold);
-        ledger_label(buffer, text_x, rect.y, right, self.title, display_width(self.title), bold);
+        ledger_label(buffer, text_x, rect.y, right, self.title, cell_width(self.title), bold);
         if rect.height > 1 {
             let detail = Style::default().fg(dim).bg(fill).add_modifier(Modifier::ITALIC);
             let y = rect.y + 1;
-            ledger_label(buffer, text_x, y, right, self.body, display_width(self.body), detail);
+            ledger_label(buffer, text_x, y, right, self.body, cell_width(self.body), detail);
         }
         rect
     }
@@ -240,11 +241,12 @@ impl Message<'_> {
         above: u16,
         config: &ClientShellConfig,
     ) -> Rect {
-        if area.is_empty() {
+        let y = area.bottom().saturating_sub(above.saturating_add(1)).max(area.y);
+        let rect = Rect::new(area.x, y, area.width, area.height.min(1));
+        let rect = rect.intersection(buffer.area);
+        if rect.is_empty() {
             return Rect::default();
         }
-        let y = area.y + area.height.saturating_sub(1 + above);
-        let rect = Rect::new(area.x, y, area.width, 1);
         let (fill, ink, dim) = self.colors(&config.palette);
         let style = Style::default().fg(ink).bg(fill);
         for x in rect.x..rect.right() {
@@ -253,16 +255,16 @@ impl Message<'_> {
         }
         let bold = style.add_modifier(Modifier::BOLD);
         let right = rect.right();
-        let mark = self.kind.mark(config.tab_look.caps.is_some());
+        let mark = self.kind.mark(tab_caps(config).is_some());
         let x = put_cells(buffer, rect.x + 1, y, right, mark, bold);
         let x = put_cells(buffer, x, y, right, " ", style);
-        let width = display_width(self.title);
+        let width = cell_width(self.title);
         ledger_label(buffer, x, y, right, self.title, width, bold);
         let x = x.saturating_add(width);
         if !self.body.is_empty() && x < right {
             let body = format!(" · {}", self.body);
             let detail = Style::default().fg(dim).bg(fill);
-            ledger_label(buffer, x, y, right, &body, display_width(&body), detail);
+            ledger_label(buffer, x, y, right, &body, cell_width(&body), detail);
         }
         rect
     }
@@ -273,6 +275,12 @@ impl Message<'_> {
         let ink = readable(palette.fill_foreground(), fill, 4.5);
         (fill, ink, signal_color(mix(ink, fill, 0.18), fill))
     }
+}
+
+/// The tab caps, unless they are hidden or do not fit one cell.
+fn tab_caps(config: &ClientShellConfig) -> Option<&[String; 2]> {
+    let caps = config.tab_look.caps.as_ref();
+    caps.filter(|caps| caps.iter().all(|cap| cell_width(cap) == 1))
 }
 
 /// Config warnings, one row each. Returns the rows they take.

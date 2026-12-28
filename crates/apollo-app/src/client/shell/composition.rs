@@ -29,18 +29,14 @@ impl ClientShellState {
     }
 
     /// Paints the config warnings, the lifecycle banner, and the endpoint notice
-    /// or toast, one below the other. Returns the notice or toast, and every rect.
+    /// or toast, one below the other in `area`. Returns the notice or toast, and
+    /// every rect.
     fn paint_status_overlays(
         &self,
         buffer: &mut Buffer,
-        layout: ClientShellLayout,
-        cols: u16,
-        rows: u16,
+        area: Rect,
+        mobile: bool,
     ) -> (Rect, Vec<Rect>) {
-        let mobile = !layout.mobile_header.is_empty();
-        let screen = Rect::new(0, 0, cols, rows);
-        // Messages belong to the panes: they leave the tabs and the sidebar alone.
-        let area = layout.pane_surface;
         let mut taken = self
             .config_diagnostic
             .as_deref()
@@ -65,7 +61,7 @@ impl ClientShellState {
         let toast = match (&self.visible_endpoint_notice, &self.visible_notification) {
             (Some(notice), _) if mobile => endpoint_notices::render_mobile_banner(
                 buffer,
-                screen,
+                area,
                 notice,
                 raised,
                 &self.config,
@@ -76,7 +72,7 @@ impl ClientShellState {
             (None, Some(notification)) if mobile => {
                 notifications::render_mobile_notification_banner(
                     buffer,
-                    screen,
+                    area,
                     notification,
                     raised,
                     &self.config,
@@ -240,7 +236,7 @@ impl ClientShellState {
             );
         }
         let status_area = self.status_area(layout, cols, rows);
-        render::render_mode_bar(
+        let mode_bar = render::render_mode_bar(
             &mut buffer,
             status_area,
             self.mode,
@@ -252,11 +248,22 @@ impl ClientShellState {
             self.tree_selecting(),
         );
         if let Some(notice) = &self.visible_endpoint_notice {
-            // Keep the mode bar on the first row free.
+            // The status line above and the mode bar below stay readable.
             let panes = layout.pane_surface;
-            let area = Rect::new(panes.x, 1, panes.width, rows.saturating_sub(1));
-            self.hits.notification_toast =
-                endpoint_notices::render_notice(&mut buffer, area, notice, &[], &self.config);
+            let top = panes.y.max(message_area.y + 1);
+            let bottom = mode_bar.map_or(rows, |bar| bar.y).min(panes.bottom());
+            let area = Rect::new(panes.x, top, panes.width, bottom.saturating_sub(top));
+            self.hits.notification_toast = if layout.mobile_header.is_empty() {
+                endpoint_notices::render_notice(&mut buffer, area, notice, &[], &self.config)
+            } else {
+                endpoint_notices::render_mobile_banner(
+                    &mut buffer,
+                    area,
+                    notice,
+                    false,
+                    &self.config,
+                )
+            };
         }
         // A retired rename still owns the draft and keyboard input. Show its reason
         // and cancel control even before the replacement's first pane surface. The
@@ -661,6 +668,25 @@ impl ClientShellState {
             .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
             .filter(|endpoint| endpoint.status != ClientEndpointStatus::Online)
             .map(|endpoint| (endpoint.label.clone(), endpoint.status));
+        let mobile = !layout.mobile_header.is_empty();
+        // A sidebar that opens over the panes takes their room for messages.
+        let drawer = (temporary_tree
+            && !mobile
+            && self.mode == ClientShellMode::Navigate
+            && self.overlay.is_none())
+        .then(|| {
+            let tabs = self.focused_tab_count();
+            let layout = self.config.layout(cols, rows, false, tabs, self.sidebar_width);
+            layout.sidebar
+        });
+        let mut message_area = layout.pane_surface;
+        if let Some(drawer) = drawer {
+            let right = if self.config.sidebar_right { drawer.x } else { message_area.right() };
+            if !self.config.sidebar_right {
+                message_area.x = drawer.right().min(right);
+            }
+            message_area.width = right.saturating_sub(message_area.x);
+        }
         let mut taken = Vec::new();
         if has_config_diagnostic
             || active_lifecycle.is_some()
@@ -669,7 +695,7 @@ impl ClientShellState {
         {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
-            let (toast, rects) = self.paint_status_overlays(&mut composed, layout, cols, rows);
+            let (toast, rects) = self.paint_status_overlays(&mut composed, message_area, mobile);
             self.hits.notification_toast = toast;
             taken = rects;
             taken.iter().for_each(|rect| occlusion.cover(*rect));
@@ -678,7 +704,6 @@ impl ClientShellState {
         if let Some(feedback) = self.copy_feedback.as_ref() {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
-            let feedback_area = layout.pane_surface;
             let position = self.config.clipboard_toast_position;
             let copied = message::Message {
                 kind: message::MessageKind::Copied,
@@ -686,8 +711,8 @@ impl ClientShellState {
                 body: "",
             };
             let place = message::Place::clipboard(position, 0);
-            let place = copied.beside(feedback_area, place, &taken);
-            occlusion.cover(copied.draw(&mut composed, feedback_area, place, &self.config));
+            let place = copied.beside(message_area, place, &taken);
+            occlusion.cover(copied.draw(&mut composed, message_area, place, &self.config));
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         self.hits.popup = None;
@@ -698,6 +723,9 @@ impl ClientShellState {
                 crate::popup_size::resolve_popup_geometry(width, height, layout.pane_surface)
             {
                 occlusion.start_popup(geometry.outer);
+                if self.hits.notification_toast.intersects(geometry.outer) {
+                    self.hits.notification_toast = Rect::default();
+                }
                 self.hits.link_popup = Some((
                     occlusion.regions_since(link_chrome_mark).len(),
                     geometry.inner,
@@ -737,19 +765,7 @@ impl ClientShellState {
             let mut composed = frame.to_ratatui_buffer()?;
             occlusion.cover(composed.area);
             if temporary_tree {
-                let area = if !layout.mobile_header.is_empty() {
-                    composed.area
-                } else {
-                    self.config
-                        .layout(
-                            cols,
-                            rows,
-                            false,
-                            self.focused_tab_count(),
-                            self.sidebar_width,
-                        )
-                        .sidebar
-                };
+                let area = drawer.unwrap_or(composed.area);
                 ratatui::widgets::Widget::render(ratatui::widgets::Clear, area, &mut composed);
                 self.hits.workspaces.clear();
                 self.hits.agents.clear();
@@ -791,7 +807,11 @@ impl ClientShellState {
                     &mut self.hits,
                 );
             }
-            if let Some((label, status)) = active_lifecycle.as_ref() {
+            if mobile {
+                // The whole screen is covered now, with any message below it.
+                self.hits.notification_toast = Rect::default();
+            }
+            if let Some((label, status)) = active_lifecycle.as_ref().filter(|_| mobile) {
                 let _ = endpoint_notices::render_lifecycle_banner(
                     &mut composed,
                     Rect::new(0, 2, cols, rows.saturating_sub(2)),
@@ -801,7 +821,7 @@ impl ClientShellState {
                     &self.config,
                 );
             }
-            if let Some(notice) = self.visible_endpoint_notice.as_ref() {
+            if let Some(notice) = self.visible_endpoint_notice.as_ref().filter(|_| mobile) {
                 self.hits.notification_toast = endpoint_notices::render_mobile_banner(
                     &mut composed,
                     Rect::new(0, 0, cols, rows),
