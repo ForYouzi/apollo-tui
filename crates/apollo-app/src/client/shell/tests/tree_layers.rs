@@ -1263,6 +1263,11 @@ fn a_wide_first_machine_still_leaves_room_for_the_number_of_others() {
         let last = lines.iter().rev().find(|line| !line.is_empty()).unwrap();
         assert!(last.contains('◐') && last.contains("+2"), "{width}: {last}");
     }
+    shell.config.sidebar_min_width = 1;
+    shell.sidebar_width = 8;
+    let lines = sidebar_lines(&mut shell, 60);
+    let last = lines.iter().rev().find(|line| !line.is_empty()).unwrap();
+    assert!(last.ends_with("+3"), "no room for a name: {last:?}");
 }
 
 #[test]
@@ -1274,9 +1279,17 @@ fn machine_icons_can_be_replaced_or_hidden() {
     let both = "[apollo.ui.sidebar_icons]\nlocal = \"@\"\nremote = \"\"\n";
     live.apply_live_config(&legacy_shell_config_with(both), &[], &[]);
     assert_eq!(live.sidebar_icons, icons, "live reload matches startup");
-    let (mut shell, _) = shell_with_machines();
+    let (mut shell, remote) = shell_with_machines();
     shell.config.sidebar_icons = icons;
     let lines = sidebar_lines(&mut shell, 60);
     assert!(lines.iter().any(|line| line.contains("\u{e0ba} @ Local \u{e0bc}")));
     assert!(lines.iter().any(|line| line.contains("\u{e0ba} build-host \u{e0bc}")));
+    // A folded machine shows its own mark, so the name needs room for that one.
+    shell.collapsed_endpoints.insert(remote);
+    shell.tree.dirty = true;
+    for width in 32..=44 {
+        shell.sidebar_width = width;
+        let lines = sidebar_lines(&mut shell, 60);
+        assert!(lines.iter().any(|line| line.contains("▸ build-host")), "{width}: {lines:?}");
+    }
 }

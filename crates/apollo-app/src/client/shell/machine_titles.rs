@@ -100,9 +100,11 @@ impl TreeView<'_> {
             let summary = self.tree.roster.scoped_summary.unwrap_or((count, row.status));
             let (agents, status) = summary;
             // In a narrow sidebar the name matters more than a plain count or a long word.
-            let icon = config.sidebar_icons.machine(endpoint.endpoint_id.is_local(), false);
-            let pill = display_width(icon) + display_width(&endpoint.label) + 5;
-            let fits = |text: &str| pill + display_width(text) < right - x;
+            let local = endpoint.endpoint_id.is_local();
+            let icon = config.sidebar_icons.machine(local, row.folded == Some(true));
+            let icon = display_width(icon) + u16::from(!icon.is_empty());
+            let pill = icon.saturating_add(display_width(&endpoint.label)).saturating_add(4);
+            let fits = |text: &str| pill.saturating_add(display_width(text)) < right - x;
             let (text, ink) = if row.folded == Some(true) && agents > 0 {
                 let long = format!("{agents}·{}", status_text(status));
                 let text = if fits(&long) {
@@ -245,14 +247,11 @@ impl TreeView<'_> {
             let left = shown.len() - at;
             let reserved = |count| if count == 0 { 0 } else { display_width(&more(count)) + 2 };
             let gap = u16::from(state_width > 0);
-            let needed = name + gap + state_width;
-            if !all && at > 0 && x + needed + reserved(left - 1) > right {
-                put_cells(buffer, x, rect.y, right, &more(left), muted);
-                break;
-            }
+            let needed = name.saturating_add(gap).saturating_add(state_width);
             let room = right.saturating_sub(if all { 0 } else { reserved(left - 1) }).max(x);
             let end = x.saturating_add(needed).min(room);
-            if end == x {
+            if end == x || (at > 0 && end - x < needed) {
+                put_cells(buffer, x, rect.y, right, &more(left), muted);
                 break;
             }
             let hover = config.mouse_capture && self.tree.hover.as_ref() == Some(&row.id);
