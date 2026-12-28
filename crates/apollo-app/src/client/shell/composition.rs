@@ -28,120 +28,78 @@ impl ClientShellState {
         }
     }
 
-    /// Paints the config warning, the lifecycle banner, and the endpoint notice
-    /// or toast, in that order. Reports every rect it covers to `cover` and
-    /// returns the notice or toast rect.
+    /// Paints the config warnings, the lifecycle banner, and the endpoint notice
+    /// or toast, one below the other in `area`. Returns the notice or toast, and
+    /// every rect.
     fn paint_status_overlays(
         &self,
         buffer: &mut Buffer,
-        layout: ClientShellLayout,
-        cols: u16,
-        rows: u16,
-        mut cover: impl FnMut(Rect),
-    ) -> Rect {
-        let screen = self.status_area(layout, cols, rows);
-        let has_config_diagnostic = self.config_diagnostic.is_some();
-        if let Some(diagnostic) = self.config_diagnostic.as_deref() {
-            let diagnostic_area = if layout.mobile_header.is_empty() {
-                screen
-            } else {
-                layout.pane_surface
-            };
-            crate::ui::render_config_diagnostic_buffer(
-                buffer,
-                diagnostic_area,
-                diagnostic,
-                &self.config.palette,
-                &mut cover,
-            );
-        }
+        area: Rect,
+        mobile: bool,
+    ) -> (Rect, Vec<Rect>) {
+        let mut taken = self
+            .config_diagnostic
+            .as_deref()
+            .map(|text| message::draw_diagnostics(buffer, area, text, &self.config))
+            .unwrap_or_default();
         let active_lifecycle = self
             .endpoints
             .iter()
             .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
-            .filter(|endpoint| endpoint.status != ClientEndpointStatus::Online)
-            .map(|endpoint| (endpoint.label.clone(), endpoint.status));
-        let lifecycle_offset = active_lifecycle.as_ref().map_or(0, |(label, status)| {
-            cover(endpoint_notices::render_lifecycle_banner(
+            .filter(|endpoint| endpoint.status != ClientEndpointStatus::Online);
+        if let Some(endpoint) = active_lifecycle {
+            taken.push(endpoint_notices::render_lifecycle_banner(
                 buffer,
-                screen,
-                label,
-                *status,
-                u16::from(has_config_diagnostic) + layout.mobile_header.height,
-                &self.config.palette,
+                area,
+                &endpoint.label,
+                endpoint.status,
+                &taken,
+                &self.config,
             ));
-            1
-        });
-        let toast = if let Some(notice) = self.visible_endpoint_notice.as_ref() {
-            if layout.mobile_header.is_empty() {
-                endpoint_notices::render_notice(
-                    buffer,
-                    screen,
-                    notice,
-                    u16::from(has_config_diagnostic) + lifecycle_offset,
-                    &self.config.palette,
-                )
-            } else {
-                endpoint_notices::render_mobile_banner(
-                    buffer,
-                    screen,
-                    notice,
-                    has_config_diagnostic || lifecycle_offset > 0,
-                    &self.config.palette,
-                )
+        }
+        let raised = !taken.is_empty();
+        let toast = match (&self.visible_endpoint_notice, &self.visible_notification) {
+            (Some(notice), _) if mobile => endpoint_notices::render_mobile_banner(
+                buffer,
+                area,
+                notice,
+                raised,
+                &self.config,
+            ),
+            (Some(notice), _) => {
+                endpoint_notices::render_notice(buffer, area, notice, &taken, &self.config)
             }
-        } else if let Some(notification) = self.visible_notification.as_ref() {
-            if layout.mobile_header.is_empty() {
-                notifications::render_visible_notification(
-                    buffer,
-                    screen,
-                    notification,
-                    self.config.toast_position,
-                    u16::from(has_config_diagnostic) + lifecycle_offset,
-                    &self.config.palette,
-                )
-            } else {
+            (None, Some(notification)) if mobile => {
                 notifications::render_mobile_notification_banner(
                     buffer,
-                    screen,
+                    area,
                     notification,
-                    has_config_diagnostic || lifecycle_offset > 0,
-                    &self.config.palette,
+                    raised,
+                    &self.config,
                 )
             }
-        } else {
-            Rect::default()
+            (None, Some(notification)) => notifications::render_visible_notification(
+                buffer,
+                area,
+                notification,
+                &taken,
+                &self.config,
+            ),
+            (None, None) => Rect::default(),
         };
-        cover(toast);
-        toast
+        taken.push(toast);
+        (toast, taken)
     }
 
     /// Whether the control mode pill the tab row drew stays visible in the final
-    /// frame: control mode, a drawn pill, no overlay or error, and none of the
-    /// later status overlays intersecting it. Those overlays are painted on a
-    /// scratch buffer, so this is their real geometry. Copy feedback and
+    /// frame: control mode, a drawn pill, and no overlay or error. Messages and
     /// popups stay in the pane area, never on the tab row.
-    pub(super) fn prefix_pill_visible(
-        &self,
-        layout: ClientShellLayout,
-        cols: u16,
-        rows: u16,
-    ) -> bool {
-        let prefix = self.hits.tab_bar_prefix;
-        if self.mode != ClientShellMode::Prefix
-            || prefix.is_empty()
-            || self.overlay.is_some()
-            || self.endpoint_error.is_some()
-            || !layout.mobile_header.is_empty()
-        {
-            return false;
-        }
-        let mut scratch = Buffer::empty(Rect::new(0, 0, cols, rows));
-        let mut covered = false;
-        self.paint_status_overlays(&mut scratch, layout, cols, rows, |rect| {
-            covered |= rect.intersects(prefix);
-        });
-        !covered
+    pub(super) fn prefix_pill_visible(&self, layout: ClientShellLayout) -> bool {
+        self.mode == ClientShellMode::Prefix
+            && !self.hits.tab_bar_prefix.is_empty()
+            && self.overlay.is_none()
+            && self.endpoint_error.is_none()
+            && layout.mobile_header.is_empty()
     }
 
     fn compose_unavailable(&mut self, cols: u16, rows: u16) -> FrameData {
@@ -278,7 +236,7 @@ impl ClientShellState {
             );
         }
         let status_area = self.status_area(layout, cols, rows);
-        render::render_mode_bar(
+        let mode_bar = render::render_mode_bar(
             &mut buffer,
             status_area,
             self.mode,
@@ -290,13 +248,22 @@ impl ClientShellState {
             self.tree_selecting(),
         );
         if let Some(notice) = &self.visible_endpoint_notice {
-            self.hits.notification_toast = endpoint_notices::render_notice(
-                &mut buffer,
-                status_area,
-                notice,
-                1,
-                &self.config.palette,
-            );
+            // The status line above and the mode bar below stay readable.
+            let panes = layout.pane_surface;
+            let top = panes.y.max(message_area.y + 1);
+            let bottom = mode_bar.map_or(rows, |bar| bar.y).min(panes.bottom());
+            let area = Rect::new(panes.x, top, panes.width, bottom.saturating_sub(top));
+            self.hits.notification_toast = if layout.mobile_header.is_empty() {
+                endpoint_notices::render_notice(&mut buffer, area, notice, &[], &self.config)
+            } else {
+                endpoint_notices::render_mobile_banner(
+                    &mut buffer,
+                    area,
+                    notice,
+                    false,
+                    &self.config,
+                )
+            };
         }
         // A retired rename still owns the draft and keyboard input. Show its reason
         // and cancel control even before the replacement's first pane surface. The
@@ -555,7 +522,7 @@ impl ClientShellState {
             && self.endpoint_error.is_none();
         // A drawn control mode pill replaces the mode bar, so the tab row
         // stays usable; only when nothing painted later covers it (G6).
-        let prefix_on_tab_row = self.prefix_pill_visible(layout, cols, rows);
+        let prefix_on_tab_row = self.prefix_pill_visible(layout);
         self.hits.control_mode_on_tab_row = prefix_on_tab_row;
         let mode_bar = if mobile_navigate_panel || self.overlay.is_some() || prefix_on_tab_row {
             None
@@ -701,6 +668,29 @@ impl ClientShellState {
             .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
             .filter(|endpoint| endpoint.status != ClientEndpointStatus::Online)
             .map(|endpoint| (endpoint.label.clone(), endpoint.status));
+        let mobile = !layout.mobile_header.is_empty();
+        // A sidebar that opens over the panes takes their room for messages.
+        let drawer = (temporary_tree
+            && !mobile
+            && self.mode == ClientShellMode::Navigate
+            && self.overlay.is_none())
+        .then(|| {
+            let tabs = self.focused_tab_count();
+            let layout = self.config.layout(cols, rows, false, tabs, self.sidebar_width);
+            layout.sidebar
+        });
+        let mut message_area = layout.pane_surface;
+        if let Some(drawer) = drawer {
+            let (mut left, mut right) = (message_area.x, message_area.right());
+            if self.config.sidebar_right {
+                right = right.min(drawer.x);
+            } else {
+                left = left.max(drawer.right());
+            }
+            message_area.x = left.min(right);
+            message_area.width = right.saturating_sub(left);
+        }
+        let mut taken = Vec::new();
         if has_config_diagnostic
             || active_lifecycle.is_some()
             || self.visible_endpoint_notice.is_some()
@@ -708,36 +698,24 @@ impl ClientShellState {
         {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
-            self.hits.notification_toast =
-                self.paint_status_overlays(&mut composed, layout, cols, rows, |rect| {
-                    occlusion.cover(rect)
-                });
+            let (toast, rects) = self.paint_status_overlays(&mut composed, message_area, mobile);
+            self.hits.notification_toast = toast;
+            taken = rects;
+            taken.iter().for_each(|rect| occlusion.cover(*rect));
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         if let Some(feedback) = self.copy_feedback.as_ref() {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
-            let base_offset = u16::from(has_config_diagnostic);
-            let feedback_area = if layout.mobile_header.is_empty() {
-                layout.pane_surface
-            } else {
-                Rect::new(0, 0, cols, rows)
+            let position = self.config.clipboard_toast_position;
+            let copied = message::Message {
+                kind: message::MessageKind::Copied,
+                title: &feedback.message,
+                body: "",
             };
-            let offset = crate::ui::copy_feedback_offset_for_toast(
-                feedback_area,
-                feedback,
-                base_offset,
-                self.config.clipboard_toast_position,
-                self.hits.notification_toast,
-            );
-            occlusion.cover(crate::ui::render_copy_feedback_buffer(
-                &mut composed,
-                feedback_area,
-                feedback,
-                offset,
-                self.config.clipboard_toast_position,
-                &self.config.palette,
-            ));
+            let place = message::Place::clipboard(position, 0);
+            let place = copied.beside(message_area, place, &taken);
+            occlusion.cover(copied.draw(&mut composed, message_area, place, &self.config));
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         self.hits.popup = None;
@@ -748,6 +726,9 @@ impl ClientShellState {
                 crate::popup_size::resolve_popup_geometry(width, height, layout.pane_surface)
             {
                 occlusion.start_popup(geometry.outer);
+                if self.hits.notification_toast.intersects(geometry.outer) {
+                    self.hits.notification_toast = Rect::default();
+                }
                 self.hits.link_popup = Some((
                     occlusion.regions_since(link_chrome_mark).len(),
                     geometry.inner,
@@ -787,19 +768,7 @@ impl ClientShellState {
             let mut composed = frame.to_ratatui_buffer()?;
             occlusion.cover(composed.area);
             if temporary_tree {
-                let area = if !layout.mobile_header.is_empty() {
-                    composed.area
-                } else {
-                    self.config
-                        .layout(
-                            cols,
-                            rows,
-                            false,
-                            self.focused_tab_count(),
-                            self.sidebar_width,
-                        )
-                        .sidebar
-                };
+                let area = drawer.unwrap_or(composed.area);
                 ratatui::widgets::Widget::render(ratatui::widgets::Clear, area, &mut composed);
                 self.hits.workspaces.clear();
                 self.hits.agents.clear();
@@ -841,23 +810,27 @@ impl ClientShellState {
                     &mut self.hits,
                 );
             }
-            if let Some((label, status)) = active_lifecycle.as_ref() {
+            if mobile {
+                // The whole screen is covered now, with any message below it.
+                self.hits.notification_toast = Rect::default();
+            }
+            if let Some((label, status)) = active_lifecycle.as_ref().filter(|_| mobile) {
                 let _ = endpoint_notices::render_lifecycle_banner(
                     &mut composed,
-                    Rect::new(0, 0, cols, rows),
+                    Rect::new(0, 2, cols, rows.saturating_sub(2)),
                     label,
                     *status,
-                    2,
-                    &self.config.palette,
+                    &[],
+                    &self.config,
                 );
             }
-            if let Some(notice) = self.visible_endpoint_notice.as_ref() {
+            if let Some(notice) = self.visible_endpoint_notice.as_ref().filter(|_| mobile) {
                 self.hits.notification_toast = endpoint_notices::render_mobile_banner(
                     &mut composed,
-                    Rect::new(0, 0, cols, rows),
+                    layout.pane_surface,
                     notice,
                     active_lifecycle.is_some(),
-                    &self.config.palette,
+                    &self.config,
                 );
             }
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);

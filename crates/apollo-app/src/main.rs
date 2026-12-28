@@ -393,11 +393,11 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # delay_seconds = 1
 
 [ui.toast.apollo]
-# position = "bottom-right"
+# position = "top-left"
 
 [ui.toast.clipboard]
 # enabled = true
-# position = "bottom-center"
+# position = "top-left"
 
 # Play sounds when agents change state in background workspaces
 [ui.sound]

@@ -75,21 +75,21 @@ pub enum ToastDelivery {
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum ToastApolloPosition {
+    #[default]
     TopLeft,
     TopRight,
     BottomLeft,
-    #[default]
     BottomRight,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToastClipboardPosition {
+    #[default]
     TopLeft,
     TopCenter,
     TopRight,
     BottomLeft,
-    #[default]
     BottomCenter,
     BottomRight,
 }
@@ -1306,7 +1306,7 @@ impl Default for ToastConfig {
 impl Default for ApolloToastConfig {
     fn default() -> Self {
         Self {
-            position: ToastApolloPosition::BottomRight,
+            position: ToastApolloPosition::TopLeft,
         }
     }
 }
@@ -1315,7 +1315,7 @@ impl Default for ClipboardToastConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            position: ToastClipboardPosition::BottomCenter,
+            position: ToastClipboardPosition::TopLeft,
         }
     }
 }
@@ -1994,18 +1994,18 @@ position = "top-left"
     }
 
     #[test]
-    fn toast_config_defaults_preserve_existing_behavior_with_delay() {
+    fn toast_config_defaults_to_the_top_left_corner_with_delay() {
         let config = Config::default();
         assert_eq!(config.ui.toast.delivery, ToastDelivery::Off);
         assert_eq!(config.ui.toast.delay_seconds, 1);
         assert_eq!(
             config.ui.toast.apollo.position,
-            ToastApolloPosition::BottomRight
+            ToastApolloPosition::TopLeft
         );
         assert!(config.ui.toast.clipboard.enabled);
         assert_eq!(
             config.ui.toast.clipboard.position,
-            ToastClipboardPosition::BottomCenter
+            ToastClipboardPosition::TopLeft
         );
     }
 

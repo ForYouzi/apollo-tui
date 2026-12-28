@@ -165,7 +165,7 @@ fn ctrl_click_routes_link_activation_through_endpoint_then_client_host() {
         actions.is_empty(),
         "claimed-link errors must not fall through"
     );
-    assert!(state.visible_endpoint_notice.is_some());
+    assert!(state.visible_endpoint_notice.take().is_some());
     state.handle_raw_events(vec![RawInputEvent::Mouse(up)]);
 
     // Pane apps can still request mouse reporting when Apollo capture is off.

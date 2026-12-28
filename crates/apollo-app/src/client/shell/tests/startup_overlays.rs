@@ -601,7 +601,7 @@ fn config_diagnostic_offsets_only_the_pane_rows_it_overlaps() {
         .event
         .position = Some(crate::config::ToastApolloPosition::BottomRight);
     state.compose(106, 20).expect("bottom notification frame");
-    assert_eq!(state.hits.notification_toast.bottom(), 19);
+    assert_eq!(state.hits.notification_toast.bottom(), pane_area.bottom());
 }
 
 #[test]
@@ -1315,4 +1315,162 @@ fn client_settings_preview_restore_and_endpoint_integrations_are_owned_by_overla
             ..
         })) if integration_messages == &["installed codex"]
     ));
+}
+
+fn shell_with_messages(notice: bool) -> ClientShellState {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
+        &legacy_shell_config(),
+        true,
+    ));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    if notice {
+        state.visible_endpoint_notice = Some(ClientVisibleEndpointNotice {
+            key: ClientEndpointNoticeKey {
+                boot_id: "boot-1".into(),
+                kind: ClientEndpointNoticeKind::Rejected,
+                code: "test".into(),
+            },
+            title: "refused".into(),
+            body: "a reason".into(),
+            deadline,
+        });
+    } else {
+        state.visible_notification = Some(ClientVisibleNotification {
+            endpoint_id: ClientEndpointId::Local,
+            event: SemanticNotification {
+                kind: SemanticNotificationKind::Custom,
+                title: "refused".into(),
+                body: Some("a reason".into()),
+                sound: None,
+                agent: None,
+                workspace_id: None,
+                tab_id: None,
+                pane_id: None,
+                position: None,
+            },
+            deadline,
+        });
+    }
+    state
+}
+
+fn rows_of(frame: &FrameData) -> Vec<String> {
+    frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| row.iter().map(|cell| cell.symbol.as_str()).collect())
+        .collect()
+}
+
+#[test]
+fn a_message_below_the_switcher_takes_no_clicks() {
+    let mut state = shell_with_messages(false);
+    state.compose(40, 20).unwrap();
+    assert!(!state.hits.notification_toast.is_empty());
+    state.mode = ClientShellMode::Navigate;
+    state.compose(40, 20).unwrap();
+    assert!(state.hits.notification_toast.is_empty(), "the switcher covers it");
+}
+
+#[test]
+fn messages_stay_beside_a_temporary_sidebar() {
+    for right in [false, true] {
+        for notice in [false, true] {
+            let mut state = shell_with_messages(notice);
+            state.config.sidebar_right = right;
+            state.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
+            state.sidebar_collapsed = true;
+            let index = state
+                .endpoints
+                .iter()
+                .position(|endpoint| endpoint.endpoint_id == state.active_endpoint_id)
+                .unwrap();
+            state.endpoints[index].status = ClientEndpointStatus::Reconnecting;
+            state.compose(120, 24).unwrap();
+            state.mode = ClientShellMode::Navigate;
+            state.start_tree_selector();
+            let frame = state.compose(120, 24).unwrap();
+            let rows = rows_of(&frame);
+            let context = format!("right={right} notice={notice}\n{}", rows.join("\n"));
+            let sidebar = state.hits.workspace_body;
+            assert!(!sidebar.is_empty(), "{context}");
+            let toast = state.hits.notification_toast;
+            assert!(!toast.is_empty() && !toast.intersects(sidebar), "{context}");
+            assert_eq!(rows.iter().filter(|row| row.contains("refused")).count(), 1, "{context}");
+            let banner = rows.iter().filter(|row| row.contains("· reconnecting")).count();
+            assert_eq!(banner, 1, "{context}");
+            assert!(toast.bottom() < 10, "{context}");
+        }
+    }
+}
+
+#[test]
+fn messages_stay_off_a_compact_sidebar_wider_than_the_temporary_one() {
+    for right in [false, true] {
+        let mut state = shell_with_messages(true);
+        state.config.sidebar_right = right;
+        state.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Compact;
+        state.config.sidebar_min_width = 1;
+        state.sidebar_collapsed = true;
+        state.sidebar_width = 2;
+        state.mode = ClientShellMode::Navigate;
+        state.start_tree_selector();
+        state.compose(120, 24).unwrap();
+        let panes = state.layout(120, 24).pane_surface;
+        let toast = state.hits.notification_toast;
+        assert_eq!(toast.intersection(panes), toast, "right={right}: {toast:?} {panes:?}");
+    }
+}
+
+#[test]
+fn narrow_messages_leave_the_header_alone_in_tiny_windows() {
+    for notice in [false, true] {
+        for warning in [false, true] {
+            for rows in 1..=6 {
+                let mut state = shell_with_messages(notice);
+                if warning {
+                    state.config_diagnostic = Some("bad config".into());
+                }
+                if state.compose(40, rows).is_none() {
+                    continue;
+                }
+                let header = state.layout(40, rows).mobile_header;
+                assert!(!header.is_empty());
+                let toast = state.hits.notification_toast;
+                assert!(!toast.intersects(header), "{rows} {notice} {warning}: {toast:?}");
+                state.mode = ClientShellMode::Navigate;
+                state.compose(40, rows);
+                let toast = state.hits.notification_toast;
+                assert!(!toast.intersects(header), "switcher {rows} {notice}: {toast:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_notice_without_panes_leaves_the_status_line_and_the_mode_bar() {
+    for (cols, tabs) in [
+        (120, crate::config::TabBarPositionConfig::Top),
+        (120, crate::config::TabBarPositionConfig::Bottom),
+        (40, crate::config::TabBarPositionConfig::Top),
+    ] {
+        for rows in 2..=24 {
+            let mut state = shell_with_messages(true);
+            state.config.tab_bar_position = tabs;
+            state.pane_surface = None;
+            state.mode = ClientShellMode::Navigate;
+            let frame = state.compose(cols, rows).unwrap();
+            let layout = state.layout(cols, rows);
+            let toast = state.hits.notification_toast;
+            let context = format!("{cols}x{rows} {tabs:?}: {toast:?}\n{}", rows_of(&frame).join("\n"));
+            assert!(toast.bottom() < rows || toast.is_empty(), "the mode bar: {context}");
+            assert!(!toast.intersects(layout.mobile_header), "{context}");
+            assert!(toast.is_empty() || toast.y > 0, "the status line: {context}");
+            if rows > 8 {
+                assert!(!toast.is_empty(), "{context}");
+            }
+        }
+    }
 }

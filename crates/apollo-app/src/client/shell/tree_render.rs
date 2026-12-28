@@ -52,7 +52,7 @@ fn contrast(fg: Color, bg: Color) -> Option<f64> {
     }))
 }
 
-fn readable(preferred: Color, against: Color, floor: f64) -> Color {
+pub(super) fn readable(preferred: Color, against: Color, floor: f64) -> Color {
     if contrast(preferred, against).is_none_or(|ratio| ratio >= floor) {
         return preferred;
     }
@@ -65,7 +65,7 @@ fn readable(preferred: Color, against: Color, floor: f64) -> Color {
 }
 
 // Move toward the higher-contrast pole just far enough to keep the original hue legible.
-fn signal_color(fg: Color, bg: Color) -> Color {
+pub(super) fn signal_color(fg: Color, bg: Color) -> Color {
     if contrast(fg, bg).is_none_or(|r| r >= 4.5) {
         return fg;
     }
@@ -82,7 +82,7 @@ fn signal_color(fg: Color, bg: Color) -> Color {
     floor
 }
 
-fn mix(a: Color, b: Color, t: f32) -> Color {
+pub(super) fn mix(a: Color, b: Color, t: f32) -> Color {
     let (Color::Rgb(r, g, bl), Color::Rgb(r2, g2, b2)) = (a, b) else {
         return a;
     };
@@ -197,7 +197,7 @@ impl TreeHighlights {
     }
 }
 
-fn ledger_label(
+pub(super) fn ledger_label(
     buffer: &mut Buffer,
     x: u16,
     y: u16,
@@ -232,7 +232,7 @@ fn row_caps(config: &ClientShellConfig, width: u16) -> Option<&[String; 2]> {
     })
 }
 
-fn leans(caps: Option<&[String; 2]>) -> bool {
+pub(super) fn leans(caps: Option<&[String; 2]>) -> bool {
     caps.is_some_and(|[left, right]| [left.as_str(), right.as_str()] == SLANTS)
 }
 

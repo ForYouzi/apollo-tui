@@ -2698,7 +2698,7 @@ fn disconnected_active_endpoint_freezes_surface_and_marks_cached_ui_stale() {
     assert!(text.contains("◐ reconnecting"), "frame: {text}");
     assert!(text.contains("Build · remote agent"), "frame: {text}");
     assert!(
-        text.contains("LIVE"),
+        text.contains("PANE"),
         "frozen surface should remain: {text}"
     );
     assert!(state.hits.panes.is_empty());

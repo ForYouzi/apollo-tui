@@ -1,22 +1,22 @@
+use super::message::{Message, MessageKind, Place};
 use super::*;
-use ratatui::widgets::{Clear, Widget};
+
+fn message(notice: &ClientVisibleEndpointNotice) -> Message<'_> {
+    Message {
+        kind: MessageKind::of_notice(notice.key.kind),
+        title: &notice.title,
+        body: &notice.body,
+    }
+}
 
 pub(super) fn render_mobile_banner(
     buffer: &mut Buffer,
     area: Rect,
     notice: &ClientVisibleEndpointNotice,
     offset_for_warning: bool,
-    palette: &Palette,
+    config: &ClientShellConfig,
 ) -> Rect {
-    super::notifications::render_mobile_notice_banner(
-        buffer,
-        area,
-        &notice.title,
-        Some(&notice.body),
-        palette.red,
-        offset_for_warning,
-        palette,
-    )
+    message(notice).draw_banner(buffer, area, u16::from(offset_for_warning), config)
 }
 
 pub(super) fn render_lifecycle_banner(
@@ -24,57 +24,28 @@ pub(super) fn render_lifecycle_banner(
     area: Rect,
     label: &str,
     status: ClientEndpointStatus,
-    top_offset: u16,
-    palette: &Palette,
+    taken: &[Rect],
+    config: &ClientShellConfig,
 ) -> Rect {
-    if area.is_empty() || status == ClientEndpointStatus::Online {
+    if status == ClientEndpointStatus::Online {
         return Rect::default();
     }
-    let (symbol, state, color) = endpoint_status_presentation(status, palette);
-    let text = format!("{symbol} {label} · {state}");
-    let width = u16::try_from(unicode_width::UnicodeWidthStr::width(text.as_str()) + 2)
-        .unwrap_or(u16::MAX)
-        .min(area.width);
-    let y = area
-        .y
-        .saturating_add(top_offset)
-        .min(area.bottom().saturating_sub(1));
-    let rect = Rect::new(area.right().saturating_sub(width), y, width, 1);
-    Clear.render(rect, buffer);
-    buffer.set_style(rect, Style::default().bg(palette.surface0));
-    super::render::put_text(
-        buffer,
-        rect.x.saturating_add(1),
-        rect.y,
-        rect.width.saturating_sub(2),
-        &text,
-        Style::default().fg(color).bg(palette.surface0),
-    );
-    rect
+    let (_, state, _) = endpoint_status_presentation(status, &config.palette);
+    let title = format!("{label} · {state}");
+    let kind = MessageKind::of_status(status);
+    let message = Message { kind, title: &title, body: "" };
+    let place = message.beside(area, Place::top_left(0), taken);
+    message.draw(buffer, area, place, config)
 }
 
 pub(super) fn render_notice(
     buffer: &mut Buffer,
     area: Rect,
     notice: &ClientVisibleEndpointNotice,
-    top_offset: u16,
-    palette: &Palette,
+    taken: &[Rect],
+    config: &ClientShellConfig,
 ) -> Rect {
-    super::notifications::render_notification_card(
-        buffer,
-        area,
-        &notice.title,
-        &notice.body,
-        crate::config::ToastApolloPosition::TopRight,
-        top_offset,
-        match notice.key.kind {
-            ClientEndpointNoticeKind::Unsupported | ClientEndpointNoticeKind::Rejected => {
-                palette.red
-            }
-            ClientEndpointNoticeKind::Timeout | ClientEndpointNoticeKind::Unavailable => {
-                palette.yellow
-            }
-        },
-        palette,
-    )
+    let message = message(notice);
+    let place = message.beside(area, Place::top_left(0), taken);
+    message.draw(buffer, area, place, config)
 }
