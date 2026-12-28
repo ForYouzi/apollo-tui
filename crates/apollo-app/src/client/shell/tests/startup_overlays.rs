@@ -601,7 +601,7 @@ fn config_diagnostic_offsets_only_the_pane_rows_it_overlaps() {
         .event
         .position = Some(crate::config::ToastApolloPosition::BottomRight);
     state.compose(106, 20).expect("bottom notification frame");
-    assert_eq!(state.hits.notification_toast.bottom(), 19);
+    assert_eq!(state.hits.notification_toast.bottom(), pane_area.bottom());
 }
 
 #[test]

@@ -152,6 +152,14 @@ With `host_cwd = "osc7"`, apollo reports the focused local pane's folder to your
 
 Before sending, apollo asks the server which programs run in the pane. Nothing is sent while a remote shell runs there, inside an SSH login, for remote endpoints, or for panes labelled as a remote shell. It works on macOS and Linux only. The default is `osc7`; set `host_cwd = "off"` to disable it.
 
+## Messages
+
+Apollo shows short messages in the top left corner of the panes. Each one is a solid block with an icon, and its color tells the kind: green for `copied to clipboard`, red for errors and agents that need you, blue for finished agents, yellow for warnings and lost connections, and the accent color for updates and messages from plugins or the API. Several messages stack below each other. They never cover the tabs or the sidebar.
+
+Click a message about an agent to go to its pane. Click an error to close it. The block has slanted ends like the tabs. Without `tab_caps`, or when the space is too small, the ends are straight; without `tab_caps` the icons are plain characters. On a narrow screen, agent messages and errors take the last row.
+
+To use another corner, set `position` under `[ui.toast.apollo]` for agent messages and under `[ui.toast.clipboard]` for `copied to clipboard`. Agent messages show inside Apollo only with `delivery = "apollo"` under `[ui.toast]`; the default is `"off"`.
+
 ## Config banner
 
 `apollo-server` reads the shared settings and reports the client-only `[apollo]` table as an unknown section. A local Apollo client hides that one expected warning when Apollo’s own parse of the table is clean. Mixed warnings, different summaries, and remote diagnostics remain visible. `apollo config check` checks both.

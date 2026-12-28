@@ -1280,95 +1280,47 @@ fn prefix_pill_with_an_overlay_open_keeps_the_stock_decision() {
     let mut state = prefix_state(&prefix_config(true, TabBarPositionConfig::Bottom));
     let layout = state.layout(106, 24);
     compose_row(&mut state);
-    assert!(state.prefix_pill_visible(layout, 106, 24));
+    assert!(state.prefix_pill_visible(layout));
     state.overlay = Some(ClientShellOverlay::Onboarding);
     compose_row(&mut state);
     assert!(
-        !state.prefix_pill_visible(layout, 106, 24),
+        !state.prefix_pill_visible(layout),
         "an overlay may cover the label"
     );
 }
 
 #[test]
-fn prefix_pill_under_a_toast_keeps_the_mode_bar() {
-    let toast = |position| ClientVisibleNotification {
-        endpoint_id: ClientEndpointId::Local,
-        event: SemanticNotification {
-            kind: SemanticNotificationKind::Custom,
-            title: "toast".into(),
-            body: None,
-            sound: None,
-            agent: None,
-            workspace_id: None,
-            tab_id: None,
-            pane_id: None,
-            position: Some(position),
-        },
-        deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
-    };
-    let render = |position| {
-        let mut state = prefix_state(&prefix_config(true, TabBarPositionConfig::Bottom));
-        state.visible_notification = Some(toast(position));
-        let (frame, bar) = compose_row(&mut state);
-        (state, frame, bar)
-    };
-
-    let (state, frame, bar) = render(crate::config::ToastApolloPosition::TopRight);
-    assert!(
-        state.hits.notification_toast.width > 0,
-        "the toast is drawn"
-    );
-    assert!(!state.hits.notification_toast.intersects(bar));
-    assert!(
-        !all_rows(&frame).contains(MODE_BAR),
-        "a far toast leaves the label visible"
-    );
-    assert!(text(&frame, bar).contains("Control Mode"));
-
-    let (state, frame, _) = render(crate::config::ToastApolloPosition::BottomLeft);
-    assert!(
-        state
-            .hits
-            .notification_toast
-            .intersects(state.hits.tab_bar_prefix)
-            || all_rows(&frame).contains(MODE_BAR),
-        "precondition: the toast covers the label, or the bar shows"
-    );
-    assert!(
-        all_rows(&frame).contains(MODE_BAR),
-        "a toast over the label keeps the mode bar"
-    );
-}
-
-#[test]
-fn prefix_pill_under_the_config_warning_keeps_the_mode_bar() {
-    let warning = Some("config.toml has unknown keys".to_owned());
-    let mut top = prefix_state(&prefix_config(true, TabBarPositionConfig::Top));
-    let (frame, _) = compose_row(&mut top);
-    assert!(
-        !all_rows(&frame).contains(MODE_BAR),
-        "the label on the top row"
-    );
-
-    // The warning is drawn at the right end of the top row.
-    let mut config = prefix_config(false, TabBarPositionConfig::Top);
-    config.apollo.ui.tab_bar_right = Some(dot_configs_config().apollo.ui.tab_bar_left);
-    let mut top = prefix_state(&config);
-    top.set_local_config_diagnostic(warning.clone());
-    let (frame, _) = compose_row(&mut top);
-    assert!(
-        all_rows(&frame).contains(MODE_BAR),
-        "the warning covers the top row"
-    );
-
-    let mut bottom = prefix_state(&prefix_config(true, TabBarPositionConfig::Bottom));
-    bottom.set_local_config_diagnostic(warning);
-    let (frame, bar) = compose_row(&mut bottom);
-    assert!(
-        !all_rows(&frame).contains(MODE_BAR),
-        "the warning is not on the bottom row"
-    );
-    assert!(text(&frame, bar).contains("Control Mode"));
+fn messages_never_cover_the_control_mode_label() {
+    use crate::config::ToastApolloPosition::*;
+    for tabs in [TabBarPositionConfig::Top, TabBarPositionConfig::Bottom] {
+        for position in [TopLeft, TopRight, BottomLeft, BottomRight] {
+            let mut state = prefix_state(&prefix_config(true, tabs));
+            state.set_local_config_diagnostic(Some("config.toml has unknown keys".to_owned()));
+            state.visible_notification = Some(ClientVisibleNotification {
+                endpoint_id: ClientEndpointId::Local,
+                event: SemanticNotification {
+                    kind: SemanticNotificationKind::Custom,
+                    title: "toast".into(),
+                    body: Some("second line".into()),
+                    sound: None,
+                    agent: None,
+                    workspace_id: None,
+                    tab_id: None,
+                    pane_id: None,
+                    position: Some(position),
+                },
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            });
+            let (frame, bar) = compose_row(&mut state);
+            let toast = state.hits.notification_toast;
+            assert!(!toast.is_empty(), "the toast is drawn");
+            assert_eq!(toast.intersection(state.layout(106, 24).pane_surface), toast);
+            assert!(!toast.intersects(bar), "{position:?}");
+            let rows = all_rows(&frame);
+            assert!(rows.contains("unknown keys") && !rows.contains(MODE_BAR));
+            assert!(text(&frame, bar).contains("Control Mode"));
+        }
+    }
 }
 
 #[test]

@@ -188,20 +188,15 @@ fn notifications_and_clipboard_feedback_only_cover_their_drawn_corners() {
                 message: "copied".into(),
             });
             let layout = state.layout(cols, rows);
-            let area = if layout.mobile_header.is_empty() {
-                layout.pane_surface
-            } else {
-                Rect::new(0, 0, cols, rows)
-            };
+            let area = layout.pane_surface;
             let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
-            let rect = crate::ui::render_copy_feedback_buffer(
-                &mut buffer,
-                area,
-                state.copy_feedback.as_ref().unwrap(),
-                0,
-                position,
-                &state.config.palette,
-            );
+            let copied = super::message::Message {
+                kind: super::message::MessageKind::Copied,
+                title: "copied",
+                body: "",
+            };
+            let place = super::message::Place::clipboard(position, 0);
+            let rect = copied.draw(&mut buffer, area, place, &state.config);
             assert_graphics_cover(&mut state, rect, cols, rows);
         }
     }
@@ -230,7 +225,7 @@ fn endpoint_notice_and_multiline_diagnostic_cover_the_actual_rows() {
     let content = state.layout(106, 20).pane_surface;
     assert_graphics_cover(
         &mut state,
-        Rect::new(content.right() - 16, 1, 16, 1),
+        Rect::new(content.x, content.y, 22, 2),
         106,
         20,
     );
