@@ -16,7 +16,7 @@ Apollo 把配置、套接字和会话放在 `~/.config/apollo`，把状态放在
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
 ```
 
-需要 Python 3.7 或更高版本和 curl。脚本会选择最新的已发布版本，解压前校验本机系统和架构对应的校验和，把两个程序安装到 `~/.local/opt/apollo-<version>-<build>`，并把 `apollo` 和 `apollo-server` 链接到 `~/.local/bin`。只有已指向 Apollo 安装目录的链接才会被替换；其他文件保持不动并会提示。如果 `~/.local/bin` 不在 `PATH` 中，安装脚本会打印需要加入 shell 配置文件的那一行。
+需要 Python 3.7 或更高版本和 curl。Linux 还需要 glibc 2.28 或更高版本，例如 Ubuntu 20.04、Debian 10 和 RHEL 8；0.5.7 之前的版本需要 glibc 2.39。安装脚本会在下载前检查。脚本会选择最新的已发布版本，解压前校验本机系统和架构对应的校验和，把两个程序安装到 `~/.local/opt/apollo-<version>-<build>`，并把 `apollo` 和 `apollo-server` 链接到 `~/.local/bin`。只有已指向 Apollo 安装目录的链接才会被替换；其他文件保持不动并会提示。如果 `~/.local/bin` 不在 `PATH` 中，安装脚本会打印需要加入 shell 配置文件的那一行。
 
 在 `-s --` 之后传入选项，例如 `curl -fsSL … | sh -s -- --version 0.2.0`：
 

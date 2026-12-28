@@ -16,7 +16,7 @@ On macOS or Linux, run:
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
 ```
 
-It requires Python 3.7 or newer and curl. It selects the latest published release, verifies the checksum for this OS and architecture before extraction, installs both binaries under `~/.local/opt/apollo-<version>-<build>`, and links `apollo` and `apollo-server` into `~/.local/bin`. A link is replaced only when it already points into an Apollo install; any other file there is left alone and reported. If `~/.local/bin` is not on `PATH`, the installer prints the line to add to your shell profile.
+It requires Python 3.7 or newer and curl. Linux also needs glibc 2.28 or newer, as in Ubuntu 20.04, Debian 10 and RHEL 8; releases before 0.5.7 need glibc 2.39. The installer checks this before it downloads. It selects the latest published release, verifies the checksum for this OS and architecture before extraction, installs both binaries under `~/.local/opt/apollo-<version>-<build>`, and links `apollo` and `apollo-server` into `~/.local/bin`. A link is replaced only when it already points into an Apollo install; any other file there is left alone and reported. If `~/.local/bin` is not on `PATH`, the installer prints the line to add to your shell profile.
 
 Pass options after `-s --`, for example `curl -fsSL … | sh -s -- --version 0.2.0`:
 
