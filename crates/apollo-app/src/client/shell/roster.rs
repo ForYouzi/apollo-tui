@@ -376,7 +376,7 @@ impl Roster {
         let rows = std::mem::take(&mut self.rows);
         // Decorate runs after sorting: never regroup a priority/custom view.
         if self.federated {
-            controls = self.title_machines(management, rows, folded, &workspace_rows, hidden);
+            controls = self.title_machines(management, in_view, rows, folded, &workspace_rows, hidden);
             let listed: HashSet<_> = controls
                 .iter()
                 .filter_map(|row| match row {
@@ -433,6 +433,7 @@ impl Roster {
     fn title_machines(
         &self,
         management: &[TreeRow],
+        in_view: impl Fn(&TreeRow) -> bool,
         rows: Vec<RosterEntry>,
         mut folded: BTreeMap<usize, Vec<RosterEntry>>,
         workspace_rows: &HashMap<&TreeId, usize>,
@@ -441,7 +442,7 @@ impl Roster {
         let machines: HashMap<_, _> = management
             .iter()
             .enumerate()
-            .filter(|(_, row)| matches!(row.kind, RowKind::Machine { .. }))
+            .filter(|(_, row)| matches!(row.kind, RowKind::Machine { .. }) && in_view(row))
             .map(|(index, row)| (row.id.target.endpoint(), index))
             .collect();
         let online = rows.iter().any(|row| matches!(row, RosterEntry::Terminals));

@@ -1291,6 +1291,25 @@ fn an_empty_or_offline_computer_on_its_own_keeps_its_name() {
 }
 
 #[test]
+fn a_focused_workspace_without_entries_still_names_its_machine() {
+    let (mut shell, _) = shell_with_machines();
+    let mut snap = shell.snapshot.clone().unwrap();
+    snap.agents.clear();
+    snap.panes.clear();
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    shell.tree.pin = shell.navigation_target(&ClientEndpointId::Local, "ws_1");
+    assert!(shell.tree.pin.is_some());
+    shell.tree.dirty = true;
+    let lines = sidebar_lines(&mut shell, 40);
+    let shown: Vec<_> = lines.iter().filter(|line| !line.is_empty()).collect();
+    assert_eq!(shown.len(), 4, "{lines:?}");
+    assert!(shown[0].contains("Agents") && shown[0].contains(" Local "), "{lines:?}");
+    assert!(shown[1].contains("No agents"));
+    assert!(shown[2].contains("Terminals") && shown[2].contains(" Local "), "{lines:?}");
+    assert!(shown[3].contains("No terminals"));
+}
+
+#[test]
 fn a_wide_first_machine_still_leaves_room_for_the_number_of_others() {
     let (mut shell, _) = shell_with_machines();
     let index = shell.endpoints.iter().position(|endpoint| endpoint.label == "lab").unwrap();
