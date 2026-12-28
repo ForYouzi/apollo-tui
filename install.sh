@@ -73,6 +73,19 @@ LEGACY_VERSIONS = {'0.1.1', '0.1.3'}
 VERSION = re.compile(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}')
 
 
+def require_glibc(version):
+    """Releases before 0.5.7 were linked against the glibc of Ubuntu 24.04."""
+    need = (2, 28) if tuple(map(int, version.split('.'))) >= (0, 5, 7) else (2, 39)
+    try:
+        found = os.confstr('CS_GNU_LIBC_VERSION') or ''
+    except (OSError, ValueError):  # musl and others do not name it
+        found = ''
+    match = re.fullmatch(r'glibc ([0-9]+)\.([0-9]+).*', found)
+    if not match or tuple(map(int, match.groups())) < need:
+        sys.exit('Apollo {} needs Linux with glibc {}.{} or newer; this computer has {}.'.format(
+            version, *need, found or 'another C library'))
+
+
 def install():
     roles = ('apollo', 'apollo-server')
     version = args.version
@@ -101,6 +114,8 @@ def install():
             if not VERSION.fullmatch(version):
                 parser.error('--version must be a stable numeric triplet, e.g. 0.1.3')
             tag = ('apollo-v' if version in LEGACY_VERSIONS else 'v') + version
+        if system == 'linux':
+            require_glibc(version)
         archive = f'apollo-{version}-{system}-{arch}.zip'
         source = args.from_dir or tmp
         if not args.from_dir:
@@ -130,7 +145,11 @@ def install():
                         shutil.copyfileobj(src, dst)
                     (stage / role).chmod(0o755)
         def identity(role):
-            return subprocess.check_output([stage / role, '--version'], cwd=stage, stdin=subprocess.DEVNULL, text=True, timeout=15).rstrip('\n')
+            run = subprocess.run([str(stage / role), '--version'], cwd=stage, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=15)
+            if run.returncode:
+                reason = run.stderr.strip().replace(str(stage) + os.sep, '') or f'exit status {run.returncode}'
+                sys.exit(f'{role} {version} does not start on this computer: {reason}')
+            return run.stdout.rstrip('\n')
         client = identity('apollo')
         base = r'herdr 0\.9\.5 ' if version.startswith('0.1.') else ''
         match = re.fullmatch(r'apollo ' + re.escape(version) + r' \(' + base + r'([0-9a-f]{7,12})\)', client)

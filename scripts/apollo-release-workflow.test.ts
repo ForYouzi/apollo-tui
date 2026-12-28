@@ -9,6 +9,7 @@ const load = (name: string): any => Bun.YAML.parse(readFileSync(workflowPath(nam
 const text = readFileSync(workflowPath("apollo-release"), "utf8");
 const workflow = load("apollo-release");
 const jobs = workflow.jobs;
+const glibc = workflow.env.LINUX_GLIBC;
 const repoRoot = new URL("..", import.meta.url).pathname;
 
 const step = (job: string, id: string): any => {
@@ -420,16 +421,26 @@ esac
     expect(jobs.build.strategy.matrix.include.flatMap((row: any) => row.name.split(" ")).sort()).toEqual([...platforms].sort());
   });
 
+  test("the Linux linker is pinned and installed only where it is used", () => {
+    expect(glibc).toBe("2.28");
+    const tool = jobs.build.steps.find((s: any) => s.name === "Install cargo-zigbuild");
+    expect(tool.if).toBe("runner.os == 'Linux'");
+    expect(tool.run).toMatch(/^cargo install cargo-zigbuild --locked --version \d+\.\d+\.\d+$/);
+    expect(jobs.build.steps.indexOf(tool)).toBeLessThan(jobs.build.steps.indexOf(step("build", "build")));
+  });
+
   test.skipIf(process.platform === "win32")("one build command covers every target of the job", () => {
     withDir((dir) => {
       writeFileSync(join(dir, "cargo"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n`, { mode: 0o755 });
       const built = (target: string) => {
-        const result = run(step("build", "build").run, dir, { TARGET: target }, dir);
+        const result = run(step("build", "build").run, dir, { TARGET: target, LINUX_GLIBC: glibc }, dir);
         expect(result.status, result.stderr).toBe(0);
         return readFileSync(join(dir, "args"), "utf8").trim().split("\n");
       };
       const base = "build --release --locked --features apollo --bin apollo --bin apollo-server".split(" ");
-      expect(built("x86_64-unknown-linux-gnu")).toEqual([...base, "--target", "x86_64-unknown-linux-gnu"]);
+      // Linux links against an old glibc, so the files also run on older systems.
+      for (const target of ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"])
+        expect(built(target)).toEqual(["zigbuild", ...base.slice(1), "--target", `${target}.${glibc}`]);
       expect(built("aarch64-apple-darwin x86_64-apple-darwin")).toEqual([...base, "--target", "aarch64-apple-darwin", "--target", "x86_64-apple-darwin"]);
     });
   });
@@ -518,8 +529,9 @@ esac
 with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     for name, mode, arch, body in json.loads(sys.argv[2]):
         if arch.startswith('linux'):
-            h = struct.pack('<16sHHIQQQIHHHHHH', b'\\x7fELF\\x02\\x01\\x01', 2, 62 if arch.endswith('x86_64') else 183, 1, 0x401000, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+            h = struct.pack('<16sHHIQQQIHHHHHH', b'\\x7fELF\\x02\\x01\\x01', 2, 62 if 'x86_64' in arch else 183, 1, 0x401000, 64, 0, 0, 64, 56, 1, 0, 0, 0)
             h += struct.pack('<IIQQQQQQ', 1, 5, 0, 0x400000, 0x400000, 192, 192, 0x1000)
+            h += b'' if 'static' in arch else b'\\0GLIBC_2.2.5\\0GLIBC_2.28\\0'
         elif arch.startswith('macos'):
             h = struct.pack('<8I', 0xfeedfacf, 0x1000007 if arch.endswith('x86_64') else 0x100000c, 3 if arch.endswith('x86_64') else 0, 2, 0, 0, 0, 0)
         elif arch.startswith('windows'):
@@ -545,7 +557,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       const dist = join(dir, "dist");
       mkdirSync(dist);
       const version = "0.2.0-dryrun";
-      const env = { VERSION: version, GITHUB_SHA: sha, BUNDLE_DIR: dist };
+      const env = { VERSION: version, GITHUB_SHA: sha, BUNDLE_DIR: dist, LINUX_GLIBC: glibc };
       const contents = step("publish", "contents").run;
       expect(contents).toBe(step("dry-run-bundle", "contents").run);
       for (const platform of platforms) writeZip(dist, version, platform, pair(platform));
@@ -583,6 +595,11 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
             for (const arch of ["windows-arm64", "windows-dll", "windows-x86", "windows-gui"]) changed({2: arch}, arch);
           } else {
             changed({0: `${role}.exe`}, "a Windows name");
+          }
+          if (platform.startsWith("linux-")) {
+            // Too new for the systems the release supports, or no glibc named at all.
+            for (const newer of ["2.29", "2.39", "3.0", "2.28.1"]) changed({3: `${record(role)}GLIBC_${newer}\0`}, `glibc ${newer}`);
+            changed({2: `${platform}-static`}, "no glibc version");
           }
           changed({1: 0o100644}, "not executable");
           changed({1: 0o120777}, "symlink");

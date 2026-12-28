@@ -7,13 +7,20 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.search(r'^version = "([0-9.]+)"$', (ROOT / 'Cargo.toml').read_text(), re.M)[1]
+
+# install.sh refuses releases before 0.5.7 on a Linux older than their build machine.
+runs_old_releases = unittest.skipIf(
+    platform.libc_ver()[0] == 'glibc' and tuple(map(int, platform.libc_ver()[1].split('.')[:2])) < (2, 39),
+    'releases before 0.5.7 need glibc 2.39')
 
 
 @unittest.skipIf(os.name == 'nt', 'Unix release archives')
@@ -97,6 +104,7 @@ class UnixInstaller(unittest.TestCase):
                     self.assertEqual(Path(os.readlink(server)), other if conflict == 'symlink' else self.home / 'absent')
                 server.unlink()
 
+    @runs_old_releases
     def test_piped_script_installs_v013_and_updates_to_current_pair(self):
         old_version = '0.1.3'
         archive = self.archive
@@ -124,6 +132,7 @@ class UnixInstaller(unittest.TestCase):
         self.assertFalse((self.home / '.local/bin').exists())
         self.assertIn(str(self.dest), result.stdout)
 
+    @runs_old_releases
     def test_download_tag_selection(self):
         # Stop at the first archive request: test URL selection without network or binaries.
         curl = self.home / 'curl'
@@ -165,6 +174,47 @@ esac
                 self.assertNotEqual(self.install().returncode, 0)
                 self.assertFalse((self.home / 'escaped').exists())
                 self.assertFalse(self.dest.exists() and list(self.dest.iterdir()))
+
+    def test_an_old_or_other_c_library_stops_before_the_download(self):
+        script = (ROOT / 'install.sh').read_text()
+        source = script[script.index('def require_glibc('):script.index('def install():')]
+        workflow = (ROOT / '.github/workflows/apollo-release.yml').read_text()
+        floor = re.search(r'LINUX_GLIBC: "([0-9.]+)"', workflow)[1]
+
+        def attempt(version, found):
+            def confstr(name):
+                self.assertEqual(name, 'CS_GNU_LIBC_VERSION')
+                if isinstance(found, Exception):
+                    raise found
+                return found
+            fake = types.SimpleNamespace(confstr=confstr)
+            scope = {'os': fake, 're': re, 'sys': sys}
+            exec(source, scope)
+            try:
+                scope['require_glibc'](version)
+            except SystemExit as stop:
+                return stop.code
+            return None
+
+        for version, found in [(VERSION, f'glibc {floor}'), (VERSION, 'glibc 2.35'), (VERSION, 'glibc 3.0'),
+                               ('0.5.7', 'glibc 2.31'), ('0.10.0', 'glibc 2.31'), ('0.5.6', 'glibc 2.39')]:
+            with self.subTest(version=version, found=found):
+                self.assertIsNone(attempt(version, found))
+        self.assertEqual(attempt('0.5.7', 'glibc 2.27'),
+                         f'Apollo 0.5.7 needs Linux with glibc {floor} or newer; this computer has glibc 2.27.')
+        self.assertIn('2.39 or newer; this computer has glibc 2.35', attempt('0.5.6', 'glibc 2.35'))
+        for found in (None, '', ValueError('unrecognized configuration name'), OSError()):
+            self.assertIn('another C library', attempt('0.5.7', found))
+        body = script[script.index('def install():'):]
+        self.assertLess(body.index('require_glibc(version)'), body.index("'SHA256SUMS', archive"))
+
+    def test_a_binary_that_cannot_start_gives_one_readable_reason(self):
+        self.payload['apollo'] = b'#!/bin/sh\necho "$0: missing library" >&2\nexit 1\n'
+        self.pack()
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.strip(), f'apollo {VERSION} does not start on this computer: apollo: missing library')
+        self.assertFalse(list(self.dest.iterdir()))
 
     @unittest.skipUnless(os.environ.get('APOLLO_TEST_BIN_DIR'), 'requires a built Apollo pair')
     def test_real_release_layout(self):

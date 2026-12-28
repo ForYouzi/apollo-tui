@@ -28,6 +28,9 @@ defaults:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   RUST_TOOLCHAIN_VERSION: 1.96.1
+  # The oldest glibc the Linux files run with, whatever the build machine has.
+  # install.sh names the same version.
+  LINUX_GLIBC: "2.28"
 
 jobs:
   checks:
@@ -250,12 +253,23 @@ jobs:
         with:
           version: 0.16.0
 
+      # It links with Zig, which knows the symbols of every glibc version.
+      - name: Install cargo-zigbuild
+        if: runner.os == 'Linux'
+        run: cargo install cargo-zigbuild --locked --version 0.24.1
+
       - name: Build
         id: build
         run: |
+          build=build
           targets=()
-          for target in $TARGET; do targets+=(--target "$target"); done
-          cargo build --release --locked --features apollo --bin apollo --bin apollo-server "${targets[@]}"
+          for target in $TARGET; do
+            case "$target" in
+              *-linux-gnu) build=zigbuild; target="$target.$LINUX_GLIBC" ;;
+            esac
+            targets+=(--target "$target")
+          done
+          cargo "$build" --release --locked --features apollo --bin apollo --bin apollo-server "${targets[@]}"
 
       - name: Package
         id: package
@@ -331,6 +345,12 @@ jobs:
                           machine = "ARM aarch64" if arm else "x86-64"
                           kind = subprocess.check_output(["file", "-b", "-"], input=data, env={**os.environ, "LC_ALL": "C"})
                           arch_ok = re.match(rb"ELF 64-bit LSB (?:pie )?executable, " + machine.encode() + rb",", kind)
+                          # The version names in the dynamic string table; the loader refuses newer ones.
+                          needs = [tuple(map(int, v.split(b"."))) for v in re.findall(rb"\0GLIBC_([0-9]+(?:\.[0-9]+)+)(?=\0)", data)]
+                          floor = tuple(map(int, os.environ["LINUX_GLIBC"].split(".")))
+                          if not needs or max(needs) > floor:
+                              found = ".".join(map(str, max(needs))) if needs else "an unknown glibc"
+                              sys.exit(f"error: {where} needs {found}, not {os.environ['LINUX_GLIBC']} or older")
                       if not arch_ok:
                           sys.exit(f"error: {where} is not a {platform} executable")
                       marker = b"\0APOLLO_IDENTITY="
