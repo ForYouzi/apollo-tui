@@ -347,6 +347,19 @@ pub(super) fn parse_reported_cwd(value: &[u8]) -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
+/// The first byte that is `wanted`. Plain output has none for long stretches, so it is
+/// tested in blocks, which the compiler turns into vector code.
+pub(super) fn find_byte(bytes: &[u8], wanted: impl Fn(u8) -> bool) -> Option<usize> {
+    const BLOCK: usize = 32;
+    let plain = bytes
+        .chunks_exact(BLOCK)
+        .take_while(|block| !block.iter().fold(false, |any, &byte| any | wanted(byte)))
+        .count()
+        * BLOCK;
+    let offset = bytes[plain..].iter().position(|&byte| wanted(byte))?;
+    Some(plain + offset)
+}
+
 /// Collects complete OSC bodies from a raw byte stream. Consumers receive only
 /// bodies, keeping the framing state machine independent from OSC commands.
 #[derive(Debug, Default)]
@@ -378,7 +391,7 @@ impl OscStreamCollector {
                 self.state,
                 OscStreamState::Ground | OscStreamState::IgnoringString
             ) {
-                let Some(offset) = bytes[cursor..].iter().position(|&byte| byte == 0x1b) else {
+                let Some(offset) = find_byte(&bytes[cursor..], |byte| byte == 0x1b) else {
                     break;
                 };
                 cursor += offset;
