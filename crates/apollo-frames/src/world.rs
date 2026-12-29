@@ -109,6 +109,7 @@ impl World {
         fs::set_permissions(world.path("run"), fs::Permissions::from_mode(0o700))
             .map_err(io("run"))?;
         world.write("config/apollo/config.toml", config)?;
+        world.link_debug_config("config")?;
         world.write("home/.shrc", "PS1='$ '\n")?;
         world.write("home/project/README.md", "# project\n")?;
         world.write("home/project/src/main.rs", "fn main() {}\n")?;
@@ -121,6 +122,12 @@ impl World {
 
     pub fn path(&self, relative: &str) -> PathBuf {
         self.root.join(relative)
+    }
+
+    /// A debug build reads `apollo-dev` instead of `apollo`.
+    fn link_debug_config(&self, folder: &str) -> Result<(), String> {
+        std::os::unix::fs::symlink("apollo", self.path(folder).join("apollo-dev"))
+            .map_err(io(folder))
     }
 
     pub fn write(&self, relative: &str, content: &str) -> Result<(), String> {
@@ -193,6 +200,7 @@ impl World {
     pub fn add_remote(&mut self) -> Result<(), String> {
         self.write("remote/.shrc", "PS1='demo-host$ '\n")?;
         self.write("remote/config/apollo/config.toml", "onboarding = false\n")?;
+        self.link_debug_config("remote/config")?;
         for dir in ["bin", "run", "state", "data", "cache", "tmp"] {
             fs::create_dir_all(self.path("remote").join(dir)).map_err(io(dir))?;
         }
