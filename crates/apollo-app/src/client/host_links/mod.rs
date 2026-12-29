@@ -1591,7 +1591,7 @@ mod tests {
     fn reused_rows_count_against_the_lookup_caps() {
         // 15 names and the whole row are 16 candidates, so 32 rows fill a pane's cap.
         const ROW_PATHS: usize = 16;
-        assert_eq!(PANE_PATH_CAP, 32 * ROW_PATHS);
+        const { assert!(PANE_PATH_CAP == 32 * ROW_PATHS) };
         let row = |number: usize| -> String {
             let names: Vec<String> = (0..15)
                 .map(|name| format!("yes{number}_{name}.c"))
@@ -1608,7 +1608,7 @@ mod tests {
             vec![32; 5],
             vec![vec![0, 50, 100, 150, 200], vec![1, 50, 100, 150, 201]],
         );
-        assert!(5 * PANE_PATH_CAP > FRAME_PATH_CAP);
+        const { assert!(5 * PANE_PATH_CAP > FRAME_PATH_CAP) };
         for (heights, steps) in [one_pane, shared, frame_cap] {
             let (mut fast, fast_rx) = linker(LinkDetectConfig::UrlsAndPaths);
             let (mut slow, slow_rx) = linker(LinkDetectConfig::UrlsAndPaths);
