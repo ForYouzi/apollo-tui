@@ -39,7 +39,7 @@ mod xtgettcap;
 
 use self::agent_detection::{
     codex_prompt_ready, decide_detection_screen_read, decide_screen_detection_publish,
-    detection_update_for_publish_with_osc, mark_detection_content_changed,
+    mark_detection_content_changed,
     observe_detection_content_change, DetectionPublishDecision, DetectionScreenReadDecision,
     DetectionScreenReadInput, DetectionTextCache, PendingIdleConfirmation,
     ScreenDetectionPublishInput, AGENT_PENDING_IDLE_RECHECK, AGENT_STARTUP_GRACE_WINDOW,
@@ -1631,18 +1631,13 @@ fn spawn_basic_detection_task(
             }
 
             let content_changed = last_detection_text
-                .refresh(agent, &content_seq, || terminal.detection_text_for_cache());
-            let content = &last_detection_text.text;
+                .refresh(&content_seq, || terminal.detection_text_for_cache());
             last_screen_scan_detection_content_seq = current_detection_content_seq;
             let osc_title = terminal.agent_osc_title();
             let osc_progress = terminal.agent_osc_progress();
-            let screen_detection = detection_update_for_publish_with_osc(
-                agent,
-                content,
-                &osc_title,
-                &osc_progress,
-                process_exited,
-            );
+            let screen_detection =
+                last_detection_text.classify(agent, &osc_title, &osc_progress, process_exited);
+            let content = &last_detection_text.text;
             publish_codex_prompt_observation(
                 &state_events,
                 pane_id,
@@ -3736,20 +3731,15 @@ impl PaneRuntime {
                     }
 
                     let content_changed =
-                        last_detection_text.refresh(agent, &text_content_seq, || {
+                        last_detection_text.refresh(&text_content_seq, || {
                             terminal.detection_text_for_cache()
                         });
-                    let content = &last_detection_text.text;
                     last_screen_scan_detection_content_seq = current_detection_content_seq;
                     let osc_title = terminal.agent_osc_title();
                     let osc_progress = terminal.agent_osc_progress();
-                    let screen_detection = detection_update_for_publish_with_osc(
-                        agent,
-                        content,
-                        &osc_title,
-                        &osc_progress,
-                        process_exited,
-                    );
+                    let screen_detection =
+                        last_detection_text.classify(agent, &osc_title, &osc_progress, process_exited);
+                    let content = &last_detection_text.text;
                     publish_codex_prompt_observation(
                         &state_events,
                         pane_id,
@@ -4764,7 +4754,7 @@ mod tests {
         let mut cache = DetectionTextCache::default();
         let reads = Cell::new(0);
         let refresh = |cache: &mut DetectionTextCache| {
-            cache.refresh(None, &runtime.content_seq, || {
+            cache.refresh(&runtime.content_seq, || {
                 reads.set(reads.get() + 1);
                 runtime.terminal.detection_text_for_cache()
             })

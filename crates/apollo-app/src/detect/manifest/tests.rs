@@ -905,7 +905,7 @@ fn copilot_selection_blocker_pairs_footer_controls_and_rejects_unrelated_text() 
                 osc_title: "",
                 osc_progress: "",
             },
-            loaded,
+            &loaded,
             false,
         )
     };
@@ -964,7 +964,7 @@ fn copilot_background_agents_working_matches_within_fourteen_bottom_lines() {
                 osc_title: "",
                 osc_progress: "",
             },
-            loaded,
+            &loaded,
             false,
         )
     };
@@ -1001,4 +1001,67 @@ region = " top_non_empty_lines(1) "
 contains = ["active"]
 "#;
     assert!(parse_manifest(manifest).is_err());
+}
+
+/// Detection takes a shorter way than `explain`, so both must agree on every screen.
+#[test]
+fn detection_agrees_with_explain_on_screens_made_of_rule_text() {
+    fn needles(gate: &CompiledGate, found: &mut Vec<String>) {
+        found.extend(gate.contains.iter().cloned());
+        found.extend(gate.regex.iter().chain(&gate.line_regex).map(|regex| {
+            // Close enough to the pattern to match many of them.
+            let text: String = regex.as_str().replace("\\s+", " ");
+            text.chars().filter(|c| !"^$\\?*+()[]|".contains(*c)).collect()
+        }));
+        for nested in gate.all.iter().chain(&gate.any).chain(&gate.not_gate) {
+            needles(nested, found);
+        }
+    }
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = |limit: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % limit as u64) as usize
+    };
+    let titles = ["", "\u{2810} Building", "\u{2733} Ready", "Claude"];
+    let progress = ["", "4;3;", "4;0;"];
+    let mut matched = 0;
+    for agent in Agent::SCREEN_MANIFEST_AGENTS {
+        let Some(loaded) = load_manifest(agent) else {
+            continue;
+        };
+        let mut lines = vec![
+            String::new(),
+            "\u{276f} ".into(),
+            "> ".into(),
+            "\u{2500}".repeat(40),
+            "plain text".into(),
+        ];
+        for rule in &*loaded.compiled_rules {
+            needles(&rule.gate, &mut lines);
+        }
+        for _ in 0..150 {
+            let screen: String = (0..random(14))
+                .map(|_| {
+                    let line = &lines[random(lines.len())];
+                    let line = if random(4) == 0 { line.to_uppercase() } else { line.clone() };
+                    line + "\n"
+                })
+                .collect();
+            let input = DetectionInput {
+                screen: &screen,
+                osc_title: titles[random(titles.len())],
+                osc_progress: progress[random(progress.len())],
+            };
+            let explained = explain_with_input(agent, input);
+            matched += usize::from(explained.matched_rule.is_some());
+            assert_eq!(
+                detect_with_osc(agent, input),
+                explained.into_detection(),
+                "{agent:?}: {input:?}"
+            );
+        }
+    }
+    assert!(matched > 500, "only {matched} screens matched a rule");
 }

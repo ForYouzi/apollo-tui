@@ -1353,7 +1353,14 @@ impl Terminal {
         let mut graphemes = Vec::new();
         for x in 0..cols {
             grid_ref.x = x;
-            let wide = grid_ref_wide(&grid_ref)?;
+            let raw = grid_ref_cell(&grid_ref)?;
+            // The zero value is an empty cell in every layout of the packed cell, and
+            // most cells of a wide screen are empty.
+            if raw == 0 {
+                visit(CellWide::Narrow, &[]);
+                continue;
+            }
+            let wide = cell_wide(raw)?;
             grid_ref_graphemes_into(&grid_ref, &mut graphemes)?;
             visit(wide, &graphemes);
         }
@@ -2402,30 +2409,42 @@ fn grid_ref_graphemes_into(
     grid_ref: &ffi::GhosttyGridRef,
     buffer: &mut Vec<u32>,
 ) -> Result<(), Error> {
-    let mut required = 0usize;
-    let result =
-        unsafe { ffi::ghostty_grid_ref_graphemes(grid_ref, ptr::null_mut(), 0, &mut required) };
-    if result != ffi::GhosttyResult_GHOSTTY_OUT_OF_SPACE {
+    // Nearly every cell fits, so ask for the text at once and only then for its size.
+    const USUAL_CODEPOINTS: usize = 8;
+    buffer.resize(USUAL_CODEPOINTS, 0);
+    loop {
+        let mut required = 0usize;
+        let result = unsafe {
+            ffi::ghostty_grid_ref_graphemes(
+                grid_ref,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut required,
+            )
+        };
+        if result == ffi::GhosttyResult_GHOSTTY_OUT_OF_SPACE && required > buffer.len() {
+            buffer.resize(required, 0);
+            continue;
+        }
         result.into_result()?;
-    }
-    buffer.resize(required, 0);
-    if required == 0 {
+        buffer.truncate(required);
         return Ok(());
     }
-    unsafe {
-        ffi::ghostty_grid_ref_graphemes(grid_ref, buffer.as_mut_ptr(), buffer.len(), &mut required)
-            .into_result()?;
-    }
-    buffer.truncate(required);
-    Ok(())
 }
 
-fn grid_ref_wide(grid_ref: &ffi::GhosttyGridRef) -> Result<CellWide, Error> {
+fn grid_ref_cell(grid_ref: &ffi::GhosttyGridRef) -> Result<ffi::GhosttyCell, Error> {
     let mut raw = ffi::GhosttyCell::default();
     unsafe {
         ffi::ghostty_grid_ref_cell(grid_ref, &mut raw).into_result()?;
     }
+    Ok(raw)
+}
 
+fn grid_ref_wide(grid_ref: &ffi::GhosttyGridRef) -> Result<CellWide, Error> {
+    cell_wide(grid_ref_cell(grid_ref)?)
+}
+
+fn cell_wide(raw: ffi::GhosttyCell) -> Result<CellWide, Error> {
     let mut wide = ffi::GhosttyCellWide_GHOSTTY_CELL_WIDE_NARROW;
     unsafe {
         ffi::ghostty_cell_get(
