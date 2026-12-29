@@ -1400,6 +1400,29 @@ impl Terminal {
         Ok(rows)
     }
 
+    /// Return whether a screen row wraps onto the next row without allocating.
+    /// Out-of-range rows return `Ok(false)`.
+    pub fn screen_row_soft_wrapped(&self, row: u32) -> Result<bool, Error> {
+        if row as usize >= self.total_rows()? {
+            return Ok(false);
+        }
+        let grid_ref = self.grid_ref(ghostty_screen_point(0, row))?;
+        let mut raw_row = 0;
+        unsafe {
+            ffi::ghostty_grid_ref_row(&grid_ref, &mut raw_row).into_result()?;
+        }
+        let mut soft_wrapped = false;
+        unsafe {
+            ffi::ghostty_row_get(
+                raw_row,
+                ffi::GhosttyRowData_GHOSTTY_ROW_DATA_WRAP,
+                (&mut soft_wrapped as *mut bool).cast(),
+            )
+            .into_result()?;
+        }
+        Ok(soft_wrapped)
+    }
+
     fn viewport_graphemes_and_style(&self, x: u16, y: u32) -> Result<(Vec<u32>, CellStyle), Error> {
         let grid_ref = self.grid_ref(ghostty_viewport_point(x, y))?;
         let graphemes = grid_ref_graphemes(&grid_ref)?;
@@ -5175,5 +5198,29 @@ mod tests {
         assert!(basic.has_styling);
         assert_eq!(basic.style.fg_color, Some(CellColor::Palette(1)));
         assert!(!basic.has_hyperlink);
+    }
+
+    #[test]
+    fn screen_row_soft_wrapped_matches_screen_text_rows_without_allocating() {
+        let mut terminal = Terminal::new(5, 3, 100).unwrap();
+        terminal.write("abcdef\r\n界e\u{301}".as_bytes());
+
+        let expected = terminal.screen_text_rows().unwrap();
+        let (actual, allocations) = crate::test_allocations::count(|| {
+            let mut flags = [false; 4];
+            flags[0] = terminal.screen_row_soft_wrapped(0).unwrap();
+            flags[1] = terminal.screen_row_soft_wrapped(1).unwrap();
+            flags[2] = terminal.screen_row_soft_wrapped(2).unwrap();
+            flags[3] = terminal.screen_row_soft_wrapped(u32::MAX).unwrap();
+            flags
+        });
+
+        assert_eq!(actual[0], expected[0].soft_wrapped);
+        assert_eq!(actual[1], expected[1].soft_wrapped);
+        assert_eq!(actual[2], expected[2].soft_wrapped);
+        assert!(!actual[3]);
+        assert!(actual[0]);
+        assert!(!actual[1]);
+        assert_eq!(allocations, 0);
     }
 }
