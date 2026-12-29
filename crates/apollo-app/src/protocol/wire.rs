@@ -725,6 +725,15 @@ impl Clone for CellData {
 }
 
 impl CellData {
+    /// Columns the symbol takes. Nearly every cell holds one printable ASCII character, and
+    /// this runs for each cell of a frame, so those skip the Unicode tables.
+    pub(crate) fn symbol_width(&self) -> usize {
+        match self.symbol.as_bytes() {
+            [b' '..=b'~'] => 1,
+            _ => unicode_width::UnicodeWidthStr::width(self.symbol.as_str()),
+        }
+    }
+
     pub(crate) fn from_ratatui_cell(cell: &ratatui::buffer::Cell) -> Self {
         Self {
             symbol: cell.symbol().to_owned(),

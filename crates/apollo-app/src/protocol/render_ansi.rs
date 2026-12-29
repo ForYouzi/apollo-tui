@@ -29,7 +29,6 @@
 use std::cmp;
 use std::io::Write;
 
-use unicode_width::UnicodeWidthStr;
 
 use crate::protocol::{
     underline_style_from_modifier, CellData, CursorState, FrameData, PaneSurfacePatchRow,
@@ -333,8 +332,9 @@ fn compute_prof_blit_stats(
             } else {
                 in_run = false;
             }
-            to_skip = cell_width(cell).saturating_sub(1);
-            let affected_width = cmp::max(cell_width(cell), cell_width(prev_cell));
+            let width = cell_width(cell);
+            to_skip = width.saturating_sub(1);
+            let affected_width = cmp::max(width, cell_width(prev_cell));
             invalidated = cmp::max(affected_width, invalidated).saturating_sub(1);
         }
     }
@@ -645,8 +645,9 @@ fn blit_patch_to(
                 next_inline_col = (cell.symbol.is_ascii() && cell_width(cell) == 1)
                     .then_some(col.saturating_add(1));
             }
-            to_skip = cell_width(cell).saturating_sub(1);
-            let affected_width = cmp::max(cell_width(cell), cell_width(prev_cell));
+            let width = cell_width(cell);
+            to_skip = width.saturating_sub(1);
+            let affected_width = cmp::max(width, cell_width(prev_cell));
             invalidated = cmp::max(affected_width, invalidated).saturating_sub(1);
         }
     }
@@ -756,7 +757,7 @@ fn cell_width(cell: &CellData) -> usize {
     if is_halfwidth_katakana_voiced_grapheme(&cell.symbol) {
         return 2;
     }
-    cell.symbol.width()
+    cell.symbol_width()
 }
 
 fn is_halfwidth_katakana_voiced_grapheme(symbol: &str) -> bool {
@@ -1051,8 +1052,9 @@ fn write_changed_cells(writer: &mut impl Write, frame: &FrameData, prev: &FrameD
                     .then_some(col.saturating_add(1));
             }
 
-            to_skip = cell_width(cell).saturating_sub(1);
-            let affected_width = cmp::max(cell_width(cell), cell_width(prev_cell));
+            let width = cell_width(cell);
+            to_skip = width.saturating_sub(1);
+            let affected_width = cmp::max(width, cell_width(prev_cell));
             invalidated = cmp::max(affected_width, invalidated).saturating_sub(1);
         }
     }
