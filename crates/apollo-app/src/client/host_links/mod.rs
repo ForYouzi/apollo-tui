@@ -226,7 +226,12 @@ fn select_links(out: &mut Vec<RowLink>, candidates: &mut [PathCandidate]) {
 }
 
 /// Cell offsets `start..end` covering chars `from..to` of a row.
-fn cell_bounds(cells: &[&CellData], char_cells: &[usize], from: usize, to: usize) -> (usize, usize) {
+fn cell_bounds(
+    cells: &[&CellData],
+    char_cells: &[usize],
+    from: usize,
+    to: usize,
+) -> (usize, usize) {
     let start = char_cells[from];
     let last = char_cells[to - 1];
     (
@@ -414,9 +419,8 @@ impl HostLinker {
                     .and_then(Option::as_ref)
                     .filter(|scan| self.same_row(scan, old_cells.len(), old_context))
                     .cloned();
-                let old = shown.unwrap_or_else(|| {
-                    self.scan(&old_cells, pane, old_context, now, &mut budget)
-                });
+                let old = shown
+                    .unwrap_or_else(|| self.scan(&old_cells, pane, old_context, now, &mut budget));
                 let new_context = row_context(area, y, new_cell);
                 let new_cells = match patched_row(y) {
                     Some(line) => {
@@ -750,7 +754,10 @@ impl HostLinker {
 }
 
 fn one_char_per_cell(char_cells: &[usize]) -> bool {
-    char_cells.iter().enumerate().all(|(char, cell)| char == *cell)
+    char_cells
+        .iter()
+        .enumerate()
+        .all(|(char, cell)| char == *cell)
 }
 
 /// Clears every hyperlink inside `covered`, so a pane link under an overlay
@@ -1508,7 +1515,10 @@ mod tests {
         linker.apply(&mut base.clone(), &panes, &[], late);
         assert!(rx.try_recv().is_err());
         linker.apply(&mut base.clone(), &panes, &[], start + cache::TTL);
-        assert!(rx.try_recv().is_ok(), "an expired answer is asked for again");
+        assert!(
+            rx.try_recv().is_ok(),
+            "an expired answer is asked for again"
+        );
     }
 
     #[test]
@@ -1540,7 +1550,10 @@ mod tests {
             local,
         };
         for (panes, below) in [
-            ([at(0, "/a", true), at(2, "/b", true)], Some("file:///b/src/yes.rs")),
+            (
+                [at(0, "/a", true), at(2, "/b", true)],
+                Some("file:///b/src/yes.rs"),
+            ),
             ([at(0, "/a", true), at(2, "/b", false)], None),
         ] {
             for _ in 0..2 {
@@ -1576,47 +1589,68 @@ mod tests {
     /// that two rows or panes show counts once. Reused rows must count the same.
     #[test]
     fn reused_rows_count_against_the_lookup_caps() {
-        const HEIGHT: usize = 60;
-        // 15 names a row: 34 rows fill a pane's cap. The panes share many of them.
+        // 15 names and the whole row are 16 candidates, so 32 rows fill a pane's cap.
+        const ROW_PATHS: usize = 16;
+        assert_eq!(PANE_PATH_CAP, 32 * ROW_PATHS);
         let row = |number: usize| -> String {
-            let names: Vec<String> = (0..15).map(|name| format!("yes{number}_{name}.c")).collect();
+            let names: Vec<String> = (0..15)
+                .map(|name| format!("yes{number}_{name}.c"))
+                .collect();
             format!("{:<220}", names.join(" "))
         };
-        let shown = |from: usize| {
-            let half = |from: usize| (from..from + HEIGHT / 2).map(row);
-            let rows: Vec<String> = half(from).chain(half(from + 3)).chain(half(from + 90)).collect();
-            frame_exact(&rows.iter().map(String::as_str).collect::<Vec<_>>())
-        };
-        let base = shown(0);
-        for heights in [[90, 0, 0], [30, 30, 30], [45, 40, 5]] {
-            let mut top = 0;
-            let panes: Vec<LinkPane> = heights
-                .into_iter()
-                .map(|height| {
-                    let inner = Rect::new(0, top, base.width, height);
-                    top += height;
-                    LinkPane { inner, cwd: Some("/repo".into()), local: true }
-                })
-                .collect();
+        // The height of each pane, then the first row it shows at each step.
+        let one_pane = (vec![90], vec![vec![0], vec![1], vec![4]]);
+        // The first pane keeps its rows and stays below its cap, while the second turns to
+        // the same rows and 36 more: only those count, and 32 of them fit.
+        let shared = (vec![30, 66], vec![vec![0, 200], vec![0, 0], vec![0, 1]]);
+        // Each pane fills its own cap, and together they pass the frame's.
+        let frame_cap = (
+            vec![32; 5],
+            vec![vec![0, 50, 100, 150, 200], vec![1, 50, 100, 150, 201]],
+        );
+        assert!(5 * PANE_PATH_CAP > FRAME_PATH_CAP);
+        for (heights, steps) in [one_pane, shared, frame_cap] {
             let (mut fast, fast_rx) = linker(LinkDetectConfig::UrlsAndPaths);
             let (mut slow, slow_rx) = linker(LinkDetectConfig::UrlsAndPaths);
             slow.without_reuse = true;
             let now = Instant::now();
-            let mut some_plain = false;
-            for step in 0..24 {
-                let mut frames = [shown(step / 4), shown(step / 4)];
-                fast.apply(&mut frames[0], &panes, &[], now);
-                slow.apply(&mut frames[1], &panes, &[], now);
-                let linked = |frame: &FrameData| -> Vec<bool> {
-                    frame.cells.iter().map(|cell| cell.hyperlink.is_some()).collect()
+            for starts in steps {
+                let mut rows = Vec::new();
+                let mut panes = Vec::new();
+                for (&height, &start) in heights.iter().zip(&starts) {
+                    panes.push(LinkPane {
+                        inner: Rect::new(0, rows.len() as u16, 220, height),
+                        cwd: Some("/repo".into()),
+                        local: true,
+                    });
+                    rows.extend((start..start + usize::from(height)).map(row));
+                }
+                let base = frame_exact(&rows.iter().map(String::as_str).collect::<Vec<_>>());
+                let mut plain = 0;
+                // The queue takes 256 paths at a time, so the answers need a few frames.
+                for _ in 0..14 {
+                    let mut frames = [base.clone(), base.clone()];
+                    fast.apply(&mut frames[0], &panes, &[], now);
+                    slow.apply(&mut frames[1], &panes, &[], now);
+                    let linked = |frame: &FrameData| -> Vec<bool> {
+                        let first = |y| link_at(frame, 0, y).is_some();
+                        (0..frame.height).map(first).collect()
+                    };
+                    let shown = linked(&frames[0]);
+                    assert_eq!(shown, linked(&frames[1]), "{heights:?} {starts:?}");
+                    assert_eq!(fast.deferred, slow.deferred);
+                    plain = shown.iter().filter(|linked| !**linked).count();
+                    answer(&mut fast, &fast_rx, now);
+                    answer(&mut slow, &slow_rx, now);
+                }
+                let expected = match heights.len() {
+                    1 => 90 - 32,
+                    2 if starts[1] < 30 => 66 - (30 - starts[1]) - 32,
+                    2 => 66 - 32,
+                    _ => 5 * 32 - FRAME_PATH_CAP / ROW_PATHS,
                 };
-                assert_eq!(linked(&frames[0]), linked(&frames[1]), "{heights:?} step {step}");
-                some_plain |= (0..base.height).any(|y| link_at(&frames[0], 0, y).is_none());
-                assert_eq!(fast.deferred, slow.deferred);
-                answer(&mut fast, &fast_rx, now);
-                answer(&mut slow, &slow_rx, now);
+                assert_eq!(plain, expected, "{heights:?} {starts:?}");
             }
-            assert!(some_plain, "the caps were never reached");
             assert!(fast.scans < slow.scans);
         }
     }
@@ -1634,8 +1668,18 @@ mod tests {
             (seed % limit as u64) as usize
         };
         let words = [
-            "src/yes.rs", "src/no.rs", "yes notes.txt", "https://a.example/x", "plain", "\u{4e2d}\u{6587}/yes.md",
-            "e\u{301}yes.txt", "  ", "~/yes", "modified:   yes.rs", "(https://b.example)", "../yes.c:12:3",
+            "src/yes.rs",
+            "src/no.rs",
+            "yes notes.txt",
+            "https://a.example/x",
+            "plain",
+            "\u{4e2d}\u{6587}/yes.md",
+            "e\u{301}yes.txt",
+            "  ",
+            "~/yes",
+            "modified:   yes.rs",
+            "(https://b.example)",
+            "../yes.c:12:3",
         ];
         const WIDTH: usize = 34;
         const HEIGHT: usize = 9;
@@ -1656,7 +1700,11 @@ mod tests {
             };
             let split = Rect::new(0, 0, WIDTH as u16, 5);
             let panes = [
-                LinkPane { inner: split, cwd: Some("/a".into()), local: true },
+                LinkPane {
+                    inner: split,
+                    cwd: Some("/a".into()),
+                    local: true,
+                },
                 LinkPane {
                     inner: Rect::new(0, 5, WIDTH as u16, 4),
                     cwd: Some("/b".into()),
@@ -1713,7 +1761,8 @@ mod tests {
                     }
                 }
                 let links = |frame: &FrameData| -> Vec<Option<String>> {
-                    let uri = |cell: &CellData| Some(frame.hyperlinks[cell.hyperlink? as usize].clone());
+                    let uri =
+                        |cell: &CellData| Some(frame.hyperlinks[cell.hyperlink? as usize].clone());
                     frame.cells.iter().map(uri).collect()
                 };
                 assert_eq!(links(&shown[0]), links(&shown[1]), "{rows:?}");

@@ -382,7 +382,7 @@ fn run_client_with_mode(
     let quit_flag = should_quit.clone();
     if let Err(err) = ctrlc::set_handler(move || {
         quit_flag.store(true, Ordering::Release);
-        QUIT_WAKE.notify_one();
+        LOOP_WAKE.notify_one();
     }) {
         warn!(%err, "failed to install termination handler; terminal restore relies on TerminalGuard::Drop and the panic hook");
     }
@@ -463,9 +463,9 @@ fn host_draws_kitty_graphics(host_kitty_graphics: Option<bool>) -> bool {
     host_kitty_graphics != Some(false)
 }
 
-/// Wakes the main loop when a termination signal set its quit flag. The signal handler belongs
-/// to the whole process, and so does this.
-static QUIT_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// Wakes the main loop for what other threads leave behind without an event: the quit flag of
+/// a termination signal, and the error of an endpoint writer.
+static LOOP_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// The main client event loop.
 ///
@@ -894,6 +894,13 @@ async fn run_client_loop(
                 &supervisor_tx,
             );
         }
+        #[cfg(unix)]
+        let awaits_graphics_response = state
+            .direct_graphics_response
+            .lock()
+            .is_ok_and(|matcher| matcher.waits());
+        #[cfg(windows)]
+        let awaits_graphics_response = false;
         // Remote machines reconnect and fail over on this timer, so they keep the short one.
         let quiet = !federated
             && !write_stream.has_failure()
@@ -902,10 +909,7 @@ async fn run_client_loop(
             && pending_catalog.is_none()
             && endpoint_commands.is_idle()
             && state.detached_process_children.is_empty()
-            && state
-                .direct_graphics_response
-                .lock()
-                .is_ok_and(|matcher| !matcher.waits());
+            && !awaits_graphics_response;
         let timer_delay = state
             .shell
             .as_ref()
@@ -921,7 +925,7 @@ async fn run_client_loop(
             tokio::select! {
                 ev = power_monitor.recv() => ClientLoopEvent::HostPower(ev),
                 _ = tokio::time::sleep_until(timer_deadline.into()) => ClientLoopEvent::Timer,
-                _ = QUIT_WAKE.notified() => ClientLoopEvent::Timer,
+                _ = LOOP_WAKE.notified() => ClientLoopEvent::Timer,
                 ev = stdin_rx.recv(), if stdin_open => match ev {
                     Some(event) => event,
                     None => {
@@ -941,7 +945,7 @@ async fn run_client_loop(
                 biased;
                 ev = power_monitor.recv() => ClientLoopEvent::HostPower(ev),
                 _ = tokio::time::sleep_until(timer_deadline.into()) => ClientLoopEvent::Timer,
-                _ = QUIT_WAKE.notified() => ClientLoopEvent::Timer,
+                _ = LOOP_WAKE.notified() => ClientLoopEvent::Timer,
                 ev = supervisor_rx.recv() => ev.map(ClientLoopEvent::EndpointSupervisor).unwrap_or(ClientLoopEvent::Timer),
                 ev = event_rx.recv() => ev.unwrap_or(ClientLoopEvent::Timer),
             }
