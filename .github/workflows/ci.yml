@@ -4,8 +4,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
   push:
-    # feat/v1.0.0 has no pull request until it is complete.
-    branches: [master, windows, feat/v1.0.0]
+    branches: [master, windows]
 
 permissions:
   contents: read
