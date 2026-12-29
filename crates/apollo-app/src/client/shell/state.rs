@@ -2194,8 +2194,18 @@ impl ClientShellState {
         false
     }
 
-    pub(crate) fn timer_delay(&self, now: std::time::Instant) -> std::time::Duration {
-        let default = std::time::Duration::from_millis(100);
+    /// How long the client may sleep. `quiet` says that nothing outside the shell waits
+    /// for the timer either; then an idle client wakes less often.
+    pub(crate) fn timer_delay(
+        &self,
+        now: std::time::Instant,
+        quiet: bool,
+    ) -> std::time::Duration {
+        let default = std::time::Duration::from_millis(if quiet && self.awaits_no_timer() {
+            500
+        } else {
+            100
+        });
         self.selection_autoscroll_deadline
             .into_iter()
             .chain(self.selection_repaint_deadline)
@@ -2204,6 +2214,32 @@ impl ClientShellState {
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)
+    }
+
+    /// Whether no timed state is left, apart from the clock and the tree's ages, whose
+    /// deadlines `timer_delay` keeps. Anything open or in flight counts as timed.
+    fn awaits_no_timer(&self) -> bool {
+        self.overlay.is_none()
+            && self.mode == ClientShellMode::Terminal
+            && self.chrome_drag.is_none()
+            && self.selection.is_none()
+            && self.selection_autoscroll.is_none()
+            && self.selection_highlight_clear_deadline.is_none()
+            && self.copy_mode.is_none()
+            && self.copy_feedback_deadline.is_none()
+            && !self.popup_pending
+            && self.popup_pending_deadline.is_none()
+            && self.pending_requests.is_empty()
+            && self.pending_notifications.is_empty()
+            && self.queued_notifications.is_empty()
+            && self.visible_notification.is_none()
+            && self.visible_endpoint_notice.is_none()
+            && self.endpoint_error_deadline.is_none()
+            && self.pending_workspace_highlight.is_none()
+            && self.launch_workspace.is_none()
+            && self.tree.pending_pin.is_none()
+            // The clock is first read by the timer.
+            && (self.pill_clock_deadline.is_some() || !self.config.pills.has_datetime())
     }
 
     /// Whether the active endpoint's panes run on this machine: Local, and

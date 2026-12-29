@@ -1264,9 +1264,9 @@ impl ClientShellState {
                         ..
                     }) = self.chrome_drag.as_mut()
                     {
+                        outcome.repaint |= *current != insert_index;
                         *current = insert_index;
                     }
-                    outcome.repaint = true;
                     return;
                 }
                 Some(ClientChromeDrag::Workspace { .. }) => {
@@ -1275,9 +1275,9 @@ impl ClientShellState {
                         target: current, ..
                     }) = self.chrome_drag.as_mut()
                     {
+                        outcome.repaint |= *current != target;
                         *current = target;
                     }
-                    outcome.repaint = true;
                     return;
                 }
                 None => {}
@@ -1471,8 +1471,8 @@ impl ClientShellState {
                     if let (Some((_, index)), Some(ClientShellOverlay::GlobalMenu(menu))) =
                         (row_hit, self.overlay.as_mut())
                     {
+                        outcome.repaint |= menu.highlighted != index;
                         menu.highlighted = index;
-                        outcome.repaint = true;
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
@@ -1502,8 +1502,8 @@ impl ClientShellState {
                     if let (Some((_, index)), Some(ClientShellOverlay::ContextMenu(menu))) =
                         (row_hit, self.overlay.as_mut())
                     {
+                        outcome.repaint |= menu.highlighted != index;
                         menu.highlighted = index;
-                        outcome.repaint = true;
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {

@@ -70,6 +70,13 @@ pub(super) struct EndpointCommands {
 }
 
 impl EndpointCommands {
+    /// Whether no request waits to be sent or answered, so none can time out.
+    pub(super) fn is_idle(&self) -> bool {
+        self.lanes
+            .values()
+            .all(|lane| lane.queued.is_empty() && lane.in_flight.is_none())
+    }
+
     pub(super) fn enqueue(
         &mut self,
         endpoint_id: ClientEndpointId,
