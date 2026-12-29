@@ -14,10 +14,10 @@ mod worker;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use ratatui::layout::Rect;
-use unicode_width::UnicodeWidthStr;
 
 pub(crate) use cache::{Lookup, PathCache};
 use scan::{never_stat, scan_row, LinkSpan, SpanKind};
@@ -59,7 +59,7 @@ struct RowLink {
 }
 
 /// Whether a row's text may continue across the pane's side edges.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RowContext {
     /// The row above ends in a non-blank cell at the right edge.
     from_above: bool,
@@ -70,7 +70,7 @@ struct RowContext {
 /// A path span with its existence answer, in cell offsets. A candidate
 /// that was not looked up (over the caps, or unresolvable) stays `Pending`,
 /// so it never links and still blocks shorter overlapping candidates.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct PathCandidate {
     start: usize,
     end: usize,
@@ -80,15 +80,33 @@ struct PathCandidate {
     uri: Option<String>,
 }
 
-/// A visible row with path candidates, kept so a worker answer can tell
-/// whether it changes what that row links.
-struct RowRecord {
-    /// `(pane inner x, row y)`.
-    key: (u16, u16),
+/// What one pane row links, and everything that decided it. Kept for the rows of
+/// the last frame: a worker answer updates it, and output that scrolls shows the
+/// same row again one line higher, where it need not be worked out again.
+#[derive(Debug, Clone)]
+struct RowScan {
+    text: String,
+    /// The cell of each char of `text`; `None` while every cell holds one char.
+    char_cells: Option<Vec<usize>>,
+    width: usize,
+    context: RowContext,
     urls: Vec<RowLink>,
     candidates: Vec<PathCandidate>,
     links: Vec<RowLink>,
+    /// How long the path answers hold; `None` while one is missing.
+    fresh: Option<Fresh>,
 }
+
+#[derive(Debug, Clone, Copy)]
+struct Fresh {
+    /// The first answer to expire; `None` for a row without path candidates.
+    until: Option<Instant>,
+    /// `PathCache::evictions` when the answers were read.
+    evictions: u64,
+}
+
+/// The scans of one pane's rows, from its first row down.
+type PaneRows = Vec<Option<Arc<RowScan>>>;
 
 /// Per-frame lookup bounds.
 struct Budget {
@@ -97,6 +115,11 @@ struct Budget {
     pane_new: usize,
     /// An admitted path could not be queued (queue full or no sends left).
     deferred: bool,
+    /// Reused rows of this pane whose paths are not in `seen` yet, and how many they may
+    /// add. Hashing a path is most of the cost of a row, so it waits until these rows
+    /// could reach a cap, or until another pane starts.
+    reused: Vec<Arc<RowScan>>,
+    uncounted: usize,
 }
 
 impl Budget {
@@ -106,11 +129,33 @@ impl Budget {
             seen: HashSet::new(),
             pane_new: 0,
             deferred: false,
+            reused: Vec::new(),
+            uncounted: 0,
         }
     }
 
     fn start_pane(&mut self) {
+        self.count_reused();
         self.pane_new = 0;
+    }
+
+    /// Whether `paths` more paths fit both caps, even if none was seen before.
+    fn surely_fits(&self, paths: usize) -> bool {
+        self.pane_new + self.uncounted + paths <= PANE_PATH_CAP
+            && self.seen.len() + self.uncounted + paths <= FRAME_PATH_CAP
+    }
+
+    /// Counts the reused rows' distinct paths.
+    fn count_reused(&mut self) {
+        for scan in std::mem::take(&mut self.reused) {
+            for path in scan.candidates.iter().filter_map(|c| c.path.as_ref()) {
+                if !self.seen.contains(path) {
+                    self.seen.insert(path.clone());
+                    self.pane_new += 1;
+                }
+            }
+        }
+        self.uncounted = 0;
     }
 
     /// Whether `path` may be looked up: already counted this frame, or
@@ -119,11 +164,34 @@ impl Budget {
         if self.seen.contains(path) {
             return true;
         }
-        if self.pane_new >= PANE_PATH_CAP || self.seen.len() >= FRAME_PATH_CAP {
-            return false;
+        if !self.surely_fits(1) {
+            self.count_reused();
+            if self.seen.contains(path) {
+                return true;
+            }
+            if !self.surely_fits(1) {
+                return false;
+            }
         }
         self.seen.insert(path.to_path_buf());
         self.pane_new += 1;
+        true
+    }
+
+    /// Whether every path of `scan` surely fits the caps. Near a cap the row is looked up
+    /// again instead, which admits its paths one by one in their own order.
+    fn admit_reused(&mut self, scan: &Arc<RowScan>) -> bool {
+        let paths = scan.candidates.len();
+        if !self.surely_fits(paths) {
+            self.count_reused();
+            if !self.surely_fits(paths) {
+                return false;
+            }
+        }
+        if paths > 0 {
+            self.reused.push(scan.clone());
+            self.uncounted += paths;
+        }
         true
     }
 }
@@ -158,12 +226,17 @@ fn select_links(out: &mut Vec<RowLink>, candidates: &mut [PathCandidate]) {
 }
 
 /// Cell offsets `start..end` covering chars `from..to` of a row.
-fn cell_bounds(cells: &[CellData], char_cells: &[usize], from: usize, to: usize) -> (usize, usize) {
+fn cell_bounds(
+    cells: &[&CellData],
+    char_cells: &[usize],
+    from: usize,
+    to: usize,
+) -> (usize, usize) {
     let start = char_cells[from];
     let last = char_cells[to - 1];
     (
         start,
-        (last + cells[last].symbol.width().max(1)).min(cells.len()),
+        (last + cells[last].symbol_width().max(1)).min(cells.len()),
     )
 }
 
@@ -180,7 +253,7 @@ fn row_context<'a>(
     let right = area.right().saturating_sub(1);
     // A wide char ending the row above leaves its spacer in the last cell.
     let wide_end =
-        |y: u16| right > area.x && cell(right - 1, y).is_some_and(|cell| cell.symbol.width() > 1);
+        |y: u16| right > area.x && cell(right - 1, y).is_some_and(|cell| cell.symbol_width() > 1);
     RowContext {
         from_above: y > area.top() && (!blank(cell(right, y - 1)) || wide_end(y - 1)),
         into_below: y + 1 >= area.bottom() || !blank(cell(area.x, y + 1)),
@@ -194,14 +267,17 @@ pub(crate) struct HostLinker {
     memo: HashMap<String, Vec<LinkSpan>>,
     text: String,
     char_cells: Vec<usize>,
-    links: Vec<RowLink>,
-    previous_links: Vec<RowLink>,
-    candidates: Vec<PathCandidate>,
-    /// Rows of the last presented frame that have path candidates.
-    rows: Vec<RowRecord>,
+    /// The panes of the last presented frame, and the scans of their rows.
+    panes: Vec<LinkPane>,
+    rows: Vec<PaneRows>,
     /// The last frame left admitted paths unqueued; the next answers must
     /// bring a frame so they get queued (an idle screen sends no frame).
     deferred: bool,
+    #[cfg(test)]
+    scans: usize,
+    /// Work every row out again, as the reference that reuse is compared with.
+    #[cfg(test)]
+    without_reuse: bool,
 }
 
 impl HostLinker {
@@ -243,11 +319,13 @@ impl HostLinker {
             memo: HashMap::new(),
             text: String::new(),
             char_cells: Vec::new(),
-            links: Vec::new(),
-            previous_links: Vec::new(),
-            candidates: Vec::new(),
+            panes: Vec::new(),
             rows: Vec::new(),
             deferred: false,
+            #[cfg(test)]
+            scans: 0,
+            #[cfg(test)]
+            without_reuse: false,
         }
     }
 
@@ -271,8 +349,12 @@ impl HostLinker {
         if self.mode == LinkDetectConfig::Off || rows.is_empty() {
             return false;
         }
+        if self.panes != panes {
+            // Every row may link elsewhere now, and a patch cannot repaint them all.
+            return true;
+        }
         let width = usize::from(last.width);
-        let mut patched: Vec<(u16, Vec<CellData>)> = Vec::new();
+        let mut patched: Vec<(u16, Vec<&CellData>)> = Vec::new();
         for row in rows {
             let start = usize::from(row.y) * width;
             let Some(old) = last.cells.get(start..start + width) else {
@@ -281,7 +363,7 @@ impl HostLinker {
             let index = match patched.iter().position(|(y, _)| *y == row.y) {
                 Some(index) => index,
                 None => {
-                    patched.push((row.y, old.to_vec()));
+                    patched.push((row.y, old.iter().collect()));
                     patched.len() - 1
                 }
             };
@@ -290,12 +372,18 @@ impl HostLinker {
                 let Some(target) = line.get_mut(usize::from(row.x) + offset) else {
                     return true;
                 };
-                target.clone_from(cell);
+                *target = cell;
             }
         }
+        // Sorted for the lookups below; a patch can touch every row of a pane.
+        patched.sort_unstable_by_key(|(y, _)| *y);
+        let patched_row = |y: u16| {
+            let index = patched.binary_search_by_key(&y, |(row, _)| *row).ok()?;
+            Some(&patched[index].1)
+        };
         let old_cell = |x: u16, y: u16| last.cells.get(usize::from(y) * width + usize::from(x));
-        let new_cell = |x: u16, y: u16| match patched.iter().find(|(row, _)| *row == y) {
-            Some((_, line)) => line.get(usize::from(x)),
+        let new_cell = |x: u16, y: u16| match patched_row(y) {
+            Some(line) => line.get(usize::from(x)).copied(),
             None => old_cell(x, y),
         };
         let mut affected: Vec<u16> = patched
@@ -306,13 +394,13 @@ impl HostLinker {
         affected.dedup();
         let bounds = Rect::new(0, 0, last.width, last.height);
         let mut budget = Budget::new();
-        let mut old_links = std::mem::take(&mut self.previous_links);
-        let mut new_links = std::mem::take(&mut self.links);
-        let mut staged: Vec<((u16, u16), Option<RowRecord>)> = Vec::new();
+        let mut staged: Vec<(usize, usize, Arc<RowScan>)> = Vec::new();
+        let mut old_cells: Vec<&CellData> = Vec::new();
         let mut changed = false;
-        'panes: for pane in panes {
+        'panes: for (index, pane) in panes.iter().enumerate() {
             budget.start_pane();
             let area = pane.inner.intersection(bounds);
+            let known = self.rows.get(index).cloned().unwrap_or_default();
             for &y in affected
                 .iter()
                 .filter(|&&y| y >= area.top() && y < area.bottom())
@@ -320,55 +408,45 @@ impl HostLinker {
                 let start = usize::from(area.x);
                 let end = start + usize::from(area.width);
                 let old_row = usize::from(y) * width;
-                let old_cells = &last.cells[old_row + start..old_row + end];
-                let new_cells = match patched.iter().find(|(row, _)| *row == y) {
-                    Some((_, line)) => &line[start..end],
-                    None => old_cells,
-                };
-                old_links.clear();
-                new_links.clear();
+                let row = usize::from(y - area.top());
+                old_cells.clear();
+                old_cells.extend(&last.cells[old_row + start..old_row + end]);
                 let old_context = row_context(area, y, old_cell);
-                self.row_links(
-                    old_cells,
-                    pane,
-                    old_context,
-                    now,
-                    &mut budget,
-                    &mut old_links,
-                );
+                self.read_row(&old_cells);
+                // What the screen shows now was decided by this very scan.
+                let shown = known
+                    .get(row)
+                    .and_then(Option::as_ref)
+                    .filter(|scan| self.same_row(scan, old_cells.len(), old_context))
+                    .cloned();
+                let old = shown
+                    .unwrap_or_else(|| self.scan(&old_cells, pane, old_context, now, &mut budget));
                 let new_context = row_context(area, y, new_cell);
-                let urls = self.row_links(
-                    new_cells,
-                    pane,
-                    new_context,
-                    now,
-                    &mut budget,
-                    &mut new_links,
-                );
-                if old_links != new_links {
+                let new_cells = match patched_row(y) {
+                    Some(line) => {
+                        self.read_row(&line[start..end]);
+                        &line[start..end]
+                    }
+                    None => &old_cells,
+                };
+                let new = self
+                    .reusable(&known, row, new_cells.len(), new_context, now)
+                    .filter(|scan| budget.admit_reused(scan))
+                    .unwrap_or_else(|| self.scan(new_cells, pane, new_context, now, &mut budget));
+                if old.links != new.links {
                     changed = true;
                     break 'panes;
                 }
-                let key = (area.x, y);
-                let record = (!self.candidates.is_empty()).then(|| RowRecord {
-                    key,
-                    urls: new_links[..urls].to_vec(),
-                    candidates: self.candidates.clone(),
-                    links: new_links.clone(),
-                });
-                staged.push((key, record));
+                staged.push((index, row, new));
             }
         }
-        old_links.clear();
-        new_links.clear();
-        self.previous_links = old_links;
-        self.links = new_links;
         self.deferred |= budget.deferred;
         if !changed {
-            // The patch path presents these rows: keep their records current.
-            for (key, record) in staged {
-                self.rows.retain(|row| row.key != key);
-                self.rows.extend(record);
+            // The patch path presents these rows: keep their scans current.
+            for (pane, row, scan) in staged {
+                if let Some(kept) = self.rows.get_mut(pane).and_then(|rows| rows.get_mut(row)) {
+                    *kept = Some(scan);
+                }
             }
         }
         changed
@@ -390,8 +468,8 @@ impl HostLinker {
             return false;
         }
         let mut changed = false;
-        for row in &mut self.rows {
-            if !row.candidates.iter().any(|candidate| {
+        for scan in self.rows.iter_mut().flatten().flatten() {
+            if !scan.candidates.iter().any(|candidate| {
                 candidate
                     .path
                     .as_ref()
@@ -399,7 +477,10 @@ impl HostLinker {
             }) {
                 continue;
             }
-            for candidate in &mut row.candidates {
+            let scan = Arc::make_mut(scan);
+            // The answers now have other ages; the next look works them out.
+            scan.fresh = None;
+            for candidate in &mut scan.candidates {
                 if let (true, Some(path)) = (candidate.admitted, candidate.path.as_ref()) {
                     candidate.lookup = cache.peek(path);
                     candidate.uri = (candidate.lookup == Lookup::Exists(true))
@@ -407,10 +488,10 @@ impl HostLinker {
                         .flatten();
                 }
             }
-            let mut links = row.urls.clone();
-            select_links(&mut links, &mut row.candidates);
-            if links != row.links {
-                row.links = links;
+            let mut links = scan.urls.clone();
+            select_links(&mut links, &mut scan.candidates);
+            if links != scan.links {
+                scan.links = links;
                 changed = true;
             }
         }
@@ -433,14 +514,18 @@ impl HostLinker {
         let bounds = Rect::new(0, 0, frame.width, frame.height);
         let width = usize::from(frame.width);
         let mut budget = Budget::new();
-        let mut links = std::mem::take(&mut self.links);
-        self.rows.clear();
-        for pane in panes {
+        let known = std::mem::take(&mut self.rows);
+        let known = if self.panes == panes {
+            known
+        } else {
+            self.panes = panes.to_vec();
+            Vec::new()
+        };
+        for (index, pane) in panes.iter().enumerate() {
             budget.start_pane();
             let area = pane.inner.intersection(bounds);
-            if area.is_empty() {
-                continue;
-            }
+            let known = known.get(index).map(Vec::as_slice).unwrap_or_default();
+            let mut rows: PaneRows = vec![None; usize::from(area.height)];
             for y in (area.top()..area.bottom()).rev() {
                 let row_start = usize::from(y) * width + usize::from(area.x);
                 let Some(cells) = frame
@@ -452,17 +537,14 @@ impl HostLinker {
                 let context = row_context(area, y, |x, y| {
                     frame.cells.get(usize::from(y) * width + usize::from(x))
                 });
-                links.clear();
-                let urls = self.row_links(cells, pane, context, now, &mut budget, &mut links);
-                if !self.candidates.is_empty() {
-                    self.rows.push(RowRecord {
-                        key: (area.x, y),
-                        urls: links[..urls].to_vec(),
-                        candidates: self.candidates.clone(),
-                        links: links.clone(),
-                    });
-                }
-                for link in links.drain(..) {
+                let cells: Vec<&CellData> = cells.iter().collect();
+                self.read_row(&cells);
+                let row = usize::from(y - area.top());
+                let scan = self
+                    .reusable(known, row, cells.len(), context, now)
+                    .filter(|scan| budget.admit_reused(scan))
+                    .unwrap_or_else(|| self.scan(&cells, pane, context, now, &mut budget));
+                for link in &scan.links {
                     let cells = &mut frame.cells[row_start + link.start..row_start + link.end];
                     let x = area.x + link.start as u16;
                     // One cell of margin: a span ending at an overlay edge may
@@ -478,7 +560,7 @@ impl HostLinker {
                     let index = match frame.hyperlinks.iter().position(|uri| *uri == link.uri) {
                         Some(index) => index,
                         None => {
-                            frame.hyperlinks.push(link.uri);
+                            frame.hyperlinks.push(link.uri.clone());
                             frame.hyperlinks.len() - 1
                         }
                     } as u32;
@@ -486,42 +568,20 @@ impl HostLinker {
                         cell.hyperlink = Some(index);
                     }
                 }
+                rows[row] = Some(scan);
             }
+            self.rows.push(rows);
         }
-        self.links = links;
         self.deferred = budget.deferred;
     }
 
-    /// Links detected on one pane row of `cells` (the row's inner slice) go
-    /// to `out`, URLs first; returns how many are URLs. Path candidates are
-    /// left in `self.candidates`. A span whose text as printed (before
-    /// punctuation is trimmed) touches a pane edge where the text may wrap is
-    /// skipped: the real target may be longer.
-    fn row_links(
-        &mut self,
-        cells: &[CellData],
-        pane: &LinkPane,
-        context: RowContext,
-        now: Instant,
-        budget: &mut Budget,
-        out: &mut Vec<RowLink>,
-    ) -> usize {
-        let Self {
-            mode,
-            home,
-            cache,
-            memo,
-            text,
-            char_cells,
-            candidates,
-            ..
-        } = self;
-        candidates.clear();
-        text.clear();
-        char_cells.clear();
-        // A wide char's spacer cells add no chars. Pane frames mark them with
-        // an empty symbol and ratatui round trips with a blank, so skip by the
-        // wide char's display width, as the encoder does.
+    /// Reads the text of a row into `self.text`, and which cell each char is in.
+    /// A wide char's spacer cells add no chars. Pane frames mark them with an empty
+    /// symbol and ratatui round trips with a blank, so skip by the wide char's
+    /// display width, as the encoder does.
+    fn read_row(&mut self, cells: &[&CellData]) {
+        self.text.clear();
+        self.char_cells.clear();
         let mut spacers = 0usize;
         for (offset, cell) in cells.iter().enumerate() {
             if spacers > 0 {
@@ -529,25 +589,93 @@ impl HostLinker {
                 continue;
             }
             for ch in cell.symbol.chars() {
-                text.push(ch);
-                char_cells.push(offset);
+                self.text.push(ch);
+                self.char_cells.push(offset);
             }
-            spacers = cell.symbol.width().saturating_sub(1);
+            spacers = cell.symbol_width().saturating_sub(1);
         }
-        if text.bytes().all(|byte| byte == b' ')
-            || (*mode == LinkDetectConfig::Urls && !text.contains("://"))
+    }
+
+    /// Whether `scan` is of a row like the one just read, cell for cell.
+    fn same_row(&self, scan: &RowScan, width: usize, context: RowContext) -> bool {
+        scan.context == context
+            && scan.width == width
+            && scan.text == self.text
+            && match &scan.char_cells {
+                Some(char_cells) => *char_cells == self.char_cells,
+                None => one_char_per_cell(&self.char_cells),
+            }
+    }
+
+    /// A scan of the row just read whose path answers still hold: from the same
+    /// place, from one line lower (where scrolling took it from), or from elsewhere
+    /// in the pane.
+    fn reusable(
+        &self,
+        known: &[Option<Arc<RowScan>>],
+        row: usize,
+        width: usize,
+        context: RowContext,
+        now: Instant,
+    ) -> Option<Arc<RowScan>> {
+        #[cfg(test)]
+        if self.without_reuse {
+            return None;
+        }
+        let evictions = self.cache.as_ref().map_or(0, PathCache::evictions);
+        let near = known.iter().skip(row).take(2);
+        near.chain(known)
+            .flatten()
+            .find(|scan| {
+                scan.fresh.is_some_and(|fresh| {
+                    fresh
+                        .until
+                        .is_none_or(|until| now < until && fresh.evictions == evictions)
+                }) && self.same_row(scan, width, context)
+            })
+            .cloned()
+    }
+
+    /// Works out the links of the row just read, whose cells are `cells` (the row's
+    /// inner slice). A span whose text as printed (before punctuation is trimmed)
+    /// touches a pane edge where the text may wrap is skipped: the real target may
+    /// be longer.
+    fn scan(
+        &mut self,
+        cells: &[&CellData],
+        pane: &LinkPane,
+        context: RowContext,
+        now: Instant,
+        budget: &mut Budget,
+    ) -> Arc<RowScan> {
+        #[cfg(test)]
         {
-            return 0;
+            self.scans += 1;
         }
-        if !memo.contains_key(text.as_str()) {
+        let Self {
+            mode,
+            home,
+            cache,
+            memo,
+            text,
+            char_cells,
+            ..
+        } = self;
+        let mut urls = Vec::new();
+        let mut candidates: Vec<PathCandidate> = Vec::new();
+        let plain = text.bytes().all(|byte| byte == b' ')
+            || (*mode == LinkDetectConfig::Urls && !text.contains("://"));
+        if !plain && !memo.contains_key(text.as_str()) {
             if memo.len() >= MEMO_CAP {
                 memo.clear();
             }
             memo.insert(text.clone(), scan_row(text, *mode));
         }
-        let Some(spans) = memo.get(text.as_str()) else {
-            return 0;
-        };
+        let spans = memo
+            .get(text.as_str())
+            .filter(|_| !plain)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         for span in spans {
             let (start, end) = cell_bounds(cells, char_cells, span.start, span.end);
             let (raw_start, raw_end) = cell_bounds(cells, char_cells, span.raw_start, span.raw_end);
@@ -558,7 +686,7 @@ impl HostLinker {
                 continue;
             }
             match &span.kind {
-                SpanKind::Url(url) => out.push(RowLink {
+                SpanKind::Url(url) => urls.push(RowLink {
                     start,
                     end,
                     uri: url.clone(),
@@ -592,10 +720,44 @@ impl HostLinker {
                 }
             }
         }
-        let urls = out.len();
-        select_links(out, candidates);
-        urls
+        let fresh = match cache.as_ref().filter(|_| !candidates.is_empty()) {
+            None => Some(Fresh {
+                until: None,
+                evictions: 0,
+            }),
+            // A name that is no path at all has no answer to wait for.
+            Some(cache) => candidates
+                .iter()
+                .filter_map(|candidate| Some((candidate, candidate.path.as_deref()?)))
+                .try_fold(None, |until: Option<Instant>, (candidate, path)| {
+                    let expires = cache.answer_expires(path).filter(|_| candidate.admitted)?;
+                    Some(Some(until.map_or(expires, |until| until.min(expires))))
+                })
+                .map(|until| Fresh {
+                    until,
+                    evictions: cache.evictions(),
+                }),
+        };
+        let mut links = urls.clone();
+        select_links(&mut links, &mut candidates);
+        Arc::new(RowScan {
+            text: text.clone(),
+            char_cells: (!one_char_per_cell(char_cells)).then(|| char_cells.clone()),
+            width: cells.len(),
+            context,
+            urls,
+            candidates,
+            links,
+            fresh,
+        })
     }
+}
+
+fn one_char_per_cell(char_cells: &[usize]) -> bool {
+    char_cells
+        .iter()
+        .enumerate()
+        .all(|(char, cell)| char == *cell)
 }
 
 /// Clears every hyperlink inside `covered`, so a pane link under an overlay
@@ -710,6 +872,7 @@ mod tests {
     use crate::protocol::FrameData;
     use ratatui::buffer::Buffer;
     use std::sync::mpsc::{sync_channel, Receiver};
+    use unicode_width::UnicodeWidthStr;
 
     /// Rows padded with blanks past the text, so no span touches the right
     /// edge (where it might wrap) unless a test asks for that.
@@ -1270,5 +1433,341 @@ mod tests {
             assert_eq!(link_at(&f, x, 0), Some("https://a.example/x"), "x={x}");
         }
         assert_eq!(link_at(&f, 24, 0), None);
+    }
+
+    /// `rows` as one patch that turns `last` into `next` (both one pane wide).
+    fn patch(last: &FrameData, next: &FrameData) -> Vec<PaneSurfacePatchRow> {
+        let width = usize::from(last.width);
+        (0..last.height)
+            .filter_map(|y| {
+                let row = usize::from(y) * width..(usize::from(y) + 1) * width;
+                let same = last.cells[row.clone()]
+                    .iter()
+                    .zip(&next.cells[row.clone()])
+                    .all(|(old, new)| old.symbol == new.symbol);
+                (!same).then(|| PaneSurfacePatchRow {
+                    x: 0,
+                    y,
+                    cells: next.cells[row].to_vec(),
+                })
+            })
+            .collect()
+    }
+
+    /// Answers every queued path: names with `yes` exist.
+    fn answer(linker: &mut HostLinker, rx: &Receiver<PathBuf>, now: Instant) -> bool {
+        let answers: Vec<_> = rx
+            .try_iter()
+            .map(|path| {
+                // A name with the words around it is no file.
+                let name = path.to_string_lossy();
+                let exists = name.contains("yes") && !name.contains("see ");
+                (path, exists)
+            })
+            .collect();
+        linker.absorb(answers, now)
+    }
+
+    #[test]
+    fn scrolled_rows_are_not_worked_out_again() {
+        let lines: Vec<String> = (0..60)
+            .map(|line| format!("line {line} wrote src/yes{line}.rs today"))
+            .collect();
+        let shown = |from: usize| {
+            let rows: Vec<&str> = lines[from..from + 40].iter().map(String::as_str).collect();
+            let rows: Vec<String> = rows.iter().map(|row| format!("{row:<60}")).collect();
+            frame_exact(&rows.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        let (mut linker, rx) = linker(LinkDetectConfig::UrlsAndPaths);
+        let now = Instant::now();
+        let mut last = shown(0);
+        let panes = [pane(&last, true)];
+        linker.apply(&mut last, &panes, &[], now);
+        answer(&mut linker, &rx, now);
+        let mut last = shown(0);
+        linker.apply(&mut last, &panes, &[], now);
+
+        for step in 1..=10 {
+            let next = shown(step);
+            let before = linker.scans;
+            linker.patch_needs_compose(&last, &patch(&last, &next), &panes, now);
+            last = next;
+            linker.apply(&mut last, &panes, &[], now);
+            answer(&mut linker, &rx, now);
+            assert!(
+                linker.scans - before <= 4,
+                "step {step} worked out {} rows",
+                linker.scans - before
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_is_checked_again_when_its_answers_expire() {
+        let (mut linker, rx) = linker(LinkDetectConfig::UrlsAndPaths);
+        let start = Instant::now();
+        let base = frame(&["see src/yes.rs here", "plain"]);
+        let panes = [pane(&base, true)];
+        linker.apply(&mut base.clone(), &panes, &[], start);
+        answer(&mut linker, &rx, start);
+        // Read late in the answer's life: the row must not get a life of its own.
+        let late = start + cache::TTL - std::time::Duration::from_millis(1);
+        linker.apply(&mut base.clone(), &panes, &[], late);
+        assert!(rx.try_recv().is_err());
+        linker.apply(&mut base.clone(), &panes, &[], start + cache::TTL);
+        assert!(
+            rx.try_recv().is_ok(),
+            "an expired answer is asked for again"
+        );
+    }
+
+    #[test]
+    fn the_same_text_in_other_cells_is_another_row() {
+        let (mut linker, _rx) = linker(LinkDetectConfig::UrlsAndPaths);
+        let now = Instant::now();
+        let mut first = frame(&["https://a.example ok", "x"]);
+        let panes = [pane(&first, true)];
+        let mut moved = first.clone();
+        // An empty cell adds no text but moves the link one cell to the right.
+        moved.cells.insert(0, moved.cells[0].clone());
+        moved.cells[0].symbol.clear();
+        moved.cells.remove(usize::from(moved.width));
+        linker.apply(&mut first, &panes, &[], now);
+        assert!(linker.patch_needs_compose(&first, &patch(&first, &moved), &panes, now));
+        linker.apply(&mut moved, &panes, &[], now);
+        assert_eq!(link_at(&moved, 0, 0), None);
+        assert_eq!(link_at(&moved, 17, 0), Some("https://a.example"));
+    }
+
+    #[test]
+    fn stacked_panes_keep_their_own_links() {
+        let (mut linker, rx) = linker(LinkDetectConfig::UrlsAndPaths);
+        let now = Instant::now();
+        let base = frame(&["see src/yes.rs here", "", "see src/yes.rs here", ""]);
+        let at = |y: u16, cwd: &str, local: bool| LinkPane {
+            inner: Rect::new(0, y, base.width, 2),
+            cwd: Some(PathBuf::from(cwd)),
+            local,
+        };
+        for (panes, below) in [
+            (
+                [at(0, "/a", true), at(2, "/b", true)],
+                Some("file:///b/src/yes.rs"),
+            ),
+            ([at(0, "/a", true), at(2, "/b", false)], None),
+        ] {
+            for _ in 0..2 {
+                linker.apply(&mut base.clone(), &panes, &[], now);
+                answer(&mut linker, &rx, now);
+            }
+            let mut shown = base.clone();
+            linker.apply(&mut shown, &panes, &[], now);
+            assert_eq!(link_at(&shown, 6, 0), Some("file:///a/src/yes.rs"));
+            assert_eq!(link_at(&shown, 6, 2), below);
+        }
+    }
+
+    #[test]
+    fn a_patch_after_the_panes_changed_draws_the_whole_frame() {
+        let (mut linker, _rx) = linker(LinkDetectConfig::UrlsAndPaths);
+        let now = Instant::now();
+        let mut last = frame(&["see src/yes.rs here", "plain"]);
+        let mut panes = [pane(&last, true)];
+        linker.apply(&mut last, &panes, &[], now);
+        let next = frame(&["see src/yes.rs here", "other"]);
+        assert!(!linker.patch_needs_compose(&last, &patch(&last, &next), &panes, now));
+        panes[0].cwd = Some(PathBuf::from("/elsewhere"));
+        assert!(linker.patch_needs_compose(&last, &patch(&last, &next), &panes, now));
+        linker.apply(&mut last, &panes, &[], now);
+        assert!(!linker.patch_needs_compose(&last, &patch(&last, &next), &panes, now));
+    }
+
+    /// Past the caps, which rows link depends on the order paths are counted in, and a path
+    /// that two rows or panes show counts once. Reused rows must count the same.
+    #[test]
+    fn reused_rows_count_against_the_lookup_caps() {
+        // 15 names and the whole row are 16 candidates, so 32 rows fill a pane's cap.
+        const ROW_PATHS: usize = 16;
+        const { assert!(PANE_PATH_CAP == 32 * ROW_PATHS) };
+        let row = |number: usize| -> String {
+            let names: Vec<String> = (0..15)
+                .map(|name| format!("yes{number}_{name}.c"))
+                .collect();
+            format!("{:<220}", names.join(" "))
+        };
+        // The height of each pane, then the first row it shows at each step.
+        let one_pane = (vec![90], vec![vec![0], vec![1], vec![4]]);
+        // The first pane keeps its rows and stays below its cap, while the second turns to
+        // the same rows and 36 more: only those count, and 32 of them fit.
+        let shared = (vec![30, 66], vec![vec![0, 200], vec![0, 0], vec![0, 1]]);
+        // Each pane fills its own cap, and together they pass the frame's.
+        let frame_cap = (
+            vec![32; 5],
+            vec![vec![0, 50, 100, 150, 200], vec![1, 50, 100, 150, 201]],
+        );
+        const { assert!(5 * PANE_PATH_CAP > FRAME_PATH_CAP) };
+        for (heights, steps) in [one_pane, shared, frame_cap] {
+            let (mut fast, fast_rx) = linker(LinkDetectConfig::UrlsAndPaths);
+            let (mut slow, slow_rx) = linker(LinkDetectConfig::UrlsAndPaths);
+            slow.without_reuse = true;
+            let now = Instant::now();
+            for starts in steps {
+                let mut rows = Vec::new();
+                let mut panes = Vec::new();
+                for (&height, &start) in heights.iter().zip(&starts) {
+                    panes.push(LinkPane {
+                        inner: Rect::new(0, rows.len() as u16, 220, height),
+                        cwd: Some("/repo".into()),
+                        local: true,
+                    });
+                    rows.extend((start..start + usize::from(height)).map(row));
+                }
+                let base = frame_exact(&rows.iter().map(String::as_str).collect::<Vec<_>>());
+                let mut plain = 0;
+                // The queue takes 256 paths at a time, so the answers need a few frames.
+                for _ in 0..14 {
+                    let mut frames = [base.clone(), base.clone()];
+                    fast.apply(&mut frames[0], &panes, &[], now);
+                    slow.apply(&mut frames[1], &panes, &[], now);
+                    let linked = |frame: &FrameData| -> Vec<bool> {
+                        let first = |y| link_at(frame, 0, y).is_some();
+                        (0..frame.height).map(first).collect()
+                    };
+                    let shown = linked(&frames[0]);
+                    assert_eq!(shown, linked(&frames[1]), "{heights:?} {starts:?}");
+                    assert_eq!(fast.deferred, slow.deferred);
+                    plain = shown.iter().filter(|linked| !**linked).count();
+                    answer(&mut fast, &fast_rx, now);
+                    answer(&mut slow, &slow_rx, now);
+                }
+                let expected = match heights.len() {
+                    1 => 90 - 32,
+                    2 if starts[1] < 30 => 66 - (30 - starts[1]) - 32,
+                    2 => 66 - 32,
+                    _ => 5 * 32 - FRAME_PATH_CAP / ROW_PATHS,
+                };
+                assert_eq!(plain, expected, "{heights:?} {starts:?}");
+            }
+            assert!(fast.scans < slow.scans);
+        }
+    }
+
+    /// Reusing scans must never be visible: over random output, scrolling, answers and
+    /// time, a linker that works out every row again asks for the same repaints and
+    /// links the same cells.
+    #[test]
+    fn reuse_never_changes_what_is_linked() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move |limit: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % limit as u64) as usize
+        };
+        let words = [
+            "src/yes.rs",
+            "src/no.rs",
+            "yes notes.txt",
+            "https://a.example/x",
+            "plain",
+            "\u{4e2d}\u{6587}/yes.md",
+            "e\u{301}yes.txt",
+            "  ",
+            "~/yes",
+            "modified:   yes.rs",
+            "(https://b.example)",
+            "../yes.c:12:3",
+        ];
+        const WIDTH: usize = 34;
+        const HEIGHT: usize = 9;
+        let mut repaints = [0usize; 2];
+        let mut reused = 0usize;
+        for _ in 0..60 {
+            let (mut fast, fast_rx) = linker(LinkDetectConfig::UrlsAndPaths);
+            let (mut slow, slow_rx) = linker(LinkDetectConfig::UrlsAndPaths);
+            slow.without_reuse = true;
+            let mut now = Instant::now();
+            let mut rows: Vec<String> = vec![String::new(); HEIGHT];
+            let draw = |rows: &[String]| {
+                let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH as u16, HEIGHT as u16));
+                for (y, row) in rows.iter().enumerate() {
+                    buffer.set_stringn(0, y as u16, row, WIDTH, ratatui::style::Style::default());
+                }
+                FrameData::from_ratatui_buffer(&buffer, None)
+            };
+            let split = Rect::new(0, 0, WIDTH as u16, 5);
+            let panes = [
+                LinkPane {
+                    inner: split,
+                    cwd: Some("/a".into()),
+                    local: true,
+                },
+                LinkPane {
+                    inner: Rect::new(0, 5, WIDTH as u16, 4),
+                    cwd: Some("/b".into()),
+                    local: random(2) == 0,
+                },
+            ];
+            let mut shown = [draw(&rows), draw(&rows)];
+            fast.apply(&mut shown[0], &panes, &[], now);
+            slow.apply(&mut shown[1], &panes, &[], now);
+            for _ in 0..60 {
+                let mut line = " ".repeat(random(3));
+                for _ in 0..random(4) {
+                    line += words[random(words.len())];
+                    line += [" ", "  ", ""][random(3)];
+                }
+                match random(4) {
+                    0 => rows[random(HEIGHT)] = line,
+                    _ => {
+                        let (top, bottom) = if random(2) == 0 { (0, 5) } else { (5, 9) };
+                        rows.remove(top);
+                        rows.insert(bottom - 1, line);
+                    }
+                }
+                now += std::time::Duration::from_millis([0, 20, 900, 5000][random(4)]);
+                let next = draw(&rows);
+                let needs = [
+                    fast.patch_needs_compose(&shown[0], &patch(&shown[0], &next), &panes, now),
+                    slow.patch_needs_compose(&shown[1], &patch(&shown[1], &next), &panes, now),
+                ];
+                assert_eq!(needs[0], needs[1], "{rows:?}");
+                repaints[usize::from(needs[0])] += 1;
+                for (shown, linker) in shown.iter_mut().zip([&mut fast, &mut slow]) {
+                    if needs[0] {
+                        *shown = next.clone();
+                        linker.apply(shown, &panes, &[], now);
+                    } else {
+                        // The patch path keeps the links that are on the screen.
+                        for (cell, new) in shown.cells.iter_mut().zip(&next.cells) {
+                            cell.symbol.clone_from(&new.symbol);
+                        }
+                    }
+                }
+                if random(2) == 0 {
+                    let changed = [
+                        answer(&mut fast, &fast_rx, now),
+                        answer(&mut slow, &slow_rx, now),
+                    ];
+                    assert_eq!(changed[0], changed[1], "{rows:?}");
+                    if changed[0] {
+                        for (shown, linker) in shown.iter_mut().zip([&mut fast, &mut slow]) {
+                            *shown = next.clone();
+                            linker.apply(shown, &panes, &[], now);
+                        }
+                    }
+                }
+                let links = |frame: &FrameData| -> Vec<Option<String>> {
+                    let uri =
+                        |cell: &CellData| Some(frame.hyperlinks[cell.hyperlink? as usize].clone());
+                    frame.cells.iter().map(uri).collect()
+                };
+                assert_eq!(links(&shown[0]), links(&shown[1]), "{rows:?}");
+            }
+            assert!(fast.scans < slow.scans);
+            reused += slow.scans - fast.scans;
+        }
+        assert!(repaints.iter().all(|count| *count > 100), "{repaints:?}");
+        assert!(reused > 10_000, "only {reused} scans were saved");
     }
 }

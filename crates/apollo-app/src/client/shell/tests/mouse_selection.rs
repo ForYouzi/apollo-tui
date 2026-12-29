@@ -10,11 +10,76 @@ fn selection_repaint_cadence_keeps_one_deadline_and_flushes_when_input_stops() {
         assert!(!state.request_selection_drag_repaint(now + ms(elapsed)));
         assert_eq!(state.selection_repaint_deadline, Some(now + ms(16)));
     }
-    assert_eq!(state.timer_delay(now + ms(8)), ms(8));
+    assert_eq!(state.timer_delay(now + ms(8), false), ms(8));
     assert!(!state.tick_selection_autoscroll(now + ms(15)).repaint);
     assert!(state.tick_selection_autoscroll(now + ms(16)).repaint);
     assert!(state.selection_repaint_deadline.is_none());
     assert!(!state.tick_selection_autoscroll(now + ms(17)).repaint);
+}
+
+#[test]
+fn only_a_client_that_waits_for_nothing_sleeps_longer() {
+    let now = std::time::Instant::now();
+    let ms = std::time::Duration::from_millis;
+    let idle = || {
+        let mut state =
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+        state.set_snapshot(Box::new(snapshot()));
+        state.set_pane_surface(surface());
+        state.compose(106, 20).expect("composed frame");
+        // Only what the test adds is timed.
+        state.tree.deadline = None;
+        state.pill_clock_deadline = None;
+        state
+    };
+    assert_eq!(idle().timer_delay(now, true), ms(500));
+    assert_eq!(idle().timer_delay(now, false), ms(100));
+    type Wait = fn(&mut ClientShellState, std::time::Instant);
+    let waits: [(&str, Wait); 11] = [
+        ("menu", |state, _| state.toggle_global_menu()),
+        ("prefix", |state, _| state.mode = ClientShellMode::Prefix),
+        ("copied", |state, now| state.copy_feedback_deadline = Some(now)),
+        ("popup", |state, _| state.popup_pending = true),
+        ("popup wait", |state, now| {
+            state.popup_pending_deadline = Some(now)
+        }),
+        ("error", |state, _| state.set_endpoint_error("failed")),
+        ("highlight", |state, now| {
+            state.selection_highlight_clear_deadline = Some(now)
+        }),
+        ("launch", |state, _| state.set_launch_workspace("w1".into())),
+        ("notice", |state, now| {
+            state.visible_endpoint_notice = Some(ClientVisibleEndpointNotice {
+                key: ClientEndpointNoticeKey {
+                    boot_id: String::new(),
+                    kind: ClientEndpointNoticeKind::Timeout,
+                    code: String::new(),
+                },
+                title: String::new(),
+                body: String::new(),
+                deadline: now,
+            })
+        }),
+        ("request", |state, _| {
+            let mut outcome = ClientShellInput::default();
+            state.push_endpoint_method(
+                crate::api::schema::Method::PaneList(Default::default()),
+                &mut outcome,
+            );
+        }),
+        ("copy mode", |state, _| state.mode = ClientShellMode::Copy),
+    ];
+    for (name, wait) in waits {
+        let mut state = idle();
+        wait(&mut state, now);
+        assert!(state.timer_delay(now, true) <= ms(100), "{name}");
+    }
+    // The clock and the tree's ages keep their own deadlines at any pace.
+    let mut state = idle();
+    state.pill_clock_deadline = Some(now + ms(320));
+    assert_eq!(state.timer_delay(now, true), ms(320));
+    state.tree.deadline = Some(now + ms(210));
+    assert_eq!(state.timer_delay(now, true), ms(210));
 }
 
 #[test]
@@ -1189,6 +1254,50 @@ fn tab_wheel_switches_tabs_without_changing_overflow_scroll() {
     assert_eq!(state.tab_scroll, 0);
     state.compose(106, 20).expect("tab bar after wheel");
     assert!(state.hits.tabs.iter().any(|(_, tab_id)| tab_id == "tab_1"));
+}
+
+#[test]
+fn a_menu_repaints_only_when_the_mouse_reaches_another_row() {
+    for global in [false, true] {
+        let mut state =
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+        state.set_snapshot(Box::new(snapshot()));
+        state.set_pane_surface(surface());
+        state.compose(106, 20).expect("composed frame");
+        if global {
+            state.toggle_global_menu();
+        } else {
+            let tab = state.hits.tabs[0].0;
+            state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Right),
+                column: tab.x + 1,
+                row: tab.y,
+                modifiers: KeyModifiers::empty(),
+            })]);
+        }
+        state.compose(106, 20).expect("open menu");
+        let rows = if global {
+            state.hits.global_menu_rows.clone()
+        } else {
+            state.hits.context_menu_rows.clone()
+        };
+        let mut moved = |row: usize, column: u16| {
+            let (rect, _) = rows[row];
+            state
+                .handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                    kind: MouseEventKind::Moved,
+                    column: rect.x + column,
+                    row: rect.y,
+                    modifiers: KeyModifiers::empty(),
+                })])
+                .repaint
+        };
+        assert!(moved(1, 0), "a new row is highlighted (global: {global})");
+        for column in [1, 2, 1, 0] {
+            assert!(!moved(1, column), "the same row stays (global: {global})");
+        }
+        assert!(moved(0, 0), "back to the first row (global: {global})");
+    }
 }
 
 #[test]

@@ -35,6 +35,7 @@ pub(crate) struct PathCache {
     /// Last-use tick to path, oldest first, for LRU eviction.
     order: BTreeMap<u64, PathBuf>,
     tick: u64,
+    evictions: u64,
 }
 
 impl PathCache {
@@ -44,6 +45,7 @@ impl PathCache {
             entries: HashMap::new(),
             order: BTreeMap::new(),
             tick: 0,
+            evictions: 0,
         }
     }
 
@@ -80,6 +82,18 @@ impl PathCache {
         }
         self.touch(path);
         known.map_or(Lookup::Pending, Lookup::Exists)
+    }
+
+    /// When the answer for `path` must be checked again; `None` without an answer.
+    pub(super) fn answer_expires(&self, path: &Path) -> Option<Instant> {
+        let entry = self.entries.get(path)?;
+        entry.known.map(|_| entry.checked + TTL)
+    }
+
+    /// How many paths were forgotten so far. An answer kept outside the cache is
+    /// only as good as the cache's own, so it ends when this changes.
+    pub(super) fn evictions(&self) -> u64 {
+        self.evictions
     }
 
     /// Whether `path` has an answer or a queued check.
@@ -158,6 +172,7 @@ impl PathCache {
                 break;
             };
             self.entries.remove(&oldest);
+            self.evictions += 1;
         }
     }
 }

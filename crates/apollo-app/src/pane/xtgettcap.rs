@@ -40,6 +40,17 @@ impl C1XtgettcapQueryTracker {
     pub(super) fn observe(&mut self, bytes: &[u8]) {
         let mut index = 0;
         while index < bytes.len() {
+            if self.state == C1XtgettcapTrackerState::Ground {
+                // Only these bytes leave ground, or matter to a pending dispatch.
+                let native_dcs_pending = self.native_dcs_pending;
+                match super::osc::find_byte(&bytes[index..], |byte| {
+                    matches!(byte, 0x1b | 0x90 | 0x98 | 0x9d..=0x9f)
+                        | (native_dcs_pending & matches!(byte, 0x18 | 0x1a))
+                }) {
+                    Some(offset) => index += offset,
+                    None => break,
+                }
+            }
             if self.state == C1XtgettcapTrackerState::IgnoreString {
                 // Payload cannot affect this state. CAN/SUB still need the
                 // global native-DCS bookkeeping when a dispatch is pending.
@@ -311,6 +322,31 @@ mod tests {
                     assert_chunk_equivalence(&bytes);
                     bytes.extend_from_slice(b"more payload\x1b\\\x90+q5463\x9c\x90+q5247");
                     assert_chunk_equivalence(&bytes);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ground_bulk_matches_single_bytes() {
+        for native_pending in [false, true] {
+            // Plain text before and after the byte, longer than one search block.
+            for before in [0, 1, 31, 32, 33, 70] {
+                for byte in 0..=255u8 {
+                    let mut bytes = Vec::new();
+                    if native_pending {
+                        bytes.extend_from_slice(b"\x1bP+q5463;524742\x9c");
+                    }
+                    bytes.extend(std::iter::repeat_n(b'x', before));
+                    bytes.push(byte);
+                    bytes.extend_from_slice("plain \u{4e2d}\u{6587} text ".repeat(4).as_bytes());
+                    bytes.extend_from_slice(b"\x90+q5463\x9c");
+                    let (actual, actual_pending) = observe_chunks(&[&bytes]);
+                    let single: Vec<&[u8]> = bytes.chunks(1).collect();
+                    let (expected, expected_pending) = observe_chunks(&single);
+                    assert_eq!(actual_pending, expected_pending, "{before} {byte:#x}");
+                    assert_eq!(actual.state, expected.state);
+                    assert_eq!(actual.body, expected.body);
                 }
             }
         }

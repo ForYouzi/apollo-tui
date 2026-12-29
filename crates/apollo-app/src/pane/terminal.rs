@@ -88,6 +88,17 @@ pub(crate) struct TerminalSearchWindow {
     pub total: usize,
 }
 
+impl TerminalSearchWindow {
+    fn empty() -> Self {
+        Self {
+            matches: Vec::new(),
+            current: None,
+            current_global: None,
+            total: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TerminalWordMotion {
     NextStart,
@@ -361,23 +372,58 @@ impl PaneTerminal {
         previous: Option<(TerminalTextPoint, TerminalTextPoint)>,
         limit: usize,
     ) -> TerminalSearchWindow {
-        let Some((buffer, active_screen)) = self.retained_text_buffer() else {
-            return TerminalSearchWindow {
-                matches: Vec::new(),
-                current: None,
-                current_global: None,
-                total: 0,
-            };
+        if query.is_empty() || limit == 0 {
+            return TerminalSearchWindow::empty();
+        }
+        let Some(regex) = compile_search_regex(query, case_sensitive) else {
+            return TerminalSearchWindow::empty();
         };
-        buffer.search_window(
-            query,
-            case_sensitive,
-            active_screen,
-            direction,
-            cursor,
-            previous,
-            limit,
-        )
+        self.try_search_text_window(&regex, direction, cursor, previous, limit)
+            .unwrap_or_else(TerminalSearchWindow::empty)
+    }
+
+    fn try_search_text_window(
+        &self,
+        regex: &regex::Regex,
+        direction: TerminalSearchDirection,
+        cursor: TerminalTextPoint,
+        previous: Option<(TerminalTextPoint, TerminalTextPoint)>,
+        limit: usize,
+    ) -> Option<TerminalSearchWindow> {
+        let core = self.ghostty.core.lock().ok()?;
+        let cols = core.terminal.cols().ok()?;
+        let total_rows = core.terminal.total_rows().ok()?;
+        let active_screen = core.terminal.active_screen().ok()?;
+        let mut collector =
+            SearchWindowCollector::new(cols, active_screen, direction, cursor, previous, limit);
+        let mut line = LogicalTextLine::with_capacity(usize::from(cols));
+
+        for row_idx in 0..total_rows {
+            let Ok(row_idx) = u32::try_from(row_idx) else {
+                break;
+            };
+            let mut col_idx = 0usize;
+            core.terminal
+                .for_each_screen_row_cell(row_idx, |wide, graphemes| {
+                    if let Ok(col) = u16::try_from(col_idx) {
+                        line.push_cell(row_idx, col, wide, graphemes);
+                    }
+                    col_idx = col_idx.saturating_add(1);
+                })
+                .ok()?;
+            if core.terminal.screen_row_soft_wrapped(row_idx).ok()? {
+                continue;
+            }
+            line.trim_trailing_whitespace();
+            collector.scan_line(regex, &line);
+            line.clear();
+        }
+
+        if !line.is_empty() {
+            collector.scan_line(regex, &line);
+        }
+
+        Some(collector.finish())
     }
 
     pub(crate) fn word_motion_target(
@@ -387,7 +433,6 @@ impl PaneTerminal {
         motion: TerminalWordMotion,
     ) -> Option<TerminalTextPoint> {
         let core = self.ghostty.core.lock().ok()?;
-        let cols = core.terminal.cols().ok()?;
         let total_rows = core.terminal.total_rows().ok()?;
         let row = usize::try_from(row).ok()?;
         if row >= total_rows {
@@ -420,7 +465,7 @@ impl PaneTerminal {
             let ends_in_continuation = rows
                 .last()
                 .is_some_and(|row| row.soft_wrapped && end_row < total_rows);
-            let buffer = RetainedTextBuffer::new_words(cols, rows, u32::try_from(start_row).ok()?);
+            let buffer = RetainedTextBuffer::new_words(rows, u32::try_from(start_row).ok()?);
             let target = buffer.word_motion(u32::try_from(row).ok()?, col, motion);
             let needs_more_history = (motion == TerminalWordMotion::PreviousStart
                 || motion == TerminalWordMotion::PreviousBigStart)
@@ -498,15 +543,34 @@ impl PaneTerminal {
         None
     }
 
-    fn retained_text_buffer(&self) -> Option<(RetainedTextBuffer, crate::ghostty::ActiveScreen)> {
-        let (cols, rows, active_screen) = {
+    #[cfg(test)]
+    fn search_text_window_reference(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        direction: TerminalSearchDirection,
+        cursor: TerminalTextPoint,
+        previous: Option<(TerminalTextPoint, TerminalTextPoint)>,
+        limit: usize,
+    ) -> TerminalSearchWindow {
+        let Some((cols, rows, active_screen)) = (|| {
             let core = self.ghostty.core.lock().ok()?;
             let cols = core.terminal.cols().ok()?;
             let rows = core.terminal.screen_text_rows().ok()?;
             let active_screen = core.terminal.active_screen().ok()?;
-            (cols, rows, active_screen)
+            Some((cols, rows, active_screen))
+        })() else {
+            return TerminalSearchWindow::empty();
         };
-        Some((RetainedTextBuffer::new_search(cols, rows, 0), active_screen))
+        RetainedTextBuffer::new_search_reference(cols, rows, 0).search_window_reference(
+            query,
+            case_sensitive,
+            active_screen,
+            direction,
+            cursor,
+            previous,
+            limit,
+        )
     }
 
     #[cfg(any(unix, test))]
@@ -780,9 +844,215 @@ struct LogicalTextLine {
     spans: Vec<TextSpan>,
 }
 
+impl LogicalTextLine {
+    fn with_capacity(cols: usize) -> Self {
+        Self {
+            text: String::with_capacity(cols),
+            spans: Vec::with_capacity(cols),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.text.clear();
+        self.spans.clear();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.spans.is_empty()
+    }
+
+    fn push_cell(&mut self, row: u32, col: u16, wide: crate::ghostty::CellWide, graphemes: &[u32]) {
+        if matches!(
+            wide,
+            crate::ghostty::CellWide::SpacerTail | crate::ghostty::CellWide::SpacerHead
+        ) {
+            return;
+        }
+        let width = if wide == crate::ghostty::CellWide::Wide {
+            2
+        } else {
+            1
+        };
+        let byte_start = self.text.len();
+        push_terminal_cell_text(&mut self.text, graphemes);
+        let byte_end = self.text.len();
+        self.spans.push(TextSpan {
+            byte_start,
+            byte_end,
+            start: TerminalTextPoint { row, col },
+            end: TerminalTextPoint {
+                row,
+                col: col.saturating_add(width - 1),
+            },
+        });
+    }
+
+    fn trim_trailing_whitespace(&mut self) {
+        let trimmed_len = self.text.trim_end().len();
+        while self
+            .spans
+            .last()
+            .is_some_and(|span| span.byte_start >= trimmed_len)
+        {
+            self.spans.pop();
+        }
+        self.text.truncate(trimmed_len);
+    }
+
+    fn match_at(
+        &self,
+        found: regex::Match<'_>,
+        cols: u16,
+        active_screen: crate::ghostty::ActiveScreen,
+    ) -> Option<TerminalTextMatch> {
+        let start_index = self
+            .spans
+            .binary_search_by_key(&found.start(), |span| span.byte_start)
+            .ok()?;
+        let end_index = self
+            .spans
+            .binary_search_by_key(&found.end(), |span| span.byte_end)
+            .ok()?;
+        let start_span = &self.spans[start_index];
+        let end_span = &self.spans[end_index];
+        Some(TerminalTextMatch {
+            start: start_span.start,
+            end: end_span.end,
+            source_fingerprint: text_fingerprint(found.as_str()),
+            scan_cols: cols,
+            scan_screen: active_screen,
+        })
+    }
+}
+
+struct SearchWindowCollector {
+    cols: u16,
+    active_screen: crate::ghostty::ActiveScreen,
+    direction: TerminalSearchDirection,
+    origin: TerminalTextPoint,
+    limit: usize,
+    total: usize,
+    target: Option<usize>,
+    // Retained only while a forward search has not yet passed `origin`, so wrap-around
+    // to match 0 does not need a second pass over the lines.
+    prefix: Vec<TerminalTextMatch>,
+    window: VecDeque<TerminalTextMatch>,
+}
+
+impl SearchWindowCollector {
+    fn new(
+        cols: u16,
+        active_screen: crate::ghostty::ActiveScreen,
+        direction: TerminalSearchDirection,
+        cursor: TerminalTextPoint,
+        previous: Option<(TerminalTextPoint, TerminalTextPoint)>,
+        limit: usize,
+    ) -> Self {
+        let origin = match direction {
+            TerminalSearchDirection::Forward => previous.map_or(cursor, |(_, end)| end),
+            TerminalSearchDirection::Backward => previous.map_or(cursor, |(start, _)| start),
+        };
+        Self {
+            cols,
+            active_screen,
+            direction,
+            origin,
+            limit,
+            total: 0,
+            target: None,
+            prefix: Vec::new(),
+            window: VecDeque::new(),
+        }
+    }
+
+    fn scan_line(&mut self, regex: &regex::Regex, line: &LogicalTextLine) {
+        for found in regex.find_iter(&line.text) {
+            let Some(text_match) = line.match_at(found, self.cols, self.active_screen) else {
+                continue;
+            };
+            self.push_match(text_match);
+        }
+    }
+
+    fn push_match(&mut self, text_match: TerminalTextMatch) {
+        let idx = self.total;
+        self.total = self.total.saturating_add(1);
+
+        match self.direction {
+            TerminalSearchDirection::Forward
+                if self.target.is_none() && text_match.start > self.origin =>
+            {
+                self.target = Some(idx);
+                self.prefix.clear();
+            }
+            TerminalSearchDirection::Backward if text_match.end < self.origin => {
+                self.target = Some(idx);
+            }
+            _ => {}
+        }
+
+        if let Some(target) = self.target {
+            let ideal_start = target.saturating_sub(self.limit / 2);
+            let ideal_end = ideal_start.saturating_add(self.limit);
+            if idx < ideal_end {
+                self.window.push_back(text_match);
+                if self.window.len() > self.limit {
+                    self.window.pop_front();
+                }
+            }
+        } else {
+            self.window.push_back(text_match);
+            if self.window.len() > self.limit {
+                if self.direction == TerminalSearchDirection::Forward && self.prefix.is_empty() {
+                    self.prefix
+                        .extend(self.window.iter().take(self.limit).copied());
+                }
+                self.window.pop_front();
+            }
+        }
+    }
+
+    fn finish(self) -> TerminalSearchWindow {
+        if self.total == 0 {
+            return TerminalSearchWindow::empty();
+        }
+        let target = self.target.unwrap_or(match self.direction {
+            TerminalSearchDirection::Forward => 0,
+            TerminalSearchDirection::Backward => self.total - 1,
+        });
+        let retained = self.limit.min(self.total);
+        let start = target
+            .saturating_sub(retained / 2)
+            .min(self.total.saturating_sub(retained));
+        let matches = if self.direction == TerminalSearchDirection::Forward
+            && self.target.is_none()
+            && !self.prefix.is_empty()
+        {
+            self.prefix
+        } else {
+            Vec::from(self.window)
+        };
+        TerminalSearchWindow {
+            matches,
+            current: Some(target - start),
+            current_global: Some(target),
+            total: self.total,
+        }
+    }
+}
+
+fn compile_search_regex(query: &str, case_sensitive: bool) -> Option<regex::Regex> {
+    regex::RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(!case_sensitive)
+        .build()
+        .ok()
+}
+
 #[derive(Debug)]
 struct RetainedTextBuffer {
+    #[cfg(test)]
     cols: u16,
+    #[cfg(test)]
     lines: Vec<LogicalTextLine>,
     atoms: Vec<TextAtom>,
 }
@@ -790,34 +1060,42 @@ struct RetainedTextBuffer {
 impl RetainedTextBuffer {
     #[cfg(test)]
     fn new(cols: u16, rows: Vec<crate::ghostty::ScreenTextRow>) -> Self {
-        Self::build(cols, rows, 0, true, true)
+        let lines = Self::build_logical_lines_reference(&rows, 0);
+        let atoms = Self::build_text_atoms(&rows, 0);
+        Self { cols, lines, atoms }
     }
 
-    fn new_search(cols: u16, rows: Vec<crate::ghostty::ScreenTextRow>, row_offset: u32) -> Self {
-        Self::build(cols, rows, row_offset, true, false)
-    }
-
-    fn new_words(cols: u16, rows: Vec<crate::ghostty::ScreenTextRow>, row_offset: u32) -> Self {
-        Self::build(cols, rows, row_offset, false, true)
-    }
-
-    fn build(
+    #[cfg(test)]
+    fn new_search_reference(
         cols: u16,
         rows: Vec<crate::ghostty::ScreenTextRow>,
         row_offset: u32,
-        build_lines: bool,
-        build_atoms: bool,
     ) -> Self {
-        let mut lines = Vec::new();
-        let mut line = LogicalTextLine::default();
-        let mut atoms: Vec<TextAtom> = Vec::new();
+        Self {
+            cols,
+            lines: Self::build_logical_lines_reference(&rows, row_offset),
+            atoms: Vec::new(),
+        }
+    }
 
-        for (row_idx, row) in rows.into_iter().enumerate() {
-            let Some(row_idx) = u32::try_from(row_idx).ok() else {
+    fn new_words(rows: Vec<crate::ghostty::ScreenTextRow>, row_offset: u32) -> Self {
+        Self {
+            #[cfg(test)]
+            cols: 0,
+            #[cfg(test)]
+            lines: Vec::new(),
+            atoms: Self::build_text_atoms(&rows, row_offset),
+        }
+    }
+
+    fn build_text_atoms(rows: &[crate::ghostty::ScreenTextRow], row_offset: u32) -> Vec<TextAtom> {
+        let mut atoms: Vec<TextAtom> = Vec::new();
+        for (row_idx, row) in rows.iter().enumerate() {
+            let Ok(row_idx) = u32::try_from(row_idx) else {
                 break;
             };
             let row_idx = row_offset.saturating_add(row_idx);
-            for (col, cell) in row.cells.into_iter().enumerate() {
+            for (col, cell) in row.cells.iter().enumerate() {
                 let Ok(col) = u16::try_from(col) else {
                     break;
                 };
@@ -825,15 +1103,13 @@ impl RetainedTextBuffer {
                     continue;
                 }
                 if cell.wide == crate::ghostty::CellWide::SpacerHead {
-                    if build_atoms {
-                        atoms.push(TextAtom {
-                            point: Some(TerminalTextPoint { row: row_idx, col }),
-                            end_col: col,
-                            class: atoms
-                                .last()
-                                .map_or(TextClass::Whitespace, |atom| atom.class),
-                        });
-                    }
+                    atoms.push(TextAtom {
+                        point: Some(TerminalTextPoint { row: row_idx, col }),
+                        end_col: col,
+                        class: atoms
+                            .last()
+                            .map_or(TextClass::Whitespace, |atom| atom.class),
+                    });
                     continue;
                 }
                 let width = if cell.wide == crate::ghostty::CellWide::Wide {
@@ -847,58 +1123,94 @@ impl RetainedTextBuffer {
                     row: row_idx,
                     col: col.saturating_add(width - 1),
                 };
-                if build_lines {
-                    let byte_start = line.text.len();
-                    line.text.push_str(&text);
-                    let byte_end = line.text.len();
-                    line.spans.push(TextSpan {
-                        byte_start,
-                        byte_end,
-                        start,
-                        end,
-                    });
-                }
-                if build_atoms {
-                    atoms.push(TextAtom {
-                        point: Some(start),
-                        end_col: end.col,
-                        class: text_class(&text),
-                    });
-                }
+                atoms.push(TextAtom {
+                    point: Some(start),
+                    end_col: end.col,
+                    class: text_class(&text),
+                });
             }
 
             if row.soft_wrapped {
                 continue;
             }
 
-            if build_lines {
-                let trimmed_len = line.text.trim_end().len();
-                while line
-                    .spans
-                    .last()
-                    .is_some_and(|span| span.byte_start >= trimmed_len)
+            atoms.push(TextAtom {
+                point: None,
+                end_col: 0,
+                class: TextClass::Whitespace,
+            });
+        }
+        atoms
+    }
+
+    #[cfg(test)]
+    fn build_logical_lines_reference(
+        rows: &[crate::ghostty::ScreenTextRow],
+        row_offset: u32,
+    ) -> Vec<LogicalTextLine> {
+        let mut lines = Vec::new();
+        let mut line = LogicalTextLine::default();
+
+        for (row_idx, row) in rows.iter().enumerate() {
+            let Ok(row_idx) = u32::try_from(row_idx) else {
+                break;
+            };
+            let row_idx = row_offset.saturating_add(row_idx);
+            for (col, cell) in row.cells.iter().enumerate() {
+                let Ok(col) = u16::try_from(col) else {
+                    break;
+                };
+                if cell.wide == crate::ghostty::CellWide::SpacerTail
+                    || cell.wide == crate::ghostty::CellWide::SpacerHead
                 {
-                    line.spans.pop();
+                    continue;
                 }
-                line.text.truncate(trimmed_len);
-                lines.push(std::mem::take(&mut line));
-            }
-            if build_atoms {
-                atoms.push(TextAtom {
-                    point: None,
-                    end_col: 0,
-                    class: TextClass::Whitespace,
+                let width = if cell.wide == crate::ghostty::CellWide::Wide {
+                    2
+                } else {
+                    1
+                };
+                let text = terminal_cell_text(&cell.graphemes);
+                let start = TerminalTextPoint { row: row_idx, col };
+                let end = TerminalTextPoint {
+                    row: row_idx,
+                    col: col.saturating_add(width - 1),
+                };
+                let byte_start = line.text.len();
+                line.text.push_str(&text);
+                let byte_end = line.text.len();
+                line.spans.push(TextSpan {
+                    byte_start,
+                    byte_end,
+                    start,
+                    end,
                 });
             }
+
+            if row.soft_wrapped {
+                continue;
+            }
+
+            let trimmed_len = line.text.trim_end().len();
+            while line
+                .spans
+                .last()
+                .is_some_and(|span| span.byte_start >= trimmed_len)
+            {
+                line.spans.pop();
+            }
+            line.text.truncate(trimmed_len);
+            lines.push(std::mem::take(&mut line));
         }
 
-        if build_lines && (!line.text.is_empty() || !line.spans.is_empty()) {
+        if !line.text.is_empty() || !line.spans.is_empty() {
             lines.push(line);
         }
 
-        Self { cols, lines, atoms }
+        lines
     }
 
+    #[cfg(test)]
     fn search_window(
         &self,
         query: &str,
@@ -910,23 +1222,44 @@ impl RetainedTextBuffer {
         limit: usize,
     ) -> TerminalSearchWindow {
         if query.is_empty() || limit == 0 {
-            return TerminalSearchWindow {
-                matches: Vec::new(),
-                current: None,
-                current_global: None,
-                total: 0,
-            };
+            return TerminalSearchWindow::empty();
+        }
+        let Some(regex) = compile_search_regex(query, case_sensitive) else {
+            return TerminalSearchWindow::empty();
+        };
+        let mut collector = SearchWindowCollector::new(
+            self.cols,
+            active_screen,
+            direction,
+            cursor,
+            previous,
+            limit,
+        );
+        for line in &self.lines {
+            collector.scan_line(&regex, line);
+        }
+        collector.finish()
+    }
+
+    #[cfg(test)]
+    fn search_window_reference(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        active_screen: crate::ghostty::ActiveScreen,
+        direction: TerminalSearchDirection,
+        cursor: TerminalTextPoint,
+        previous: Option<(TerminalTextPoint, TerminalTextPoint)>,
+        limit: usize,
+    ) -> TerminalSearchWindow {
+        if query.is_empty() || limit == 0 {
+            return TerminalSearchWindow::empty();
         }
         let Ok(regex) = regex::RegexBuilder::new(&regex::escape(query))
             .case_insensitive(!case_sensitive)
             .build()
         else {
-            return TerminalSearchWindow {
-                matches: Vec::new(),
-                current: None,
-                current_global: None,
-                total: 0,
-            };
+            return TerminalSearchWindow::empty();
         };
         let to_match = |line: &LogicalTextLine, found: regex::Match<'_>| {
             let start_index = line
@@ -974,12 +1307,7 @@ impl RetainedTextBuffer {
             }
         }
         if total == 0 {
-            return TerminalSearchWindow {
-                matches: Vec::new(),
-                current: None,
-                current_global: None,
-                total: 0,
-            };
+            return TerminalSearchWindow::empty();
         }
         let target = target.unwrap_or(match direction {
             TerminalSearchDirection::Forward => 0,
@@ -1196,16 +1524,22 @@ impl RetainedTextBuffer {
     }
 }
 
-fn terminal_cell_text(graphemes: &[u32]) -> String {
+fn push_terminal_cell_text(out: &mut String, graphemes: &[u32]) {
     if graphemes.is_empty()
         || graphemes.first().copied() == Some(crate::ghostty::KITTY_UNICODE_PLACEHOLDER)
     {
-        return " ".to_string();
+        out.push(' ');
+        return;
     }
-    graphemes
-        .iter()
-        .map(|codepoint| char::from_u32(*codepoint).unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect()
+    for &codepoint in graphemes {
+        out.push(char::from_u32(codepoint).unwrap_or(char::REPLACEMENT_CHARACTER));
+    }
+}
+
+fn terminal_cell_text(graphemes: &[u32]) -> String {
+    let mut text = String::new();
+    push_terminal_cell_text(&mut text, graphemes);
+    text
 }
 
 fn text_class(text: &str) -> TextClass {
@@ -3759,6 +4093,66 @@ pub(crate) fn test_encode_key_for_app(
 }
 
 #[cfg(test)]
+mod test_allocations {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static ALLOCATIONS: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    struct CountingAllocator;
+
+    fn record_allocation() {
+        // Thread-local storage may already be gone during thread teardown.
+        let _ = ALLOCATIONS.try_with(|count| {
+            if let Some(value) = count.get() {
+                count.set(Some(value + 1));
+            }
+        });
+    }
+
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            record_allocation();
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            record_allocation();
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            record_allocation();
+            unsafe { System.realloc(ptr, layout, size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+    pub fn count<T>(operation: impl FnOnce() -> T) -> (T, usize) {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                ALLOCATIONS.set(None);
+            }
+        }
+
+        assert!(ALLOCATIONS.replace(Some(0)).is_none());
+        let _reset = Reset;
+        let result = operation();
+        let count = ALLOCATIONS.get().expect("allocation counting is active");
+        (result, count)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::{layout::Rect, style::Color};
@@ -4007,6 +4401,314 @@ mod tests {
         assert!(search_primary(&buffer, "café", true).is_empty());
         assert_eq!(search_primary(&buffer, "a.b", true).len(), 1);
         assert!(search_primary(&buffer, "a?b", true).is_empty());
+    }
+
+    #[test]
+    fn retained_text_search_window_matches_reference_across_window_boundaries() {
+        let rows: Vec<_> = (0..11)
+            .map(|_| text_row("hit   ".chars().map(|ch| text_cell(&ch.to_string())), false))
+            .collect();
+        let buffer = RetainedTextBuffer::new(6, rows);
+        let all = search_primary(&buffer, "hit", true);
+        assert_eq!(all.len(), 11);
+
+        let cursors = [
+            TerminalTextPoint { row: 0, col: 0 },
+            TerminalTextPoint { row: 0, col: 1 },
+            TerminalTextPoint { row: 5, col: 0 },
+            TerminalTextPoint { row: 5, col: 2 },
+            TerminalTextPoint { row: 10, col: 0 },
+            TerminalTextPoint { row: 10, col: 5 },
+            TerminalTextPoint { row: 20, col: 0 },
+        ];
+        let mut previous_options = vec![None];
+        for text_match in &all {
+            previous_options.push(Some((text_match.start, text_match.end)));
+        }
+
+        for limit in [0, 1, 2, 3, 4, 5, 10, 11, 12, usize::MAX] {
+            for direction in [
+                TerminalSearchDirection::Forward,
+                TerminalSearchDirection::Backward,
+            ] {
+                for &cursor in &cursors {
+                    let expected = buffer.search_window_reference(
+                        "hit",
+                        true,
+                        crate::ghostty::ActiveScreen::Primary,
+                        direction,
+                        cursor,
+                        None,
+                        limit,
+                    );
+                    let actual = buffer.search_window(
+                        "hit",
+                        true,
+                        crate::ghostty::ActiveScreen::Primary,
+                        direction,
+                        cursor,
+                        None,
+                        limit,
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "mismatch for limit={limit} direction={direction:?} cursor={cursor:?}"
+                    );
+                }
+                for &previous in &previous_options {
+                    let expected = buffer.search_window_reference(
+                        "hit",
+                        true,
+                        crate::ghostty::ActiveScreen::Primary,
+                        direction,
+                        TerminalTextPoint { row: 0, col: 0 },
+                        previous,
+                        limit,
+                    );
+                    let actual = buffer.search_window(
+                        "hit",
+                        true,
+                        crate::ghostty::ActiveScreen::Primary,
+                        direction,
+                        TerminalTextPoint { row: 0, col: 0 },
+                        previous,
+                        limit,
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "mismatch for limit={limit} direction={direction:?} previous={previous:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn live_terminal_search_matches_reference_over_random_unicode_and_wraps() {
+        struct SplitMix64(u64);
+
+        impl SplitMix64 {
+            fn next_u64(&mut self) -> u64 {
+                self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = self.0;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^ (z >> 31)
+            }
+
+            fn next_usize(&mut self, bound: usize) -> usize {
+                (self.next_u64() as usize) % bound
+            }
+        }
+
+        let tokens = [
+            "a",
+            "b",
+            "A",
+            "B",
+            ".",
+            "?",
+            "[",
+            "*",
+            " ",
+            "  ",
+            "界",
+            "漢",
+            "e\u{301}",
+            "E\u{301}",
+            "café",
+            "CAFÉ",
+            "ß",
+            "ab",
+            "a.b",
+            "界e\u{301}",
+            "\u{10eeee}",
+        ];
+        let queries = [
+            "",
+            "a",
+            "ab",
+            "a.b",
+            "a?b",
+            "[",
+            "*",
+            "界",
+            "界e\u{301}",
+            "e\u{301}",
+            "\u{301}",
+            "café",
+            "ß",
+            "  ",
+        ];
+        let limits = [0, 1, 2, 3, 4, 7, 16, usize::MAX];
+        let widths = [5u16, 6, 7, 9, 12];
+        let mut rng = SplitMix64(0x5eed_cafe_1234_5678);
+
+        for case in 0..10 {
+            let cols = widths[case % widths.len()];
+            let (tx, _rx) = mpsc::channel(4);
+            let mut terminal = crate::ghostty::Terminal::new(cols, 4, 64 * 1024).unwrap();
+            let line_count = 12 + rng.next_usize(12);
+            let mut payload = String::new();
+            for line_idx in 0..line_count {
+                let token_count = rng.next_usize(10);
+                for _ in 0..token_count {
+                    payload.push_str(tokens[rng.next_usize(tokens.len())]);
+                }
+                if line_idx + 1 < line_count || case.is_multiple_of(2) {
+                    payload.push_str("\r\n");
+                } else {
+                    // Leave the final line soft-wrapped without a trailing newline.
+                    payload.push_str("界e\u{301}abcdefghijkl");
+                }
+            }
+            terminal.write(payload.as_bytes());
+            let total_rows = terminal.total_rows().unwrap();
+            let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal, tx).unwrap());
+
+            for &query in &queries {
+                for case_sensitive in [false, true] {
+                    let direction = if rng.next_usize(2) == 0 {
+                        TerminalSearchDirection::Forward
+                    } else {
+                        TerminalSearchDirection::Backward
+                    };
+                    let cursor = TerminalTextPoint {
+                        row: rng.next_usize(total_rows.saturating_add(1).max(1)) as u32,
+                        col: rng.next_usize(usize::from(cols) + 1) as u16,
+                    };
+                    let limit = limits[rng.next_usize(limits.len())];
+                    let expected = pane.search_text_window_reference(
+                        query,
+                        case_sensitive,
+                        direction,
+                        cursor,
+                        None,
+                        limit,
+                    );
+                    let actual = pane.search_text_window(
+                        query,
+                        case_sensitive,
+                        direction,
+                        cursor,
+                        None,
+                        limit,
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "case={case} cols={cols} query={query:?} cs={case_sensitive} dir={direction:?} cursor={cursor:?} limit={limit}"
+                    );
+
+                    if let Some(prev) = expected
+                        .current
+                        .and_then(|idx| expected.matches.get(idx).copied())
+                    {
+                        let repeat_dir = if rng.next_usize(2) == 0 {
+                            TerminalSearchDirection::Forward
+                        } else {
+                            TerminalSearchDirection::Backward
+                        };
+                        let repeat_limit = limits[rng.next_usize(limits.len())];
+                        let previous = Some((prev.start, prev.end));
+                        let expected_repeat = pane.search_text_window_reference(
+                            query,
+                            case_sensitive,
+                            repeat_dir,
+                            prev.start,
+                            previous,
+                            repeat_limit,
+                        );
+                        let actual_repeat = pane.search_text_window(
+                            query,
+                            case_sensitive,
+                            repeat_dir,
+                            prev.start,
+                            previous,
+                            repeat_limit,
+                        );
+                        assert_eq!(
+                            actual_repeat, expected_repeat,
+                            "repeat case={case} cols={cols} query={query:?} cs={case_sensitive} dir={repeat_dir:?} prev={previous:?} limit={repeat_limit}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn live_terminal_search_allocations_do_not_scale_with_cell_count() {
+        let make_pane = |cols: u16| {
+            let (tx, _rx) = mpsc::channel(4);
+            let mut terminal = crate::ghostty::Terminal::new(cols, 10, 4 * 1024 * 1024).unwrap();
+            let line_len = usize::from(cols) - 1;
+            let mut payload = String::new();
+            for row in 0usize..60 {
+                let prefix = if row.is_multiple_of(4) {
+                    "needle "
+                } else {
+                    "filler "
+                };
+                payload.push_str(prefix);
+                for _ in prefix.len()..line_len {
+                    payload.push('x');
+                }
+                if row + 1 < 60 {
+                    payload.push_str("\r\n");
+                }
+            }
+            terminal.write(payload.as_bytes());
+            assert_eq!(terminal.total_rows().unwrap(), 60);
+            PaneTerminal::new(GhosttyPaneTerminal::new(terminal, tx).unwrap())
+        };
+
+        let narrow = make_pane(40);
+        let wide = make_pane(240);
+
+        let run_new = |pane: &PaneTerminal| {
+            pane.search_text_window(
+                "needle",
+                true,
+                TerminalSearchDirection::Forward,
+                TerminalTextPoint { row: 0, col: 0 },
+                None,
+                64,
+            )
+        };
+        let run_ref = |pane: &PaneTerminal| {
+            pane.search_text_window_reference(
+                "needle",
+                true,
+                TerminalSearchDirection::Forward,
+                TerminalTextPoint { row: 0, col: 0 },
+                None,
+                64,
+            )
+        };
+
+        // Warm up regex caches before counting allocations.
+        let expected_narrow = run_ref(&narrow);
+        let expected_wide = run_ref(&wide);
+
+        let (actual_narrow, new_narrow_allocs) = test_allocations::count(|| run_new(&narrow));
+        let (actual_wide, new_wide_allocs) = test_allocations::count(|| run_new(&wide));
+        let (_, ref_narrow_allocs) = test_allocations::count(|| run_ref(&narrow));
+        let (_, ref_wide_allocs) = test_allocations::count(|| run_ref(&wide));
+
+        assert_eq!(actual_narrow, expected_narrow);
+        assert_eq!(actual_wide, expected_wide);
+        assert_eq!(actual_wide.total, 15);
+
+        let new_delta = new_wide_allocs.abs_diff(new_narrow_allocs);
+        let ref_delta = ref_wide_allocs.saturating_sub(ref_narrow_allocs);
+        assert!(
+            ref_delta > 10_000,
+            "reference search should allocate per cell, got ref_narrow={ref_narrow_allocs} ref_wide={ref_wide_allocs}"
+        );
+        assert!(
+            new_delta <= 16,
+            "search allocations should not scale with cell count: narrow={new_narrow_allocs}, wide={new_wide_allocs}"
+        );
     }
 
     #[test]

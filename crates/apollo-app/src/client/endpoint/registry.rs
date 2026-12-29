@@ -363,6 +363,11 @@ impl EndpointRegistry {
         self.record_failure(endpoint_id.clone(), error);
     }
 
+    /// Whether `take_failures` has something to report.
+    pub(crate) fn has_failure(&self) -> bool {
+        !self.failures.is_empty()
+    }
+
     pub(crate) fn take_failures(&mut self) -> Vec<EndpointTransportFailure> {
         let errors = self
             .connections
@@ -492,7 +497,9 @@ mod tests {
         );
         assert!(registry.connection(&ssh_id).is_none());
         assert!(registry.connection(&ClientEndpointId::Local).is_some());
+        assert!(registry.has_failure());
         assert_eq!(registry.take_failures()[0].endpoint_id, ssh_id);
+        assert!(!registry.has_failure());
 
         assert!(registry.set_active(&ClientEndpointId::Local));
         assert_eq!(

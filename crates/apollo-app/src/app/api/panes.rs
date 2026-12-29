@@ -2733,6 +2733,56 @@ mod tests {
         assert_eq!(current, Some(1));
         assert_eq!(current_global, Some(1));
         assert_eq!(total, 2);
+
+        let wrapped_forward = app.handle_pane_copy_search(
+            "req-fwd-wrap".into(),
+            PaneCopySearchParams {
+                pane_id: public_pane_id.clone(),
+                query: "alpha".into(),
+                direction: PaneCopySearchDirection::Forward,
+                cursor: matches[1].start,
+                content_revision,
+                previous: Some(matches[1]),
+            },
+        );
+        let wrapped_forward: SuccessResponse = serde_json::from_str(&wrapped_forward).unwrap();
+        let ResponseResult::PaneCopySearch {
+            current,
+            current_global,
+            total,
+            ..
+        } = wrapped_forward.result
+        else {
+            panic!("expected copy search response");
+        };
+        assert_eq!(current, Some(0));
+        assert_eq!(current_global, Some(0));
+        assert_eq!(total, 2);
+
+        let wrapped_backward = app.handle_pane_copy_search(
+            "req-bwd-wrap".into(),
+            PaneCopySearchParams {
+                pane_id: public_pane_id,
+                query: "alpha".into(),
+                direction: PaneCopySearchDirection::Backward,
+                cursor: matches[0].start,
+                content_revision,
+                previous: Some(matches[0]),
+            },
+        );
+        let wrapped_backward: SuccessResponse = serde_json::from_str(&wrapped_backward).unwrap();
+        let ResponseResult::PaneCopySearch {
+            current,
+            current_global,
+            total,
+            ..
+        } = wrapped_backward.result
+        else {
+            panic!("expected copy search response");
+        };
+        assert_eq!(current, Some(1));
+        assert_eq!(current_global, Some(1));
+        assert_eq!(total, 2);
     }
 
     #[tokio::test]
@@ -2758,7 +2808,7 @@ mod tests {
         let response = app.handle_pane_copy_search(
             "req".into(),
             PaneCopySearchParams {
-                pane_id: public_pane_id,
+                pane_id: public_pane_id.clone(),
                 query: "a".into(),
                 direction: PaneCopySearchDirection::Forward,
                 cursor: PaneTextPoint { row: 0, col: 0 },
@@ -2767,11 +2817,152 @@ mod tests {
             },
         );
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
-        let ResponseResult::PaneCopySearch { matches, total, .. } = success.result else {
+        let ResponseResult::PaneCopySearch {
+            matches,
+            total,
+            current,
+            current_global,
+            ..
+        } = success.result
+        else {
             panic!("expected copy search response");
         };
         assert_eq!(total, 1500);
         assert_eq!(matches.len(), 1024);
+        assert_eq!(current, Some(1));
+        assert_eq!(current_global, Some(1));
+
+        let centered = app.handle_pane_copy_search(
+            "req-mid".into(),
+            PaneCopySearchParams {
+                pane_id: public_pane_id.clone(),
+                query: "a".into(),
+                direction: PaneCopySearchDirection::Forward,
+                cursor: PaneTextPoint { row: 7, col: 0 },
+                content_revision,
+                previous: None,
+            },
+        );
+        let centered: SuccessResponse = serde_json::from_str(&centered).unwrap();
+        let ResponseResult::PaneCopySearch {
+            matches,
+            total,
+            current,
+            current_global,
+            ..
+        } = centered.result
+        else {
+            panic!("expected copy search response");
+        };
+        assert_eq!(total, 1500);
+        assert_eq!(matches.len(), 1024);
+        assert_eq!(current, Some(512));
+        assert_eq!(current_global, Some(701));
+        assert_eq!(matches[512].start, PaneTextPoint { row: 7, col: 2 });
+
+        let wrapped = app.handle_pane_copy_search(
+            "req-bwd".into(),
+            PaneCopySearchParams {
+                pane_id: public_pane_id,
+                query: "a".into(),
+                direction: PaneCopySearchDirection::Backward,
+                cursor: PaneTextPoint { row: 0, col: 0 },
+                content_revision,
+                previous: None,
+            },
+        );
+        let wrapped: SuccessResponse = serde_json::from_str(&wrapped).unwrap();
+        let ResponseResult::PaneCopySearch {
+            matches,
+            total,
+            current,
+            current_global,
+            ..
+        } = wrapped.result
+        else {
+            panic!("expected copy search response");
+        };
+        assert_eq!(total, 1500);
+        assert_eq!(matches.len(), 1024);
+        assert_eq!(current, Some(1023));
+        assert_eq!(current_global, Some(1499));
+        assert_eq!(matches[1023].start, PaneTextPoint { row: 14, col: 198 });
+    }
+
+    #[tokio::test]
+    async fn api_copy_search_matches_soft_wrapped_wide_and_combining_graphemes() {
+        let (mut app, public_pane_id) = app_with_test_workspace();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        app.state.insert_test_runtime(
+            pane_id,
+            crate::terminal::TerminalRuntime::test_with_scrollback_bytes(
+                5,
+                3,
+                1000,
+                "abcd界e\u{301}Z".as_bytes(),
+            ),
+        );
+        let content_revision = app
+            .state
+            .runtime_for_pane_in_workspace(&app.terminal_runtimes, 0, pane_id)
+            .expect("runtime")
+            .content_seq();
+
+        let response = app.handle_pane_copy_search(
+            "req-wide".into(),
+            PaneCopySearchParams {
+                pane_id: public_pane_id.clone(),
+                query: "d界e\u{301}".into(),
+                direction: PaneCopySearchDirection::Forward,
+                cursor: PaneTextPoint { row: 0, col: 0 },
+                content_revision,
+                previous: None,
+            },
+        );
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::PaneCopySearch {
+            matches,
+            total,
+            current,
+            current_global,
+            ..
+        } = success.result
+        else {
+            panic!("expected copy search response");
+        };
+        assert_eq!(total, 1);
+        assert_eq!(current, Some(0));
+        assert_eq!(current_global, Some(0));
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].start, PaneTextPoint { row: 0, col: 3 });
+        assert_eq!(matches[0].end, PaneTextPoint { row: 1, col: 2 });
+
+        let combining_only = app.handle_pane_copy_search(
+            "req-combining".into(),
+            PaneCopySearchParams {
+                pane_id: public_pane_id,
+                query: "\u{301}".into(),
+                direction: PaneCopySearchDirection::Forward,
+                cursor: PaneTextPoint { row: 0, col: 0 },
+                content_revision,
+                previous: None,
+            },
+        );
+        let combining_only: SuccessResponse = serde_json::from_str(&combining_only).unwrap();
+        let ResponseResult::PaneCopySearch {
+            matches,
+            total,
+            current,
+            current_global,
+            ..
+        } = combining_only.result
+        else {
+            panic!("expected copy search response");
+        };
+        assert!(matches.is_empty());
+        assert_eq!(total, 0);
+        assert_eq!(current, None);
+        assert_eq!(current_global, None);
     }
 
     #[tokio::test]

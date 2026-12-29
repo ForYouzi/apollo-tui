@@ -1,6 +1,9 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, RwLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, OnceLock, RwLock,
+    },
 };
 
 use regex::Regex;
@@ -133,7 +136,7 @@ struct LoadedManifest {
 
 #[derive(Debug, Clone)]
 struct ManifestCache {
-    manifests: Vec<(Agent, Option<LoadedManifest>)>,
+    manifests: Vec<(Agent, Option<Arc<LoadedManifest>>)>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -179,6 +182,12 @@ struct ManifestRule {
     regex: Vec<String>,
     #[serde(default)]
     line_regex: Vec<String>,
+}
+
+impl ManifestRule {
+    fn agent_state(&self) -> AgentState {
+        self.state.map_or(AgentState::Unknown, AgentState::from)
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -271,6 +280,12 @@ const BUNDLED_MANIFESTS: &[(&str, &str)] = &[
 
 static MANIFEST_CACHE: OnceLock<RwLock<ManifestCache>> = OnceLock::new();
 static MANIFEST_RELOAD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+/// Counts manifest changes, so that a kept classification can tell it is outdated.
+static MANIFEST_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn generation() -> u64 {
+    MANIFEST_GENERATION.load(Ordering::Acquire)
+}
 
 const MAX_RULES_PER_MANIFEST: usize = 128;
 const MAX_GATE_DEPTH: usize = 8;
@@ -291,6 +306,7 @@ pub(crate) fn reload_manifests() -> Vec<AgentManifestSummary> {
         Ok(mut guard) => *guard = cache,
         Err(poisoned) => *poisoned.into_inner() = cache,
     }
+    MANIFEST_GENERATION.fetch_add(1, Ordering::Release);
     summaries
 }
 
@@ -307,7 +323,7 @@ pub(crate) fn reload_manifests_for_agents(agents: &[Agent]) {
     let replacements = Agent::SCREEN_MANIFEST_AGENTS
         .into_iter()
         .filter(|agent| agents.contains(agent))
-        .map(|agent| (agent, load_manifest_uncached(agent)))
+        .map(|agent| (agent, load_manifest_uncached(agent).map(Arc::new)))
         .collect::<Vec<_>>();
     let mut cache = match lock.write() {
         Ok(guard) => guard,
@@ -322,6 +338,8 @@ pub(crate) fn reload_manifests_for_agents(agents: &[Agent]) {
             *loaded = replacement;
         }
     }
+    drop(cache);
+    MANIFEST_GENERATION.fetch_add(1, Ordering::Release);
 }
 
 fn manifest_cache() -> &'static RwLock<ManifestCache> {
@@ -332,7 +350,7 @@ fn build_manifest_cache() -> ManifestCache {
     ManifestCache {
         manifests: Agent::SCREEN_MANIFEST_AGENTS
             .into_iter()
-            .map(|agent| (agent, load_manifest_uncached(agent)))
+            .map(|agent| (agent, load_manifest_uncached(agent).map(Arc::new)))
             .collect(),
     }
 }
@@ -343,20 +361,20 @@ fn manifest_summaries_from_cache(cache: &ManifestCache) -> Vec<AgentManifestSumm
         .iter()
         .filter_map(|(agent, loaded)| {
             loaded
-                .clone()
+                .as_deref()
                 .map(|loaded| manifest_summary_from_loaded(*agent, loaded))
         })
         .collect()
 }
 
-fn manifest_summary_from_loaded(agent: Agent, loaded: LoadedManifest) -> AgentManifestSummary {
+fn manifest_summary_from_loaded(agent: Agent, loaded: &LoadedManifest) -> AgentManifestSummary {
     AgentManifestSummary {
         agent,
         active_version: loaded.manifest.version.as_ref().map(ToString::to_string),
-        active_source: loaded.source,
-        cached_remote_version: loaded.cached_remote_version,
+        active_source: loaded.source.clone(),
+        cached_remote_version: loaded.cached_remote_version.clone(),
         local_override_shadowing_remote: loaded.local_override_shadowing_remote,
-        warning: loaded.warning,
+        warning: loaded.warning.clone(),
     }
 }
 
@@ -376,7 +394,58 @@ pub fn detect_with_osc(agent: Agent, input: DetectionInput<'_>) -> AgentDetectio
     let Some(loaded) = load_manifest(agent) else {
         return fallback_explain(Some(agent), None, false).into_detection();
     };
-    evaluate_loaded_manifest(agent, input, loaded, false).into_detection()
+    match matching_rule(input, &loaded) {
+        Some(rule) => {
+            let state = rule.agent_state();
+            AgentDetection {
+                state,
+                skip_state_update: rule.skip_state_update,
+                visible_idle: rule.visible_idle && state == AgentState::Idle,
+                visible_blocker: rule.visible_blocker && state == AgentState::Blocked,
+                visible_working: rule.visible_working && state == AgentState::Working,
+            }
+        }
+        None => fallback_explain(Some(agent), None, false).into_detection(),
+    }
+}
+
+/// The rule that decides: the first match of the highest priority, as `explain` reports it.
+fn matching_rule<'manifest>(
+    input: DetectionInput<'_>,
+    loaded: &'manifest LoadedManifest,
+) -> Option<&'manifest ManifestRule> {
+    #[cfg(test)]
+    TEST_EVALUATIONS.with(|count| count.set(count.get() + 1));
+    // Several rules often read one region, so each is cut out and lowercased once.
+    let mut regions: Vec<(&str, RegionText<'_>)> = Vec::new();
+    let mut matched: Option<&ManifestRule> = None;
+    for (rule, compiled) in loaded.manifest.rules.iter().zip(&*loaded.compiled_rules) {
+        if matched.is_some_and(|matched| matched.priority >= rule.priority) {
+            continue;
+        }
+        let index = regions
+            .iter()
+            .position(|(spec, _)| *spec == rule.region)
+            .unwrap_or_else(|| {
+                regions.push((&rule.region, RegionText::new(region(input, &rule.region))));
+                regions.len() - 1
+            });
+        if compiled_gate_matches(&compiled.gate, &regions[index].1) {
+            matched = Some(rule);
+        }
+    }
+    matched
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_EVALUATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Rule evaluations made for detection on this thread.
+#[cfg(test)]
+pub(crate) fn test_evaluations() -> usize {
+    TEST_EVALUATIONS.with(std::cell::Cell::get)
 }
 
 pub fn explain(agent: Agent, screen_content: &str) -> DetectionExplain {
@@ -394,7 +463,7 @@ pub fn explain_with_input(agent: Agent, input: DetectionInput<'_>) -> DetectionE
     let Some(loaded) = load_manifest(agent) else {
         return fallback_explain(Some(agent), None, true);
     };
-    evaluate_loaded_manifest(agent, input, loaded, true)
+    evaluate_loaded_manifest(agent, input, &loaded, true)
 }
 
 pub fn explain_for_label(agent_label: &str, screen_content: &str) -> DetectionExplain {
@@ -438,7 +507,7 @@ impl DetectionExplain {
 fn evaluate_loaded_manifest(
     agent: Agent,
     input: DetectionInput<'_>,
-    loaded: LoadedManifest,
+    loaded: &LoadedManifest,
     include_update_status: bool,
 ) -> DetectionExplain {
     let mut matched: Option<(&ManifestRule, String)> = None;
@@ -457,10 +526,7 @@ fn evaluate_loaded_manifest(
             priority: rule.priority,
             region: rule.region.clone(),
             evidence: rule_evidence(rule, region_text),
-            state: rule
-                .state
-                .map(AgentState::from)
-                .unwrap_or(AgentState::Unknown),
+            state: rule.agent_state(),
             matched: matched_rule,
         });
 
@@ -482,10 +548,7 @@ fn evaluate_loaded_manifest(
         );
     };
 
-    let state = rule
-        .state
-        .map(AgentState::from)
-        .unwrap_or(AgentState::Unknown);
+    let state = rule.agent_state();
     let skipped_update_reason = rule
         .skip_state_update
         .then(|| format!("matched_rule:{}", rule.id));
@@ -497,7 +560,7 @@ fn evaluate_loaded_manifest(
     DetectionExplain {
         agent: Some(agent_label(agent).to_string()),
         state,
-        source: Some(loaded.source),
+        source: Some(loaded.source.clone()),
         matched_rule: Some(MatchedRule {
             id: rule.id.clone(),
             priority: rule.priority,
@@ -512,9 +575,9 @@ fn evaluate_loaded_manifest(
         skipped_update_reason,
         fallback_reason: None,
         evaluated_rules,
-        warning: loaded.warning,
+        warning: loaded.warning.clone(),
         manifest_version: loaded.manifest.version.as_ref().map(ToString::to_string),
-        cached_remote_version: loaded.cached_remote_version,
+        cached_remote_version: loaded.cached_remote_version.clone(),
         local_override_shadowing_remote: loaded.local_override_shadowing_remote,
         remote_update_status: remote_update_status
             .as_ref()
@@ -525,7 +588,7 @@ fn evaluate_loaded_manifest(
 
 fn fallback_explain(
     agent: Option<Agent>,
-    context: Option<(LoadedManifest, Vec<EvaluatedRule>)>,
+    context: Option<(&LoadedManifest, Vec<EvaluatedRule>)>,
     include_update_status: bool,
 ) -> DetectionExplain {
     let (
@@ -538,11 +601,11 @@ fn fallback_explain(
     ) = context
         .map(|(loaded, evaluated)| {
             (
-                Some(loaded.source),
+                Some(loaded.source.clone()),
                 evaluated,
-                loaded.warning,
+                loaded.warning.clone(),
                 loaded.manifest.version.as_ref().map(ToString::to_string),
-                loaded.cached_remote_version,
+                loaded.cached_remote_version.clone(),
                 loaded.local_override_shadowing_remote,
             )
         })
@@ -580,7 +643,7 @@ fn fallback_explain(
     }
 }
 
-fn load_manifest(agent: Agent) -> Option<LoadedManifest> {
+fn load_manifest(agent: Agent) -> Option<Arc<LoadedManifest>> {
     let lock = manifest_cache();
     let guard = match lock.read() {
         Ok(guard) => guard,
@@ -1205,8 +1268,26 @@ fn compile_gate(gate: &ManifestGate) -> Result<CompiledGate, String> {
 }
 
 fn compiled_rule_matches(rule: &CompiledRule, text: &str) -> bool {
-    let lower_text = text.to_lowercase();
-    compiled_gate_matches(&rule.gate, text, &lower_text)
+    compiled_gate_matches(&rule.gate, &RegionText::new(text))
+}
+
+/// The text a rule reads, with its lowercase form made at the first use.
+struct RegionText<'text> {
+    text: &'text str,
+    lower: std::cell::OnceCell<String>,
+}
+
+impl<'text> RegionText<'text> {
+    fn new(text: &'text str) -> Self {
+        Self {
+            text,
+            lower: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn lower(&self) -> &str {
+        self.lower.get_or_init(|| self.text.to_lowercase())
+    }
 }
 
 fn rule_evidence(rule: &ManifestRule, region_text: &str) -> RuleEvidence {
@@ -1231,11 +1312,12 @@ fn bounded_preview(text: &str) -> String {
     preview
 }
 
-fn compiled_gate_matches(gate: &CompiledGate, text: &str, lower_text: &str) -> bool {
+fn compiled_gate_matches(gate: &CompiledGate, region: &RegionText<'_>) -> bool {
+    let text = region.text;
     if !gate
         .contains
         .iter()
-        .all(|needle| lower_text.contains(needle))
+        .all(|needle| region.lower().contains(needle))
     {
         return false;
     }
@@ -1255,7 +1337,7 @@ fn compiled_gate_matches(gate: &CompiledGate, text: &str, lower_text: &str) -> b
     if !gate
         .all
         .iter()
-        .all(|nested| compiled_gate_matches(nested, text, lower_text))
+        .all(|nested| compiled_gate_matches(nested, region))
     {
         return false;
     }
@@ -1264,7 +1346,7 @@ fn compiled_gate_matches(gate: &CompiledGate, text: &str, lower_text: &str) -> b
         && !gate
             .any
             .iter()
-            .any(|nested| compiled_gate_matches(nested, text, lower_text))
+            .any(|nested| compiled_gate_matches(nested, region))
     {
         return false;
     }
@@ -1272,7 +1354,7 @@ fn compiled_gate_matches(gate: &CompiledGate, text: &str, lower_text: &str) -> b
     if gate
         .not_gate
         .iter()
-        .any(|nested| compiled_gate_matches(nested, text, lower_text))
+        .any(|nested| compiled_gate_matches(nested, region))
     {
         return false;
     }

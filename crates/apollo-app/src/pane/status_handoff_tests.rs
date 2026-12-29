@@ -1,7 +1,7 @@
 //! Ordered status handoff regressions using a disposable real PTY.
 use super::*;
 use crate::detect::ProgramStatus;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::time::{Duration, Instant};
 
 struct Fixture(std::path::PathBuf);
@@ -28,8 +28,8 @@ async fn shell_return_orders_the_next_anonymous_status_after_its_handoff() {
             .as_nanos()
     )));
     std::fs::create_dir(&dir.0).unwrap();
-    // One long-lived process with no children: the script blocks opening a FIFO
-    // nobody writes. A looping `sleep` would start and reap children, and a
+    // One long-lived process with no children: the script blocks reading a FIFO
+    // that gets no data. A looping `sleep` would start and reap children, and a
     // probe under load could then miss the agent.
     let amp = dir.0.join("amp");
     let fifo = dir.0.join("amp.fifo");
@@ -47,9 +47,19 @@ async fn shell_return_orders_the_next_anonymous_status_after_its_handoff() {
     ).unwrap();
     let shell = runtime.child_pid().unwrap();
     runtime.try_send_bytes(Bytes::from_static(b"./amp &\r")).unwrap();
+    // A writer can open the FIFO once the script reads it. Before that, macOS
+    // `/bin/sh` may still replace itself, and a probe could miss the agent.
+    // Closing the writer would end the script, so it stays open.
+    let mut writer = None;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if crate::detect::pane_shell_is_idle(shell)
+            if writer.is_none() {
+                let mut fifo_writer = std::fs::OpenOptions::new();
+                fifo_writer.write(true).custom_flags(libc::O_NONBLOCK);
+                writer = fifo_writer.open(&fifo).ok();
+            }
+            if writer.is_some()
+                && crate::detect::pane_shell_is_idle(shell)
                 && probe_live_background_known_agent(shell, Some(Agent::Amp), None).is_some()
             {
                 break;

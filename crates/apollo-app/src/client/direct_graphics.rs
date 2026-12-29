@@ -24,15 +24,19 @@ impl ResponseMatcher {
     }
 
     fn refresh_active(&self) {
-        self.active.store(
-            self.expected.is_some() || self.retired.is_some(),
-            std::sync::atomic::Ordering::Release,
-        );
+        self.active
+            .store(self.waits(), std::sync::atomic::Ordering::Release);
     }
     pub(super) fn interested(&mut self) -> bool {
         self.expire();
+        self.waits()
+    }
+
+    /// Whether a response is still expected or drained, which only `expire` ends.
+    pub(super) fn waits(&self) -> bool {
         self.expected.is_some() || self.retired.is_some()
     }
+
     pub(super) fn arm(&mut self, transfer_id: u64, image_id: u32) -> bool {
         self.expire();
         if self.expected.is_some() {

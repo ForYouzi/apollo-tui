@@ -128,6 +128,8 @@ apollo agent stop <target>
 
 `host_hyperlinks` 决定链接何时交给你的终端：`without_mouse_capture` 只在鼠标捕获关闭时发送；`always`（默认）在开着鼠标捕获时也发送。
 
+按住 `Ctrl` 并点击链接即可打开它。普通点击不会在 Apollo 中打开链接；读取鼠标的程序会收到这次点击。终端可以用自己的手势打开它收到的链接，例如 macOS 上的 `Cmd` 点击。
+
 从 Apollo 0.1.1 起，无需鼠标即可在[复制模式](Keybindings-zh-CN#复制模式)中打开网页链接。与 Ctrl 点击相同，服务器可以通过已安装的插件处理链接；否则 Apollo 只将 HTTP 或 HTTPS 链接交给本机浏览器，不会用这种方式打开文件路径。
 
 支持 OSC 7501 的智能体可直接报告状态。收到 `state=clear` 报告或返回空闲 shell 后，该状态结束。重复的相同报告不会唤醒检测。在 macOS 和 Linux 上，已识别的智能体在窗格后台继续运行或暂停时，会保留身份和匹配的名称，直到进程退出或被替换。匹配的钩子仍可提供状态；前台屏幕不能代表后台任务。单靠状态报告不会恢复重启前的智能体名称。Copilot CLI 检测会将选择提示与底部控制提示配对，并检查底部 14 行中的后台智能体工作状态。
@@ -136,7 +138,7 @@ apollo agent stop <target>
 
 窗格里的程序可以用 Kitty 图形协议显示图像。Apollo 在你的终端里绘制它们，所以你的终端也必须支持 Kitty 图形。客户端启动时会询问你的终端是否支持 Kitty 图形；如果终端作答但不接受，Apollo 就不向它发送图像。与终端设备属性回复一起到达的回答也算数，即使排在它之后。客户端日志（Apollo 配置目录中的 `apollo-client.log`）会记录图像是否开启、终端的回答，以及图像以内联数据还是文件发送。此功能默认开启。在 `[terminal]` 下设置 `kitty_graphics = false` 可关闭；改动需要重启 Apollo 才生效。
 
-开启时，窗格用 `ghostty apollo <version>` 回答 XTVERSION 查询（`CSI > q`），因为窗格终端用的是 Ghostty 的终端核心。Claude Code 只在这个名称以 `ghostty` 或 `kitty` 开头时显示图像缩略图。Claude Code 只在全屏渲染器（`/tui fullscreen`）中绘制缩略图。从 2.1.353 起缩略图默认开启，但使用第三方提供方或网关时除外。在这些情况下，或在 2.1.346 到 2.1.352 版中，设置 `CLAUDE_CODE_IMAGE_THUMBNAILS=1` 即可开启。Apollo 把每张缩略图按行发送为带裁剪的放置；1.6.1 之前的 SonicTerm 忽略裁剪，每一行都会把整张图压扁绘制。没有缩略图时，粘贴的图片显示为文字 `[Image #1]`。关闭图像时，窗格回答 `libghostty`。`TERM_PROGRAM` 仍是 `apollo`。
+开启时，窗格用 `kitty apollo <version>` 回答 XTVERSION 查询（`CSI > q`）。Claude Code 只在这个名称以 `ghostty` 或 `kitty` 开头时显示图像缩略图；以 `ghostty` 开头时，它还会在普通点击时打开链接。Claude Code 只在全屏渲染器（`/tui fullscreen`）中绘制缩略图。从 2.1.353 起缩略图默认开启，但使用第三方提供方或网关时除外。在这些情况下，或在 2.1.346 到 2.1.352 版中，设置 `CLAUDE_CODE_IMAGE_THUMBNAILS=1` 即可开启。Apollo 把每张缩略图按行发送为带裁剪的放置；1.6.1 之前的 SonicTerm 忽略裁剪，每一行都会把整张图压扁绘制。没有缩略图时，粘贴的图片显示为文字 `[Image #1]`。关闭图像时，窗格回答 `libghostty`。`TERM_PROGRAM` 仍是 `apollo`。
 
 有些智能体只看环境变量：
 

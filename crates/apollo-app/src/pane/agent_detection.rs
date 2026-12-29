@@ -104,32 +104,40 @@ pub(super) fn should_skip_idle_screen_scan(input: IdleScreenScanSkipInput) -> bo
         && input.last_screen_scan_detection_content_seq == input.current_detection_content_seq
 }
 
-/// Retains text, not a classification: callers still evaluate discovery and
-/// lifecycle bookkeeping on every scheduled observation.
+/// Retains the text of the last read and the classification of that text. Callers
+/// still do discovery and lifecycle bookkeeping on every scheduled observation.
 #[derive(Default)]
 pub(super) struct DetectionTextCache {
     pub(super) text: String,
     revision: Option<u64>,
+    classified: Option<ClassifiedText>,
+}
+
+/// Everything besides the text that a classification depends on, and its result.
+struct ClassifiedText {
+    agent: Agent,
+    manifests: u64,
+    osc_title: String,
+    osc_progress: String,
+    detection: Option<crate::detect::AgentDetection>,
 }
 
 impl DetectionTextCache {
     pub(super) fn clear(&mut self) {
         self.text.clear();
         self.revision = None;
+        self.classified = None;
     }
 
     /// Returns whether the extracted text changed, not whether PTY bytes arrived.
     pub(super) fn refresh(
         &mut self,
-        agent: Option<Agent>,
         content_seq: &AtomicU64,
         read: impl FnOnce() -> (String, bool),
     ) -> bool {
         let before = content_seq.load(Ordering::Acquire);
-        // Identified agents retain their existing screen-read behavior everywhere.
-        if agent.is_none()
-            // The terminal accessor also returns empty on failure; keep retrying it.
-            && !self.text.is_empty()
+        // The terminal accessor also returns empty on failure; keep retrying it.
+        if !self.text.is_empty()
             && before.is_multiple_of(2)
             && self.revision == Some(before)
         {
@@ -141,8 +149,58 @@ impl DetectionTextCache {
         // overlaps a writer must not bless either revision for future reuse.
         self.revision = (reusable && before == after && before.is_multiple_of(2)).then_some(before);
         let changed = text != self.text;
+        if changed {
+            self.classified = None;
+        }
         self.text = text;
         changed
+    }
+
+    /// Classifies the text of the last `refresh`, or repeats the last answer while
+    /// the text, the agent, its OSC evidence and the manifests are all the same.
+    pub(super) fn classify(
+        &mut self,
+        agent: Option<Agent>,
+        osc_title: &str,
+        osc_progress: &str,
+        process_exited: bool,
+    ) -> Option<crate::detect::AgentDetection> {
+        let known = agent.filter(|_| !process_exited);
+        let Some(agent) = known else {
+            // An exit is a fact about the process, not about this text.
+            return detection_update_for_publish_with_osc(
+                agent,
+                &self.text,
+                osc_title,
+                osc_progress,
+                process_exited,
+            );
+        };
+        // Read first: manifests that change during the evaluation leave it outdated.
+        let manifests = crate::detect::manifest::generation();
+        if let Some(last) = self.classified.as_ref().filter(|last| {
+            last.agent == agent
+                && last.manifests == manifests
+                && last.osc_title == osc_title
+                && last.osc_progress == osc_progress
+        }) {
+            return last.detection;
+        }
+        let detection = detection_update_for_publish_with_osc(
+            Some(agent),
+            &self.text,
+            osc_title,
+            osc_progress,
+            false,
+        );
+        self.classified = Some(ClassifiedText {
+            agent,
+            manifests,
+            osc_title: osc_title.to_owned(),
+            osc_progress: osc_progress.to_owned(),
+            detection,
+        });
+        detection
     }
 }
 
@@ -392,40 +450,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unidentified_text_cache_preserves_text_changes_and_forced_reads() {
+    fn text_cache_preserves_text_changes_and_forced_reads() {
         let sequence = AtomicU64::new(0);
         let mut cache = DetectionTextCache::default();
-        assert!(cache.refresh(None, &sequence, || ("one".into(), true)));
+        assert!(cache.refresh(&sequence, || ("one".into(), true)));
         for _ in 0..20 {
-            assert!(!cache.refresh(None, &sequence, || panic!("unchanged text was extracted")));
+            assert!(!cache.refresh(&sequence, || panic!("unchanged text was extracted")));
         }
         sequence.store(2, Ordering::Release);
         assert!(
-            !cache.refresh(None, &sequence, || ("one".into(), true)),
+            !cache.refresh(&sequence, || ("one".into(), true)),
             "bytes are not text changes"
         );
         sequence.store(4, Ordering::Release);
-        assert!(cache.refresh(None, &sequence, || ("two".into(), true)));
-        for _ in 0..2 {
-            let mut read = false;
-            assert!(!cache.refresh(Some(Agent::Codex), &sequence, || {
-                read = true;
-                ("two".into(), true)
-            }));
-            assert!(read, "identified agents must keep their existing reads");
-        }
+        assert!(cache.refresh(&sequence, || ("two".into(), true)));
         cache.clear();
-        assert!(cache.refresh(None, &sequence, || ("two".into(), true)));
+        assert!(cache.refresh(&sequence, || ("two".into(), true)));
         sequence.store(6, Ordering::Release);
-        assert!(cache.refresh(None, &sequence, || (String::new(), false)));
-        assert!(cache.refresh(None, &sequence, || ("retry after empty read".into(), true)));
+        assert!(cache.refresh(&sequence, || (String::new(), false)));
+        assert!(cache.refresh(&sequence, || ("retry after empty read".into(), true)));
     }
 
     #[test]
-    fn unidentified_text_cache_does_not_reuse_overlapping_writes() {
+    fn text_cache_does_not_reuse_overlapping_writes() {
         let sequence = AtomicU64::new(0);
         let mut cache = DetectionTextCache::default();
-        assert!(cache.refresh(None, &sequence, || {
+        assert!(cache.refresh(&sequence, || {
             sequence.store(2, Ordering::Release);
             ("old".into(), true)
         }));
@@ -433,19 +483,101 @@ mod tests {
             cache.revision, None,
             "old text must not acquire the new revision"
         );
-        assert!(cache.refresh(None, &sequence, || ("new".into(), true)));
+        assert!(cache.refresh(&sequence, || ("new".into(), true)));
 
         sequence.store(3, Ordering::Release);
-        assert!(cache.refresh(None, &sequence, || ("during write".into(), true)));
+        assert!(cache.refresh(&sequence, || ("during write".into(), true)));
         assert_eq!(
             cache.revision, None,
             "an in-progress write cannot be reused"
         );
         sequence.store(4, Ordering::Release);
-        assert!(cache.refresh(None, &sequence, || ("completed write".into(), true)));
-        assert!(!cache.refresh(None, &sequence, || panic!(
+        assert!(cache.refresh(&sequence, || ("completed write".into(), true)));
+        assert!(!cache.refresh(&sequence, || panic!(
             "completed revision should be reusable"
         )));
+    }
+
+    const CLAUDE_WORKING_TITLE: &str = "\u{2810} Building";
+
+    /// How many rule evaluations `run` makes on this thread.
+    fn evaluations(run: impl FnOnce()) -> usize {
+        let before = crate::detect::manifest::test_evaluations();
+        run();
+        crate::detect::manifest::test_evaluations() - before
+    }
+
+    #[test]
+    fn an_unchanged_screen_is_classified_once() {
+        let sequence = AtomicU64::new(0);
+        let mut cache = DetectionTextCache::default();
+        cache.refresh(&sequence, || ("some output\n".into(), true));
+        let first = cache.classify(Some(Agent::Claude), "", "", false);
+        assert_eq!(
+            evaluations(|| {
+                for _ in 0..20 {
+                    cache.refresh(&sequence, || panic!("unchanged text was extracted"));
+                    let again = cache.classify(Some(Agent::Claude), "", "", false);
+                    assert_eq!(again, first);
+                }
+            }),
+            0
+        );
+    }
+
+    #[test]
+    fn every_input_of_a_classification_makes_a_new_one() {
+        let sequence = AtomicU64::new(0);
+        let mut cache = DetectionTextCache::default();
+        cache.refresh(&sequence, || ("some output\n".into(), true));
+        let classify = |cache: &mut DetectionTextCache, agent, title: &str, progress: &str| {
+            evaluations(|| {
+                let shown = cache.classify(Some(agent), title, progress, false);
+                let fresh = detection_update_for_publish_with_osc(
+                    Some(agent),
+                    &cache.text,
+                    title,
+                    progress,
+                    false,
+                );
+                assert_eq!(shown, fresh);
+            }) - 1
+        };
+        assert_eq!(classify(&mut cache, Agent::Claude, "", ""), 1);
+        assert_eq!(classify(&mut cache, Agent::Claude, "", ""), 0);
+        assert_eq!(
+            classify(&mut cache, Agent::Claude, CLAUDE_WORKING_TITLE, ""),
+            1
+        );
+        assert_eq!(
+            classify(&mut cache, Agent::Claude, CLAUDE_WORKING_TITLE, "4;3;"),
+            1
+        );
+        assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);
+        sequence.store(2, Ordering::Release);
+        cache.refresh(&sequence, || ("other output\n".into(), true));
+        assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);
+        cache.clear();
+        assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);
+        crate::detect::manifest::reload_manifests();
+        assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);
+        crate::detect::manifest::reload_manifests_for_agents(&[Agent::Codex]);
+        assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);
+    }
+
+    #[test]
+    fn an_exit_is_never_repeated_for_a_live_process() {
+        let sequence = AtomicU64::new(0);
+        let mut cache = DetectionTextCache::default();
+        cache.refresh(&sequence, || ("some output\n".into(), true));
+        let live = cache.classify(Some(Agent::Claude), CLAUDE_WORKING_TITLE, "", false);
+        let exited = cache.classify(Some(Agent::Claude), CLAUDE_WORKING_TITLE, "", true);
+        assert_eq!(live.map(|seen| seen.state), Some(AgentState::Working));
+        assert_eq!(exited.map(|seen| seen.state), Some(AgentState::Idle));
+        assert_eq!(
+            cache.classify(Some(Agent::Claude), CLAUDE_WORKING_TITLE, "", false),
+            live
+        );
     }
 
     fn publish_state(state: AgentState) -> DetectionPublishState {

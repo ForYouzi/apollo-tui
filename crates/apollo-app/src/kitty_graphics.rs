@@ -121,14 +121,14 @@ pub(crate) fn is_enabled() -> bool {
 }
 
 /// Turns on Kitty graphics for a pane terminal. The pane then answers
-/// XTVERSION with a Ghostty-family name: some agents (Claude Code) draw images
+/// XTVERSION with a Kitty-family name: some agents (Claude Code) draw images
 /// only when that name starts with `ghostty` or `kitty`, even after a Kitty
-/// query succeeds. Apollo's pane emulator is Ghostty's VT core.
+/// query succeeds. With `ghostty`, Claude Code also opens links on a plain click.
 pub(crate) fn enable_for_pane(
     terminal: &mut crate::ghostty::Terminal,
 ) -> Result<(), crate::ghostty::Error> {
     terminal.enable_kitty_graphics()?;
-    terminal.set_xtversion(&format!("ghostty apollo {}", crate::build_info::version()))
+    terminal.set_xtversion(&format!("kitty apollo {}", crate::build_info::version()))
 }
 
 pub(crate) fn image_transfer_estimated_size(data_len: usize) -> usize {
@@ -733,7 +733,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pane_graphics_answer_capability_probes_as_ghostty() {
+    fn pane_graphics_answer_capability_probes_as_kitty() {
         let mut terminal = crate::ghostty::Terminal::new(10, 5, 0).unwrap();
         let responses = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
         let sink = responses.clone();
@@ -745,7 +745,7 @@ mod tests {
         // Claude Code's probe: XTVERSION, a direct Kitty query, then DA1.
         terminal.write(b"\x1b[>q\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
         let expected = format!(
-            "\x1bP>|ghostty apollo {}\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[?62;22c",
+            "\x1bP>|kitty apollo {}\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[?62;22c",
             crate::build_info::version()
         );
         assert_eq!(

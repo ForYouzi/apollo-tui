@@ -649,8 +649,14 @@ fn pill_clock_ticks_once_a_second_only_with_a_datetime_pill() {
         "a new minute repaints"
     );
     assert!(
-        state.timer_delay(start + Duration::from_millis(2_950)) <= Duration::from_millis(50),
+        state.timer_delay(start + Duration::from_millis(2_950), true) <= Duration::from_millis(50),
         "the 1 s deadline is in the loop timer"
+    );
+
+    state.pill_clock_deadline = None;
+    assert!(
+        state.timer_delay(start, true) <= Duration::from_millis(100),
+        "the first reading does not wait for an idle client's timer"
     );
 
     let mut stock = shell_with(&layout_config());

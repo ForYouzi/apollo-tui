@@ -72,6 +72,8 @@ impl NativeEndpointTransport {
                             *slot = Some(error);
                         }
                         worker_stop.store(true, Ordering::Release);
+                        // The reader stops with this writer and may report nothing either.
+                        crate::client::LOOP_WAKE.notify_one();
                         break;
                     }
                 }
