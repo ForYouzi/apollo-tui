@@ -1,0 +1,270 @@
+size 120x36
+cursor 2,34 Block
+00|line 57 https://example.invalid/57                                             ▕│  Agents   Local                 2  |
+01|line 58 https://example.invalid/58                                             ▕│  storefront                        |
+02|line 59 https://example.invalid/59                                             ▕│     claude                ● working  |
+03|line 60 https://example.invalid/60                                             ▕│      Fix the login                0m  |
+04|line 61 https://example.invalid/61                                             ▕│  review                            |
+05|line 62 https://example.invalid/62                                             ▕│     reviewer              ! blocked  |
+06|line 63 https://example.invalid/63                                             ▕│      Allow the push?              0m  |
+07|line 64 https://example.invalid/64                                             ▕│                                       |
+08|line 65 https://example.invalid/65                                             ▕│  Terminals   Local              1  |
+09|line 66 https://example.invalid/66                                             ▕│  storefront                        |
+10|line 67 https://example.invalid/67                                             ▕│   >_ project              · unknown |
+11|line 68 https://example.invalid/68                                             ▕│      Command unavailable            |
+12|line 69 https://example.invalid/69                                             ▕│                                       |
+13|line 70 https://example.invalid/70                                             ▕│                                       |
+14|line 71 https://example.invalid/71                                             ▕│                                       |
+15|line 72 https://example.invalid/72                                             ▕│                                       |
+16|line 73 https://example.invalid/73                                             ▕│                                       |
+17|line 74 https://example.invalid/74                                             ▕│                                       |
+18|line 75 https://example.invalid/75                                             ▕│                                       |
+19|line 76 https://example.invalid/76                                             ▕│                                       |
+20|line 77 https://example.invalid/77                                             ▕│                                       |
+21|line 78 https://example.invalid/78                                             ▕│                                       |
+22|line 79 https://example.invalid/79                                             ▐│                                       |
+23|line 80 https://example.invalid/80                                             ▐│                                       |
+24|line 81 https://example.invalid/81                                             ▐│                                       |
+25|line 82 https://example.invalid/82                                             ▐│                                       |
+26|line 83 https://example.invalid/83                                             ▐│                                       |
+27|line 84 https://example.invalid/84                                             ▐│                                       |
+28|line 85 https://example.invalid/85                                             ▐│                                       |
+29|line 86 https://example.invalid/86                                             ▐│                                       |
+30|line 87 https://example.invalid/87                                             ▐│                                       |
+31|line 88 https://example.invalid/88                                             ▐│                                       |
+32|line 89 https://example.invalid/89                                             ▐│                                       |
+33|line 90 https://example.invalid/90                                             ▐│                                       |
+34|$                                                                              ▐│                                       |
+35| demo   project #1   project #2                                 00:00 │» new workspaces         grouped   menu|
+00:8-33 link=https://example.invalid/57
+00:79-79 fg=#928374
+00:80-80 fg=#d5c4a1 bg=#141617
+00:81-89 fg=#cfbc97 bg=#141617 bold
+00:90-90 fg=#4c483d bg=#141617
+00:91-93 fg=#cfbc97 bg=#4c483d
+00:94-98 fg=#cfbc97 bg=#4c483d bold
+00:99-99 fg=#cfbc97 bg=#4c483d
+00:100-100 fg=#4c483d bg=#141617
+00:101-116 bg=#141617
+00:117-117 fg=#d5c4a1 bg=#141617
+00:118-119 bg=#141617
+01:8-33 link=https://example.invalid/58
+01:79-79 fg=#928374
+01:80-80 fg=#d5c4a1 bg=#141617
+01:81-81 fg=#45481c bg=#3d3b33
+01:82-84 fg=#b8bb26 bg=#45481c
+01:85-94 fg=#b8bb26 bg=#45481c bold
+01:95-95 fg=#b8bb26 bg=#45481c
+01:96-96 fg=#45481c bg=#3d3b33
+01:97-119 bg=#3d3b33
+02:8-33 link=https://example.invalid/59
+02:79-79 fg=#928374
+02:80-80 fg=#d5c4a1 bg=#141617
+02:81-81 bg=#1f201f
+02:82-82 fg=#83a598 bg=#1f201f
+02:83-84 bg=#1f201f
+02:85-85 fg=#d97757 bg=#1f201f
+02:86-86 bg=#1f201f
+02:87-92 fg=#cfbc97 bg=#1f201f bold
+02:93-108 bg=#1f201f
+02:109-109 fg=#fabd2f bg=#1f201f bold
+02:110-110 bg=#1f201f
+02:111-117 fg=#fabd2f bg=#1f201f bold
+02:118-119 bg=#1f201f
+03:8-33 link=https://example.invalid/60
+03:79-79 fg=#928374
+03:80-80 fg=#d5c4a1 bg=#141617
+03:81-86 bg=#1f201f
+03:87-99 fg=#cfbc97 bg=#1f201f italic faint
+03:100-115 bg=#1f201f
+03:116-117 fg=#cfbc97 bg=#1f201f italic faint
+03:118-119 bg=#1f201f
+04:8-33 link=https://example.invalid/61
+04:79-79 fg=#928374
+04:80-80 fg=#d5c4a1 bg=#141617
+04:81-81 fg=#4d383f bg=#2c2c28
+04:82-84 fg=#db9cad bg=#4d383f
+04:85-90 fg=#db9cad bg=#4d383f bold
+04:91-91 fg=#db9cad bg=#4d383f
+04:92-92 fg=#4d383f bg=#2c2c28
+04:93-119 bg=#2c2c28
+05:8-33 link=https://example.invalid/62
+05:79-79 fg=#928374
+05:80-80 fg=#d5c4a1 bg=#141617
+05:81-81 bg=#1f201f
+05:82-82 fg=#83a598 bg=#1f201f
+05:83-84 bg=#1f201f
+05:85-85 fg=#7a9dff bg=#1f201f
+05:86-86 bg=#1f201f
+05:87-94 fg=#cfbc97 bg=#1f201f bold
+05:95-108 bg=#1f201f
+05:109-109 fg=#fb4934 bg=#1f201f bold
+05:110-110 bg=#1f201f
+05:111-117 fg=#fb4934 bg=#1f201f bold
+05:118-119 bg=#1f201f
+06:8-33 link=https://example.invalid/63
+06:79-79 fg=#928374
+06:80-80 fg=#d5c4a1 bg=#141617
+06:81-86 bg=#1f201f
+06:87-101 fg=#cfbc97 bg=#1f201f italic faint
+06:102-115 bg=#1f201f
+06:116-117 fg=#cfbc97 bg=#1f201f italic faint
+06:118-119 bg=#1f201f
+07:8-33 link=https://example.invalid/64
+07:79-79 fg=#928374
+07:80-80 fg=#d5c4a1 bg=#141617
+07:81-119 bg=#141617
+08:8-33 link=https://example.invalid/65
+08:79-79 fg=#928374
+08:80-80 fg=#d5c4a1 bg=#141617
+08:81-92 fg=#cfbc97 bg=#141617 bold
+08:93-93 fg=#4c483d bg=#141617
+08:94-96 fg=#cfbc97 bg=#4c483d
+08:97-101 fg=#cfbc97 bg=#4c483d bold
+08:102-102 fg=#cfbc97 bg=#4c483d
+08:103-103 fg=#4c483d bg=#141617
+08:104-116 bg=#141617
+08:117-117 fg=#d5c4a1 bg=#141617
+08:118-119 bg=#141617
+09:8-33 link=https://example.invalid/66
+09:79-79 fg=#928374
+09:80-80 fg=#d5c4a1 bg=#141617
+09:81-81 fg=#b8bb26 bg=#3d3b33
+09:82-84 fg=#141617 bg=#b8bb26
+09:85-94 fg=#141617 bg=#b8bb26 bold
+09:95-95 fg=#141617 bg=#b8bb26
+09:96-96 fg=#b8bb26 bg=#3d3b33
+09:97-119 bg=#3d3b33
+10:8-33 link=https://example.invalid/67
+10:79-79 fg=#928374
+10:80-80 fg=#d5c4a1 bg=#141617
+10:81-82 fg=#fabd2f bg=#1f201f
+10:83-84 bg=#fabd2f
+10:85-86 fg=#141617 bg=#fabd2f
+10:87-87 bg=#fabd2f
+10:88-94 fg=#141617 bg=#fabd2f bold
+10:95-108 bg=#fabd2f
+10:109-109 fg=#141617 bg=#fabd2f bold
+10:110-110 bg=#fabd2f
+10:111-117 fg=#141617 bg=#fabd2f bold
+10:118-118 bg=#fabd2f
+10:119-119 fg=#fabd2f bg=#1f201f
+11:8-33 link=https://example.invalid/68
+11:79-79 fg=#928374
+11:80-80 fg=#d5c4a1 bg=#141617
+11:81-81 fg=#fabd2f bg=#1f201f
+11:82-87 bg=#fabd2f
+11:88-106 fg=#3d341b bg=#fabd2f italic
+11:107-117 bg=#fabd2f
+11:118-119 fg=#fabd2f bg=#1f201f
+12:8-33 link=https://example.invalid/69
+12:79-79 fg=#928374
+12:80-80 fg=#d5c4a1 bg=#141617
+12:81-119 bg=#141617
+13:8-33 link=https://example.invalid/70
+13:79-79 fg=#928374
+13:80-80 fg=#d5c4a1 bg=#141617
+13:81-119 bg=#141617
+14:8-33 link=https://example.invalid/71
+14:79-79 fg=#928374
+14:80-80 fg=#d5c4a1 bg=#141617
+14:81-119 bg=#141617
+15:8-33 link=https://example.invalid/72
+15:79-79 fg=#928374
+15:80-80 fg=#d5c4a1 bg=#141617
+15:81-119 bg=#141617
+16:8-33 link=https://example.invalid/73
+16:79-79 fg=#928374
+16:80-80 fg=#d5c4a1 bg=#141617
+16:81-119 bg=#141617
+17:8-33 link=https://example.invalid/74
+17:79-79 fg=#928374
+17:80-80 fg=#d5c4a1 bg=#141617
+17:81-119 bg=#141617
+18:8-33 link=https://example.invalid/75
+18:79-79 fg=#928374
+18:80-80 fg=#d5c4a1 bg=#141617
+18:81-119 bg=#141617
+19:8-33 link=https://example.invalid/76
+19:79-79 fg=#928374
+19:80-80 fg=#d5c4a1 bg=#141617
+19:81-119 bg=#141617
+20:8-33 link=https://example.invalid/77
+20:79-79 fg=#928374
+20:80-80 fg=#d5c4a1 bg=#141617
+20:81-119 bg=#141617
+21:8-33 link=https://example.invalid/78
+21:79-79 fg=#928374
+21:80-80 fg=#d5c4a1 bg=#141617
+21:81-119 bg=#141617
+22:8-33 link=https://example.invalid/79
+22:79-79 fg=#d5c4a1
+22:80-80 fg=#d5c4a1 bg=#141617
+22:81-119 bg=#141617
+23:8-33 link=https://example.invalid/80
+23:79-79 fg=#d5c4a1
+23:80-80 fg=#d5c4a1 bg=#141617
+23:81-119 bg=#141617
+24:8-33 link=https://example.invalid/81
+24:79-79 fg=#d5c4a1
+24:80-80 fg=#d5c4a1 bg=#141617
+24:81-119 bg=#141617
+25:8-33 link=https://example.invalid/82
+25:79-79 fg=#d5c4a1
+25:80-80 fg=#d5c4a1 bg=#141617
+25:81-119 bg=#141617
+26:8-33 link=https://example.invalid/83
+26:79-79 fg=#d5c4a1
+26:80-80 fg=#d5c4a1 bg=#141617
+26:81-119 bg=#141617
+27:8-33 link=https://example.invalid/84
+27:79-79 fg=#d5c4a1
+27:80-80 fg=#d5c4a1 bg=#141617
+27:81-119 bg=#141617
+28:8-33 link=https://example.invalid/85
+28:79-79 fg=#d5c4a1
+28:80-80 fg=#d5c4a1 bg=#141617
+28:81-119 bg=#141617
+29:8-33 link=https://example.invalid/86
+29:79-79 fg=#d5c4a1
+29:80-80 fg=#d5c4a1 bg=#141617
+29:81-119 bg=#141617
+30:8-33 link=https://example.invalid/87
+30:79-79 fg=#d5c4a1
+30:80-80 fg=#d5c4a1 bg=#141617
+30:81-119 bg=#141617
+31:8-33 link=https://example.invalid/88
+31:79-79 fg=#d5c4a1
+31:80-80 fg=#d5c4a1 bg=#141617
+31:81-119 bg=#141617
+32:8-33 link=https://example.invalid/89
+32:79-79 fg=#d5c4a1
+32:80-80 fg=#d5c4a1 bg=#141617
+32:81-119 bg=#141617
+33:8-33 link=https://example.invalid/90
+33:79-79 fg=#d5c4a1
+33:80-80 fg=#d5c4a1 bg=#141617
+33:81-119 bg=#141617
+34:79-79 fg=#d5c4a1
+34:80-80 fg=#d5c4a1 bg=#141617
+34:81-119 bg=#141617
+35:0-0 fg=#fabd2f bg=#141617
+35:1-6 fg=#141617 bg=#fabd2f bold
+35:7-7 fg=#fabd2f bg=#141617
+35:8-8 fg=#504945 bg=#141617
+35:9-22 fg=#ffa598 bg=#504945 bold
+35:23-23 fg=#504945 bg=#141617
+35:24-24 fg=#83a598 bg=#141617
+35:25-38 fg=#141617 bg=#83a598 bold
+35:39-39 fg=#83a598 bg=#141617
+35:40-70 bg=#141617
+35:71-71 fg=#141617 bg=#141617
+35:72-78 fg=#d5c4a1 bg=#141617
+35:79-79 fg=#141617 bg=#141617
+35:80-85 fg=#d5c4a1 bg=#141617
+35:86-86 bg=#141617
+35:87-96 fg=#d5c4a1 bg=#141617
+35:97-105 bg=#141617
+35:106-112 fg=#d5c4a1 bg=#141617
+35:113-115 bg=#141617
+35:116-119 fg=#928374 bg=#141617

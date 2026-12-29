@@ -1,0 +1,116 @@
+//! Plays the scenes and stores or compares what they show.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::frame;
+use crate::scenes::{self, Play};
+
+/// Scenes wait for programs most of the time, so several run side by side.
+const AT_ONCE: usize = 4;
+
+pub fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [mode @ ("record" | "check"), apollo, folder, only @ ..] =
+        &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+    else {
+        eprintln!("usage: apollo-frames record|check <apollo> <folder> [scene…]");
+        return ExitCode::from(2);
+    };
+    let apollo = match fs::canonicalize(apollo) {
+        Ok(apollo) => apollo,
+        Err(error) => {
+            eprintln!("{apollo}: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let scenes: Vec<_> = scenes::SCENES
+        .iter()
+        .filter(|(name, _)| only.is_empty() || only.contains(name))
+        .collect();
+    if scenes.is_empty() || scenes.len() < only.len() {
+        eprintln!("no such scene");
+        return ExitCode::from(2);
+    }
+    let (next, wrong) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for _ in 0..AT_ONCE {
+            scope.spawn(|| {
+                while let Some((name, scene)) = scenes.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let (report, bad) = play(name, *scene, &apollo, Path::new(folder), mode);
+                    wrong.fetch_add(bad, Ordering::Relaxed);
+                    print!("{report}");
+                }
+            });
+        }
+    });
+    match wrong.into_inner() {
+        0 => ExitCode::SUCCESS,
+        wrong => {
+            println!("{wrong} wrong");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Plays one scene, and gives what to print and how much is wrong.
+fn play(name: &str, scene: Play, apollo: &Path, folder: &Path, mode: &str) -> (String, usize) {
+    let frames = match scene(apollo) {
+        Ok(stage) => stage.finish(),
+        Err(error) => return (format!("{name}: {error}\n"), 1),
+    };
+    let folder = folder.join(name);
+    let mut report = Vec::new();
+    if mode == "record" {
+        if let Err(error) = record(&folder, &frames) {
+            report.push(format!("{}: {error}", folder.display()));
+        }
+    } else {
+        report = check(&folder, &frames);
+    }
+    let wrong = report.len();
+    report.push(format!("{name}: {} frames", frames.len()));
+    (report.join("\n") + "\n", wrong)
+}
+
+fn file(folder: &Path, index: usize, name: &str) -> PathBuf {
+    folder.join(format!("{index:02}-{name}.txt"))
+}
+
+fn record(folder: &Path, frames: &[(String, String)]) -> std::io::Result<()> {
+    if folder.exists() {
+        fs::remove_dir_all(folder)?;
+    }
+    fs::create_dir_all(folder)?;
+    frames
+        .iter()
+        .enumerate()
+        .try_for_each(|(index, (name, content))| fs::write(file(folder, index, name), content))
+}
+
+/// One entry for each file that is not as stored.
+fn check(folder: &Path, frames: &[(String, String)]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let stored = fs::read_dir(folder).map_or(0, Iterator::count);
+    if stored != frames.len() {
+        wrong.push(format!(
+            "{}: {stored} frames stored, {} seen",
+            folder.display(),
+            frames.len()
+        ));
+    }
+    for (index, (name, got)) in frames.iter().enumerate() {
+        let path = file(folder, index, name);
+        let want = fs::read_to_string(&path).unwrap_or_default();
+        if want != *got {
+            wrong.push(format!(
+                "{} differs:\n  {}",
+                path.display(),
+                frame::differences(&want, got, 40).join("\n  ")
+            ));
+        }
+    }
+    wrong
+}

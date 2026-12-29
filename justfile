@@ -28,6 +28,12 @@ test-one filter:
 ui-hot-path-architecture-test:
     {{python}} -m unittest scripts.test_ui_hot_path_architecture
 
+# Compare the everyday screens and key bytes of the debug build with v0.5.8
+[unix]
+frames *scenes:
+    cargo build --locked --bin apollo --bin apollo-server --bin apollo-frames
+    target/debug/apollo-frames check target/debug/apollo crates/apollo-frames/v0.5.8 {{scenes}}
+
 # Run fast local lint checks
 [unix]
 lint:

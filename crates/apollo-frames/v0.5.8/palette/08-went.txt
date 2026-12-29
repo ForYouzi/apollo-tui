@@ -1,0 +1,56 @@
+size 120x36
+cursor 0,6 Block
+00|$ echo hello                                                                                                            |
+01|hello                                                                                                                   |
+02|$ ~/bin/codex                                                                                                           |
+03|codex is ready                                                                                                          |
+04|blocked Allow the push?                                                                                                 |
+05|blocked: Allow the push?                                                                                                |
+06|                                                                                                                        |
+07|                                                                                                                        |
+08|                                                                                                                        |
+09|                                                                                                                        |
+10|                                                                                                                        |
+11|                                                                                                                        |
+12|                                                                                                                        |
+13|                                                                                                                        |
+14|                                                                                                                        |
+15|                                                                                                                        |
+16|                                                                                                                        |
+17|                                                                                                                        |
+18|                                                                                                                        |
+19|                                                                                                                        |
+20|                                                                                                                        |
+21|                                                                                                                        |
+22|                                                                                                                        |
+23|                                                                                                                        |
+24|                                                                                                                        |
+25|                                                                                                                        |
+26|                                                                                                                        |
+27|                                                                                                                        |
+28|                                                                                                                        |
+29|                                                                                                                        |
+30|                                                                                                                        |
+31|                                                                                                                        |
+32|                                                                                                                        |
+33|                                                                                                                        |
+34|                                                                                                                        |
+35| demo   reviewer #1                                          Control Mode   esc Normal Mode   ? all keys   00:00 |
+02:2-12 link=file:///tmp/frames0/af-000000/home/bin/codex
+35:0-0 fg=#fb4934 bg=#fb4934
+35:1-6 fg=#141617 bg=#fb4934 bold
+35:7-7 fg=#fb4934 bg=#fb4934
+35:8-8 fg=#cfbc97 bg=#fb4934
+35:9-23 fg=#141617 bg=#cfbc97 bold
+35:24-24 fg=#cfbc97 bg=#fb4934
+35:25-64 bg=#fb4934
+35:65-78 fg=#fb4934 bg=#141617 bold
+35:79-80 fg=#141617 bg=#fb4934
+35:81-83 fg=#141617 bg=#fb4934 bold
+35:84-98 fg=#141617 bg=#fb4934
+35:99-99 fg=#141617 bg=#fb4934 bold
+35:100-108 fg=#141617 bg=#fb4934
+35:109-110 bg=#fb4934
+35:111-111 fg=#fb4934 bg=#fb4934
+35:112-118 fg=#141617 bg=#fb4934
+35:119-119 fg=#fb4934 bg=#fb4934

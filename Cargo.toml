@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/apollo-app", "crates/ghostty-vt"]
+members = ["crates/apollo-app", "crates/apollo-frames", "crates/ghostty-vt"]
 default-members = ["crates/apollo-app", "crates/ghostty-vt"]
 
 [workspace.package]

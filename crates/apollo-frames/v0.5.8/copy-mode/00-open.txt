@@ -1,0 +1,58 @@
+size 120x36
+cursor hidden
+00|line 57 of the log                                                                                                     ▕|
+01|line 58 of the log                                                                                                     ▕|
+02|line 59 of the log                                                                                                     ▕|
+03|line 60 of the log                                                                                                     ▕|
+04|line 61 of the log                                                                                                     ▕|
+05|line 62 of the log                                                                                                     ▕|
+06|line 63 of the log                                                                                                     ▕|
+07|line 64 of the log                                                                                                     ▕|
+08|line 65 of the log                                                                                                     ▕|
+09|line 66 of the log                                                                                                     ▕|
+10|line 67 of the log                                                                                                     ▕|
+11|line 68 of the log                                                                                                     ▕|
+12|line 69 of the log                                                                                                     ▕|
+13|line 70 of the log                                                                                                     ▕|
+14|line 71 of the log                                                                                                     ▕|
+15|line 72 of the log                                                                                                     ▕|
+16|line 73 of the log                                                                                                     ▕|
+17|line 74 of the log                                                                                                     ▕|
+18|line 75 of the log                                                                                                     ▕|
+19|line 76 of the log                                                                                                     ▕|
+20|line 77 of the log                                                                                                     ▕|
+21|line 78 of the log                                                                                                     ▕|
+22|line 79 of the log                                                                                                     ▐|
+23|line 80 of the log                                                                                                     ▐|
+24|line 81 of the log                                                                                                     ▐|
+25|line 82 of the log                                                                                                     ▐|
+26|line 83 of the log                                                                                                     ▐|
+27|line 84 of the log                                                                                                     ▐|
+28|line 85 of the log                                                                                                     ▐|
+29|line 86 of the log                                                                                                     ▐|
+30|line 87 of the log                                                                                                     ▐|
+31|line 88 of the log                                                                                                     ▐|
+32|line 89 of the log                                                                                                     ▐|
+33|line 90 of the log                                                                                                     ▐|
+34|$                                                                                                                      ▐|
+35| COPY  h/j/k/l w/b/e { } move  / ? search  n/N repeat  v/space select  y/enter copy  o open link  q/esc exit            |
+00-21:119-119 fg=#928374
+22-33:119-119 fg=#d5c4a1
+34:2-2 fg=#141617 bg=#fabd2f bold
+34:119-119 fg=#d5c4a1
+35:0-5 fg=#141617 bg=#fabd2f bold
+35:6-6 fg=#928374 bg=#141617 bold
+35:7-23 fg=#fabd2f bg=#141617 bold
+35:24-30 fg=#928374 bg=#141617
+35:31-33 fg=#fabd2f bg=#141617 bold
+35:34-42 fg=#928374 bg=#141617
+35:43-45 fg=#fabd2f bg=#141617 bold
+35:46-54 fg=#928374 bg=#141617
+35:55-61 fg=#fabd2f bg=#141617 bold
+35:62-70 fg=#928374 bg=#141617
+35:71-77 fg=#fabd2f bg=#141617 bold
+35:78-84 fg=#928374 bg=#141617
+35:85-85 fg=#fabd2f bg=#141617 bold
+35:86-97 fg=#928374 bg=#141617
+35:98-102 fg=#fabd2f bg=#141617 bold
+35:103-119 fg=#928374 bg=#141617

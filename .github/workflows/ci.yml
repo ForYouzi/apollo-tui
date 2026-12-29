@@ -4,7 +4,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
   push:
-    branches: [master, windows]
+    # feat/v1.0.0 has no pull request until it is complete.
+    branches: [master, windows, feat/v1.0.0]
 
 permissions:
   contents: read
@@ -277,6 +278,10 @@ jobs:
       - name: Run Unix tests
         if: matrix.kind == 'unix'
         run: just ci-tests
+
+      - name: Compare the screens with v0.5.8
+        if: matrix.kind == 'unix'
+        run: just frames
 
       - name: Run Windows checks
         if: matrix.kind == 'windows'

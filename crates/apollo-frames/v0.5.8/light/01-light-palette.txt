@@ -1,0 +1,213 @@
+size 120x36
+cursor 23,10 Block
+00|$ echo hello                                                                    │  Agents   Local                 2  |
+01|hello                                                                           │  storefront                        |
+02|$ ~/bin/claude                                                                  │     claude                ● working  |
+03|claude-code is ready                                                            │      Fix the login                0m  |
+04|working Fix the login                                                           │  review                            |
+05|working: Fix the login                                                          │     reviewer              ! blocked  |
+06|                                                                                │      Allow the push?              0m  |
+07|                                                                                │                                       |
+08|                      ┌──────────────────────────────────────────────────────────────────────────┐ocal              1  |
+09|                      │Command palette                                                           │                      |
+10|                      │                                                                          │           · unknown  |
+11|                      │keybinds  Global  [Control Mode + ?]                                      │available             |
+12|                      │settings  Global  [Control Mode + shift+s]                                │                      |
+13|                      │workspace navigation  Navigation  [Control Mode + w / s]                  │                      |
+14|                      │new workspace  Workspaces  [Control Mode + shift+n]                       │                      |
+15|                      │new worktree  Workspaces  [Control Mode + shift+g]                        │                      |
+16|                      │open worktree  Workspaces                                                 │                      |
+17|                      │delete worktree checkout  Workspaces  requires a linked worktree          │                      |
+18|                      │rename workspace  Workspaces  [Control Mode + $ / shift+w]                │                      |
+19|                      │close workspace  Workspaces  [Control Mode + shift+d]                     │                      |
+20|                      │previous workspace  Workspaces                                            │                      |
+21|                      │next workspace  Workspaces                                                │                      |
+22|                      │previous agent  Agents                                                    │                      |
+23|                      │next agent  Agents                                                        │                      |
+24|                      │previous agent or terminal  Agents  [Control Mode + up]                   │                      |
+25|                      │next agent or terminal  Agents  [Control Mode + down]                     │                      |
+26|                      │Enter run                                                        Esc close│                      |
+27|                      └──────────────────────────────────────────────────────────────────────────┘                      |
+28|                                                                                │                                       |
+29|                                                                                │                                       |
+30|                                                                                │                                       |
+31|                                                                                │                                       |
+32|                                                                                │                                       |
+33|                                                                                │                                       |
+34|                                                                                │                                       |
+35| demo   project #1   project #2                 Control Mode    00:00 │» new workspaces         grouped   menu|
+00:80-80 fg=#8c8fa1
+00:81-89 fg=#4c4f69 bold
+00:90-90 fg=#bec0cb
+00:91-93 fg=#474a62 bg=#bec0cb
+00:94-98 fg=#474a62 bg=#bec0cb bold
+00:99-99 fg=#474a62 bg=#bec0cb
+00:100-100 fg=#bec0cb
+00:117-117 fg=#6c6f85
+01:80-80 fg=#8c8fa1
+01:81-81 fg=#40a02b bg=#dadce3
+01:82-84 fg=#000000 bg=#40a02b
+01:85-94 fg=#000000 bg=#40a02b bold
+01:95-95 fg=#000000 bg=#40a02b
+01:96-96 fg=#40a02b bg=#dadce3
+01:97-119 bg=#dadce3
+02:2-13 link=file:///tmp/frames0/af-000000/home/bin/claude
+02:80-80 fg=#8c8fa1
+02:81-81 bg=#e5e7ed
+02:82-82 fg=#1a59d6 bg=#e5e7ed
+02:83-84 bg=#e5e7ed
+02:85-85 fg=#95513b bg=#e5e7ed
+02:86-86 bg=#e5e7ed
+02:87-92 fg=#2c6e1d bg=#e5e7ed bold
+02:93-108 bg=#e5e7ed
+02:109-109 fg=#8b5812 bg=#e5e7ed bold
+02:110-110 bg=#e5e7ed
+02:111-117 fg=#8b5812 bg=#e5e7ed bold
+02:118-119 bg=#e5e7ed
+03:80-80 fg=#8c8fa1
+03:81-86 bg=#e5e7ed
+03:87-99 fg=#4c4f69 bg=#e5e7ed italic faint
+03:100-115 bg=#e5e7ed
+03:116-117 fg=#4c4f69 bg=#e5e7ed italic faint
+03:118-119 bg=#e5e7ed
+04:80-80 fg=#8c8fa1
+04:81-81 fg=#d0baf3 bg=#dadce3
+04:82-84 fg=#662ab3 bg=#d0baf3
+04:85-90 fg=#662ab3 bg=#d0baf3 bold
+04:91-91 fg=#662ab3 bg=#d0baf3
+04:92-92 fg=#d0baf3 bg=#dadce3
+04:93-119 bg=#dadce3
+05:80-80 fg=#8c8fa1
+05:81-81 bg=#e5e7ed
+05:82-82 fg=#1a59d6 bg=#e5e7ed
+05:83-84 bg=#e5e7ed
+05:85-85 fg=#4c629f bg=#e5e7ed
+05:86-86 bg=#e5e7ed
+05:87-94 fg=#4c4f69 bg=#e5e7ed bold
+05:95-108 bg=#e5e7ed
+05:109-109 fg=#c40e35 bg=#e5e7ed bold
+05:110-110 bg=#e5e7ed
+05:111-117 fg=#c40e35 bg=#e5e7ed bold
+05:118-119 bg=#e5e7ed
+06:80-80 fg=#8c8fa1
+06:81-86 bg=#e5e7ed
+06:87-101 fg=#4c4f69 bg=#e5e7ed italic faint
+06:102-115 bg=#e5e7ed
+06:116-117 fg=#4c4f69 bg=#e5e7ed italic faint
+06:118-119 bg=#e5e7ed
+07:80-80 fg=#8c8fa1
+08:22-80 fg=#1e66f5 bg=#eff1f5
+08:81-92 fg=#1e66f5 bg=#eff1f5 bold
+08:93-96 fg=#1e66f5 bg=#eff1f5
+08:97-97 fg=#1e66f5 bg=#eff1f5 bold
+08:98-101 fg=#474a62 bg=#bec0cb bold
+08:102-102 fg=#474a62 bg=#bec0cb
+08:103-103 fg=#bec0cb
+08:117-117 fg=#6c6f85
+09:22-22 fg=#1e66f5 bg=#eff1f5
+09:23-37 fg=#4c4f69 bg=#eff1f5 bold
+09:38-79 bg=#eff1f5
+09:80-80 fg=#8c8fa1 bg=#eff1f5
+09:81-81 fg=#bbd9b8 bg=#eff1f5
+09:82-84 fg=#28641a bg=#eff1f5
+09:85-94 fg=#28641a bg=#eff1f5 bold
+09:95-95 fg=#28641a bg=#eff1f5
+09:96-96 fg=#bbd9b8 bg=#eff1f5
+09:97-97 fg=#1e66f5 bg=#eff1f5
+09:98-119 bg=#dadce3
+10:22-22 fg=#1e66f5 bg=#eff1f5
+10:23-87 fg=#4c4f69 bg=#eff1f5
+10:88-94 fg=#4c4f69 bg=#eff1f5 bold
+10:95-96 fg=#4c4f69 bg=#eff1f5
+10:97-97 fg=#1e66f5 bg=#eff1f5
+10:98-108 bg=#e5e7ed
+10:109-109 fg=#61646e bg=#e5e7ed bold
+10:110-110 bg=#e5e7ed
+10:111-117 fg=#61646e bg=#e5e7ed bold
+10:118-119 bg=#e5e7ed
+11:22-22 fg=#1e66f5 bg=#eff1f5
+11:23-40 fg=#eff1f5 bg=#1e66f5
+11:41-58 fg=#eff1f5 bg=#1e66f5 bold
+11:59-87 fg=#eff1f5 bg=#1e66f5
+11:88-96 fg=#eff1f5 bg=#1e66f5 italic
+11:97-97 fg=#1e66f5 bg=#eff1f5 italic
+11:98-106 fg=#4c4f69 bg=#e5e7ed italic faint
+11:107-119 bg=#e5e7ed
+12:22-22 fg=#1e66f5 bg=#eff1f5
+12:23-40 fg=#4c4f69 bg=#eff1f5
+12:41-64 fg=#4c4f69 bg=#eff1f5 bold
+12:65-96 fg=#4c4f69 bg=#eff1f5
+12:97-97 fg=#1e66f5 bg=#eff1f5
+13:22-22 fg=#1e66f5 bg=#eff1f5
+13:23-56 fg=#4c4f69 bg=#eff1f5
+13:57-78 fg=#4c4f69 bg=#eff1f5 bold
+13:79-96 fg=#4c4f69 bg=#eff1f5
+13:97-97 fg=#1e66f5 bg=#eff1f5
+14:22-22 fg=#1e66f5 bg=#eff1f5
+14:23-49 fg=#4c4f69 bg=#eff1f5
+14:50-73 fg=#4c4f69 bg=#eff1f5 bold
+14:74-96 fg=#4c4f69 bg=#eff1f5
+14:97-97 fg=#1e66f5 bg=#eff1f5
+15:22-22 fg=#1e66f5 bg=#eff1f5
+15:23-48 fg=#4c4f69 bg=#eff1f5
+15:49-72 fg=#4c4f69 bg=#eff1f5 bold
+15:73-96 fg=#4c4f69 bg=#eff1f5
+15:97-97 fg=#1e66f5 bg=#eff1f5
+16:22-22 fg=#1e66f5 bg=#eff1f5
+16:23-96 fg=#4c4f69 bg=#eff1f5
+16:97-97 fg=#1e66f5 bg=#eff1f5
+17:22-22 fg=#1e66f5 bg=#eff1f5
+17:23-96 fg=#4c4f69 bg=#eff1f5 faint
+17:97-97 fg=#1e66f5 bg=#eff1f5
+18:22-22 fg=#1e66f5 bg=#eff1f5
+18:23-52 fg=#4c4f69 bg=#eff1f5
+18:53-80 fg=#4c4f69 bg=#eff1f5 bold
+18:81-96 fg=#4c4f69 bg=#eff1f5
+18:97-97 fg=#1e66f5 bg=#eff1f5
+19:22-22 fg=#1e66f5 bg=#eff1f5
+19:23-51 fg=#4c4f69 bg=#eff1f5
+19:52-75 fg=#4c4f69 bg=#eff1f5 bold
+19:76-96 fg=#4c4f69 bg=#eff1f5
+19:97-97 fg=#1e66f5 bg=#eff1f5
+20-23:22-22 fg=#1e66f5 bg=#eff1f5
+20-23:23-96 fg=#4c4f69 bg=#eff1f5
+20-23:97-97 fg=#1e66f5 bg=#eff1f5
+24:22-22 fg=#1e66f5 bg=#eff1f5
+24:23-58 fg=#4c4f69 bg=#eff1f5
+24:59-77 fg=#4c4f69 bg=#eff1f5 bold
+24:78-96 fg=#4c4f69 bg=#eff1f5
+24:97-97 fg=#1e66f5 bg=#eff1f5
+25:22-22 fg=#1e66f5 bg=#eff1f5
+25:23-54 fg=#4c4f69 bg=#eff1f5
+25:55-75 fg=#4c4f69 bg=#eff1f5 bold
+25:76-96 fg=#4c4f69 bg=#eff1f5
+25:97-97 fg=#1e66f5 bg=#eff1f5
+26:22-22 fg=#1e66f5 bg=#eff1f5
+26:23-31 fg=#4c4f69 bg=#eff1f5
+26:32-79 bg=#eff1f5
+26:80-80 fg=#8c8fa1 bg=#eff1f5
+26:81-87 bg=#eff1f5
+26:88-96 fg=#4c4f69 bg=#ccd0da bold
+26:97-97 fg=#1e66f5 bg=#eff1f5
+27:22-97 fg=#1e66f5 bg=#eff1f5
+28-34:80-80 fg=#8c8fa1
+35:0-0 fg=#d20f39 bg=#d20f39
+35:1-6 fg=#eff1f5 bg=#d20f39 bold
+35:7-7 fg=#d20f39 bg=#d20f39
+35:8-8 fg=#4c4f69 bg=#d20f39
+35:9-22 fg=#eff1f5 bg=#4c4f69 bold
+35:23-23 fg=#4c4f69 bg=#d20f39
+35:24-24 fg=#d20f39 bg=#d20f39
+35:25-38 fg=#eff1f5 bg=#d20f39
+35:39-39 fg=#d20f39 bg=#d20f39
+35:40-54 bg=#d20f39
+35:55-68 fg=#d20f39 bg=#eff1f5 bold
+35:69-70 bg=#d20f39
+35:71-71 fg=#d20f39 bg=#d20f39
+35:72-78 fg=#eff1f5 bg=#d20f39
+35:79-79 fg=#d20f39 bg=#d20f39
+35:80-80 fg=#8c8fa1
+35:81-85 fg=#6c6f85
+35:87-96 fg=#6c6f85
+35:106-112 fg=#6c6f85
+35:116-119 fg=#9ca0b0
