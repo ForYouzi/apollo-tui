@@ -1562,11 +1562,8 @@ mod tests {
             }
             let mut shown = base.clone();
             linker.apply(&mut shown, &panes, &[], now);
-            #[cfg(not(windows))]
-            {
-                assert_eq!(link_at(&shown, 6, 0), Some("file:///a/src/yes.rs"));
-                assert_eq!(link_at(&shown, 6, 2), below);
-            }
+            assert_eq!(link_at(&shown, 6, 0), Some("file:///a/src/yes.rs"));
+            assert_eq!(link_at(&shown, 6, 2), below);
         }
     }
 
