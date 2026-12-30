@@ -10,7 +10,7 @@ mod agent_suspend_tests;
 pub(crate) mod agent_view;
 mod agent_watch;
 mod agents;
-pub(crate) use agents::{current_unix_ms, validate_agent_name};
+pub(crate) use agents::{current_unix_ms, follow_clock_of_core, validate_agent_name};
 pub(crate) use windows::save_view;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 mod api;
@@ -617,6 +617,7 @@ impl App {
             cjk_ime_agents: parse_cjk_ime_agents(&config.experimental.cjk_ime_agents),
             cjk_ime_cursor_shape: config.experimental.cjk_ime_cursor_shape.to_decscusr(),
             kitty_graphics_enabled: config.kitty_graphics_enabled(),
+            closed_whole: Default::default(),
             default_shell: config.terminal.default_shell.clone(),
             shell_mode: config.terminal.shell_mode,
             new_terminal_cwd: config.terminal.new_cwd.clone(),
@@ -927,7 +928,8 @@ impl App {
     ) -> crate::config::ConfigReloadReport {
         self.config_reloaded_from_disk = true;
         let previous_toast = self.state.toast.clone();
-        let report = match crate::config::load_live_config() {
+        let loaded = crate::config::load_live_config();
+        let report = match loaded.map(crate::core::machines::with_settings) {
             Ok(loaded) => {
                 crate::logging::follow(Some(&loaded.config.log));
                 self.apply_live_config(

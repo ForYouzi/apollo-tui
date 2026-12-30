@@ -7,7 +7,6 @@ use std::process::{Command, Stdio};
 use std::ptr::NonNull;
 use std::sync::OnceLock;
 
-pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
 
 use super::{
     desktop, read_limited_reader, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess,
@@ -1068,10 +1067,12 @@ pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
     super::parse_agent_env_hint(procargs2_env(&buf)?)
 }
 
-/// A variable that a process was started with, empty without one. `None`: it can't be read.
+/// A variable that a process was started with, empty without one. `None`: it can't be read, as
+/// with the programs of macOS itself, which show no variables at all.
 pub(crate) fn process_variable(pid: u32, name: &str) -> Option<String> {
     let buf = kern_procargs2(pid)?;
-    Some(super::variable_in(procargs2_env(&buf)?, name))
+    let environ = procargs2_env(&buf).filter(|environ| environ.iter().any(|&byte| byte != 0))?;
+    Some(super::variable_in(environ, name))
 }
 
 fn procargs2_argv_start(rest: &[u8]) -> Option<usize> {

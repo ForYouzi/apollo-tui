@@ -1,6 +1,8 @@
 //! A terminal of core as a pane uses it: started or found, attached, and ended.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -79,7 +81,7 @@ pub(crate) struct Launch<'a> {
     pub(crate) command: &'a CommandBuilder,
     pub(crate) unset: &'a [&'a str],
     pub(crate) scrollback_bytes: usize,
-    pub(crate) labels: BTreeMap<&'static str, String>,
+    pub(crate) labels: BTreeMap<String, String>,
     /// Not in the layout and gone with its end, as a popup.
     pub(crate) temporary: bool,
 }
@@ -151,6 +153,22 @@ pub(crate) fn end_own(core: &Arc<Core>, (name, value): (&str, &str)) {
     }
 }
 
+thread_local! {
+    /// The folder of the next program, if its home folder does as well.
+    static HOME_WILL_DO: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// A folder in place of which a program started at home, until somebody told that.
+static LEFT_FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub(crate) fn home_will_do(folder: &Path) {
+    HOME_WILL_DO.replace(Some(folder.to_owned()));
+}
+
+pub(crate) fn take_left_folder() -> Option<PathBuf> {
+    lock(&LEFT_FOLDER).take()
+}
+
 /// Starts a program in a new terminal and gives its record.
 pub(crate) fn run(
     core: &Arc<Core>,
@@ -203,7 +221,17 @@ pub(crate) fn run(
         params["keep"] = json!(true);
         params["recovery"] = json!("manual");
     }
-    core.call("terminal.run", params).inspect_err(|error| {
+    let folder = HOME_WILL_DO.take();
+    let folder = folder.filter(|folder| launch.command.get_cwd().is_some_and(|cwd| cwd == folder.as_os_str()));
+    let mut started = core.call("terminal.run", params.clone());
+    if let (Some(folder), Err(error)) = (folder, &started) {
+        if error.data["cause"] == "no_folder" {
+            params["cwd"] = json!(crate::place::place().start_folder());
+            started = core.call("terminal.run", params);
+            *lock(&LEFT_FOLDER) = started.is_ok().then_some(folder);
+        }
+    }
+    started.inspect_err(|error| {
         // A kept terminal stays although its program never ran.
         if let (Some(id), true) = (
             error.data["terminal"].as_str(),
@@ -331,10 +359,10 @@ impl Viewer for Watcher {
         }
     }
 
-    fn snapshot(&mut self, snapshot: &[u8]) {
+    fn snapshot(&mut self, snapshot: &[u8], record: &dyn Fn() -> Option<Value>) {
         let mut state = self.picture.lock();
         if !state.cut_off {
-            self.viewer.snapshot(snapshot);
+            self.viewer.snapshot(snapshot, record);
             state.complete = true;
             self.picture.changed.notify_all();
         }
@@ -438,6 +466,15 @@ impl CoreTerminal {
     /// Follows the terminal from now on. False when it did already. A `passive` viewer leaves the
     /// size to others until it is used.
     pub(crate) fn attach(&self, passive: bool) -> Result<bool, CoreError> {
+        self.open(passive, true)
+    }
+
+    /// The same without waiting for core: when that fails, the viewer hears that it is closed.
+    pub(crate) fn attach_later(&self, passive: bool) -> Result<bool, CoreError> {
+        self.open(passive, false)
+    }
+
+    fn open(&self, passive: bool, waits: bool) -> Result<bool, CoreError> {
         let mut attached = lock(&self.attached);
         if attached.as_ref().is_some_and(Attached::goes_on) {
             return Ok(false);
@@ -473,9 +510,12 @@ impl CoreTerminal {
                 whole: answer["paint"] == "snapshot",
             })
         };
-        let (_, stream) = self
-            .core
-            .open_to_type("terminal.attach", params, typing, show)?;
+        const METHOD: &str = "terminal.attach";
+        let stream = if waits {
+            self.core.open_to_type(METHOD, params, typing, show)?.1
+        } else {
+            self.core.open_later(METHOD, params, typing, show)?
+        };
         *attached = Some(Attached { stream, picture });
         Ok(true)
     }

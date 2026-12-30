@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::layout::{Layout, Pane, Space, Tab};
+use super::layout::{program, Layout, Pane, Space, Tab};
 
 /// An event with ids of the newer layout, or of the older one for what went.
 /// `App::emit_layout_events` turns it into the event that a subscriber gets.
@@ -81,18 +81,18 @@ pub(crate) fn difference(old: &Layout, new: &Layout) -> Vec<LayoutEvent> {
     let new_panes: HashMap<&str, Place> = new.panes().map(|place| (place.2, place)).collect();
     let old_terminals: HashMap<&str, Place> = old
         .panes()
-        .map(|place| (place.3.terminal.as_str(), place))
+        .map(|place| (program(place.3), place))
         .collect();
     let new_terminals: HashSet<&str> = new
         .panes()
-        .map(|(_, _, _, pane)| pane.terminal.as_str())
+        .map(|(_, _, _, pane)| program(pane))
         .collect();
     let old_tabs: HashMap<&str, &Tab> = tabs(old).map(|(_, tab)| (tab.id.as_str(), tab)).collect();
     let new_tabs: HashSet<&str> = tabs(new).map(|(_, tab)| tab.id.as_str()).collect();
 
     for (space, tab) in tabs(old) {
         for pane in tab.layout.panes() {
-            let moved = new_terminals.contains(tab.panes[pane].terminal.as_str());
+            let moved = new_terminals.contains(program(&tab.panes[pane]));
             if !moved && !new_panes.contains_key(pane) {
                 events.push(LayoutEvent::PaneClosed {
                     pane: pane.to_owned(),
@@ -132,7 +132,7 @@ pub(crate) fn difference(old: &Layout, new: &Layout) -> Vec<LayoutEvent> {
             for pane in tab.layout.panes() {
                 let entry = &tab.panes[pane];
                 let Some((old_space, old_tab, old_id, before)) = old_terminals
-                    .get(entry.terminal.as_str())
+                    .get(program(entry))
                     .or_else(|| old_panes.get(pane))
                 else {
                     events.push(LayoutEvent::PaneCreated {

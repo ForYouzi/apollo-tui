@@ -210,8 +210,8 @@ fn client_protocol() -> u32 {
 /// what is true now: each window draws by itself, so there is no interest in a surface to tell.
 fn core_status_json(status: &crate::core::sessions::Status) -> ServerStatusJson {
     let hello = status.hello.as_ref();
-    let has = |list: &str, name: &str| {
-        let list = hello.and_then(|hello| hello[list].as_array());
+    let has = |name: &str| {
+        let list = hello.and_then(|hello| hello["methods"].as_array());
         list.is_some_and(|list| list.iter().any(|known| known == name))
     };
     let compatible = hello.is_some();
@@ -224,12 +224,12 @@ fn core_status_json(status: &crate::core::sessions::Status) -> ServerStatusJson 
         version: status.version.clone(),
         protocol: generation,
         capabilities: hello.map(|_| ServerCapabilitiesJson {
-            live_handoff: has("methods", "server.restart"),
+            live_handoff: has("server.restart"),
             detached_server_daemon: true,
             endpoint_protocol_generation: generation,
             surface_interest: false,
-            health_check: has("features", "events"),
-            ssh_agent_registration: has("methods", "ssh_agent.register"),
+            health_check: has("events.subscribe"),
+            ssh_agent_registration: has("ssh_agent.register"),
         }),
         compatible: Some(compatible),
         endpoint_compatible: Some(compatible),
@@ -305,9 +305,7 @@ struct ClientStatusJson {
     protocol: u32,
     endpoint_protocol_generation: u32,
     endpoint_capabilities: Vec<&'static str>,
-    remote_host_bridge: bool,
-    remote_bridge_idle_timeout: bool,
-    /// Whether a window on another computer can use this one.
+    /// Whether apollo-core is installed.
     core_found: bool,
     binary: String,
     session: Option<String>,
@@ -356,8 +354,6 @@ fn client_status_json() -> ClientStatusJson {
             crate::protocol::endpoint::PRESENTATION_EFFECTS_FENCE_CAPABILITY,
             crate::protocol::endpoint::HEALTH_CHECK_CAPABILITY,
         ],
-        remote_host_bridge: true,
-        remote_bridge_idle_timeout: crate::platform::REMOTE_BRIDGE_IDLE_TIMEOUT_SUPPORTED,
         core_found: crate::core::find().is_some(),
         binary: current_exe_label(),
         session: crate::session::active_name(),
@@ -476,8 +472,8 @@ mod tests {
             hello,
             replaced: false,
         };
-        let hello = serde_json::json!({"generation": 1, "features": ["events"],
-            "methods": ["server.restart", "ssh_agent.register"]});
+        let hello = serde_json::json!({"generation": 1,
+            "methods": ["server.restart", "events.subscribe", "ssh_agent.register"]});
         let fields = |value: &serde_json::Value| {
             let object = value.as_object().unwrap();
             object.keys().cloned().collect::<Vec<_>>()

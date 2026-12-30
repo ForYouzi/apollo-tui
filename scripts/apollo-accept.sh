@@ -795,12 +795,17 @@ if runs remote; then check_presented_navigator remote remote_env_run --remote de
 
 # Last fixture: one active machine and one that is turned off.
 demo_machine=
+# add_machine LABEL [OPTION...]: prints the id of the new machine.
+add_machine() {
+    apollo_env_run "$APOLLO" machine add demo-host --label "$@" >/dev/null </dev/null &&
+        (set -o pipefail; apollo_env_run "$APOLLO" machine list --json |
+            "$PYTHON_BIN" -I -c 'import json,sys; print(next(m["id"] for m in json.load(sys.stdin) if m["label"] == sys.argv[1]))' "$1")
+}
 add_machines() {
-    apollo_env_run "$APOLLO" machine add demo-host --label demo-online >/dev/null </dev/null &&
-        apollo_env_run "$APOLLO" machine add demo-host --label lab-off --remote-session lab >/dev/null </dev/null &&
-        apollo_env_run "$APOLLO" machine disable lab-off >/dev/null &&
-        demo_machine=$(set -o pipefail; apollo_env_run "$APOLLO" machine list --json |
-            "$PYTHON_BIN" -I -c 'import json,sys; print(next(m["id"] for m in json.load(sys.stdin) if m["label"] == "demo-online"))')
+    local off
+    demo_machine=$(add_machine demo-online) &&
+        off=$(add_machine lab-off --remote-session lab) &&
+        apollo_env_run "$APOLLO" machine disable "$off" >/dev/null
 }
 
 check_navigator_reselection() {

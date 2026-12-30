@@ -153,23 +153,37 @@ pub(crate) fn is_on(computer: &str) {
     let _ = COMPUTER.set(computer.to_owned());
 }
 
-fn computer() -> &'static str {
-    COMPUTER.get().map_or("", String::as_str)
+/// This computer, by the id of its core.
+pub(crate) fn computer() -> Option<&'static str> {
+    COMPUTER.get().map(String::as_str)
+}
+
+/// Tells what is known of the pane whose program starts next.
+pub(crate) fn comes(tell: impl FnOnce(&mut crate::shared::sync::Coming)) {
+    if let Some(shared) = shared() {
+        shared.comes(tell);
+    }
+}
+
+/// This process, for what it does to the shared layout in several steps.
+pub(crate) fn writer() -> Option<crate::shared::layout::Writer> {
+    computer().map(crate::shared::layout::Writer::here)
 }
 
 /// A name for something of this process, which others can look up with [`is_alive`]: its number,
 /// `own`, and its computer.
 pub(crate) fn name(own: &str) -> String {
-    format!("{}-{own}.{}", std::process::id(), computer())
+    format!("{}-{own}.{}", std::process::id(), computer().unwrap_or_default())
 }
 
 /// The number and the rest of a name, and whether it is of this computer.
 fn parts(name: &str) -> Option<(u32, &str, bool)> {
+    let here = computer().unwrap_or_default();
     let (pid, rest) = name.split_once('-')?;
-    let (own, there) = rest.split_once('.').unwrap_or((rest, computer()));
+    let (own, there) = rest.split_once('.').unwrap_or((rest, here));
     // An operation of the process adds its own number.
     let there = there.split('-').next()?;
-    Some((pid.parse().ok()?, own, there == computer()))
+    Some((pid.parse().ok()?, own, there == here))
 }
 
 /// Whether the process with this name still is there. `None` when it is on another computer,
@@ -223,7 +237,9 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
     crate::thread_spawn::spawn_named("apollo-engine", move || {
         let _ends_too = EndsProcess;
         let failed = ready.clone();
-        if let Err(error) = crate::server::headless::run_engine(ready) {
+        let result = crate::server::headless::run_engine(ready);
+        let left = result.is_ok() && crate::core::machines::elsewhere().is_some();
+        if let Err(error) = result {
             tracing::error!("cannot go on: {}", crate::logging::known(&error));
             if let Err(std::sync::mpsc::SendError(Err(error))) = failed.send(Err(error)) {
                 // It worked before. The panic hook of a window gives the terminal back.
@@ -231,8 +247,9 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
             }
         }
         if role == Role::Helper {
-            // The next window or command starts another one.
-            std::process::exit(1);
+            // The next window or command starts another one. Without an error somebody stopped
+            // Apollo on the machine of this one, and nobody starts it again.
+            std::process::exit(i32::from(!left));
         }
     })?;
     started

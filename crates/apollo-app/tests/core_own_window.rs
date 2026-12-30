@@ -353,7 +353,7 @@ fn a_popup_and_an_overlay_end_with_their_window() {
                 (&json!(true), &json!(false))
             );
         }
-        let layout = world.call("doc.get", json!({"name": "tui.layout"}));
+        let layout = world.call("doc.get", json!({"name": "apollo.layout"}));
         let panes = &layout["value"]["workspaces"][0]["tabs"][0]["panes"];
         assert_eq!(panes.as_object().unwrap().len(), 1, "{layout}");
         assert_eq!(windows_told(&world), 1);
@@ -444,10 +444,10 @@ impl Rogue {
         let thread = std::thread::spawn(move || {
             let mut written = 0;
             while !stopped.load(Ordering::Relaxed) {
-                let mut doc = line.call("doc.get", json!({"name": "tui.layout"}))["result"].take();
+                let mut doc =
+                    line.call("doc.get", json!({"name": "apollo.layout"}))["result"].take();
                 doc["value"]["rogue"] = json!(written);
-                let write =
-                    json!({"name": "tui.layout", "value": doc["value"], "version": doc["version"]});
+                let write = json!({"name": "apollo.layout", "value": doc["value"], "version": doc["version"]});
                 if line.call("doc.set", write)["error"].is_null() {
                     written += 1;
                 }
@@ -538,7 +538,7 @@ fn a_command_of_a_key_runs_once_when_the_layout_changes_meanwhile() {
     assert!(rogue.stop() > 50);
     assert_eq!(started(&world), "gsssssstttttt");
     wait_until("nothing is left", || private(&world).is_empty());
-    let layout = world.call("doc.get", json!({"name": "tui.layout"}))["value"].take();
+    let layout = world.call("doc.get", json!({"name": "apollo.layout"}))["value"].take();
     let workspace = &layout["workspaces"][0];
     assert_eq!(
         workspace["tabs"][0]["panes"].as_object().unwrap().len(),
@@ -665,7 +665,7 @@ fn panes_of_plugins_are_in_the_layout_or_in_one_window() {
     assert_eq!(private(&world).len(), 0);
     window.command("d");
     window.ends();
-    let layout = world.call("doc.get", json!({"name": "tui.layout"}))["value"].take();
+    let layout = world.call("doc.get", json!({"name": "apollo.layout"}))["value"].take();
     let panes = layout["workspaces"][0]["tabs"][0]["panes"]
         .as_object()
         .unwrap()

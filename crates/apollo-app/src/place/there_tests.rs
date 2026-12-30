@@ -184,12 +184,21 @@ fn worktrees_of_another_machine_come_and_go_through_git() {
     };
     remove(false).unwrap();
     assert!(!checkout.exists());
-    // What git doesn't know any more stays there, also by force.
+    // What git doesn't know any more goes by force, if it is what is left of a worktree of this
+    // repository.
     std::fs::create_dir(&checkout).unwrap();
-    let gone = main.join(".git/worktrees/feat-x");
-    std::fs::write(checkout.join(".git"), format!("gitdir: {}\n", gone.display())).unwrap();
+    let leaves = |of: &std::path::Path| {
+        let gone = of.join(".git/worktrees/feat-x");
+        std::fs::write(checkout.join(".git"), format!("gitdir: {}\n", gone.display())).unwrap();
+    };
+    leaves(&machine.root.join("h/other"));
     remove(true).unwrap_err();
     assert!(checkout.exists());
+    leaves(&main);
+    remove(false).unwrap_err();
+    assert!(checkout.exists());
+    remove(true).unwrap();
+    assert!(!checkout.exists());
 }
 
 #[test]

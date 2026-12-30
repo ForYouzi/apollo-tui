@@ -104,14 +104,22 @@ fn normalize_utf8_bom(content: &str) -> String {
     }
 
     let mut normalized = content.to_owned();
-    while let Err(error) = normalized.parse::<toml::Value>() {
-        let Some(span) = error.span() else {
+    while let Err(error) = normalized.parse::<toml::Table>() {
+        // The mistake is told at the mark or right behind it.
+        const MARK: char = '\u{feff}';
+        let Some((before, after)) =
+            error.span().and_then(|span| normalized.split_at_checked(span.start))
+        else {
             break;
         };
-        if normalized.get(span.clone()) != Some("\u{feff}") {
+        let at = if after.starts_with(MARK) {
+            before.len()
+        } else if before.ends_with(MARK) {
+            before.len() - MARK.len_utf8()
+        } else {
             break;
-        }
-        normalized.replace_range(span, "");
+        };
+        normalized.remove(at);
     }
     normalized
 }
@@ -145,9 +153,41 @@ impl Config {
     }
 }
 
-/// The keybindings in the settings of another machine, for a window that asked for them.
-pub(crate) fn keys_in(content: &str) -> super::KeysConfig {
-    load_from_str(content).config.keys
+/// What the settings of the machine decide on which a window works. The looks are those of the
+/// computer of the window.
+const OF_THE_MACHINE: [&str; 5] = ["keys", "terminal", "session", "worktrees", "advanced"];
+
+/// The settings of this computer for a window on another machine, whose own settings are `there`.
+/// Without any it has the defaults, such as its login shell.
+pub(crate) fn for_machine(here: LoadedConfig, machine: &str, there: &str) -> LoadedConfig {
+    let there = load_from_str(there);
+    let ours = |section: &String| !OF_THE_MACHINE.contains(&section.as_str());
+    let told = there.diagnostics.into_iter();
+    LoadedConfig {
+        config: Config {
+            keys: there.config.keys,
+            terminal: super::model::TerminalConfig {
+                // The terminal around the window is here.
+                kitty_graphics: here.config.terminal.kitty_graphics,
+                ..there.config.terminal
+            },
+            session: there.config.session,
+            worktrees: there.config.worktrees,
+            advanced: there.config.advanced,
+            ..here.config
+        },
+        diagnostics: here
+            .diagnostics
+            .into_iter()
+            .chain(told.map(|diagnostic| format!("{machine}: {diagnostic}")))
+            .collect(),
+        invalid_sections: here
+            .invalid_sections
+            .into_iter()
+            .filter(ours)
+            .chain(there.invalid_sections.into_iter().filter(|section| !ours(section)))
+            .collect(),
+    }
 }
 
 /// The startup load plus the exact text it parsed (`None` when no file was
@@ -221,7 +261,7 @@ fn log_mistakes(content: &str, diagnostics: &[String]) {
 
 /// Stock apollo's one-pass startup parse (upstream `Config::load`, unchanged).
 fn load_from_str(content: &str) -> LoadedConfig {
-    match deserialize_with_ignored::<Config, _>(toml::Deserializer::new(content)) {
+    match toml_with_ignored::<Config>(content) {
         Ok((config, ignored_keys)) => {
             let (unknown_sections, mut diagnostics) = unknown_top_level_sections_from_str(content);
             diagnostics.extend(unknown_config_key_diagnostics(
@@ -361,15 +401,9 @@ fn load_live_config_with_content() -> (Result<LoadedConfig, Vec<String>>, Option
 }
 
 fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>> {
-    let value = content
-        .parse::<toml::Value>()
+    let table = &content
+        .parse::<toml::Table>()
         .map_err(|err| vec![format!("config parse error: {err}; keeping current config")])?;
-    let table = value.as_table().ok_or_else(|| {
-        vec![
-            "config parse error: top-level config must be a table; keeping current config"
-                .to_string(),
-        ]
-    })?;
 
     let mut config = Config::default();
     let mut diagnostics = unknown_top_level_section_diagnostics(table);
@@ -490,16 +524,13 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
 }
 
 fn unknown_top_level_sections_from_str(content: &str) -> (Vec<String>, Vec<String>) {
-    let Ok(value) = content.parse::<toml::Value>() else {
-        return (Vec::new(), Vec::new());
-    };
-    let Some(table) = value.as_table() else {
+    let Ok(table) = content.parse::<toml::Table>() else {
         return (Vec::new(), Vec::new());
     };
 
     let mut keys = Vec::new();
     let mut diagnostics = Vec::new();
-    for (key, value) in table {
+    for (key, value) in &table {
         if let Some(diagnostic) = unknown_top_level_section_diagnostic(key, value) {
             keys.push(key.clone());
             diagnostics.push(diagnostic);
@@ -643,6 +674,12 @@ fn suggest_toast_tables(diagnostics: &mut [String], config: &toml::Table) {
             }
         }
     }
+}
+
+fn toml_with_ignored<'de, T: serde::Deserialize<'de>>(
+    content: &'de str,
+) -> Result<(T, Vec<Vec<ConfigKeyPathSegment>>), toml::de::Error> {
+    deserialize_with_ignored(toml::Deserializer::parse(content)?)
 }
 
 fn deserialize_with_ignored<'de, T, D>(
@@ -964,7 +1001,7 @@ fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str
             return;
         }
     };
-    match deserialize_with_ignored::<ApolloRoot, _>(toml::Deserializer::new(content)) {
+    match toml_with_ignored::<ApolloRoot>(content) {
         Ok((mut root, ignored_keys)) => {
             if inherit_stock_right {
                 root.apollo.ui.tab_bar_right = None;
@@ -1562,27 +1599,27 @@ mouse_capture = false
             normalized,
             "onboarding = false\n[terminal]\ndefault_shell = \"pwsh.exe\"\n"
         );
-        assert!(normalized.parse::<toml::Value>().is_ok());
+        assert!(normalized.parse::<toml::Table>().is_ok());
     }
 
     #[test]
     fn normalize_utf8_bom_preserves_boms_in_multiline_basic_strings() {
         let content = "[theme]\nname = \"\"\"\nfirst\n\u{feff}second\n\"\"\"\n";
-        assert!(content.parse::<toml::Value>().is_ok());
+        assert!(content.parse::<toml::Table>().is_ok());
         assert_eq!(normalize_utf8_bom(content), content);
     }
 
     #[test]
     fn normalize_utf8_bom_preserves_boms_in_multiline_literal_strings() {
         let content = "[theme]\nname = '''\nfirst\n\u{feff}second\n'''\n";
-        assert!(content.parse::<toml::Value>().is_ok());
+        assert!(content.parse::<toml::Table>().is_ok());
         assert_eq!(normalize_utf8_bom(content), content);
     }
 
     #[test]
     fn normalize_utf8_bom_preserves_string_boms_despite_other_errors() {
         let content = "[theme]\nname = \"\"\"\nfirst\n\u{feff}second\n\"\"\"\nbroken = \n";
-        assert!(content.parse::<toml::Value>().is_err());
+        assert!(content.parse::<toml::Table>().is_err());
         assert_eq!(normalize_utf8_bom(content), content);
     }
 

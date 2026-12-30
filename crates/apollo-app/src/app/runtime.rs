@@ -255,6 +255,8 @@ impl App {
             self.pending_host_appearance_deadline,
             self.session_save_deadline,
             self.next_tab_bar_status_deadline(),
+            self.silent_writer_deadline(),
+            self.write_deadline(),
             render_deadline,
         ]
         .into_iter()

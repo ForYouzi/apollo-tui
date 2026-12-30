@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::client::endpoint::{EndpointCatalog, ProfileId};
-use crate::core::machines::{self, Machine};
+use crate::core::machines::{self, Machine, New};
 use crate::core::Core;
 
 const HELP: &str = "Usage:
@@ -210,7 +210,7 @@ fn reconnect(args: &[String]) -> std::io::Result<i32> {
         eprintln!("reconnect requires an interactive terminal; use apollo machine status for noninteractive checks");
         return Ok(2);
     }
-    if !machines::in_this_terminal(&["login", &machine.name])? {
+    if !crate::remote::machine_in_this_terminal(&["login", &machine.name])? {
         return Ok(1);
     }
     println!("Machine {} is reachable.", machine.id);
@@ -313,45 +313,22 @@ fn add(args: &[String]) -> std::io::Result<i32> {
         ));
     }
     let core = machines::home()?;
-    machines::make_room(
-        &core,
-        &add.target,
-        add.session.as_deref(),
-        crate::remote::same_target,
-    )?;
-    let Some(machine) = add_in_this_terminal(&core, &add.target, name.as_deref(), add.session.as_deref())?
-    else {
-        return Ok(1);
+    let new = New {
+        target: &add.target,
+        name: name.as_deref(),
+        session: add.session.as_deref(),
+        temporary: false,
+    };
+    let machine = match machines::add_here(&core, new, crate::remote::same_target) {
+        Ok(machine) => machine,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return Ok(1);
+        }
     };
     println!("Saved SSH machine {}. It is ready.", machine.id);
     println!("Open Apollo clients connect automatically.");
     Ok(0)
-}
-
-/// `None` when core said why it could not.
-fn add_in_this_terminal(
-    core: &Core,
-    target: &str,
-    name: Option<&str>,
-    session: Option<&str>,
-) -> std::io::Result<Option<Machine>> {
-    let before = machines::list(core)?;
-    let mut arguments = vec!["add"];
-    for (option, value) in [("--name", name), ("--session", session)] {
-        if let Some(value) = value {
-            arguments.extend([option, value]);
-        }
-    }
-    arguments.extend(["--", target]);
-    if !machines::in_this_terminal(&arguments)? {
-        return Ok(None);
-    }
-    let added = machines::list(core)?
-        .into_iter()
-        .find(|machine| before.iter().all(|known| known.id != machine.id));
-    added
-        .map(Some)
-        .ok_or_else(|| std::io::Error::other("the new machine is not in the list of apollo-core"))
 }
 
 const EDIT_USAGE: &str =
@@ -439,8 +416,13 @@ fn edit(args: &[String]) -> std::io::Result<i32> {
         return Ok(crate::remote::guided_move(&machine, &target, name.as_deref()));
     }
     let moved = machines::move_to(&core, &machine, name.as_deref(), |name, session| {
-        add_in_this_terminal(&core, &target, Some(name), session)?
-            .ok_or_else(|| std::io::Error::other("it could not be added"))
+        let new = New {
+            target: &target,
+            name: Some(name),
+            session,
+            temporary: false,
+        };
+        machines::add_here(&core, new, crate::remote::same_target)
     });
     match moved {
         Ok(machine) => {

@@ -323,7 +323,7 @@ fn session_delete_leaves_what_other_programs_have_in_it() {
         return;
     };
     world.create_workspace();
-    // The workspace made `tui.layout` already.
+    // The workspace made `apollo.layout` already.
     world.call(
         "doc.set",
         json!({"name": "apollo-app", "value": {}, "version": 0}),
@@ -459,7 +459,7 @@ fn a_missing_or_old_core_is_said_with_the_command_that_helps() {
     assert_eq!(status["endpoint_compatible"], false);
     assert_eq!(status["restart_needed"], true);
 
-    let new = json!({"generation": 2, "version": "9.0.0", "methods": []});
+    let new = json!({"generation": 3, "version": "9.0.0", "methods": []});
     fake(&world.core, "apollo-core", "apollo-core 9.0.0", &new);
     let (code, said) = world.fails(&["workspace", "list"]);
     assert_eq!(code, 1);

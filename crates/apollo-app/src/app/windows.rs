@@ -73,6 +73,8 @@ impl OpenWindow {
 pub(super) struct Windows {
     told: OpenWindow,
     version: u64,
+    /// The last write. Nobody waits for it, as only this process writes its document.
+    written: Option<crate::core::Asked>,
     renew_at: Option<Instant>,
     used: bool,
     used_at: Option<Instant>,
@@ -84,6 +86,8 @@ pub(super) struct Windows {
     waiting: Vec<Waiting>,
     /// The other open windows, by their documents.
     others: std::collections::HashMap<String, OpenWindow>,
+    /// Whether this process hears of every change of those.
+    follows: bool,
     next_id: u64,
 }
 
@@ -244,8 +248,23 @@ impl App {
             .max_by_key(|(_, window)| (window.shows(terminal), window.used_ms))
     }
 
-    /// The windows that are open now, by the name of their document.
+    /// The windows that are open now, by the name of their document. A window hears of the others,
+    /// so it asks nobody.
     fn open_windows(&self) -> Vec<(String, OpenWindow)> {
+        let known = self.windows_seen().filter(|windows| windows.follows);
+        let Some(windows) = known else {
+            return self.ask_for_windows();
+        };
+        let own = self.window_document().map(|name| (name, &windows.told));
+        let others = windows.others.iter().map(|(name, window)| (name.clone(), window));
+        own.into_iter()
+            .chain(others)
+            .filter(|(_, window)| window.is_open())
+            .map(|(name, window)| (name, window.clone()))
+            .collect()
+    }
+
+    fn ask_for_windows(&self) -> Vec<(String, OpenWindow)> {
         let Some(core) = self.core() else {
             return Vec::new();
         };
@@ -272,8 +291,9 @@ impl App {
     /// Looks for the other open windows.
     pub(super) fn find_other_windows(&mut self) {
         let own = self.window_document();
-        let others = self.open_windows();
+        let others = self.ask_for_windows();
         if let Some(windows) = self.windows() {
+            windows.follows = crate::engine::has_window();
             windows.others = others
                 .into_iter()
                 .filter(|(name, _)| Some(name) != own.as_ref())
@@ -384,7 +404,7 @@ impl App {
         window.expires_ms = now_ms + EXPIRES_MS;
         windows.renew_at = Some(now + RENEW);
         let last = std::mem::replace(&mut windows.told, window.clone());
-        let version = windows.version;
+        let written = windows.written.take();
         if moved {
             windows
                 .saved
@@ -398,25 +418,18 @@ impl App {
         let Some(core) = self.core().filter(|_| crate::engine::tells_window(&name)) else {
             return;
         };
-        let written = core.call(
-            "doc.set",
-            json!({"name": name, "value": window, "version": version, "ephemeral": true}),
-        );
-        let version = match written {
-            Ok(answer) => answer["version"].as_u64(),
-            // It has another version than this window thinks: the next turn writes it.
-            Err(_) => {
-                if let Some(windows) = self.windows() {
-                    windows.renew_at = None;
-                }
-                core.call("doc.get", json!({"name": name}))
-                    .ok()
-                    .and_then(|doc| doc["version"].as_u64())
-            }
+        let Some(windows) = self.windows() else {
+            return;
         };
-        if let (Some(version), Some(windows)) = (version, self.windows()) {
-            windows.version = version;
+        if written.is_some_and(|written| core.hear(&written).is_err()) {
+            // It has another version than this window thinks.
+            let doc = core.call("doc.get", json!({"name": name})).ok();
+            windows.version = doc.and_then(|doc| doc["version"].as_u64()).unwrap_or(0);
         }
+        let write = json!({"name": name, "value": window, "version": windows.version,
+                           "ephemeral": true});
+        windows.written = core.ask("doc.set", write).ok();
+        windows.version += 1;
     }
 
     /// Core may have started again, which ends the document about this window.
@@ -424,6 +437,7 @@ impl App {
         if let Some(windows) = self.windows() {
             windows.renew_at = None;
             windows.version = 0;
+            windows.written = None;
         }
     }
 
@@ -541,7 +555,7 @@ impl App {
             let (layout, _) = shared.layout();
             let in_layout = layout
                 .panes()
-                .any(|(_, _, _, pane)| pane.terminal == id.as_str());
+                .any(|(_, _, _, pane)| pane.has(id.as_str()));
             in_layout
                 || layout
                     .detached

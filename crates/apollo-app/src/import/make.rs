@@ -10,7 +10,7 @@
 //! | started | parked | the same terminal, without a program | this import | this import |
 //! | parked | told | the documents of its agent | this import | this import |
 //! | told | placed | the layout has the panes and `imported`, in one write | every window | who closes the pane |
-//! | placed | labelled | the label `tui.pane` | every import | who closes the pane |
+//! | placed | labelled | the label `apollo.pane` | every import | who closes the pane |
 //!
 //! - Nobody sees a terminal before it is placed, and a placed one has no program: a window
 //!   brings it back as after a restart. So nothing that a person started is ended here.
@@ -196,7 +196,7 @@ impl<'a, H: Host> Maker<'a, H> {
 
     /// What is known about the agent of a pane, as the agent itself would have told it.
     fn tell_about_agent(&self, terminal: &str, new: &NewTerminal) -> Result<(), String> {
-        if self.resumes && (new.session.is_some() || new.resume.is_some()) {
+        if self.resumes && new.agent().is_some() {
             change(self.host, &conversation::document(terminal), |value| {
                 value["terminal"] = json!(terminal);
                 value["incarnation"] = json!(0);
@@ -212,7 +212,7 @@ impl<'a, H: Host> Maker<'a, H> {
                     });
                 }
                 // Without them no agent comes back.
-                conversation::note_options(value, Some(new.start.clone()));
+                conversation::note_options(value, new.start.clone(), false);
             })?;
         }
         if let Some(name) = &new.name {
@@ -248,8 +248,8 @@ impl<'a, H: Host> Maker<'a, H> {
                 }
             }
             shown = true;
-            if let Err(error) = self.label_panes() {
-                tracing::warn!(%error, "the next import labels the imported panes");
+            if self.label_panes().is_err() {
+                tracing::debug!("the next import labels the imported panes");
             }
             // A core that started again can have the layout from before.
             if layout(self.host).is_ok_and(|(now, _)| has_any(&now, terminals)) {
@@ -347,8 +347,8 @@ impl<'a, H: Host> Maker<'a, H> {
             }
             Ok(())
         });
-        if let Err(error) = ended {
-            tracing::warn!(%error, "terminals of this import are left");
+        if ended.is_err() {
+            tracing::error!("terminals of this import are left");
         }
     }
 

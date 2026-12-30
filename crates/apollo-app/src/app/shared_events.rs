@@ -1,13 +1,15 @@
 //! Events for the subscribers of every process. One process tells what happened, on a topic; all
 //! others hear it. What a process didn't hear, it finds in the layout itself.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::App;
 use crate::api::schema::{EventEnvelope, EventKind};
+use crate::events::{AppEvent, CoreNews};
 use crate::shared::events::{difference, LayoutEvent};
 use crate::shared::layout::{Layout, DOCUMENT};
 use crate::shared::sync::{ChangeError, Clock, Emit, SystemClock};
@@ -18,6 +20,9 @@ use crate::shared::sync::{ChangeError, Clock, Emit, SystemClock};
 /// What is too long for one topic comes in parts, `{from, id, part, parts, text}`: core gives no
 /// word that they arrive in order.
 pub(super) const TOPIC: &str = "tui.event";
+/// Core sends the events of a write right behind it. So long after a layout without any, its writer
+/// tells none, as the Apollo app.
+const SILENT: Duration = Duration::from_millis(100);
 /// Core takes 64 KiB, and JSON in JSON can become twice as long.
 const LONGEST: usize = 30 * 1024;
 
@@ -48,6 +53,11 @@ pub(super) struct SharedEvents {
     /// The last layout whose events were all heard here, and what was heard since.
     known: Layout,
     heard: Vec<(EventKind, String)>,
+    /// The versions whose writers told what they mean, since `known`.
+    told: BTreeSet<u64>,
+    /// The version of `known`, and since when the state has a newer one.
+    known_version: u64,
+    behind: Option<Instant>,
     /// Events of layouts up to this version were found in the layout.
     found: u64,
     /// Long messages that didn't come as a whole yet, by their id.
@@ -327,19 +337,77 @@ impl App {
                 }
             }
         }
-        if layout.is_some() && layout == self.shared_layout().map(|(_, version)| version) {
+        let now = self.shared_layout().map(|(_, version)| version);
+        let (Some(told), Some(events)) = (layout, self.shared_events()) else {
+            return;
+        };
+        events.told.insert(told);
+        // Somebody who tells nothing can have written in between. That is found out later.
+        let all_told = |version| (events.known_version + 1..=version).all(|one| events.told.contains(&one));
+        if layout == now && all_told(told) {
             self.all_heard();
         }
     }
 
     /// Subscribers here know the layout as it is.
     pub(super) fn all_heard(&mut self) {
-        let Some((layout, _)) = self.shared_layout() else {
+        let Some((layout, version)) = self.shared_layout() else {
             return;
         };
         if let Some(events) = self.shared_events() {
             events.known = layout;
+            events.known_version = version;
             events.heard.clear();
+            events.told.clear();
+            events.behind = None;
+        }
+    }
+
+    /// Finds out what a layout means whose writer tells no events.
+    pub(super) fn look_for_silent_writers(&mut self) {
+        let Some((_, version)) = self.shared_layout() else {
+            return;
+        };
+        let to = self.event_tx.clone();
+        let Some(events) = self.shared_events() else {
+            return;
+        };
+        if events.known_version == version {
+            events.behind = None;
+        } else if events.behind.get_or_insert_with(Instant::now).elapsed() >= SILENT {
+            events.behind = None;
+            // Behind all that was heard and not looked at yet.
+            let _ = to.try_send(AppEvent::Core(CoreNews::Silent(version)));
+        }
+    }
+
+    pub(super) fn silent_writer_deadline(&self) -> Option<Instant> {
+        let on = self.on_core.as_ref()?;
+        on.events().behind.map(|since| since + SILENT)
+    }
+
+    pub(super) fn hear_silence(&mut self, version: u64) {
+        let now = self.shared_layout().map(|(_, version)| version);
+        let known = self.shared_events().map(|events| events.known_version);
+        if now != Some(version) || known == now {
+            return;
+        }
+        let events = self.unheard();
+        self.hear_found(events, self.holds_hooks());
+    }
+
+    /// Everybody finds these in the layout. One process runs the hooks for them.
+    fn hear_found(&mut self, found: Vec<EventEnvelope>, runs_hooks: bool) {
+        for event in found {
+            if runs_hooks {
+                self.run_plugin_event_hooks(&event);
+            }
+            self.event_hub.push(event);
+        }
+        self.all_heard();
+        if let Some(events) = self.shared_events() {
+            events.found = events.known_version;
+            events.parts.clear();
         }
     }
 
@@ -374,18 +442,7 @@ impl App {
     pub(super) fn catch_up(&mut self) {
         let events = self.unheard();
         let runs_hooks = self.holds_hooks() && self.is_new_core();
-        for event in events {
-            if runs_hooks {
-                self.run_plugin_event_hooks(&event);
-            }
-            self.event_hub.push(event);
-        }
-        self.all_heard();
-        let version = self.shared_layout().map_or(0, |(_, version)| version);
-        if let Some(events) = self.shared_events() {
-            events.found = version;
-            events.parts.clear();
-        }
+        self.hear_found(events, runs_hooks);
         self.run_start_hooks();
         self.run_left_hooks(true);
     }

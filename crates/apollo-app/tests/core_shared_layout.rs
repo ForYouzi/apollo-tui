@@ -1,0 +1,643 @@
+//! Two clients on one layout: one is closed and the other goes on, and what one changes the other
+//! shows at once. The Apollo app is played by a small client that uses the same crate.
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+use apollo_layout::{
+    label_changes, start_labels, Done, Intent, Layout, Pane, Split, Spot, What, Writer, DOCUMENT,
+};
+use base64::Engine as _;
+use serde_json::{json, Value};
+
+#[path = "support/slow_line.rs"]
+mod slow_line;
+#[path = "support/world.rs"]
+mod world;
+use slow_line::slow_line;
+use world::{Window, World, PATIENCE};
+
+/// How long a change may take from one client to the picture of the other one.
+const AT_ONCE: Duration = Duration::from_millis(500);
+/// The leader key.
+const CONTROL: &str = "\x11";
+
+/// One connection to core, on which the answers come as lines.
+struct Line {
+    child: Child,
+    input: ChildStdin,
+    lines: Receiver<(Instant, Value)>,
+}
+
+impl Line {
+    fn open(world: &World) -> Self {
+        let mut child = world
+            .command("apollo-core", &["connect"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tell, lines) = channel();
+        let output = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                let _ = tell.send((Instant::now(), serde_json::from_str(&line).unwrap()));
+            }
+        });
+        Self {
+            input: child.stdin.take().unwrap(),
+            child,
+            lines,
+        }
+    }
+
+    fn send(&mut self, id: u64, method: &str, params: &Value) {
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(self.input, "{request}").unwrap();
+    }
+
+    fn next(&self) -> (Instant, Value) {
+        self.lines
+            .recv_timeout(PATIENCE)
+            .expect("core says nothing")
+    }
+}
+
+impl Drop for Other {
+    /// Whoever closes this client finds all it did.
+    fn drop(&mut self) {
+        if !std::thread::panicking() && !self.unheard.is_empty() {
+            let _ = self.layout();
+        }
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A client of core as the app is one: it writes intents, and hears of new layouts.
+struct Other {
+    line: Line,
+    news: Line,
+    id: u64,
+    /// The newest layout this client knows. It works on that, and reads it again on a conflict.
+    known: Option<(Layout, u64)>,
+    /// Calls whose answers nobody waits for.
+    unheard: Vec<u64>,
+}
+
+impl Other {
+    fn open(world: &World) -> Self {
+        // A connection without frames that follows something takes no other calls.
+        let mut news = Line::open(world);
+        news.send(1, "events.subscribe", &json!({"docs": [DOCUMENT]}));
+        let (_, answer) = news.next();
+        assert!(answer["error"].is_null(), "{answer}");
+        Self {
+            line: Line::open(world),
+            news,
+            id: 0,
+            known: None,
+            unheard: Vec::new(),
+        }
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
+        self.id += 1;
+        self.line.send(self.id, method, &params);
+        let mut answer = loop {
+            let (_, answer) = self.line.next();
+            let id = answer["id"].as_u64().unwrap();
+            if id == self.id {
+                break answer;
+            }
+            assert!(answer["error"].is_null(), "{answer}");
+            self.unheard.retain(|one| *one != id);
+        };
+        match answer["error"].take() {
+            Value::Null => Ok(answer["result"].take()),
+            error => Err(error),
+        }
+    }
+
+    /// A call that must work, and whose answer nothing waits for.
+    fn tell(&mut self, method: &str, params: &Value) {
+        self.id += 1;
+        self.line.send(self.id, method, params);
+        self.unheard.push(self.id);
+    }
+
+    fn layout(&mut self) -> (Layout, u64) {
+        let mut doc = self.call("doc.get", json!({"name": DOCUMENT})).unwrap();
+        let version = doc["version"].as_u64().unwrap();
+        let read = (Layout::read(doc["value"].take()).unwrap(), version);
+        self.known = Some(read.clone());
+        read
+    }
+
+    /// Writes one intent, on whatever is there when it gets in.
+    fn does(&mut self, intent: &Intent) -> Done {
+        loop {
+            let (before, version) = match self.known.take() {
+                Some(known) => known,
+                None => self.layout(),
+            };
+            let done = before.apply(intent).unwrap();
+            let write = json!({"name": DOCUMENT, "value": done.layout, "version": version});
+            match self.call("doc.set", write) {
+                Err(error) => assert_eq!(error["data"]["kind"], "conflict", "{error}"),
+                Ok(answer) => {
+                    let version = answer["version"].as_u64().unwrap();
+                    self.known = Some((done.layout.clone(), version));
+                    for (terminal, labels) in label_changes(&before, &done.layout) {
+                        let labels: serde_json::Map<_, _> = labels
+                            .into_iter()
+                            .map(|(name, value)| {
+                                (name.to_owned(), json!(value.unwrap_or_default()))
+                            })
+                            .collect();
+                        let label = json!({"terminal": terminal, "labels": labels});
+                        self.tell("terminal.label", &label);
+                    }
+                    for terminal in &done.kill {
+                        self.tell("terminal.kill", &json!({"terminal": terminal}));
+                    }
+                    return done;
+                }
+            }
+        }
+    }
+
+    /// Starts a shell that says `text` in a new pane.
+    fn starts(&mut self, op: &str, text: &str, cwd: &str, to: Spot) -> (String, String) {
+        let begin = Intent::Begin {
+            op: op.into(),
+            content: Box::new(Pane::default()),
+            to,
+            by: Writer::here("another"),
+            now_ms: now_ms(),
+        };
+        let begun = self.does(&begin);
+        let mut labels = start_labels(&begun.layout, op);
+        labels.insert("apollo.by".into(), "app".into());
+        let shell = format!("echo {text}; exec /bin/sh");
+        let run = json!({"argv": ["/bin/sh", "-c", shell], "cwd": cwd, "labels": labels,
+                         "keep": true, "recovery": "auto", "no_parent": true});
+        let record = self.call("terminal.run", run).unwrap();
+        let terminal = record["address"].as_str().unwrap().to_owned();
+        let started = self.does(&Intent::Started {
+            op: op.into(),
+            terminal: terminal.clone(),
+            now_ms: now_ms(),
+        });
+        (started.made.pane.unwrap(), terminal)
+    }
+
+    /// Since `begun`, how long until this client heard of a layout that `fits`.
+    fn hears(&mut self, begun: Instant, mut fits: impl FnMut(&Layout) -> bool) -> Duration {
+        loop {
+            let (at, line) = self.news.next();
+            assert!(
+                begun.elapsed() < PATIENCE,
+                "it never came: {:#?}",
+                self.layout().0
+            );
+            // One that waited is of a change before.
+            if at >= begun && line["params"]["data"]["name"] == DOCUMENT {
+                // The next answers are later, but this is when it could draw.
+                if fits(&self.layout().0) {
+                    return at.duration_since(begun);
+                }
+            }
+        }
+    }
+}
+
+/// An old time would say that the one who wrote it died.
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap().as_millis() as u64
+}
+
+fn shows_after(window: &Window, begun: Instant, text: &str) -> Duration {
+    while !window.shows(text) {
+        assert!(begun.elapsed() < PATIENCE, "{text}: {}", window.screen());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    begun.elapsed()
+}
+
+/// On its own: with the next byte, Escape would be another key.
+fn leave_control_mode(window: &Window) {
+    window.types("\x1b");
+    world::wait_until("the end of the control mode", || {
+        !window.screen().contains("Control Mode")
+    });
+}
+
+fn beside(pane: &str, split: Split, ratio: f32) -> Spot {
+    Spot::Beside {
+        pane: pane.into(),
+        split,
+        ratio,
+        before: false,
+    }
+}
+
+/// The programs of the session, by what they are and that they are still the same.
+fn programs(world: &World) -> Vec<(String, Value)> {
+    let mut all: Vec<_> = world
+        .programs(&world.session)
+        .iter()
+        .map(|one| {
+            (
+                one["address"].as_str().unwrap().to_owned(),
+                one["pid"].clone(),
+            )
+        })
+        .collect();
+    all.sort_by(|one, other| one.0.cmp(&other.0));
+    all
+}
+
+/// Where each program is: workspace, tab and the way through the splits.
+fn places(layout: &Layout) -> Vec<Value> {
+    let spaces = layout.workspaces.iter();
+    spaces
+        .map(|space| {
+            let tabs: Vec<_> = space
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let panes = tab
+                        .panes
+                        .iter()
+                        .map(|(id, pane)| (id, &pane.terminal, &pane.label));
+                    json!([tab.id, tab.name, tab.layout, panes.collect::<Vec<_>>()])
+                })
+                .collect();
+            json!([space.id, space.name, tabs])
+        })
+        .collect()
+}
+
+#[test]
+fn a_person_closes_one_client_and_goes_on_in_the_other() {
+    let Some(world) = World::new("goon") else {
+        return;
+    };
+    let folder = world.root.to_str().unwrap().to_owned();
+    // The app has two workspaces, one with a split in a split, and a page beside a program.
+    let (first, second, places_of_app) = {
+        let mut app = Other::open(&world);
+        let new = |name: &str| Spot::NewWorkspace {
+            cwd: folder.clone(),
+            name: Some(name.into()),
+            tab_name: Some("code".into()),
+            worktree: None,
+            asked_for: None,
+            tab_asked_for: None,
+            at: None,
+        };
+        let (shop, one) = app.starts("op-1", "one-of-app", &folder, new("shop"));
+        let (right, _) = app.starts(
+            "op-2",
+            "two-of-app",
+            &folder,
+            beside(&shop, Split::Right, 0.4),
+        );
+        app.starts(
+            "op-3",
+            "three-of-app",
+            &folder,
+            beside(&right, Split::Down, 0.3),
+        );
+        app.does(&Intent::Show {
+            content: Box::new(Pane {
+                app: Some(json!({"mod": "files", "props": {"open": ["src"]}})),
+                ..Pane::default()
+            }),
+            to: beside(&right, Split::Right, 0.5),
+        });
+        app.does(&Intent::Rename {
+            what: What::Pane(shop.clone()),
+            name: Some("server".into()),
+        });
+        app.does(&Intent::Rename {
+            what: What::Tab("w1:t1".into()),
+            name: Some("shop-tab".into()),
+        });
+        let (_, second) = app.starts("op-4", "lab-of-app", &folder, new("lab"));
+        (one, second, places(&app.layout().0))
+    };
+    let before = programs(&world);
+    assert_eq!(before.len(), 4);
+
+    // The person closed the app and opens the TUI.
+    let mut window = Window::open(&world, &[]);
+    for text in ["one-of-app", "two-of-app", "three-of-app", "shop-tab"] {
+        window.wait_for(text);
+    }
+    assert_eq!(programs(&world), before, "no program was started or ended");
+    // It changed nothing by opening.
+    let mut app = Other::open(&world);
+    assert_eq!(places(&app.layout().0), places_of_app);
+    drop(app);
+    // The person types on in the program of the app, and makes a split and a tab here.
+    let send = |terminal: &str, text: &str| {
+        world.call(
+            "terminal.write",
+            json!({"terminal": terminal,
+                   "data": base64::engine::general_purpose::STANDARD.encode(text)}),
+        );
+    };
+    send(&first, "echo typed-$((40+2))\r");
+    window.wait_for("typed-42");
+    window.types(&format!("{CONTROL}-"));
+    leave_control_mode(&window);
+    world::wait_until("the split of the TUI", || programs(&world).len() == 5);
+    window.types(&format!("{CONTROL}c"));
+    leave_control_mode(&window);
+    world::wait_until("the tab of the TUI", || programs(&world).len() == 6);
+    window.types("echo here-$((40+2))\r");
+    window.wait_for("here-42");
+    let after = programs(&world);
+    assert!(before.iter().all(|one| after.contains(one)));
+    window.types(&format!("{CONTROL}d"));
+    assert!(window.end().success());
+
+    // And back: the app finds all of it, with its page where it was.
+    let mut app = Other::open(&world);
+    let (layout, _) = app.layout();
+    assert_eq!(programs(&world), after);
+    let named: Vec<_> = layout
+        .panes()
+        .filter_map(|(_, _, _, pane)| pane.terminal.clone())
+        .collect();
+    assert_eq!(named.len(), 6);
+    assert!(
+        after.iter().all(|(terminal, _)| named.contains(terminal)),
+        "{named:?}"
+    );
+    assert!(layout.pending.is_empty() && layout.closing.is_empty() && layout.detached.is_empty());
+    let shop = &layout.workspaces[0];
+    assert_eq!((shop.name.as_deref(), shop.tabs.len()), (Some("shop"), 2));
+    let page = layout
+        .panes()
+        .find(|(_, _, _, pane)| pane.app.is_some())
+        .unwrap();
+    assert_eq!(
+        page.3.app.as_ref().unwrap()["props"]["open"],
+        json!(["src"])
+    );
+    assert_eq!(page.1.id, shop.tabs[0].id);
+    // Every program says for the lists of core where it is.
+    for (terminal, _) in &after {
+        let labels = &world.terminal(terminal)["labels"];
+        assert!(
+            labels["apollo.pane"].is_string() && labels["where"].is_string(),
+            "{labels}"
+        );
+    }
+    assert_eq!(
+        world.terminal(&first)["labels"]["apollo.pane-name"],
+        "server"
+    );
+    assert_eq!(
+        world.terminal(&second)["labels"]["apollo.space-name"],
+        "lab"
+    );
+}
+
+/// The times of a change from one client to the other, both ways, printed.
+fn measure(world: &World, line: Duration) {
+    let folder = world.root.to_str().unwrap().to_owned();
+    let window = Window::open(world, &[]);
+    window.wait_for("$");
+    let mut app = Other::open(world);
+    let mut slowest = Duration::ZERO;
+    let mut note = |what: &str, took: Duration| {
+        eprintln!(
+            "{what}: {} ms, the line has {} ms",
+            took.as_millis(),
+            line.as_millis()
+        );
+        slowest = slowest.max(took);
+    };
+
+    // The app changes something, and the window draws it.
+    let tab = app.layout().0.workspaces[0].tabs[0].clone();
+    let first = tab.root;
+    let begun = Instant::now();
+    app.does(&Intent::Rename {
+        what: What::Tab(tab.id),
+        name: Some("renamed-by-app".into()),
+    });
+    note(
+        "a new name in the window",
+        shows_after(&window, begun, "renamed-by-app"),
+    );
+    let begun = Instant::now();
+    app.starts(
+        "op-1",
+        "split-by-app",
+        &folder,
+        beside(&first, Split::Right, 0.5),
+    );
+    note(
+        "a new pane in the window",
+        shows_after(&window, begun, "split-by-app"),
+    );
+
+    // A key in the window, and the app hears of the layout.
+    let count = |layout: &Layout| layout.panes().count();
+    window.types(CONTROL);
+    let begun = Instant::now();
+    window.types("-");
+    note(
+        "a split in the app",
+        app.hears(begun, |layout| {
+            count(layout) == 3 && layout.pending.is_empty()
+        }),
+    );
+    let begun = Instant::now();
+    window.types("c");
+    note(
+        "a tab in the app",
+        app.hears(begun, |layout| {
+            count(layout) == 4 && layout.pending.is_empty()
+        }),
+    );
+    leave_control_mode(&window);
+    // A change of a client crosses its line three times at most, and then the other one hears it.
+    assert!(slowest < AT_ONCE + 4 * line, "{slowest:?}");
+}
+
+#[test]
+fn a_change_is_in_the_other_client_within_half_a_second() {
+    let Some(world) = World::new("fast") else {
+        return;
+    };
+    measure(&world, Duration::ZERO);
+}
+
+#[test]
+fn a_long_line_adds_only_its_own_time() {
+    let Some(mut world) = World::new("slow") else {
+        return;
+    };
+    let line = Duration::from_millis(100);
+    slow_line(&mut world, line);
+    measure(&world, line);
+}
+
+/// What a script subscribed to comes also for a change of the app, which tells no events.
+#[test]
+fn a_script_hears_what_the_app_changes() {
+    let Some(world) = World::new("hear") else {
+        return;
+    };
+    world.create_workspace();
+    let mut listener = world
+        .apollo(&["api", "subscribe"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = BufReader::new(listener.stdout.take().unwrap());
+    let (tell, heard) = channel();
+    std::thread::spawn(move || {
+        for line in output.lines().map_while(Result::ok) {
+            let _ = tell.send((Instant::now(), line));
+        }
+    });
+    let hears = |what: &[&str]| loop {
+        let (at, line) = heard.recv_timeout(PATIENCE).expect("no such event");
+        if what.iter().all(|what| line.contains(what)) {
+            return at;
+        }
+    };
+    hears(&["subscription_started"]);
+    let mut app = Other::open(&world);
+    let tab = app.layout().0.workspaces[0].tabs[0].clone();
+    app.does(&Intent::Rename {
+        what: What::Tab(tab.id.clone()),
+        name: Some("renamed-by-app".into()),
+    });
+    let written = Instant::now();
+    let at = hears(&["tab", "renamed-by-app"]);
+    let took = at.saturating_duration_since(written);
+    eprintln!("a script heard it after {} ms", took.as_millis());
+    assert!(took < AT_ONCE, "{took:?}");
+    // Those of our own changes come once, and not again from the layout.
+    world.json(&["tab", "rename", &tab.id, "renamed-here"]);
+    hears(&["renamed-here"]);
+    app.does(&Intent::Close {
+        what: What::Tab(tab.id),
+        by: Writer::here("another"),
+        layout: None,
+        now_ms: now_ms(),
+    });
+    let mut again = 0;
+    let mut said = Vec::new();
+    loop {
+        let Ok((_, line)) = heard.recv_timeout(PATIENCE) else {
+            panic!("nobody said that the workspace closed: {said:#?}");
+        };
+        said.push(line.clone());
+        again += usize::from(line.contains("renamed-here") && line.contains("renamed\""));
+        if line.contains("workspace_closed") || line.contains("workspace.closed") {
+            break;
+        }
+    }
+    assert_eq!(again, 0);
+    let _ = listener.kill();
+    let _ = listener.wait();
+}
+
+/// Somebody starts a program for a workspace while a window is open.
+#[test]
+fn a_program_that_was_started_for_a_workspace_gets_its_pane_at_once() {
+    let Some(world) = World::new("asked") else {
+        return;
+    };
+    let _window = Window::open_known(&world);
+    let mut app = Other::open(&world);
+    let begun = Instant::now();
+    let run = json!({"argv": ["/bin/sh", "-c", "echo for-review; exec /bin/sh"],
+                     "labels": {"apollo.space": "review"}, "no_parent": true});
+    let started = app.call("terminal.run", run).unwrap();
+    let terminal = started["address"].as_str().unwrap().to_owned();
+    let took = app.hears(begun, |layout| {
+        layout
+            .panes()
+            .any(|(_, _, _, pane)| pane.terminal.as_ref() == Some(&terminal))
+    });
+    eprintln!("a pane for it after {} ms", took.as_millis());
+    assert!(took < AT_ONCE, "{took:?}");
+    let (layout, _) = app.layout();
+    assert_eq!(layout.workspaces.len(), 2, "one more, for the unknown name");
+    let made = layout.workspaces.last().unwrap();
+    assert_eq!(made.asked_for.as_deref(), Some("review"));
+    world::wait_until("it is kept", || world.terminal(&terminal)["keep"] == true);
+}
+
+/// A person drags the border between two panes, slowly enough to see each step.
+#[test]
+fn a_dragged_border_is_written_with_pauses_and_ends_where_it_was_left() {
+    let Some(world) = World::new("drag") else {
+        return;
+    };
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    window.types(&format!("{CONTROL}|"));
+    leave_control_mode(&window);
+    let mut app = Other::open(&world);
+    world::wait_until("two panes", || {
+        let layout = app.layout().0;
+        layout.panes().count() == 2 && layout.pending.is_empty()
+    });
+    let border = || {
+        let screen = window.screen();
+        let row = screen.lines().nth(9).unwrap().to_owned();
+        row.chars().position(|one| one == '│')
+    };
+    world::wait_until("the border", || border().is_some());
+    let at = border().unwrap() + 1;
+    let before = app.layout().1;
+    let begun = Instant::now();
+    window.types(&format!("\x1b[<0;{at};10M"));
+    for step in 1..=20 {
+        window.types(&format!("\x1b[<32;{};10M", at - step));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    window.types(&format!("\x1b[<0;{};10m", at - 20));
+    world::wait_until("the border is where it was left", || {
+        border().is_some_and(|now| now.abs_diff(at - 21) <= 1)
+    });
+    let took = begun.elapsed();
+    let ratio = |layout: &Layout| match &layout.workspaces[0].tabs[0].layout {
+        apollo_layout::Tree::Split { ratio, .. } => *ratio,
+        tree => panic!("{tree:?}"),
+    };
+    world::wait_until("the last step is written", || {
+        let (layout, _) = app.layout();
+        (ratio(&layout) - 0.5).abs() > 0.1
+    });
+    std::thread::sleep(AT_ONCE);
+    let (layout, version) = app.layout();
+    let writes = version - before;
+    eprintln!(
+        "{writes} writes in {} ms, ratio {}",
+        took.as_millis(),
+        ratio(&layout)
+    );
+    let most = took.as_millis() as u64 / 100 + 3;
+    assert!((2..=most).contains(&writes), "{writes} writes in {took:?}");
+}
