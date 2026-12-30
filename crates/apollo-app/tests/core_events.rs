@@ -398,3 +398,27 @@ fn events_wait_answers_with_the_status_that_another_process_reports() {
     let said = String::from_utf8(answer.stderr).unwrap();
     assert!(said.contains("\"timeout\""), "{said}");
 }
+
+#[test]
+fn a_time_that_is_over_is_told_once_though_every_process_sees_it() {
+    let Some(world) = World::new("ttl") else {
+        return;
+    };
+    let windows = [Window::open(&world, &[]), Window::open(&world, &[])];
+    windows.iter().for_each(|window| window.wait_for("$"));
+    let list = world.result(&["workspace", "list"]);
+    let workspace = list["workspaces"][0]["workspace_id"].as_str().unwrap();
+    let subscribers = [
+        Subscriber::start(&world, &[]),
+        Subscriber::start(&world, &[]),
+    ];
+    world.api(
+        "workspace.report_metadata",
+        json!({
+            "workspace_id": workspace, "source": "user:test",
+            "tokens": {"build": "green"}, "ttl_ms": 2000,
+        }),
+    );
+    heard("the token", &subscribers, "workspace_metadata_updated");
+    heard("its end", &subscribers, "workspace_metadata_updated");
+}
