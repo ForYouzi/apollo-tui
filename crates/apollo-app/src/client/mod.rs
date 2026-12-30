@@ -12,7 +12,6 @@
 //! - Forwards OSC 52 clipboard writes from server to its own stdout
 //! - Displays sound/toast notifications forwarded from server
 
-mod agent_rename;
 mod attach;
 mod catalog_reload;
 mod clipboard_forwarding;
@@ -127,9 +126,9 @@ use clipboard_images::{
     client_remote_image_paste_key, endpoint_accepts_local_images, write_remote_image_to_server,
 };
 #[cfg(windows)]
-use clipboard_images::{read_image_file_from_client_events, should_bridge_clipboard_image_events};
+use clipboard_images::{dropped_files_in_events, should_bridge_clipboard_image_events};
 #[cfg(unix)]
-use clipboard_images::{read_image_file_from_terminal_drop, should_bridge_clipboard_image_paste};
+use clipboard_images::{dropped_files, should_bridge_clipboard_image_paste};
 pub use errors::ClientError;
 #[cfg(test)]
 use frame_output::{clear_received_kitty_graphics, kitty_graphics_image_ids};
@@ -612,11 +611,6 @@ async fn run_client_loop(
     // Channel for events from the resize and server reader threads.
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<ClientLoopEvent>(256);
     state.host_link_events = Some(event_tx.clone());
-    if crate::brand::IS_APOLLO && !is_remote_client {
-        if let Some(shell) = state.shell.as_mut() {
-            shell.rename_worker = agent_rename::spawn(event_tx.clone()).ok();
-        }
-    }
     config_reload::apply_apollo_ui(&mut state, &config.apollo_ui);
     let (supervisor_tx, mut supervisor_rx) =
         tokio::sync::mpsc::channel::<endpoint::EndpointSupervisorEvent>(64);
@@ -711,14 +705,6 @@ async fn run_client_loop(
             handshake.endpoint_capabilities.unwrap_or_default(),
         );
         let surface_decoder = negotiated_surface_decoder(&negotiation);
-        if let Some(shell) = state.shell.as_mut().filter(|s| s.rename_worker.is_some()) {
-            shell.rename_session = agent_rename::Session::capture(
-                &stream,
-                1,
-                !is_remote_client,
-                agent_rename::candidate(),
-            );
-        }
         let transport = start_endpoint_transport(
             stream,
             (),
@@ -729,7 +715,6 @@ async fn run_client_loop(
             surface_decoder,
         )?;
         let mut registry = endpoint::EndpointRegistry::new(transport, 1, negotiation);
-        registry.bind_rename_session(state.shell.as_ref().and_then(|s| s.rename_session.clone()));
         if state.shell.is_some() {
             registry.send(&ClientMessage::ClientShellFocus { focused: true });
         }
@@ -1016,21 +1001,15 @@ async fn run_client_loop(
                                     &mut write_stream,
                                     target,
                                     image,
-                                    "clipboard paste",
                                 )?;
                                 continue;
                             }
                             debug!("no image to paste in the clipboard");
                         }
-                        if let Some(image) =
-                            read_image_file_from_terminal_drop(&data, image_bridge_active)
-                        {
-                            write_remote_image_to_server(
-                                &mut write_stream,
-                                target,
-                                image,
-                                "file drop",
-                            )?;
+                        if let Some(paths) = dropped_files(&data, image_bridge_active) {
+                            let files = ClientMessage::DroppedFiles { target, paths };
+                            write_to_server(&mut write_stream, &files)
+                                .map_err(ClientError::ConnectionLost)?;
                             continue;
                         }
                     }
@@ -1153,20 +1132,16 @@ async fn run_client_loop(
                             &mut write_stream,
                             crate::protocol::ClientClipboardImageTarget::DirectTerminal,
                             image,
-                            "clipboard paste",
                         )?;
                         continue;
                     }
                     debug!("no image to paste in the clipboard");
                 }
-                if let Some(image) = read_image_file_from_terminal_drop(&data, image_bridge_active)
-                {
-                    write_remote_image_to_server(
-                        &mut write_stream,
-                        crate::protocol::ClientClipboardImageTarget::DirectTerminal,
-                        image,
-                        "file drop",
-                    )?;
+                if let Some(paths) = dropped_files(&data, image_bridge_active) {
+                    let target = crate::protocol::ClientClipboardImageTarget::DirectTerminal;
+                    let files = ClientMessage::DroppedFiles { target, paths };
+                    write_to_server(&mut write_stream, &files)
+                        .map_err(ClientError::ConnectionLost)?;
                     continue;
                 }
                 let msg = ClientMessage::Input { data };
@@ -1337,21 +1312,16 @@ async fn run_client_loop(
                                     &mut write_stream,
                                     target,
                                     image,
-                                    "clipboard paste",
                                 )?;
                                 continue;
                             }
                             debug!("no image to paste in the clipboard");
                         }
-                        if let Some(image) =
-                            read_image_file_from_client_events(&events, image_bridge_active)
+                        if let Some(paths) = dropped_files_in_events(&events, image_bridge_active)
                         {
-                            write_remote_image_to_server(
-                                &mut write_stream,
-                                target,
-                                image,
-                                "file drop",
-                            )?;
+                            let files = ClientMessage::DroppedFiles { target, paths };
+                            write_to_server(&mut write_stream, &files)
+                                .map_err(ClientError::ConnectionLost)?;
                             continue;
                         }
                     }
@@ -1529,18 +1499,6 @@ async fn run_client_loop(
                         );
                         shell.compose(state.reported_size.0, state.reported_size.1)
                     });
-                    if endpoint_id.is_local() {
-                        if let Some(shell) =
-                            state.shell.as_mut().filter(|s| s.rename_worker.is_some())
-                        {
-                            shell.rename_session = agent_rename::Session::capture(
-                                &reader,
-                                generation,
-                                !is_remote_client,
-                                agent_rename::candidate(),
-                            );
-                        }
-                    }
                     let reader_quit = writer.stop_handle();
                     #[cfg(unix)]
                     state.start_endpoint_graphics_generation(&endpoint_id, generation);
@@ -1551,11 +1509,6 @@ async fn run_client_loop(
                         negotiation,
                         false,
                     );
-                    if endpoint_id.is_local() {
-                        write_stream.bind_rename_session(
-                            state.shell.as_ref().and_then(|s| s.rename_session.clone()),
-                        );
-                    }
                     if let Some(frame) = frame {
                         state.present_frame(frame);
                     }
@@ -2446,15 +2399,6 @@ async fn run_client_loop(
                         .flatten()
                 }) {
                     state.present_machine_frame(frame, pending_activation.is_some());
-                }
-            }
-            ClientLoopEvent::AgentRenamed(seq, result) => {
-                if let Some(frame) = state.shell.as_mut().and_then(|s| {
-                    s.finish_agent_rename(seq, result)
-                        .then(|| s.compose(state.reported_size.0, state.reported_size.1))
-                        .flatten()
-                }) {
-                    state.present_frame(frame);
                 }
             }
             ClientLoopEvent::HostCwd(answer) => {

@@ -258,6 +258,13 @@ pub enum ResponseResult {
     PaneLinkResolved {
         regions: Vec<super::panes::PaneLinkRegion>,
     },
+    /// `folder` is what the path names, or the folder of the file. Without a path there, both are
+    /// empty.
+    PanePathFound {
+        regions: Vec<super::panes::PaneLinkRegion>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
     PaneLinkActivated {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,

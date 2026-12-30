@@ -989,27 +989,38 @@ fn a_helper_here_stays_with_a_machine_until_that_is_off_or_somebody_stops_apollo
 }
 
 #[test]
-fn a_picture_dropped_on_a_window_reaches_the_program_there_whole() {
+fn files_dropped_on_a_window_reach_the_program_there_whole() {
     let Some(world) = World::new("img") else {
         return;
     };
-    // The most that a picture can have.
-    let picture: Vec<u8> = (0..16 * 1024 * 1024_u32).map(|n| (n / 7) as u8).collect();
-    let dropped = world.path("here/h/picture.png");
-    std::fs::write(&dropped, &picture).unwrap();
+    // The most that a file can have.
+    let whole: Vec<u8> = (0..16 * 1024 * 1024_u32).map(|n| (n / 7) as u8).collect();
+    let folder = world.path("here/h");
+    std::fs::write(folder.join("whole.zip"), &whole).unwrap();
+    std::fs::write(folder.join("the plan.txt"), "a plan").unwrap();
+    std::fs::write(folder.join("larger.zip"), [&whole[..], b"x"].concat()).unwrap();
+    let folder = folder.display();
 
     let mut window = world.remote_window(&[]);
     window.see("$");
+    window.press(&format!("\x1b[200~{folder}/larger.zip\x1b[201~"));
+    window.see("larger.zip was not copied");
     window.press("cp ");
-    window.press(&format!("\x1b[200~{}\x1b[201~", dropped.display()));
-    window.see("clipboard.png");
-    window.press(" copy; mv copy whole\r");
-    let whole = world.path("there/h/whole");
-    wait("the picture there", || whole.exists().then_some(()));
+    window.press(&format!(
+        "\x1b[200~{folder}/whole.zip {folder}/the\\ plan.txt\x1b[201~"
+    ));
+    window.see("the_plan.txt");
+    window.press(" . && touch copied\r");
+    let there = world.path("there/h");
+    wait("the files there", || {
+        there.join("copied").exists().then_some(())
+    });
     assert!(
-        std::fs::read(whole).unwrap() == picture,
+        std::fs::read(there.join("whole.zip")).unwrap() == whole,
         "not the same bytes"
     );
+    let plan = std::fs::read_to_string(there.join("the_plan.txt")).unwrap();
+    assert_eq!(plan, "a plan");
 }
 
 struct SshAgent(Child);
@@ -1494,6 +1505,61 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
         format!("--permission-mode plan --verbose --resume {ID}"),
     ];
     assert_eq!(again, expected, "{}", window.shown());
+}
+
+#[test]
+fn a_person_names_an_agent_on_the_other_machine() {
+    let Some(world) = World::new("nam") else {
+        return;
+    };
+    let mut window = on_the_other_machine(&world);
+    // An agent is a program that says so.
+    window.types_until(
+        "printf '\\033]7501;state=idle:app=claude-code\\007'; echo agent-$kept",
+        "agent-alive",
+        PATIENCE,
+    );
+    let agents = || {
+        let list = world.json(&["--machine", "office", "agent", "list"]);
+        list["result"]["agents"].as_array().unwrap().clone()
+    };
+    wait("the agent", || (agents().len() == 1).then_some(()));
+    window.press("\x11a");
+    window.sees("Empty name clears the label");
+    window.press("\x03night shift\r");
+    wait("its name", || {
+        (agents()[0]["name"] == "night shift").then_some(())
+    });
+}
+
+#[test]
+fn a_path_printed_on_the_other_machine_opens_there() {
+    let Some(world) = World::new("pth") else {
+        return;
+    };
+    let mut window = on_the_other_machine(&world);
+    std::fs::create_dir(world.path("there/h/proj")).unwrap();
+    std::fs::write(world.path("there/h/proj/plan.txt"), "a plan").unwrap();
+    window.types_until("cd; echo proj/pl'an.txt'", "proj/plan.txt", PATIENCE);
+    let folder = || {
+        let list = world.json(&["--machine", "office", "pane", "list"]);
+        let panes = list["result"]["panes"].as_array().unwrap().clone();
+        let mut folders = panes.iter().filter_map(|pane| pane["cwd"].as_str());
+        folders.any(|cwd| cwd.ends_with("there/h/proj")).then_some(())
+    };
+    assert!(folder().is_none());
+    let screen = window.shown();
+    let (row, column) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let at = line.find("proj/plan.txt")?;
+            Some((row + 1, line[..at].chars().count() + 3))
+        })
+        .unwrap();
+    let click = |end: char| format!("\x1b[<16;{column};{row}{end}");
+    window.press(&(click('M') + &click('m')));
+    wait("a tab in that folder", folder);
 }
 
 #[test]

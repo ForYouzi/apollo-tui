@@ -913,6 +913,10 @@ impl ClientShellState {
                     .find_map(|pending| match &mut pending.kind {
                         PendingEndpointKind::PaneLinkActivate {
                             fallback_events, ..
+                        }
+                        | PendingEndpointKind::PanePathAt {
+                            click: Some(fallback_events),
+                            ..
                         } if !fallback_events
                             .iter()
                             .any(|event| event.kind == MouseEventKind::Up(MouseButton::Left)) =>

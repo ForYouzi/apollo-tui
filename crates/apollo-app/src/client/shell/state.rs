@@ -63,6 +63,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) pills: super::pills::PillBar,
     /// Whether `[apollo.ui]` applies: only in the apollo bin.
     pub(super) apollo_ui: bool,
+    /// Whether printed paths are links.
+    pub(super) path_links: bool,
     pub(super) rename_combo: Option<crate::config::KeyCombo>,
     pub(super) palette_combo: Option<crate::config::KeyCombo>,
     /// Sidebar glyphs from `[apollo.ui.sidebar_icons]` over built-in defaults.
@@ -284,7 +286,6 @@ pub(super) struct WorkspaceHit {
 
 #[derive(Debug)]
 pub(crate) enum ClientShellAction {
-    RenameAgent(u64),
     Endpoint {
         endpoint_id: ClientEndpointId,
         boot_id: String,
@@ -792,6 +793,12 @@ impl ClientShellOverlay {
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
     Generic,
+    AgentRename,
+    PanePathAt {
+        target: super::link_hover::LinkHoverTarget,
+        /// Of a click: what the program gets when no path is there.
+        click: Option<Vec<crossterm::event::MouseEvent>>,
+    },
     PinWorkspace,
     ProductAnnouncementDismiss {
         version: String,
@@ -1035,10 +1042,6 @@ pub(super) struct ClientCopyModeState {
 }
 
 pub(crate) struct ClientShellState {
-    pub(in crate::client) rename_session:
-        Option<std::sync::Arc<super::super::agent_rename::Session>>,
-    pub(in crate::client) rename_worker:
-        Option<std::sync::mpsc::SyncSender<super::super::agent_rename::Submission>>,
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
     /// `None` in windows that cannot add machines.
     pub(super) machine_events: Option<crate::client::events::ClientEndpointEvents>,
@@ -1242,8 +1245,6 @@ impl ClientShellState {
                 .extend(saved.collapsed_groups);
         }
         Self {
-            rename_session: None,
-            rename_worker: None,
             machine_diagnostics: Default::default(),
             machine_events: None,
             ssh_hosts: Vec::new(),

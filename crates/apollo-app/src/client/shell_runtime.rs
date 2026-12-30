@@ -12,12 +12,6 @@ pub(super) fn dispatch_client_shell_actions(
     let mut repaint = false;
     for action in actions {
         match action {
-            shell::ClientShellAction::RenameAgent(seq) => {
-                if let Some(s) = shell.as_deref_mut() {
-                    s.dispatch_agent_rename(seq, endpoints);
-                    repaint = true;
-                }
-            }
             shell::ClientShellAction::Endpoint {
                 endpoint_id,
                 boot_id,

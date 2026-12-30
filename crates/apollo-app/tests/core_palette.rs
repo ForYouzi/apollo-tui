@@ -59,6 +59,13 @@ fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
     wait_until("the agent works", works);
     assert_eq!(agents(&world, "agents")[0]["name"], "claude");
 
+    choose(&window, "rename agent", "Rename agent");
+    window.wait_for("Empty name clears the label");
+    window.types("\x03night shift\r");
+    wait_until("the agent has its name", || {
+        agents(&world, "agents")[0]["name"] == "night shift"
+    });
+
     choose(&window, "interrupt agent", "Interrupt agent");
     let typed = world.root.join("h/typed");
     wait_until("the key of the agent", || {
@@ -70,7 +77,7 @@ fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
         agents(&world, "agents").is_empty() && agents(&world, "detached_agents").len() == 1
     });
     assert_eq!(count(&world, "pane"), 1);
-    choose(&window, "bring back", "Bring back agent · claude");
+    choose(&window, "bring back", "Bring back agent · night shift");
     wait_until("it is back", || agents(&world, "agents").len() == 1);
     assert!(agents(&world, "detached_agents").is_empty());
 

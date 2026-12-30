@@ -577,6 +577,18 @@ pub(crate) enum ServerEvent {
         extension: String,
         data: Vec<u8>,
     },
+    /// A person dropped files of this computer on a terminal of another machine.
+    ClientDroppedFiles {
+        client_id: u64,
+        target: crate::protocol::ClientClipboardImageTarget,
+        paths: Vec<String>,
+    },
+    /// The files are beside the terminal: their paths there, or what to tell the person.
+    ClientFilesCopied {
+        client_id: u64,
+        target: crate::protocol::ClientClipboardImageTarget,
+        copied: Result<Vec<String>, String>,
+    },
     /// A client requested direct attach to one terminal.
     ClientAttachTerminal {
         client_id: u64,
@@ -1226,6 +1238,11 @@ fn client_read_loop_with_endpoint_controls(
                 client_id,
                 transfer_id,
                 image_id,
+            },
+            ClientMessage::DroppedFiles { target, paths } => ServerEvent::ClientDroppedFiles {
+                client_id,
+                target,
+                paths,
             },
             ClientMessage::ClipboardImage {
                 target,

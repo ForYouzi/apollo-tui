@@ -1,5 +1,5 @@
 use super::*;
-use crate::api::schema::{PaneLinkActivateParams, PaneLinkRegion};
+use crate::api::schema::{Method, PaneLinkActivateParams, PaneLinkRegion, ResponseResult};
 use crate::protocol::SurfaceRect;
 use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
 
@@ -15,6 +15,16 @@ pub(super) struct LinkHoverTarget {
 }
 
 impl LinkHoverTarget {
+    fn place(&self) -> PaneLinkActivateParams {
+        PaneLinkActivateParams {
+            pane_id: self.pane_id.clone(),
+            viewport_row: self.row,
+            col: self.col,
+            content_revision: Some(self.content_revision),
+            offset_from_bottom: self.offset_from_bottom,
+        }
+    }
+
     fn same_content(&self, other: &Self) -> bool {
         self.pane_id == other.pane_id
             && self.inner_rect == other.inner_rect
@@ -27,7 +37,23 @@ impl LinkHoverTarget {
 pub(super) struct LinkHover {
     target: LinkHoverTarget,
     pub(super) regions: Vec<PaneLinkRegion>,
-    resolved: bool,
+    asks: Option<Asks>,
+}
+
+/// What the endpoint still has to say about a place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    Url,
+    Path,
+}
+
+impl Asks {
+    fn method(self) -> &'static str {
+        match self {
+            Self::Url => "pane.link.resolve",
+            Self::Path => "pane.path.at",
+        }
+    }
 }
 
 impl ClientShellState {
@@ -35,6 +61,23 @@ impl ClientShellState {
         self.link_hover
             .take()
             .is_some_and(|hover| !hover.regions.is_empty())
+    }
+
+    /// The place in a pane that the pointer is on.
+    fn link_hover_target(&self, mouse: MouseEvent) -> Option<LinkHoverTarget> {
+        let mut hits = self.hits.panes.iter();
+        let hit = hits.find(|hit| contains(hit.inner_rect, (mouse.column, mouse.row)))?;
+        let mut panes = self.pane_surface.as_ref()?.panes.iter();
+        let pane = panes.find(|pane| pane.pane_id == hit.pane_id)?;
+        Some(LinkHoverTarget {
+            pane_id: hit.pane_id.clone(),
+            inner_rect: hit.inner_rect,
+            source_rect: pane.inner_rect,
+            content_revision: pane.content_revision,
+            offset_from_bottom: pane.scroll.map(|scroll| scroll.offset_from_bottom),
+            row: mouse.row.saturating_sub(hit.inner_rect.y),
+            col: mouse.column.saturating_sub(hit.inner_rect.x),
+        })
     }
 
     fn link_hover_allowed(&self) -> bool {
@@ -86,32 +129,9 @@ impl ClientShellState {
             outcome.repaint |= self.clear_link_hover();
             return;
         }
-        let Some(hit) = self
-            .hits
-            .panes
-            .iter()
-            .find(|hit| contains(hit.inner_rect, (mouse.column, mouse.row)))
-        else {
+        let Some(target) = self.link_hover_target(mouse) else {
             outcome.repaint |= self.clear_link_hover();
             return;
-        };
-        let Some(pane) = self.pane_surface.as_ref().and_then(|surface| {
-            surface
-                .panes
-                .iter()
-                .find(|pane| pane.pane_id == hit.pane_id)
-        }) else {
-            outcome.repaint |= self.clear_link_hover();
-            return;
-        };
-        let target = LinkHoverTarget {
-            pane_id: hit.pane_id.clone(),
-            inner_rect: hit.inner_rect,
-            source_rect: pane.inner_rect,
-            content_revision: pane.content_revision,
-            offset_from_bottom: pane.scroll.map(|scroll| scroll.offset_from_bottom),
-            row: mouse.row.saturating_sub(hit.inner_rect.y),
-            col: mouse.column.saturating_sub(hit.inner_rect.x),
         };
         if !self.link_hover_target_current(&target) || !target.content_revision.is_multiple_of(2) {
             outcome.repaint |= self.clear_link_hover();
@@ -130,13 +150,13 @@ impl ClientShellState {
         }
         outcome.repaint |= self.clear_link_hover();
         let explicit = self.explicit_link_regions(&target);
-        let resolved = explicit.is_some();
+        let asks = explicit.is_none().then_some(Asks::Url);
         let regions = explicit.unwrap_or_default();
         outcome.repaint |= !regions.is_empty();
         self.link_hover = Some(LinkHover {
             target,
             regions,
-            resolved,
+            asks,
         });
         self.request_link_hover(outcome);
     }
@@ -145,11 +165,18 @@ impl ClientShellState {
         if self
             .pending_requests
             .values()
-            .any(|pending| matches!(pending.kind, PendingEndpointKind::PaneLinkResolve { .. }))
+            .any(|pending| {
+                matches!(
+                    pending.kind,
+                    PendingEndpointKind::PaneLinkResolve { .. }
+                        | PendingEndpointKind::PanePathAt { click: None, .. }
+                )
+            })
         {
             return;
         }
-        let Some(hover) = self.link_hover.as_ref().filter(|hover| !hover.resolved) else {
+        let Some((hover, asks)) = self.link_hover.as_ref().and_then(|hover| Some((hover, hover.asks?)))
+        else {
             return;
         };
         if !self.link_hover_target_current(&hover.target) {
@@ -163,30 +190,117 @@ impl ClientShellState {
                 .iter()
                 .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
                 .and_then(|endpoint| endpoint.methods.as_ref())
-                .is_some_and(|methods| methods.iter().any(|method| method == "pane.link.resolve"))
+                .is_some_and(|methods| methods.iter().any(|method| method == asks.method()))
         {
             if let Some(hover) = self.link_hover.as_mut() {
-                hover.resolved = true;
+                hover.asks = None;
             }
             return;
         }
+        let place = target.place();
+        let (method, kind) = match asks {
+            Asks::Url => (
+                Method::PaneLinkResolve(place),
+                PendingEndpointKind::PaneLinkResolve { target },
+            ),
+            Asks::Path => (
+                Method::PanePathAt(place),
+                PendingEndpointKind::PanePathAt { target, click: None },
+            ),
+        };
+        self.push_endpoint_method_with_kind(method, kind, outcome);
+    }
+
+    /// Paths of this computer are links for its terminal. Those of another machine open there.
+    fn follows_paths(&self) -> bool {
+        self.config.path_links && !self.panes_are_local()
+    }
+
+    /// Asks for the path under a click that hit no web link. Without one the program gets `click`.
+    pub(super) fn click_path(
+        &mut self,
+        pane_id: &str,
+        click: &[crossterm::event::MouseEvent],
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        if !self.follows_paths() || !self.supports_endpoint_method_name(Asks::Path.method()) {
+            return false;
+        }
+        let Some(target) = click
+            .first()
+            .and_then(|mouse| self.link_hover_target(*mouse))
+            .filter(|target| target.pane_id == pane_id)
+        else {
+            return false;
+        };
         self.push_endpoint_method_with_kind(
-            crate::api::schema::Method::PaneLinkResolve(PaneLinkActivateParams {
-                pane_id: target.pane_id.clone(),
-                viewport_row: target.row,
-                col: target.col,
-                content_revision: Some(target.content_revision),
-                offset_from_bottom: target.offset_from_bottom,
-            }),
-            PendingEndpointKind::PaneLinkResolve { target },
+            Method::PanePathAt(target.place()),
+            PendingEndpointKind::PanePathAt {
+                target,
+                click: Some(click.to_vec()),
+            },
             outcome,
+        )
+    }
+
+    /// A path that is there opens in a new tab, in its folder.
+    pub(super) fn complete_path_click(
+        &mut self,
+        target: &LinkHoverTarget,
+        click: Vec<MouseEvent>,
+        result: Result<ResponseResult, ClientShellEndpointError>,
+    ) -> (bool, Vec<ClientShellAction>) {
+        let released = click
+            .iter()
+            .any(|event| event.kind == MouseEventKind::Up(crossterm::event::MouseButton::Left));
+        let folder = match result {
+            Ok(ResponseResult::PanePathFound { folder, .. }) => folder,
+            Ok(_) => None,
+            Err(error)
+                if matches!(
+                    error.code.as_deref(),
+                    Some("stale_content" | "stale_target" | "endpoint_cancelled")
+                ) =>
+            {
+                self.url_click_consumes_until_up = !released;
+                return (false, Vec::new());
+            }
+            Err(_) => None,
+        };
+        let Some(folder) = folder else {
+            let replays = self.link_hover_allowed()
+                && self.hits.panes.iter().any(|hit| {
+                    hit.pane_id == target.pane_id && hit.inner_rect == target.inner_rect
+                });
+            if !replays {
+                self.url_click_consumes_until_up = !released;
+                return (false, Vec::new());
+            }
+            return (false, vec![ClientShellAction::ReplayMouse(click)]);
+        };
+        self.url_click_consumes_until_up = !released;
+        let mut outcome = ClientShellInput::default();
+        let workspace_id = self.snapshot.as_ref().and_then(|snapshot| {
+            let pane = snapshot.panes.iter().find(|pane| pane.pane_id == target.pane_id)?;
+            Some(pane.workspace_id.clone())
+        });
+        self.push_endpoint_method(
+            Method::TabCreate(crate::api::schema::TabCreateParams {
+                workspace_id,
+                cwd: Some(folder),
+                focus: true,
+                label: None,
+                env: Default::default(),
+            }),
+            &mut outcome,
         );
+        (outcome.repaint, outcome.actions)
     }
 
     pub(super) fn complete_link_hover(
         &mut self,
         target: LinkHoverTarget,
-        result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
+        result: Result<ResponseResult, ClientShellEndpointError>,
     ) -> (bool, Vec<ClientShellAction>) {
         let cancelled = result
             .as_ref()
@@ -199,8 +313,12 @@ impl ClientShellState {
                 .as_ref()
                 .is_some_and(|hover| hover.target == target)
         {
+            let was_url = matches!(result, Ok(ResponseResult::PaneLinkResolved { .. }));
             let regions = match result {
-                Ok(crate::api::schema::ResponseResult::PaneLinkResolved { regions })
+                Ok(
+                    ResponseResult::PaneLinkResolved { regions }
+                    | ResponseResult::PanePathFound { regions, .. },
+                )
                     if regions.len() <= usize::from(target.inner_rect.height)
                         && regions.iter().all(|region| {
                             region.row < target.inner_rect.height
@@ -218,8 +336,9 @@ impl ClientShellState {
             outcome.repaint = !regions.is_empty();
             self.link_hover = Some(LinkHover {
                 target,
+                asks: (was_url && regions.is_empty() && self.follows_paths())
+                    .then_some(Asks::Path),
                 regions,
-                resolved: true,
             });
         }
         if !cancelled {

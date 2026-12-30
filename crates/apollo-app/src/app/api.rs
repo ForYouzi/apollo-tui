@@ -8,6 +8,7 @@ mod integrations;
 mod layouts;
 mod mailbox;
 mod panes;
+mod paths;
 pub(crate) mod plugins;
 pub(super) mod responses;
 mod session;
@@ -1282,6 +1283,13 @@ impl App {
                     request.id,
                     "invalid_request",
                     "worktree.create is handled asynchronously by the app runtime",
+                );
+            }
+            Method::PanePathAt(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "pane.path.at is handled asynchronously by the app runtime",
                 );
             }
             Method::WorktreeRemove(params) => {

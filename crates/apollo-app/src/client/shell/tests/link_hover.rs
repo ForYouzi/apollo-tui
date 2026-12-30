@@ -419,3 +419,118 @@ fn ctrl_hover_groups_contiguous_same_destination_cells_without_server_query() {
         (0, 1, 2)
     );
 }
+
+/// A window that shows another machine, with the pointer on a path there.
+fn on_a_path_there() -> (ClientShellState, MouseEvent) {
+    let config = legacy_shell_config_with("[apollo.ui]\nlink_detect = 'urls_and_paths'\n");
+    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+    let machine = SavedSshEndpoint {
+        id: crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        label: "workbox".into(),
+        target: "you@workbox".into(),
+        session: "default".into(),
+        enabled: true,
+    };
+    let endpoint = ClientEndpointId::Ssh(machine.id.clone());
+    state.set_endpoint_catalog(&[machine]);
+    state.set_endpoint_status(&endpoint, ClientEndpointStatus::Online);
+    state.set_endpoint_snapshot(&endpoint, Box::new(snapshot()));
+    assert!(state.activate_endpoint_projection(&endpoint));
+    let methods = ["pane.link.activate", "pane.link.resolve", "pane.path.at", "tab.create"];
+    state.set_endpoint_methods(Some(methods.map(str::to_owned).to_vec()));
+    state.set_pane_surface(surface());
+    let frame = state.compose(106, 20).unwrap();
+    present_shell_test_frame(&mut state, frame);
+    let mouse = hover_mouse(&state, 1, 0);
+    (state, mouse)
+}
+
+fn request(actions: &[ClientShellAction]) -> (String, crate::api::schema::Method) {
+    let [ClientShellAction::Endpoint { request, .. }] = actions else {
+        panic!("one request: {actions:?}");
+    };
+    (request.id.clone(), request.method.clone())
+}
+
+fn found(folder: Option<&str>) -> crate::api::schema::ResponseResult {
+    let region = crate::api::schema::PaneLinkRegion {
+        row: 0,
+        start_col: 0,
+        end_col: 4,
+    };
+    crate::api::schema::ResponseResult::PanePathFound {
+        regions: folder.map(|_| region).into_iter().collect(),
+        folder: folder.map(str::to_owned),
+    }
+}
+
+#[test]
+fn ctrl_shows_a_path_of_another_machine_as_a_link() {
+    use crate::api::schema::{Method, ResponseResult};
+    let (mut state, mouse) = on_a_path_there();
+    let asked = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    let no_url = ResponseResult::PaneLinkResolved { regions: vec![] };
+    let (_, actions) =
+        state.handle_endpoint_result("boot-1", &hover_request(&asked), Ok(no_url.clone()));
+    let (id, method) = request(&actions);
+    assert!(matches!(method, Method::PanePathAt(at) if (at.viewport_row, at.col) == (0, 1)));
+    let (repaint, actions) =
+        state.handle_endpoint_result("boot-1", &id, Ok(found(Some("/srv/api"))));
+    assert!(repaint && actions.is_empty());
+    assert_eq!(state.link_hover.as_ref().unwrap().regions.len(), 1);
+
+    // Here the terminal opens paths, and `link_detect` can turn them off.
+    for here in [true, false] {
+        let (mut state, mouse) = on_a_path_there();
+        if here {
+            state.set_endpoint_snapshot(&ClientEndpointId::Local, Box::new(snapshot()));
+            state.set_endpoint_status(&ClientEndpointId::Local, ClientEndpointStatus::Online);
+            assert!(state.activate_endpoint_projection(&ClientEndpointId::Local));
+            state.set_endpoint_methods(Some(vec!["pane.link.resolve".into()]));
+            state.set_pane_surface(surface());
+            state.compose(106, 20).unwrap();
+        } else {
+            state.config.path_links = false;
+        }
+        let asked = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+        let (_, actions) =
+            state.handle_endpoint_result("boot-1", &hover_request(&asked), Ok(no_url.clone()));
+        assert!(actions.is_empty(), "here: {here}");
+    }
+}
+
+#[test]
+fn ctrl_click_opens_the_folder_of_a_path_there_or_goes_to_the_program() {
+    use crate::api::schema::{Method, ResponseResult};
+    for folder in [Some("/srv/api"), None] {
+        let (mut state, mut mouse) = on_a_path_there();
+        mouse.kind = MouseEventKind::Down(MouseButton::Left);
+        let asked = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+        let (id, method) = request(&asked.actions);
+        assert!(matches!(method, Method::PaneLinkActivate(_)));
+        let no_url = ResponseResult::PaneLinkActivated {
+            url: None,
+            handled: false,
+        };
+        let (_, actions) = state.handle_endpoint_result("boot-1", &id, Ok(no_url));
+        let (id, method) = request(&actions);
+        assert!(matches!(method, Method::PanePathAt(_)));
+        mouse.kind = MouseEventKind::Up(MouseButton::Left);
+        let released = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+        assert!(released.actions.is_empty() && released.requests.is_empty());
+        let (_, actions) = state.handle_endpoint_result("boot-1", &id, Ok(found(folder)));
+        if folder.is_some() {
+            let (_, method) = request(&actions);
+            assert!(matches!(
+                method,
+                Method::TabCreate(tab) if tab.cwd.as_deref() == folder && tab.focus
+                    && tab.workspace_id.as_deref() == Some("ws_1")
+            ));
+        } else {
+            assert!(matches!(
+                actions.as_slice(),
+                [ClientShellAction::ReplayMouse(events)] if events.len() == 2
+            ));
+        }
+    }
+}
