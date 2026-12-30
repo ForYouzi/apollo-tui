@@ -7,7 +7,8 @@ impl App {
     pub(crate) fn should_shutdown_workspace_terminal_runtimes_for_worktree_remove(
         force: bool,
     ) -> bool {
-        force || cfg!(windows)
+        // Windows keeps the folder of a program that runs.
+        force || crate::place::place().facts().is_windows()
     }
 
     pub(crate) fn close_removed_linked_worktree_workspace(&mut self, ws_idx: usize) {
@@ -91,6 +92,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::App;
+
+    #[test]
+    fn the_system_of_the_checkout_says_whether_programs_end_first() {
+        let other = if cfg!(windows) { "linux" } else { "windows" };
+        crate::place::work_as(other);
+        assert_eq!(
+            App::should_shutdown_workspace_terminal_runtimes_for_worktree_remove(false),
+            other == "windows"
+        );
+    }
 
     #[test]
     fn worktree_remove_runtime_shutdown_policy_preserves_windows_safe_remove() {

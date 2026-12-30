@@ -468,8 +468,8 @@ impl App {
         let (about, lease) = turn.unzip();
         let about = about.as_ref();
         // After the in-flight check: a running removal makes the checkout look dirty.
-        #[cfg(windows)]
-        if let (false, Ok((_, space))) = (params.force, self.worktree_remove_target(&params, about)) {
+        let looks = !params.force && crate::place::place().facts().is_windows();
+        if let (true, Ok((_, space))) = (looks, self.worktree_remove_target(&params, about)) {
             if crate::worktree::checkout_has_dirty_files(
                 &space.checkout_path,
                 params.trust_repository,

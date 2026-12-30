@@ -5,6 +5,9 @@
 
 use crate::start_program::StartProgram as _;
 
+mod typed_command;
+pub(crate) use typed_command::interactive_shell_command;
+
 pub(crate) mod desktop;
 pub(crate) mod mailbox_credentials;
 
@@ -451,7 +454,6 @@ pub(crate) fn available_pane_shell_from_job(child_pid: u32, job: ForegroundJob) 
         .filter(|name| is_pane_shell_process_name(name))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn normalized_process_name(name: &str) -> String {
     name.rsplit(['/', '\\'])
         .next()
@@ -461,32 +463,11 @@ fn normalized_process_name(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn is_powershell_process_name(name: &str) -> bool {
     matches!(
         normalized_process_name(name).as_str(),
         "pwsh" | "powershell"
     )
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn interactive_unix_shell_command(
-    argv: &[String],
-    shell_name: &str,
-    quote_posix_arg: fn(&str) -> String,
-) -> Option<String> {
-    let quote = if is_powershell_process_name(shell_name) {
-        quote_powershell_arg
-    } else {
-        quote_posix_arg
-    };
-    let mut parts = argv.iter();
-    let mut command = quote(parts.next()?);
-    for part in parts {
-        command.push(' ');
-        command.push_str(&quote(part));
-    }
-    Some(command)
 }
 
 pub(crate) fn quote_powershell_arg(value: &str) -> String {
@@ -697,6 +678,20 @@ mod tests {
             interactive_shell_command(&argv, "pwsh").as_deref(),
             Some("pi '' 'two words' 'a''b' '$HOME' 'semi;colon' '@options'")
         );
+    }
+
+    #[test]
+    fn an_agent_is_started_as_the_shell_of_another_system_reads_it() {
+        let argv = ["pi".to_owned(), "two words".to_owned()];
+        let other = if cfg!(windows) { "linux" } else { "windows" };
+        crate::place::work_as(other);
+        let bash = interactive_shell_command(&argv, "bash").unwrap();
+        let cmd = interactive_shell_command(&argv, "cmd.exe").unwrap();
+        if other == "linux" {
+            assert_eq!(bash, "pi 'two words'");
+        } else {
+            assert!(cmd.starts_with(r"%SystemRoot%\System32\WindowsPowerShell"), "{cmd}");
+        }
     }
 
     #[test]

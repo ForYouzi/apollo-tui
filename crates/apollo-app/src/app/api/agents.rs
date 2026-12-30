@@ -19,7 +19,6 @@ const AGENT_PROMPT_SUBMIT_DELAY: Duration = Duration::from_millis(300);
 // a timing guess that fails when ConPTY delivery lags it. Codex flushes a buffered burst
 // synchronously when it receives a non-character key, so appending one after the paste gives the
 // submission a deterministic paste boundary regardless of prompt size or delivery speed.
-#[cfg(windows)]
 fn append_codex_paste_boundary(runtime: &crate::terminal::TerminalRuntime, text: &mut Vec<u8>) {
     let keys = match crate::app::api_helpers::encode_api_keys(runtime, &["right".to_string()]) {
         Ok(keys) => keys,
@@ -384,8 +383,8 @@ impl App {
         }
         let (text, enter) =
             crate::app::api_helpers::encode_api_submission_parts(runtime, &params.text);
-        #[cfg(windows)]
-        let text = if expected_agent == crate::detect::Agent::Codex {
+        let on_windows = crate::place::place().facts().is_windows();
+        let text = if on_windows && expected_agent == crate::detect::Agent::Codex {
             let mut text = text;
             append_codex_paste_boundary(runtime, &mut text);
             text
@@ -1351,9 +1350,9 @@ mod tests {
             .expect("agent prompt responds after submission")
     }
 
-    #[cfg(windows)]
     #[tokio::test]
     async fn windows_codex_prompt_flushes_paste_burst_before_enter() {
+        crate::place::work_as("windows");
         let mut app = app_with_agent();
         let pane_id = app.state.workspaces[0].tabs[0].root_pane;
         let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]

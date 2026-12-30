@@ -158,6 +158,13 @@ pub(crate) fn place() -> &'static Place {
     PLACE.get_or_init(Place::here)
 }
 
+/// Lets a test work as if this computer had another system. Each test has a process of its own.
+#[cfg(test)]
+pub(crate) fn work_as(os: &str) {
+    let facts = Facts { os: os.to_owned(), ..Facts::of_this_computer() };
+    work_at(Place::Here(facts)).unwrap();
+}
+
 /// Lets this process work on another machine. Call it before anything asks for [`place`].
 pub(crate) fn work_at(place: Place) -> io::Result<()> {
     PLACE
