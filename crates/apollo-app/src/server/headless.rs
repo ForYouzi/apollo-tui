@@ -813,7 +813,7 @@ impl HeadlessServer {
         });
         let Some(client_id) = self.foreground_client_id else {
             self.effective_size = self.headless_size;
-            self.app.state.outer_terminal_focus = None;
+            self.app.state.outer_terminal_focus = crate::engine::focus_at_start();
             self.app.state.host_cell_size = crate::kitty_graphics::HostCellSize::default();
             self.sync_runtime_view_geometry();
             let server_keybindings = self.server_keybindings.clone();
@@ -824,7 +824,7 @@ impl HeadlessServer {
         let Some(client) = self.clients.get(&client_id) else {
             self.foreground_client_id = None;
             self.effective_size = self.headless_size;
-            self.app.state.outer_terminal_focus = None;
+            self.app.state.outer_terminal_focus = crate::engine::focus_at_start();
             self.app.state.host_cell_size = crate::kitty_graphics::HostCellSize::default();
             self.sync_runtime_view_geometry();
             let server_keybindings = self.server_keybindings.clone();

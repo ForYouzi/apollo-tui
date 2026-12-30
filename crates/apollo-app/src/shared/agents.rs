@@ -6,12 +6,10 @@ use serde_json::Value;
 
 use super::layout::Extra;
 use super::names::part;
-use super::sync::{Clock, Emit, SetError, Store};
 use crate::agent_resume::AgentSessionRefKind;
 use crate::terminal::HookMemory;
 
 pub(crate) const PREFIX: &str = "tui.agent.";
-const TRIES: usize = 8;
 
 pub(crate) fn document(terminal: &str) -> String {
     format!("{PREFIX}{}", part(terminal))
@@ -55,6 +53,13 @@ pub(crate) struct Resume {
     pub argv: Vec<String>,
 }
 
+/// The last agent, which ended. What it still says doesn't count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Ended {
+    pub kind: String,
+    pub at_ms: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Agent {
     /// The real id: the document's name can't have every character.
@@ -79,6 +84,8 @@ pub(crate) struct Agent {
     pub hook: Option<Hook>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
     /// Its first prompt is on the screen, though its state is not clear yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ready: bool,
@@ -108,35 +115,4 @@ pub(crate) fn read<T: DeserializeOwned + Default>(name: &str, value: Value) -> T
         tracing::warn!(%error, name, "a document is not readable");
         T::default()
     })
-}
-
-/// Changes a document until nobody else wrote in between. `change` says no with an error or, when
-/// there is nothing to write, with `Ok(None)`.
-pub(crate) fn change<T, R, E: From<String>>(
-    store: &dyn Store,
-    clock: &dyn Clock,
-    name: &str,
-    emit: &[Emit],
-    mut change: impl FnMut(&mut T) -> Result<Option<R>, E>,
-) -> Result<Option<R>, E>
-where
-    T: DeserializeOwned + Default + Serialize,
-{
-    for round in 0..TRIES {
-        if round > 0 {
-            clock.sleep_ms(5 + clock.random() % 40);
-        }
-        let (value, version) = store.get(name).map_err(E::from)?;
-        let mut document: T = read(name, value);
-        let Some(result) = change(&mut document)? else {
-            return Ok(None);
-        };
-        let value = serde_json::to_value(&document).map_err(|error| E::from(error.to_string()))?;
-        match store.set(name, value, version, emit) {
-            Ok(_) => return Ok(Some(result)),
-            Err(SetError::Conflict) => {}
-            Err(SetError::Failed(why)) => return Err(E::from(why)),
-        }
-    }
-    Err(E::from(format!("{name} is being changed by others; try again")))
 }

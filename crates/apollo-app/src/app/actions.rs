@@ -1558,6 +1558,7 @@ impl AppState {
             | AppEvent::AgentResumeReported { pane_id, .. }
             | AppEvent::AgentSessionReported { pane_id, .. }
             | AppEvent::HookAuthorityCleared { pane_id, .. }
+            | AppEvent::HookMetadataReported { pane_id, .. }
             | AppEvent::HookAgentReleased { pane_id, .. }) => self
                 .update_terminal_state(pane_id, |terminal| terminal.hear(event))
                 .into_iter()
@@ -1603,37 +1604,6 @@ impl AppState {
                         )
                     },
                 )
-                .into_iter()
-                .collect(),
-            AppEvent::HookMetadataReported {
-                pane_id,
-                source,
-                agent_label,
-                applies_to_source,
-                title,
-                display_agent,
-                state_labels,
-                clear_title,
-                clear_display_agent,
-                clear_state_labels,
-                seq,
-                ttl,
-            } => self
-                .update_terminal_state(pane_id, |terminal| {
-                    terminal.set_agent_metadata(crate::terminal::AgentMetadataReport {
-                        source,
-                        agent_label,
-                        applies_to_source,
-                        title,
-                        display_agent,
-                        state_labels,
-                        clear_title,
-                        clear_display_agent,
-                        clear_state_labels,
-                        ttl,
-                        seq,
-                    })
-                })
                 .into_iter()
                 .collect(),
             // Host-local effects are intercepted by HeadlessServer and forwarded to the

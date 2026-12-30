@@ -13,6 +13,7 @@ use crate::events::AppEvent;
 use crate::shared::agents::{self, Agent, Owner};
 use crate::shared::given_names::{self, Names, Running, KIND_LABEL, NAME_LABEL};
 use crate::shared::lease;
+use crate::shared::metadata::{self, Metadata};
 use crate::shared::names::part;
 use crate::shared::records::{Record, Records};
 use crate::shared::sync::{Clock, SetError, SystemClock};
@@ -29,6 +30,8 @@ const MESSAGE_MAX: usize = 2048;
 pub(super) struct Agents {
     records: Records,
     documents: HashMap<String, (Agent, u64)>,
+    /// By document, and with its version.
+    pub(super) metadata: HashMap<String, (Metadata, u64)>,
     names: Names,
     names_version: u64,
     /// Changes that nobody was told about yet.
@@ -49,9 +52,22 @@ impl Agents {
         Some((kind, agent.owner.unwrap_or(Owner { pid: 0, started_ms: 0, group: None })))
     }
 
+    fn is_working(&self, terminal: &str) -> bool {
+        self.record(terminal)
+            .and_then(|record| record.status.as_ref())
+            .is_some_and(|status| status.state == AgentState::Working)
+    }
+
     /// Something about the names may have changed that nobody looked at.
     pub(super) fn look_at_names(&mut self) {
         self.changed = true;
+    }
+
+    fn metadata_of(&self, terminal: &str) -> Metadata {
+        self.metadata
+            .get(&metadata::of_terminal(terminal))
+            .map(|(metadata, _)| metadata.clone())
+            .unwrap_or_default()
     }
 
     fn document(&self, terminal: &str) -> Agent {
@@ -70,22 +86,30 @@ impl App {
     /// Reads what is known now. `terminals` is core's snapshot.
     pub(super) fn load_agents(&mut self, terminals: &Value) {
         let Some(core) = self.core() else { return };
-        let listed = core.call("doc.list", json!({"prefix": agents::PREFIX}));
-        let names: Vec<String> = listed
-            .ok()
-            .and_then(|answer| answer["docs"].as_array().cloned())
-            .into_iter()
-            .flatten()
-            .filter_map(|doc| doc["name"].as_str().map(str::to_owned))
-            .collect();
+        let list = |prefix: &str| -> Vec<String> {
+            let listed = core.call("doc.list", json!({"prefix": prefix}));
+            listed
+                .ok()
+                .and_then(|answer| answer["docs"].as_array().cloned())
+                .into_iter()
+                .flatten()
+                .filter_map(|doc| doc["name"].as_str().map(str::to_owned))
+                .collect()
+        };
         if let Some(agents) = self.agents() {
             agents.records.replace(terminals);
             agents.documents.clear();
+            agents.metadata.clear();
         }
-        for name in names {
+        for name in list(agents::PREFIX) {
             self.read_agent(&name);
         }
+        for name in list(metadata::PREFIX) {
+            self.read_metadata(&name);
+        }
         self.read_names();
+        self.follow_agent_view();
+        self.follow_workspaces();
         self.follow_all_agents();
     }
 
@@ -130,11 +154,17 @@ impl App {
         if name == given_names::DOCUMENT {
             self.read_names();
             self.follow_all_agents();
+        } else if name.starts_with(metadata::PREFIX) {
+            self.hear_metadata_document(name);
+        } else if name == super::api::AGENT_VIEW {
+            self.follow_agent_view();
         } else if name == lease::document(super::agent_watch::LEASE) {
             self.hear_lease();
         } else if name.starts_with(agents::PREFIX) {
             if let Some(terminal) = self.read_agent(name) {
-                self.follow_agent(&TerminalId::of_core(&terminal));
+                let id = TerminalId::of_core(&terminal);
+                self.follow_agent(&id);
+                self.tell_seen(&id);
             }
         }
     }
@@ -142,9 +172,12 @@ impl App {
     /// Core tells something about a terminal.
     pub(super) fn hear_terminal(&mut self, terminal: &str, kind: &str, data: &Value) {
         let Some(agents) = self.agents() else { return };
+        let worked = agents.is_working(terminal);
         if !agents.records.apply(terminal, kind, data) {
             return;
         }
+        // Core counts the turn after it told that the work ended.
+        let counts_on = kind == "status" && worked && !agents.is_working(terminal);
         if matches!(kind, "removed" | "finished" | "labels") {
             agents.changed = true;
         }
@@ -156,10 +189,13 @@ impl App {
         if matches!(kind, "status" | "suspended") {
             self.aim_screen(&id);
         }
+        if matches!(kind, "status" | "turn") && !counts_on {
+            self.tell_seen(&id);
+        }
     }
 
     /// Takes over a record that core gave as an answer.
-    fn take_record(&mut self, record: &Value) {
+    pub(super) fn take_record(&mut self, record: &Value) {
         if let Some(agents) = self.agents() {
             agents.records.put(record);
         }
@@ -194,10 +230,10 @@ impl App {
     }
 
     /// Gives terminals that are new here the state they have, without a word to anybody.
-    pub(super) fn seed_agents(&mut self, terminals: &[TerminalId]) {
+    pub(super) fn seed_agents(&mut self, added: &[TerminalId]) {
         let Some(on) = &self.on_core else { return };
         let now_ms = SystemClock.now_ms();
-        let mut terminals: Vec<(u64, &TerminalId)> = terminals
+        let mut terminals: Vec<(u64, &TerminalId)> = added
             .iter()
             .map(|id| {
                 let changed = on.agents.record(id.as_str()).map(|record| record.status_ms);
@@ -217,12 +253,16 @@ impl App {
                 agent: &agent,
                 record,
                 names: &on.agents.names,
+                metadata: &on.agents.metadata_of(id.as_str()),
                 now_ms,
             });
             if terminal.effective_agent_label().is_some() {
                 self.state.next_agent_state_change_seq += 1;
                 terminal.last_agent_state_change_seq = Some(self.state.next_agent_state_change_seq);
             }
+        }
+        for id in added {
+            self.follow_seen(id, true);
         }
         for id in self.state.terminals.keys().cloned().collect::<Vec<_>>() {
             self.observe_command(&id);
@@ -236,6 +276,11 @@ impl App {
         };
         let previous_toast = self.state.toast.clone();
         let mut updates = Vec::new();
+        let tokens = self
+            .state
+            .terminals
+            .get(id)
+            .map(|terminal| terminal.metadata_tokens.clone());
         {
             let (Some(on), Some(terminal)) = (&self.on_core, self.state.terminals.get(id)) else {
                 return;
@@ -246,6 +291,7 @@ impl App {
                 agent: &agent,
                 record: on.agents.record(id.as_str()).unwrap_or(&nothing),
                 names: &on.agents.names,
+                metadata: &on.agents.metadata_of(id.as_str()),
                 now_ms: SystemClock.now_ms(),
             };
             let mut next = terminal.clone();
@@ -265,6 +311,32 @@ impl App {
             }
             updates.extend(self.state.follow_agent(pane_id, &facts));
         }
+        self.follow_seen(id, false);
+        let finished = |update: &PaneStateUpdate| update.state == AgentState::Idle && !update.seen;
+        if updates.iter().any(finished) && self.is_looked_at(id) {
+            // Another window shows it.
+            updates.iter_mut().for_each(|update| update.seen = true);
+            if let Some(pane) = self
+                .state
+                .workspaces
+                .iter_mut()
+                .find_map(|workspace| workspace.pane_state_mut(pane_id))
+            {
+                pane.seen = true;
+            }
+        }
+        self.sync_agent_metadata_deadline();
+        let told = self
+            .state
+            .terminals
+            .get(id)
+            .filter(|terminal| Some(&terminal.metadata_tokens) != tokens.as_ref())
+            .and_then(|_| self.find_pane(pane_id));
+        if let Some((ws_idx, _)) = told {
+            self.telling_only_here(|app| app.emit_pane_updated(ws_idx, pane_id));
+            self.render_dirty.request_generic();
+            self.render_notify.notify_one();
+        }
         if updates.is_empty() {
             return;
         }
@@ -275,7 +347,6 @@ impl App {
             }
         });
         self.sync_toast_deadline(previous_toast);
-        self.sync_agent_metadata_deadline();
         if let Some(agents) = self.agents() {
             agents.changed = true;
             agents.updates.extend(updates);
@@ -327,7 +398,17 @@ impl App {
     /// Changes what is known about the agent in a terminal, and tells core and the others.
     /// `change` runs again when somebody else wrote meanwhile.
     pub(super) fn change_agent(&mut self, id: &TerminalId, change: impl FnMut(&mut TerminalState)) {
-        self.change_agent_of(id, None, change);
+        self.change_terminal(id, None, None, change);
+    }
+
+    /// The same, for what `source` reports about a terminal.
+    pub(super) fn change_metadata(
+        &mut self,
+        id: &TerminalId,
+        source: &str,
+        change: impl FnMut(&mut TerminalState),
+    ) {
+        self.change_terminal(id, None, Some(source), change);
     }
 
     /// The same, for an agent whose process is `owner`.
@@ -335,13 +416,26 @@ impl App {
         &mut self,
         id: &TerminalId,
         owner: Option<Owner>,
+        change: impl FnMut(&mut TerminalState),
+    ) {
+        self.change_terminal(id, owner, None, change);
+    }
+
+    fn change_terminal(
+        &mut self,
+        id: &TerminalId,
+        owner: Option<Owner>,
+        source: Option<&str>,
         mut change: impl FnMut(&mut TerminalState),
     ) {
+        let about = metadata::of_terminal(id.as_str());
         for round in 0..TRIES {
             if round > 0 {
                 SystemClock.sleep_ms(5 + SystemClock.random() % 40);
                 self.read_agent(&agents::document(id.as_str()));
+                self.read_metadata(&about);
             }
+            let (metadata_before, metadata_version) = self.metadata(&about);
             let (Some(on), Some(terminal)) = (&self.on_core, self.state.terminals.get(id)) else {
                 return;
             };
@@ -357,21 +451,32 @@ impl App {
                 agent: &before,
                 record: on.agents.record(id.as_str()).unwrap_or(&nothing),
                 names: &on.agents.names,
+                metadata: &metadata_before,
                 now_ms: SystemClock.now_ms(),
             });
+            let quiet = terminal.metadata_document(&metadata_before);
             let hook = terminal.hook_authority.clone();
             change(&mut terminal);
             let report = hook_report(hook.as_ref(), &terminal);
             let mut next = terminal.agent_document(&before);
             next.owner = owner.or(next.owner);
+            let mut metadata = terminal.metadata_document(&metadata_before);
+            let mut written = Ok(());
             if before.differs(&next) {
-                match self.write_agent(id, next, version) {
-                    Ok(()) => {}
-                    Err(SetError::Conflict) => continue,
-                    Err(SetError::Failed(error)) => {
-                        tracing::warn!(error, terminal = id.as_str(), "an agent was not saved");
-                        return;
-                    }
+                written = self.write_agent(id, next, version);
+            }
+            if written.is_ok() && metadata != quiet {
+                if let Some(source) = source {
+                    metadata.note_write(source, SystemClock.now_ms());
+                }
+                written = self.write_metadata(&about, &metadata, metadata_version);
+            }
+            match written {
+                Ok(()) => {}
+                Err(SetError::Conflict) => continue,
+                Err(SetError::Failed(error)) => {
+                    tracing::warn!(error, terminal = id.as_str(), "an agent was not saved");
+                    return;
                 }
             }
             if let Some(report) = report {
@@ -534,6 +639,7 @@ impl App {
             }
         }
         self.save_tidy_names(names);
+        self.forget_gone_metadata();
     }
 
     /// Somebody who writes at the same time knows more: then the next event decides.

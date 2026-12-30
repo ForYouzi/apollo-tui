@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 use super::agent_watch::AgentWatch;
 use super::followed_agents::Agents;
+use super::followed_seen::Seen;
 use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC};
 use super::App;
 use crate::api::schema::{EventEnvelope, Method};
@@ -23,6 +24,7 @@ use crate::shared::events::LayoutEvent;
 use crate::shared::layout::{Layout, DOCUMENT};
 use crate::shared::given_names;
 use crate::shared::lease;
+use crate::shared::metadata;
 use crate::shared::names;
 use crate::shared::records;
 use crate::shared::repair::{label_changes, LiveTerminal};
@@ -46,6 +48,7 @@ pub(crate) struct OnCore {
     windows: Windows,
     pub(super) agents: Agents,
     pub(super) watch: AgentWatch,
+    pub(super) seen: Seen,
     store: Arc<dyn Store>,
     /// What happens now is told by every process itself.
     only_here: bool,
@@ -244,6 +247,7 @@ impl App {
             windows: Windows::default(),
             agents: Agents::default(),
             watch: AgentWatch::new(&me),
+            seen: Seen::default(),
             store,
             only_here: false,
             repair_at: Instant::now() + REPAIR_EVERY,
@@ -256,7 +260,9 @@ impl App {
                 "docs": [
                     DOCUMENT,
                     given_names::DOCUMENT,
+                    super::api::AGENT_VIEW,
                     format!("{}*", agents::PREFIX),
+                    format!("{}*", metadata::PREFIX),
                     lease::document(super::agent_watch::LEASE),
                 ],
                 "topics": [EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC],
@@ -409,6 +415,7 @@ impl App {
         self.send_events();
         let changed = self.write_changed_layout();
         self.tell_window(changed);
+        self.tell_looked_at();
         self.expire_asks();
         self.watch_agents();
         if self.leads() {
@@ -683,6 +690,7 @@ impl Host for App {
         }
         let added: Vec<_> = applied.added.iter().map(|(terminal, _)| terminal.clone()).collect();
         self.seed_agents(&added);
+        self.follow_workspaces();
         if crate::engine::role() == Some(Role::Helper) {
             return;
         }

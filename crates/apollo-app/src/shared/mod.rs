@@ -12,6 +12,7 @@ pub(crate) mod events;
 pub(crate) mod given_names;
 pub(crate) mod layout;
 pub(crate) mod lease;
+pub(crate) mod metadata;
 pub(crate) mod names;
 pub(crate) mod records;
 pub(crate) mod repair;

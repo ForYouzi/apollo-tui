@@ -6,15 +6,17 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use super::{
-    AgentNameOwner, HookAuthority, StaleFullLifecycleHookSession, SuppressedFullLifecycleHookReport,
+    AgentMetadataReport, AgentNameOwner, HookAuthority, RecentAgentProcessExit, StaleFullLifecycleHookSession, SuppressedFullLifecycleHookReport,
     TerminalState, TerminalStateMutation,
 };
 use crate::agent_resume::{AgentSessionRef, PersistedAgentSession, ReportedAgentResume};
 use crate::detect::{agent_label, parse_agent_label, AgentState, ProgramStatus};
 use crate::events::AppEvent;
 use crate::detect::Agent as Kind;
-use crate::shared::agents::{Agent, Hook, Resume, Session};
+use crate::shared::agents::{Agent, Ended, Hook, Resume, Session};
+use crate::shared::clock;
 use crate::shared::given_names::Names;
+use crate::shared::metadata::Metadata;
 use crate::shared::names::part;
 use crate::shared::records::{Record, BY_PROGRAM, BY_SCREEN};
 
@@ -42,6 +44,7 @@ pub(crate) struct Facts<'a> {
     pub agent: &'a Agent,
     pub record: &'a Record,
     pub names: &'a Names,
+    pub metadata: &'a Metadata,
     pub now_ms: u64,
 }
 
@@ -190,6 +193,32 @@ impl TerminalState {
             } => (!crate::agent_resume::is_official_agent_source(&source, &agent_label))
                 .then(|| self.release_agent_with_mutation(&source, &agent_label, seq))
                 .flatten(),
+            AppEvent::HookMetadataReported {
+                source,
+                agent_label,
+                applies_to_source,
+                title,
+                display_agent,
+                state_labels,
+                clear_title,
+                clear_display_agent,
+                clear_state_labels,
+                seq,
+                ttl,
+                ..
+            } => self.set_agent_metadata(AgentMetadataReport {
+                source,
+                agent_label,
+                applies_to_source,
+                title,
+                display_agent,
+                state_labels,
+                clear_title,
+                clear_display_agent,
+                clear_state_labels,
+                ttl,
+                seq,
+            }),
             _ => None,
         }
     }
@@ -208,7 +237,14 @@ impl TerminalState {
         let doc = facts.agent;
         let by = facts.record.status_by.as_deref();
         self.awaiting_live_owner = false;
-        self.recent_agent_process_exit = None;
+        self.recent_agent_process_exit = doc.ended.as_ref().filter(|_| doc.kind.is_none()).and_then(
+            |ended| {
+                Some(RecentAgentProcessExit {
+                    agent: parse_agent_label(&ended.kind)?,
+                    observed_at: clock::instant(ended.at_ms),
+                })
+            },
+        );
         self.detected_agent = doc
             .kind
             .as_deref()
@@ -286,6 +322,7 @@ impl TerminalState {
             }
         });
 
+        self.follow_metadata(facts.metadata, now);
         let effective_state_change = self.recompute_effective_state(
             previous_label.clone(),
             previous_known,
@@ -336,7 +373,6 @@ impl TerminalState {
         };
         exit(self, agent, AgentState::Idle, true);
         exit(self, None, AgentState::Unknown, false);
-        self.recent_agent_process_exit = None;
     }
 
     pub(crate) fn prompt_ready(&mut self, ready: bool) {
@@ -386,6 +422,10 @@ impl TerminalState {
         if next.kind != before.kind {
             next.owner = None;
         }
+        next.ended = self.recent_agent_process_exit.map(|exit| Ended {
+            kind: agent_label(exit.agent).to_owned(),
+            at_ms: clock::ms(exit.observed_at),
+        });
         next.ready = self.codex_prompt_ready;
         next.incarnation = self.agent_incarnation;
         next.session = self.current_session_identity_for_persistence().map(
@@ -442,6 +482,7 @@ mod tests {
         agent: Agent,
         record: Record,
         names: Names,
+        metadata: Metadata,
     }
 
     impl World {
@@ -460,6 +501,7 @@ mod tests {
                 },
                 record: Record::default(),
                 names: Names::default(),
+                metadata: Metadata::default(),
             };
             world.core(json!({"pid": SHELL, "foreground": {"pid": AGENT, "name": kind}}));
             world
@@ -480,6 +522,7 @@ mod tests {
                 agent: &self.agent,
                 record: &self.record,
                 names: &self.names,
+                metadata: &self.metadata,
                 now_ms: 1_000,
             })
         }
@@ -488,6 +531,7 @@ mod tests {
         fn hook(&mut self, event: AppEvent) -> bool {
             let counts = self.terminal.hear(event).is_some();
             self.agent = self.terminal.agent_document(&self.agent);
+            self.metadata = self.terminal.metadata_document(&self.metadata);
             counts
         }
 

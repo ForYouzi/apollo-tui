@@ -163,10 +163,6 @@ impl Records {
         self.0.get(terminal)
     }
 
-    pub(crate) fn ids(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
-    }
-
     /// Takes over the whole record that an answer or an event has.
     pub(crate) fn put(&mut self, value: &Value) {
         if let Some(id) = address(&value["address"]) {

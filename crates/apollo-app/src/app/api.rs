@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 mod agent_view;
+pub(super) use agent_view::AGENT_VIEW;
 mod agents;
 mod env;
 mod integrations;

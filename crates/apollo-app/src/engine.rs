@@ -36,6 +36,12 @@ pub(crate) fn has_window() -> bool {
     role() == Some(Role::Window)
 }
 
+/// Whether the terminal of this process has the focus, before it said so. Without a window
+/// nobody looks.
+pub(crate) fn focus_at_start() -> Option<bool> {
+    matches!(role(), Some(Role::Command | Role::Helper)).then_some(false)
+}
+
 /// The layout that this process shares with others.
 pub(crate) fn shared() -> Option<&'static Shared> {
     SHARED.get()

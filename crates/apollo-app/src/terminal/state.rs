@@ -15,6 +15,7 @@ mod follow;
 #[path = "metadata.rs"]
 mod metadata;
 pub(crate) use follow::{Facts, HookMemory};
+pub(crate) use metadata::MetadataLimit;
 pub use metadata::{AgentMetadata, AgentMetadataReport, EffectivePresentation};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

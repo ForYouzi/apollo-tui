@@ -16,10 +16,13 @@ mod api;
 #[cfg(test)]
 pub(crate) use api::test_support::exiting_test_command;
 mod api_helpers;
-pub(crate) use api_helpers::limit_snapshot_lines;
+pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE};
 mod creation;
 mod custom_commands;
 mod followed_agents;
+mod followed_metadata;
+mod followed_seen;
+pub(crate) use followed_seen::LABEL as SEEN_LABEL;
 mod git_refresh;
 mod ids;
 mod layout_events;

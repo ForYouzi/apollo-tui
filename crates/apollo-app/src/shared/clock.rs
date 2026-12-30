@@ -1,5 +1,6 @@
 //! Times of the documents, in milliseconds since 1970, and times of this process.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -31,18 +32,63 @@ pub(crate) fn ms(instant: Instant) -> u64 {
     }
 }
 
+/// A time of this process, or several, and what a document has for them.
+pub(crate) trait Times {
+    type Saved;
+    fn save(&self) -> Self::Saved;
+    fn load(saved: Self::Saved) -> Self;
+}
+
+impl Times for Instant {
+    type Saved = u64;
+    fn save(&self) -> u64 {
+        ms(*self)
+    }
+    fn load(saved: u64) -> Self {
+        instant(saved)
+    }
+}
+
+impl Times for Option<Instant> {
+    type Saved = Option<u64>;
+    fn save(&self) -> Option<u64> {
+        self.map(ms)
+    }
+    fn load(saved: Option<u64>) -> Self {
+        saved.map(instant)
+    }
+}
+
+impl Times for HashMap<String, Instant> {
+    type Saved = BTreeMap<String, u64>;
+    fn save(&self) -> Self::Saved {
+        self.iter().map(|(key, at)| (key.clone(), ms(*at))).collect()
+    }
+    fn load(saved: Self::Saved) -> Self {
+        saved.into_iter().map(|(key, at)| (key, instant(at))).collect()
+    }
+}
+
 /// For `serde(with = …)`.
 pub(crate) mod serde_ms {
-    use std::time::Instant;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    use serde::{Deserialize, Deserializer, Serializer};
+    use super::Times;
 
-    pub(crate) fn serialize<S: Serializer>(at: &Instant, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u64(super::ms(*at))
+    pub(crate) fn serialize<T, S>(times: &T, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        T: Times<Saved: Serialize>,
+        S: Serializer,
+    {
+        times.save().serialize(serializer)
     }
 
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Instant, D::Error> {
-        u64::deserialize(from).map(super::instant)
+    pub(crate) fn deserialize<'de, T, D>(from: D) -> Result<T, D::Error>
+    where
+        T: Times<Saved: Deserialize<'de>>,
+        D: Deserializer<'de>,
+    {
+        T::Saved::deserialize(from).map(T::load)
     }
 }
 
