@@ -66,7 +66,7 @@ In a shell, use `apollo machine add <ssh-target>`, `apollo machine edit <machine
 Drop files on a pane of another machine, or paste their full paths. Apollo copies the files there and types their new paths. `Ctrl+v` (`remote_image_paste`) does the same with a picture in the clipboard.
 
 - A file can have at most 16 MiB. A notice says when one was not copied.
-- The copies are in a folder of apollo-core. They go when the terminal goes.
+- The copies are for the program in that pane. They are in `~/.local/state/apollo-core/<session>/files/<terminal>/` there. apollo-core deletes them with the terminal, so nothing stays for good. Copy a file elsewhere to keep it.
 - Folders are not copied. Their paths stay as you pasted them, and so do paths of the system such as `/etc/hosts`.
 
 ## Keybindings

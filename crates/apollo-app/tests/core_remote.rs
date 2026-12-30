@@ -1021,6 +1021,16 @@ fn files_dropped_on_a_window_reach_the_program_there_whole() {
     );
     let plan = std::fs::read_to_string(there.join("the_plan.txt")).unwrap();
     assert_eq!(plan, "a plan");
+
+    // The copies go with the terminal.
+    let copies = world
+        .path("there/s/apollo-core")
+        .join(&world.session)
+        .join("files");
+    let left = || std::fs::read_dir(&copies).map_or(0, Iterator::count);
+    assert_eq!(left(), 1, "one terminal has copies in {copies:?}");
+    window.press("exit\r");
+    wait("no copy there", || (left() == 0).then_some(()));
 }
 
 struct SshAgent(Child);
