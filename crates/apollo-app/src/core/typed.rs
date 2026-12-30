@@ -330,7 +330,7 @@ mod tests {
                 ..Typed::default()
             };
             typed.keep(b"rm x\r", now);
-            typed.settle(program(7), now + later);
+            typed.settle(true, now + later);
             assert_eq!(!typed.waits.is_empty(), whole);
         }
     }
