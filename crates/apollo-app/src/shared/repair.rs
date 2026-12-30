@@ -14,10 +14,10 @@ const PANE_NAME_LABEL: &str = "apollo.pane-name";
 const SPACE_NAME_LABEL: &str = "apollo.space-name";
 pub(crate) const DETACHED_LABEL: &str = "tui.detached";
 pub(crate) const POPUP_LABEL: &str = "tui.popup";
-const HELPER_LABEL: &str = "tui.helper";
+pub(crate) const HELPER_LABEL: &str = "tui.helper";
 
 /// An operation that is younger may still be going on in another process.
-const LIMIT_MS: u64 = 60_000;
+pub(crate) const LIMIT_MS: u64 = 60_000;
 
 /// A terminal that core has and that isn't finished. One that waits for
 /// `terminal.recover` counts too.
@@ -64,19 +64,13 @@ pub(crate) fn label_changes(before: &Layout, after: &Layout) -> Vec<(TerminalId,
         .collect()
 }
 
-/// Tells the log what people call the terminals of a layout.
-pub(super) fn name_terminals(layout: &Layout) {
-    for (terminal, labels) in labels(layout) {
-        let labels = labels.iter().map(|(name, value)| (*name, value.as_deref()));
-        crate::logging::name_terminal(&terminal, labels);
-    }
-}
-
 fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
     let panes = layout.panes().map(|(space, _, id, pane)| {
         let space_name = space.name.clone().unwrap_or_else(|| {
             let folder = std::path::Path::new(&space.cwd).file_name();
-            folder.map_or(space.cwd.clone(), |name| name.to_string_lossy().into_owned())
+            folder.map_or(space.cwd.clone(), |name| {
+                name.to_string_lossy().into_owned()
+            })
         });
         let number = split_pane_id(id).map_or(0, |(_, number)| number);
         let pane_name = pane.label.clone();
@@ -159,10 +153,15 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         .collect();
     layout.drop_moved_to(&gone);
 
+    let named: HashSet<String> = layout.terminals().into_iter().map(str::to_owned).collect();
     let mut kill = Vec::new();
     layout.closing.retain(|terminal, since_ms| {
         if !is_old(*since_ms, now_ms) {
             return true;
+        }
+        // Whatever happened, a program that has a pane is not ended.
+        if named.contains(terminal) {
+            return false;
         }
         let lives = alive.contains_key(terminal.as_str());
         if lives {

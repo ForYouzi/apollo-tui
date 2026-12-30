@@ -1516,39 +1516,21 @@ impl AppState {
                 }
                 Vec::new()
             }
-            AppEvent::AgentProcessDetected {
-                pane_id,
-                agent,
-                observed_at,
-            } => self.observe_agent_process(pane_id, agent, observed_at, true),
             AppEvent::CodexPromptObserved { pane_id, ready } => self
                 .update_terminal_state(pane_id, |terminal| {
                     terminal.observe_codex_prompt_ready(ready)
                 })
                 .into_iter()
                 .collect(),
-            AppEvent::StateChanged {
-                pane_id,
-                agent,
-                state,
-                visible_blocker,
-                visible_working,
-                process_exited,
-                observed_at,
-            } => self
-                .update_terminal_state(pane_id, |terminal| {
-                    (!terminal.program_status_active()).then(|| {
-                        terminal.set_detected_state_with_screen_signals_at(
-                            agent,
-                            state,
-                            visible_blocker,
-                            false,
-                            visible_working,
-                            process_exited,
-                            observed_at,
-                        )
-                    })
-                })
+            event @ (AppEvent::AgentProcessDetected { pane_id, .. }
+            | AppEvent::StateChanged { pane_id, .. }
+            | AppEvent::HookStateReported { pane_id, .. }
+            | AppEvent::AgentResumeReported { pane_id, .. }
+            | AppEvent::AgentSessionReported { pane_id, .. }
+            | AppEvent::HookAuthorityCleared { pane_id, .. }
+            | AppEvent::HookMetadataReported { pane_id, .. }
+            | AppEvent::HookAgentReleased { pane_id, .. }) => self
+                .update_terminal_state(pane_id, |terminal| terminal.hear(event))
                 .into_iter()
                 .collect(),
             AppEvent::ProgramStatusChanged {
@@ -1577,44 +1559,6 @@ impl AppState {
                 })
                 .into_iter()
                 .collect(),
-            AppEvent::HookStateReported {
-                pane_id,
-                source,
-                agent_label,
-                state,
-                message,
-                seq,
-                session_ref,
-            } => self
-                .update_terminal_state(pane_id, |terminal| {
-                    if crate::agent_resume::is_reserved_native_state_source(&source, &agent_label) {
-                        terminal.set_agent_session_ref(source, agent_label, session_ref, seq)
-                    } else {
-                        terminal.set_hook_authority_with_session_ref(
-                            source,
-                            agent_label,
-                            state,
-                            message,
-                            session_ref,
-                            seq,
-                        )
-                    }
-                })
-                .into_iter()
-                .collect(),
-            AppEvent::AgentResumeReported {
-                pane_id,
-                source,
-                agent_label,
-                seq,
-                argv,
-            } => self
-                .update_terminal_state(pane_id, |terminal| {
-                    terminal.record_reported_resume(&source, &agent_label, seq, argv);
-                    None
-                })
-                .into_iter()
-                .collect(),
             AppEvent::ReportedAgentShellReturned {
                 pane_id,
                 live_background_agent,
@@ -1632,83 +1576,6 @@ impl AppState {
                 )
                 .into_iter()
                 .collect(),
-            AppEvent::AgentSessionReported {
-                pane_id,
-                source,
-                agent_label,
-                seq,
-                session_ref,
-                session_start_source,
-            } => self
-                .update_terminal_state(pane_id, |terminal| {
-                    terminal.set_agent_session_ref_for_session_start(
-                        source,
-                        agent_label,
-                        session_ref,
-                        seq,
-                        session_start_source,
-                    )
-                })
-                .into_iter()
-                .collect(),
-            AppEvent::HookMetadataReported {
-                pane_id,
-                source,
-                agent_label,
-                applies_to_source,
-                title,
-                display_agent,
-                state_labels,
-                clear_title,
-                clear_display_agent,
-                clear_state_labels,
-                seq,
-                ttl,
-            } => self
-                .update_terminal_state(pane_id, |terminal| {
-                    terminal.set_agent_metadata(crate::terminal::AgentMetadataReport {
-                        source,
-                        agent_label,
-                        applies_to_source,
-                        title,
-                        display_agent,
-                        state_labels,
-                        clear_title,
-                        clear_display_agent,
-                        clear_state_labels,
-                        ttl,
-                        seq,
-                    })
-                })
-                .into_iter()
-                .collect(),
-            AppEvent::HookAuthorityCleared {
-                pane_id,
-                source,
-                seq,
-            } => self
-                .update_terminal_state(pane_id, |terminal| {
-                    terminal.clear_hook_authority_with_mutation(source.as_deref(), seq)
-                })
-                .into_iter()
-                .collect(),
-            AppEvent::HookAgentReleased {
-                pane_id,
-                source,
-                agent_label,
-                seq,
-                ..
-            } => {
-                if crate::agent_resume::is_official_agent_source(&source, &agent_label) {
-                    Vec::new()
-                } else {
-                    self.update_terminal_state(pane_id, |terminal| {
-                        terminal.release_agent_with_mutation(&source, &agent_label, seq)
-                    })
-                    .into_iter()
-                    .collect()
-                }
-            }
             // Host-local effects are intercepted by HeadlessServer and forwarded to the
             // foreground client; they never touch AppState. Kept for AppEvent exhaustiveness.
             AppEvent::TerminalBell { .. } => Vec::new(),
@@ -1772,6 +1639,15 @@ impl AppState {
             AppEvent::TabBarCommandFinished { .. } => Vec::new(),
             AppEvent::PluginCommandFinished { .. } => Vec::new(),
         }
+    }
+
+    /// Brings what all processes know about an agent into the state.
+    pub(super) fn follow_agent(
+        &mut self,
+        pane_id: PaneId,
+        facts: &crate::terminal::Facts<'_>,
+    ) -> Option<PaneStateUpdate> {
+        self.update_terminal_state(pane_id, |terminal| Some(terminal.follow(facts)))
     }
 
     fn update_terminal_state<F>(&mut self, pane_id: PaneId, update: F) -> Option<PaneStateUpdate>

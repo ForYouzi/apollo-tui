@@ -13,13 +13,13 @@ use super::capture::capture;
 use super::events::LayoutEvent;
 use super::layout::{Layout, Pending, DOCUMENT};
 use super::names;
-use super::repair::{name_terminals, repair, LiveTerminal};
+use super::repair::{repair, LiveTerminal};
 use crate::app::state::AppState;
 use crate::layout::PaneId;
 use crate::terminal::TerminalId;
 
 pub(crate) const LEASE: &str = "tui.lease.layout";
-const LEASE_MS: u64 = 15_000;
+pub(super) const LEASE_MS: u64 = 15_000;
 /// Renew a lease that has less than this left.
 const RENEW_BELOW_MS: u64 = 10_000;
 /// Give up when others hold the lease one after the other for so long.
@@ -42,6 +42,11 @@ pub(crate) enum SetError {
 
 /// The documents of core. `names::is_ephemeral` says how one is written.
 pub(crate) trait Store: Send + Sync {
+    /// The same as `get`, with the connection that it was read on. Core may have started again
+    /// before the next one, and versions from before mean nothing then.
+    fn read(&self, name: &str) -> Result<(Value, u64, u64), String> {
+        self.get(name).map(|(value, version)| (value, version, 0))
+    }
     fn get(&self, name: &str) -> Result<(Value, u64), String>;
     fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError>;
 }
@@ -89,6 +94,11 @@ pub(crate) trait Host {
     /// The layout was written. Put the labels of terminals right here.
     fn written(&mut self, before: &Layout, after: &Layout);
     fn kill(&mut self, terminal: &TerminalId);
+    /// Those of the killed terminals that are gone now. The others stay in `closing` until
+    /// `Shared::ended` or a repair, so that a process that dies leaves no program behind.
+    fn gone(&mut self, killed: Vec<TerminalId>) -> Vec<TerminalId> {
+        killed
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,13 +121,13 @@ impl fmt::Display for ChangeError {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Lease {
+pub(super) struct Lease {
     #[serde(default)]
-    holder: String,
+    pub(super) holder: String,
     #[serde(default)]
-    epoch: u64,
+    pub(super) epoch: u64,
     #[serde(default)]
-    expires_ms: u64,
+    pub(super) expires_ms: u64,
     #[serde(flatten)]
     extra: super::layout::Extra,
 }
@@ -154,6 +164,7 @@ struct Core {
     /// The layout that the state has, and its version.
     layout: Layout,
     version: u64,
+    connection: u64,
     loaded: bool,
     lease: Option<(Lease, u64)>,
     changing: bool,
@@ -184,6 +195,7 @@ impl Shared {
                 holder,
                 layout: Layout::default(),
                 version: 0,
+                connection: 0,
                 loaded: false,
                 lease: None,
                 changing: false,
@@ -218,11 +230,12 @@ impl Shared {
             if core.changing {
                 return Ok(Applied::default());
             }
-            let (value, version) = core.store.get(DOCUMENT).map_err(ChangeError::Store)?;
-            if core.loaded && version == core.version {
+            let (value, version, connection) =
+                core.store.read(DOCUMENT).map_err(ChangeError::Store)?;
+            if core.has(version, connection) {
                 return Ok(Applied::default());
             }
-            core.take_over(value, version)?
+            core.take_over(value, version, connection)?
         };
         Ok(bring(host, base.as_ref(), &layout))
     }
@@ -287,6 +300,28 @@ impl Shared {
         })
     }
 
+    /// Killed terminals are gone: nobody has to look after them any more.
+    pub(crate) fn ended<H: Host>(
+        &self,
+        host: &mut H,
+        terminals: &[TerminalId],
+    ) -> Result<(), ChangeError> {
+        if self.core().changing {
+            return Ok(());
+        }
+        self.cycle(host, |shared, _| {
+            let mut next = shared.core().layout.clone();
+            for terminal in terminals {
+                next.closing.remove(terminal.as_str());
+            }
+            Ok(Step {
+                result: (),
+                next,
+                kill: Vec::new(),
+            })
+        })
+    }
+
     /// Start the program of a new pane, from inside `change`: note `pane` in
     /// `pending`, call `run` with the value for the label `tui.op`, and give
     /// back the terminal. `what` tells the programs of one change apart, such
@@ -307,11 +342,11 @@ impl Shared {
             if core.trouble.is_some() {
                 return Err(io::Error::other("the layout changed meanwhile"));
             }
-            if let Some(started) = core
+            let running = core
                 .started
                 .iter_mut()
-                .find(|started| started.pane.is_none() && started.what == what)
-            {
+                .find(|started| started.pane.is_none() && started.what == what);
+            if let Some(started) = running {
                 started.pane = Some(pane.to_owned());
                 return Ok(started.terminal.clone());
             }
@@ -334,7 +369,16 @@ impl Shared {
             core.ops.insert(op.clone());
             op
         };
-        let terminal = run(&op)?;
+        let terminal = match run(&op) {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                if !surely_failed(&error) {
+                    // It may run. Its entry stays, and a repair finds it by its label.
+                    self.core().ops.remove(&op);
+                }
+                return Err(error);
+            }
+        };
         self.core().started.push(Started {
             what: what.to_owned(),
             first_pane: pane.to_owned(),
@@ -397,11 +441,21 @@ impl Shared {
             for started in &mut core.started {
                 started.pane = None;
             }
+            // Others thought that this process was gone, and gave a program a pane or ended it.
+            // It isn't started again, and what a person sees of it stays.
+            let named = core.layout.terminals();
+            let taken = core.started.iter().any(|started| {
+                let terminal = started.terminal.as_str();
+                named.contains(terminal) || core.layout.closing.contains_key(terminal)
+            });
+            if taken {
+                return Err(Trouble::Error(ChangeError::Busy));
+            }
         }
         let Step {
             result,
             mut next,
-            kill,
+            mut kill,
         } = step(self, host).map_err(Trouble::Error)?;
         let emit = host.take_emits();
 
@@ -411,11 +465,15 @@ impl Shared {
                 return Err(trouble);
             }
             next.pending.retain(|op, _| !core.ops.contains(op));
-            core.settle_started(&next)
+            let (used, unused) = core.settle_started(&next);
+            let now_ms = core.clock.now_ms();
+            for terminal in &unused {
+                next.closing.insert(terminal.to_string(), now_ms);
+            }
+            (used, unused)
         };
-        for terminal in &unused {
-            host.kill(terminal);
-        }
+        // They end like the others: only when it is written.
+        kill.extend(unused);
         for (old, new, terminal) in used {
             // Its program knows the id of an earlier round.
             if let Some(pane) = pane_of_terminal(host.state(), &terminal) {
@@ -438,12 +496,9 @@ impl Shared {
         for terminal in &kill {
             host.kill(terminal);
         }
-        let closed: Vec<&TerminalId> = kill
-            .iter()
-            .filter(|terminal| !before.closing.contains_key(terminal.as_str()))
-            .collect();
+        let gone = host.gone(kill);
         // The change is written. If this fails, a repair does it later.
-        let _ = self.forget_closing(host, &closed);
+        let _ = self.forget_closing(host, &gone);
         Ok(result)
     }
 
@@ -452,12 +507,13 @@ impl Shared {
     fn fetch<H: Host>(&self, host: &mut H, again: bool) -> Result<(), Trouble> {
         let (base, layout) = {
             let mut core = self.core();
-            let (value, version) = core
+            let (value, version, connection) = core
                 .store
-                .get(DOCUMENT)
+                .read(DOCUMENT)
                 .map_err(|why| Trouble::Error(ChangeError::Store(why)))?;
-            if !core.loaded || version != core.version {
-                core.take_over(value, version).map_err(Trouble::Error)?
+            if !core.has(version, connection) {
+                core.take_over(value, version, connection)
+                    .map_err(Trouble::Error)?
             } else if again {
                 (Some(core.layout.clone()), core.layout.clone())
             } else {
@@ -470,11 +526,7 @@ impl Shared {
     }
 
     /// Remove killed terminals from `closing`.
-    fn forget_closing<H: Host>(
-        &self,
-        host: &mut H,
-        closed: &[&TerminalId],
-    ) -> Result<(), Trouble> {
+    fn forget_closing<H: Host>(&self, host: &mut H, closed: &[TerminalId]) -> Result<(), Trouble> {
         for _ in 0..TRIES {
             let written = {
                 let mut core = self.core();
@@ -507,36 +559,67 @@ impl Shared {
                 return;
             }
             let started: Vec<TerminalId> = core.started.drain(..).map(|s| s.terminal).collect();
-            (
-                core.layout.clone(),
-                started,
-                std::mem::take(&mut core.ops),
-            )
+            (core.layout.clone(), started, std::mem::take(&mut core.ops))
         };
         let applied = bring(host, Some(&layout), &layout);
         host.applied(applied);
-        for terminal in &started {
-            host.kill(terminal);
+        if started.is_empty() && ops.is_empty() {
+            return;
         }
         for _ in 0..TRIES {
-            let written = {
+            // Without the newest layout nobody knows whether a program has its pane: the last
+            // write can be there though its answer was lost. A repair looks after it then.
+            if self.core().take_lease().is_err() || self.fetch(host, false).is_err() {
+                return;
+            }
+            let (written, left) = {
                 let mut core = self.core();
+                let named = core.layout.terminals();
+                let left: Vec<TerminalId> = started
+                    .iter()
+                    .filter(|terminal| !named.contains(terminal.as_str()))
+                    .cloned()
+                    .collect();
+                let now_ms = core.clock.now_ms();
                 let mut next = core.layout.clone();
                 next.pending.retain(|op, _| !ops.contains(op));
+                for terminal in &left {
+                    next.closing.entry(terminal.to_string()).or_insert(now_ms);
+                }
                 if next == core.layout {
                     return;
                 }
-                core.write(next, &[])
+                (core.write(next, &[]), left)
             };
-            // What stays in `pending` is cleared by a repair.
-            if !matches!(written, Err(Trouble::Conflict))
-                || self.core().take_lease().is_err()
-                || self.fetch(host, false).is_err()
-            {
-                return;
+            match written {
+                Ok(()) => {
+                    for terminal in &left {
+                        host.kill(terminal);
+                    }
+                    let gone = host.gone(left);
+                    let _ = self.forget_closing(host, &gone);
+                    return;
+                }
+                Err(Trouble::Conflict) => {}
+                Err(Trouble::Error(_)) => return,
             }
         }
     }
+
+    /// Since when the oldest program that was started or ended is not settled.
+    pub(crate) fn unsettled_since(&self) -> Option<u64> {
+        let core = self.core();
+        let pending = core.layout.pending.values().map(|entry| entry.since_ms);
+        pending.chain(core.layout.closing.values().copied()).min()
+    }
+}
+
+/// Whether a program that was to start certainly doesn't run. Core itself can be unsure.
+fn surely_failed(error: &io::Error) -> bool {
+    crate::core::CoreError::inside(error).is_none_or(|error| {
+        !matches!(error.kind.as_str(), "timeout" | "lost" | "unavailable")
+            && error.data["started"].is_null()
+    })
 }
 
 fn bring<H: Host>(host: &mut H, base: Option<&Layout>, layout: &Layout) -> Applied {
@@ -546,18 +629,23 @@ fn bring<H: Host>(host: &mut H, base: Option<&Layout>, layout: &Layout) -> Appli
 }
 
 impl Core {
+    /// Whether the state has this version already.
+    fn has(&self, version: u64, connection: u64) -> bool {
+        self.loaded && version == self.version && connection == self.connection
+    }
+
     /// Take a document as the layout of the state. The caller applies it.
     fn take_over(
         &mut self,
         value: Value,
         version: u64,
+        connection: u64,
     ) -> Result<(Option<Layout>, Layout), ChangeError> {
-        let layout =
-            Layout::read(value).map_err(|err| ChangeError::Unreadable(err.to_string()))?;
-        name_terminals(&layout);
+        let layout = Layout::read(value).map_err(|err| ChangeError::Unreadable(err.to_string()))?;
         let base = std::mem::replace(&mut self.layout, layout.clone());
         let base = self.loaded.then_some(base);
         self.version = version;
+        self.connection = connection;
         self.loaded = true;
         Ok((base, layout))
     }
@@ -567,7 +655,6 @@ impl Core {
         let value = serde_json::to_value(&next)
             .map_err(|err| Trouble::Error(ChangeError::Store(err.to_string())))?;
         self.version = self.store.set(DOCUMENT, value, self.version, emit)?;
-        name_terminals(&next);
         self.layout = next;
         Ok(())
     }
@@ -581,9 +668,7 @@ impl Core {
         let named = next.terminals();
         let (used, unused): (Vec<_>, Vec<_>) = std::mem::take(&mut self.started)
             .into_iter()
-            .partition(|started| {
-                started.pane.is_some() && named.contains(started.terminal.as_str())
-            });
+            .partition(|started| named.contains(started.terminal.as_str()));
         let moved = used
             .iter()
             .filter_map(|started| {
@@ -649,7 +734,8 @@ impl Core {
         expires_ms: u64,
     ) -> Result<(), SetError> {
         lease.expires_ms = expires_ms;
-        let value = serde_json::to_value(&lease).map_err(|err| SetError::Failed(err.to_string()))?;
+        let value =
+            serde_json::to_value(&lease).map_err(|err| SetError::Failed(err.to_string()))?;
         let version = self.store.set(LEASE, value, version, &[])?;
         self.lease = Some((lease, version));
         Ok(())

@@ -97,7 +97,7 @@ class WindowsInputGauntletTests(unittest.TestCase):
     def test_remote_clipboard_image_requires_empty_host_paste_and_staged_png_path(self):
         case = self.cases["clipboard-image"]
         empty_paste = b"\x1b[200~\x1b[201~"
-        staged = b"\x1b[200~C:\\Temp\\apollo-clipboard-images-user\\image.png\x1b[201~"
+        staged = b"\x1b[200~C:\\State\\files\\t7\\clipboard.png\x1b[201~"
         self.assertEqual(verdict(case, "legacy", {**self.evidence, "path": "direct", "hex": empty_paste.hex()})[0], "pass")
         remote = {**self.evidence, "path": "apollo-remote", "hex": staged.hex(),
                   "paste_origin": "empty-paste",
@@ -112,7 +112,7 @@ class WindowsInputGauntletTests(unittest.TestCase):
         # about the empty-paste bridge (#4314), and a staged PNG with no mapper
         # evidence at all must not qualify the bridge either.
         case = self.cases["clipboard-image"]
-        staged = b"\x1b[200~C:\\Temp\\apollo-clipboard-images-user\\image.png\x1b[201~"
+        staged = b"\x1b[200~C:\\State\\files\\t7\\clipboard.png\x1b[201~"
         remote = {**self.evidence, "path": "apollo-remote", "hex": staged.hex(),
                   "staged_image_sha256": case["expected"]["legacy"]["sha256"]}
         self.assertEqual(verdict(case, "legacy", {**remote, "paste_origin": "terminal-paste"})[0], "fail")

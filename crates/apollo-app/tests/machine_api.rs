@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 
 use base64::Engine as _;
 
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 const PROFILE_ID: &str = "0123456789abcdef0123456789abcdef";
 const SSH: &str = r#"#!/bin/sh
 printf 'ssh\n' >> "$TEST_ROOT/ssh-calls"

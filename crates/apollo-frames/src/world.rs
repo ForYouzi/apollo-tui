@@ -62,29 +62,34 @@ while [ $# -gt 0 ]; do
         -O) exit 255 ;;
         -[BbcDEeFIiJLlmoPpQRSWw]) shift 2 ;;
         -[BbcDEeFIiJLlmoPpQRSWw]?*) shift ;;
-        --) shift; host=$1; shift; break ;;
         -*) shift ;;
-        *) host=$1; shift; break ;;
+        # Options can stand behind the host too.
+        *) [ -z "$host" ] || break; host=$1; shift ;;
     esac
 done
 [ "$host" = demo-host ] || { echo "ssh: connect to host $host: Connection refused" >&2; exit 255; }
 [ -z "$query" ] || exit 0
 [ $# -gt 0 ] || exit 255
 cd 'REMOTE' || exit 255
-exec /usr/bin/env -i ENVIRONMENT /bin/sh -c "$*"
+# No exec: when a connection breaks, its program there only sees the end of its input.
+/usr/bin/env -i ENVIRONMENT /bin/sh -c "$*"
 "#;
 
-/// Where `apollo-core` is: `APOLLO_FRAMES_CORE`, else in `PATH`. Without it, and with
+/// Where `apollo-core` is: `APOLLO_FRAMES_CORE` or `APOLLO_TEST_CORE`, else in `PATH`. Without it, and with
 /// `APOLLO_OLD_SERVER`, the programs run in apollo-server, as those of v0.5.8 do.
 fn core_folder() -> Option<String> {
     if std::env::var_os(OLD_SERVER).is_some() {
         return None;
     }
-    std::env::var("APOLLO_FRAMES_CORE").ok().or_else(|| {
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .find(|folder| folder.join("apollo-core").is_file())
-            .map(|folder| folder.to_string_lossy().into_owned())
-    })
+    let named = ["APOLLO_FRAMES_CORE", "APOLLO_TEST_CORE"];
+    named
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .or_else(|| {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .find(|folder| folder.join("apollo-core").is_file())
+                .map(|folder| folder.to_string_lossy().into_owned())
+        })
 }
 
 const OLD_SERVER: &str = "APOLLO_OLD_SERVER";

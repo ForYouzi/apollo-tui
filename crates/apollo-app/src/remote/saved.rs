@@ -144,14 +144,6 @@ impl SavedSshApiBridge {
     }
 }
 
-pub(crate) fn saved_ssh_bootstrap_command(target: &str, session: &str) -> String {
-    format!(
-        "apollo --remote {} --session {}",
-        super::shell_quote(target),
-        super::shell_quote(session)
-    )
-}
-
 pub(crate) fn saved_ssh_failure_needs_attention(error: &io::Error) -> bool {
     if matches!(
         error.kind(),
@@ -170,8 +162,6 @@ pub(crate) fn saved_ssh_failure_needs_attention(error: &io::Error) -> bool {
         "remote host identification has changed",
         "no matching host key",
         "unsupported remote platform",
-        "not ready",
-        "install or update",
         "protocol",
         "handshake",
     ]
@@ -222,19 +212,10 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_command_preserves_the_explicit_remote_session() {
-        assert_eq!(
-            saved_ssh_bootstrap_command("build host", "agent work"),
-            "apollo --remote 'build host' --session 'agent work'"
-        );
-    }
-
-    #[test]
     fn prompt_and_compatibility_failures_require_attention() {
         for message in [
             "Permission denied (publickey)",
             "Host key verification failed",
-            "matching Apollo is not ready; install or update",
             "handshake rejected",
         ] {
             assert!(saved_ssh_failure_needs_attention(&io::Error::other(

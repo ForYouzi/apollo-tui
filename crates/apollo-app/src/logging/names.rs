@@ -16,19 +16,12 @@ type Names = [Option<String>; NAMES.len()];
 /// The last names of every terminal this process heard of, also of closed ones.
 static KNOWN: Mutex<BTreeMap<String, Names>> = Mutex::new(BTreeMap::new());
 
-/// Remembers those of `labels` that are names. Others stay as they are; an empty one goes.
-pub(crate) fn name_terminal<'a>(
-    id: &str,
-    labels: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
-) {
+/// Remembers the names among all labels of a terminal.
+pub(crate) fn name_terminal(id: &str, labels: &BTreeMap<String, String>) {
+    let name = |label| labels.get(label).filter(|name| !name.trim().is_empty());
+    let names = NAMES.map(|(_, label)| name(label).map(|name| quoted(name)));
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    for (label, value) in labels {
-        let Some(at) = NAMES.iter().position(|(_, name)| *name == label) else {
-            continue;
-        };
-        let names = known.entry(id.to_owned()).or_default();
-        names[at] = value.filter(|name| !name.trim().is_empty()).map(quoted);
-    }
+    known.insert(id.to_owned(), names);
 }
 
 /// `t7 (agent "Fix login", pane "server", space "storefront")`, with the names there are.
@@ -63,26 +56,25 @@ mod tests {
     #[test]
     fn a_terminal_has_the_names_there_are_in_one_order() {
         let id = "logging-test-t7";
+        let name = |labels: &[(&str, &str)]| {
+            let labels = labels
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()));
+            name_terminal(id, &labels.collect());
+            terminal(id)
+        };
         assert_eq!(terminal(id), id);
-        name_terminal(
-            id,
-            [("tui.pane", Some("w1:p1")), ("apollo.name", Some(" "))],
-        );
-        assert_eq!(terminal(id), id);
-        name_terminal(
-            id,
-            [
-                ("apollo.space-name", Some("storefront")),
-                ("apollo.pane-name", Some("storefront #1")),
-            ],
-        );
-        name_terminal(id, [("apollo.name", Some("修复 \"登录\" \\"))]);
+        assert_eq!(name(&[("tui.pane", "w1:p1"), ("apollo.name", " ")]), id);
+        let all = [
+            ("apollo.space-name", "storefront"),
+            ("apollo.pane-name", "storefront #1"),
+            ("apollo.name", "修复 \"登录\" \\"),
+        ];
         assert_eq!(
-            terminal(id),
+            name(&all),
             r#"logging-test-t7 (agent "修复 \"登录\" \\", pane "storefront #1", space "storefront")"#
         );
-        name_terminal(id, [("apollo.name", None), ("apollo.pane-name", Some(""))]);
-        assert_eq!(terminal(id), r#"logging-test-t7 (space "storefront")"#);
+        assert_eq!(name(&all[..1]), r#"logging-test-t7 (space "storefront")"#);
     }
 
     #[test]

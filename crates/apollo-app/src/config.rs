@@ -137,12 +137,21 @@ impl Config {
             .chain(self.invalid_sidebar_bounds_diagnostic())
             .chain(self.invalid_headless_size_diagnostic())
             .chain(self.log_diagnostic())
+            .chain(self.pane_history_diagnostic())
             .collect()
     }
 
     pub(crate) fn log_diagnostic(&self) -> Option<String> {
         (!crate::logging::is_level(&self.log)).then(|| {
             r#"invalid log level: use "error", "info" or "debug"; it counts as "info""#.to_owned()
+        })
+    }
+
+    /// Core has this setting now.
+    pub(crate) fn pane_history_diagnostic(&self) -> Option<String> {
+        self.experimental.pane_history.then(|| {
+            "experimental.pane_history is not used any more: set restore_screen = true in apollo-core/config.toml, next to Apollo's config folder, and remove it here"
+                .to_string()
         })
     }
 

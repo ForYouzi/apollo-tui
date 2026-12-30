@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 #[cfg(unix)]
 #[path = "support/apollo_temp.rs"]
 mod apollo_temp;
@@ -403,34 +406,6 @@ fn run_bounded(
     child.wait_with_output().expect("collect cli output")
 }
 
-#[test]
-fn apollo_refuses_to_run_a_server() {
-    for (args, expected) in [
-        (
-            &["server"][..],
-            "apollo starts apollo-server for you; run `apollo-server server` to start one by hand\n",
-        ),
-        (
-            &["server", "live-handoff"][..],
-            "apollo does not hand off a server; run `apollo-server server` after stopping the old one\n",
-        ),
-        (
-            &["server", "--handoff-import", "sock", "token"][..],
-            "apollo does not import a server; only apollo-server does\n",
-        ),
-    ] {
-        let root = temp_root("refuse-server");
-        let path = empty_path(&root);
-        let output = run_bounded(env!("CARGO_BIN_EXE_apollo"), &root, args, |command| {
-            command.env("PATH", &path);
-        });
-        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{args:?}");
-        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
-
 fn sha256_of(path: &Path) -> String {
     use sha2::Digest;
     format!(
@@ -513,53 +488,24 @@ fn apollo_update_and_channel_set_only_print_a_notice() {
     }
 }
 
-/// Server client commands and integrations pass through without triggering
-/// server-refusal or update-notice traps.
+/// Help and the integrations are files of this computer.
 #[test]
-fn apollo_client_commands_match_apollo() {
+fn help_and_integrations_need_no_core() {
     for args in [
-        &["server", "stop"][..],
         &["integration", "list"][..],
         &["integration", "status"][..],
-        &["server", "live-handoff", "--help"][..],
-        &["server", "live-handoff", "-h"][..],
-        &["server", "live-handoff", "help"][..],
         &["server", "--help"][..],
     ] {
-        let root = temp_root("match-apollo");
+        let root = temp_root("no-core");
         let path = empty_path(&root);
-        let apollo = run_bounded(env!("CARGO_BIN_EXE_apollo"), &root, args, |command| {
+        let output = run_bounded(env!("CARGO_BIN_EXE_apollo"), &root, args, |command| {
             command.env("PATH", &path);
         });
-        for apollo_only in [
-            "apollo starts apollo-server",
-            "apollo does not hand off",
-            "curl -fsSL",
-        ] {
-            assert!(
-                !String::from_utf8_lossy(&apollo.stderr).contains(apollo_only)
-                    && !String::from_utf8_lossy(&apollo.stdout).contains(apollo_only),
-                "{apollo:?}"
-            );
-        }
-        match args {
-            ["server", "stop"] => {
-                assert_eq!(apollo.status.code(), Some(1), "{apollo:?}");
-                assert!(
-                    String::from_utf8_lossy(&apollo.stderr)
-                        .starts_with("server is not running or cannot be reached at "),
-                    "{apollo:?}"
-                );
-            }
-            ["integration", "list"] => {
-                assert_eq!(apollo.status.code(), Some(2), "{apollo:?}");
-                assert!(
-                    String::from_utf8_lossy(&apollo.stderr)
-                        .starts_with("apollo integration commands:\n"),
-                    "{apollo:?}"
-                );
-            }
-            _ => {}
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!said.contains("apollo-core"), "{args:?}: {output:?}");
+        if args == ["integration", "list"] {
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(said.starts_with("apollo integration commands:\n"), "{said}");
         }
         let _ = std::fs::remove_dir_all(root);
     }
@@ -574,46 +520,19 @@ fn config_dir_name() -> &'static str {
     }
 }
 
-/// With a saved SSH machine and no companion beside apollo, apollo still says
-/// why it cannot start a local server, and exits 1, instead of hiding it.
+/// With a saved SSH machine and no apollo-core, apollo still says why it cannot start, instead of
+/// hiding it behind the machine.
 #[cfg(unix)]
 #[test]
-fn apollo_with_saved_machines_and_no_apollo_exits_with_no_apollo() {
-    saved_machine_resolver_refusal(false);
-}
-
-#[cfg(unix)]
-#[test]
-fn invalid_companion_is_not_hidden_by_saved_machines_or_path() {
-    saved_machine_resolver_refusal(true);
-}
-
-#[cfg(unix)]
-fn saved_machine_resolver_refusal(invalid_sibling: bool) {
+fn a_window_without_core_says_how_to_get_it() {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     use std::io::Read;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
 
-    let root = temp_root(if invalid_sibling {
-        "bad-companion"
-    } else {
-        "federation-no-apollo"
-    });
+    let root = temp_root("no-core-window");
     let client = root.join("apollo");
     std::fs::copy(env!("CARGO_BIN_EXE_apollo"), &client).unwrap();
     let path = empty_path(&root);
-    let touched = root.join("ran");
-    if invalid_sibling {
-        for file in [root.join("apollo-server"), path.join("apollo")] {
-            std::fs::write(
-                &file,
-                format!("#!/bin/sh\necho ran >> '{}'\n", touched.display()),
-            )
-            .unwrap();
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-    }
     let catalog = root
         .join("state")
         .join(config_dir_name())
@@ -681,27 +600,14 @@ fn saved_machine_resolver_refusal(invalid_sibling: bool) {
     std::thread::sleep(std::time::Duration::from_millis(200));
     let text = String::from_utf8_lossy(&output.lock().unwrap()).to_string();
     drop(pair.master);
-    let ran = touched.exists();
     let _ = std::fs::remove_dir_all(&root);
 
     let status = status.expect("apollo must exit instead of opening the client");
     assert_eq!(status.exit_code(), 1, "{text}");
-    if invalid_sibling {
-        assert!(
-            text.contains("apollo: invalid apollo-server companion at ")
-                && text.contains("/apollo-server:"),
-            "{text}"
-        );
-        assert!(
-            text.contains("native executable")
-                && text.contains("same release")
-                && text.contains("one-line installer"),
-            "{text}"
-        );
-    } else {
-        assert!(text.contains(&format!("{NO_SERVER}{INSTALL}")), "{text}");
-    }
-    assert!(!ran, "neither sibling nor PATH apollo may run");
+    assert!(
+        text.contains("apollo-core is not installed; install it with: "),
+        "{text}"
+    );
 }
 
 /// A APOLLO_REMOTE_BINARY that is a copy of apollo, even one that cannot run

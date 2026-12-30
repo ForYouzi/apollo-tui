@@ -4,6 +4,9 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Output, Stdio};
 
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 fn closed_pipe_writer() -> Stdio {
     let mut fds = [-1; 2];
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);

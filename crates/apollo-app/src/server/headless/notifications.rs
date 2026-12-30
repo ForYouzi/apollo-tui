@@ -19,7 +19,7 @@ impl HeadlessServer {
             .unwrap_or(crate::detect::AgentState::Unknown)
     }
 
-    fn forward_semantic_agent_notification(
+    pub(super) fn forward_semantic_agent_notification(
         &mut self,
         update: &crate::app::actions::PaneStateUpdate,
     ) -> bool {
@@ -108,7 +108,7 @@ impl HeadlessServer {
         ))
     }
 
-    fn forward_pane_state_update_notifications_to_clients(
+    pub(super) fn forward_pane_state_update_notifications_to_clients(
         &mut self,
         update: &crate::app::actions::PaneStateUpdate,
     ) {

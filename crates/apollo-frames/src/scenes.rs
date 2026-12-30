@@ -649,8 +649,8 @@ fn machines(apollo: &Path) -> Result<Stage, String> {
     stage.frame("form", "Host")?;
     stage.keys("esc esc esc esc")?;
     stage.cli(&["machine", "add", "demo-host", "--label", "office"])?;
-    stage.see("office")?;
-    stage.frame("two", "office")?;
+    // Its name comes first, its terminal once it is connected.
+    stage.frame("two", ">_ remote")?;
     stage.click_on("office")?;
     stage.frame("on-the-other", "demo-host$")?;
     stage.keys("ctrl+q w")?;

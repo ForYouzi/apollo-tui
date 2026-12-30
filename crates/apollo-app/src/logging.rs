@@ -98,7 +98,8 @@ fn who(args: &[String]) -> &'static str {
             }
             _ if word == "--machine" || word.starts_with("--machine=") => "cmd",
             _ if word.starts_with('-') => continue,
-            "client" => "tui",
+            // The window can be on another computer.
+            "client" | "remote-client-bridge" => "tui",
             "session" if words.next() == Some("attach") => "tui",
             "helper" => "helper",
             _ => "cmd",
@@ -734,12 +735,13 @@ mod tests {
     }
 
     /// Talk to the person who runs a command, before or after a window.
-    const TALKERS: [&str; 10] = [
+    const TALKERS: [&str; 11] = [
         "main.rs",
         "cli.rs",
         "cli/",
         "client/mod.rs",
         "client/terminal_sessions.rs",
+        "import.rs",
         "integration/registry.rs",
         "remote.rs",
         "remote/",
@@ -747,25 +749,29 @@ mod tests {
         "update.rs",
     ];
     /// Not gone through yet.
-    const LATER: [&str; 18] = [
+    const LATER: [&str; 22] = [
         "api/",
         "app/agent_resume.rs",
+        "app/agent_watch.rs",
         "app/api.rs",
         "app/api/",
+        "app/followed_",
         "app/on_core.rs",
+        "app/recovery.rs",
         "app/session.rs",
         "app/windows.rs",
         "app/worktrees.rs",
         "core/",
         "engine.rs",
+        "import.rs",
         "kitty_graphics.rs",
         "pane",
         "persist/",
         "platform/macos/launchd_spawn.rs",
-        "platform/ssh_agent.rs",
         "pty/",
         "remote/",
         "server/",
+        "shared/",
     ];
 
     fn sources(folder: &Path, found: &mut Vec<PathBuf>) {

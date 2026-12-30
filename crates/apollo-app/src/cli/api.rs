@@ -73,12 +73,7 @@ fn api_snapshot(args: &[String]) -> std::io::Result<i32> {
 }
 
 /// Methods that only made sense with a server, and end with it.
-const GONE: [&str; 4] = [
-    "client_shell.surface.set",
-    "ping",
-    "server.live_handoff",
-    "server.ssh_agent.register",
-];
+const GONE: [&str; 3] = ["client_shell.surface.set", "ping", "server.live_handoff"];
 
 /// Who answers a method.
 #[derive(Debug, PartialEq, Eq)]

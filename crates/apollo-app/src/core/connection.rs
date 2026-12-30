@@ -74,6 +74,11 @@ impl CoreError {
         }
     }
 
+    /// Whether the call was done is not known.
+    pub(crate) fn unanswered(method: &str) -> Self {
+        Self::new("timeout", format!("apollo-core did not answer {method}"))
+    }
+
     pub(super) fn unreachable(message: impl Into<String>) -> Self {
         Self::new("unreachable", message)
     }
@@ -174,9 +179,14 @@ struct Open {
     items: Sender<Item>,
     method: String,
     params: Arc<Mutex<Value>>,
-    /// Changes with every connection.
+    /// Changes with every connection: `NOWHERE` until it is open there, `CLOSED` when nobody
+    /// needs it any more.
     channel: Arc<AtomicU32>,
 }
+
+/// Channel 0 has the calls, so it is no stream.
+const NOWHERE: u32 = 0;
+const CLOSED: u32 = u32::MAX;
 
 struct Waiting {
     reply: Sender<Reply>,
@@ -188,6 +198,8 @@ struct Waiting {
 struct Shared {
     waiting: HashMap<u64, Waiting>,
     streams: HashMap<u32, Open>,
+    /// Streams that could not be opened again before the next connection was lost too.
+    homeless: Vec<Open>,
     lost: bool,
     /// Core ends now: don't dial it again, which would start it.
     leaving: bool,
@@ -197,6 +209,8 @@ struct Shared {
 struct Line {
     child: Child,
     writer: ChildStdin,
+    /// Which connection of this process it is.
+    number: u64,
 }
 
 pub(crate) struct Core {
@@ -252,7 +266,12 @@ fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), 
             tracing::warn!(line, "apollo-core connect");
         }
     });
-    Ok((Line { child, writer }, reader, reply["result"].clone()))
+    let line = Line {
+        child,
+        writer,
+        number: 0,
+    };
+    Ok((line, reader, reply["result"].clone()))
 }
 
 fn too_new(version: &str) -> CoreError {
@@ -341,16 +360,29 @@ impl Core {
         }
     }
 
+    /// Which connection this is. The next one can be to a core that started again and has not
+    /// kept everything.
+    pub(crate) fn connection(&self) -> u64 {
+        lock(&self.line).number
+    }
+
+    /// The same as `call`, but only on this connection.
+    pub(crate) fn call_on(&self, connection: u64, method: &str, params: Value) -> Reply {
+        let (id, answer) = self.send(Way::Calls(Some(connection)), method, params, None)?;
+        self.wait(method, id, &answer, CALL_TIMEOUT)
+    }
+
+    fn wait(&self, method: &str, id: u64, answer: &Receiver<Reply>, timeout: Duration) -> Reply {
+        answer.recv_timeout(timeout).unwrap_or_else(|_| {
+            lock(&self.shared).waiting.remove(&id);
+            Err(CoreError::unanswered(method))
+        })
+    }
+
     /// The same as `call` for one that takes its time.
     pub(crate) fn call_for(&self, method: &str, params: Value, timeout: Duration) -> Reply {
         let (id, answer) = self.send_call(method, params, None)?;
-        answer.recv_timeout(timeout).unwrap_or_else(|_| {
-            lock(&self.shared).waiting.remove(&id);
-            Err(CoreError::new(
-                "timeout",
-                format!("apollo-core did not answer {method}"),
-            ))
-        })
+        self.wait(method, id, &answer, timeout)
     }
 
     /// Calls a method whose answer opens a stream, and gives that to `viewer`.
@@ -393,6 +425,16 @@ impl Core {
         params: Value,
         stream: Option<Open>,
     ) -> Result<(u64, Receiver<Reply>), CoreError> {
+        self.send(Way::Calls(None), method, params, stream)
+    }
+
+    fn send(
+        &self,
+        way: Way<'_>,
+        method: &str,
+        params: Value,
+        stream: Option<Open>,
+    ) -> Result<(u64, Receiver<Reply>), CoreError> {
         debug_assert!(METHODS.contains(&method), "add {method} to METHODS");
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = mpsc::channel();
@@ -404,20 +446,29 @@ impl Core {
             shared.waiting.insert(id, Waiting { reply, stream });
         }
         let call = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        if let Err(error) = self.write(0, DATA, call.to_string().as_bytes()) {
+        if let Err(error) = self.write(way, DATA, call.to_string().as_bytes()) {
             lock(&self.shared).waiting.remove(&id);
             return Err(error);
         }
         Ok((id, answer))
     }
 
-    fn write(&self, channel: u32, kind: u8, payload: &[u8]) -> Result<(), CoreError> {
+    fn write(&self, way: Way<'_>, kind: u8, payload: &[u8]) -> Result<(), CoreError> {
+        let mut line = lock(&self.line);
+        // The line can't change while it is locked, so the frame can't go to another terminal.
+        let channel = match way {
+            Way::Calls(Some(connection)) if connection != line.number => return Err(lost()),
+            Way::Calls(_) => 0,
+            Way::Stream(channel) => match channel.load(Ordering::Acquire) {
+                NOWHERE | CLOSED => return Err(lost()),
+                channel => channel,
+            },
+        };
         let mut frame = Vec::with_capacity(9 + payload.len());
         frame.extend_from_slice(&channel.to_le_bytes());
         frame.push(kind);
         frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         frame.extend_from_slice(payload);
-        let mut line = lock(&self.line);
         line.writer
             .write_all(&frame)
             .and_then(|()| line.writer.flush())
@@ -447,6 +498,8 @@ impl Core {
         let mut shared = lock(&self.shared);
         if kind == CLOSE {
             if let Some(stream) = shared.streams.remove(&channel) {
+                // The number can be another terminal's later.
+                stream.channel.store(CLOSED, Ordering::Release);
                 let _ = stream.items.send(item);
             }
         } else if let Some(stream) = shared.streams.get(&channel) {
@@ -484,15 +537,30 @@ impl Core {
         for (_, waiting) in shared.waiting.drain() {
             let _ = waiting.reply.send(Err(lost()));
         }
-        shared.streams.drain().map(|(_, stream)| stream).collect()
+        let homeless = std::mem::take(&mut shared.homeless);
+        let open: Vec<_> = shared.streams.drain().map(|(_, stream)| stream).collect();
+        for stream in &open {
+            // Its channel can be another terminal's on the next connection.
+            let _ = stream
+                .channel
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |channel| {
+                    (channel != CLOSED).then_some(NOWHERE)
+                });
+        }
+        open.into_iter().chain(homeless).collect()
     }
 
     /// Opens a stream on the new connection as it was on the old one.
     fn reopen(&self, open: &Open) {
+        if open.channel.load(Ordering::Acquire) == CLOSED {
+            return;
+        }
         let mut params = lock(&open.params).clone();
         params["resumed"] = json!(true);
         if open.method != "terminal.attach" {
-            params.as_object_mut().map(|params| params.remove("resumed"));
+            params
+                .as_object_mut()
+                .map(|params| params.remove("resumed"));
         }
         // The start of the new stream waits in the same queue, behind the notice.
         let (items, received) = mpsc::channel();
@@ -522,11 +590,23 @@ impl Core {
                     }
                 });
             }
-            // The next connection opens it.
-            Err(error) if error.kind == "lost" => {}
+            Err(error) if error.kind == "lost" => {
+                let mut shared = lock(&self.shared);
+                if shared.lost {
+                    // The next connection opens it.
+                    shared.homeless.push(open.clone());
+                } else {
+                    drop(shared);
+                    self.reopen(open);
+                }
+            }
             Err(error) => {
                 tracing::info!(%error, method = open.method, "a stream did not come back");
-                let _ = open.items.send(Item::Close(json!({"reason": "exited"})));
+                // Only a terminal that is gone has ended. Another one can wait for its recovery.
+                let ended = matches!(error.kind.as_str(), "not_found" | "finished");
+                let reason = if ended { "exited" } else { "unavailable" };
+                open.channel.store(CLOSED, Ordering::Release);
+                let _ = open.items.send(Item::Close(json!({"reason": reason})));
             }
         }
     }
@@ -534,28 +614,39 @@ impl Core {
 
 /// Dials until core answers again, then opens the streams that were open.
 fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
-    for pause in RETRY.iter().chain(std::iter::repeat(&RETRY[RETRY.len() - 1])) {
+    for pause in RETRY
+        .iter()
+        .chain(std::iter::repeat(&RETRY[RETRY.len() - 1]))
+    {
         std::thread::sleep(*pause);
         let Some(core) = core.upgrade() else { return };
         if lock(&core.shared).leaving {
             return;
         }
         let dialed = dial(&mut lock(&core.command));
-        let (line, reader, _) = match dialed {
+        let (mut line, reader, _) = match dialed {
             Ok(dialed) => dialed,
             Err(error) => {
                 tracing::warn!(%error, "apollo-core is not back yet");
                 continue;
             }
         };
-        let mut old = std::mem::replace(&mut *lock(&core.line), line);
+        let mut old = {
+            let mut current = lock(&core.line);
+            line.number = current.number + 1;
+            std::mem::replace(&mut *current, line)
+        };
         let _ = old.child.kill();
         let _ = old.child.wait();
-        lock(&core.shared).lost = false;
+        let homeless = {
+            let mut shared = lock(&core.shared);
+            shared.lost = false;
+            std::mem::take(&mut shared.homeless)
+        };
         if core.read_from(reader).is_err() {
             return;
         }
-        for stream in &streams {
+        for stream in streams.iter().chain(&homeless) {
             core.reopen(stream);
         }
         return;
@@ -568,6 +659,14 @@ impl Drop for Core {
         let _ = line.child.kill();
         let _ = line.child.wait();
     }
+}
+
+/// Where a frame goes.
+#[derive(Clone, Copy)]
+enum Way<'a> {
+    /// A call, perhaps only on one connection.
+    Calls(Option<u64>),
+    Stream(&'a AtomicU32),
 }
 
 fn lost() -> CoreError {
@@ -638,24 +737,23 @@ pub(crate) struct Stream {
 
 impl Stream {
     fn write(&self, kind: u8, payload: &[u8]) -> Result<(), CoreError> {
-        self.core
-            .write(self.channel.load(Ordering::Acquire), kind, payload)
+        self.core.write(Way::Stream(&self.channel), kind, payload)
     }
 
     /// What a person or a script types.
     pub(crate) fn input(&self, bytes: &[u8]) -> Result<(), CoreError> {
-        self.write( DATA, bytes)
+        self.write(DATA, bytes)
     }
 
     /// What the terminal itself answers to the program.
     fn answer(&self, bytes: &[u8]) {
-        let _ = self.write( AUTOMATIC_INPUT, bytes);
+        let _ = self.write(AUTOMATIC_INPUT, bytes);
     }
 
     fn used(&self, bytes: usize) {
         if bytes > 0 {
             let credit = (bytes as u32).to_le_bytes();
-            let _ = self.write( CREDIT, &credit);
+            let _ = self.write(CREDIT, &credit);
         }
     }
 
@@ -667,17 +765,17 @@ impl Stream {
         }
         let [c0, c1] = cols.to_le_bytes();
         let [r0, r1] = rows.to_le_bytes();
-        let _ = self.write( RESIZE, &[c0, c1, r0, r1]);
+        let _ = self.write(RESIZE, &[c0, c1, r0, r1]);
     }
 
     /// Changed colors, cell size and the like: `Display` of core's schema.
     pub(crate) fn facts(&self, facts: &Value) {
-        let _ = self
-            .write(FACTS, facts.to_string().as_bytes());
+        let _ = self.write(FACTS, facts.to_string().as_bytes());
     }
 
     pub(crate) fn close(&self) {
-        let _ = self.write( CLOSE, &[]);
+        let _ = self.write(CLOSE, &[]);
+        self.channel.store(CLOSED, Ordering::Release);
     }
 }
 
