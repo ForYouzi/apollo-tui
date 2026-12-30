@@ -542,11 +542,15 @@ impl ClientShellState {
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.saturating_add(1);
         let request_id = format!("client-shell:{request_id}");
+        let boot_id = snapshot.boot_id.clone();
+        if changes_focus {
+            self.note_focus_request(&method, &request_id);
+        }
         self.pending_requests.insert(
             request_id.clone(),
             PendingEndpointRequest {
                 origin: None,
-                boot_id: snapshot.boot_id.clone(),
+                boot_id: boot_id.clone(),
                 method_name,
                 confirmation_workspace_id,
                 confirmation_detach_tab,
@@ -556,7 +560,7 @@ impl ClientShellState {
         outcome.actions.push(ClientShellAction::Endpoint {
             expected_generation: None,
             endpoint_id: self.active_endpoint_id.clone(),
-            boot_id: snapshot.boot_id.clone(),
+            boot_id,
             request: Box::new(crate::api::schema::Request {
                 id: request_id,
                 method,
@@ -565,16 +569,31 @@ impl ClientShellState {
         true
     }
 
+    /// Names the machine when it is not the one in front.
+    pub(super) fn title_from(&self, endpoint_id: &ClientEndpointId, title: &str) -> String {
+        if self.endpoint_is_active(endpoint_id) {
+            title.to_owned()
+        } else {
+            format!("{}: {title}", self.endpoint_label(endpoint_id))
+        }
+    }
+
     /// Shows an error whatever the notifications are set to. When the message has a first line of
     /// its own, that says what failed.
-    pub(crate) fn receive_endpoint_error(&mut self, message: String) -> bool {
+    pub(crate) fn receive_endpoint_error(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        message: String,
+    ) -> bool {
         if let Some((title, body)) = message.split_once('\n') {
-            return self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, title, title, body);
+            let title = self.title_from(endpoint_id, title);
+            return self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, "failed", title, body);
         }
+        let title = self.title_from(endpoint_id, "Paste rejected");
         self.push_endpoint_notice(
             ClientEndpointNoticeKind::Rejected,
             "paste_rejected",
-            "Paste rejected",
+            title,
             message,
         )
     }
@@ -668,6 +687,7 @@ impl ClientShellState {
         let Some(pending) = self.pending_requests.remove(request_id) else {
             return (false, Vec::new());
         };
+        self.note_opening_answer(request_id, result.as_ref().map_err(|_| ()));
         let owns_dialog = self
             .command_dialog_request
             .take_if(|id| id == request_id)

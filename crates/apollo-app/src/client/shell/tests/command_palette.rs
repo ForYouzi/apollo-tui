@@ -136,10 +136,24 @@ fn async_palette_continuations_respect_intervening_input_and_new_dialogs() {
             let [ClientShellAction::Endpoint { request, .. }] = out.actions.as_slice() else {
                 panic!("missing {command}: {:?}", out.actions)
             };
+            let opens = command == "split vertical";
             match destination {
+                // It is for the new pane, so it waits.
+                "pane" if opens => {
+                    assert!(shell.handle_input_bytes(b"x").requests.is_empty());
+                }
                 "pane" => send_pane(&mut shell, b"x"),
+                // A click can open a dialog meanwhile, and that has the keyboard.
+                "rename" if opens => {
+                    shell.open_rename_workspace_overlay();
+                    shell.handle_input_bytes(b"my draft");
+                }
                 "rename" => {
                     shell.handle_input_bytes(b"\x02Wmy draft");
+                }
+                "confirm" if opens => {
+                    let mut click = ClientShellInput::default();
+                    shell.request_workspace_close("ws_1".into(), None, &mut click);
                 }
                 "confirm" => {
                     shell.handle_input_bytes(b"\x02D");
@@ -190,6 +204,10 @@ fn async_palette_continuations_respect_intervening_input_and_new_dialogs() {
                         shell.overlay.is_none(),
                         "{command}/{destination}/{code:?} captured the pane"
                     );
+                    if opens && destination == "pane" {
+                        // The end of the line whose beginning was dropped.
+                        assert!(shell.handle_input_bytes(b"\r").requests.is_empty());
+                    }
                     send_pane(&mut shell, b"y");
                 }
             }

@@ -324,6 +324,7 @@ fn add(args: &[String]) -> std::io::Result<i32> {
         name: name.as_deref(),
         session: add.session.as_deref(),
         temporary: false,
+        replace: None,
     };
     let added = machines::add_here(&core, new, crate::remote::same_target);
     let machine = match added.and_then(|machine| choose_session(&core, new, machine)) {
@@ -425,6 +426,9 @@ fn edit(args: &[String]) -> std::io::Result<i32> {
     };
     let machine = machines::find(&core, profile.id.as_str())?;
     let name = edit.label.as_deref().map(machines::plain);
+    if name.as_deref() == Some("") {
+        return refuse("the name of a machine cannot be empty".into());
+    }
     let Some(target) = edit.target else {
         return change(&machine.id, "Renamed", |core, machine| {
             machines::rename(core, &machine.name, &name.unwrap_or_default())
@@ -452,16 +456,14 @@ fn edit(args: &[String]) -> std::io::Result<i32> {
     if guided {
         return Ok(crate::remote::guided_move(&machine, &target, name.as_deref()));
     }
-    let moved = machines::move_to(&core, &machine, name.as_deref(), |name, session| {
-        let new = New {
-            target: &target,
-            name: Some(name),
-            session,
-            temporary: false,
-        };
-        machines::add_here(&core, new, crate::remote::same_target)
-    });
-    match moved {
+    let new = New {
+        target: &target,
+        name: name.as_deref(),
+        session: machine.session.as_deref(),
+        temporary: false,
+        replace: Some(&machine.name),
+    };
+    match machines::add_here(&core, new, crate::remote::same_target) {
         Ok(machine) => {
             println!("Saved SSH machine {}. It is ready.", machine.id);
             println!("Open Apollo clients connect automatically.");

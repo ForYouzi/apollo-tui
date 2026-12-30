@@ -19,7 +19,6 @@ mod clipboard_images;
 mod config_reload;
 #[cfg(unix)]
 mod direct_graphics;
-mod early_input;
 pub(crate) mod endpoint;
 mod endpoint_commands;
 mod errors;
@@ -126,7 +125,8 @@ use attach::{write_attach_semantic_action, AttachInputAction};
 pub(crate) use clipboard_images::named_paths;
 pub(crate) use host_links::{never_stat, path_in_word};
 use clipboard_images::{
-    client_remote_image_paste_key, endpoint_accepts_local_images, write_remote_image_to_server,
+    brings, client_remote_image_paste_key, endpoint_accepts_local_images,
+    write_remote_image_to_server, Brings,
 };
 #[cfg(windows)]
 use clipboard_images::{dropped_text_in_events, should_bridge_clipboard_image_events};
@@ -765,10 +765,9 @@ async fn run_client_loop(
     let mut power_monitor = crate::platform::HostPowerMonitor::start(
         state.shell.is_some() && !is_remote_client && state.attach_escape.is_none(),
     );
-    let mut early_input = early_input::EarlyInput::new(
-        state.shell.is_some() && !local_unavailable,
-        std::time::Instant::now(),
-    );
+    if let Some(shell) = state.shell.as_mut().filter(|_| !local_unavailable) {
+        shell.expects_picture(std::time::Instant::now());
+    }
     #[cfg(windows)]
     let mut stdin_open = true;
     while !should_quit.load(Ordering::Acquire) {
@@ -930,8 +929,8 @@ async fn run_client_loop(
             });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
         let immediate_event = scheduled_activation.take().or_else(|| {
-            let shell = state.shell.as_ref();
-            early_input.next(shell.is_none_or(|shell| shell.has_picture()), now)
+            let shell = state.shell.as_mut()?;
+            shell.typed_ahead(now).map(ClientLoopEvent::TypedAhead)
         });
         #[cfg(windows)]
         let event = if let Some(event) = immediate_event {
@@ -966,9 +965,6 @@ async fn run_client_loop(
             }
         };
         let now = std::time::Instant::now();
-        let Some(event) = early_input.hold(event, now) else {
-            continue;
-        };
         if let Some(shell) = state.shell.as_mut() {
             shell.tick_popup_pending(now);
         }
@@ -980,6 +976,52 @@ async fn run_client_loop(
                 }
             }
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
+            ClientLoopEvent::TypedAhead(events) => {
+                let bridges = endpoint_accepts_local_images(
+                    is_remote_client,
+                    write_stream.active_id(),
+                    write_stream.active_surface_available(),
+                );
+                // One by one: each can open what the next ones are for.
+                for event in events {
+                    let Some(shell) = state.shell.as_mut() else {
+                        break;
+                    };
+                    let key = state.remote_image_paste_key;
+                    match brings(shell, &event, key).filter(|_| bridges) {
+                        Some((target, Brings::Picture)) => {
+                            if let Some(image) = crate::platform::read_clipboard_image() {
+                                write_remote_image_to_server(&mut write_stream, target, image)?;
+                                continue;
+                            }
+                        }
+                        Some((target, Brings::Files(text))) => {
+                            let files = ClientMessage::DroppedFiles { target, text };
+                            write_to_server(&mut write_stream, &files)
+                                .map_err(ClientError::ConnectionLost)?;
+                            continue;
+                        }
+                        None => {}
+                    }
+                    let outcome = shell.handle_raw_events(vec![event]);
+                    let frame = outcome
+                        .repaint
+                        .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
+                        .flatten();
+                    if finish_client_shell_input(
+                        &mut state,
+                        outcome,
+                        frame,
+                        &mut write_stream,
+                        &mut pending_activation,
+                        &mut endpoint_commands,
+                        &mut prefix_input_source,
+                        &mut scheduled_activation,
+                    )? {
+                        return Ok(());
+                    }
+                }
+            }
             ClientLoopEvent::MachineConnected(id) => {
                 let machine = endpoint::ClientEndpointId::Ssh(id);
                 supervisors.retry_now(&machine, std::time::Instant::now());
@@ -1987,7 +2029,7 @@ async fn run_client_loop(
                     }
                     ServerMessage::ClientShellError { message } => {
                         if let Some(shell) = state.shell.as_mut() {
-                            if shell.receive_endpoint_error(message) {
+                            if shell.receive_endpoint_error(&endpoint_id, message) {
                                 let frame =
                                     shell.compose(state.reported_size.0, state.reported_size.1);
                                 if let Some(frame) = frame {

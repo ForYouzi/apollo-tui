@@ -408,10 +408,11 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        // The core here dials the other one again when that is gone, and so starts it.
+        self.stop_core();
         if self.remote {
             self.core_server("stop", self.remote_environment());
         }
-        self.stop_core();
         if std::env::var_os("APOLLO_FRAMES_KEEP").is_none() {
             let _ = fs::remove_dir_all(&self.root);
         }

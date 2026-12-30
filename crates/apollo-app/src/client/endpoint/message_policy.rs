@@ -31,6 +31,8 @@ pub(crate) fn accepts_endpoint_message(
                 | ServerMessage::ClientShellSnapshot(_)
                 | ServerMessage::Welcome { .. }
                 | ServerMessage::FilesCopied { .. }
+                // What went wrong there is shown whichever machine is in front.
+                | ServerMessage::ClientShellError { .. }
         )
         || (activation_message
             && matches!(
@@ -58,6 +60,14 @@ mod tests {
             &ServerMessage::EndpointControl {
                 kind: "snapshot".into(),
                 data: "{}".into(),
+            }
+        ));
+        assert!(accepts_endpoint_message(
+            false,
+            false,
+            false,
+            &ServerMessage::ClientShellError {
+                message: "make failed\nno such port".into()
             }
         ));
         assert!(!accepts_endpoint_message(

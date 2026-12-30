@@ -700,7 +700,7 @@ fn a_failure_is_shown_long_enough_and_again() {
     state.set_snapshot(Box::new(snapshot()));
     let fails: [fn(&mut ClientShellState); 2] = [
         |state| {
-            let _ = state.receive_endpoint_error("make failed\nno such port".into());
+            let _ = state.receive_endpoint_error(&ClientEndpointId::Local, "make failed\nno such port".into());
         },
         |state| {
             let failed = vec!["a.zip was not copied".to_owned()];
@@ -759,7 +759,7 @@ fn generic_endpoint_failures_and_control_errors_are_visible() {
     assert!(notice.deadline <= observed_at + std::time::Duration::from_secs(3));
     assert!(state.endpoint_error.is_none());
 
-    assert!(state.receive_endpoint_error("Paste rejected: too large".into()));
+    assert!(state.receive_endpoint_error(&ClientEndpointId::Local, "Paste rejected: too large".into()));
     let notice = state
         .visible_endpoint_notice
         .as_ref()
@@ -767,7 +767,7 @@ fn generic_endpoint_failures_and_control_errors_are_visible() {
     assert_eq!(notice.key.kind, ClientEndpointNoticeKind::Rejected);
     assert_eq!(notice.key.code, "paste_rejected");
     assert_eq!(notice.body, "Paste rejected: too large");
-    assert!(state.receive_endpoint_error("Paste rejected again".into()));
+    assert!(state.receive_endpoint_error(&ClientEndpointId::Local, "Paste rejected again".into()));
     assert_eq!(
         state
             .visible_endpoint_notice
@@ -1433,9 +1433,7 @@ fn a_late_palette_failure_does_not_take_the_next_key_from_the_pane() {
     ));
     shell.handle_input_bytes(b"\x1b");
     let first = shell.handle_input_bytes(b"x");
-    assert!(
-        matches!(first.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1")
-    );
+    assert!(first.requests.is_empty(), "it is for the new pane");
     let (_, followup) = shell.handle_endpoint_result(
         "boot-1",
         &request.id,
@@ -1447,6 +1445,11 @@ fn a_late_palette_failure_does_not_take_the_next_key_from_the_pane() {
     assert!(followup.is_empty());
     let frame = shell.compose(106, 30).unwrap();
     present_shell_test_frame(&mut shell, frame);
+    let escape = shell.typed_ahead(std::time::Instant::now()).unwrap();
+    assert!(shell.handle_raw_events(escape).requests.is_empty());
+    assert_eq!(shell.mode, ClientShellMode::Terminal);
+    // The end of the line whose beginning was dropped.
+    assert!(shell.handle_input_bytes(b"\r").requests.is_empty());
     let next = shell.handle_input_bytes(b"y");
     assert!(
         matches!(next.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1"),

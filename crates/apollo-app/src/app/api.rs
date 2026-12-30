@@ -803,6 +803,10 @@ impl App {
             self.accept_current_focus_without_events();
             return;
         }
+        if crate::engine::has_window() && !self.has_viewer && self.last_focus.is_none() {
+            // The first pane hears it when somebody looks.
+            return;
+        }
         self.sync_focus_events_with_outer_event(None);
     }
 
