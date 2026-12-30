@@ -12,14 +12,14 @@ const ONLY_THERE: &str = "/only/there/app";
 const PROFILE: &str =
     "PATH=\"$HOME/bin:$PATH\"\nexport CLAUDE_CONFIG_DIR='/moved = there'\n";
 
-struct Machine {
-    root: PathBuf,
+pub(crate) struct Machine {
+    pub(crate) root: PathBuf,
     program: PathBuf,
 }
 
 impl Machine {
     /// Makes it the place of this process. `None` without a core to test with.
-    fn work_there(name: &str) -> Option<Self> {
+    pub(crate) fn work_there(name: &str) -> Option<Self> {
         let folder = std::env::var_os("APOLLO_TEST_CORE")?;
         // The path of a socket has to be short.
         let root = PathBuf::from(format!("/var/tmp/ap-{name}-{}", std::process::id()));
@@ -184,8 +184,19 @@ fn variables_are_those_of_programs_there() {
     assert_eq!(told, expected.into(), "{profile:?}");
     let mine = std::process::id();
     let path = std::env::var("PATH").unwrap();
-    assert_eq!(place().process_variable(mine, "PATH"), Some(path));
-    assert_eq!(place().process_variable(mine, "NOT_SET"), Some(String::new()));
+    let argv: Vec<String> = std::env::args().collect();
+    let variable = |name| place().process_variable(mine, name, &argv);
+    assert_eq!(variable("PATH"), Some(path));
+    assert_eq!(variable("NOT_SET"), Some(String::new()));
+    if cfg!(target_os = "macos") {
+        // The system hides the variables of its own programs.
+        let mut hidden = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let argv = ["/bin/sleep", "60"].map(str::to_owned);
+        let found = place().process_variable(hidden.id(), "PATH", &argv);
+        hidden.kill().unwrap();
+        hidden.wait().unwrap();
+        assert_eq!(found, None);
+    }
     let here = Place::here().variables(&["CLAUDE_CONFIG_DIR", "NOT_SET"]).unwrap();
     assert_eq!(here.into_values().collect::<Vec<_>>(), ["/of/this/computer"]);
 }

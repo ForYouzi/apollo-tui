@@ -371,34 +371,39 @@ impl Place {
         Err(io::Error::other(ended.failure(unix[0])))
     }
 
-    /// A variable that a process of the machine was started with, empty without one. `None`: it
-    /// can't be read.
-    pub(crate) fn process_variable(&self, pid: u32, name: &str) -> Option<String> {
+    /// A variable that a process of the machine was started with, empty without one. `None`: its
+    /// variables can't be seen. `argv` started it.
+    pub(crate) fn process_variable(
+        &self,
+        pid: u32,
+        name: &str,
+        argv: &[String],
+    ) -> Option<String> {
         let Self::There { facts, .. } = self else {
             return crate::platform::process_variable(pid, name);
         };
         let id = pid.to_string();
         let strings = format!("/proc/{id}/environ");
-        let argv = match facts.os.as_str() {
+        let look = match facts.os.as_str() {
             "linux" => vec!["cat", strings.as_str()],
             "macos" => vec!["ps", "eww", "-o", "command=", "-p", id.as_str()],
             _ => return None,
         };
         let run = Run {
-            argv: &argv,
+            argv: &look,
             limit: ONE_PATH,
             ..Run::default()
         };
         let ended = self.run(&run).ok().filter(Ended::succeeded)?;
         let said = String::from_utf8_lossy(&ended.stdout);
-        let value = match facts.os.as_str() {
-            "linux" => {
-                let mut strings = said.split('\0').filter_map(|string| string.split_once('='));
-                strings.find(|(known, _)| *known == name).map(|(_, value)| value)
-            }
-            _ => variable_after_command(&said, name),
+        let variables: Vec<(&str, &str)> = match facts.os.as_str() {
+            "linux" => said.split('\0').filter_map(|string| string.split_once('=')).collect(),
+            _ => variables_after(&argv.join(" "), &said)?,
         };
-        Some(value.unwrap_or_default().to_owned())
+        // Every process has some: without any, the system hides them.
+        variables.first()?;
+        let found = variables.iter().find(|(known, _)| *known == name);
+        Some(found.map_or_else(String::new, |(_, value)| (*value).to_owned()))
     }
 
     /// Those of the variables that programs get and that aren't empty.
@@ -533,19 +538,21 @@ fn look_here(path: &Path) -> io::Result<Found> {
     }
 }
 
-/// Finds a variable in what `ps` writes: the command, and then all variables with only a space
-/// between them. The next name ends a value.
-fn variable_after_command<'a>(said: &'a str, name: &str) -> Option<&'a str> {
-    let (_, rest) = said.trim_end().rsplit_once(&format!(" {name}="))?;
-    let is_name = |word: &str| {
-        word.split_once('=').is_some_and(|(name, _)| {
-            !name.is_empty()
-                && !name.starts_with(|c: char| c.is_ascii_digit())
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
+/// The variables in what `ps` writes: the command, and then all of them with only a space between.
+/// The next name ends a value. `None` when it isn't this command.
+fn variables_after<'a>(command: &str, said: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
+    let rest = said.trim_end().strip_prefix(command)?;
+    let name_at = |at: usize| {
+        let (name, _) = rest[at + 1..].split_once('=')?;
+        let is_name = !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        is_name.then_some((at, name))
     };
-    let next = rest.match_indices(' ').find(|(at, _)| is_name(&rest[at + 1..]));
-    Some(next.map_or(rest, |(at, _)| &rest[..at]))
+    let names: Vec<_> = rest.match_indices(' ').filter_map(|(at, _)| name_at(at)).collect();
+    let ends = names.iter().skip(1).map(|(at, _)| *at).chain([rest.len()]);
+    let variables = names.iter().zip(ends);
+    Some(variables.map(|((at, name), end)| (*name, &rest[at + name.len() + 2..end])).collect())
 }
 
 fn text(path: &Path) -> String {
@@ -723,7 +730,7 @@ fn read(pipe: Option<impl Read + Send + 'static>) -> io::Result<Receiver<Vec<u8>
 }
 
 #[cfg(all(test, unix))]
-mod there_tests;
+pub(crate) mod there_tests;
 
 #[cfg(test)]
 mod tests {
@@ -759,12 +766,13 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_is_found_behind_the_command_of_a_process() {
-        let said = "claude --add-dir /x A=1 HOME=/h CLAUDE_CONFIG_DIR=/a b/c d TERM=x EMPTY= Z=9\n";
-        let find = |name| variable_after_command(said, name);
-        assert_eq!(find("CLAUDE_CONFIG_DIR"), Some("/a b/c d"));
-        assert_eq!((find("HOME"), find("EMPTY"), find("Z")), (Some("/h"), Some(""), Some("9")));
-        assert_eq!(find("CONFIG_DIR"), None);
+    fn the_variables_come_behind_the_command_and_never_from_it() {
+        let command = "claude say CLAUDE_CONFIG_DIR=/x please";
+        let said = format!("{command} A=1 HOME=/a b/c d E= Z=x=9\n");
+        let all = [("A", "1"), ("HOME", "/a b/c d"), ("E", ""), ("Z", "x=9")];
+        assert_eq!(variables_after(command, &said).unwrap(), all);
+        assert_eq!(variables_after(command, &format!("{command}\n")), Some(vec![]));
+        assert_eq!(variables_after("codex", &said), None);
     }
 
     #[test]

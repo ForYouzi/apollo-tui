@@ -869,20 +869,12 @@ while :; do sleep 1; done
 #[test]
 fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options() {
     const ID: &str = "98eb3f24-ff28-46d9-b8ef-923a94959ad1";
-    const EMPTY: &str = "11eb3f24-ff28-46d9-b8ef-923a94959ad1";
+    const OTHER: &str = "11eb3f24-ff28-46d9-b8ef-923a94959ad1";
     let Some(world) = World::new("agt") else {
         return;
     };
     symlink("/bin/bash", world.path("there/bin/node")).unwrap();
     world.program("there/bin/claude", AGENT);
-    let project = world.path("there/h/.claude/projects/one");
-    std::fs::create_dir_all(&project).unwrap();
-    let written = |id: &str, kind: &str| {
-        let line = format!("{{\"type\":\"{kind}\"}}\n");
-        std::fs::write(project.join(format!("{id}.jsonl")), line).unwrap();
-    };
-    written(ID, "user");
-    written(EMPTY, "summary");
     let window = on_the_other_machine(&world);
     let office = |args: &[&str]| world.run(&[&["--machine", "office"], args].concat());
     let starts = || -> Vec<String> {
@@ -892,7 +884,7 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
     let bin = world.path("there/bin").display().to_string();
     let agents = [
         ("w1:p1", "--permission-mode plan --verbose", ID),
-        ("w1:p2", "--model opus", EMPTY),
+        ("w1:p2", "--model opus", OTHER),
     ];
     assert!(office(&["pane", "split", "w1:p1", "--direction", "right"]).status.success());
     for (pane, options, id) in agents {
@@ -939,9 +931,8 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
     wait("both agents run again", || (starts().len() >= 4).then_some(()));
     let mut again = starts()[2..].to_vec();
     again.sort();
-    // An empty conversation can't be opened, so that agent only starts as before.
     let expected = [
-        "--model opus".to_owned(),
+        format!("--model opus --resume {OTHER}"),
         format!("--permission-mode plan --verbose --resume {ID}"),
     ];
     assert_eq!(again, expected, "{}", window.shown());
