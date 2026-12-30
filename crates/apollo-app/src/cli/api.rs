@@ -108,6 +108,15 @@ fn parse_params(text: Option<&String>) -> Result<serde_json::Value, serde_json::
     )
 }
 
+/// Ctrl+C is how these commands often end. A process that a signal kills would leave the folder
+/// of its engine behind.
+fn exit_on_a_signal() {
+    const INTERRUPTED: i32 = 130;
+    if let Err(error) = ctrlc::set_handler(|| std::process::exit(INTERRUPTED)) {
+        tracing::warn!(%error, "no handler for ctrl+c");
+    }
+}
+
 fn api_call(args: &[String]) -> std::io::Result<i32> {
     let (method, params) = match args {
         [flag] if matches!(flag.as_str(), "help" | "--help" | "-h") => {
@@ -145,10 +154,13 @@ fn api_call(args: &[String]) -> std::io::Result<i32> {
             "id": ID,
             "error": {"code": "unknown_method", "message": format!("unknown method: {method}")},
         })),
-        Answers::Api => super::print_response(&super::send_json(
-            ID,
-            &serde_json::json!({"id": ID, "method": method, "params": params}),
-        )?),
+        Answers::Api => {
+            exit_on_a_signal();
+            super::print_response(&super::send_json(
+                ID,
+                &serde_json::json!({"id": ID, "method": method, "params": params}),
+            )?)
+        }
     }
 }
 
@@ -172,6 +184,7 @@ fn api_subscribe(args: &[String]) -> std::io::Result<i32> {
         }
     };
     const ID: &str = "cli:api:subscribe";
+    exit_on_a_signal();
     let mut lines = super::open_stream(
         ID,
         &serde_json::json!({"id": ID, "method": "events.subscribe", "params": params}),

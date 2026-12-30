@@ -305,6 +305,13 @@ fn api_subscribe_runs_until_its_output_closes() {
         .unwrap();
     assert_eq!(error_of(&said), "invalid_request");
 
+    let mut stopped = subscribe(&[]);
+    let mut output = BufReader::new(stopped.stdout.take().unwrap());
+    output.read_line(&mut line).unwrap();
+    // SAFETY: the process is the one that was just started, and nobody waited for it yet.
+    unsafe { libc::kill(stopped.id() as i32, libc::SIGINT) };
+    assert_eq!(ends(&mut stopped).code(), Some(130), "it ends by itself");
+
     // A core that ends takes the subscription along, which must not start it again.
     let mut events = subscribe(&[]);
     let mut output = BufReader::new(events.stdout.take().unwrap());
