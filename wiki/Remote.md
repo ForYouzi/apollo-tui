@@ -124,4 +124,4 @@ The window and the commands for a machine use the same session: the one you name
 - Core brings panes and agents back by itself, also without an open window. A pane comes back with the shell that the settings had when it was made.
 - An agent comes back only with the options it was started with. If Apollo doesn't know one of them, the pane gets a shell.
 - Only Claude Code and Codex come back with their options. Another agent comes back when it was started without options, or when it reported its command itself. Else its pane gets a shell.
-- The setting `startup_per_agent_delay_ms` is gone. A change of `resume_agents_on_restore` counts from the next window that reads it.
+- The setting `startup_per_agent_delay_ms` is gone. A change of `resume_agents_on_restore` counts soon after you save the file, without a restart.

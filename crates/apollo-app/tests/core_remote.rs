@@ -1009,6 +1009,38 @@ fn agent(world: &World) -> String {
     format!("#!{}\n{script}", node.display())
 }
 
+impl World {
+    /// Asks the core there as a plain client.
+    fn core_there(&self, method: &str, params: Value) -> Value {
+        let mut client = self.command("there", "apollo-core");
+        client
+            .arg("connect")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut client = client.spawn().unwrap();
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(client.stdin.as_mut().unwrap(), "{call}").unwrap();
+        let mut answer = String::new();
+        BufReader::new(client.stdout.take().unwrap())
+            .read_line(&mut answer)
+            .unwrap();
+        drop(client.stdin.take());
+        client.wait().unwrap();
+        serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
+    }
+
+    /// Core there and its holders end at once, as when the power goes.
+    fn crash_there(&self) {
+        let status = self.core_there("server.status", json!({}));
+        let pid = |of: &Value| of["pid"].as_i64().unwrap() as i32;
+        let holders = status["holders"].as_array().unwrap().iter().map(pid);
+        for pid in std::iter::once(pid(&status)).chain(holders) {
+            // SAFETY: core and its holders on the other computer of this test.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
 /// The agent runs there, core there ends as when the power goes, and the window is open here.
 #[test]
 fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options() {
@@ -1058,26 +1090,8 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
         assert!(output.status.success(), "{output:?}");
     }
     assert_eq!(starts().len(), 2);
-    // A plain client of the core there.
-    let there = |method: &str, params: Value| -> Value {
-        let mut client = world.command("there", "apollo-core");
-        client
-            .arg("connect")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        let mut client = client.spawn().unwrap();
-        let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        writeln!(client.stdin.as_mut().unwrap(), "{call}").unwrap();
-        let mut answer = String::new();
-        BufReader::new(client.stdout.take().unwrap())
-            .read_line(&mut answer)
-            .unwrap();
-        drop(client.stdin.take());
-        client.wait().unwrap();
-        serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
-    };
     // Its terminal says it, for the hooks there.
-    let terminals = || there("terminal.list", json!({}))["terminals"].take();
+    let terminals = || world.core_there("terminal.list", json!({}))["terminals"].take();
     let argv = ["claude", "--model", "opus", "--resume", "{conversation}"];
     wait("the terminals there say how both start again", || {
         let terminals = terminals();
@@ -1092,13 +1106,7 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
     // The window tells core there right after that.
     std::thread::sleep(Duration::from_secs(2));
 
-    let status = there("server.status", json!({}));
-    let pid = |of: &Value| of["pid"].as_i64().unwrap() as i32;
-    let holders = status["holders"].as_array().unwrap().iter().map(pid);
-    for pid in std::iter::once(pid(&status)).chain(holders) {
-        // SAFETY: core and its holders on the other computer of this test.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    }
+    world.crash_there();
     wait("both agents run again", || {
         (starts().len() >= 4).then_some(())
     });
@@ -1109,6 +1117,59 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
         format!("--permission-mode plan --verbose --resume {ID}"),
     ];
     assert_eq!(again, expected, "{}", window.shown());
+}
+
+/// The settings there change while the window and the helper run, and the ones here say the
+/// opposite.
+#[test]
+fn whether_agents_there_come_back_is_up_to_the_settings_there() {
+    let setting = |returns: bool| format!("[session]\nresume_agents_on_restore = {returns}\n");
+    for (name, returns) in [("aoff", false), ("aon", true)] {
+        let Some(world) = World::new(name) else {
+            return;
+        };
+        world.program("there/bin/claude", &agent(&world));
+        symlink("/bin/bash", world.path("there/bin/node")).unwrap();
+        for computer in ["here", "there"] {
+            world.configure(computer, &setting(!returns));
+        }
+        let window = on_the_other_machine(&world);
+        let office = |args: &[&str]| world.run(&[&["--machine", "office"], args].concat());
+        let bin = world.path("there/bin").display().to_string();
+        let line = format!("PATH='{bin}':$PATH claude --verbose");
+        assert!(office(&["pane", "run", "w1:p1", &line]).status.success());
+        wait("the agent is known there", || {
+            let known = office(&["agent", "get", "w1:p1"]).status.success();
+            known.then_some(())
+        });
+        let report = ["pane", "report-agent-session", "w1:p1", "--agent", "claude"];
+        let session = ["--source", "apollo:claude", "--agent-session-id", "mine"];
+        let output = office(&[&report[..], &session].concat());
+        assert!(output.status.success(), "{output:?}");
+
+        world.configure("there", &setting(returns));
+        assert!(office(&["server", "reload-config"]).status.success());
+        std::thread::sleep(Duration::from_secs(5));
+        world.crash_there();
+        wait("its terminal runs again", || {
+            let list = world.core_there("terminal.list", json!({}));
+            let mut all = list["terminals"].as_array()?.iter();
+            let own = all.find(|one| one["labels"]["apollo.pane"].is_string())?;
+            own["pid"].is_u64().then_some(())
+        });
+        std::thread::sleep(Duration::from_secs(3));
+        let starts = std::fs::read_to_string(world.path("there/h/starts")).unwrap();
+        let expected = match returns {
+            true => vec!["--verbose", "--verbose --resume mine"],
+            false => vec!["--verbose"],
+        };
+        assert_eq!(
+            starts.lines().collect::<Vec<_>>(),
+            expected,
+            "{}",
+            window.shown()
+        );
+    }
 }
 
 #[test]

@@ -132,6 +132,8 @@ pub(crate) enum CoreNews {
     Lost(crate::terminal::TerminalId),
     /// What came of a terminal that waited.
     Recovered(crate::terminal::TerminalId, crate::app::recovery::Outcome),
+    /// The settings have another text now, and whether agents come back by it, if that is known.
+    Settings(Option<bool>),
 }
 
 /// An event from a background task to the main loop.

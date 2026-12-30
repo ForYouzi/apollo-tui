@@ -140,6 +140,11 @@ pub(super) fn read_optional_config(path: &Path) -> std::io::Result<Option<String
     }
 }
 
+/// The settings as they are written. `None` without a file.
+pub(crate) fn text() -> std::io::Result<Option<String>> {
+    read_optional_config(&config_path())
+}
+
 /// The setting `log`, for a process that needs nothing else yet.
 pub(crate) fn log_setting() -> Option<String> {
     let content = read_optional_config(&config_path()).ok()??;

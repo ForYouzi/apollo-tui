@@ -67,6 +67,7 @@ pub(crate) struct OnCore {
     pub(super) hooks: PluginHooks,
     pub(super) store: Arc<dyn Store>,
     pub(super) background: super::background_agents::Background,
+    pub(super) settings: Option<super::settings_watch::Asks>,
     /// What happens now is told by every process itself.
     only_here: bool,
     /// When the helper brings the layout and the terminals together again.
@@ -396,6 +397,7 @@ impl App {
             seen: Seen::default(),
             hooks: PluginHooks::new(&me),
             background: Default::default(),
+            settings: None,
             store,
             only_here: false,
             repair_at: Instant::now() + REPAIR_EVERY,
@@ -442,8 +444,10 @@ impl App {
         self.follow_dismissed();
         self.follow_folders();
         self.follow_conversations(core)?;
+        self.watch_settings()?;
         self.find_place();
         if window {
+            self.ask_others_about_settings();
             self.find_other_windows();
             self.find_leases();
         }
@@ -955,6 +959,7 @@ impl App {
             CoreNews::Layout(_) => self.follow_layout(),
             CoreNews::Reconnected => {
                 self.tell_window_again();
+                self.look_at_settings(super::settings_watch::Look::Anew);
                 if let Some(core) = self.core() {
                     if let Err(error) = self.check_documents(&core) {
                         self.layout_diagnostic = Some(error.to_string());
@@ -1003,7 +1008,11 @@ impl App {
                 Ok(())
             }
             // The window around this state answers it.
-            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) | CoreNews::Away => return,
+            CoreNews::Ask(_)
+            | CoreNews::Told(..)
+            | CoreNews::Ended(_)
+            | CoreNews::Away
+            | CoreNews::Settings(_) => return,
             CoreNews::Reply(message) => {
                 self.hear_reply(*message);
                 return;

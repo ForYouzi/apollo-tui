@@ -124,4 +124,4 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 - core 会自行恢复窗格和智能体，不需要打开窗口。窗格恢复时使用建立它时设置中的 shell。
 - 智能体只会带着启动时的选项回来。如果其中有 Apollo 不认识的选项，窗格会得到 shell。
 - 只有 Claude Code 和 Codex 会带着选项回来。其他智能体只有在启动时没有带选项，或自己报告了命令时才会回来。否则窗格会得到 shell。
-- 设置 `startup_per_agent_delay_ms` 已移除。`resume_agents_on_restore` 的改动从窗口下次读取设置时起生效。
+- 设置 `startup_per_agent_delay_ms` 已移除。保存文件后不久，`resume_agents_on_restore` 的改动就会生效，无需重启。

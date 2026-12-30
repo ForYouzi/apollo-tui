@@ -26,7 +26,7 @@
 - `apollo server stop` 结束 Apollo 在 core 中运行的程序，不会询问。打开的窗口会关闭。布局中的窗格会在下次启动时回来，在原来的目录中使用新的 shell。
 - core 也会停止，除非其他程序（例如 Apollo 桌面应用）在其中还有终端。这时 core 继续运行，命令会说明这一点。
 - `apollo server stop --all` 停止 core 以及其中的一切。它会先列出其他程序的终端。在终端中运行时，它会先询问再结束它们；在脚本中不询问。
-- `apollo server reload-config` 让每个打开的窗口重新读取 `config.toml`。它会显示文件中的错误；有错误的部分保留原来的设置。
+- `apollo server reload-config` 让每个打开的窗口和[辅助进程](#没有窗口时的智能体)重新读取 `config.toml`。文件改变时，辅助进程也会自行重新读取。该命令会显示文件中的错误；有错误的部分保留原来的设置。
 - `apollo status` 显示本程序和 core 的状态，不会启动 core。`apollo status --json` 为脚本打印同样的内容：`protocol` 是 core 的协议代数，`server_binary_stale` 表示磁盘上的 core 已更新，而旧的仍在运行。0.5.8 的字段 `detached_server_daemon`、`surface_interest` 和 `capabilities.live_handoff` 已移除。
 
 core 重启或更新时，程序会继续运行。

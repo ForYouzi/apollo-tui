@@ -68,6 +68,10 @@ impl HeadlessServer {
             self.set_api_window_title(data["title"].as_str().map(str::to_owned));
             return false;
         }
+        if topic == CONFIG_TOPIC && data["about"] == "opened" {
+            self.app.hear_of_window();
+            return false;
+        }
         let Some(request) = request(topic) else {
             return false;
         };

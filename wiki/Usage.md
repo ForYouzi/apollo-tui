@@ -26,7 +26,7 @@ Use `--json` on any of these lists for the full response. Piping or redirecting 
 - `apollo server stop` ends what Apollo runs in core, without a question. Open windows close. Panes that belong to the layout come back at the next start, with new shells in the same folders.
 - Core stops too, unless other programs have terminals in it, such as the Apollo desktop app. Then it goes on, and the command says so.
 - `apollo server stop --all` stops core with everything in it. It lists the terminals of other programs first. In a terminal it asks before it ends them. In a script it doesn't ask.
-- `apollo server reload-config` reads `config.toml` again in every open window. It prints the mistakes in the file; a part with a mistake keeps its old settings.
+- `apollo server reload-config` reads `config.toml` again in every open window and in the [helper](#agents-without-a-window). The helper also does so by itself when the file changes. The command prints the mistakes in the file; a part with a mistake keeps its old settings.
 - `apollo status` shows this program and core. It does not start core. `apollo status --json` prints the same for scripts: `protocol` is the protocol generation of core, and `server_binary_stale` means that core was updated on disk and the old one still runs. The fields `detached_server_daemon`, `surface_interest` and `capabilities.live_handoff` of 0.5.8 are gone.
 
 Programs keep running while core restarts or updates.

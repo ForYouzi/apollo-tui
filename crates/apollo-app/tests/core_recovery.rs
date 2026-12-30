@@ -405,11 +405,101 @@ fn agents_stay_away_when_the_setting_is_off() {
     // A window reads the setting, and core learns of it.
     let window = world.window();
     window.wait_for("$");
-    std::thread::sleep(Duration::from_secs(1));
+    // So long that the helper would have given core the command again.
+    std::thread::sleep(Duration::from_secs(5));
     world.crash();
     world.all_run(1);
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(world.starts(), Vec::<String>::new());
+}
+
+impl Desk {
+    fn agents_return(&self, returns: bool) {
+        self.configure(&format!(
+            "onboarding = false\n[session]\nresume_agents_on_restore = {returns}\n"
+        ));
+    }
+
+    fn reload(&self) {
+        let output = self.run(&["server", "reload-config"]);
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+/// The helper starts with one setting, then the file has the other one, and `told` says so.
+fn agents_go_by_the_setting_of_now<T>(name: &str, told: impl Fn(&Desk) -> T) {
+    for returns in [false, true] {
+        let Some(world) = Desk::new(&format!("{name}-{returns}")) else {
+            return;
+        };
+        world.agents_return(!returns);
+        let pane = world.workspace("one");
+        world.conversation(&pane, "mine", 1000);
+        // Now core has what the setting of before says.
+        std::thread::sleep(Duration::from_secs(5));
+        world.agents_return(returns);
+        let _window = told(&world);
+        std::thread::sleep(Duration::from_secs(5));
+        world.crash();
+        world.all_run(1);
+        if returns {
+            world.until("the agent runs", || !world.starts().is_empty());
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(world.starts().len(), usize::from(returns), "{returns}");
+    }
+}
+
+#[test]
+fn a_helper_and_a_window_go_by_the_setting_of_now() {
+    agents_go_by_the_setting_of_now("window", |world| {
+        let window = world.window();
+        window.wait_for("$");
+        window
+    });
+}
+
+#[test]
+fn a_helper_goes_by_the_setting_that_is_read_again() {
+    agents_go_by_the_setting_of_now("reload", Desk::reload);
+}
+
+#[test]
+fn a_helper_goes_by_a_changed_setting_though_nobody_says_so() {
+    agents_go_by_the_setting_of_now("alone", |_| std::thread::sleep(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_running_agent_says_whether_it_comes_back() {
+    let Some(world) = Desk::new("says") else {
+        return;
+    };
+    world.agent("echo \"$*\" >>\"$HOME/starts\"\nwhile :; do sleep 1; done\n");
+    let pane = world.workspace("one");
+    world.types(&pane, "claude --verbose");
+    world.until("the agent is known", || {
+        world.run(&["agent", "get", &pane]).status.success()
+    });
+    let report = ["pane", "report-agent-session", &pane, "--agent", "claude"];
+    let session = ["--source", "apollo:claude", "--agent-session-id", "mine"];
+    let output = world.run(&[&report[..], &session].concat());
+    assert!(output.status.success(), "{output:?}");
+    let command = json!(["claude", "--verbose", "--resume", "{conversation}"]);
+    // Its hook gives core nothing while the label has no command.
+    for (returns, says) in [(true, &command), (false, &json!([])), (true, &command)] {
+        world.agents_return(returns);
+        world.reload();
+        world.until("its terminal says it", || {
+            world.way_back(&pane)["argv"] == *says
+        });
+    }
+    world.agents_return(false);
+    world.reload();
+    std::thread::sleep(Duration::from_secs(5));
+    world.crash();
+    world.all_run(1);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(world.starts(), ["--verbose"]);
 }
 
 #[test]

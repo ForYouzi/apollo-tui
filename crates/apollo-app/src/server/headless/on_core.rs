@@ -23,6 +23,15 @@ impl HeadlessServer {
                     .map(|machine| format!("{} is out of reach; reconnecting", machine.name));
                 self.away.is_some()
             }
+            // Nobody sees the helper, so nobody would tell it.
+            CoreNews::Settings(_) if crate::engine::role() == Some(crate::engine::Role::Helper) => {
+                self.reload_server_config(false);
+                false
+            }
+            CoreNews::Settings(returns) => {
+                self.app.hear_settings(returns);
+                false
+            }
             CoreNews::Reply(_)
             | CoreNews::Event(_)
             | CoreNews::Gone(_)
