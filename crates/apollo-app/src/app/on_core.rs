@@ -291,7 +291,6 @@ fn changes_layout(method: &Method) -> bool {
             | "tab.detach_close"
             | "layout.apply"
             | "layout.set_split_ratio"
-            | "agent.start"
             | "agent.detach"
             | "agent.reattach"
             | "agent.stop"
