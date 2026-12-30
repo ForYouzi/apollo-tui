@@ -39,6 +39,7 @@ mod installed_agents;
 mod git_refresh;
 mod ids;
 mod layout_events;
+mod news_in_order;
 pub(crate) mod mailbox;
 pub(crate) mod on_core;
 mod plugins_on_core;

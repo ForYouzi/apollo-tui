@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::kept::{about, About, Kept};
-use super::typed::{Program, Typing};
+use super::kept::{About, Kept};
+use super::typed::{Lost, Program, Typing};
 
 /// The protocol generation of core that Apollo speaks.
 pub(crate) const GENERATION: u32 = 2;
@@ -198,8 +198,9 @@ enum Item {
     Snapshot(Vec<u8>),
     Close(Value),
     /// The line to the machine of the terminal was cut and is back.
-    /// With what core sent, which it wants back, and how many bytes of this viewer the program got.
-    Reattached(Vec<u8>, Option<u64>),
+    /// With what core sent, which it wants back, how many bytes of this viewer the program got, and
+    /// the turn of typing that begins.
+    Reattached(Vec<u8>, Option<u64>, u64),
 }
 
 type Reply = Result<Value, CoreError>;
@@ -214,6 +215,11 @@ struct Open {
     /// needs it any more.
     channel: Arc<AtomicU32>,
     typing: Arc<Typing>,
+    /// Its number for `typing`.
+    turn: u64,
+    record: LastRecord,
+    /// It was open before, and its viewer has to know that it begins anew.
+    again: bool,
 }
 
 /// Channel 0 has the calls, so it is no stream.
@@ -246,13 +252,15 @@ struct Opening {
     open: Open,
     items: Receiver<Item>,
     answer: Receiver<Reply>,
-    record: Record,
 }
 
 /// What core says about the terminal of a stream. It is asked together with the stream, so that
 /// nobody waits for one trip after the other.
 #[derive(Clone, Default)]
 struct Record(Arc<Mutex<Known>>);
+
+/// That of the connection of now.
+type LastRecord = Arc<Mutex<Record>>;
 
 #[derive(Default)]
 enum Known {
@@ -263,15 +271,14 @@ enum Known {
 }
 
 impl Record {
-    fn is_asked(&self) -> bool {
-        matches!(*lock(&self.0), Known::Asked(..))
-    }
-
-    fn ask(&self, core: &Arc<Core>, terminal: &Value) {
+    fn ask(core: &Arc<Core>, terminal: &Value) -> Self {
+        if terminal.is_null() {
+            return Self::default();
+        }
         let asked = core.ask("terminal.get", json!({"terminal": terminal}));
-        *lock(&self.0) = asked.map_or(Known::Nothing, |asked| {
+        Self(Arc::new(Mutex::new(asked.map_or(Known::Nothing, |asked| {
             Known::Asked(Arc::downgrade(core), asked)
-        });
+        }))))
     }
 
     fn hear(&self) -> Option<Value> {
@@ -681,7 +688,6 @@ impl Core {
             open,
             items: received,
             answer,
-            record,
         } = match ahead {
             Some(opening) => opening,
             None => self.begin_open(method, params, typing)?,
@@ -696,9 +702,9 @@ impl Core {
             channel: open.channel,
             params: open.params,
             typing: open.typing,
-            record,
+            record: open.record,
         };
-        stream.go_on_typing(answer["input_received"].as_u64());
+        stream.go_on_typing(open.turn, answer["input_received"].as_u64());
         let viewer = viewer(&answer, &stream);
         let used = stream.clone();
         crate::thread_spawn::spawn_named("apollo-core-stream", move || {
@@ -721,15 +727,8 @@ impl Core {
             open,
             items: received,
             answer,
-            record,
         } = self.begin_open(method, params, typing)?;
-        let stream = Stream {
-            core: self.clone(),
-            channel: open.channel.clone(),
-            params: open.params.clone(),
-            typing: open.typing.clone(),
-            record,
-        };
+        let stream = self.stream_of(&open);
         let used = stream.clone();
         crate::thread_spawn::spawn_named("apollo-core-stream", move || {
             let answer = answer
@@ -738,7 +737,7 @@ impl Core {
             let viewer = viewer(answer.as_ref().unwrap_or(&Value::Null), &used);
             match answer {
                 Ok(answer) => {
-                    used.go_on_typing(answer["input_received"].as_u64());
+                    used.go_on_typing(open.turn, answer["input_received"].as_u64());
                     used.catch_up(&sent);
                 }
                 Err(error) => used.core.not_open(&open, &error),
@@ -749,6 +748,16 @@ impl Core {
         })
         .map_err(|error| CoreError::new("unavailable", error.to_string()))?;
         Ok(stream)
+    }
+
+    fn stream_of(self: &Arc<Self>, open: &Open) -> Stream {
+        Stream {
+            core: self.clone(),
+            channel: open.channel.clone(),
+            params: open.params.clone(),
+            typing: open.typing.clone(),
+            record: open.record.clone(),
+        }
     }
 
     fn begin_open(
@@ -763,19 +772,18 @@ impl Core {
             method: method.to_owned(),
             params: Arc::new(Mutex::new(params.clone())),
             channel: Arc::default(),
+            turn: typing.begin(),
             typing,
+            record: Arc::default(),
+            again: false,
         };
         let terminal = params["terminal"].clone();
         let (_, answer) = self.send_call(method, params, Some(open.clone()))?;
-        let record = Record::default();
-        if !terminal.is_null() {
-            record.ask(self, &terminal);
-        }
+        *lock(&open.record) = Record::ask(self, &terminal);
         Ok(Opening {
             open,
             items: received,
             answer,
-            record,
         })
     }
 
@@ -803,7 +811,7 @@ impl Core {
             if shared.lost {
                 return Err(lost());
             }
-            let about = self.kept.as_ref().and_then(|_| about(method, &params));
+            let about = self.kept.as_ref().and_then(|kept| lock(kept).about(method, &params));
             shared.waiting.insert(
                 id,
                 Waiting {
@@ -859,6 +867,7 @@ impl Core {
             }
             return;
         }
+        let mut shared = lock(&self.shared);
         let item = match (kind, payload.as_slice()) {
             (DATA, _) => Item::Data(payload),
             (SNAPSHOT, _) => Item::Snapshot(payload),
@@ -868,13 +877,16 @@ impl Core {
                 flags & 1 != 0,
             ),
             (REATTACHED, _) => {
+                let Some(stream) = shared.streams.get_mut(&channel) else {
+                    return;
+                };
+                stream.turn = stream.typing.lost(stream.turn);
                 let received = payload.get(4..12).and_then(|count| count.try_into().ok());
-                Item::Reattached(payload, received.map(u64::from_le_bytes))
+                Item::Reattached(payload, received.map(u64::from_le_bytes), stream.turn)
             }
             (CLOSE, _) => Item::Close(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
             _ => return,
         };
-        let mut shared = lock(&self.shared);
         if let (Some(kept), Item::Data(news)) = (&self.kept, &item) {
             let stream = shared.streams.get(&channel);
             if stream.is_some_and(|stream| stream.method == "events.subscribe") {
@@ -883,15 +895,12 @@ impl Core {
         }
         if kind == CLOSE {
             if let Some(stream) = shared.streams.remove(&channel) {
-                stream.typing.lost();
+                stream.typing.lost(stream.turn);
                 // The number can be another terminal's later.
                 stream.channel.store(CLOSED, Ordering::Release);
                 let _ = stream.items.send(item);
             }
         } else if let Some(stream) = shared.streams.get(&channel) {
-            if kind == REATTACHED {
-                stream.typing.lost();
-            }
             let _ = stream.items.send(item);
         }
     }
@@ -921,6 +930,9 @@ impl Core {
                 .channel
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |now| (now != CLOSED).then_some(channel));
             if opened.is_ok() {
+                if let Some(answer) = reply.as_ref().ok().filter(|_| stream.again) {
+                    let _ = stream.items.send(Item::Reopened(answer.clone()));
+                }
                 shared.streams.insert(channel, stream);
             } else {
                 unneeded = Some(AtomicU32::new(channel));
@@ -955,9 +967,9 @@ impl Core {
             let _ = waiting.reply.send(Err(lost()));
         }
         let homeless = std::mem::take(&mut shared.homeless);
-        let open: Vec<_> = shared.streams.drain().map(|(_, stream)| stream).collect();
-        for stream in &open {
-            stream.typing.lost();
+        let mut open: Vec<_> = shared.streams.drain().map(|(_, stream)| stream).collect();
+        for stream in &mut open {
+            stream.turn = stream.typing.lost(stream.turn);
             // Its channel can be another terminal's on the next connection.
             let _ = stream
                 .channel
@@ -980,41 +992,29 @@ impl Core {
                 .as_object_mut()
                 .map(|params| params.remove("resumed"));
         }
-        // The start of the new stream waits in the same queue, behind the notice.
-        let (items, received) = mpsc::channel();
-        let answer = self
-            .send_call(
-                &open.method,
-                params,
-                Some(Open {
-                    items,
-                    ..open.clone()
-                }),
-            )
-            .and_then(|(_, answer)| {
-                answer
-                    .recv_timeout(CALL_TIMEOUT)
-                    .unwrap_or_else(|_| Err(lost()))
-            });
+        let terminal = params["terminal"].clone();
+        let again = Open {
+            again: true,
+            ..open.clone()
+        };
+        let sent = {
+            // The viewer can have the new start already, and must not see the old record then.
+            let mut record = lock(&open.record);
+            let sent = self.send_call(&open.method, params, Some(again));
+            if sent.is_ok() {
+                *record = Record::ask(self, &terminal);
+            }
+            sent
+        };
+        let answer = sent.and_then(|(_, answer)| {
+            answer
+                .recv_timeout(CALL_TIMEOUT)
+                .unwrap_or_else(|_| Err(lost()))
+        });
         match answer {
             Ok(answer) => {
-                let stream = Stream {
-                    core: self.clone(),
-                    channel: open.channel.clone(),
-                    params: open.params.clone(),
-                    typing: open.typing.clone(),
-                    record: Record::default(),
-                };
-                stream.go_on_typing(answer["input_received"].as_u64());
-                let _ = open.items.send(Item::Reopened(answer));
-                let queue = open.items.clone();
-                std::thread::spawn(move || {
-                    for item in received {
-                        if queue.send(item).is_err() {
-                            return;
-                        }
-                    }
-                });
+                let received = answer["input_received"].as_u64();
+                self.stream_of(open).go_on_typing(open.turn, received);
             }
             Err(error) => self.not_open(open, &error),
         }
@@ -1161,16 +1161,18 @@ fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) 
                 if let Some((length, rest)) = snapshot.split_first_chunk::<4>() {
                     if rest.len() >= u32::from_le_bytes(*length) as usize {
                         let whole = &rest[..u32::from_le_bytes(*length) as usize];
-                        viewer.snapshot(whole, &|| stream.record.hear());
+                        viewer.snapshot(whole, &|| stream.record().hear());
                         snapshot.clear();
                     }
                 }
             }
             Item::Size(cols, rows, leads) => viewer.size(cols, rows, leads),
-            Item::Reattached(told, received) => {
+            Item::Reattached(told, received, turn) => {
                 // Core takes nothing until it hears this.
                 let _ = stream.write(REATTACHED, &told);
-                stream.go_on_typing(received);
+                let terminal = lock(&stream.params)["terminal"].clone();
+                *lock(&stream.record) = Record::ask(&stream.core, &terminal);
+                stream.go_on_typing(turn, received);
             }
             Item::Close(reason) => {
                 viewer.closed(reason);
@@ -1187,10 +1189,14 @@ pub(crate) struct Stream {
     channel: Arc<AtomicU32>,
     params: Arc<Mutex<Value>>,
     typing: Arc<Typing>,
-    record: Record,
+    record: LastRecord,
 }
 
 impl Stream {
+    fn record(&self) -> Record {
+        lock(&self.record).clone()
+    }
+
     fn write(&self, kind: u8, payload: &[u8]) -> Result<(), CoreError> {
         self.core.write(Way::Stream(&self.channel), kind, payload)
     }
@@ -1206,21 +1212,22 @@ impl Stream {
     }
 
     /// The stream is open: what waited goes in, if the same program still runs.
-    fn go_on_typing(&self, received: Option<u64>) {
+    fn go_on_typing(&self, turn: u64, received: Option<u64>) {
         let terminal = lock(&self.params)["terminal"].clone();
         if terminal.is_null() {
             return;
         }
         let terminal = json!({"terminal": terminal});
-        let now = || Program::of(&self.core.call("terminal.get", terminal.clone()).ok()?);
-        self.typing
-            .attached(received, now, |bytes| self.types(bytes));
+        let now = || match self.core.call("terminal.get", terminal) {
+            Ok(record) => Ok(Program::of(&record)),
+            Err(error) if error.kind == "lost" => Err(Lost),
+            Err(_) => Ok(None),
+        };
         // Heard only when somebody needs it, so that nobody waits for it now.
-        if !self.record.is_asked() {
-            self.record.ask(&self.core, &terminal["terminal"]);
-        }
-        let record = self.record.clone();
-        self.typing.is_for(move || Program::of(&record.hear()?));
+        let record = self.record();
+        let later = move || Program::of(&record.hear()?);
+        self.typing
+            .attached(turn, received, now, later, |bytes| self.types(bytes));
     }
 
     fn types(&self, bytes: &[u8]) -> bool {
@@ -1365,14 +1372,11 @@ mod tests {
             params: Arc::default(),
             channel: Arc::new(AtomicU32::new(channel)),
             typing: Arc::default(),
+            turn: 1,
+            record: Arc::default(),
+            again: false,
         };
-        let stream = Stream {
-            core: core.clone(),
-            channel: open.channel.clone(),
-            params: open.params.clone(),
-            typing: open.typing.clone(),
-            record: Record::default(),
-        };
+        let stream = core.stream_of(&open);
         lock(&core.shared).streams.insert(channel, open);
         stream
     }
@@ -1394,7 +1398,7 @@ mod tests {
         let stream = stream_on(&core, 5);
         let whole = [&4_u32.to_le_bytes()[..], b"seen"].concat();
         for (between, seen) in [
-            (Item::Reattached(vec![0; 12], Some(0)), true),
+            (Item::Reattached(vec![0; 12], Some(0), 1), true),
             (Item::Data(b"new".to_vec()), false),
         ] {
             let (items, received) = mpsc::channel();
@@ -1410,6 +1414,42 @@ mod tests {
             let (tell, pictures) = mpsc::channel();
             view(received, Box::new(Pictures(tell)), &stream);
             assert_eq!(pictures.try_iter().collect::<Vec<_>>().contains(&b"seen".to_vec()), seen);
+        }
+    }
+
+    /// The connection breaks again and again. The viewer keeps its one queue, and what it asks
+    /// about the terminal comes from the connection of now.
+    #[cfg(unix)]
+    #[test]
+    fn a_stream_that_is_opened_again_keeps_its_queue_and_gets_the_new_record() {
+        let core = greeting_core();
+        let stream = stream_on(&core, 5);
+        *lock(&stream.params) = json!({"terminal": "t1"});
+        let (items, received) = mpsc::channel();
+        lock(&core.shared).streams.get_mut(&5).unwrap().items = items;
+        for round in 1..=3 {
+            let open = core.lose().remove(0);
+            lock(&core.shared).lost = false;
+            let id = core.next_id.load(Ordering::Relaxed);
+            std::thread::scope(|scope| {
+                scope.spawn(|| core.reopen(&open));
+                // The second call asks for the record.
+                while core.next_id.load(Ordering::Relaxed) < id + 2 {
+                    std::thread::yield_now();
+                }
+                while lock(&core.shared).waiting.len() < 2 {
+                    std::thread::yield_now();
+                }
+                core.answer(json!({"id": id, "result": {"channel": 5, "input_received": 0}}));
+                core.receive(5, DATA, vec![round]);
+                core.answer(json!({"id": id + 1, "result": {"title": round}}));
+            });
+            // Without a thread that passes them on, both are here now.
+            let first = received.try_recv();
+            assert!(matches!(first, Ok(Item::Reopened(_))), "round {round}");
+            let second = received.try_recv();
+            assert!(matches!(second, Ok(Item::Data(data)) if data == [round]));
+            assert_eq!(stream.record().hear().unwrap()["title"], round);
         }
     }
 

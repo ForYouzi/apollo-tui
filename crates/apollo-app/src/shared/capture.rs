@@ -111,7 +111,7 @@ fn end_starts_in(closed: &HashSet<String>, last: &Layout, next: &mut Layout) {
     for pending in next.pending.values_mut() {
         pending.closed |= match &pending.to {
             Some(Spot::NewTab { workspace, .. }) => closed.contains(workspace),
-            Some(Spot::Beside { pane, .. } | Spot::Again { pane }) => panes.contains(pane.as_str()),
+            Some(Spot::Beside { pane, .. } | Spot::Again { pane }) => panes.contains(last.resolve(pane)),
             Some(Spot::NewWorkspace { .. }) | None => false,
         };
     }

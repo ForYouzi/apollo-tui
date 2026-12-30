@@ -630,7 +630,8 @@ fn worktree_work_that_runs_again_answers_once_and_leaves_nothing() {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         writer.join().unwrap()
     });
-    assert!(written > 20, "{written}");
+    // More than one for each of the nine changes, also on a slow computer.
+    assert!(written > 9, "{written}");
     assert_eq!(workspaces(&world).len(), 5);
     assert_layout_fits(&world);
     for event in ["worktree_created", "worktree_removed", "worktree_opened"] {

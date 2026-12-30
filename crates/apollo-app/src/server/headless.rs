@@ -25,8 +25,6 @@ use interprocess::local_socket::ListenerNonblockingMode;
 use ratatui::layout::Rect;
 use tokio::sync::mpsc;
 
-use bytes::Bytes;
-
 use crate::api;
 use crate::app;
 use crate::config;
@@ -63,6 +61,7 @@ use crate::server::terminal_attach::paste_payload_for_runtime;
 mod bootstrap;
 mod client_views;
 mod endpoint_requests;
+mod files;
 mod lifecycle;
 mod native_graphics;
 mod notifications;
@@ -225,6 +224,9 @@ pub struct HeadlessServer {
     server_event_rx: mpsc::Receiver<ServerEvent>,
     /// Sender for server events (cloned for each client thread).
     server_event_tx: mpsc::Sender<ServerEvent>,
+    /// Files on their way to the machine of a terminal.
+    copies: Vec<files::Copy>,
+    last_copy: u64,
 }
 
 #[cfg(windows)]
@@ -350,6 +352,8 @@ impl HeadlessServer {
             should_quit,
             server_event_rx,
             server_event_tx,
+            copies: Vec::new(),
+            last_copy: 0,
         })
     }
 
@@ -1055,7 +1059,9 @@ impl HeadlessServer {
                 _ => None,
             },
             protocol::ClientClipboardImageTarget::Pane(pane_id) => {
-                if self.app.state.popup_pane.is_some() || !client.is_active_shell_client() {
+                let behind_popup = self.app.state.popup_pane.is_some()
+                    && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
+                if behind_popup || !client.is_active_shell_client() {
                     return None;
                 }
                 let (workspace_index, pane_id) = self.app.parse_pane_id(pane_id)?;
@@ -1074,108 +1080,22 @@ impl HeadlessServer {
         }
     }
 
-    fn paste_client_clipboard_image_path(
-        &mut self,
-        client_id: u64,
-        target: protocol::ClientClipboardImageTarget,
-        path: String,
-    ) -> bool {
-        match target {
-            protocol::ClientClipboardImageTarget::DirectTerminal => {
-                let Some(ClientConnection {
-                    mode: ClientConnectionMode::TerminalAttach { terminal_id },
-                    ..
-                }) = self.clients.get(&client_id)
-                else {
-                    return false;
-                };
-                if let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) {
-                    let payload = paste_payload_for_runtime(runtime, &path);
-                    if let Err(err) = runtime.try_send_bytes(Bytes::from(payload)) {
-                        tracing::error!(
-                            "an image did not reach the pane: {}",
-                            crate::logging::known(&err)
-                        );
-                    }
-                }
-                true
+    fn reject_paste(&mut self, client_id: u64, detail: String) {
+        let message = if matches!(
+            self.clients.get(&client_id).map(|client| &client.mode),
+            Some(ClientConnectionMode::ClientShell)
+        ) {
+            ServerMessage::ClientShellError {
+                message: format!("Paste rejected: {detail}"),
             }
-            protocol::ClientClipboardImageTarget::Pane(pane_id) => {
-                if !self
-                    .clients
-                    .get(&client_id)
-                    .is_some_and(ClientConnection::is_active_shell_client)
-                {
-                    return false;
-                }
-                let Some((workspace_index, runtime_pane_id)) = self.app.parse_pane_id(&pane_id)
-                else {
-                    return false;
-                };
-                let popup_blocks_input = self.app.state.popup_pane.is_some()
-                    && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
-                if popup_blocks_input
-                    || !self.shell_client_views_pane(client_id, workspace_index, runtime_pane_id)
-                {
-                    return false;
-                }
-                let foreground_changed = self.promote_client_to_foreground(client_id);
-                let geometry_changed = self.claim_shell_tab_geometry(client_id, false);
-                let Some(runtime) = self.app.state.runtime_for_pane_in_workspace(
-                    &self.app.terminal_runtimes,
-                    workspace_index,
-                    runtime_pane_id,
-                ) else {
-                    return foreground_changed | geometry_changed;
-                };
-                if apply_client_pane_input_events(
-                    runtime,
-                    &[protocol::ClientPaneInputEvent::Paste(path)],
-                )
-                .is_err()
-                {
-                    tracing::error!("an image did not reach the pane");
-                }
-                true
+        } else {
+            ServerMessage::Notify {
+                kind: protocol::NotifyKind::Toast,
+                message: "Paste rejected".to_owned(),
+                body: Some(detail),
             }
-            protocol::ClientClipboardImageTarget::Popup(terminal_id) => {
-                if !self
-                    .clients
-                    .get(&client_id)
-                    .is_some_and(ClientConnection::is_active_shell_client)
-                {
-                    return false;
-                }
-                let Some(popup_terminal_id) = self
-                    .app
-                    .state
-                    .popup_pane
-                    .as_ref()
-                    .map(|popup| popup.terminal_id.clone())
-                else {
-                    return false;
-                };
-                if popup_terminal_id.as_str() != terminal_id
-                    || self.popup_owner_tab_id != self.shell_tab_id_for_client(client_id)
-                {
-                    return false;
-                }
-                let foreground_changed = self.promote_client_to_foreground(client_id);
-                let geometry_changed = self.claim_shell_tab_geometry(client_id, false);
-                let Some(runtime) = self.app.terminal_runtimes.get(&popup_terminal_id) else {
-                    return foreground_changed | geometry_changed;
-                };
-                if apply_client_popup_input_events(
-                    runtime,
-                    &[protocol::ClientPaneInputEvent::Paste(path)],
-                )
-                .is_err()
-                {
-                    tracing::error!("an image did not reach the pane");
-                }
-                true
-            }
-        }
+        };
+        self.send_to_client(client_id, message);
     }
 
     fn resolve_terminal_session_target(
@@ -1776,6 +1696,10 @@ impl HeadlessServer {
 
     /// Handles a server event. Returns true if the event requires a re-render.
     fn handle_server_event(&mut self, ev: ServerEvent) -> bool {
+        let Some(ev) = self.wait_for_files(ev) else {
+            return false;
+        };
+
         match ev {
             ServerEvent::ClientConnected {
                 client_id,
@@ -1993,21 +1917,7 @@ impl HeadlessServer {
             } => {
                 let detail =
                     format!("Input message is {size} bytes; Apollo's limit is {max} bytes");
-                let message = if matches!(
-                    self.clients.get(&client_id).map(|client| &client.mode),
-                    Some(ClientConnectionMode::ClientShell)
-                ) {
-                    ServerMessage::ClientShellError {
-                        message: format!("Paste rejected: {detail}"),
-                    }
-                } else {
-                    ServerMessage::Notify {
-                        kind: protocol::NotifyKind::Toast,
-                        message: "Paste rejected".to_owned(),
-                        body: Some(detail),
-                    }
-                };
-                self.send_to_client(client_id, message);
+                self.reject_paste(client_id, detail);
                 false
             }
             ServerEvent::ClientClipboardImage {
@@ -2015,22 +1925,14 @@ impl HeadlessServer {
                 target,
                 extension,
                 data,
-            } => {
-                let Some(terminal_id) = self.clipboard_image_terminal(client_id, &target) else {
-                    return false;
-                };
-                let Some(core) = crate::core::active() else {
-                    return false;
-                };
-                let name = format!("clipboard.{extension}");
-                match crate::core::put(core, &terminal_id, &name, &data) {
-                    Ok(path) => self.paste_client_clipboard_image_path(client_id, target, path),
-                    Err(err) => {
-                        tracing::error!("an image was not kept: {}", crate::logging::known(&err));
-                        true
-                    }
-                }
-            }
+            } => self.paste_picture(client_id, target, &extension, data),
+            ServerEvent::ClientDroppedFiles {
+                client_id,
+                target,
+                text,
+            } => self.drop_files(client_id, target, text),
+            ServerEvent::ClientFilesCopied { id, copied } => self.finish_files(id, copied),
+            ServerEvent::ClientFilesLate { id } => self.give_up_files(id),
             ServerEvent::ClientResize {
                 client_id,
                 cols,
@@ -2858,6 +2760,11 @@ impl HeadlessServer {
             return changed;
         }
         let alt_screen_read_spec = self.alt_screen_read_spec(&msg.request);
+        if let api::schema::Method::PanePathAt(params) = msg.request.method {
+            self.app
+                .handle_pane_path_at(msg.request.id, &params, msg.respond_to);
+            return changed;
+        }
         if matches!(
             &msg.request.method,
             api::schema::Method::AgentPrompt(_)

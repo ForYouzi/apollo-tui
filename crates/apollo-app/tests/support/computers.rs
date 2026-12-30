@@ -242,6 +242,11 @@ impl World {
     }
 
     pub fn window(&self, args: &[&str]) -> Window {
+        self.window_of("apollo", args)
+    }
+
+    /// The same, started by a program in `here/bin`.
+    pub fn window_of(&self, program: &str, args: &[&str]) -> Window {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: 30,
@@ -249,7 +254,7 @@ impl World {
                 ..PtySize::default()
             })
             .unwrap();
-        let mut command = CommandBuilder::new(self.path("here/bin/apollo"));
+        let mut command = CommandBuilder::new(self.path("here/bin").join(program));
         command.args(args);
         command.env_clear();
         for (name, value) in self.environment("here") {

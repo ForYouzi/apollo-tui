@@ -133,6 +133,17 @@ impl App {
         Ok(())
     }
 
+    /// Whether this document says who controls the terminal that this process holds.
+    pub(crate) fn is_about_held_terminal(&self, name: &str) -> bool {
+        self.held.as_ref().is_some_and(|held| document(&held.terminal) == name)
+    }
+
+    /// Whether something here looks at this lease when it changed.
+    pub(super) fn reads_lease(&self, name: &str) -> bool {
+        self.is_about_held_terminal(name)
+            || self.terminals_in_front().iter().any(|id| document(id) == name)
+    }
+
     /// Whether another process shows this terminal alone.
     pub(super) fn is_held_elsewhere(&self, terminal: &TerminalId) -> bool {
         let name = document(terminal);

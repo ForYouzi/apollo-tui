@@ -8,6 +8,16 @@ const FOLLOW: Duration = Duration::from_secs(2);
 
 impl HeadlessServer {
     pub(super) fn handle_core_news(&mut self, news: CoreNews) -> bool {
+        let mut changed = false;
+        let mut next = self.app.take_core_news(news);
+        while let Some(news) = next {
+            changed |= self.act_on_core_news(news);
+            next = self.app.next_core_news();
+        }
+        changed
+    }
+
+    fn act_on_core_news(&mut self, news: CoreNews) -> bool {
         match news {
             CoreNews::Ask(message) => self
                 .app
@@ -32,7 +42,8 @@ impl HeadlessServer {
                 self.app.hear_settings(returns);
                 false
             }
-            CoreNews::Reply(_)
+            CoreNews::Came
+            | CoreNews::Reply(_)
             | CoreNews::Event(_)
             | CoreNews::Gone(_)
             | CoreNews::Silent(_)
@@ -49,7 +60,8 @@ impl HeadlessServer {
             | CoreNews::Terminal(..)
             | CoreNews::Terminals(_)
             | CoreNews::Processes(..) => {
-                let told = matches!(news, CoreNews::Document(_));
+                let told = matches!(&news, CoreNews::Document(name)
+                    if self.app.is_about_held_terminal(name));
                 self.sync_foreground_client_state();
                 let view = self.app.state.agent_view_override.clone();
                 self.app.handle_core_news(news);
@@ -60,7 +72,7 @@ impl HeadlessServer {
                 self.tell_agent_updates() || another_view
             }
             CoreNews::Reconnected if self.away.take().is_some() => {
-                self.handle_core_news(news);
+                self.act_on_core_news(news);
                 true
             }
             CoreNews::Layout(_)
@@ -113,7 +125,7 @@ impl HeadlessServer {
         let method = message.request.method.clone();
         let changed = self.answer_public_request(message);
         self.app.tell_focused(&method);
-        self.answer_when_shown(answer, respond_to, ends);
+        self.answer_when_shown(answer, respond_to, ends, asks_for_focus(&method));
         changed
     }
 
@@ -138,7 +150,8 @@ impl HeadlessServer {
         let changed = self
             .app
             .handle_internal_event_with_render_impact(event.take()?);
-        self.answer_when_shown(answer, respond_to, ends);
+        // Also from a removed worktree: only this command knows its repository.
+        self.answer_when_shown(answer, respond_to, ends, true);
         Some(changed)
     }
 
@@ -148,6 +161,7 @@ impl HeadlessServer {
         answer: std::sync::mpsc::Receiver<String>,
         respond_to: std::sync::mpsc::Sender<String>,
         ends: bool,
+        focus: bool,
     ) {
         // Where the focus falls when something ends is not told.
         if ends {
@@ -157,7 +171,7 @@ impl HeadlessServer {
         }
         self.app.sync_core();
         let (there, followed) = std::sync::mpsc::channel();
-        let follows = self.app.follow_in_window(there);
+        let follows = self.app.follow_in_window(focus, there);
         let waiting = crate::thread_spawn::spawn_named("apollo-command-answer", move || {
             let Ok(answer) = answer.recv() else {
                 return;
@@ -174,4 +188,9 @@ impl HeadlessServer {
             );
         }
     }
+}
+
+/// Whether a request says itself that it goes to what it makes or moves.
+fn asks_for_focus(method: &api::schema::Method) -> bool {
+    serde_json::to_value(method).is_ok_and(|request| request["params"]["focus"] == true)
 }

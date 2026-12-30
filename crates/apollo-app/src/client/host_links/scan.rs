@@ -50,6 +50,8 @@ const GIT_STATUS_PREFIXES: [&str; 13] = [
 ];
 /// Most chars in one candidate; longer text is never a file name.
 const MAX_CANDIDATE_CHARS: usize = 255;
+/// No system has longer paths.
+const MAX_PATH_CHARS: usize = 4096;
 const MAX_EXTENSION_CHARS: usize = 10;
 
 pub(crate) fn scan_row(row: &str, mode: LinkDetectConfig) -> Vec<LinkSpan> {
@@ -98,6 +100,30 @@ pub(crate) fn never_stat(path: &str, windows: bool) -> bool {
                 && upper.as_bytes()[3].is_ascii_digit()
                 && upper.as_bytes()[3] != b'0')
         })
+}
+
+/// The path that the clicked part of a word may name, as bytes: without quotes, brackets,
+/// punctuation and `:line`. A word has no spaces, but it can go over many rows.
+pub(crate) fn path_in_word(
+    word: &str,
+    clicked_byte: usize,
+    windows: bool,
+) -> Option<std::ops::Range<usize>> {
+    if word.contains("://") {
+        return None;
+    }
+    let chars: Vec<char> = word.chars().collect();
+    let clicked = word.get(..clicked_byte)?.chars().count();
+    let (start, end) = tokens(&chars)
+        .into_iter()
+        .map(|(start, end)| strip_token(&chars, start, end))
+        .find(|(start, end)| (*start..*end).contains(&clicked))?;
+    let name = text(&chars, start, end);
+    if end - start > MAX_PATH_CHARS || never_stat(&name, windows) {
+        return None;
+    }
+    let first = text(&chars, 0, start).len();
+    Some(first..first + name.len())
 }
 
 fn text(chars: &[char], start: usize, end: usize) -> String {
@@ -638,6 +664,32 @@ fn version_like(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_gives_the_path_that_was_clicked() {
+        for (word, path) in [
+            ("/srv/api/main.rs:12:4", "/srv/api/main.rs"),
+            ("(src/main.rs),", "src/main.rs"),
+            ("\"~/notes\"", "~/notes"),
+            ("target", "target"),
+            ("\u{2502}h\u{e4}user/plan.txt\u{2502}", "h\u{e4}user/plan.txt"),
+        ] {
+            let at = word.find(path).unwrap();
+            let last = at + path.char_indices().last().unwrap().0;
+            for clicked in [at, last] {
+                assert_eq!(
+                    path_in_word(word, clicked, false),
+                    Some(at..at + path.len()),
+                    "{word}"
+                );
+            }
+        }
+        for word in ["https://example.org/a", "file:///etc", "//server/share", "..."] {
+            assert_eq!(path_in_word(word, 0, false), None, "{word}");
+        }
+        assert_eq!(path_in_word("NUL.txt", 0, true), None);
+        assert_eq!(path_in_word("a.rs:12", 5, false), None, "on the number");
+    }
     use crate::config::LinkDetectConfig;
 
     fn spans_on(row: &str, windows: bool) -> Vec<LinkSpan> {

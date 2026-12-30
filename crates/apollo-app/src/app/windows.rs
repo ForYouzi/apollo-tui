@@ -31,6 +31,11 @@ const REPLY_PART: usize = 8 * 1024;
 /// How long a command waits for a window.
 const PATIENCE: Duration = Duration::from_secs(2);
 
+/// How long the other windows may need after this one until they are back too. The app waits as long.
+const ALL_BACK: Duration = Duration::from_secs(2);
+/// When this window counts as back although core never told that its document is there.
+const BACK_AT_LAST: Duration = Duration::from_secs(10);
+
 /// What a window tells the other processes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct OpenWindow {
@@ -95,10 +100,16 @@ pub(super) struct Windows {
     /// document.
     written: std::collections::VecDeque<crate::core::Asked>,
     renew_at: Option<Instant>,
+    /// The connection to core on which this window called a person last.
+    connection: u64,
+    /// While this window comes back to core: until when it is no more than that.
+    back_at: Option<Instant>,
     used: bool,
     used_at: Option<Instant>,
     /// The window that a command found open.
     asks: Option<String>,
+    /// What was in front when a command began.
+    front: Option<Front>,
     saved: Saved,
     /// The panes that only that window has.
     asks_about: Vec<String>,
@@ -110,6 +121,22 @@ pub(super) struct Windows {
     /// Whether this process hears of every change of those.
     follows: bool,
     next_id: u64,
+}
+
+impl Windows {
+    pub(super) fn new(connection: u64) -> Self {
+        Self {
+            connection,
+            ..Self::default()
+        }
+    }
+}
+
+/// The tab and the pane where the focus is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Front {
+    tab: String,
+    pane: String,
 }
 
 struct Waiting {
@@ -139,6 +166,7 @@ fn needs_window(method: &Method) -> bool {
             | "pane.edit_scrollback"
             | "pane.link.activate"
             | "pane.link.resolve"
+            | "pane.path.at"
             | "popup.close"
             | "plugin.pane.open"
             | "plugin.pane.focus"
@@ -257,10 +285,27 @@ impl App {
         restore_view(&mut self.state, &place);
         let place = self.go_somewhere(place);
         self.accept_current_focus_without_events();
+        let front = self.front();
+        // The layout can have a tab that the place of the window doesn't know yet. That is nothing
+        // that a command did.
+        let place = match crate::engine::role() {
+            Some(Role::Command) => view(&self.state),
+            _ => place,
+        };
         if let Some(windows) = self.windows() {
             windows.asks = asks;
+            windows.front = front;
             windows.told.view = place;
         }
+    }
+
+    fn front(&self) -> Option<Front> {
+        let at = self.state.active?;
+        let workspace = self.state.workspaces.get(at)?;
+        Some(Front {
+            tab: self.public_tab_id(at, workspace.active_tab)?,
+            pane: self.public_pane_id(at, workspace.focused_pane_id()?)?,
+        })
     }
 
     /// When the workspace of a place is gone, or a window was killed before it told where it was:
@@ -301,7 +346,7 @@ impl App {
     fn open_windows(&self) -> Vec<(String, OpenWindow)> {
         let known = self.windows_seen().filter(|windows| windows.follows);
         let Some(windows) = known else {
-            return self.ask_for_windows();
+            return self.ask_for_windows().0;
         };
         let own = self.window_document().map(|name| (name, &windows.told));
         let others = windows.others.iter().map(|(name, window)| (name.clone(), window));
@@ -312,22 +357,24 @@ impl App {
             .collect()
     }
 
-    fn ask_for_windows(&self) -> Vec<(String, OpenWindow)> {
+    /// Asks core for them, and for the version of the document about this window.
+    fn ask_for_windows(&self) -> (Vec<(String, OpenWindow)>, u64) {
         let Some(core) = self.core() else {
-            return Vec::new();
+            return (Vec::new(), 0);
         };
         let names = core
             .call("doc.list", json!({"prefix": WINDOW}))
             .unwrap_or_default();
-        names["docs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|doc| {
-                let name = doc["name"].as_str()?;
-                Some((name.to_owned(), self.open_window(name)?))
-            })
-            .collect()
+        let docs = || names["docs"].as_array().into_iter().flatten();
+        let open = docs().filter_map(|doc| {
+            let name = doc["name"].as_str()?;
+            Some((name.to_owned(), self.open_window(name)?))
+        });
+        let own = self.window_document();
+        let version = docs()
+            .find(|doc| doc["name"].as_str() == own.as_deref())
+            .and_then(|doc| doc["version"].as_u64());
+        (open.collect(), version.unwrap_or(0))
     }
 
     fn open_window(&self, name: &str) -> Option<OpenWindow> {
@@ -339,8 +386,12 @@ impl App {
     /// Looks for the other open windows.
     pub(super) fn find_other_windows(&mut self) {
         let own = self.window_document();
-        let others = self.ask_for_windows();
+        let (others, version) = self.ask_for_windows();
         if let Some(windows) = self.windows() {
+            if windows.written.is_empty() {
+                // It outlives a lost line.
+                windows.version = version;
+            }
             windows.follows = crate::engine::has_window();
             windows.others = others
                 .into_iter()
@@ -351,10 +402,34 @@ impl App {
     }
 
     /// Another window told something, or closed. Nothing on this screen waits for what it says.
-    pub(super) fn ask_about_window(&self, name: String) {
+    pub(super) fn ask_about_window(&mut self, name: String) {
         if self.window_document().as_ref() != Some(&name) {
-            self.read_later(name.clone(), |doc| CoreNews::Window(name, doc));
+            return self.read_later(name.clone(), |doc| CoreNews::Window(name, doc));
         }
+        // Its own is there again.
+        if let Some(at) = self.windows().and_then(|windows| windows.back_at.as_mut()) {
+            *at = (*at).min(Instant::now() + ALL_BACK);
+        }
+    }
+
+    /// Whether this window has its core back only now. The other ones lost it too, and until they
+    /// tell about themselves again nobody knows which one calls the person.
+    pub(super) fn is_coming_back(&mut self) -> bool {
+        let connection = self.core().map(|core| core.connection());
+        let (Some(windows), Some(connection)) = (self.windows(), connection) else {
+            return false;
+        };
+        let now = Instant::now();
+        // The news of a new connection come in any order.
+        if std::mem::replace(&mut windows.connection, connection) != connection {
+            windows.back_at = Some(now + BACK_AT_LAST);
+        }
+        windows.back_at = windows.back_at.filter(|at| now < *at);
+        windows.back_at.is_some()
+    }
+
+    pub(super) fn back_deadline(&self) -> Option<Instant> {
+        self.windows_seen()?.back_at
     }
 
     /// Reads a document while the main loop goes on, and tells what core has.
@@ -756,26 +831,35 @@ impl App {
         );
     }
 
-    /// The pane that this command put in front, if a window has to go there too.
-    pub(crate) fn follow_in_window(&mut self, respond_to: std::sync::mpsc::Sender<String>) -> bool {
+    /// The pane that this command put in front, if a window has to go there too. `focus` says that
+    /// the command chose that place, and it isn't only what was left.
+    pub(crate) fn follow_in_window(
+        &mut self,
+        focus: bool,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) -> bool {
         let new = view(&self.state);
-        let focused = self.state.active.and_then(|at| {
-            let pane = self.state.workspaces.get(at)?.focused_pane_id()?;
-            self.public_pane_id(at, pane)
-        });
-        let (Some(pane_id), Some(windows)) = (focused, self.windows()) else {
+        let front = self.front();
+        let (Some(front), Some(windows)) = (front, self.windows()) else {
             return false;
         };
         if new == windows.told.view {
             return false;
         }
-        let before = std::mem::replace(&mut windows.told.view, new.clone());
+        windows.told.view = new.clone();
         let Some(window) = windows.asks.clone() else {
             save_view(&new);
             return false;
         };
-        // Only the place in front counts: the window has its own place in every other tab.
-        if place_in_front(&before) == place_in_front(&new) && before.panes == new.panes {
+        // Only what is in front counts: the window has its own place in every other tab, and a
+        // person can have gone somewhere else since this command began.
+        let pane_id = front.pane.clone();
+        let last = windows.front.replace(front);
+        if last == windows.front {
+            return false;
+        }
+        // When what was in front is gone, the window finds its next place itself.
+        if !focus && last.is_some_and(|last| !has_pane(&self.state, &last.pane)) {
             return false;
         }
         self.ask(
@@ -876,10 +960,6 @@ impl App {
             respond_to,
         })
     }
-}
-
-fn place_in_front(view: &View) -> (&Option<String>, &[String]) {
-    (&view.workspace, &view.tabs)
 }
 
 /// Some requests answer late by themselves.

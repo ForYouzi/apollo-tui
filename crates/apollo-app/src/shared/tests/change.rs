@@ -379,13 +379,15 @@ fn what_starts_in_a_closed_tab_ends_as_soon_as_it_runs() {
             before: false,
         };
         layout.pending.insert("op-in".into(), pending(beside(&space.tabs[1].root)));
+        layout.add_moved("w70:p1".into(), space.tabs[1].root.clone());
+        layout.pending.insert("op-moved".into(), pending(beside("w70:p1")));
         layout.pending.insert("op-out".into(), pending(beside(&layout.workspaces[0].tabs[0].root.clone())));
         fake.put(DOCUMENT, serde_json::to_value(&layout).unwrap());
         a.refresh();
         let id = if by == "tab_id" { &space.tabs[1].id } else { &workspace };
         a.call(method, json!({by: id}));
         let pending = fake.layout().pending;
-        assert!(pending["op-in"].closed, "{method}");
+        assert!(pending["op-in"].closed && pending["op-moved"].closed, "{method}");
         assert!(!pending["op-out"].closed, "{method}");
     }
 }

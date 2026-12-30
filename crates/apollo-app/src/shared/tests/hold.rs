@@ -58,6 +58,42 @@ fn a_held_pane_waits_for_its_next_program() {
     b.check();
 }
 
+/// Its place and its id are other ones, but it is the same pane.
+#[test]
+fn a_held_pane_that_moves_waits_there_for_its_next_program() {
+    for here in [true, false] {
+        let (fake, mut a, mut b, workspace) = two_with_a_split();
+        let pane = format!("{workspace}:p1");
+        let known = a.pane(&pane);
+        let hold = [pane.clone()];
+        a.change(|process| process.shared.hold(&hold, &owner())).unwrap();
+        b.refresh();
+        let to = json!({"pane_id": pane, "destination": {"type": "new_workspace"}});
+        if here { &mut a } else { &mut b }.call("pane.move", to);
+        a.refresh();
+        b.refresh();
+        let layout = fake.layout();
+        let moved = layout.resolve(&pane);
+        assert_ne!(moved, pane);
+        assert!(a.shared.is_held(moved) && b.shared.is_held(moved), "{here}");
+        assert_eq!(a.pane(moved), known);
+
+        let old = terminal_of(&fake, moved);
+        fake.terminals.lock().unwrap().remove(&old);
+        b.repair();
+        assert!(fake.layout().pane_ids().contains(moved), "{here}");
+
+        a.change(|process| {
+            let (at, pane) = process.app.parse_pane_id(moved).unwrap();
+            process.fill(at, pane, "again").unwrap();
+        })
+        .unwrap();
+        assert!(fake.alive().contains(&terminal_of(&fake, moved)));
+        assert!(fake.layout().pending.is_empty(), "{here}");
+        a.check();
+    }
+}
+
 #[test]
 fn a_held_pane_goes_when_it_is_closed_or_its_holder_died() {
     let (fake, mut a, mut b, workspace) = two_with_a_split();

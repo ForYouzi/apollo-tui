@@ -1,9 +1,8 @@
 //! Palette rows for what otherwise only a menu, a click or a command does. None has a key.
 use super::*;
 use crate::api::schema::{
-    AgentReattachParams, AgentStatus, AgentTarget, PaneInputSetParams,
-    PaneMoveDestination, PaneMoveParams, PaneRenameParams, PaneRightClickTarget, PaneSwapParams,
-    SplitDirection,
+    AgentReattachParams, AgentStatus, AgentTarget, PaneInputSetParams, PaneMoveDestination,
+    PaneMoveParams, PaneRenameParams, PaneRightClickTarget, PaneSwapParams, SplitDirection,
 };
 
 /// Other words for a row, which the search finds too.
@@ -27,7 +26,6 @@ pub(super) fn other_words(id: &str) -> &'static str {
         "agent_from_background" => "reattach attach get back",
         "stop_background_agent" => "end kill detached",
         "close_tab_keep_agents" => "background detach",
-        "start_agent" => "new run",
         "swap_pane" => "exchange",
         "zoom" => "full size maximize",
         "worktree_group" => "fold unfold",
@@ -52,7 +50,8 @@ pub(super) fn target_of(method: &Method) -> Option<&str> {
 
 fn name_of_detached(agent: &crate::api::schema::DetachedAgentInfo) -> &str {
     let name = agent.name.as_deref().or(agent.display_agent.as_deref());
-    name.or(agent.agent.as_deref()).unwrap_or(&agent.terminal_id)
+    name.or(agent.agent.as_deref())
+        .unwrap_or(&agent.terminal_id)
 }
 
 impl ClientShellState {
@@ -128,7 +127,9 @@ impl ClientShellState {
             .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
             .and_then(|endpoint| endpoint.facts.as_deref());
         // One that another agent started goes back under that one.
-        let kept = facts.zip(pane).and_then(|(facts, pane)| facts.kept.get(pane));
+        let kept = facts
+            .zip(pane)
+            .and_then(|(facts, pane)| facts.kept.get(pane));
         let away = kept.map_or_else(
             || "Send agent to background".to_owned(),
             |kept| format!("Send back to {}", kept.starter.name),

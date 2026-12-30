@@ -77,14 +77,14 @@ fn windows_told(world: &World) -> usize {
 /// Kills core. The programs run on in its holder, and the window starts core again.
 fn lose_core(world: &World) {
     let pid = || {
-        world.call("server.status", json!({}))["pid"]
-            .as_i64()
-            .unwrap()
+        let status = world.try_call("server.status", json!({})).ok()?;
+        status["pid"].as_i64()
     };
-    let old = pid();
+    let old = pid().unwrap();
     // SAFETY: core of this test only.
     unsafe { libc::kill(old as i32, libc::SIGKILL) };
-    wait_until("core is back", || pid() != old);
+    // One that ends takes a connection now and then, and doesn't answer.
+    wait_until("core is back", || pid().is_some_and(|new| new != old));
 }
 
 /// How often each program of a key started.

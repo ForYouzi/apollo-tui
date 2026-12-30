@@ -180,6 +180,7 @@ fn request(name: &str) -> Option<Way> {
         "agent.interrupt" => Line("interrupt_agent"),
         "agent.message" => TYPING,
         "agent.reattach" => Line("agent_from_background"),
+        "agent.rename" => Line("rename_agent"),
         "agent.stop" => Line("stop_background_agent"),
         "client_shell.surface.set" => INNER,
         "command.invoke" => Line("custom"),
@@ -194,6 +195,7 @@ fn request(name: &str) -> Option<Way> {
         "pane.input.set" => Line("pane_right_clicks"),
         "pane.link.activate" | "pane.link.resolve" => Line("copy_link"),
         "pane.move" => Line("move_pane_to_new_tab"),
+        "pane.path.at" => No("a path is chosen with the pointer"),
         "pane.rename" => Line("rename_pane"),
         "pane.resize" => Line("resize_pane_left"),
         "pane.scroll" => SCROLLING,
@@ -471,7 +473,7 @@ fn a_line_for_an_agent_asks_for_what_it_says() {
     let mut core = busy();
     core.agents
         .push(agent("pane_1", "claude", AgentStatus::Working, 1));
-    let mut shell = shell("", core.clone());
+    let mut shell = shell("", core);
     let target = |method: Method| match method {
         Method::AgentInterrupt(params) => format!("interrupt {}", params.target),
         Method::AgentDetach(params) => format!("detach {}", params.target),
@@ -489,10 +491,18 @@ fn a_line_for_an_agent_asks_for_what_it_says() {
     }
 
     // One that claude started, with a tab that a person gave it.
-    let starter = crate::protocol::endpoint::Starter { id: "pane_2".into(), name: "boss".into() };
-    let kept = crate::protocol::endpoint::KeptAgent { terminal: "t3".into(), starter };
+    let starter = crate::protocol::endpoint::Starter {
+        id: "pane_2".into(),
+        name: "boss".into(),
+    };
+    let kept = crate::protocol::endpoint::KeptAgent {
+        terminal: "t3".into(),
+        starter,
+    };
     let facts = shell.endpoints[0].facts.as_mut().unwrap();
-    std::sync::Arc::make_mut(facts).kept.insert("pane_1".into(), kept);
+    std::sync::Arc::make_mut(facts)
+        .kept
+        .insert("pane_1".into(), kept);
     assert_eq!(rows(&shell, "send back")[0].0, "Send back to boss");
 }
 
@@ -504,7 +514,10 @@ fn every_agent_without_a_pane_has_a_line_for_its_name() {
     core.agents.push(started);
     let rows = rows(&shell("", core), "rename agent ·");
     let names: Vec<_> = rows.iter().map(|(label, _)| label.as_str()).collect();
-    assert_eq!(names, ["Rename agent · tests", "Rename agent · night shift"]);
+    assert_eq!(
+        names,
+        ["Rename agent · tests", "Rename agent · night shift"]
+    );
 }
 
 #[test]

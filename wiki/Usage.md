@@ -133,7 +133,7 @@ Both views retain every identity line when height permits. Narrow rows reserve s
 
 ## Agent names
 
-Press `prefix+a` or run `Rename agent` from the palette to name the focused agent. To name a different agent without changing focus, open the tree with `prefix+w`, highlight the agent, and press `r`. Enter a name such as `Agent Hello`, or clear the field and save to restore the agent’s usual label. On rejection the editor keeps your text. Renaming an agent from the keyboard, palette, or sidebar menu requires a verified active Local connection on macOS or Linux. It is unavailable with `--remote`, on another machine, or on Windows.
+Press `prefix+a` or run `Rename agent` from the palette to name the focused agent. To name a different agent without changing focus, open the tree with `prefix+w`, highlight the agent, and press `r`. Enter a name such as `Agent Hello`, or clear the field and save to restore the agent’s usual label. On rejection the editor keeps your text. This works the same on another machine and on Windows. The machine of the agent must be on screen.
 
 Names are case-sensitive and keep spaces, punctuation and Unicode exactly as entered. Use one nonblank line of at most 1024 UTF-8 bytes. Control characters, line separators and pane IDs such as `w1:p2` are not names. Names must be unique among live explicitly named agents. Quote a name with spaces in the shell:
 
@@ -239,9 +239,11 @@ An agent is `done` when it finished work that nobody saw yet, in any window. It 
 
 When several windows are open, the one with the focus rings the bell, plays sounds, sends notifications and writes to the clipboard. When none has the focus, it is the one that was used last. Without a window nothing of that happens, and `apollo notification show` answers `no_foreground_client`, or `disabled` while notifications are off, which is the default.
 
+When the connection to core or a machine was lost and is back, a window waits 2 seconds before it tells you what agents did meanwhile. You hear it once, and only if the agent is still in that state and you are not looking at it.
+
 When the program of a new pane ends with an error within two seconds, the pane is gone at once. A notice then shows its exit code and its last lines.
 
-When `apollo agent start` fails, takes too long or ends in a question for you, the name is free again.
+`apollo agent start` types its command into a pane whose shell waits. If the shell marks its prompt (OSC 133) and something is typed there already, it refuses. When it fails, takes too long or ends in a question for you, the name is free again.
 
 ## Links
 
@@ -249,9 +251,11 @@ When `apollo agent start` fails, takes too long or ends in a question for you, t
 
 - `off`: no detected links;
 - `urls`: URLs;
-- `urls_and_paths` (the default): URLs, and file paths that exist on this machine.
+- `urls_and_paths` (the default): URLs, and file paths that exist on the machine of the pane.
 
-Remote endpoints link URLs only, and so do local panes labelled or titled like `ssh`, `mosh`, `et` or `sshpass`. Link detection does not use the sidebar's best-effort command summary, so an untitled ssh session inside a local pane can still link a printed path to a local file with the same name.
+On another machine, hold `Ctrl` over a path to see whether it is there: then it is underlined. `Ctrl`-click opens a new tab on that machine, in the folder or in the folder of the file. A path with spaces is not found.
+
+Local panes link URLs only when they are labelled or titled like `ssh`, `mosh`, `et` or `sshpass`. Link detection does not use the sidebar's best-effort command summary, so an untitled ssh session inside a local pane can still link a printed path to a local file with the same name.
 
 `host_hyperlinks` decides when links reach your terminal: `without_mouse_capture` sends them only while mouse capture is off; `always` (the default) sends them with mouse capture on too.
 

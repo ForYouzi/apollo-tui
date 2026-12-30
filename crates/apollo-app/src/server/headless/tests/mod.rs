@@ -1,4 +1,5 @@
 use super::*;
+use bytes::Bytes;
 use std::path::PathBuf;
 
 mod event_fairness;
@@ -188,6 +189,8 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         should_quit,
         server_event_rx,
         server_event_tx,
+        copies: Vec::new(),
+        last_copy: 0,
     }
 }
 
@@ -2926,23 +2929,51 @@ async fn client_shell_input_targets_runtime_without_server_shell_classification(
     );
     assert_eq!(server.foreground_client_id, Some(11));
     let pane_id = server.app.session_snapshot().focused_pane_id.unwrap();
-    assert!(server.paste_client_clipboard_image_path(
+    assert!(server.paste_behind_files(
         11,
-        crate::protocol::ClientClipboardImageTarget::Pane(pane_id.clone()),
+        &crate::protocol::ClientClipboardImageTarget::Pane(pane_id.clone()),
         "/tmp/client-image.png".into(),
     ));
     assert_eq!(
         input_rx.try_recv().expect("targeted clipboard image path"),
         Bytes::from_static(b"/tmp/client-image.png")
     );
-    assert!(!server.paste_client_clipboard_image_path(
+    // What is typed during a copy comes behind the paths. A copy that takes too long is given up.
+    for (given_up, first) in [(false, "/there/plan.txt"), (true, "echo ")] {
+        let target = crate::protocol::ClientClipboardImageTarget::Pane(pane_id.clone());
+        let id = server.expect_files(11, target);
+        for text in ["echo ", "done"] {
+            server.handle_server_event(ServerEvent::ClientShellPaneInput {
+                client_id: 11,
+                pane_id: pane_id.clone(),
+                events: vec![crate::protocol::ClientPaneInputEvent::TextCommit(
+                    text.into(),
+                )],
+            });
+        }
+        assert!(input_rx.try_recv().is_err(), "it waits");
+        if given_up {
+            server.handle_server_event(ServerEvent::ClientFilesLate { id });
+        }
+        let copied = crate::server::client_transport::FilesCopied {
+            text: "/there/plan.txt".into(),
+            names: vec!["plan.txt".into()],
+            failed: Vec::new(),
+        };
+        server.handle_server_event(ServerEvent::ClientFilesCopied { id, copied });
+        let typed: Vec<_> = std::iter::from_fn(|| input_rx.try_recv().ok()).collect();
+        assert_eq!(typed[0], first.as_bytes());
+        assert_eq!(typed.last().unwrap(), &Bytes::from_static(b"done"));
+        assert_eq!(typed.len(), if given_up { 2 } else { 3 });
+    }
+    assert!(!server.paste_behind_files(
         11,
-        crate::protocol::ClientClipboardImageTarget::DirectTerminal,
+        &crate::protocol::ClientClipboardImageTarget::DirectTerminal,
         "/tmp/wrong-target.png".into(),
     ));
-    assert!(!server.paste_client_clipboard_image_path(
+    assert!(!server.paste_behind_files(
         11,
-        crate::protocol::ClientClipboardImageTarget::Popup("missing-popup".into()),
+        &crate::protocol::ClientClipboardImageTarget::Popup("missing-popup".into()),
         "/tmp/wrong-target.png".into(),
     ));
     assert!(input_rx.try_recv().is_err());
@@ -3124,18 +3155,18 @@ async fn client_shell_streams_and_targets_popup_terminal_content() {
         popup_input.try_recv().expect("popup input"),
         Bytes::from_static(b"typed")
     );
-    assert!(server.paste_client_clipboard_image_path(
+    assert!(server.paste_behind_files(
         12,
-        crate::protocol::ClientClipboardImageTarget::Popup(popup_terminal_id.to_string()),
+        &crate::protocol::ClientClipboardImageTarget::Popup(popup_terminal_id.to_string()),
         "/tmp/popup-image.png".into(),
     ));
     assert_eq!(
         popup_input.try_recv().expect("popup clipboard image path"),
         Bytes::from_static(b"/tmp/popup-image.png")
     );
-    assert!(!server.paste_client_clipboard_image_path(
+    assert!(!server.paste_behind_files(
         12,
-        crate::protocol::ClientClipboardImageTarget::Popup("stale-popup".into()),
+        &crate::protocol::ClientClipboardImageTarget::Popup("stale-popup".into()),
         "/tmp/wrong-popup.png".into(),
     ));
     assert!(popup_input.try_recv().is_err());
