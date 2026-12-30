@@ -1068,7 +1068,7 @@ fn a_full_mailbox_fits_into_one_document_of_core() {
         f.teams().send(&send)
     };
     let sent = (0..64).take_while(|index| send(*index).is_ok()).count();
-    assert_eq!(sent, 42);
+    assert_eq!(sent, 39);
     assert_error(send(sent), MailboxError::CapacityExceeded);
     let first = f.poll(1).swap_remove(0);
     f.ack(1, &first.message_id);
@@ -1123,11 +1123,124 @@ fn a_send_that_somebody_overtakes_runs_again_on_what_they_wrote() {
     });
     assert_error(f.teams().send(&request(0, 1, "late")), MailboxError::Busy);
     f.fake.on_call(|_, _, _| {});
-    assert_eq!(f.poll(1).len(), 10);
+    // One before each write: the key once, and the message eight times.
+    assert_eq!(f.poll(1).len(), 11);
     assert_error(
         f.teams().send_lookup(&credential(0), "late"),
         MailboxError::NotFound,
     );
+}
+
+/// Sends `first`, and `second` as another process before the call `at` of it. None when `first`
+/// makes fewer calls.
+fn sends_at_once(
+    f: &Fixture,
+    at: usize,
+    first: &SendRequest,
+    second: &SendRequest,
+) -> Option<[Result<MessageReceipt, MailboxError>; 2]> {
+    let (tell, told) = std::sync::mpsc::channel();
+    let (second, mut calls) = (second.clone(), 0);
+    f.fake.on_call(move |fake, _, _| {
+        if calls == at {
+            tell.send(fake.teams().send(&second)).unwrap();
+        }
+        calls += 1;
+    });
+    let first = f.teams().send(first);
+    f.fake.on_call(|_, _, _| {});
+    Some([first, told.try_recv().ok()?])
+}
+
+#[test]
+fn the_first_message_to_a_member_is_there_once_however_two_sends_of_it_meet() {
+    for at in 0.. {
+        let f = Fixture::new(2);
+        let send = request(0, 1, "same");
+        let Some([first, second]) = sends_at_once(&f, at, &send, &send) else {
+            assert!(at > 6, "only {at} calls");
+            break;
+        };
+        assert_eq!(first.unwrap(), second.unwrap(), "at {at}");
+        assert_eq!(f.poll(1).len(), 1, "at {at}");
+    }
+}
+
+#[test]
+fn a_key_belongs_to_one_recipient_however_two_sends_of_it_meet() {
+    // The members have messages already, or none yet.
+    for used in [false, true] {
+        for at in 0.. {
+            let f = Fixture::new(3);
+            if used {
+                (0..3).for_each(|to| drop(f.send(1, to, &format!("before-{to}"))));
+            }
+            let before = f.poll(1).len() + f.poll(2).len();
+            let both = [request(0, 1, "same"), request(0, 2, "same")];
+            let Some(sent) = sends_at_once(&f, at, &both[0], &both[1]) else {
+                assert!(at > 6, "only {at} calls");
+                break;
+            };
+            let refused = sent.iter().filter_map(|sent| sent.as_ref().err());
+            let refused: Vec<_> = refused.collect();
+            assert_eq!(refused, [&MailboxError::IdempotencyConflict], "at {at}");
+            assert_eq!(f.poll(1).len() + f.poll(2).len(), before + 1, "at {at}");
+        }
+    }
+}
+
+#[test]
+fn one_key_gives_one_message_when_many_processes_use_it() {
+    let f = Fixture::new(4);
+    std::thread::scope(|scope| {
+        for to in 1..4 {
+            let f = &f;
+            scope.spawn(move || {
+                for key in 0..40 {
+                    let send = request(0, to, &format!("key-{key}"));
+                    while f.teams().send(&send) == Err(MailboxError::Busy) {}
+                }
+            });
+        }
+    });
+    let mut keys = Vec::new();
+    for member in 1..4 {
+        if let Some(mail) = f.fake.docs.lock().unwrap().get(&mail_document(
+            &document(TEAM),
+            &f.members[member].member_id,
+        )) {
+            let receipts = mail.0["receipts"].as_array().unwrap();
+            keys.extend(receipts.iter().map(|one| one["key"].to_string()));
+        }
+    }
+    let all = keys.len();
+    keys.sort();
+    keys.dedup();
+    assert_eq!((keys.len(), all), (40, 40));
+}
+
+#[test]
+fn a_send_that_died_half_way_is_finished_by_its_retry() {
+    let f = Fixture::new(3);
+    let mut writes = 0;
+    f.fake.on_call(move |fake, call, _| {
+        writes += usize::from(call == "set");
+        *fake.away.lock().unwrap() = writes > 1;
+    });
+    let send = request(0, 1, "half");
+    assert_error(f.teams().send(&send), MailboxError::Unavailable);
+    f.fake.on_call(|_, _, _| {});
+    *f.fake.away.lock().unwrap() = false;
+    assert!(f.poll(1).is_empty());
+    assert_error(
+        f.teams().send(&request(0, 2, "half")),
+        MailboxError::IdempotencyConflict,
+    );
+    let receipt = f.teams().send(&send).unwrap();
+    assert_eq!(f.poll(1)[0].message_id, receipt.message_id);
+    // What was promised is forgotten once it is sent.
+    f.send(0, 2, "next");
+    assert_eq!(f.mail(0)["sending"].as_array().unwrap().len(), 1);
 }
 
 #[test]

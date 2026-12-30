@@ -849,6 +849,7 @@ impl App {
         let pane_id = crate::shared::apply::pane_of_terminal(&self.state, terminal)?;
         let on = self.on_core.as_mut()?;
         on.ended = Some((pane_id, terminal.clone()));
+        on.shared.saw_end(terminal);
         Some(pane_id)
     }
 
@@ -889,9 +890,8 @@ impl App {
     }
 
     fn show_terminals(&mut self, added: &[(TerminalId, PaneId)]) {
-        let new = |(terminal, _): &&(TerminalId, PaneId)| {
-            self.terminal_runtimes.get(terminal).is_none()
-        };
+        let new =
+            |(terminal, _): &&(TerminalId, PaneId)| self.terminal_runtimes.get(terminal).is_none();
         let added: Vec<_> = added.iter().filter(new).collect();
         let Some(core) = self.core().filter(|_| !added.is_empty()) else {
             return;

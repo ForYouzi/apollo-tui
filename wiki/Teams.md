@@ -42,12 +42,12 @@ apollo team revoke demo member-81d6e0c25f3a497b
 apollo team delete demo
 ```
 
-`--retry` uses the recorded recipient identity, not a mutable alias. It returns the existing receipt and cannot create mail when the receipt is absent. Changed content or TTL conflicts. Revocation removes membership; deletion removes the team.
+`--retry` uses the recorded recipient identity, not a mutable alias. It returns the existing receipt and cannot create mail when the receipt is absent. The same key with another recipient, body or TTL is a conflict, also when both sends run at the same time. Revocation removes membership; deletion removes the team.
 
 ## Limits and restart
 
 - Per core: 8 teams. Per team: 16 members.
-- Per recipient: 64 queued messages and 512 retained receipts, and at most 1 MiB in all. Only bodies full of control characters reach that size first.
+- Per recipient: 64 queued messages and 512 retained receipts, and a little less than 1 MiB in all. Only bodies full of control characters reach that size first.
 - Body: at most 4096 UTF-8 bytes. TTL: 300 seconds by default, range 1–3600.
 - Poll: 16 messages by default, maximum 32.
 - Credentials expire after 24 hours. Receipts and deduplication last at most 24 hours, ending earlier when sender membership ends.
