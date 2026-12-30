@@ -746,7 +746,7 @@ impl Stream {
     }
 
     /// What the terminal itself answers to the program.
-    fn answer(&self, bytes: &[u8]) {
+    pub(crate) fn answer(&self, bytes: &[u8]) {
         let _ = self.write(AUTOMATIC_INPUT, bytes);
     }
 

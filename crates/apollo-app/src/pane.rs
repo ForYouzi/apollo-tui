@@ -4840,6 +4840,10 @@ impl PaneRuntime {
         let Ok(bytes) = crate::ghostty::encode_focus(event) else {
             return false;
         };
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            terminal.report(&bytes);
+            return true;
+        }
         if let Err(err) = self.try_send_bytes(Bytes::from(bytes)) {
             warn!(err = %err, ?event, "failed to forward pane focus event");
         }

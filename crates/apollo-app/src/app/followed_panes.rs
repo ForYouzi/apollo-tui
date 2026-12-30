@@ -12,7 +12,7 @@ use crate::core::CoreTerminal;
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
-use crate::terminal::TerminalId;
+use crate::terminal::{TerminalId, TerminalRuntime};
 
 /// How long a pane that left the screen is still followed. Whoever goes back and forth between two
 /// tabs finds both as they are.
@@ -153,6 +153,25 @@ impl App {
         self.followed = followed;
     }
 
+    /// Follows a pane that gets the focus. Its screen says whether the program wants to know that.
+    pub(super) fn follow_focused_pane(&self, runtime: &TerminalRuntime) {
+        let Some(terminal) = runtime.shared_terminal() else {
+            return;
+        };
+        if crate::engine::role() != Some(Role::Window) || terminal.is_attached() {
+            return;
+        }
+        let id = TerminalId::of_core(terminal.id());
+        if !self.followed.may_attach(&id) {
+            return;
+        }
+        let passive = !self.followed.used && self.is_used_elsewhere(&id);
+        match terminal.attach(passive) {
+            Ok(_) => drop(terminal.wait_for_picture(PATIENCE)),
+            Err(error) => tracing::debug!(%error, terminal = id.as_str(), "no focus for a pane"),
+        }
+    }
+
     /// Shows a pane on the screen that got no terminal the first time. One that waits is left to
     /// its recovery.
     fn show_again(&mut self, id: &TerminalId, followed: &mut Followed) {
@@ -215,7 +234,7 @@ impl App {
         }
     }
 
-    fn hidden_runtime(&self, id: &TerminalId) -> Option<&crate::terminal::TerminalRuntime> {
+    fn hidden_runtime(&self, id: &TerminalId) -> Option<&TerminalRuntime> {
         let runtime = self.terminal_runtimes.get(id)?;
         (!runtime.shared_terminal()?.is_attached()).then_some(runtime)
     }

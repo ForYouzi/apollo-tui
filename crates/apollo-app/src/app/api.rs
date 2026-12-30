@@ -1077,6 +1077,9 @@ impl App {
         }) else {
             return;
         };
+        if event == crate::ghostty::FocusEvent::Gained {
+            self.follow_focused_pane(runtime);
+        }
         runtime.try_send_focus_event(event);
     }
 

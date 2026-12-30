@@ -469,6 +469,14 @@ impl CoreTerminal {
         Ok(())
     }
 
+    /// Passes on what the window tells the program, not a person: it is no use of the terminal, so
+    /// the size stays with whoever has it.
+    pub(crate) fn report(&self, bytes: &[u8]) {
+        if let Some(stream) = self.stream().filter(|_| self.part() == Part::Use) {
+            stream.answer(bytes);
+        }
+    }
+
     pub(crate) fn resize(&self, cols: u16, rows: u16, cell: (u32, u32)) {
         {
             let mut view = lock(&self.view);
