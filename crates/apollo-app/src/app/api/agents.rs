@@ -41,6 +41,7 @@ impl App {
             ResponseResult::AgentList {
                 agents: self.collect_agent_infos(),
                 detached_agents: self.collect_detached_agent_infos(),
+                children: self.started_agents(),
             },
         )
     }
@@ -65,6 +66,8 @@ impl App {
                 .filter(|agent| agent.workspace_id == workspace_id).collect(),
             detached_agents: self.collect_detached_agent_infos().into_iter()
                 .filter(|agent| agent.origin_workspace_id.as_deref() == Some(workspace_id.as_str())).collect(),
+            children: self.started_agents().into_iter()
+                .filter(|child| child.agent.workspace_id == workspace_id).collect(),
         })
     }
 
@@ -188,14 +191,15 @@ impl App {
         let params = match request.method {
             crate::api::schema::Method::AgentPrompt(params) => params,
             crate::api::schema::Method::AgentMessage(params) => {
-                let text = serde_json::json!({"text": params.text});
-                self.ask_agent(request.id, &params.target, "terminal.send", text, respond_to);
+                self.send_message(request.id, params, respond_to);
                 return true;
             }
             crate::api::schema::Method::AgentInterrupt(target) => {
-                // Core says after this whether it saw an effect, which the status shows as well.
-                let wait = serde_json::json!({"timeout": 1});
-                self.ask_agent(request.id, &target.target, "terminal.interrupt", wait, respond_to);
+                self.interrupt_agent(request.id, &target.target, respond_to);
+                return true;
+            }
+            crate::api::schema::Method::AgentLaunch(params) => {
+                self.launch_agent(request.id, params, respond_to);
                 return true;
             }
             _ => return false,
@@ -247,61 +251,6 @@ impl App {
             }
         }
         true
-    }
-
-    /// Lets core do something with an agent, with or without a pane.
-    fn ask_agent(
-        &mut self,
-        id: String,
-        target: &str,
-        method: &'static str,
-        mut params: serde_json::Value,
-        respond_to: std::sync::mpsc::Sender<String>,
-    ) {
-        let detached = |at: usize| self.state.detached_terminals[at].terminal_id.clone();
-        let without_pane = self
-            .child_target(target)
-            .or_else(|| self.resolve_detached_agent_index(target).ok().map(detached));
-        let terminal = match without_pane {
-            Some(id) => Ok(id.to_string()),
-            None => self
-                .resolve_agent_target(target)
-                .map(|resolved| resolved.terminal_id)
-                .map_err(|error| self.agent_target_error_body(error)),
-        };
-        let (core, terminal) = match (self.core(), terminal) {
-            (Some(core), Ok(terminal)) => (core, terminal),
-            (_, Err(error)) => return drop(respond_to.send(encode_error_body(id, error))),
-            (None, _) => return drop(respond_to.send(agent_not_found(id, target))),
-        };
-        params["terminal"] = serde_json::json!(terminal);
-        let (failed, request) = (respond_to.clone(), id.clone());
-        let (done, answered) = std::sync::mpsc::channel();
-        let asking = core.clone();
-        let text = params["text"].as_str().map(str::to_owned);
-        let started = crate::thread_spawn::spawn_named("apollo-core-ask", move || {
-            let _ = done.send(asking.call_for(method, params, AGENT_ANSWERS));
-        });
-        let waiting = started.and_then(|_| {
-            crate::thread_spawn::spawn_named("apollo-core-answer", move || {
-                let answer = answered.recv_timeout(AT_ONCE).unwrap_or(Ok(serde_json::Value::Null));
-                let late = answer.as_ref().is_ok_and(serde_json::Value::is_null);
-                let _ = respond_to.send(match answer {
-                    Ok(_) => encode_success(id, ResponseResult::Ok {}),
-                    Err(error) if error.kind == "blocked" => {
-                        encode_error(id, "agent_blocked", error.to_string())
-                    }
-                    Err(error) => encode_error(id, "agent_not_reached", error.to_string()),
-                });
-                let failed = late.then(|| answered.recv().ok()?.err()).flatten();
-                if let Some((error, text)) = failed.zip(text) {
-                    core.post("events.emit", not_sent(&error, text));
-                }
-            })
-        });
-        if let Err(error) = waiting {
-            let _ = failed.send(encode_error(request, "agent_not_reached", error.to_string()));
-        }
     }
 
     /// Runs every check that can reject a prompt without touching the pane.
@@ -775,9 +724,22 @@ impl App {
         id: String,
         params: AgentReattachParams,
     ) -> String {
-        if let Some(child) = self.child_target(&params.target) {
-            self.adopt_child(&child);
+        let Some(child) = self.child_target(&params.target) else {
+            return self.reattach_agent(id, params);
+        };
+        self.adopt_child(&child);
+        let answer = self.reattach_agent(id, params);
+        // Refused: it goes back under its starter.
+        let still = |entry: &crate::app::state::DetachedTerminalState| entry.terminal_id == child;
+        match self.state.detached_terminals.iter().position(still) {
+            Some(at) => drop(self.state.detached_terminals.remove(at)),
+            None if self.peeked() == Some(&child) => drop(self.close_peek()),
+            None => {}
         }
+        answer
+    }
+
+    fn reattach_agent(&mut self, id: String, params: AgentReattachParams) -> String {
         let detached_idx = match self.resolve_detached_agent_index(&params.target) {
             Ok(idx) => idx,
             Err(err) => return encode_error_body(id, err),
@@ -1023,6 +985,9 @@ impl App {
 
     pub(super) fn handle_agent_stop(&mut self, id: String, target: AgentTarget) -> String {
         if let Some(child) = self.child_target(&target.target) {
+            if self.peeked() == Some(&child) {
+                self.close_peek();
+            }
             crate::shared::sync::Host::kill(self, &child);
             return encode_success(id, ResponseResult::Ok {});
         }
@@ -1044,30 +1009,6 @@ impl App {
 
         encode_success(id, ResponseResult::Ok {})
     }
-}
-
-/// Core waits at most a minute for a person who types in the same terminal.
-const AGENT_ANSWERS: Duration = Duration::from_secs(90);
-
-/// Other requests of the same window wait for the answer to this one. After this it counts as
-/// taken over.
-const AT_ONCE: Duration = Duration::from_millis(500);
-
-/// A message for every window: a text that seemed to be on its way did not get there.
-fn not_sent(error: &crate::core::CoreError, text: String) -> serde_json::Value {
-    let message = crate::protocol::SemanticNotification {
-        kind: crate::protocol::SemanticNotificationKind::Custom,
-        title: format!("Message not sent: {error}"),
-        body: Some(text),
-        sound: None,
-        agent: None,
-        workspace_id: None,
-        tab_id: None,
-        pane_id: None,
-        position: None,
-    };
-    let topic = crate::app::on_core::NOTIFY_TOPIC;
-    serde_json::json!({"topic": topic, "data": {"from": null, "about": message}})
 }
 
 struct ValidatedAgentPrompt {
@@ -1371,7 +1312,7 @@ mod tests {
                     "id": "scoped", "method": "agent.list_scoped", "params": params,
                 })).unwrap();
                 let response: SuccessResponse = serde_json::from_str(&app.handle_api_request(request)).unwrap();
-                let ResponseResult::AgentList { agents, detached_agents } = response.result else {
+                let ResponseResult::AgentList { agents, detached_agents, .. } = response.result else {
                     panic!("expected scoped agent list");
                 };
                 assert!(agents.is_empty());
@@ -1382,7 +1323,7 @@ mod tests {
             }
         }
         let response: SuccessResponse = serde_json::from_str(&app.handle_agent_list("global".into())).unwrap();
-        let ResponseResult::AgentList { agents, detached_agents } = response.result else {
+        let ResponseResult::AgentList { agents, detached_agents, .. } = response.result else {
             panic!("expected global agent list");
         };
         assert!(agents.is_empty());
@@ -2561,6 +2502,7 @@ mod tests {
         let ResponseResult::AgentList {
             agents,
             detached_agents,
+            ..
         } = list_ok.result
         else {
             panic!("expected AgentList");

@@ -196,6 +196,7 @@ fn decode_popup<D: Decoder<Context = DecodeContext>>(
             let sgr_pixel_mouse = bool::decode(decoder)?;
             let pixel_width = u32::decode(decoder)?;
             let pixel_height = u32::decode(decoder)?;
+            let peek = Option::decode(decoder)?;
             Ok(Some(Box::new(ClientShellPopupSurface {
                 terminal_id,
                 title,
@@ -206,6 +207,7 @@ fn decode_popup<D: Decoder<Context = DecodeContext>>(
                 sgr_pixel_mouse,
                 pixel_width,
                 pixel_height,
+                peek,
             })))
         }
         _ => Err(DecodeError::Other("invalid popup option")),
@@ -585,6 +587,7 @@ mod tests {
             sgr_pixel_mouse: false,
             pixel_width: 1,
             pixel_height: 1,
+            peek: None,
         }));
         let delta = SurfaceDelta {
             base_projection_revision: 1,
@@ -669,6 +672,7 @@ mod tests {
             sgr_pixel_mouse: false,
             pixel_width: 1,
             pixel_height: 1,
+            peek: None,
         }));
         let delta = SurfaceDelta {
             base_projection_revision: 1,

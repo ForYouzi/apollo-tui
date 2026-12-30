@@ -7442,6 +7442,22 @@
           ],
           "type": "string"
         },
+        "AgentStarter": {
+          "properties": {
+            "id": {
+              "description": "Its pane, or its terminal when it has none.",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
         "AgentStatus": {
           "enum": [
             "idle",
@@ -10378,6 +10394,13 @@
                   },
                   "type": "array"
                 },
+                "children": {
+                  "description": "The agents without a pane that others started.",
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/StartedAgentInfo"
+                  },
+                  "type": "array"
+                },
                 "detached_agents": {
                   "items": {
                     "$ref": "#/schemas/success_response/$defs/DetachedAgentInfo"
@@ -11514,6 +11537,22 @@
             "down"
           ],
           "type": "string"
+        },
+        "StartedAgentInfo": {
+          "description": "An agent without a pane, and the one that started it.",
+          "properties": {
+            "agent": {
+              "$ref": "#/schemas/success_response/$defs/AgentInfo"
+            },
+            "starter": {
+              "$ref": "#/schemas/success_response/$defs/AgentStarter"
+            }
+          },
+          "required": [
+            "agent",
+            "starter"
+          ],
+          "type": "object"
         },
         "TabInfo": {
           "properties": {

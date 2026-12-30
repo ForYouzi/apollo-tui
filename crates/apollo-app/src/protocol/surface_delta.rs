@@ -276,6 +276,7 @@ mod tests {
             sgr_pixel_mouse: false,
             pixel_width: 0,
             pixel_height: 0,
+            peek: None,
         }));
         let mut next = last.clone();
         next.surface_revision += 1;

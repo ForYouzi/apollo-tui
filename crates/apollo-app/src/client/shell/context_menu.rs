@@ -396,7 +396,7 @@ impl ClientShellState {
         let starter = endpoint
             .and_then(|endpoint| endpoint.facts.as_deref())
             .and_then(|facts| facts.kept.get(&pane_id))
-            .map(|starter| starter.name.clone());
+            .map(|kept| kept.starter.name.clone());
         let source_pane_id = if sidebar_row.is_some() {
             sidebar_swap_source(snapshot, &pane_id).cloned()
         } else {

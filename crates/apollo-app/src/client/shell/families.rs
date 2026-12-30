@@ -34,6 +34,18 @@ pub(super) fn starter_of<'a>(
     facts?.children.get(&agent.pane_id)
 }
 
+/// Whether an agent was started by one in the background, or by one that such an agent started.
+pub(super) fn is_in_background(facts: Option<&SessionFacts>, agent: &ClientShellAgent) -> bool {
+    let Some(facts) = facts else { return false };
+    let above = |id: &&str| facts.children.get(*id).map(|starter| starter.id.as_str());
+    // The way up can't be longer than all of them, also when it goes round.
+    let first = std::iter::successors(Some(agent.pane_id.as_str()), above)
+        .take(facts.children.len() + 1)
+        .last();
+    let mut detached = facts.detached_agents.iter();
+    detached.any(|agent| Some(agent.terminal_id.as_str()) == first)
+}
+
 /// How far each is below an agent with a pane, and what decides its place.
 pub(super) fn places<K: Eq + Hash>(members: &[Member<K>]) -> Vec<(u8, Rank)> {
     let at: HashMap<&K, usize> = members
@@ -279,5 +291,36 @@ mod tests {
         assert_eq!(places(&members).len(), 2);
         let rows = vec![("a", Some("b")), ("b", Some("a")), ("c", None)];
         assert_eq!(gather(rows, |row| *row).len(), 3);
+    }
+
+    #[test]
+    fn whoever_an_agent_in_the_background_started_is_there_too() {
+        let starter = |id: &str| crate::protocol::endpoint::Starter {
+            id: id.into(),
+            name: "x".into(),
+        };
+        let detached = serde_json::json!({
+            "terminal_id": "t1", "agent_status": "idle", "cwd": "/", "detached_at_unix_ms": 0,
+        });
+        let facts = SessionFacts {
+            children: [
+                ("t2", "t1"),
+                ("t3", "t2"),
+                ("t5", "w1:p1"),
+                ("t6", "t7"),
+                ("t7", "t6"),
+            ]
+            .map(|(id, by)| (id.to_owned(), starter(by)))
+            .into(),
+            detached_agents: vec![serde_json::from_value(detached).unwrap()],
+            ..Default::default()
+        };
+        let agent = |id: &str| {
+            let mut agent = super::super::tests::plain_agent();
+            agent.pane_id = id.to_owned();
+            agent
+        };
+        let found = ["t2", "t3", "t5", "t6"].map(|id| is_in_background(Some(&facts), &agent(id)));
+        assert_eq!(found, [true, true, false, false]);
     }
 }

@@ -40,6 +40,7 @@ mod layout_events;
 pub(crate) mod mailbox;
 pub(crate) mod on_core;
 mod plugins_on_core;
+pub(crate) mod asked_agents;
 mod popup;
 pub(crate) mod recovery;
 mod runtime;
@@ -165,6 +166,9 @@ pub struct App {
     /// What the shell said last about the agents it finds, and whether it is asked now.
     pub(crate) installed_agents: Option<crate::protocol::endpoint::InstalledAgents>,
     finds_agents: bool,
+    messages: asked_agents::Messages,
+    /// What only the person at this window hears.
+    pub(crate) own_notice: Option<crate::protocol::endpoint::OwnNotice>,
     pub(crate) git_refresh_due_after_in_flight: bool,
     pub(crate) git_identity_refresh_requested: bool,
     /// A refresh worker failed to start; retry it even without a client.
@@ -716,6 +720,8 @@ impl App {
             git_refresh_in_flight: false,
             installed_agents: None,
             finds_agents: false,
+            messages: Default::default(),
+            own_notice: None,
             git_refresh_due_after_in_flight: false,
             git_identity_refresh_requested: false,
             git_refresh_spawn_retry_pending: false,

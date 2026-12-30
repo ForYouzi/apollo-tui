@@ -110,10 +110,8 @@ impl App {
             .terminal_targets()
             .into_iter()
             .filter(|candidate| {
-                self.state
-                    .terminals
-                    .get(candidate.terminal_id.as_str())
-                    .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(target))
+                let id = crate::terminal::TerminalId::of_core(&candidate.terminal_id);
+                self.shown_name(&id).as_deref() == Some(target)
             })
             .collect();
         if let Some(resolved) = self.single_terminal_match(target, name_matches)? {

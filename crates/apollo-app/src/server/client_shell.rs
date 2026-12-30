@@ -49,6 +49,7 @@ pub(super) fn same_metadata_except_running_elapsed(
                 children,
                 kept,
                 installed_agents,
+                notice,
             } = previous;
             hostname == &candidate.hostname
                 && tab_focus == &candidate.tab_focus
@@ -57,6 +58,7 @@ pub(super) fn same_metadata_except_running_elapsed(
                 && children == &candidate.children
                 && kept == &candidate.kept
                 && installed_agents == &candidate.installed_agents
+                && notice == &candidate.notice
                 && terminal_commands.len() == candidate.terminal_commands.len()
                 && terminal_commands
                     .iter()
@@ -142,10 +144,15 @@ pub(super) fn snapshot_with_completions(
             .agents
             .iter()
             .filter_map(|agent| {
-                Some((agent.pane_id.clone(), app.starter_of_kept(&agent.terminal_id)?))
+                let kept = protocol::endpoint::KeptAgent {
+                    starter: app.starter_of_kept(&agent.terminal_id)?,
+                    terminal: agent.terminal_id.clone(),
+                };
+                Some((agent.pane_id.clone(), kept))
             })
             .collect(),
         installed_agents: app.installed_agents.clone(),
+        notice: app.own_notice.clone(),
     });
     let completions = protocol::endpoint::EndpointAgentCompletions {
         boot_id: boot_id.to_owned(),
@@ -664,6 +671,7 @@ fn render_popup_surface(
         sgr_pixel_mouse: runtime.sgr_pixel_mouse_enabled(),
         pixel_width,
         pixel_height,
+        peek: app.shown_peek(),
     }))
 }
 
@@ -675,10 +683,11 @@ pub(super) fn resize_popup_runtime(
     let popup = app.state.popup_pane.as_ref()?;
     let geometry = popup.geometry(area)?;
     let runtime = app.terminal_runtimes.get(&popup.terminal_id)?;
-    if !app
-        .state
-        .direct_attach_resize_locks
-        .contains(&popup.terminal_id)
+    if !popup.is_over(&app.state)
+        && !app
+            .state
+            .direct_attach_resize_locks
+            .contains(&popup.terminal_id)
     {
         runtime.resize(
             geometry.inner.height,

@@ -1337,6 +1337,39 @@ pub struct ClientShellPopupSurface {
     pub sgr_pixel_mouse: bool,
     pub pixel_width: u32,
     pub pixel_height: u32,
+    /// It shows an agent that has no pane, and stays when that one ends.
+    pub peek: Option<ClientShellPeek>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bincode::Decode)]
+pub struct ClientShellPeek {
+    pub name: String,
+    /// Which agent it is, such as `claude`.
+    pub agent: Option<String>,
+    pub starter: String,
+    pub state: PeekState,
+    pub message: Option<PeekMessage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, bincode::Decode)]
+pub enum PeekState {
+    Unknown,
+    Idle,
+    Working,
+    Blocked,
+    /// Its program goes on, but no agent is in front.
+    NoAgent,
+    Ended,
+    /// Somebody gave it a tab.
+    HasTab,
+}
+
+/// A text that is on its way to the agent, or that did not get there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bincode::Decode)]
+pub struct PeekMessage {
+    pub number: u64,
+    pub text: String,
+    pub failed: bool,
 }
 
 /// Terminal ANSI bytes encoded by the server for network-efficient clients.

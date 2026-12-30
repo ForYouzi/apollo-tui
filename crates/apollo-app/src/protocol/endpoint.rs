@@ -137,10 +137,13 @@ pub(crate) struct SessionFacts {
     pub(crate) children: std::collections::BTreeMap<String, Starter>,
     /// The agents with a pane that can go back under the one that started them, by their panes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
-    pub(crate) kept: std::collections::BTreeMap<String, Starter>,
+    pub(crate) kept: std::collections::BTreeMap<String, KeptAgent>,
     /// The agents that can be started there, once a window asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) installed_agents: Option<InstalledAgents>,
+    /// The last of its own notices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) notice: Option<OwnNotice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +153,21 @@ pub(crate) enum InstalledAgents {
     Found(Vec<String>),
     /// The shell did not say it.
     Unknown,
+}
+
+/// An agent that a person gave a tab, though another one started it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KeptAgent {
+    pub(crate) terminal: String,
+    pub(crate) starter: Starter,
+}
+
+/// Something that this window asked for and that did not work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OwnNotice {
+    pub(crate) number: u64,
+    pub(crate) title: String,
+    pub(crate) why: String,
 }
 
 /// Who started an agent.

@@ -288,10 +288,21 @@ impl App {
             self.handle_git_status_refreshed(results, cache_updates);
             return Vec::new();
         }
-        if let AppEvent::InstalledAgentsFound(found) = ev {
-            self.installed_agents_found(found);
-            return Vec::new();
-        }
+        let ev = match ev {
+            AppEvent::InstalledAgentsFound(found) => {
+                self.installed_agents_found(found);
+                return Vec::new();
+            }
+            AppEvent::MessageAnswered(answer) => {
+                self.message_answered(answer);
+                return Vec::new();
+            }
+            AppEvent::NotDone { title, why } => {
+                self.tell_own_person(title, why);
+                return Vec::new();
+            }
+            ev => ev,
+        };
 
         if let AppEvent::RestoredWorktreeSpaceChecked {
             workspace_id,
@@ -363,7 +374,10 @@ impl App {
                 .as_ref()
                 .is_some_and(|popup| popup.pane_id == *pane_id)
             {
-                self.close_popup_pane();
+                // A box with an agent stays until a person closes it.
+                if self.peeked().is_none() {
+                    self.close_popup_pane();
+                }
                 return Vec::new();
             }
             if may_respawn {
@@ -1335,8 +1349,10 @@ impl App {
             }
             Method::AgentStart(params) => return self.handle_agent_start(request.id, params),
             Method::AgentFindInstalled(_) => return self.find_installed_agents(request.id),
-            Method::AgentLaunch(params) => return self.launch_agent(request.id, params),
-            Method::AgentPrompt(_) | Method::AgentMessage(_) | Method::AgentInterrupt(_) => {
+            Method::AgentPrompt(_)
+            | Method::AgentMessage(_)
+            | Method::AgentInterrupt(_)
+            | Method::AgentLaunch(_) => {
                 return responses::encode_error(
                     request.id,
                     "invalid_request",

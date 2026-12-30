@@ -675,11 +675,7 @@ impl ClientShellState {
             };
             self.endpoint_notice_seen.remove(&timeout_key);
         }
-        let asks = |error: &ClientShellEndpointError| error.code.as_deref() == Some("agent_blocked");
-        let message_waits = matches!(pending.kind, PendingEndpointKind::AgentMessage { .. })
-            && result.as_ref().is_err_and(asks);
-        // The box says itself that a question comes first.
-        if let Some(error) = result.as_ref().err().filter(|_| !message_waits) {
+        if let Err(error) = &result {
             if self
                 .pending_workspace_highlight
                 .as_ref()

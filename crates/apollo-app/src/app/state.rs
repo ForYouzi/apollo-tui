@@ -20,8 +20,8 @@ pub(crate) struct PopupPaneState {
     pub terminal_id: crate::terminal::TerminalId,
     pub width: Option<crate::popup_size::PopupSize>,
     pub height: Option<crate::popup_size::PopupSize>,
-    /// It only looks at an agent that goes on when it closes.
-    pub peek: bool,
+    /// It only looks at a program that goes on when it closes.
+    pub peek: Option<super::children::Peek>,
 }
 
 impl PopupPaneState {
@@ -30,7 +30,7 @@ impl PopupPaneState {
         area: ratatui::layout::Rect,
     ) -> Option<crate::popup_size::PopupResolvedGeometry> {
         let geometry = crate::popup_size::resolve_popup_geometry(self.width, self.height, area)?;
-        Some(if self.peek { geometry.with_field() } else { geometry })
+        Some(if self.peek.is_some() { geometry.with_field() } else { geometry })
     }
 }
 

@@ -81,8 +81,10 @@ pub(crate) struct OnCore {
     /// A pane whose program is over, and that program.
     ended: Option<(PaneId, TerminalId)>,
     recovery: Recovery,
-    /// Children that go on without who started them. They have no place yet.
-    pub(super) orphans: Vec<(TerminalId, Option<String>)>,
+    /// Whether an agent can have lost the one that started it since the last look.
+    pub(super) look_for_orphans: bool,
+    /// The workspaces of children, for the time after their starter.
+    pub(super) homes: HashMap<TerminalId, String>,
     /// Programs that a command ends, and what tells that they are gone.
     ending: Vec<(TerminalId, std::sync::mpsc::Receiver<bool>)>,
 }
@@ -412,7 +414,8 @@ impl App {
             ended: None,
             recovery: Recovery::new(resumes_agents),
             ending: Vec::new(),
-            orphans: Vec::new(),
+            look_for_orphans: true,
+            homes: HashMap::new(),
             agents: Agents::default(),
             watch: AgentWatch::new(&me),
             seen: Seen::default(),
@@ -868,6 +871,9 @@ impl App {
             if self.child(&id).is_none() {
                 self.seed_agents(&[id]);
                 self.show_missing_terminals();
+            } else {
+                // It didn't get a place.
+                self.tie(&id, true);
             }
         }
         // It ends with its starter again, but only once it is back there.

@@ -1,5 +1,6 @@
 //! The agents that the machine of this process can start: the shell of a new pane says what it finds.
 
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -7,6 +8,7 @@ use serde_json::json;
 use super::api::responses::{encode_error, encode_success};
 use super::App;
 use crate::api::schema::{AgentLaunchParams, ResponseResult};
+use crate::core::Core;
 use crate::detect::{agent_label, interactive_agent_executable, parse_agent_label, Agent};
 use crate::events::AppEvent;
 use crate::place::{place, Run};
@@ -110,61 +112,64 @@ impl App {
         self.installed_agents = Some(found);
     }
 
-    /// Starts an agent in a new pane, as soon as the shell there waits for a command.
-    pub(super) fn launch_agent(&self, id: String, params: AgentLaunchParams) -> String {
-        let not_found = |id| encode_error(id, "agent_pane_not_found", "that pane is gone");
+    /// Starts an agent in a new pane, as soon as the shell there waits for a command. Nothing is
+    /// typed when something else is in front.
+    pub(super) fn launch_agent(
+        &mut self,
+        id: String,
+        params: AgentLaunchParams,
+        respond_to: Sender<String>,
+    ) {
         let Some(agent) = parse_agent_label(&params.kind) else {
-            return encode_error(id, "unsupported_agent_kind", "no such agent");
+            let error = encode_error(id, "unsupported_agent_kind", "no such agent");
+            return drop(respond_to.send(error));
         };
         let terminal = self
             .parse_pane_id(&params.pane_id)
             .and_then(|(ws_idx, pane_id)| {
-                self.state
-                    .workspaces
-                    .get(ws_idx)?
-                    .terminal_id(pane_id)
-                    .cloned()
+                let workspace = self.state.workspaces.get(ws_idx)?;
+                workspace.terminal_id(pane_id).cloned()
             });
         let (Some(core), Some(terminal)) = (self.core(), terminal) else {
-            return not_found(id);
+            let error = encode_error(id, "agent_pane_not_found", "that pane is gone");
+            return drop(respond_to.send(error));
         };
         let command = interactive_agent_executable(agent);
-        let started = crate::thread_spawn::spawn_named("apollo-agent-launch", move || {
-            let about = json!({"terminal": terminal.as_str()});
-            let Ok(record) = core.call("terminal.get", about) else {
-                return;
-            };
-            let Some(shell) = record["pid"].as_u64().and_then(|pid| pid.try_into().ok()) else {
-                return;
-            };
-            let until = Instant::now() + READY;
-            let is_ready = || {
-                let list = super::agent_watch::processes(&core, terminal.as_str());
-                list.is_some_and(|list| list.idle_shell(shell).is_some())
-            };
-            while !is_ready() && Instant::now() < until {
-                std::thread::sleep(READY_AGAIN);
-            }
+        let title = format!("{command} was not started");
+        self.do_beside(id, title, respond_to, move || {
+            let shell = idle_shell(&core, terminal.as_str())?;
             let typed = crate::core::type_steps(
                 &core,
                 terminal.as_str(),
                 command.as_bytes(),
                 b"\r",
                 Duration::ZERO,
-                json!({}),
+                json!({"if_front": shell}),
             );
-            if let Ok(Err(error)) = typed.recv() {
-                crate::logging::failing!(
-                    "agent launch",
-                    "an agent was not started: {}",
-                    crate::logging::known(&error)
-                );
+            match typed.recv() {
+                Ok(done) => done.map_err(|error| error.to_string()),
+                Err(_) => Err("core did not answer".to_owned()),
             }
         });
-        match started {
-            Ok(_) => encode_success(id, ResponseResult::Ok {}),
-            Err(error) => encode_error(id, "agent_not_started", error.to_string()),
+    }
+}
+
+/// Waits until the shell of a new pane takes a command, and gives its process.
+fn idle_shell(core: &Core, terminal: &str) -> Result<u32, String> {
+    let record = core.call("terminal.get", json!({"terminal": terminal}));
+    let record = record.map_err(|error| error.to_string())?;
+    let shell = record["pid"].as_u64().and_then(|pid| pid.try_into().ok());
+    let shell: u32 = shell.ok_or("the shell of its pane ended")?;
+    let until = Instant::now() + READY;
+    loop {
+        let list = super::agent_watch::processes(core, terminal);
+        if list.is_some_and(|list| list.idle_shell(shell).is_some()) {
+            return Ok(shell);
         }
+        if Instant::now() >= until {
+            return Err("the shell of its pane is busy with something else".to_owned());
+        }
+        std::thread::sleep(READY_AGAIN);
     }
 }
 

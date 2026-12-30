@@ -287,4 +287,7 @@ pub enum AppEvent {
     WorktreeReadFinished(Box<WorktreeReadResult>),
     /// The shell said which agents it finds.
     InstalledAgentsFound(crate::protocol::endpoint::InstalledAgents),
+    MessageAnswered(crate::app::asked_agents::MessageAnswer),
+    /// Something that this window asked for did not work.
+    NotDone { title: String, why: String },
 }

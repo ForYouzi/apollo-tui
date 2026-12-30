@@ -87,7 +87,9 @@ fn state(word: &str) -> Option<AgentState> {
 impl Record {
     pub(crate) fn read(value: &Value) -> Self {
         let mut record = Self {
-            pid: number(&value["pid"]),
+            // Core keeps the number of a program that ended.
+            pid: number(&value["pid"])
+                .filter(|_| value["state"].as_str().is_none_or(|state| state == "live")),
             front: front(&value["foreground"]),
             suspended: value["suspended"] == true,
             turn: value["turn"].as_u64().unwrap_or(0),

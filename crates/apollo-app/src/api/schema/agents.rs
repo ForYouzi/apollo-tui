@@ -322,6 +322,20 @@ pub struct AgentSessionInfo {
     pub value: String,
 }
 
+/// An agent without a pane, and the one that started it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct StartedAgentInfo {
+    pub agent: AgentInfo,
+    pub starter: AgentStarter,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentStarter {
+    /// Its pane, or its terminal when it has none.
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DetachedAgentInfo {
     pub terminal_id: String,

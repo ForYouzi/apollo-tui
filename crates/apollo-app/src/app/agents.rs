@@ -143,7 +143,7 @@ impl App {
         let status = super::api_helpers::pane_agent_status(terminal.state, detached.seen);
         Some(crate::api::schema::DetachedAgentInfo {
             terminal_id: terminal.id.to_string(),
-            name: terminal.agent_name.clone(),
+            name: self.shown_name(&terminal.id),
             agent: terminal.effective_agent_label().map(str::to_string),
             display_agent: presentation.display_agent,
             title: presentation.title,
@@ -181,11 +181,7 @@ impl App {
             .enumerate()
             .filter(|(_, detached)| {
                 !super::terminal_targets::is_id(target)
-                    && self
-                        .state
-                        .terminals
-                        .get(&detached.terminal_id)
-                        .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(target))
+                    && self.shown_name(&detached.terminal_id).as_deref() == Some(target)
             })
             .map(|(idx, _)| idx)
             .collect();
@@ -750,10 +746,9 @@ impl App {
             return None;
         }
         let pane = self.pane_metadata(ws_idx, pane_id)?;
-        let name = terminal.agent_name.clone();
         Some(crate::api::schema::AgentInfo {
             terminal_id: pane.terminal_id,
-            name: name.or_else(|| self.name_from_starter(&terminal.id)),
+            name: self.shown_name(&terminal.id),
             agent: pane.agent,
             title: pane.title,
             terminal_title: pane.terminal_title,
@@ -786,16 +781,18 @@ impl App {
         except_terminal_id: &str,
     ) -> Vec<crate::api::schema::AgentInfo> {
         let mut conflicts = Vec::new();
+        let has_it = |term: &crate::terminal::TerminalState| {
+            term.id.as_str() != except_terminal_id
+                && self.shown_name(&term.id).as_deref() == Some(name)
+                && !term.has_recovered_name()
+        };
         for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
             for tab in &ws.tabs {
                 for (&pane, state) in &tab.panes {
                     let Some(term) = self.state.terminals.get(&state.attached_terminal_id) else {
                         continue;
                     };
-                    if term.id.as_str() != except_terminal_id
-                        && term.agent_name.as_deref() == Some(name)
-                        && !term.has_recovered_name()
-                    {
+                    if has_it(term) {
                         if let Some(info) = self.agent_info(ws_idx, pane) {
                             conflicts.push(info);
                         }
@@ -807,10 +804,7 @@ impl App {
             let Some(term) = self.state.terminals.get(&detached.terminal_id) else {
                 continue;
             };
-            if term.id.as_str() != except_terminal_id
-                && term.agent_name.as_deref() == Some(name)
-                && !term.has_recovered_name()
-            {
+            if has_it(term) {
                 let home = detached.origin_workspace_id.clone();
                 let mut info =
                     self.info_without_pane(term, home.unwrap_or_else(|| "detached".into()));
@@ -825,10 +819,7 @@ impl App {
         }
         for child in &self.state.children {
             let terminal = self.state.terminals.get(&child.terminal_id);
-            let has_name = terminal.is_some_and(|terminal| {
-                terminal.agent_name.as_deref() == Some(name) && !terminal.has_recovered_name()
-            });
-            if has_name && child.terminal_id.as_str() != except_terminal_id {
+            if terminal.is_some_and(has_it) {
                 conflicts.extend(self.child_info(&child.terminal_id));
             }
         }

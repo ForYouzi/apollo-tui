@@ -2014,6 +2014,7 @@ impl ClientShellState {
         }
         self.acknowledge_active_surface_agents(&surface);
         let previous_popup = self.popup_terminal_id.clone();
+        let had_peek = self.peeked().is_some();
         let next_popup = surface
             .popup
             .as_deref()
@@ -2166,6 +2167,7 @@ impl ClientShellState {
             .set_scene(std::mem::take(&mut surface.graphics));
         self.pane_surface = Some(surface);
         self.pane_surface_generation = self.active_snapshot_generation;
+        self.follow_peek(had_peek);
         self.invalidate_link_hover();
         self.resume_mobile_switcher_if_ready();
         self.reconcile_input_source();

@@ -1,6 +1,8 @@
 //! The box over the tab with an agent that another one started: its screen, a field for text to
 //! it, and the keys that need no prefix.
 
+use std::time::{Duration, Instant};
+
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::render::{display_width, put_cells};
@@ -9,12 +11,13 @@ use super::*;
 use crate::api::schema::{
     AgentMessageParams, AgentReattachParams, AgentStatus, AgentTarget, Method,
 };
-use crate::protocol::endpoint::Starter;
-use crate::protocol::{ClientPaneInputEvent, ClientShellAgent, CursorState};
+use crate::protocol::{ClientPaneInputEvent, ClientShellPeek, CursorState, PeekState};
 
 /// The field grows with its text up to this, over the last rows of the screen.
 const FIELD_ROWS: usize = 5;
 const NARROW: u16 = 60;
+/// How long a second Escape is still meant for a box that is gone.
+const LATE: Duration = Duration::from_secs(1);
 
 /// What a person began to write to each agent, and who has the keys now.
 #[derive(Default)]
@@ -24,6 +27,10 @@ pub(super) struct Peek {
     pub(super) direct: bool,
     /// The width of the field on the last picture.
     width: u16,
+    /// The last text that came back into its field.
+    given_back: HashMap<ClientEndpointId, u64>,
+    /// When a box was in front the last time.
+    left: Option<Instant>,
 }
 
 impl Peek {
@@ -42,15 +49,37 @@ pub(super) enum PeekCommand {
 
 /// What the box shows besides the screen.
 pub(super) struct PeekView<'a> {
-    agent: &'a ClientShellAgent,
-    starter: &'a str,
+    peek: &'a ClientShellPeek,
     draft: Option<&'a TextEditor>,
     direct: bool,
 }
 
+/// Its program gets nothing any more.
+fn is_over(state: PeekState) -> bool {
+    matches!(state, PeekState::Ended | PeekState::HasTab)
+}
+
+fn state_text(state: PeekState) -> &'static str {
+    match state {
+        PeekState::Unknown => status_text(AgentStatus::Unknown),
+        PeekState::Idle => status_text(AgentStatus::Idle),
+        PeekState::Working => status_text(AgentStatus::Working),
+        PeekState::Blocked => status_text(AgentStatus::Blocked),
+        PeekState::NoAgent => "no agent",
+        PeekState::Ended => "ended",
+        PeekState::HasTab => "in a tab",
+    }
+}
+
 impl PeekView<'_> {
+    /// The text that is on its way.
+    fn sending(&self) -> Option<&str> {
+        let message = self.peek.message.as_ref()?;
+        (!message.failed).then_some(message.text.as_str())
+    }
+
     fn is_asking(&self) -> bool {
-        self.agent.agent_status == AgentStatus::Blocked
+        self.peek.state == PeekState::Blocked
     }
 
     fn pad(outer: Rect) -> u16 {
@@ -128,7 +157,9 @@ impl PeekView<'_> {
         }
 
         // The sign, the icon and the name as in the list, then the details.
-        let (icon, ink) = notebook::cli_icon(tree::cli_kind(self.agent), &config.tab_look);
+        let kind = self.peek.agent.as_deref();
+        let kind = kind.and_then(crate::detect::parse_agent_label);
+        let (icon, ink) = notebook::cli_icon(kind, &config.tab_look);
         let ink = tree_render::signal_color(ink.unwrap_or(palette.text), palette.panel_bg);
         let x = put_cells(buffer, outer.x + 1, outer.y, right, " ", base);
         let sign = base.add_modifier(Modifier::DIM);
@@ -137,9 +168,9 @@ impl PeekView<'_> {
         let x = put_cells(buffer, x, outer.y, right, icon, base.fg(ink));
         let title = format!(
             " {} · {} · from {} ",
-            tree::agent_label(self.agent),
-            status_text(self.agent.agent_status),
-            self.starter
+            self.peek.name,
+            state_text(self.peek.state),
+            self.peek.starter
         );
         put_cells(buffer, x, outer.y, right, &title, upper);
 
@@ -175,10 +206,15 @@ impl PeekView<'_> {
                 cursor = (field.x + column, field.y + (row - first) as u16);
             }
             None => {
-                let hint = match self.is_asking() {
-                    true => "Tab to answer with keys".to_owned(),
-                    false => format!("Message to {}", tree::agent_label(self.agent)),
+                let hint = match self.peek.state {
+                    _ if self.sending().is_some() => self.sending().unwrap_or_default().to_owned(),
+                    PeekState::Blocked => "Tab to answer with keys".to_owned(),
+                    PeekState::NoAgent => "No agent runs here now".to_owned(),
+                    PeekState::Ended => format!("{} has ended", self.peek.name),
+                    PeekState::HasTab => format!("{} has a tab now", self.peek.name),
+                    _ => format!("Message to {}", self.peek.name),
                 };
+                let hint = hint.replace('\n', " ");
                 let hint = crate::ui::truncate_end(&hint, usize::from(field.width));
                 let style = filled.fg(palette.subtext0).add_modifier(Modifier::ITALIC);
                 put_cells(buffer, field.x, field.y, field.right(), &hint, style);
@@ -197,7 +233,19 @@ impl PeekView<'_> {
             );
         };
         let close = ("esc", "close", PeekCommand::Close);
-        if self.direct {
+        let switch = ("tab", "keys to the program", PeekCommand::Switch);
+        if is_over(self.peek.state) {
+            row(buffer, &[], Some(close));
+        } else if self.peek.state == PeekState::NoAgent && !self.direct {
+            row(buffer, &[switch], Some(close));
+        } else if self.sending().is_some() && !self.direct {
+            // The next text waits until this one is there.
+            row(
+                buffer,
+                &[("sending…", "", PeekCommand::Send), switch],
+                Some(close),
+            );
+        } else if self.direct {
             row(
                 buffer,
                 &[("tab", "back to the text", PeekCommand::Switch)],
@@ -221,7 +269,7 @@ impl PeekView<'_> {
             let keys = [
                 ("↵", "send", PeekCommand::Send),
                 ("shift+↵", "new line", PeekCommand::NewLine),
-                ("tab", "keys to the program", PeekCommand::Switch),
+                switch,
             ];
             row(buffer, &keys, Some(close));
         }
@@ -276,25 +324,28 @@ fn draw_keys(
 }
 
 impl ClientShellState {
-    /// The agent in the box over the tab, and who started it.
-    pub(super) fn peeked(&self) -> Option<(&ClientShellAgent, &Starter)> {
-        let terminal = self.popup_terminal_id.as_deref()?;
-        let endpoint = self
-            .endpoints
-            .iter()
-            .find(|e| e.endpoint_id == self.active_endpoint_id)?;
-        let agents = &endpoint.snapshot.as_deref()?.agents;
-        let agent = agents.iter().find(|agent| agent.pane_id == terminal)?;
-        Some((
-            agent,
-            families::starter_of(endpoint.facts.as_deref(), agent)?,
-        ))
+    /// What the box over the tab shows, which is there until a person closes it.
+    pub(super) fn peeked(&self) -> Option<&ClientShellPeek> {
+        self.popup_terminal_id.as_ref()?;
+        let popup = self.pane_surface.as_ref()?.popup.as_deref()?;
+        popup.peek.as_ref()
+    }
+
+    /// The terminal of the agent in that box.
+    pub(super) fn peeked_id(&self) -> Option<String> {
+        self.popup_terminal_id
+            .clone()
+            .filter(|_| self.peeked().is_some())
+    }
+
+    /// Whether the program in the box gets the keys.
+    pub(super) fn peek_is_direct(&self) -> bool {
+        self.peek.direct && self.peeked().is_some_and(|peek| !is_over(peek.state))
     }
 
     /// The pane or the agent without one that has the attention of the person.
     pub(super) fn looked_at_id(&self) -> Option<String> {
-        let peeked = self.peeked().map(|(agent, _)| agent.pane_id.clone());
-        peeked.or_else(|| self.focused_pane_id())
+        self.peeked_id().or_else(|| self.focused_pane_id())
     }
 
     /// The agent that the person looks at, while it works.
@@ -306,18 +357,16 @@ impl ClientShellState {
     }
 
     fn draft_key(&self) -> Option<(ClientEndpointId, String)> {
-        let (agent, _) = self.peeked()?;
-        Some((self.active_endpoint_id.clone(), agent.pane_id.clone()))
+        Some((self.active_endpoint_id.clone(), self.peeked_id()?))
     }
 
     pub(super) fn peek_view(&self) -> Option<PeekView<'_>> {
-        let (agent, starter) = self.peeked()?;
+        let peek = self.peeked()?;
         let draft = self.peek.drafts.get(&self.draft_key()?);
         Some(PeekView {
-            agent,
-            starter: &starter.name,
+            peek,
             draft: draft.filter(|draft| !draft.is_empty()),
-            direct: self.peek.direct,
+            direct: self.peek_is_direct(),
         })
     }
 
@@ -338,9 +387,11 @@ impl ClientShellState {
         out: &mut ClientShellInput,
     ) -> Option<ClientInputTarget> {
         let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
+        // A key that is held down since before must not send or close anything.
+        let held = key.kind == crossterm::event::KeyEventKind::Repeat;
         let command = match code {
             KeyCode::Tab if modifiers.is_empty() => Some(PeekCommand::Switch),
-            _ if self.peek.direct => {
+            _ if self.peek_is_direct() => {
                 return self.popup_terminal_id.clone().map(ClientInputTarget::Popup);
             }
             KeyCode::Esc => Some(PeekCommand::Close),
@@ -353,7 +404,9 @@ impl ClientShellState {
         };
         out.repaint = true;
         if let Some(command) = command {
-            self.run_peek_command(command, out);
+            if !held || command == PeekCommand::NewLine {
+                self.run_peek_command(command, out);
+            }
             return None;
         }
         let width = self.peek.width;
@@ -374,7 +427,10 @@ impl ClientShellState {
         event: ClientPaneInputEvent,
         out: &mut ClientShellInput,
     ) {
-        let target = self.popup_terminal_id.clone().filter(|_| self.peek.direct);
+        let target = self
+            .popup_terminal_id
+            .clone()
+            .filter(|_| self.peek_is_direct());
         match (event, target) {
             (event, Some(target)) => {
                 super::push_target_event(ClientInputTarget::Popup(target), event, out);
@@ -391,15 +447,16 @@ impl ClientShellState {
 
     pub(super) fn run_peek_command(&mut self, command: PeekCommand, out: &mut ClientShellInput) {
         out.repaint = true;
-        let Some((agent, _)) = self.peeked() else {
+        let (Some(peek), Some(target)) = (self.peeked(), self.peeked_id()) else {
             return;
         };
-        let (target, asks) = (
-            agent.pane_id.clone(),
-            agent.agent_status == AgentStatus::Blocked,
-        );
+        let sending = peek.message.as_ref().is_some_and(|message| !message.failed);
+        let takes_text = matches!(
+            peek.state,
+            PeekState::Idle | PeekState::Working | PeekState::Unknown
+        ) && !sending;
         match command {
-            PeekCommand::Switch => self.peek.direct = !self.peek.direct,
+            PeekCommand::Switch => self.peek.direct = !self.peek_is_direct(),
             PeekCommand::NewLine => self.edit(|draft| {
                 draft.insert("\n");
             }),
@@ -415,7 +472,7 @@ impl ClientShellState {
                     .filter(|draft| !draft.trim().is_empty());
                 let Some(text) = draft
                     .map(|draft| draft.as_str().to_owned())
-                    .filter(|_| !asks)
+                    .filter(|_| takes_text)
                 else {
                     return;
                 };
@@ -432,6 +489,31 @@ impl ClientShellState {
                 }
             }
         }
+    }
+
+    /// Looks at the box in the picture that just came: a text that did not get there is in its
+    /// field again. `was_open` says whether there was a box before.
+    pub(super) fn follow_peek(&mut self, was_open: bool) {
+        let failed = self.peeked().and_then(|peek| peek.message.clone());
+        let is_open = self.peeked().is_some();
+        if was_open && !is_open {
+            self.peek.left = Some(Instant::now());
+        }
+        let (Some(message), Some(to)) = (failed.filter(|message| message.failed), self.draft_key())
+        else {
+            return;
+        };
+        let last = self.peek.given_back.entry(to.0.clone()).or_default();
+        if *last < message.number {
+            *last = message.number;
+            self.give_message_back(to, message.text);
+        }
+    }
+
+    /// Whether this Escape came for a box that closed a moment ago.
+    pub(super) fn is_late_escape(&self, key: &crate::input::TerminalKey) -> bool {
+        let left = self.peek.left.is_some_and(|at| at.elapsed() < LATE);
+        left && key.code == KeyCode::Esc && key.modifiers.is_empty()
     }
 
     /// A message did not get there: it is in the field again, before what was written since.

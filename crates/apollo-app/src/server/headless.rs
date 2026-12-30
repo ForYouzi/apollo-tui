@@ -3079,6 +3079,7 @@ impl HeadlessServer {
             api::schema::Method::AgentPrompt(_)
                 | api::schema::Method::AgentMessage(_)
                 | api::schema::Method::AgentInterrupt(_)
+                | api::schema::Method::AgentLaunch(_)
         ) {
             let deferred_changed = self
                 .app

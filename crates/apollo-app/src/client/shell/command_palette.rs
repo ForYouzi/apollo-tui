@@ -440,7 +440,7 @@ impl ClientShellState {
             }
             RenameAgent => self.open_focused_agent_rename(out),
             KeepAgent | EndAgent => {
-                let child = self.peeked().map(|(agent, _)| agent.pane_id.clone());
+                let child = self.peeked_id();
                 match child {
                     Some(child) if a == KeepAgent => self.keep_child(child, out),
                     Some(child) => self.ask_to_end_agent(child, out),

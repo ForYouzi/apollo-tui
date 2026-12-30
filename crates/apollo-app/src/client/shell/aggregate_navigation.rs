@@ -1,6 +1,7 @@
 //! Endpoint-qualified rows shared by aggregate navigation surfaces.
 
 use super::*;
+use crate::protocol::endpoint::Starter;
 use crate::protocol::ClientShellAgent;
 
 #[derive(Clone, Copy)]
@@ -331,6 +332,33 @@ pub(super) fn navigator_rows(
         let stale = endpoint.status != ClientEndpointStatus::Online;
         let endpoint_query_matches = !query.is_empty() && text(&endpoint.label);
         let mut endpoint_rows = Vec::new();
+        // An agent that another one started, with the place where that one is.
+        let started_row = |(below, agent, starter): (u8, &ClientShellAgent, &Starter),
+                           place: &str,
+                           fits: bool| {
+            let label = tree::agent_label(agent);
+            let meta = format!("from {}", starter.name);
+            let named = fits
+                || text(label)
+                || text(&meta)
+                || agent.agent.as_deref().is_some_and(text)
+                || text(&agent.pane_id);
+            (named && filter(agent.agent_status)).then(|| ClientNavigatorRow {
+                depth: 1 + depth_offset,
+                below,
+                label: label.to_owned(),
+                detail: format!("{place} / {meta} / {}", agent.pane_id),
+                meta,
+                agent: agent.agent.clone().or(agent.display_agent.clone()),
+                status: Some(agent.agent_status),
+                stale,
+                current: false,
+                target: ClientNavigatorTarget::Pane {
+                    endpoint_id: endpoint.endpoint_id.clone(),
+                    pane_id: agent.pane_id.clone(),
+                },
+            })
+        };
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             let facts = endpoint.facts.as_deref();
             let agents = snapshot
@@ -454,34 +482,9 @@ pub(super) fn navigator_rows(
                             });
                         }
                         let started = families::started_by(snapshot, facts, &pane.pane_id);
-                        for (below, agent, starter) in started {
-                            let label = tree::agent_label(agent);
-                            let meta = format!("from {}", starter.name);
-                            if !filter(agent.agent_status)
-                                || !(tab_matches
-                                    || text(label)
-                                    || text(&meta)
-                                    || agent.agent.as_deref().is_some_and(text)
-                                    || text(&agent.pane_id))
-                            {
-                                continue;
-                            }
-                            children.push(ClientNavigatorRow {
-                                depth: 1 + depth_offset,
-                                below,
-                                label: label.to_owned(),
-                                detail: format!("{} / {meta} / {}", workspace.label, agent.pane_id),
-                                meta,
-                                agent: agent.agent.clone().or(agent.display_agent.clone()),
-                                status: Some(agent.agent_status),
-                                stale,
-                                current: false,
-                                target: ClientNavigatorTarget::Pane {
-                                    endpoint_id: endpoint.endpoint_id.clone(),
-                                    pane_id: agent.pane_id.clone(),
-                                },
-                            });
-                        }
+                        children.extend(started.into_iter().filter_map(|found| {
+                            started_row(found, &workspace.label, tab_matches)
+                        }));
                     }
                 }
                 if !filtering
@@ -505,6 +508,16 @@ pub(super) fn navigator_rows(
                     });
                     endpoint_rows.extend(children);
                 }
+            }
+        }
+        if let (Some(snapshot), Some(facts)) = (&endpoint.snapshot, &endpoint.facts) {
+            let agents = facts.detached_agents.iter();
+            // The list of one workspace has none of the background.
+            for agent in agents.filter(|_| navigator.scope.is_none()) {
+                let started = families::started_by(snapshot, Some(facts), &agent.terminal_id);
+                endpoint_rows.extend(started.into_iter().filter_map(|found| {
+                    started_row(found, "background", endpoint_query_matches)
+                }));
             }
         }
         if !filtering || endpoint_query_matches || !endpoint_rows.is_empty() {
