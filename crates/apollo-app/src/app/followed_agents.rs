@@ -470,12 +470,13 @@ impl App {
             .and_then(|on| on.agents.owner(id.as_str()));
         match list.look_for(known) {
             Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
-                let same = known.is_some_and(|(old, before)| {
-                    old == agent && owner.group.is_some() && before.group == owner.group
-                });
-                self.agent_appeared(id, agent, owner, same);
+                self.agent_appeared(id, agent, owner);
             }
-            Sight::Gone if known.is_some() => self.change_agent(id, TerminalState::end_agent),
+            Sight::Gone => {
+                if let Some((_, owner)) = known {
+                    self.agent_ended(id, owner);
+                }
+            }
             _ => {}
         }
     }
@@ -502,7 +503,8 @@ impl App {
     /// Changes what is known about the agent in a terminal, and tells core and the others.
     /// `change` runs again when somebody else wrote meanwhile.
     pub(super) fn change_agent(&mut self, id: &TerminalId, change: impl FnMut(&mut TerminalState)) {
-        self.change_terminal(id, None, None, change);
+        let mut change = change;
+        self.change_terminal(id, None, None, |terminal, _| change(terminal));
     }
 
     /// The same, for what `source` reports about a terminal.
@@ -512,15 +514,17 @@ impl App {
         source: &str,
         change: impl FnMut(&mut TerminalState),
     ) {
-        self.change_terminal(id, None, Some(source), change);
+        let mut change = change;
+        self.change_terminal(id, None, Some(source), |terminal, _| change(terminal));
     }
 
-    /// The same, for an agent whose process is `owner`.
-    pub(super) fn change_agent_of(
+    /// The same, for what a look at the processes found. `change` also gets the process that is
+    /// known as the agent by then: another one may have looked meanwhile.
+    pub(super) fn change_seen_agent(
         &mut self,
         id: &TerminalId,
         owner: Option<Owner>,
-        change: impl FnMut(&mut TerminalState),
+        change: impl FnMut(&mut TerminalState, Option<Owner>),
     ) {
         self.change_terminal(id, owner, None, change);
     }
@@ -530,11 +534,11 @@ impl App {
         id: &TerminalId,
         owner: Option<Owner>,
         source: Option<&str>,
-        mut change: impl FnMut(&mut TerminalState),
+        mut change: impl FnMut(&mut TerminalState, Option<Owner>),
     ) {
         if self.on_core.is_none() {
             if let Some(terminal) = self.state.terminals.get_mut(id) {
-                change(terminal);
+                change(terminal, None);
             }
             return;
         }
@@ -573,7 +577,7 @@ impl App {
             });
             let quiet = terminal.metadata_document(&metadata_before);
             let hook = terminal.hook_authority.clone();
-            change(&mut terminal);
+            change(&mut terminal, before.owner);
             let report = hook_report(hook.as_ref(), &terminal);
             let record = on.agents.record(id.as_str()).unwrap_or(&nothing);
             let mut next = match report {
@@ -607,6 +611,34 @@ impl App {
             return;
         }
         tracing::warn!(terminal = id.as_str(), "an agent is being changed by others");
+    }
+
+    /// The terminals of these agents lived on, so nobody has to bring them back.
+    pub(super) fn forget_ended_conversations(&mut self) {
+        let Some(on) = &self.on_core else { return };
+        let now = SystemClock.now_ms();
+        let over: Vec<_> = on
+            .agents
+            .documents
+            .iter()
+            .filter(|(terminal, (agent, _))| {
+                let record = on.agents.record(terminal);
+                record.is_some_and(|record| record.pid.is_some())
+                    && agent.ended.as_ref().is_some_and(|ended| ended.is_over(now))
+            })
+            .map(|(terminal, (agent, version))| {
+                let mut agent = agent.clone();
+                if let Some(ended) = &mut agent.ended {
+                    (ended.session, ended.resume) = (None, None);
+                }
+                (TerminalId::of_core(terminal), agent, *version)
+            })
+            .collect();
+        for (id, agent, version) in over {
+            if self.write_agent(&id, agent, version).is_err() {
+                self.read_agent(&agents::document(id.as_str()));
+            }
+        }
     }
 
     /// Tells core how an agent is, as its hook said it.

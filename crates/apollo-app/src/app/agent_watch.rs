@@ -98,6 +98,11 @@ impl AgentWatch {
     }
 }
 
+/// Whether two processes are one agent: a launcher and its child are.
+fn is_same_agent(one: Owner, other: Owner) -> bool {
+    one == other || (one.group.is_some() && one.group == other.group)
+}
+
 /// What core says about the processes of a terminal, or none when it can't tell.
 pub(super) fn processes(core: &Core, terminal: &str) -> Option<Processes> {
     processes_within(core, terminal, Duration::from_secs(20))
@@ -160,6 +165,7 @@ impl App {
         }
         if holds {
             self.look_at_processes(&core);
+            self.forget_ended_conversations();
         }
     }
 
@@ -293,30 +299,29 @@ impl App {
         });
         match sight {
             Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
-                let same = known.is_some_and(|(old, before)| {
-                    old == agent && owner.group.is_some() && before.group == owner.group
-                });
+                let same = known
+                    .is_some_and(|(old, before)| old == agent && is_same_agent(before, owner));
                 if !same {
                     look.appeared = Some(now);
                 }
-                self.agent_appeared(id, agent, owner, same);
+                self.agent_appeared(id, agent, owner);
             }
-            Sight::Gone if known.is_some() => self.agent_ended(id),
+            Sight::Gone => {
+                if let Some((_, owner)) = known {
+                    self.agent_ended(id, owner);
+                }
+            }
             _ => {}
         }
         self.aim_screen(id);
     }
 
-    /// Notes which agent runs. `same` when only its process is another one.
-    pub(super) fn agent_appeared(
-        &mut self,
-        id: &TerminalId,
-        agent: Agent,
-        owner: Owner,
-        same: bool,
-    ) {
+    /// Notes which agent runs.
+    pub(super) fn agent_appeared(&mut self, id: &TerminalId, agent: Agent, owner: Owner) {
         tracing::info!(terminal = id.as_str(), agent = agent_label(agent), "an agent runs");
-        self.change_agent_of(id, Some(owner), |terminal| {
+        self.change_seen_agent(id, Some(owner), |terminal, known| {
+            let same = terminal.detected_agent == Some(agent)
+                && known.is_some_and(|known| is_same_agent(known, owner));
             if !same && terminal.detected_agent.is_some() {
                 terminal.end_agent();
             }
@@ -324,10 +329,19 @@ impl App {
         });
     }
 
-    fn agent_ended(&mut self, id: &TerminalId) {
+    /// Notes that the agent with the process `owner` is gone.
+    pub(super) fn agent_ended(&mut self, id: &TerminalId, owner: Owner) {
         tracing::info!(terminal = id.as_str(), "an agent ended");
-        self.change_agent(id, crate::terminal::TerminalState::end_agent);
-        self.report_screen(id, None, AgentState::Unknown);
+        let mut ended = false;
+        self.change_seen_agent(id, None, |terminal, known| {
+            ended = known == Some(owner);
+            if ended {
+                terminal.end_agent();
+            }
+        });
+        if ended {
+            self.report_screen(id, None, AgentState::Unknown);
+        }
     }
 
     /// Lets the pane of an agent that tells nothing read its screen. The helper shows only such
