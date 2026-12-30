@@ -210,6 +210,9 @@ impl World {
             .read_line(&mut line)
             .unwrap();
         connection.wait().unwrap();
+        if line.is_empty() {
+            return Err(json!({"code": "no_answer", "message": "core ended before it answered"}));
+        }
         let mut answer: Value = serde_json::from_str(&line).unwrap();
         if answer["error"].is_null() {
             Ok(answer["result"].take())
