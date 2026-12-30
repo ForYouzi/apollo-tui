@@ -15,9 +15,12 @@ use serde_json::{json, Value};
 
 #[path = "support/slow_line.rs"]
 mod slow_line;
+#[path = "support/subscriber.rs"]
+mod subscriber;
 #[path = "support/world.rs"]
 mod world;
-use slow_line::slow_line;
+use slow_line::{change_line, cut_line, slow_line};
+use subscriber::Subscriber;
 use world::{Window, World, PATIENCE};
 
 /// How long a change may take from one client to the picture of the other one.
@@ -507,6 +510,167 @@ fn a_long_line_adds_only_its_own_time() {
     let line = Duration::from_millis(100);
     slow_line(&mut world, line);
     measure(&world, line);
+}
+
+/// A window whose line can change, and another client with a short one.
+fn window_with_a_line(name: &str) -> Option<(World, Window, u32, Other)> {
+    let mut world = World::new(name)?;
+    slow_line(&mut world, Duration::from_millis(20));
+    // As on another machine, the helper watches the agents and not the window.
+    world.json(&["pane", "list"]);
+    world::wait_until("the helper", || {
+        let lease = world.call("doc.get", json!({"name": "tui.lease.detect"}));
+        lease["value"]["expires_ms"].as_u64() > Some(now_ms())
+    });
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    let app = Other::open(&world);
+    let client = window.child.process_id().unwrap();
+    Some((world, window, client, app))
+}
+
+fn renames(app: &mut Other, name: &str) {
+    let tab = app.layout().0.workspaces[0].tabs[0].id.clone();
+    app.does(&Intent::Rename {
+        what: What::Tab(tab),
+        name: Some(name.into()),
+    });
+}
+
+fn control_mode_comes_after(window: &Window) -> Duration {
+    let begun = Instant::now();
+    window.types(CONTROL);
+    let took = after(window, begun, "the control mode", || {
+        window.screen().contains("Control Mode")
+    });
+    leave_control_mode(window);
+    took
+}
+
+/// The window has to look at core for each change, and the person goes on.
+#[test]
+fn keys_and_the_screen_do_not_wait_for_an_answer_of_core() {
+    let Some((world, window, client, mut app)) = window_with_a_line("late") else {
+        return;
+    };
+    let line = Duration::from_secs(2);
+    change_line(&world, client, line);
+    let mut slowest = Duration::ZERO;
+    for name in ["late-1", "late-2"] {
+        renames(&mut app, name);
+        // The news are there after half of the line, and the answer after a whole one more.
+        std::thread::sleep(line * 5 / 8);
+        for _ in 0..3 {
+            slowest = slowest.max(control_mode_comes_after(&window));
+        }
+        assert!(
+            !window.screen().contains(name),
+            "the answer is here already"
+        );
+        let typed = world.root.join(name);
+        let begun = Instant::now();
+        window.types(&format!("touch {}\r", typed.display()));
+        let took = after(&window, begun, "what was typed", || typed.exists());
+        eprintln!("typed over a line with 2 s: {} ms", took.as_millis());
+        assert!(took < line * 3 / 4, "{took:?}");
+        window.wait_for(name);
+    }
+    eprintln!("the slowest key: {} ms", slowest.as_millis());
+    assert!(slowest < line / 4, "{slowest:?}");
+}
+
+#[test]
+fn what_a_person_does_while_an_answer_is_late_stays() {
+    let Some((world, window, client, mut app)) = window_with_a_line("own") else {
+        return;
+    };
+    let line = Duration::from_millis(600);
+    change_line(&world, client, line);
+    for round in 1..=3 {
+        let name = format!("own-{round}");
+        renames(&mut app, &name);
+        std::thread::sleep(line * 5 / 8);
+        window.types(CONTROL);
+        window.types("-");
+        world::wait_until("the split with the new name", || {
+            let (layout, _) = app.layout();
+            layout.panes().count() == round + 1 && layout.pending.is_empty()
+        });
+        leave_control_mode(&window);
+        window.wait_for(&name);
+        // Whatever was on its way is here now.
+        std::thread::sleep(line * 2);
+        let (layout, _) = app.layout();
+        assert_eq!(layout.panes().count(), round + 1);
+        assert_eq!(layout.workspaces[0].tabs[0].name.as_deref(), Some(&*name));
+        assert!(window.screen().contains(&name), "{}", window.screen());
+    }
+}
+
+#[test]
+fn a_line_that_is_cut_before_the_answer_leaves_nothing_waiting() {
+    let Some((world, window, client, mut app)) = window_with_a_line("cut") else {
+        return;
+    };
+    for name in ["cut-1", "cut-2"] {
+        let line = Duration::from_secs(2);
+        change_line(&world, client, line);
+        renames(&mut app, name);
+        std::thread::sleep(line * 5 / 8);
+        change_line(&world, client, Duration::from_millis(20));
+        cut_line(&world, client);
+        window.wait_for(name);
+        control_mode_comes_after(&window);
+    }
+    renames(&mut app, "after-it");
+    window.wait_for("after-it");
+}
+
+#[test]
+fn a_script_hears_each_change_once_and_in_order_beside_a_slow_window() {
+    let Some((world, window, client, mut app)) = window_with_a_line("order") else {
+        return;
+    };
+    let script = Subscriber::start(&world, &[]);
+    change_line(&world, client, Duration::from_millis(600));
+    let mut names = Vec::new();
+    for round in 0..4 {
+        let name = format!("from-app-{round}");
+        renames(&mut app, &name);
+        names.push(name);
+        std::thread::sleep(Duration::from_millis(375));
+        // In between, the person makes a tab, and the window has an answer on its way.
+        window.types(CONTROL);
+        window.types("c");
+        world::wait_until("a new tab", || {
+            let (layout, _) = app.layout();
+            layout.workspaces[0].tabs.len() == round + 2 && layout.pending.is_empty()
+        });
+        leave_control_mode(&window);
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    let heard = script.take();
+    let of = |kind: &str| -> Vec<&Value> {
+        heard
+            .iter()
+            .filter(|event| event["event"] == kind)
+            .collect()
+    };
+    let renamed: Vec<String> = of("tab_renamed")
+        .iter()
+        .map(|event| event.to_string())
+        .collect();
+    assert_eq!(renamed.len(), names.len(), "{heard:#?}");
+    for (event, name) in renamed.iter().zip(&names) {
+        assert!(event.contains(name.as_str()), "{name}: {event}");
+    }
+    let made: Vec<_> = of("tab_created")
+        .iter()
+        .map(|event| event["data"]["tab"]["tab_id"].clone())
+        .collect();
+    let tabs = app.layout().0.workspaces[0].tabs.clone();
+    let there: Vec<_> = tabs[1..].iter().map(|tab| json!(tab.id)).collect();
+    assert_eq!(made, there, "{heard:#?}");
 }
 
 /// What a script subscribed to comes also for a change of the app, which tells no events.

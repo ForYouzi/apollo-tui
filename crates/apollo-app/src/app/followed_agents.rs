@@ -168,6 +168,29 @@ impl App {
         }
     }
 
+    /// Whether [`Self::hear_document`] reads this document.
+    pub(super) fn reads_document(&self, name: &str) -> bool {
+        name == given_names::DOCUMENT
+            || name == crate::persist::plugin_registry::DOCUMENT
+            || name == super::api::AGENT_VIEW
+            || name == super::dismissed::DISMISSED && self.state.product_announcement.is_some()
+            || name.starts_with(metadata::PREFIX)
+            || name.starts_with(agents::PREFIX)
+            || self.reads_lease(name)
+    }
+
+    /// Whether [`Self::hear_terminal`] looks at the terminal after this.
+    pub(super) fn reads_record(&self, terminal: &str, kind: &str, data: &Value) -> bool {
+        let agents = self.on_core.as_ref().map(|on| &on.agents);
+        match kind {
+            "status" => {
+                data["status"].is_null() && agents.is_some_and(|agents| agents.is_working(terminal))
+            }
+            "finished" => super::background_agents::has_failed_to_start(data),
+            _ => false,
+        }
+    }
+
     pub(super) fn hear_document(&mut self, name: &str) {
         if name == given_names::DOCUMENT {
             self.read_names();

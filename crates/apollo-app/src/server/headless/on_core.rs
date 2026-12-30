@@ -8,6 +8,16 @@ const FOLLOW: Duration = Duration::from_secs(2);
 
 impl HeadlessServer {
     pub(super) fn handle_core_news(&mut self, news: CoreNews) -> bool {
+        let mut changed = false;
+        let mut next = self.app.take_core_news(news);
+        while let Some(news) = next {
+            changed |= self.act_on_core_news(news);
+            next = self.app.next_core_news();
+        }
+        changed
+    }
+
+    fn act_on_core_news(&mut self, news: CoreNews) -> bool {
         match news {
             CoreNews::Ask(message) => self
                 .app
@@ -23,7 +33,8 @@ impl HeadlessServer {
                     .map(|machine| format!("{} is out of reach; reconnecting", machine.name));
                 self.away.is_some()
             }
-            CoreNews::Reply(_)
+            CoreNews::Came
+            | CoreNews::Reply(_)
             | CoreNews::Event(_)
             | CoreNews::Gone(_)
             | CoreNews::Silent(_)
@@ -40,7 +51,8 @@ impl HeadlessServer {
             | CoreNews::Terminal(..)
             | CoreNews::Terminals(_)
             | CoreNews::Processes(..) => {
-                let told = matches!(news, CoreNews::Document(_));
+                let told = matches!(&news, CoreNews::Document(name)
+                    if self.app.is_about_held_terminal(name));
                 self.sync_foreground_client_state();
                 let view = self.app.state.agent_view_override.clone();
                 self.app.handle_core_news(news);
@@ -51,7 +63,7 @@ impl HeadlessServer {
                 self.tell_agent_updates() || another_view
             }
             CoreNews::Reconnected if self.away.take().is_some() => {
-                self.handle_core_news(news);
+                self.act_on_core_news(news);
                 true
             }
             CoreNews::Layout(_)
