@@ -517,8 +517,12 @@ fn an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_read
     let (third, _) = pane(&world);
     let marked = r"PS1='\033]133;A\007ready> \033]133;B\007'";
     types(&world, &third, marked);
-    works(&world, &["pane", "send-text", &third, "rm -rf build "]);
     let screen = || world.says(&["pane", "read", &third]);
+    // What comes before the prompt stands before it on the screen.
+    wait_until("the new prompt", || {
+        screen().lines().any(|line| line.starts_with("ready>"))
+    });
+    works(&world, &["pane", "send-text", &third, "rm -rf build "]);
     wait_until("the unfinished line", || {
         screen().contains("ready> rm -rf build")
     });

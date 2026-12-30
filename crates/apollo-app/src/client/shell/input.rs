@@ -1334,6 +1334,12 @@ impl ClientShellState {
         }
     }
 
+    /// Whether it knows the session, and draws the pane that gets the keys if there is one.
+    pub(crate) fn has_picture(&self) -> bool {
+        self.snapshot.is_some()
+            && (self.pane_surface.is_some() || self.focused_pane_id().is_none())
+    }
+
     pub(super) fn focused_pane_id(&self) -> Option<String> {
         self.snapshot
             .as_deref()
