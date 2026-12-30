@@ -7,9 +7,10 @@ use std::process::Command;
 mod own_folders;
 
 /// `support/own_folders.rs`, or a file that has it.
-const WAYS: [&str; 3] = [
+const WAYS: [&str; 4] = [
     "#[path = \"support/own_folders.rs\"]\nmod own_folders;",
     "#[path = \"support/world.rs\"]\nmod world;",
+    "#[path = \"support/desk.rs\"]\nmod desk;",
     "\npub mod support;",
 ];
 
@@ -23,6 +24,7 @@ fn every_test_file_gives_its_programs_folders_of_their_own() {
     assert!(read(&tests.join("support/mod.rs")).contains("\npub mod own_folders;"));
     assert!(read(&tests.join("support/world.rs"))
         .contains("\n#[path = \"own_folders.rs\"]\nmod own_folders;"));
+    assert!(read(&tests.join("support/desk.rs")).contains("\n#[path = \"world.rs\"]\nmod world;"));
     let mut without = Vec::new();
     for entry in std::fs::read_dir(&tests).unwrap() {
         let path = entry.unwrap().path();

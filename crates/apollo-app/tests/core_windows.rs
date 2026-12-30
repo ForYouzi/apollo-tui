@@ -526,6 +526,8 @@ fn a_view_of_the_agents_reaches_an_open_window_and_goes_again() {
     };
     let window = Window::open(&world, &[]);
     window.wait_for("$");
+    window.types(&format!("{CONTROL}b"));
+    window.wait_for("Local");
     let view = serde_json::json!({
         "source": "demo", "label": "waiting",
         "filter": {"op": "eq", "field": "status", "value": "blocked"},

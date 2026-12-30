@@ -144,7 +144,6 @@ impl Processes {
 
     /// The name of the terminal's shell, when it waits for a command and nothing else runs in
     /// front.
-    #[cfg_attr(not(test), expect(dead_code, reason = "agent.start needs it next"))]
     pub(crate) fn idle_shell(&self, shell: u32) -> Option<String> {
         let job = self.job()?;
         let [process] = job.processes.as_slice() else {

@@ -33,8 +33,10 @@ impl HeadlessServer {
             | CoreNews::Terminals(_)
             | CoreNews::Processes(..) => {
                 self.sync_foreground_client_state();
+                let view = self.app.state.agent_view_override.clone();
                 self.app.handle_core_news(news);
-                self.tell_agent_updates()
+                let another_view = self.app.state.agent_view_override != view;
+                self.tell_agent_updates() || another_view
             }
             CoreNews::Layout
             | CoreNews::Missed
