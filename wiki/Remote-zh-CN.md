@@ -80,7 +80,7 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 
 一台机器的工作区、标签页和名称保存在它自己的 core 中。无论窗口在哪里运行，同一台机器的每个窗口都显示相同的内容。那里的 shell、起始目录、回滚、工作树目录和按键命令遵循那台机器的 Apollo 配置：`[terminal]`、`[session]`、`[worktrees]`、`[advanced]` 和 `[keys]`。没有配置时使用默认值，例如那里的登录 shell。颜色、声音和侧栏以你的电脑为准。
 
-连接中断后，已保存的机器会自动重新连接，那里的程序在此期间继续运行。用 `--remote` 启动的窗口会结束，并显示重新打开它的命令。
+连接中断或那里的 core 重启时，窗口会保留，并自动重新连接。用 `--remote` 启动的窗口也是如此。那里的程序在此期间继续运行，你输入的内容会在连接恢复后送到它们。
 
 如果缺少什么，Apollo 会说明原因和处理方法：
 

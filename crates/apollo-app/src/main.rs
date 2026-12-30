@@ -884,7 +884,7 @@ fn main() -> io::Result<()> {
         println!("Options:");
         println!("  --session <name>    Use or create a named persistent session");
         println!("  --machine <label-or-id>  Run an API command on a saved SSH machine");
-        println!("  --remote <target>   Attach through SSH to a remote Apollo server");
+        println!("  --remote <target>   Open the apollo-core of another machine through SSH");
         println!("  --remote-keybindings <local|server>");
         println!("                      Keybindings for --remote app attach (default: local)");
         println!("  --handoff           Legacy remote option; Apollo does not replace a listener");

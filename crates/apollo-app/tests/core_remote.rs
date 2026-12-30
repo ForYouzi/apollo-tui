@@ -1145,6 +1145,101 @@ fn a_person_types_on_in_the_same_shell_after_the_connection_came_back() {
     assert!(world.panes("here").len() <= 1, "nothing was typed here");
 }
 
+/// A person types on without a pause while the connection of `window` breaks and comes back.
+fn every_line_typed_arrives_once(world: &World, mut window: Window, breaks: fn(&World)) {
+    window.types_until("echo rea''dy", "ready", PATIENCE);
+    let file = world.path("there/h/typed");
+    window.press(&format!("cat >'{}'\r", file.display()));
+    wait("cat there", || file.exists().then_some(()));
+    let panes = world.panes("there").len();
+
+    let line = |number: usize| format!("line {number} of forty");
+    std::thread::scope(|scope| {
+        for number in 1..=40 {
+            window.press(&format!("{}\r", line(number)));
+            if number == 15 {
+                scope.spawn(|| breaks(world));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+
+    let expected: Vec<_> = (1..=40).map(line).collect();
+    let typed = || std::fs::read_to_string(&file).unwrap();
+    let end = Instant::now() + PATIENCE;
+    while !typed().ends_with("line 40 of forty\n") {
+        let gone = window.child.try_wait().unwrap();
+        let what = format!("{gone:?} {:?}\n{}", typed(), window.shown());
+        assert!(gone.is_none() && Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let typed = typed();
+    assert_eq!(typed.lines().collect::<Vec<_>>(), expected);
+    assert!(
+        window.child.try_wait().unwrap().is_none(),
+        "the window stays"
+    );
+    assert_eq!(world.panes("there").len(), panes, "{}", window.shown());
+}
+
+fn core_there_restarts(world: &World) {
+    let before = world.core_pid("there");
+    let output = world
+        .command("there", "apollo-core")
+        .args(["--json", "server", "restart"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_ne!(world.core_pid("there"), before);
+}
+
+fn the_line_is_cut(world: &World) {
+    world.signal_bridges(libc::SIGKILL);
+}
+
+/// A window with a saved machine in front.
+fn on_a_saved_machine(world: &World) -> Window {
+    world.add_machine();
+    world.workspace(&["--machine", "office"], "faraway");
+    world.select_machine();
+    let mut window = world.window(&[]);
+    window.sees("faraway");
+    window.goes_to("faraway", PATIENCE);
+    window
+}
+
+#[test]
+fn typing_goes_on_while_core_on_a_saved_machine_restarts() {
+    if let Some(world) = World::new("trs") {
+        let window = on_a_saved_machine(&world);
+        every_line_typed_arrives_once(&world, window, core_there_restarts);
+    }
+}
+
+#[test]
+fn typing_goes_on_while_the_line_to_a_saved_machine_is_cut() {
+    if let Some(world) = World::new("tcs") {
+        let window = on_a_saved_machine(&world);
+        every_line_typed_arrives_once(&world, window, the_line_is_cut);
+    }
+}
+
+#[test]
+fn typing_goes_on_in_a_remote_window_while_core_there_restarts() {
+    if let Some(world) = World::new("trr") {
+        let window = world.remote_window(&[]);
+        every_line_typed_arrives_once(&world, window, core_there_restarts);
+    }
+}
+
+#[test]
+fn typing_goes_on_in_a_remote_window_while_the_line_is_cut() {
+    if let Some(world) = World::new("tcr") {
+        let window = world.remote_window(&[]);
+        every_line_typed_arrives_once(&world, window, the_line_is_cut);
+    }
+}
+
 impl Window {
     /// Clicks on a workspace of [`World::workspace`] until it is in front.
     fn goes_to(&mut self, label: &str, patience: Duration) {

@@ -80,7 +80,7 @@ Apollo itself is not needed there. If it is installed, a window on your computer
 
 Workspaces, tabs and names of a machine are kept in its own core. Every window on that machine shows the same, wherever it runs. Shells, start folders, scrollback, worktree folders and key commands there follow the Apollo config of that machine: `[terminal]`, `[session]`, `[worktrees]`, `[advanced]` and `[keys]`. Without one, they have the defaults, such as the login shell there. Colors, sounds and the sidebar are those of your computer.
 
-When the connection is lost, saved machines connect again by themselves, and the programs run on meanwhile. A window started with `--remote` ends and shows the command that opens it again.
+When the connection is lost, or core there restarts, the window stays and connects again by itself. This also holds for a window started with `--remote`. The programs run on meanwhile, and what you type reaches them when the connection is back.
 
 If something is missing, Apollo says so and shows what to do:
 
