@@ -241,7 +241,7 @@ pub(crate) fn run(
             *lock(&LEFT_FOLDER) = started.is_ok().then_some(folder);
         }
     }
-    started.inspect_err(|error| {
+    let started = started.inspect_err(|error| {
         // A kept terminal stays although its program never ran.
         if let (Some(id), true) = (
             error.data["terminal"].as_str(),
