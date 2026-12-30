@@ -570,7 +570,7 @@ fn of_two_windows_one_watches_and_one_rings() {
     types(&world, &pane, "blocked");
     wait_until("it says that", || {
         let record = world.terminal(&terminal);
-        record["status"]["state"] == "blocked" && record["status_by"] == "tui.screen"
+        record["status"]["state"] == "blocked" && record["status_by"] == "apollo.screen"
     });
 }
 
@@ -929,6 +929,54 @@ fn a_person_is_told_once_when_an_agent_asks_and_when_it_is_done() {
     assert_eq!(one_more("asks again"), asks);
     types(&world, &hidden, "idle 1");
     assert_eq!(one_more("is done again"), done);
+}
+
+#[test]
+fn a_person_is_told_about_what_has_no_pane() {
+    let Some(world) = world("behind") else { return };
+    world.configure(
+        "onboarding = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n",
+    );
+    let (first, _) = pane(&world);
+    works(&world, &["workspace", "rename", "w1", "shop"]);
+    let split = world.result(&["pane", "split", &first, "--direction", "right"]);
+    let agent = split["pane"]["pane_id"].as_str().unwrap();
+    let terminal = split["pane"]["terminal_id"].as_str().unwrap();
+    run(&world, agent, "claude");
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    let mut told_before = 0;
+    let mut one_more = |what: &str, parts: &[&str]| {
+        wait_until(what, || told().len() > told_before);
+        std::thread::sleep(Duration::from_secs(1));
+        let told = told();
+        assert_eq!(told.len(), told_before + 1, "{told:#?}");
+        let line = &told[told_before];
+        assert!(parts.iter().all(|part| line.contains(part)), "{line}");
+        told_before += 1;
+    };
+
+    works(&world, &["agent", "detach", agent]);
+    let types = |line: &str| {
+        let params = json!({"terminal": terminal, "text": line, "force": true});
+        world.call("terminal.send", params);
+    };
+    types("idle 0.5");
+    one_more("it is done", &["claude finished", "shop", "background"]);
+    types("blocked 0.5");
+    one_more("it asks", &["claude needs attention", "shop", "background"]);
+
+    // A program that ends with an error as soon as it was started, and one that works first.
+    let start = |script: &str| {
+        let root = json!({"type": "pane", "command": ["sh", "-c", script]});
+        world.api("layout.apply", json!({"tab_label": "job", "root": root}));
+    };
+    start("echo starting; echo no such port; exit 3");
+    one_more("it failed", &["exit code 3", "starting · no such port"]);
+    start("sleep 2.5; exit 3");
+    start("exit 0");
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(told().len(), told_before, "{:#?}", told());
 }
 
 /// Tells its conversation as the hook of a real one does, right at its start.

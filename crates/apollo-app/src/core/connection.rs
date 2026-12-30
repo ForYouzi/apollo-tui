@@ -185,7 +185,8 @@ enum Item {
     Snapshot(Vec<u8>),
     Close(Value),
     /// The line to the machine of the terminal was cut and is back.
-    Reattached,
+    /// With what core sent, which it wants back, and how many bytes of this viewer the program got.
+    Reattached(Vec<u8>, Option<u64>),
 }
 
 type Reply = Result<Value, CoreError>;
@@ -466,7 +467,7 @@ impl Core {
             params: open.params,
             typing: open.typing,
         };
-        stream.go_on_typing(Some(answer["confirms_input"] == true));
+        stream.go_on_typing(answer["input_received"].as_u64());
         let viewer = viewer(&answer, &stream);
         let used = stream.clone();
         crate::thread_spawn::spawn_named("apollo-core-stream", move || {
@@ -556,7 +557,10 @@ impl Core {
                 u16::from_le_bytes([*r0, *r1]),
                 flags & 1 != 0,
             ),
-            (REATTACHED, _) => Item::Reattached,
+            (REATTACHED, _) => {
+                let received = payload.get(4..12).and_then(|count| count.try_into().ok());
+                Item::Reattached(payload, received.map(u64::from_le_bytes))
+            }
             (CLOSE, _) => Item::Close(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
             _ => return,
         };
@@ -664,7 +668,7 @@ impl Core {
                     params: open.params.clone(),
                     typing: open.typing.clone(),
                 };
-                stream.go_on_typing(Some(answer["confirms_input"] == true));
+                stream.go_on_typing(answer["input_received"].as_u64());
                 let _ = open.items.send(Item::Reopened(answer));
                 let queue = open.items.clone();
                 std::thread::spawn(move || {
@@ -818,10 +822,10 @@ fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) 
                 }
             }
             Item::Size(cols, rows, leads) => viewer.size(cols, rows, leads),
-            Item::Reattached => {
+            Item::Reattached(told, received) => {
                 // Core takes nothing until it hears this.
-                let _ = stream.write(REATTACHED, &[]);
-                stream.go_on_typing(None);
+                let _ = stream.write(REATTACHED, &told);
+                stream.go_on_typing(received);
             }
             Item::Close(reason) => {
                 viewer.closed(reason);
@@ -856,7 +860,7 @@ impl Stream {
     }
 
     /// The stream is open: what waited goes in, if the same program still runs.
-    fn go_on_typing(&self, confirms: Option<bool>) {
+    fn go_on_typing(&self, received: Option<u64>) {
         let terminal = lock(&self.params)["terminal"].clone();
         if terminal.is_null() {
             return;
@@ -864,7 +868,7 @@ impl Stream {
         let terminal = json!({"terminal": terminal});
         let now = || Program::of(&self.core.call("terminal.get", terminal.clone()).ok()?);
         self.typing
-            .attached(confirms, now, |bytes| self.types(bytes));
+            .attached(received, now, |bytes| self.types(bytes));
         // Heard only when somebody needs it, so that nobody waits for it now.
         if let Ok(asked) = self.core.ask("terminal.get", terminal) {
             let core = Arc::downgrade(&self.core);

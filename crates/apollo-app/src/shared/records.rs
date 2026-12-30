@@ -12,7 +12,7 @@ const COMPUTER: &str = "the computer shuts down and stops the session";
 /// The `status_by` of a status that the program printed itself.
 pub(crate) const BY_PROGRAM: &str = "terminal";
 /// The source of a status that was read off the screen.
-pub(crate) const BY_SCREEN: &str = "tui.screen";
+pub(crate) const BY_SCREEN: &str = "apollo.screen";
 
 /// The leader of what is in front in a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
