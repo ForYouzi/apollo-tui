@@ -105,12 +105,12 @@ class UnixInstaller(unittest.TestCase):
                 server.unlink()
 
     @runs_old_releases
-    def test_piped_script_installs_v013_and_updates_to_current_pair(self):
-        old_version = '0.1.3'
+    def test_piped_script_installs_an_old_pair_and_updates_to_current_pair(self):
+        old_version = '0.2.0'
         archive = self.archive
         current = self.payload
         self.archive = archive.with_name(archive.name.replace(VERSION, old_version))
-        self.payload = {role: data.replace(f'{VERSION} ('.encode(), b'0.1.3 (herdr 0.9.5 ') for role, data in current.items()}
+        self.payload = {role: data.replace(VERSION.encode(), old_version.encode()) for role, data in current.items()}
         self.pack()
         cmd = ['sh', '-s', '--', '--version', old_version, '--from-dir', str(self.home), '--install-root', str(self.dest)]
         with (ROOT / 'install.sh').open() as script:
@@ -123,7 +123,7 @@ class UnixInstaller(unittest.TestCase):
         for role in current:
             command = self.home / '.local/bin' / role
             self.assertEqual(subprocess.check_output([command, '--version'], text=True).strip(), f'{role} {VERSION} (1234567)')
-            self.assertTrue((self.dest / 'apollo-0.1.3-1234567' / role).is_file())
+            self.assertTrue((self.dest / f'apollo-{old_version}-1234567' / role).is_file())
 
     def test_no_link_keeps_bin_directory_absent(self):
         self.pack()
@@ -145,8 +145,8 @@ esac
 """)
         curl.chmod(0o755)
         request = self.home / 'request'
-        for version, tag in [('0.1.1', 'apollo-v0.1.1'), ('0.1.2', 'v0.1.2'),
-                             ('0.1.3', 'apollo-v0.1.3'), ('0.2.0', 'v0.2.0')]:
+        for version in ('0.2.0', '0.10.0'):
+            tag = f'v{version}'
             for args in ([], ['--version', version]):
                 with self.subTest(tag=tag, args=args):
                     env = dict(os.environ, HOME=str(self.home), PATH=f'{self.home}:{os.environ["PATH"]}',
@@ -155,7 +155,12 @@ esac
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(request.read_text(), f'https://github.com/ForYouzi/apollo-tui/releases/download/{tag}/SHA256SUMS')
                     request.unlink()
-        for tag in ('apollo-v0.2.0', 'v00.2.0', 'v0.2.0-preview.1', 'v0.2.0+build'):
+        for version in ('0.1.1', '0.1.2', '0.1.3'):
+            result = subprocess.run(['sh', ROOT / 'install.sh', '--version', version], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('0.1.x is no longer supported; choose 0.2.0 or newer', result.stderr)
+            self.assertFalse(request.exists(), version)
+        for tag in ('apollo-v0.1.3', 'v00.2.0', 'v0.2.0-preview.1', 'v0.2.0+build'):
             env['METADATA'] = json.dumps(dict(tag_name=tag, draft=False, prerelease=False))
             result = subprocess.run(['sh', ROOT / 'install.sh'], env=env, capture_output=True)
             self.assertNotEqual(result.returncode, 0)

@@ -976,7 +976,6 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    config::migrate_legacy_config();
     let loaded_config = config::Config::load();
     exit_if_nested_disabled(&loaded_config.config);
 

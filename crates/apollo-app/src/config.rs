@@ -19,7 +19,7 @@ pub use self::{
         HostCwdConfig, HostHyperlinksConfig, LinkDetectConfig, SidebarIconsConfig, SidebarSideConfig,
     },
     io::{
-        config_diagnostic_summary, config_dir, config_path, load_live_config, migrate_legacy_config,
+        config_diagnostic_summary, config_dir, config_path, load_live_config,
         load_live_config_with_apollo_banner, load_with_apollo_banner,
         remove_keybinding_config_sections, remove_section_key, state_dir, upsert_section_bool,
         upsert_section_value,

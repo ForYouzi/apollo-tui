@@ -33,7 +33,6 @@ pub fn config_dir() -> PathBuf {
         .join(app_dir_name())
 }
 
-/// Shared with migration: never look for a user's legacy config in the temporary-directory fallback.
 fn user_config_root() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
         return Some(PathBuf::from(dir));
@@ -192,6 +191,9 @@ fn load_from_str(content: &str) -> LoadedConfig {
                     .collect(),
                 None,
             ));
+            if let Ok(table) = content.parse::<toml::Table>() {
+                suggest_toast_tables(&mut diagnostics, &table);
+            }
             diagnostics.extend(config.collect_diagnostics());
             LoadedConfig {
                 config,
@@ -219,104 +221,6 @@ pub(super) fn resolve_config_relative_path(path: &Path) -> PathBuf {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(path)
-}
-
-/// The herdr name of the config dir, used only to find a config to copy once.
-const LEGACY_DIR_NAME: &str = "herdr";
-
-/// Marker that records a finished one-time copy from the herdr config.
-const MIGRATION_MARKER: &str = ".migrated-from-herdr";
-
-/// The herdr config this user would have, resolved like [`config_dir`].
-fn legacy_config_source() -> Option<PathBuf> {
-    Some(
-        user_config_root()?
-            .join(LEGACY_DIR_NAME)
-            .join("config.toml"),
-    )
-}
-
-/// On the first default `apollo` launch, copy the herdr config into Apollo's
-/// own config dir once. Read-only commands and `apollo-server` never call it.
-pub fn migrate_legacy_config() {
-    if std::env::var_os(CONFIG_PATH_ENV_VAR).is_some() {
-        return;
-    }
-    let Some(source) = legacy_config_source() else {
-        return;
-    };
-    match migrate_config_file(&source, &config_dir()) {
-        Ok(true) => tracing::info!(from = %source.display(), "copied the herdr config into Apollo"),
-        Ok(false) => {}
-        Err(err) => tracing::warn!(err = %err, "could not copy the herdr config"),
-    }
-}
-
-/// Copy `source` to `<dest_dir>/config.toml` as a regular file, once.
-///
-/// Symlinks in `source` are followed and the resolved bytes are copied, so
-/// later writes by Apollo never reach the herdr file. The copy goes through a
-/// temp file and a hard link, which fails when the target already exists, so
-/// two concurrent first starts cannot overwrite each other. Returns `Ok(true)`
-/// when a copy was made. Nothing is ever written next to `source`.
-pub(crate) fn migrate_config_file(
-    source: &std::path::Path,
-    dest_dir: &std::path::Path,
-) -> std::io::Result<bool> {
-    if dest_dir.symlink_metadata().is_ok() {
-        return Ok(false);
-    }
-    let dest = dest_dir.join("config.toml");
-    let marker = dest_dir.join(MIGRATION_MARKER);
-    let bytes = match std::fs::read(source) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(err),
-    };
-    if let Some(parent) = dest_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    match std::fs::create_dir(dest_dir) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(err) => return Err(err),
-    }
-    // Create the staging file exclusively and owner-only, before writing any
-    // config bytes. Publish the finished file without replacing an existing one.
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT_COPY: AtomicU64 = AtomicU64::new(0);
-    let (temp, mut file) = loop {
-        let sequence = NEXT_COPY.fetch_add(1, Ordering::Relaxed);
-        let temp = dest_dir.join(format!(
-            ".config.toml.migrate-{}-{sequence}",
-            std::process::id()
-        ));
-        match crate::platform::create_config_temporary(&temp, true) {
-            Ok(file) => break (temp, file),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
-        }
-    };
-    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    let linked = written.and_then(|()| std::fs::hard_link(&temp, &dest));
-    std::fs::remove_file(temp)?;
-    match linked {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(err) => return Err(err),
-    }
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&marker)
-    {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err),
-    }
-    Ok(true)
 }
 
 pub fn config_path() -> PathBuf {
@@ -521,6 +425,7 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
         |section| config.remote = section,
     );
 
+    suggest_toast_tables(&mut diagnostics, table);
     diagnostics.extend(config.theme.diagnostics());
 
     Ok(LoadedConfig {
@@ -668,6 +573,22 @@ fn unknown_config_key_diagnostics(
             )
         })
         .collect()
+}
+
+/// Names the tables of `[ui.toast]` where a config has another one in it.
+fn suggest_toast_tables(diagnostics: &mut [String], config: &toml::Table) {
+    let toast = config.get("ui").and_then(|ui| ui.get("toast"));
+    for (key, value) in toast.and_then(toml::Value::as_table).into_iter().flatten() {
+        let path = ["ui", "toast", key].map(|key| ConfigKeyPathSegment::Key(key.to_string()));
+        let unknown = format!("unknown config key {}; ", format_config_key_path(&path));
+        for diagnostic in diagnostics.iter_mut() {
+            if value.is_table() && diagnostic.starts_with(&unknown) {
+                *diagnostic = format!(
+                    "{unknown}did you mean [ui.toast.apollo] or [ui.toast.clipboard]? ignoring key"
+                );
+            }
+        }
+    }
 }
 
 fn deserialize_with_ignored<'de, T, D>(
@@ -1124,8 +1045,10 @@ fn expect_array_of_tables(item: &toml_edit::Item, path: &str) -> Result<(), Stri
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn migration_uses_the_same_roaming_directory_as_the_default_config() {
+    fn the_windows_config_directory_is_the_roaming_one() {
         assert_eq!(
             super::windows_roaming_root(Some("roaming".into()), || panic!("APPDATA wins")),
             Some(PathBuf::from("roaming"))
@@ -1137,153 +1060,43 @@ mod tests {
         assert_eq!(super::windows_roaming_root(None, || None), None);
     }
 
-    fn migration_root(name: &str) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("apollo-migrate-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        root
-    }
-
     #[test]
-    fn migration_copies_a_plain_config_once() {
-        let root = migration_root("plain");
-        let source = root.join("herdr/config.toml");
-        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-        std::fs::write(&source, "theme = \"a\"\n").unwrap();
-        let dest_dir = root.join("apollo");
+    fn unknown_toast_and_theme_names_are_answered_with_the_right_ones() {
+        let toast = "[ui.toast]\ndelivery = \"other\"\n";
+        let live = super::load_live_config_from_str(toast).unwrap();
+        for diagnostics in [super::load_from_str(toast).diagnostics, live.diagnostics] {
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            assert!(
+                diagnostics[0].contains(
+                    "unknown variant `other`, expected one of `off`, `apollo`, `terminal`, `system`"
+                ),
+                "{diagnostics:?}"
+            );
+        }
 
-        assert!(super::migrate_config_file(&source, &dest_dir).unwrap());
-        assert_eq!(
-            std::fs::read_to_string(dest_dir.join("config.toml")).unwrap(),
-            "theme = \"a\"\n"
-        );
-        assert!(dest_dir.join(super::MIGRATION_MARKER).exists());
-
-        // A second start, even after the user deletes the copy, never copies again.
-        std::fs::remove_file(dest_dir.join("config.toml")).unwrap();
-        assert!(!super::migrate_config_file(&source, &dest_dir).unwrap());
-        assert!(!dest_dir.join("config.toml").exists());
-        let _ = std::fs::remove_dir_all(root);
+        let content =
+            "[theme]\nname = \"other\"\n[ui.toast]\ndelivry = 1\n[ui.toast.other]\nposition = \"top-left\"\n";
+        let live = super::load_live_config_from_str(content).unwrap();
+        for diagnostics in [super::load_from_str(content).diagnostics, live.diagnostics] {
+            assert!(
+                diagnostics.contains(
+                    &"unknown config key ui.toast.other; did you mean [ui.toast.apollo] or [ui.toast.clipboard]? ignoring key".to_string()
+                ),
+                "{diagnostics:?}"
+            );
+            assert!(
+                diagnostics
+                    .contains(&"unknown config key ui.toast.delivry; ignoring key".to_string()),
+                "{diagnostics:?}"
+            );
+            assert!(
+                diagnostics.iter().any(|line| line.starts_with(
+                    "unknown theme name theme.name = \"other\"; using \"catppuccin\"; valid themes: "
+                )),
+                "{diagnostics:?}"
+            );
+        }
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn migration_writes_a_regular_file_for_a_symlinked_source() {
-        let root = migration_root("symlink");
-        let target = root.join("generated.toml");
-        std::fs::write(&target, "theme = \"b\"\n").unwrap();
-        let source = root.join("herdr/config.toml");
-        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&target, &source).unwrap();
-        let dest_dir = root.join("apollo");
-
-        assert!(super::migrate_config_file(&source, &dest_dir).unwrap());
-        let dest = dest_dir.join("config.toml");
-        assert!(!dest.symlink_metadata().unwrap().file_type().is_symlink());
-        // Writing Apollo's copy never changes the herdr side.
-        std::fs::write(&dest, "theme = \"apollo-only\"\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "theme = \"b\"\n");
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn migration_keeps_private_config_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let root = migration_root("private");
-        let source = root.join("legacy.toml");
-        std::fs::write(&source, "onboarding = false\n").unwrap();
-        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let dest = root.join("apollo");
-        assert!(super::migrate_config_file(&source, &dest).unwrap());
-        let mode = std::fs::metadata(dest.join("config.toml"))
-            .unwrap()
-            .permissions()
-            .mode();
-        std::fs::remove_dir_all(root).unwrap();
-        assert_eq!(
-            mode & 0o077,
-            0,
-            "migrated config must not grant group or other access"
-        );
-    }
-
-    #[test]
-    fn concurrent_first_starts_publish_only_one_complete_copy() {
-        let root = migration_root("concurrent");
-        let dest = root.join("apollo");
-        let source = root.join("legacy.toml");
-        let content = "# config data\n".repeat(2048);
-        std::fs::write(&source, &content).unwrap();
-        let start = std::sync::Barrier::new(4);
-        let winners = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..4)
-                .map(|_| {
-                    scope.spawn(|| {
-                        start.wait();
-                        super::migrate_config_file(&source, &dest).unwrap()
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .map(|w| usize::from(w.join().unwrap()))
-                .sum::<usize>()
-        });
-        assert_eq!(winners, 1);
-        assert_eq!(
-            std::fs::read_to_string(dest.join("config.toml")).unwrap(),
-            content
-        );
-        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 2);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn migration_keeps_an_existing_apollo_config() {
-        let root = migration_root("existing");
-        let source = root.join("herdr/config.toml");
-        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-        std::fs::write(&source, "theme = \"herdr\"\n").unwrap();
-        let dest_dir = root.join("apollo");
-        std::fs::create_dir_all(&dest_dir).unwrap();
-        std::fs::write(dest_dir.join("config.toml"), "theme = \"mine\"\n").unwrap();
-
-        assert!(!super::migrate_config_file(&source, &dest_dir).unwrap());
-        assert_eq!(
-            std::fs::read_to_string(dest_dir.join("config.toml")).unwrap(),
-            "theme = \"mine\"\n"
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn migration_skips_existing_apollo_directory_without_config() {
-        let root = migration_root("existing-dir-only");
-        let source = root.join("legacy.toml");
-        std::fs::write(&source, "onboarding = false\n").unwrap();
-        let dest_dir = root.join("apollo");
-        std::fs::create_dir_all(&dest_dir).unwrap();
-        std::fs::write(dest_dir.join("session.json"), "{}\n").unwrap();
-
-        assert!(!super::migrate_config_file(&source, &dest_dir).unwrap());
-        assert!(!dest_dir.join("config.toml").exists());
-        assert!(!dest_dir.join(super::MIGRATION_MARKER).exists());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn migration_without_a_legacy_config_does_nothing() {
-        let root = migration_root("absent");
-        let dest_dir = root.join("apollo");
-        assert!(!super::migrate_config_file(&root.join("herdr/config.toml"), &dest_dir).unwrap());
-        assert!(!dest_dir.exists());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    use super::*;
 
     #[test]
     fn upsert_top_level_bool_replaces_existing_value() {

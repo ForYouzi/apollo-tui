@@ -199,9 +199,6 @@ impl PaneLaunchEnv {
     }
 }
 
-/// Prefix of the stock herdr pane environment; see [`apply_pane_launch_env`].
-const STOCK_ENV_PREFIX: &str = "HERDR_";
-
 fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     #[cfg(unix)]
     crate::platform::ssh_agent::apply_pane_env(cmd);
@@ -215,16 +212,6 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
         "CLAUDE_CODE_SESSION_ID",
         "CLAUDE_CODE_MESSAGING_TOKEN",
     ] {
-        cmd.env_remove(key);
-    }
-    // A stock herdr running next to Apollo exports its own pane identity. Its
-    // hooks must stay silent inside Apollo panes, so none of it is inherited.
-    let stock_keys: Vec<_> = cmd
-        .iter_full_env_as_str()
-        .filter(|(key, _)| key.starts_with(STOCK_ENV_PREFIX))
-        .map(|(key, _)| key.to_owned())
-        .collect();
-    for key in stock_keys {
         cmd.env_remove(key);
     }
     for (key, value) in &launch_env.extra {
@@ -5011,27 +4998,6 @@ mod tests {
             Some(OsStr::new("fake-api-key"))
         );
         assert_eq!(cmd.get_env("DISPLAY"), Some(OsStr::new(":42")));
-    }
-
-    #[test]
-    fn pane_launch_env_drops_inherited_stock_herdr_identity() {
-        let mut cmd = CommandBuilder::new("shell");
-        for key in ["HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH"] {
-            cmd.env(key, "stock");
-        }
-
-        apply_pane_launch_env(&mut cmd, &PaneLaunchEnv::default());
-
-        let leaked: Vec<_> = cmd
-            .iter_full_env_as_str()
-            .filter(|(key, _)| key.starts_with(STOCK_ENV_PREFIX))
-            .map(|(key, _)| key.to_owned())
-            .collect();
-        assert!(leaked.is_empty(), "stock env leaked into a pane: {leaked:?}");
-        assert_eq!(
-            cmd.get_env(crate::APOLLO_ENV_VAR),
-            Some(OsStr::new(crate::APOLLO_ENV_VALUE))
-        );
     }
 
     #[test]

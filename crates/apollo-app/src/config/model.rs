@@ -63,8 +63,6 @@ fn default_update_channel_for_build(is_windows: bool, is_preview: bool) -> Updat
 pub enum ToastDelivery {
     #[default]
     Off,
-    /// A config copied from herdr on first start may still say `"herdr"`.
-    #[serde(alias = "herdr")]
     Apollo,
     Terminal,
     System,
@@ -1331,8 +1329,6 @@ impl<'de> Deserialize<'de> for ToastConfig {
             delivery: Option<ToastDelivery>,
             enabled: Option<bool>,
             delay_seconds: Option<u64>,
-            // A config copied from herdr on first start may use `[ui.toast.herdr]`.
-            #[serde(alias = "herdr")]
             apollo: ApolloToastConfig,
             clipboard: ClipboardToastConfig,
         }
@@ -1973,23 +1969,6 @@ position = "top-center"
         assert_eq!(
             config.ui.toast.clipboard.position,
             ToastClipboardPosition::TopCenter
-        );
-    }
-
-    #[test]
-    fn toast_config_accepts_a_legacy_copied_config() {
-        let toml = r#"
-[ui.toast]
-delivery = "herdr"
-
-[ui.toast.herdr]
-position = "top-left"
-"#;
-        let config: Config = toml::from_str(toml).unwrap();
-        assert_eq!(config.ui.toast.delivery, ToastDelivery::Apollo);
-        assert_eq!(
-            config.ui.toast.apollo.position,
-            ToastApolloPosition::TopLeft
         );
     }
 

@@ -35,10 +35,8 @@ bg = "#83a598"
 Verify `SHA256SUMS`. Start `apollo-server --session NAME server` or use `apollo --remote <host>`.
 """
 WIKI = "https://github.com/ForYouzi/apollo-tui/wiki"
-CREDIT = {"README.md": "Read the [herdr docs](https://herdr.dev/docs/) for everything apollo does not change.",
-          "README.zh-CN.md": "apollo 没有改动的部分，请阅读 [herdr 文档](https://herdr.dev/zh-cn/docs/)。"}
-MOVED = {"README.md": "Read the herdr docs for everything apollo does not change. See [herdr docs](https://herdr.dev/docs/).",
-         "README.zh-CN.md": "apollo 没有改动的部分，请阅读 herdr 文档。参见 [herdr 文档](https://herdr.dev/zh-cn/docs/)。"}
+CREDIT = {"README.md": "Apollo is a fork of [herdr](https://github.com/herdrdev/herdr).",
+          "README.zh-CN.md": "Apollo 是 [herdr](https://github.com/herdrdev/herdr) 的分支。"}
 TEXT = {"README.md": GOOD + f"[Wiki]({WIKI})\n" + CREDIT["README.md"] + "\n",
         "README.zh-CN.md": GOOD + f"[文档]({WIKI}/Home-zh-CN)\n" + CREDIT["README.zh-CN.md"] + "\n"}
 
@@ -124,16 +122,19 @@ class DocsGateTest(unittest.TestCase):
         self.write("README.md", GOOD + CREDIT["README.md"] + "\n")
         self.assert_fails(f"README.md: README lacks the wiki link {WIKI}")
 
-    def test_herdr_docs_link_only_as_the_exact_credit_sentence(self) -> None:
+    def test_the_exact_credit_sentence_is_there_once(self) -> None:
         for name in READMES:
             with self.subTest(name=name):
-                for bad in (TEXT[name].replace(CREDIT[name], "Credits."),
-                            TEXT[name].replace(CREDIT[name], MOVED[name]),
-                            TEXT[name].replace(CREDIT[name], CREDIT[name] + " [more](https://herdr.dev/docs/x)"),
-                            TEXT[name] + "[Docs](https://herdr.dev/docs/)\n",
-                            TEXT[name] + CREDIT[name] + "\n"):
+                for bad in (TEXT[name].replace(CREDIT[name], "Credits."), TEXT[name] + CREDIT[name] + "\n"):
                     self.write(name, bad)
-                    self.assert_fails(f"{name}: needs the exact credit sentence once and no other herdr.dev docs link")
+                    self.assert_fails(f"{name}: needs the exact credit sentence once")
+                self.write(name, TEXT[name])
+
+    def test_links_to_the_docs_of_herdr_are_rejected(self) -> None:
+        for name in READMES:
+            with self.subTest(name=name):
+                self.write(name, TEXT[name] + "[Docs](https://herdr.dev/docs/)\n")
+                self.assert_fails(f"{name}: links herdr.dev")
                 self.write(name, TEXT[name])
 
     def test_shellcheck_clean_posix_sh(self) -> None:
