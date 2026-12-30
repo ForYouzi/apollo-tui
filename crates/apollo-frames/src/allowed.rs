@@ -67,6 +67,21 @@ const NEW: [New; 1] = [New {
     why: "apollo in a pane needs core when the shell there has another PATH",
 }];
 
+/// One stored line that a build may leave out.
+struct Gone {
+    frame: &'static str,
+    was: &'static str,
+    line: &'static str,
+    why: &'static str,
+}
+
+const GONE: [Gone; 1] = [Gone {
+    frame: "identity/00-environment.txt",
+    was: "APOLLO_SOCKET_PATH=/tmp/frames0/af-000000/run/apollo.sock",
+    line: "F2",
+    why: "no server of Apollo listens there: `apollo api call` does it",
+}];
+
 /// The stored frame with the allowed differences that `got` shows, and a note for each of them.
 pub fn apply(frame: &str, want: &str, got: &str) -> (String, Vec<String>) {
     let mut notes = Vec::new();
@@ -82,6 +97,17 @@ pub fn apply(frame: &str, want: &str, got: &str) -> (String, Vec<String>) {
             notes.push(format!(
                 "{frame}: {} is new: allowed by {}, {}",
                 new.now, new.line, new.why
+            ));
+        }
+    }
+    for gone in GONE.iter().filter(|gone| gone.frame == frame) {
+        let at = lines.iter().position(|line| *line == gone.was);
+        // The line behind it stands in its place.
+        if let Some(at) = at.filter(|at| seen.get(*at) == lines.get(at + 1)) {
+            lines.remove(at);
+            notes.push(format!(
+                "{frame}: {} is gone: allowed by {}, {}",
+                gone.was, gone.line, gone.why
             ));
         }
     }
@@ -144,6 +170,27 @@ mod tests {
             assert_eq!(apply(FRAME, want, &got), (want.to_owned(), Vec::new()));
         }
         assert_eq!(apply("identity/01-xtversion.txt", want, &got).0, want);
+    }
+
+    #[test]
+    fn one_line_may_be_gone_and_no_other() {
+        let socket = "APOLLO_SOCKET_PATH=/tmp/frames0/af-000000/run/apollo.sock";
+        let want = format!("A=1\n{socket}\nB=2\nTERM_PROGRAM=apollo\n");
+        let got = "A=1\nB=2\nTERM_PROGRAM=kitty\n";
+        let (wanted, notes) = apply(FRAME, &want, got);
+        assert_eq!(wanted, got);
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].contains(&format!("{socket} is gone: allowed by F2")));
+        for (frame, got) in [
+            (FRAME, format!("A=1\n{socket}\nTERM_PROGRAM=apollo\n")),
+            (
+                FRAME,
+                "A=1\nAPOLLO_SOCKET_PATH=/elsewhere\nB=2\n".to_owned(),
+            ),
+            ("identity/01-xtversion.txt", got.to_owned()),
+        ] {
+            assert_eq!(apply(frame, &want, &got), (want.clone(), Vec::new()));
+        }
     }
 
     #[test]
