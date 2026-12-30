@@ -33,7 +33,7 @@ class UnixInstaller(unittest.TestCase):
         system = {'Darwin': 'macos', 'Linux': 'linux'}[platform.system()]
         arch = {'arm64': 'aarch64', 'aarch64': 'aarch64', 'x86_64': 'x86_64', 'amd64': 'x86_64'}[platform.machine().lower()]
         self.archive = self.home / f'apollo-{VERSION}-{system}-{arch}.zip'
-        self.payload = {'apollo': self.program('apollo', VERSION), 'LICENSE': b'license', 'NOTICE': b'notice'}
+        self.payload = {'apollo': self.program('apollo', VERSION), 'LICENSE': b'license', 'NOTICE': b'notice', 'THIRD-PARTY-NOTICES': b'others'}
 
     def program(self, role, version):
         return f'#!/bin/sh\n[ "$1" = --version ] || exit 2\necho "{role} {version} (1234567)"\n'.encode()
@@ -405,7 +405,7 @@ try {
 
     def test_release_zip_is_verified_before_install(self):
         source = Path(os.environ['APOLLO_TEST_BIN_DIR']).resolve()
-        files = {'apollo.exe': (source / 'apollo.exe').read_bytes(), 'LICENSE': b'license', 'NOTICE': b'notice'}
+        files = {'apollo.exe': (source / 'apollo.exe').read_bytes(), 'LICENSE': b'license', 'NOTICE': b'notice', 'THIRD-PARTY-NOTICES': b'others'}
         # The scriptblock form has no $PSScriptRoot, like `irm ... | iex`.
         piped = '& ([scriptblock]::Create((Get-Content -Raw -LiteralPath $env:INSTALLER))) -Version $env:VERSION -FromDir $env:FROM -InstallRoot $env:DEST'
         for fault in (None, 'checksum', 'missing entry', 'duplicate digest', 'extra', 'nested', 'version'):
@@ -506,7 +506,7 @@ function Invoke-WebRequest { param([switch]$UseBasicParsing, $TimeoutSec, $Uri, 
                 archive = root / f'apollo-{tag[1:]}-windows-x86_64.zip'
                 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
                     z.write(source / 'apollo.exe', 'apollo.exe')
-                    for name in ('LICENSE', 'NOTICE'):
+                    for name in ('LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES'):
                         z.write(ROOT / name, name)
                 (root / 'SHA256SUMS').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
                 result = subprocess.run(

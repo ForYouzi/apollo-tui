@@ -305,6 +305,10 @@ jobs:
         if: runner.os == 'Linux'
         run: just lint
 
+      - name: Check that the license texts fit Cargo.lock
+        if: runner.os == 'Linux' && !cancelled()
+        run: just notices --check
+
       - name: Run Unix tests
         if: matrix.kind == 'unix'
         run: just ci-tests

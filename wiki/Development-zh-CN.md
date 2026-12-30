@@ -74,6 +74,7 @@ PR 应包含范围、议题、实际命令、结果和剩余限制，并设置�
 - 关于智能体的一切都在 crate `apollo-agents` 中：智能体列表、如何找到它们、屏幕规则、钩子，以及它们如何恢复。它不读取文件，也不调用任何程序。`src/integration` 在本机上写入钩子，`src/detect` 向它提供进程和屏幕内容。钩子只需要 `apc`，不需要任何 Apollo 程序。见[智能体](https://github.com/ForYouzi/apollo-core/wiki/Agents-zh-CN)。
 - 智能体的会话以及它如何重新启动，只记录在其终端的标签上，由 core 决定谁保留会话。文档 `tui.agent.<terminal>` 只包含 Apollo TUI 自己需要的内容：智能体的种类和进程、它开始新会话的次数、它自己的标题、它的钩子以及它的启动。
 - 保留第三方代码历史、许可证和声明。在 `vendor/libghostty-vt.patches.md` 中记录每个 libghostty-vt 补丁、原因、基线、验证和移除条件。更新第三方代码后，确认保留的补丁仍可反向应用。
+- `THIRD-PARTY-NOTICES` 包含 `apollo` 内含的所有第三方代码的许可证原文。修改 `Cargo.lock` 后，运行 `just notices` 并提交该文件。文件过期时 CI 会失败。关于 Ghostty、Zig、Rust 和 cargo-zigbuild，见 `packaging/notices/README.md`。
 
 ## 目录与 crate 结构
 
@@ -106,7 +107,7 @@ Apollo 在仓库根目录使用虚拟 Cargo 工作区，在 `Cargo.toml` 中统�
 cargo nextest run --locked -E 'test(all_bundled_manifests_parse_and_validate)'
 ```
 
-验证二进制文件的标签、版本和内嵌身份。每个压缩包恰好包含对应平台的 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE` 和 `NOTICE`，并列在 `SHA256SUMS` 中。CI 生成发行说明；不要另行跟踪或上传发行说明文件。验证 GitHub Release 和附件后，才能报告已发布。
+验证二进制文件的标签、版本和内嵌身份。每个压缩包恰好包含对应平台的 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE`、`NOTICE` 和 `THIRD-PARTY-NOTICES`，并列在 `SHA256SUMS` 中。CI 生成发行说明；不要另行跟踪或上传发行说明文件。验证 GitHub Release 和附件后，才能报告已发布。
 
 ## 清理
 

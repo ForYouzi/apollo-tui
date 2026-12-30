@@ -103,7 +103,7 @@ Expand-Archive .\apollo-1.0.0-windows-x86_64.zip -DestinationPath apollo-1.0.0
 .\apollo-1.0.0\apollo.exe --version
 ```
 
-The zip contains `apollo` (`apollo.exe` on Windows), `LICENSE` and `NOTICE`. Expect `apollo 1.0.0 (<commit>)`. Put the verified directory on `PATH`. Apollo does not update itself. `apollo update` prints the one-line installer without running it. On an Intel Mac, 0.5.8 prints it too, and the installer then says that there is no newer version. The legacy `apollo channel set stable` and `apollo channel set preview` commands print the same installer and do not change the config or stop anything. Keep the old directory for rollback.
+The zip contains `apollo` (`apollo.exe` on Windows), `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, the licenses of everything built in. Expect `apollo 1.0.0 (<commit>)`. Put the verified directory on `PATH`. Apollo does not update itself. `apollo update` prints the one-line installer without running it. On an Intel Mac, 0.5.8 prints it too, and the installer then says that there is no newer version. The legacy `apollo channel set stable` and `apollo channel set preview` commands print the same installer and do not change the config or stop anything. Keep the old directory for rollback.
 
 ## Start a separate session
 
