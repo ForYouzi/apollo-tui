@@ -118,6 +118,11 @@
   },
   "result": {
     "kill": [],
+    "labels": {
+      "t4": {
+        "where": "shop / logs"
+      }
+    },
     "layout": {
       "closing": {},
       "detached": [],

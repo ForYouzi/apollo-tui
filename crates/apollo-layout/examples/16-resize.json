@@ -117,6 +117,7 @@
   },
   "result": {
     "kill": [],
+    "labels": {},
     "layout": {
       "closing": {},
       "detached": [],

@@ -1,0 +1,366 @@
+{
+  "about": "A script started three programs for a workspace and a tab that nobody knows. They get one workspace with one tab, side by side; the third asked for another tab there.",
+  "layout": {
+    "closing": {},
+    "detached": [],
+    "moved": {},
+    "next_ws": 3,
+    "pending": {},
+    "schema": 1,
+    "workspaces": [
+      {
+        "cwd": "/src/shop",
+        "id": "w1",
+        "name": "shop",
+        "next_pane": 5,
+        "next_tab": 3,
+        "tabs": [
+          {
+            "id": "w1:t1",
+            "layout": {
+              "first": {
+                "pane": "w1:p1"
+              },
+              "ratio": 0.3,
+              "second": {
+                "first": {
+                  "pane": "w1:p2"
+                },
+                "ratio": 0.6,
+                "second": {
+                  "pane": "w1:p3"
+                },
+                "split": "down"
+              },
+              "split": "right"
+            },
+            "name": "main",
+            "panes": {
+              "w1:p1": {
+                "label": null,
+                "number": 1,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t1"
+              },
+              "w1:p2": {
+                "label": null,
+                "number": 2,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t2"
+              },
+              "w1:p3": {
+                "label": null,
+                "number": 3,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t3"
+              }
+            },
+            "root": "w1:p1"
+          },
+          {
+            "id": "w1:t2",
+            "layout": {
+              "pane": "w1:p4"
+            },
+            "name": null,
+            "panes": {
+              "w1:p4": {
+                "label": null,
+                "number": 4,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t4"
+              }
+            },
+            "root": "w1:p4"
+          }
+        ],
+        "worktree": null
+      },
+      {
+        "cwd": "/src/api",
+        "id": "w2",
+        "name": null,
+        "next_pane": 2,
+        "next_tab": 2,
+        "tabs": [
+          {
+            "id": "w2:t1",
+            "layout": {
+              "pane": "w2:p1"
+            },
+            "name": null,
+            "panes": {
+              "w2:p1": {
+                "label": null,
+                "number": 1,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t5"
+              }
+            },
+            "root": "w2:p1"
+          }
+        ],
+        "worktree": null
+      }
+    ]
+  },
+  "result": {
+    "kill": [],
+    "layout": {
+      "closing": {},
+      "detached": [],
+      "moved": {},
+      "next_ws": 4,
+      "pending": {},
+      "schema": 1,
+      "workspaces": [
+        {
+          "cwd": "/src/shop",
+          "id": "w1",
+          "name": "shop",
+          "next_pane": 5,
+          "next_tab": 3,
+          "tabs": [
+            {
+              "id": "w1:t1",
+              "layout": {
+                "first": {
+                  "pane": "w1:p1"
+                },
+                "ratio": 0.3,
+                "second": {
+                  "first": {
+                    "pane": "w1:p2"
+                  },
+                  "ratio": 0.6,
+                  "second": {
+                    "pane": "w1:p3"
+                  },
+                  "split": "down"
+                },
+                "split": "right"
+              },
+              "name": "main",
+              "panes": {
+                "w1:p1": {
+                  "label": null,
+                  "number": 1,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t1"
+                },
+                "w1:p2": {
+                  "label": null,
+                  "number": 2,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t2"
+                },
+                "w1:p3": {
+                  "label": null,
+                  "number": 3,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t3"
+                }
+              },
+              "root": "w1:p1"
+            },
+            {
+              "id": "w1:t2",
+              "layout": {
+                "pane": "w1:p4"
+              },
+              "name": null,
+              "panes": {
+                "w1:p4": {
+                  "label": null,
+                  "number": 4,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t4"
+                }
+              },
+              "root": "w1:p4"
+            }
+          ],
+          "worktree": null
+        },
+        {
+          "cwd": "/src/api",
+          "id": "w2",
+          "name": null,
+          "next_pane": 2,
+          "next_tab": 2,
+          "tabs": [
+            {
+              "id": "w2:t1",
+              "layout": {
+                "pane": "w2:p1"
+              },
+              "name": null,
+              "panes": {
+                "w2:p1": {
+                  "label": null,
+                  "number": 1,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t5"
+                }
+              },
+              "root": "w2:p1"
+            }
+          ],
+          "worktree": null
+        },
+        {
+          "asked_for": "review",
+          "cwd": "/src/shop",
+          "id": "w3",
+          "name": null,
+          "next_pane": 4,
+          "next_tab": 3,
+          "tabs": [
+            {
+              "asked_for": "one",
+              "id": "w3:t1",
+              "layout": {
+                "first": {
+                  "pane": "w3:p1"
+                },
+                "ratio": 0.5,
+                "second": {
+                  "pane": "w3:p2"
+                },
+                "split": "right"
+              },
+              "name": null,
+              "panes": {
+                "w3:p1": {
+                  "cwd": "/src/shop",
+                  "label": null,
+                  "number": 1,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t8"
+                },
+                "w3:p2": {
+                  "cwd": "/src/shop",
+                  "label": null,
+                  "number": 2,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t9"
+                }
+              },
+              "root": "w3:p1"
+            },
+            {
+              "asked_for": "two",
+              "id": "w3:t2",
+              "layout": {
+                "pane": "w3:p3"
+              },
+              "name": null,
+              "panes": {
+                "w3:p3": {
+                  "cwd": "/src/shop",
+                  "label": null,
+                  "number": 3,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t10"
+                }
+              },
+              "root": "w3:p3"
+            }
+          ],
+          "worktree": null
+        }
+      ]
+    }
+  },
+  "seen": {
+    "live": [
+      {
+        "created_ms": 900000,
+        "cwd": "/src",
+        "id": "t1",
+        "labels": {
+          "apollo.pane": "w1:p1"
+        }
+      },
+      {
+        "created_ms": 900000,
+        "cwd": "/src",
+        "id": "t2",
+        "labels": {
+          "apollo.pane": "w1:p1"
+        }
+      },
+      {
+        "created_ms": 900000,
+        "cwd": "/src",
+        "id": "t3",
+        "labels": {
+          "apollo.pane": "w1:p1"
+        }
+      },
+      {
+        "created_ms": 900000,
+        "cwd": "/src",
+        "id": "t4",
+        "labels": {
+          "apollo.pane": "w1:p1"
+        }
+      },
+      {
+        "created_ms": 900000,
+        "cwd": "/src",
+        "id": "t5",
+        "labels": {
+          "apollo.pane": "w1:p1"
+        }
+      },
+      {
+        "created_ms": 1,
+        "cwd": "/x",
+        "id": "t50",
+        "labels": {}
+      },
+      {
+        "created_ms": 999991,
+        "cwd": "/src/shop",
+        "id": "t8",
+        "labels": {
+          "apollo.space": "review",
+          "apollo.tab": "one"
+        }
+      },
+      {
+        "created_ms": 999992,
+        "cwd": "/src/shop",
+        "id": "t9",
+        "labels": {
+          "apollo.space": "review",
+          "apollo.tab": "one"
+        }
+      },
+      {
+        "created_ms": 999993,
+        "cwd": "/src/shop",
+        "id": "t10",
+        "labels": {
+          "apollo.space": "review",
+          "apollo.tab": "two"
+        }
+      }
+    ],
+    "now_ms": 1000000
+  }
+}

@@ -19,6 +19,11 @@ pub const DETACHED_LABEL: &str = "apollo.detached";
 pub const BY_LABEL: &str = "apollo.by";
 pub const PANE_NAME_LABEL: &str = "apollo.pane-name";
 pub const SPACE_NAME_LABEL: &str = "apollo.space-name";
+/// `<workspace> / <tab>`, for the lists of core.
+pub const WHERE_LABEL: &str = "where";
+/// Whoever starts a program can ask for a workspace and a tab with these.
+pub const FOR_SPACE_LABEL: &str = "apollo.space";
+pub const FOR_TAB_LABEL: &str = "apollo.tab";
 /// Terminals of one window or program of the TUI. They never get a pane.
 pub const PRIVATE_LABELS: [&str; 2] = ["tui.popup", "tui.helper"];
 
@@ -51,9 +56,12 @@ impl LiveTerminal {
 /// What core and this computer know now.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Seen {
-    /// Listed after the layout was read. Otherwise a terminal that started in between would look
-    /// gone.
+    /// Every terminal that has not finished. One that was lost with its holder, or waits to be
+    /// started again, counts too: only `exited` and `killed` are gone. Listed after the layout was
+    /// read, otherwise one that started in between would look gone.
     pub live: Vec<LiveTerminal>,
+    /// The clock of the core that has the document, as every time in it: the clocks of two
+    /// computers can be minutes apart.
     pub now_ms: u64,
     /// The writers in the layout that surely run no more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -81,27 +89,65 @@ pub fn is_old(since_ms: u64, now_ms: u64) -> bool {
 pub type Labels = BTreeMap<&'static str, Option<String>>;
 
 /// The labels to change after a write: `None` removes one. A pane has its id, and for core's
-/// log and messages its name and that of its workspace; a detached agent has `tui.detached`.
+/// lists, log and messages its name and those of its workspace and tab; an agent without a pane has
+/// `apollo.detached`. A program that is in no layout any more, and does not end, loses all of them.
 pub fn label_changes(before: &Layout, after: &Layout) -> Vec<(String, Labels)> {
-    let before = labels(before);
-    labels(after)
-        .into_iter()
-        .filter_map(|(terminal, mut labels)| {
-            if let Some(before) = before.get(&terminal) {
-                labels.retain(|name, value| before.get(name) != Some(value));
-            }
-            (!labels.is_empty()).then_some((terminal, labels))
-        })
-        .collect()
+    let mut before = labels(before);
+    let mut changes = Vec::new();
+    for (terminal, mut labels) in labels(after) {
+        if let Some(before) = before.remove(&terminal) {
+            labels.retain(|name, value| before.get(name) != Some(value));
+        }
+        if !labels.is_empty() {
+            changes.push((terminal, labels));
+        }
+    }
+    for (terminal, labels) in before {
+        let ends = after.closing.contains_key(&terminal)
+            || after.ended.iter().any(|entry| entry.terminal == terminal);
+        if !ends {
+            let none = labels.into_keys().map(|name| (name, None)).collect();
+            changes.push((terminal, none));
+        }
+    }
+    changes
+}
+
+/// The labels for the program of `op`, for the call that starts it.
+pub fn start_labels(layout: &Layout, op: &str) -> BTreeMap<String, String> {
+    let mut started = layout.clone();
+    let Some(pane) = layout.pending.get(op).map(|entry| entry.pane.clone()) else {
+        return BTreeMap::new();
+    };
+    let mut start = BTreeMap::from([(OP_LABEL.into(), op.into()), (PANE_LABEL.into(), pane)]);
+    // As if it ran: so its name is the one that it will have.
+    const COMING: &str = "?";
+    if started.started(op, COMING, 0, &mut Made::default()).is_ok() {
+        started.number_all();
+        let named = labels(&started)
+            .remove(COMING)
+            .unwrap_or_default()
+            .into_iter();
+        start.extend(named.filter_map(|(name, value)| Some((name.to_owned(), value?))));
+    }
+    start
 }
 
 fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
-    let panes = layout.panes().filter_map(|(space, _, id, pane)| {
+    let panes = layout.panes().filter_map(|(space, tab, id, pane)| {
+        let space_name = space.shown_name();
+        let place = match tab.name.as_deref().filter(|name| !name.is_empty()) {
+            Some(tab) => format!("{space_name} / {tab}"),
+            None => space_name.to_owned(),
+        };
         let labels = BTreeMap::from([
             (PANE_LABEL, Some(id.to_owned())),
             (DETACHED_LABEL, None),
+            (FOR_SPACE_LABEL, None),
+            (FOR_TAB_LABEL, None),
             (PANE_NAME_LABEL, Some(space.pane_name(pane))),
-            (SPACE_NAME_LABEL, Some(space.shown_name().to_owned())),
+            (SPACE_NAME_LABEL, Some(space_name.to_owned())),
+            (WHERE_LABEL, Some(place)),
         ]);
         Some((pane.terminal.clone()?, labels))
     });
@@ -154,6 +200,16 @@ pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {
         if is_named(&layout, &terminal.id) {
             layout.pending.remove(&op);
             continue;
+        }
+        let home = split_pane_id(&entry.pane).map(|(home, _)| home);
+        if home.is_some_and(|home| layout.space(home).is_none()) && !terminal.cwd.is_empty() {
+            // Its workspace is gone, and is made again in this folder.
+            if let Some(entry) = layout.pending.get_mut(&op) {
+                let content = entry
+                    .content
+                    .get_or_insert_with(|| Pane::new(String::new()).into());
+                content.cwd.get_or_insert_with(|| terminal.cwd.clone());
+            }
         }
         match layout.started(&op, &terminal.id, now_ms, &mut Made::default()) {
             Ok(ended) => kill.extend(ended),
@@ -225,6 +281,28 @@ pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {
         layout.closing.insert(entry.terminal.clone(), closing);
     }
     layout.ended.retain(|entry| !over(entry));
+
+    // Started for a workspace by an agent or a script. It gets its pane at once.
+    let mut asked: Vec<&LiveTerminal> = live
+        .iter()
+        .filter(|terminal| {
+            terminal.label(PANE_LABEL).is_none()
+                && terminal.label(FOR_SPACE_LABEL).is_some()
+                && PRIVATE_LABELS
+                    .iter()
+                    .all(|label| terminal.label(label).is_none())
+                && !is_named(&layout, &terminal.id)
+        })
+        .collect();
+    asked.sort_by(|a, b| (a.created_ms, &a.id).cmp(&(b.created_ms, &b.id)));
+    for terminal in asked {
+        let space = terminal.label(FOR_SPACE_LABEL).unwrap_or_default();
+        let mut content = Pane::new(terminal.id.clone());
+        content.cwd = (!terminal.cwd.is_empty()).then(|| terminal.cwd.clone());
+        let to = layout.place_for(space, terminal.label(FOR_TAB_LABEL), content.cwd.clone());
+        // This place is there, so it is never refused.
+        let _ = layout.adopt(&terminal.id, content, to, &mut Made::default());
+    }
 
     let mut lost: Vec<&LiveTerminal> = live
         .iter()
@@ -305,6 +383,8 @@ fn adopt(layout: &mut Layout, terminal: &LiveTerminal, pane: &str, now_ms: u64) 
     space.tabs.push(Tab {
         id: tab,
         name: None,
+        automatic: false,
+        asked_for: None,
         root: id.clone(),
         layout: Tree::leaf(id.clone()),
         panes: BTreeMap::from([(id.clone(), entry)]),

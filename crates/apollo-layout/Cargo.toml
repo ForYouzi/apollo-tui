@@ -1,13 +1,13 @@
+# This folder is the same in apollo-tui and apollo-app, so it uses nothing of a workspace.
 [package]
 name = "apollo-layout"
 version = "0.1.0"
-edition.workspace = true
+edition = "2021"
 rust-version = "1.95"
 description = "The layout that Apollo TUI and the Apollo app share in apollo-core"
-license.workspace = true
-repository.workspace = true
+license = "Apache-2.0"
 publish = false
 
 [dependencies]
-serde.workspace = true
-serde_json.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
