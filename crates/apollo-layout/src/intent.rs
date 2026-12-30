@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use crate::ids::{pane_id, split_pane_id, workspace_id};
 use crate::layout::{
-    Closing, Detached, Extra, Layout, Pane, Pending, Space, Split, Tab, Tree, Worktree, Writer,
-    RATIO,
+    write_ratio, Closing, Detached, Extra, Layout, Pane, Pending, Space, Split, Tab, Tree,
+    Worktree, Writer, RATIO,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,9 +40,13 @@ pub enum Intent {
     Abort {
         op: String,
     },
-    /// Ends every program in it.
+    /// Ends every program in it. `layout` is the tree of the tab that stays when a
+    /// pane goes, if a client gives the place to another neighbour. It counts only when it has
+    /// exactly the panes that are left.
     Close {
         what: What,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<Tree>,
         by: Writer,
         now_ms: u64,
     },
@@ -56,6 +60,16 @@ pub enum Intent {
         terminal: String,
         to: Spot,
         now_ms: u64,
+    },
+    /// Gives a pane to a program that runs already and that the layout doesn't name.
+    Adopt {
+        terminal: String,
+        content: Box<Pane>,
+        to: Spot,
+    },
+    /// The pane goes. Its program goes on and is not in this layout any more.
+    Release {
+        pane: String,
     },
     /// `None` takes the name away.
     Rename {
@@ -79,6 +93,7 @@ pub enum Intent {
     Resize {
         first: String,
         second: String,
+        #[serde(serialize_with = "write_ratio")]
         ratio: f32,
     },
     Swap {
@@ -90,6 +105,16 @@ pub enum Intent {
         pane: String,
         fields: Extra,
     },
+    /// Not its name, panes or tree.
+    SetTab {
+        tab: String,
+        fields: Extra,
+    },
+    /// The tree of a tab as a whole. It must have exactly the panes that the tab has.
+    Arrange {
+        tab: String,
+        layout: Tree,
+    },
     SetWorkspace {
         workspace: String,
         fields: Extra,
@@ -99,6 +124,8 @@ pub enum Intent {
     Ended {
         terminal: String,
         kept: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<Tree>,
         by: Writer,
         now_ms: u64,
     },
@@ -138,6 +165,9 @@ pub enum Spot {
         workspace: String,
         #[serde(default)]
         name: Option<String>,
+        /// The client named it after what it starts.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        automatic: bool,
         /// Its place among the tabs; the end when absent.
         #[serde(default)]
         at: Option<usize>,
@@ -146,6 +176,7 @@ pub enum Spot {
         pane: String,
         split: Split,
         /// The part of the first side.
+        #[serde(serialize_with = "write_ratio")]
         ratio: f32,
         /// The new pane is on the first side.
         #[serde(default)]
@@ -153,6 +184,18 @@ pub enum Spot {
     },
     /// In place of the program that this pane has.
     Again { pane: String },
+}
+
+impl Spot {
+    fn new_workspace(cwd: Option<String>) -> Self {
+        Self::NewWorkspace {
+            cwd: cwd.unwrap_or_else(|| "/".into()),
+            name: None,
+            tab_name: None,
+            worktree: None,
+            at: None,
+        }
+    }
 }
 
 /// The ids that an intent used.
@@ -198,31 +241,6 @@ fn not_found(id: &str) -> Refused {
     Refused::NotFound(id.to_owned())
 }
 
-impl Intent {
-    /// Whether nobody else may do such a thing at the same time: a program starts or ends.
-    pub fn needs_lease(&self) -> bool {
-        match self {
-            Self::Begin { .. }
-            | Self::Started { .. }
-            | Self::Show { .. }
-            | Self::Abort { .. }
-            | Self::Close { .. }
-            | Self::Ended { .. }
-            | Self::Gone { .. } => true,
-            Self::Detach { .. }
-            | Self::Attach { .. }
-            | Self::Rename { .. }
-            | Self::MovePane { .. }
-            | Self::MoveTab { .. }
-            | Self::MoveWorkspace { .. }
-            | Self::Resize { .. }
-            | Self::Swap { .. }
-            | Self::SetPane { .. }
-            | Self::SetWorkspace { .. } => false,
-        }
-    }
-}
-
 impl Layout {
     /// The layout after this. Applied again to a newer layout it does the same there, as long as
     /// what it names is still there.
@@ -256,14 +274,33 @@ impl Layout {
                 self.put(None, *content, to, made)?;
             }
             Intent::Abort { op } => drop(self.pending.remove(&op)),
-            Intent::Close { what, by, now_ms } => return self.close(&what, by, now_ms),
+            Intent::Close {
+                what,
+                layout,
+                by,
+                now_ms,
+            } => return self.close(&what, layout, by, now_ms),
             Intent::Detach { pane, now_ms } => self.detach(&pane, now_ms)?,
             Intent::Attach {
                 terminal,
                 to,
                 now_ms: _,
             } => self.attach(&terminal, to, made)?,
+            Intent::Adopt {
+                terminal,
+                content,
+                to,
+            } => self.adopt(&terminal, *content, to, made)?,
+            Intent::Release { pane } => {
+                let pane = self.resolve(&pane).to_owned();
+                self.space_of(&pane)?;
+                self.remove_pane(&pane);
+                self.drop_moved_to(&HashSet::from([pane]));
+            }
             Intent::Rename { what, name } => {
+                if let What::Tab(id) = &what {
+                    self.tab_mut(id)?.automatic = false;
+                }
                 let name = name.filter(|name| !name.is_empty());
                 *self.name_mut(&what)? = name;
             }
@@ -300,6 +337,15 @@ impl Layout {
                 let entry = self.pane_mut(&pane).ok_or_else(|| not_found(&pane))?;
                 *entry = with(entry, fields, &["terminal", "number", "label"])?;
             }
+            Intent::SetTab { tab, fields } => {
+                let entry = self.tab_mut(&tab)?;
+                *entry = with(entry, fields, &["id", "name", "root", "layout", "panes"])?;
+            }
+            Intent::Arrange { tab, layout } => {
+                if !self.tab_mut(&tab)?.arrange(layout) {
+                    return Err(Refused::Invalid(format!("{tab} has other panes")));
+                }
+            }
             Intent::SetWorkspace { workspace, fields } => {
                 let space = self
                     .space_mut(&workspace)
@@ -313,11 +359,16 @@ impl Layout {
             Intent::Ended {
                 terminal,
                 kept,
+                layout,
                 by,
                 now_ms,
             } => {
                 let before = self.clone();
+                let tab = self
+                    .pane_of(&terminal)
+                    .and_then(|pane| self.tab_id_of(&pane));
                 self.forget(&terminal);
+                self.rearrange(tab, layout);
                 if kept {
                     self.note_ended(&before, &terminal, now_ms);
                 } else {
@@ -370,6 +421,7 @@ impl Layout {
             content: Some(Box::new(content)),
             to: Some(to),
             by: Some(by),
+            closed: false,
             extra: Extra::new(),
         };
         self.pending.insert(op, begun);
@@ -393,9 +445,17 @@ impl Layout {
             self.name_places(&pane, made);
             return Ok(Vec::new());
         }
-        let Some(begun) = begun else {
-            return Err(not_found(op));
-        };
+        // A repair gave up on it. Its label is enough to give it a pane later.
+        let begun = begun.ok_or_else(|| not_found(op))?;
+        if begun.closed {
+            let closing = Closing {
+                since_ms: now_ms,
+                by: begun.by,
+                extra: Extra::new(),
+            };
+            self.closing.insert(terminal.to_owned(), closing);
+            return Ok(vec![terminal.to_owned()]);
+        }
         let mut content = begun
             .content
             .map_or_else(|| Pane::new(String::new()), |pane| *pane);
@@ -473,11 +533,13 @@ impl Layout {
             Spot::NewTab {
                 workspace,
                 name,
+                automatic,
                 at,
             } => match (self.space(&workspace).is_some(), &home) {
                 (true, _) => Spot::NewTab {
                     workspace,
                     name,
+                    automatic,
                     at,
                 },
                 (false, Some(home)) if runs => self.own_tab(home, &content),
@@ -497,7 +559,7 @@ impl Layout {
                 at,
                 ..
             } => {
-                let fresh = home.filter(|home| self.space(home).is_none());
+                let fresh = home.clone().filter(|home| self.space(home).is_none());
                 let workspace = fresh.unwrap_or_else(|| {
                     self.next_ws += 1;
                     workspace_id(self.next_ws - 1)
@@ -513,6 +575,8 @@ impl Layout {
             Spot::Beside { pane, .. } => self.space_of(pane)?.id.clone(),
             Spot::Again { pane } => return Err(not_found(pane)),
         };
+        // In its workspace it keeps its number too.
+        let stays = home.as_ref() == Some(&workspace);
         let mine = id.filter(|id| split_pane_id(id).is_some_and(|(home, _)| home == workspace));
         if let Some(mine) = &mine {
             self.reserve(mine);
@@ -522,7 +586,9 @@ impl Layout {
             .ok_or_else(|| not_found(&workspace))?;
         let id = mine.unwrap_or_else(|| space.take_pane_id());
         let mut content = content;
-        content.number = 0;
+        if !stays {
+            content.number = 0;
+        }
         match to {
             Spot::Beside {
                 pane,
@@ -541,8 +607,15 @@ impl Layout {
                 }
                 tab.panes.insert(id.clone(), content);
             }
-            Spot::NewWorkspace { tab_name, .. } => space.add_tab(&id, content, tab_name, None),
-            Spot::NewTab { name, at, .. } => space.add_tab(&id, content, name, at),
+            Spot::NewWorkspace { tab_name, .. } => {
+                space.add_tab(&id, content, tab_name, false, None)
+            }
+            Spot::NewTab {
+                name,
+                automatic,
+                at,
+                ..
+            } => space.add_tab(&id, content, name, automatic, at),
             Spot::Again { pane } => return Err(not_found(&pane)),
         }
         self.name_places(&id, made);
@@ -555,19 +628,20 @@ impl Layout {
             Some(space) => Spot::NewTab {
                 workspace: space.id.clone(),
                 name: None,
+                automatic: false,
                 at: None,
             },
-            None => Spot::NewWorkspace {
-                cwd: content.cwd.clone().unwrap_or_else(|| "/".into()),
-                name: None,
-                tab_name: None,
-                worktree: None,
-                at: None,
-            },
+            None => Spot::new_workspace(content.cwd.clone()),
         }
     }
 
-    fn close(&mut self, what: &What, by: Writer, now_ms: u64) -> Result<Vec<String>, Refused> {
+    fn close(
+        &mut self,
+        what: &What,
+        layout: Option<Tree>,
+        by: Writer,
+        now_ms: u64,
+    ) -> Result<Vec<String>, Refused> {
         let ids: HashSet<String> = match what {
             What::Workspace(id) => {
                 let space = self.space(id).ok_or_else(|| not_found(id))?;
@@ -581,14 +655,12 @@ impl Layout {
                 HashSet::from([id])
             }
             What::Detached(terminal) => {
-                let at = self
-                    .detached
-                    .iter()
-                    .position(|one| one.terminal == *terminal);
-                let one = self.detached.remove(at.ok_or_else(|| not_found(terminal))?);
+                if !self.detached.iter().any(|one| one.terminal == *terminal) {
+                    return Err(not_found(terminal));
+                }
+                self.forget(terminal);
                 self.closing
-                    .insert(terminal.clone(), Closing::new(by.clone(), now_ms));
-                self.drop_moved_to(&one.pane.into_iter().collect());
+                    .insert(terminal.clone(), Closing::new(by, now_ms));
                 return Ok(vec![terminal.clone()]);
             }
         };
@@ -597,6 +669,20 @@ impl Layout {
             .filter(|(_, _, id, _)| ids.contains(*id))
             .filter_map(|(_, _, _, pane)| pane.terminal.clone())
             .collect();
+        let one_pane = matches!(what, What::Pane(_));
+        for pending in self.pending.values_mut() {
+            // Nobody wants it any more: it ends as soon as it runs.
+            pending.closed |= match &pending.to {
+                Some(Spot::NewTab { workspace, .. }) => *what == What::Workspace(workspace.clone()),
+                Some(Spot::Beside { pane, .. }) => !one_pane && ids.contains(pane),
+                Some(Spot::Again { pane }) => ids.contains(pane),
+                Some(Spot::NewWorkspace { .. }) | None => false,
+            };
+        }
+        let tab = match what {
+            What::Pane(_) => ids.iter().next().and_then(|id| self.tab_id_of(id)),
+            What::Workspace(_) | What::Tab(_) | What::Detached(_) => None,
+        };
         for id in &ids {
             self.remove_pane(id);
         }
@@ -605,7 +691,33 @@ impl Layout {
                 .insert(terminal.clone(), Closing::new(by.clone(), now_ms));
         }
         self.drop_moved_to(&ids);
+        // What starts beside the closed pane goes beside its neighbour.
+        let neighbour = tab.as_deref().and_then(|tab| self.tab_mut(tab).ok());
+        if let Some(neighbour) = neighbour.map(|tab| tab.root.clone()) {
+            for pending in self.pending.values_mut() {
+                if let Some(Spot::Beside { pane, .. }) = &mut pending.to {
+                    if ids.contains(pane) {
+                        pane.clone_from(&neighbour);
+                    }
+                }
+            }
+        }
+        self.rearrange(tab, layout);
         Ok(kill)
+    }
+
+    fn tab_id_of(&self, pane: &str) -> Option<String> {
+        let mut panes = self.panes();
+        let found = panes.find(|(_, _, id, _)| *id == pane);
+        found.map(|(_, tab, _, _)| tab.id.clone())
+    }
+
+    fn rearrange(&mut self, tab: Option<String>, layout: Option<Tree>) {
+        if let (Some(tab), Some(layout)) = (tab, layout) {
+            if let Ok(tab) = self.tab_mut(&tab) {
+                tab.arrange(layout);
+            }
+        }
     }
 
     fn detach(&mut self, pane: &str, now_ms: u64) -> Result<(), Refused> {
@@ -616,7 +728,6 @@ impl Layout {
             return Err(Refused::Invalid(format!("{pane} has no program")));
         };
         let detached = Detached {
-            terminal,
             pane: Some(pane.clone()),
             workspace: Some(space.id.clone()),
             tab_name: tab.name.clone(),
@@ -625,6 +736,7 @@ impl Layout {
             cwd: Some(space.pane_cwd(entry).to_owned()),
             argv: entry.argv.clone(),
             resume: entry.resume.clone(),
+            terminal,
             extra: entry.extra.clone(),
         };
         self.remove_pane(&pane);
@@ -650,6 +762,51 @@ impl Layout {
         Ok(())
     }
 
+    pub(crate) fn adopt(
+        &mut self,
+        terminal: &str,
+        mut content: Pane,
+        to: Spot,
+        made: &mut Made,
+    ) -> Result<(), Refused> {
+        if let Some(pane) = self.pane_of(terminal) {
+            self.name_places(&pane, made);
+            return Ok(());
+        }
+        if self.closing.contains_key(terminal) {
+            return Err(not_found(terminal));
+        }
+        if self.detached.iter().any(|one| one.terminal == terminal) {
+            return self.attach(terminal, to, made);
+        }
+        content.terminal = Some(terminal.to_owned());
+        self.put(None, content, to, made)
+    }
+
+    /// Where a program goes that somebody started for this workspace, and maybe for this tab, with
+    /// the labels `apollo.space` and `apollo.tab`.
+    pub fn place_for(&self, workspace: &str, tab: Option<&str>, cwd: Option<String>) -> Spot {
+        let Some(space) = self.space(workspace) else {
+            return Spot::new_workspace(cwd);
+        };
+        let tab = tab.and_then(|id| space.tabs.iter().find(|tab| tab.id == id));
+        let last = tab.and_then(|tab| tab.layout.panes().last().map(ToString::to_string));
+        match last {
+            Some(pane) => Spot::Beside {
+                pane,
+                split: Split::Right,
+                ratio: 0.5,
+                before: false,
+            },
+            None => Spot::NewTab {
+                workspace: space.id.clone(),
+                name: None,
+                automatic: false,
+                at: None,
+            },
+        }
+    }
+
     fn note_moved(&mut self, old: Option<String>, new: Option<String>) {
         if let (Some(old), Some(new)) = (old, new) {
             if old != new {
@@ -672,7 +829,7 @@ impl Layout {
                 self.space(workspace).ok_or_else(|| not_found(workspace))?;
             }
             Spot::NewWorkspace { .. } => {}
-            Spot::Again { .. } => return Err(Refused::Invalid("a pane has a program".into())),
+            Spot::Again { .. } => return Err(Refused::Invalid("a pane has a place".into())),
         }
         let space = self.space_of(&pane)?;
         let home = space.id.clone();
@@ -788,10 +945,18 @@ impl Layout {
 }
 
 impl Space {
-    fn add_tab(&mut self, pane: &str, content: Pane, name: Option<String>, at: Option<usize>) {
+    fn add_tab(
+        &mut self,
+        pane: &str,
+        content: Pane,
+        name: Option<String>,
+        automatic: bool,
+        at: Option<usize>,
+    ) {
         let tab = Tab {
             id: self.take_tab_id(),
             name: name.filter(|name| !name.is_empty()),
+            automatic,
             root: pane.to_owned(),
             layout: Tree::leaf(pane.to_owned()),
             panes: BTreeMap::from([(pane.to_owned(), content)]),
@@ -838,8 +1003,7 @@ impl Tree {
                 first.put_beside(beside, id, split, ratio, before)
                     || second.put_beside(beside, id, split, ratio, before)
             }
-            // What only one client knows is not taken apart: the new pane goes beside all of it.
-            Self::Pane { .. } | Self::App { .. } if self.has(beside) => {
+            Self::Pane { .. } if self.has(beside) => {
                 let old = Box::new(std::mem::replace(self, Self::leaf(String::new())));
                 let new = Box::new(Self::leaf(id.to_owned()));
                 let (first, second) = if before { (new, old) } else { (old, new) };
@@ -852,7 +1016,7 @@ impl Tree {
                 };
                 true
             }
-            Self::Pane { .. } | Self::App { .. } => false,
+            Self::Pane { .. } => false,
         }
     }
 
@@ -866,7 +1030,6 @@ impl Tree {
         };
         match self {
             Self::Pane { pane, .. } => renamed(pane),
-            Self::App { panes, .. } => panes.iter_mut().for_each(renamed),
             Self::Split { first, second, .. } => {
                 first.exchange(one, other);
                 second.exchange(one, other);
@@ -877,8 +1040,8 @@ impl Tree {
 
 fn part(ratio: f32) -> Result<f32, Refused> {
     if ratio.is_finite() {
-        // Four digits are finer than any screen, and the same in both clients.
-        return Ok((ratio.clamp(*RATIO.start(), *RATIO.end()) * 10_000.0).round() / 10_000.0);
+        // Finer than any screen, and the same in both clients.
+        return Ok((ratio.clamp(*RATIO.start(), *RATIO.end()) * 1e6).round() / 1e6);
     }
     Err(Refused::Invalid("the ratio is no number".into()))
 }

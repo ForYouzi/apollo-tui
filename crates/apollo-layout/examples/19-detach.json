@@ -116,6 +116,11 @@
   },
   "result": {
     "kill": [],
+    "labels": {
+      "t2": {
+        "apollo.detached": "1"
+      }
+    },
     "layout": {
       "closing": {},
       "detached": [

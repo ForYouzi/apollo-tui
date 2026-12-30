@@ -17,8 +17,8 @@ pub const SCHEMA: u32 = 1;
 pub const MOVED_MAX: usize = 1000;
 /// How many places of ended programs are kept.
 pub const ENDED_MAX: usize = 500;
-/// The smallest and the largest part of a split that its first side gets.
-pub const RATIO: std::ops::RangeInclusive<f32> = 0.1..=0.9;
+/// The part of a split that its first side can get. Each client draws no smaller than it can.
+pub const RATIO: std::ops::RangeInclusive<f32> = 0.001..=0.999;
 
 pub type Extra = serde_json::Map<String, Value>;
 
@@ -89,6 +89,9 @@ pub struct Tab {
     pub id: String,
     #[serde(default)]
     pub name: Option<String>,
+    /// A client named it after what was started. A name that a person gives ends that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
     pub root: String,
     pub layout: Tree,
     pub panes: BTreeMap<String, Pane>,
@@ -98,6 +101,8 @@ pub struct Tab {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+/// Both kinds keep the fields they don't know. `app` is for the client of that name: how it draws
+/// this part, if it isn't by the ratio alone.
 pub enum Tree {
     Split {
         split: Split,
@@ -113,15 +118,6 @@ pub enum Tree {
         #[serde(flatten)]
         extra: Extra,
     },
-    /// A part that only one client knows. `panes` are the panes in it. Everybody else keeps it as
-    /// it is and gives its place to its neighbour.
-    App {
-        app: Value,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        panes: Vec<String>,
-        #[serde(flatten)]
-        extra: Extra,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,7 +128,10 @@ pub enum Split {
 }
 
 /// Write 0.3 as 0.3, and not as the `f64` that comes closest to the `f32`.
-fn write_ratio<S: serde::Serializer>(ratio: &f32, serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn write_ratio<S: serde::Serializer>(
+    ratio: &f32,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     serializer.serialize_f64(ratio.to_string().parse().unwrap_or(f64::from(*ratio)))
 }
 
@@ -248,6 +247,9 @@ pub struct Pending {
     pub to: Option<Spot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Writer>,
+    /// A person closed the place meanwhile: the program ends as soon as it runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -420,7 +422,6 @@ impl Tree {
     pub fn panes(&self) -> Vec<&str> {
         match self {
             Self::Pane { pane, .. } => vec![pane],
-            Self::App { panes, .. } => panes.iter().map(String::as_str).collect(),
             Self::Split { first, second, .. } => {
                 let mut panes = first.panes();
                 panes.extend(second.panes());
@@ -434,15 +435,6 @@ impl Tree {
     pub fn retain(self, keep: &mut impl FnMut(&str) -> bool) -> Option<Self> {
         match self {
             Self::Pane { ref pane, .. } => keep(pane).then_some(self),
-            Self::App {
-                app,
-                mut panes,
-                extra,
-            } => {
-                let had_any = !panes.is_empty();
-                panes.retain(|pane| keep(pane));
-                (!had_any || !panes.is_empty()).then_some(Self::App { app, panes, extra })
-            }
             Self::Split {
                 split,
                 ratio,
@@ -464,6 +456,19 @@ impl Tree {
 }
 
 impl Tab {
+    /// Takes this tree if it has exactly the panes of the tab.
+    pub fn arrange(&mut self, layout: Tree) -> bool {
+        let panes = layout.panes();
+        let once: HashSet<&str> = panes.iter().copied().collect();
+        let fits = once.len() == panes.len()
+            && once.len() == self.panes.len()
+            && self.panes.keys().all(|pane| once.contains(pane.as_str()));
+        if fits {
+            self.layout = layout;
+        }
+        fits
+    }
+
     /// Keep only these panes. Returns false when none is left. The first pane
     /// that is left takes the place of a root that went.
     pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) -> bool {
@@ -656,7 +661,7 @@ impl Layout {
         current
     }
 
-    /// Note that the pane `old` is `new` now. Only the newest 1000 are kept.
+    /// Note that the pane `old` is `new` now. Only the newest are kept.
     pub fn add_moved(&mut self, old: String, new: String) {
         if self.moved.insert(old.clone(), new).is_none() {
             self.moved_order.push(old);
@@ -689,8 +694,30 @@ impl Layout {
 
     /// Notes where this terminal was in `last`, as its program ended.
     pub fn note_ended(&mut self, last: &Self, terminal: &str, now_ms: u64) {
-        let place = last
-            .workspaces
+        let place = last.place_of(terminal);
+        let detached = last
+            .detached
+            .iter()
+            .find(|entry| entry.terminal == terminal)
+            .cloned();
+        if place.is_none() && detached.is_none() {
+            return;
+        }
+        self.ended.retain(|entry| entry.terminal != terminal);
+        self.ended.push(Ended {
+            terminal: terminal.to_owned(),
+            since_ms: now_ms,
+            place,
+            detached,
+            extra: Extra::new(),
+        });
+        let too_many = self.ended.len().saturating_sub(ENDED_MAX);
+        self.ended.drain(..too_many);
+    }
+
+    /// Where the pane of this terminal is.
+    pub fn place_of(&self, terminal: &str) -> Option<Place> {
+        self.workspaces
             .iter()
             .enumerate()
             .find_map(|(workspace_at, workspace)| {
@@ -712,25 +739,7 @@ impl Layout {
                     workspace_at,
                     tab_at,
                 })
-            });
-        let detached = last
-            .detached
-            .iter()
-            .find(|entry| entry.terminal == terminal)
-            .cloned();
-        if place.is_none() && detached.is_none() {
-            return;
-        }
-        self.ended.retain(|entry| entry.terminal != terminal);
-        self.ended.push(Ended {
-            terminal: terminal.to_owned(),
-            since_ms: now_ms,
-            place,
-            detached,
-            extra: Extra::new(),
-        });
-        let too_many = self.ended.len().saturating_sub(ENDED_MAX);
-        self.ended.drain(..too_many);
+            })
     }
 
     /// Gives a terminal its old place again. Those that ended later must be back already.

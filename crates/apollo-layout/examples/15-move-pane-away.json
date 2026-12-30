@@ -122,6 +122,14 @@
   },
   "result": {
     "kill": [],
+    "labels": {
+      "t2": {
+        "apollo.pane": "w2:p2",
+        "apollo.pane-name": "api #2",
+        "apollo.space-name": "api",
+        "where": "api"
+      }
+    },
     "layout": {
       "closing": {},
       "detached": [],
