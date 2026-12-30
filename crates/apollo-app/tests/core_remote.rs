@@ -386,7 +386,7 @@ fn wait<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
 
 /// The panes with a program that runs.
 fn running(panes: &[Value]) -> usize {
-    panes.iter().filter(|pane| pane["pid"].is_u64()).count()
+    panes.iter().filter(|pane| pane["state"] == "live").count()
 }
 
 #[test]
@@ -821,9 +821,11 @@ fn a_person_types_on_in_the_same_shell_after_the_connection_came_back() {
             PATIENCE,
         );
     }
-    let pids =
-        |panes: &[Value]| -> Vec<Value> { panes.iter().map(|pane| pane["pid"].clone()).collect() };
-    assert_eq!(pids(&world.panes("there")), pids(&shells));
+    let addresses = |panes: &[Value]| -> Vec<Value> {
+        let addresses = panes.iter().map(|pane| pane["address"].clone());
+        addresses.collect()
+    };
+    assert_eq!(addresses(&world.panes("there")), addresses(&shells));
     assert!(world.panes("here").len() <= 1, "nothing was typed here");
 }
 
