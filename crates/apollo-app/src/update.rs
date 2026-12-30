@@ -319,7 +319,10 @@ fn fetch_preview_manifest() -> Result<PreviewManifest, String> {
 }
 
 fn apollo_does_not_self_update() -> String {
-    format!("Apollo does not update itself; reinstall with: {}", crate::brand::INSTALL_COMMAND)
+    match crate::brand::update_advice(env::consts::OS, env::consts::ARCH) {
+        crate::brand::LAST_FOR_INTEL_MACS => crate::brand::LAST_FOR_INTEL_MACS.into(),
+        command => format!("Apollo does not update itself; reinstall with: {command}"),
+    }
 }
 
 fn handle_manifest_announcement(version: &str, value: Option<&serde_json::Value>) {

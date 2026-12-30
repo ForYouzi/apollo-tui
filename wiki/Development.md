@@ -30,12 +30,14 @@ Each hosted CI run has these build jobs:
 | Job | Runner | What it does |
 |---|---|---|
 | `check` | Linux, macOS on Apple silicon, Windows | The full test suite once, the script suites, and the version of both programs. Linux and Windows also lint. |
-| `macos lint` | Linux | Lints the macOS code for Apple silicon and Intel. |
+| `macos lint` | Linux | Lints the macOS code for Apple silicon. |
 | `windows installer` | Windows | Tests the installer, with a full release build. |
 
-macOS runners are scarce, so CI uses only one. No job needs an Intel Mac. The release workflow builds both macOS targets on one Apple silicon runner and runs the Apple silicon pair there. The Intel pair is only built and its identity checked.
+Every job runs on the newest system that GitHub has: `ubuntu-latest`, `macos-latest` (Apple silicon) and `windows-latest`. Linux on arm64 has no such name, so the release uses `ubuntu-26.04-arm`. macOS runners are scarce, so CI and the release use only one each. No job needs an Intel Mac; v0.5.8 was the last release for Intel Macs.
 
-The `check` job has 45 minutes on macOS and Windows, and 20 minutes on Linux. The budget includes smoke tests and cache uploads. All test and failure gates still apply. After the test suite, the version, installer, acceptance and smoke steps still report when an earlier step failed. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before they build or test.
+The files of a release still run on older systems. The release stops if a Mac program needs more than macOS 11.0, or a Linux program more than glibc 2.28.
+
+The `check` job has 45 minutes. The budget includes smoke tests and cache uploads. All test and failure gates still apply. After the test suite, the version, installer, acceptance and smoke steps still report when an earlier step failed. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before they build or test.
 
 The macOS `check` job downloads the official tmux 3.8a binary into a private runner-temporary directory instead of building Homebrew dependencies. Setup has a five-minute limit. It verifies a pinned SHA-256, accepts only the expected regular binary, and checks its version and terminal output on a private tmux socket before adding it to the job path. Setup failure stops the job; no fallback skips acceptance. An always-run step removes the temporary binary. The job then runs the isolated local and remote acceptance checks.
 

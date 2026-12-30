@@ -1,5 +1,6 @@
 use super::App;
 use crate::layout::PaneId;
+use crate::shared::lease::Owner;
 use crate::terminal::TerminalId;
 
 impl App {
@@ -39,12 +40,12 @@ impl App {
     }
 
     /// The panes of a workspace whose checkout goes, with their programs. Only these go with it;
-    /// what comes later stays. `ends` tells the other processes that the programs end now and the
-    /// panes stay until `git` is done.
+    /// what comes later stays. With an `owner` their programs end now, and the other processes
+    /// leave the panes alone as long as it works.
     pub(crate) fn claim_panes_for_worktree_remove(
         &mut self,
         ws_idx: usize,
-        ends: bool,
+        owner: Option<&Owner>,
     ) -> Vec<(PaneId, TerminalId)> {
         let programs: Vec<_> = self
             .state
@@ -52,12 +53,12 @@ impl App {
             .into_iter()
             .filter_map(|pane_id| Some((pane_id, self.state.terminal_id_for_pane(ws_idx, pane_id)?)))
             .collect();
-        if ends {
+        if let Some(owner) = owner {
             let panes: Vec<_> = programs
                 .iter()
                 .filter_map(|(pane_id, _)| self.public_pane_id(ws_idx, *pane_id))
                 .collect();
-            self.hold_panes(&panes);
+            self.hold_panes(&panes, owner);
         }
         programs
     }

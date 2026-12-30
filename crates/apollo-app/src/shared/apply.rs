@@ -42,22 +42,19 @@ pub(crate) struct Applied {
 }
 
 /// The panes that a state has.
-struct Known {
+#[derive(Clone, Default)]
+pub(crate) struct Known {
     by_terminal: HashMap<TerminalId, PaneId>,
     by_name: HashMap<String, (PaneId, TerminalId)>,
     views: HashMap<PaneId, PaneState>,
 }
 
 impl Known {
-    fn of(state: &mut AppState, hidden: &HashSet<PaneId>) -> Self {
-        let mut known = Self {
-            by_terminal: HashMap::new(),
-            by_name: HashMap::new(),
-            views: HashMap::new(),
-        };
-        for workspace in &mut state.workspaces {
-            for tab in &mut workspace.tabs {
-                for (pane_id, pane) in tab.panes.drain() {
+    pub(super) fn of(state: &AppState, hidden: &HashSet<PaneId>) -> Self {
+        let mut known = Self::default();
+        for workspace in &state.workspaces {
+            for tab in &workspace.tabs {
+                for (pane_id, pane) in tab.panes.iter().map(|(id, pane)| (*id, pane.clone())) {
                     known
                         .by_terminal
                         .insert(pane.attached_terminal_id.clone(), pane_id);
@@ -82,17 +79,36 @@ impl Known {
         }
         known
     }
+
+    /// Adds what is not known yet.
+    pub(super) fn add(&mut self, other: Self) {
+        for (terminal, pane) in other.by_terminal {
+            self.by_terminal.entry(terminal).or_insert(pane);
+        }
+        for (name, pane) in other.by_name {
+            self.by_name.entry(name).or_insert(pane);
+        }
+        self.add_views(other.views);
+    }
+
+    fn add_views(&mut self, views: HashMap<PaneId, PaneState>) {
+        for (pane, view) in views {
+            self.views.entry(pane).or_insert(view);
+        }
+    }
 }
 
 /// Bring `layout` into the state. What stays keeps its `PaneId`, its
 /// `TerminalState` and this window's view of it. `base` is the layout that the
 /// state had, or `None` at the start. The panes in `hidden` belong to this
-/// window alone and stay while their tab does.
+/// window alone and stay while their tab does. During a change, the panes are those that were
+/// there `before` it: the state may have what an earlier try did, and nobody wrote that.
 pub(crate) fn apply(
     state: &mut AppState,
     base: Option<&Layout>,
     layout: &Layout,
     hidden: &HashSet<PaneId>,
+    before: Option<&Known>,
     channels: &Channels,
 ) -> Applied {
     crate::workspace::reserve_workspace_number(layout.next_ws);
@@ -100,6 +116,10 @@ pub(crate) fn apply(
     let mut known = Known::of(state, hidden);
     let old_terminals: Vec<TerminalId> = known.by_terminal.keys().cloned().collect();
     let old_panes: Vec<PaneId> = known.views.keys().copied().collect();
+    if let Some(before) = before {
+        let views = std::mem::replace(&mut known, before.clone()).views;
+        known.add_views(views);
+    }
     let mut applied = Applied::default();
 
     // The same terminal is the same pane, also under a new id. A pane whose
@@ -490,6 +510,7 @@ fn build_tab(
     tab.layout.replace_tree(tree.into_root(), root);
     tab.zoomed &= tab.layout.pane_count() > 1;
 
+    tab.panes.clear();
     for (name, pane) in &entry.panes {
         let pane_id = ids[name.as_str()];
         let mut view = known

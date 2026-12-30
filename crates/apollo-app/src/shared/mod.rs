@@ -14,12 +14,14 @@
 //! | pending | placed | the same change | the pane is there and `pending` has it no more, in one write |
 //! | pending | placed | a repair, after 60 s | the same; the label `tui.op` tells which terminal it is |
 //! | placed | held | who removes its worktree | `pending` has the pane, which stays; then its program ends |
-//! | held | placed, closing | the same, or a repair after 60 s | a new terminal in the pane, or the pane is gone |
+//! | held | placed, closing | the same, or a repair after 60 s when its owner is gone | a new terminal in the pane, or the pane is gone |
 //! | placed | placed elsewhere, detached | a change | the new place, with the same terminal |
 //! | placed, detached | closing | a change | the pane is gone and `closing` has the terminal, in one write |
 //! | closing | gone | who closed it, or a repair after 60 s | `closing` has it, and no pane does |
 //! | gone | forgotten | who saw it end | core said that the terminal ended |
-//! | placed | ended | a repair | core has no such terminal: the program ended by itself |
+//! | placed | ended | who saw it end, or a repair | `ended` has its old place, in the same write; core keeps the terminal |
+//! | ended | placed as before | a repair | core has the terminal again: it ended only because the computer shut down |
+//! | ended | closing | a repair, after 10 s | core was asked and doesn't have it |
 //! | placed | waiting, running | core started again | nothing: the pane keeps its place and terminal |
 //! | without a place | placed | a repair, after 60 s | the label `tui.pane` says that it is ours |
 //!

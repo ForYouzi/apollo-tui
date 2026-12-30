@@ -630,3 +630,35 @@ fn a_repository_that_does_not_answer_holds_up_nobody_else() {
     assert!(world.run(&["server", "stop"]).status.success());
     drop(held);
 }
+
+#[test]
+fn a_new_pane_runs_the_shell_of_the_config() {
+    let Some(world) = World::new("shell") else {
+        return;
+    };
+    // The person has another one: `SHELL` is /bin/sh.
+    for (mode, argv) in [
+        ("login", json!(["/bin/bash", "-l"])),
+        ("non_login", json!(["/bin/bash"])),
+    ] {
+        world.configure(&format!(
+            "onboarding = false\n[terminal]\ndefault_shell = \"/bin/bash\"\nshell_mode = \"{mode}\"\n"
+        ));
+        let terminal = world.create_workspace();
+        assert_eq!(world.terminal(&terminal)["argv"], argv);
+    }
+    let pane = world.result(&["pane", "list"])["panes"][0]["pane_id"].take();
+    let pane = pane.as_str().unwrap();
+    let ask = "shopt -q login_shell && echo \"login of $SHELL\"";
+    assert!(world.run(&["pane", "run", pane, ask]).status.success());
+    let said = "login of /bin/bash";
+    world.json(&[
+        "pane",
+        "wait-output",
+        pane,
+        "--match",
+        said,
+        "--timeout",
+        "10000",
+    ]);
+}

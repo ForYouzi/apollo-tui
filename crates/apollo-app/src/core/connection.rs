@@ -82,6 +82,13 @@ impl CoreError {
         Self::new("timeout", format!("apollo-core did not answer {method}"))
     }
 
+    /// Whether a program that was to start can run in spite of this error. Core itself can be
+    /// unsure.
+    pub(crate) fn may_have_started(&self) -> bool {
+        matches!(self.kind.as_str(), "timeout" | "lost" | "unavailable")
+            || !self.data["started"].is_null()
+    }
+
     pub(super) fn unreachable(message: impl Into<String>) -> Self {
         Self::new("unreachable", message)
     }
@@ -355,6 +362,14 @@ impl Core {
         lock(&self.shared).leaving = true;
     }
 
+    /// Closes this connection for good. Core ends the commands that still run on it.
+    pub(crate) fn close(&self) {
+        self.leave();
+        let mut line = lock(&self.line);
+        let _ = line.child.kill();
+        let _ = line.child.wait();
+    }
+
     /// Calls a method and waits for its answer.
     pub(crate) fn call(&self, method: &str, params: Value) -> Reply {
         self.call_for(method, params, CALL_TIMEOUT)
@@ -550,11 +565,16 @@ impl Core {
         let _ = waiting.reply.send(reply);
     }
 
+    /// Whether this is the connection of this process, and not one more to the same core.
+    fn is_main(&self) -> bool {
+        super::active().is_some_and(|main| std::ptr::eq(&**main, self))
+    }
+
     /// Fails what waits for an answer, and gives the streams that need a new connection.
     fn lose(&self) -> Vec<Open> {
         let mut shared = lock(&self.shared);
         shared.lost = true;
-        if !shared.leaving {
+        if !shared.leaving && self.is_main() {
             crate::logging::rare(format_args!("lost apollo-core, tries to connect again"));
         }
         for (_, waiting) in shared.waiting.drain() {
@@ -680,7 +700,9 @@ fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
             );
             return;
         }
-        crate::logging::rare(format_args!("connected to apollo-core again"));
+        if core.is_main() {
+            crate::logging::rare(format_args!("connected to apollo-core again"));
+        }
         for stream in streams.iter().chain(&homeless) {
             core.reopen(stream);
         }

@@ -1,5 +1,5 @@
 //! Teams from commands alone, with the real program on a real core and no window open. The agents
-//! are shells: what a hook would write about them is written here.
+//! are scripts in panes, and their hooks are commands of these tests.
 #![cfg(unix)]
 
 use std::io::Read;
@@ -11,12 +11,15 @@ use serde_json::{json, Value};
 
 #[path = "support/world.rs"]
 mod world;
-use world::World;
+use world::{wait_until, World};
 
+/// An agent that says nothing and waits.
+const AGENT: &str = "#!/bin/sh\nwhile read -r word; do [ \"$word\" = quit ] && exit; done\n";
 const BODY: &str = "synthetic-body-of-a-message";
 
 struct Agent {
     name: String,
+    pane: String,
     identity: Value,
     token: PathBuf,
 }
@@ -38,6 +41,14 @@ impl Team {
             .unwrap();
         // On macOS `/tmp` is a link, which a folder with credentials must not be.
         let tokens = world.root.join("tokens").canonicalize().unwrap();
+        let programs = world.root.join("h/bin");
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::write(programs.join("claude"), AGENT).unwrap();
+        std::fs::set_permissions(
+            programs.join("claude"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         world.json(&["team", "create", "demo"]);
         let mut team = Self {
             world,
@@ -57,41 +68,42 @@ impl Team {
         Some(team)
     }
 
+    /// Runs an agent in a new pane, and gives it a name.
     fn start(&self, name: &str) -> Agent {
-        let terminal = self.world.create_workspace();
-        let answer = self
-            .world
-            .call("terminal.processes", json!({"terminal": terminal}));
-        let shell = &answer["processes"][0];
-        self.write(
-            &format!("tui.agent.{terminal}"),
-            json!({
-                "terminal": terminal, "kind": "claude", "incarnation": 1,
-                "session": {"kind": "id", "value": format!("session-of-{name}"),
-                            "source": "apollo:claude", "agent": "claude"},
-                "owner": {"pid": shell["pid"], "started_ms": shell["started_ms"]},
-            }),
-        );
-        let mut names = self.world.call("doc.get", json!({"name": "tui.names"}))["value"].take();
-        names["live"][name] = json!({"terminal": terminal, "kind": "claude",
-                                     "session": format!("session-of-{name}")});
-        self.write("tui.names", names);
-        let core = self.world.call("server.status", json!({}));
+        let world = &self.world;
+        let folder = world.root.to_str().unwrap();
+        let made = world.result(&["workspace", "create", "--cwd", folder]);
+        let pane = made["root_pane"]["pane_id"].as_str().unwrap().to_owned();
+        self.works(&["pane", "run", &pane, "claude"]);
+        wait_until("the agent runs", || {
+            world.run(&["agent", "get", &pane]).status.success()
+        });
+        self.talks(&pane, &format!("session-of-{name}"), "startup");
+        self.works(&["agent", "rename", &pane, name]);
         Agent {
             name: name.to_owned(),
-            identity: json!({
-                "server_id": core["core"]["id"], "terminal_id": terminal, "incarnation": 1,
-                "agent": "claude", "session_kind": "id",
-                "session_value": format!("session-of-{name}"),
-            }),
+            identity: world.result(&["agent", "resolve", name])["identity"].take(),
             token: self.tokens.join(name),
+            pane,
         }
     }
 
-    fn write(&self, name: &str, value: Value) {
-        let version = self.world.call("doc.get", json!({"name": name}))["version"].take();
-        let params = json!({"name": name, "value": value, "version": version});
-        self.world.call("doc.set", params);
+    /// The hook of an agent: it has this conversation open now.
+    fn talks(&self, pane: &str, session: &str, start: &str) {
+        let source = ["--source", "apollo:claude", "--agent", "claude"];
+        let session = [
+            "--agent-session-id",
+            session,
+            "--session-start-source",
+            start,
+        ];
+        let hook = ["pane", "report-agent-session", pane];
+        self.works(&[&hook[..], &source, &session].concat());
+    }
+
+    fn works(&self, args: &[&str]) {
+        let output = self.world.run(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
     }
 
     fn call(&self, method: &str, params: &Value) -> Value {
@@ -294,6 +306,29 @@ fn two_processes_that_send_at_once_lose_and_double_nothing() {
 }
 
 #[test]
+fn of_two_messages_with_one_key_at_once_one_is_sent() {
+    let Some(team) = Team::new("key", &["sender", "one", "two"]) else {
+        return;
+    };
+    for round in 0..5 {
+        let key = format!("key-{round}");
+        let sends = [1, 2].map(|to| {
+            let message = team.message(0, to, &key, BODY);
+            let mut send = team.world.apollo(&["api", "call", "team.send", &message]);
+            send.stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            send.spawn().unwrap()
+        });
+        let ends = sends.map(|send| send.wait_with_output().unwrap());
+        let refused: Vec<_> = ends.iter().filter(|end| !end.status.success()).collect();
+        assert_eq!(refused.len(), 1, "{ends:?}");
+        let said: Value = serde_json::from_slice(&refused[0].stderr).unwrap();
+        assert_eq!(said["error"]["code"], "idempotency_conflict");
+    }
+    assert_eq!(team.poll(1).len() + team.poll(2).len(), 5);
+}
+
+#[test]
 fn an_agent_that_was_replaced_or_ended_is_no_member_any_more() {
     let Some(team) = Team::new("other", &["sender", "changes", "ends"]) else {
         return;
@@ -304,12 +339,7 @@ fn an_agent_that_was_replaced_or_ended_is_no_member_any_more() {
         assert_eq!(team.poll(to).len(), 1);
     }
     // The hook of another conversation in the same terminal.
-    let changes = team.agents[1].identity["terminal_id"].as_str().unwrap();
-    let name = format!("tui.agent.{changes}");
-    let mut document = world.call("doc.get", json!({"name": name}))["value"].take();
-    document["incarnation"] = json!(2);
-    document["session"]["value"] = json!("another");
-    team.write(&name, document);
+    team.talks(&team.agents[1].pane, "another", "clear");
     // A process that nobody wrote about.
     let ends = team.agents[2].identity["terminal_id"].as_str().unwrap();
     world.call("terminal.kill", json!({"terminal": ends}));

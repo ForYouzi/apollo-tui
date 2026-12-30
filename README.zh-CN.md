@@ -10,7 +10,7 @@
 
 **[下载](https://github.com/ForYouzi/apollo-tui/releases)** · **[文档](https://github.com/ForYouzi/apollo-tui/wiki/Home-zh-CN)**
 
-<sub>macOS（Apple 芯片与 Intel）· Linux x86_64 与 arm64</sub>
+<sub>Apple 芯片的 macOS · Linux x86_64 与 arm64 · Windows x86_64</sub>
 
 [English](README.md) · 简体中文
 
@@ -26,13 +26,13 @@
 
 ## 快速开始
 
-在 **macOS 或 Linux**（x86_64 或 arm64）上，一行命令即可安装：
+在 **Apple 芯片的 Mac**（macOS 11 或更新版本）或 **Linux**（x86_64 或 arm64）上，一行命令即可安装：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
 ```
 
-它会下载最新的 Apollo 发行版，校验 `SHA256SUMS`，把 `apollo` 和 `apollo-server` 安装到 `~/.local/opt`，并链接到 `~/.local/bin`。传入 `-s -- --no-link` 可跳过链接。如果 `~/.local/bin` 不在 `PATH` 中，安装脚本会打印需要添加的那一行。然后运行：
+它会下载最新的 Apollo 发行版，校验 `SHA256SUMS`，把 `apollo` 和 `apollo-server` 安装到 `~/.local/opt`，并链接到 `~/.local/bin`。传入 `-s -- --no-link` 可跳过链接。如果 `~/.local/bin` 不在 `PATH` 中，安装脚本会打印需要添加的那一行。0.5.8 是支持 Intel Mac 的最后一个版本；在 Intel Mac 上，安装脚本会说明这一点，并且不做任何改动。然后运行：
 
 ```sh
 apollo

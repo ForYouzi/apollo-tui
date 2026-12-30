@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -5,12 +6,10 @@ use serde_json::{json, Value};
 
 use super::{state::TabBarStatusSegment, App};
 use crate::config::TabBarRightEntryConfig;
-use crate::core::Core;
+use crate::core::{Core, CoreError};
 use crate::engine::Role;
 
 const DATETIME_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-/// The longest that core lets a command run.
-const MAX_COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
 /// For core's answer after the time of a command is over.
 const COMMAND_ANSWER: Duration = Duration::from_secs(20);
 const MAX_STATUS_TEXT_CHARS: usize = 80;
@@ -38,6 +37,7 @@ impl App {
         self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
         self.tab_bar_datetimes.clear();
         self.tab_bar_commands.clear();
+        self.stop_tab_bar_commands();
         self.state.tab_bar_right.clear();
         self.state.tab_bar_right_separator = sanitize_separator(separator);
 
@@ -141,7 +141,17 @@ impl App {
 
         let generation = self.tab_bar_status_generation;
         let (environment, cwd) = self.custom_command_env();
-        let core = self.core();
+        let core = match self.core_of_tab_bar() {
+            Ok(core) => core,
+            Err(error) => {
+                crate::logging::failing!(
+                    "status commands",
+                    "cannot run the commands of the tab bar: {}",
+                    crate::logging::known(&error)
+                );
+                None
+            }
+        };
         for runtime in &mut self.tab_bar_commands {
             if runtime.running || now < runtime.next_run_at {
                 continue;
@@ -151,7 +161,7 @@ impl App {
                 continue;
             };
             let segment_index = runtime.segment_index;
-            let timeout = runtime.timeout.min(MAX_COMMAND_TIMEOUT);
+            let timeout = runtime.timeout;
             let mut params = command_params(&runtime.command);
             params["env"] = environment.iter().cloned().collect();
             params["cwd"] = json!(cwd);
@@ -179,6 +189,22 @@ impl App {
         }
 
         changed
+    }
+
+    /// The connection that these commands run on. They have one for themselves, as core ends them
+    /// when it closes.
+    fn core_of_tab_bar(&mut self) -> Result<Option<Arc<Core>>, CoreError> {
+        if self.tab_bar_core.is_none() && self.core().is_some() {
+            self.tab_bar_core = Some(crate::core::connect_apart()?);
+        }
+        Ok(self.tab_bar_core.clone())
+    }
+
+    /// Ends the commands that still run.
+    pub(super) fn stop_tab_bar_commands(&mut self) {
+        if let Some(core) = self.tab_bar_core.take() {
+            core.close();
+        }
     }
 
     pub(crate) fn next_tab_bar_status_deadline(&self) -> Option<std::time::Instant> {
@@ -379,6 +405,7 @@ fn run_status_command(
     params: Value,
     timeout: Duration,
 ) -> Result<Option<String>, String> {
+    let _place = super::command_places::Place::take(core)?;
     let ended = core
         .call_for("machine.exec", params, timeout + COMMAND_ANSWER)
         .map_err(|error| error.to_string())?;

@@ -1973,9 +1973,6 @@ impl HeadlessServer {
                     }
                     return false;
                 }
-                if crate::kitty_graphics::is_enabled() && !crate::kitty_graphics::are_shown() {
-                    self.app.apply_host_graphics_to_panes();
-                }
                 self.app.ensure_default_workspace();
                 let first_app_client = self.app_client_count() == 0;
                 let last_activity = self.allocate_activity_stamp();

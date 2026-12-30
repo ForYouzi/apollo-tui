@@ -189,8 +189,8 @@ class GuidanceTest(unittest.TestCase):
     def test_instruction_entry_points_resolve_to_one_apollo_guide(self) -> None:
         guide = (PROJECT_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         claude = (PROJECT_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertEqual(claude.splitlines().count("@AGENTS.md"), 1)
-        self.assertIn("[AGENTS.md](AGENTS.md)", claude)
+        # Every rule is in the guide; this file only imports it.
+        self.assertEqual(claude, "# Apollo TUI\n\n@AGENTS.md\n")
         self.assertIn("[CLAUDE.md](CLAUDE.md)", guide)
         contributing = (PROJECT_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
         for text in (guide, contributing):

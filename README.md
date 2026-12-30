@@ -10,7 +10,7 @@
 
 **[Download](https://github.com/ForYouzi/apollo-tui/releases)** · **[Wiki](https://github.com/ForYouzi/apollo-tui/wiki)**
 
-<sub>macOS (Apple silicon and Intel) · Linux x86_64 and arm64</sub>
+<sub>macOS on Apple silicon · Linux x86_64 and arm64 · Windows x86_64</sub>
 
 English · [简体中文](README.zh-CN.md)
 
@@ -26,13 +26,13 @@ English · [简体中文](README.zh-CN.md)
 
 ## Quick start
 
-Install on **macOS or Linux** (Intel/x86_64 or arm64) with one line:
+Install on a **Mac with Apple silicon** (macOS 11 or newer) or on **Linux** (x86_64 or arm64) with one line:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
 ```
 
-It downloads the latest Apollo release, verifies `SHA256SUMS`, installs `apollo` and `apollo-server` under `~/.local/opt`, and links both into `~/.local/bin`. Pass `-s -- --no-link` to skip the links. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. Then run:
+It downloads the latest Apollo release, verifies `SHA256SUMS`, installs `apollo` and `apollo-server` under `~/.local/opt`, and links both into `~/.local/bin`. Pass `-s -- --no-link` to skip the links. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. Version 0.5.8 is the last one for Intel Macs; there the installer says so and changes nothing. Then run:
 
 ```sh
 apollo

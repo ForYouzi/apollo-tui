@@ -120,19 +120,6 @@ pub(crate) fn is_enabled() -> bool {
     KITTY_GRAPHICS_ENABLED.load(Ordering::Acquire)
 }
 
-/// Whether the terminal around Apollo draws images, as far as it said.
-static HOST_DRAWS: AtomicBool = AtomicBool::new(true);
-
-pub(crate) fn host_draws_nothing() {
-    HOST_DRAWS.store(false, Ordering::Release);
-}
-
-/// Whether images of a pane reach a person's eyes. Else core answers the programs about them,
-/// and keeps the images to itself.
-pub(crate) fn are_shown() -> bool {
-    is_enabled() && HOST_DRAWS.load(Ordering::Acquire)
-}
-
 /// `TERM_PROGRAM` and `TERM_PROGRAM_VERSION` of a pane. Many programs draw images
 /// only in a terminal they know by this name, so a pane that draws them is `kitty`.
 pub(crate) fn pane_identity(images: bool) -> (&'static str, String) {

@@ -347,7 +347,13 @@ fn a_window_says_that_core_is_lost_and_back_and_who_stopped_the_session() {
     let Some(world) = World::new("lstop") else {
         return;
     };
+    // They have a connection of their own, which is no news.
+    configure(
+        &world,
+        "[ui]\ntab_bar_right = [{ type = \"command\", command = \"echo a''pill\", interval_seconds = 1 }]\n",
+    );
     let mut window = open(&world);
+    window.wait_for("apill");
     let other = open(&world);
     let (pid, closed) = (window.child.process_id(), other.child.process_id());
     close(other);

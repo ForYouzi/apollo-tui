@@ -1,0 +1,13 @@
+[package]
+name = "apollo-layout"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.95"
+description = "The layout that Apollo TUI and the Apollo app share in apollo-core"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
