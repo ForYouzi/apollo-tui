@@ -129,6 +129,14 @@ impl World {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
+    /// The terminals of a session, without that of Apollo's own helper.
+    pub fn programs(&self, session: &str) -> Vec<Value> {
+        let mut list = self.core_in(session, &["ls", "--all"]);
+        let mut found: Vec<Value> = serde_json::from_value(list["terminals"].take()).unwrap();
+        found.retain(|one| one["name"] != "tui-helper");
+        found
+    }
+
     /// Calls a method of core.
     pub fn call(&self, method: &str, params: Value) -> Value {
         let mut connection = self
@@ -155,13 +163,6 @@ impl World {
         let sessions = list["sessions"].as_array().unwrap();
         let found = sessions.iter().find(|one| one["session"] == session);
         found.map_or(Value::Null, |one| one["state"].clone())
-    }
-
-    /// How many programs of a person run. Apollo's helper is none.
-    pub fn programs(&self) -> usize {
-        let list = self.core(&["ls"]);
-        let all = list["terminals"].as_array().unwrap();
-        all.iter().filter(|one| one["name"] != "tui-helper").count()
     }
 
     /// A program that isn't Apollo's.

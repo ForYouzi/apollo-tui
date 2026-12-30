@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde_json::{json, Value};
 
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Runs the command on the computer `there` and notes it. Only the address `box` exists.

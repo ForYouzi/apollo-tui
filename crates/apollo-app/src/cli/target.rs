@@ -67,6 +67,10 @@ pub(super) fn api_client() -> io::Result<ApiClient> {
     TARGET.with(|target| {
         let mut target = target.borrow_mut();
         let Some(target) = target.as_mut() else {
+            #[cfg(all(test, unix))]
+            if let Some(client) = super::request_tests::api() {
+                return Ok(client);
+            }
             return Ok(ApiClient::local());
         };
         #[cfg(test)]
