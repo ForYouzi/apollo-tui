@@ -637,7 +637,7 @@ impl PtyInputGuard {
 pub(crate) mod unix_image_files;
 #[cfg(unix)]
 pub(crate) use unix_common::{
-    begin_cli_output, end_cli_output, forward_remote_bridge_stdio, ignore_server_hangup, is_descendant,
+    begin_cli_output, end_cli_output, exit_when_output_closes, forward_remote_bridge_stdio, ignore_server_hangup, is_descendant,
     live_local_peer, local_stream_peer_description, spawn_server_signal_monitor, ChildPipe,
     RemoteBridgeWake,
 };
@@ -650,6 +650,12 @@ pub(crate) fn begin_cli_output() {}
 
 #[cfg(not(unix))]
 pub(crate) fn end_cli_output() {}
+
+/// Here a closed output shows only at the next line.
+#[cfg(not(unix))]
+pub(crate) fn exit_when_output_closes() -> std::io::Result<()> {
+    Ok(())
+}
 
 #[cfg(target_os = "linux")]
 mod linux;

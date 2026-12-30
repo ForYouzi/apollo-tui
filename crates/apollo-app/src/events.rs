@@ -86,6 +86,8 @@ pub enum CoreNews {
     Ask(Box<serde_json::Value>),
     /// A window answers.
     Reply(Box<serde_json::Value>),
+    /// Another process tells all others something: the topic, and its data.
+    Told(String, Box<serde_json::Value>),
     /// The program of this terminal was lost; the terminal waits.
     Lost(crate::terminal::TerminalId),
 }

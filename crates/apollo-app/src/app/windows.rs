@@ -83,6 +83,7 @@ fn needs_window(method: &Method) -> bool {
             | "workspace.focus"
             | "workspace.report_metadata"
             | "tab.focus"
+            | "tab.detach_close"
             | "pane.zoom"
             | "pane.focus"
             | "pane.focus_direction"

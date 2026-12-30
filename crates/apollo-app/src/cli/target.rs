@@ -307,7 +307,7 @@ fn validate_machine_command(args: &[String]) -> Result<(), String> {
                         .iter()
                         .any(|arg| arg == "--file" || arg.starts_with("--file=")))
         }
-        "api" => subcommand == "snapshot",
+        "api" => matches!(subcommand, "snapshot" | "call" | "subscribe"),
         "status" => subcommand == "server",
         "plugin" => matches!(
             subcommand,

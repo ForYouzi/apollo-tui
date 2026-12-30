@@ -10,6 +10,7 @@ use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC};
 use super::App;
 use crate::api::schema::{EventEnvelope, Method};
 use crate::app::state::AppState;
+use crate::core::sessions::STOP_TOPIC;
 use crate::core::{Core, Viewer};
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
@@ -23,6 +24,10 @@ use crate::terminal::TerminalId;
 
 /// The topic with an event for the subscribers of every process: `{from, event}`.
 const EVENT_TOPIC: &str = "tui.event";
+/// The settings file changed.
+pub(crate) const CONFIG_TOPIC: &str = "tui.config";
+/// The rules that find agents on a screen changed.
+pub(crate) const MANIFESTS_TOPIC: &str = "tui.manifests";
 
 pub(crate) struct OnCore {
     core: Arc<Core>,
@@ -101,6 +106,11 @@ impl Viewer for News {
                 }
                 Some("topic") if event["data"]["topic"] == REPLY_TOPIC => {
                     self.tell(CoreNews::Reply(Box::new(event["data"]["data"].clone())));
+                }
+                Some("topic") => {
+                    let topic = event["data"]["topic"].as_str().unwrap_or_default();
+                    let data = Box::new(event["data"]["data"].clone());
+                    self.tell(CoreNews::Told(topic.to_owned(), data));
                 }
                 _ => {}
             }
@@ -188,7 +198,9 @@ impl App {
         let news = News(self.event_tx.clone());
         core.open(
             "events.subscribe",
-            json!({"docs": [DOCUMENT], "topics": [EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC]}),
+            json!({"docs": [DOCUMENT], "topics": [
+                EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
+            ]}),
             |_, _| Box::new(news),
         )?;
         self.follow_layout().map_err(other)?;
@@ -363,7 +375,7 @@ impl App {
                 Ok(())
             }
             // The window around this state answers it.
-            CoreNews::Ask(_) => return,
+            CoreNews::Ask(_) | CoreNews::Told(..) => return,
             CoreNews::Reply(message) => {
                 self.hear_reply(*message);
                 return;
@@ -380,12 +392,32 @@ impl App {
         self.render_notify.notify_one();
     }
 
+    /// Tells all other processes that something which has no document changed.
+    pub(crate) fn tell_others(&self, topic: &str) {
+        let Some(on) = &self.on_core else {
+            return;
+        };
+        let message = json!({"topic": topic, "data": {"from": on.me}});
+        // A command ends right after its answer, so this has to be out before.
+        if let Err(error) = on.core.call("events.emit", message) {
+            tracing::warn!(%error, topic, "could not tell the other windows");
+        }
+    }
+
+    pub(crate) fn is_from_me(&self, message: &Value) -> bool {
+        let me = self.on_core.as_ref().map(|on| on.me.as_str());
+        me.is_some_and(|me| message["from"] == me)
+    }
+
+    /// Core is about to end: don't dial it again, which would start it.
+    pub(crate) fn leave_core(&self) {
+        if let Some(on) = &self.on_core {
+            on.core.leave();
+        }
+    }
+
     fn hear_event(&mut self, mut message: Value) {
-        let mine = self
-            .on_core
-            .as_ref()
-            .is_some_and(|on| message["from"] == on.me.as_str());
-        if mine {
+        if self.is_from_me(&message) {
             return;
         }
         match serde_json::from_value(message["event"].take()) {
