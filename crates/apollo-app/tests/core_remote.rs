@@ -58,9 +58,8 @@ impl World {
             eprintln!("not tested: APOLLO_TEST_CORE is not set to the folder of apollo-core");
             return None;
         };
-        // Short: a path of a socket has at most 104 bytes on macOS.
         let world = Self {
-            root: PathBuf::from(format!("/tmp/acr-{}-{name}", std::process::id())),
+            root: own_folders::world(name),
             core,
             session: format!("acr-{name}"),
         };
@@ -274,7 +273,7 @@ impl Drop for World {
                 let _ = core(name, &["server", "stop"]);
             }
         }
-        let _ = std::fs::remove_dir_all(&self.root);
+        own_folders::remove_world(&self.root);
     }
 }
 

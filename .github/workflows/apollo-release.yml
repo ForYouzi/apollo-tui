@@ -219,12 +219,10 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          # GitHub's macOS arm64 runners are often not acquired at all
-          # ("capacity constraints"), so the arm64 build cross-compiles on
-          # Intel. macOS runners are scarce: one job builds both, in the same
-          # order in name and target. Both framed identities are checked
-          # without executing the arm64 files.
-          - os: macos-15-intel
+          # macOS runners are scarce: one job on Apple silicon builds both, in
+          # the same order in name and target. The Intel files are only built:
+          # their framed identity is checked without running them.
+          - os: macos-15
             name: macos-aarch64 macos-x86_64
             target: aarch64-apple-darwin x86_64-apple-darwin
           - os: ubuntu-latest
@@ -390,7 +388,7 @@ jobs:
           brand="${VERSION%-dryrun}"
           ran=0
           for target in $TARGET; do
-            if [ "$target" = aarch64-apple-darwin ] && [ "$(uname -m)" != arm64 ]; then
+            if [ "$target" = x86_64-apple-darwin ] && [ "$(uname -m)" = arm64 ]; then
               continue  # Both cross-built identities were checked inside the zip.
             fi
             for role in apollo apollo-server; do

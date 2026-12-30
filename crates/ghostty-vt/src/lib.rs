@@ -1921,6 +1921,21 @@ impl Terminal {
         self.get_optional_rgb_color(TERMINAL_DATA_COLOR_CURSOR)
     }
 
+    /// The folder that the program told last, as it wrote it.
+    pub fn pwd(&self) -> Result<Vec<u8>, Error> {
+        let mut pwd = ffi::GhosttyString::default();
+        unsafe {
+            ffi::ghostty_terminal_get(
+                self.raw,
+                ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_PWD,
+                (&mut pwd as *mut ffi::GhosttyString).cast(),
+            )
+        }
+        .into_result()?;
+        // SAFETY: the terminal is borrowed, so nothing changes the text before it is copied.
+        Ok(unsafe { borrowed_bytes(pwd) }.unwrap_or_default().to_vec())
+    }
+
     pub fn width_px(&self) -> Result<u32, Error> {
         self.get_u32(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_WIDTH_PX)
     }
