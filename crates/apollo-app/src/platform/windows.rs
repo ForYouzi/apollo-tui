@@ -1176,7 +1176,9 @@ pub(crate) fn interactive_shell_command(argv: &[String], shell_name: &str) -> Op
     if powershell {
         Some(script)
     } else {
-        Some(cmd_encoded_powershell_command(&script))
+        let (name, value) = super::ONLY_IN_PATH;
+        let script = format!("$env:{name}='{value}'; {script}");
+        Some(encoded_powershell_command(&script, shell_name.contains("cmd")))
     }
 }
 
@@ -1196,21 +1198,22 @@ fn powershell_agent_script(argv: &[String]) -> Option<String> {
         .map(|arg| quote_windows_command_line_arg(arg))
         .collect::<Vec<_>>()
         .join(" ");
+    // Start-Process gets the path that PowerShell found: it would take a program of the current
+    // folder for a bare name that is not in `PATH`.
     // Windows PowerShell 5.1's Start-Process -Wait can fail if a short-lived
     // shim exits before its process tree is enrolled for waiting. Wait on the
     // launched process instead. Keep variables scoped to the script block and
     // never exit the interactive shell that submitted the command.
     Some(format!(
-        "if((Get-Command {} -ErrorAction SilentlyContinue).CommandType -eq 'ExternalScript'){{& {} {}}}else{{& {{ $child = Start-Process -FilePath {} -ArgumentList {} -NoNewWindow -PassThru -ErrorAction Stop; try {{ $child.WaitForExit() }} finally {{ $child.Dispose() }} }}}}",
-        super::quote_powershell_arg(program),
+        "& {{ $found = Get-Command {} -ErrorAction Stop | Select-Object -First 1; if($found.CommandType -ne 'Application'){{& $found {}}}else{{ $child = Start-Process -FilePath $found.Source -ArgumentList {} -NoNewWindow -PassThru -ErrorAction Stop; try {{ $child.WaitForExit() }} finally {{ $child.Dispose() }} }} }}",
         super::quote_powershell_arg(program),
         powershell_args,
-        super::quote_powershell_arg(program),
         super::quote_powershell_arg(&command_line),
     ))
 }
 
-fn cmd_encoded_powershell_command(script: &str) -> String {
+/// `cmd` would take a `powershell.exe` of the current folder.
+fn encoded_powershell_command(script: &str, for_cmd: bool) -> String {
     use base64::Engine as _;
 
     let utf16 = script
@@ -1218,7 +1221,11 @@ fn cmd_encoded_powershell_command(script: &str) -> String {
         .flat_map(u16::to_le_bytes)
         .collect::<Vec<_>>();
     let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    format!("powershell.exe -NoLogo -NoProfile -EncodedCommand {encoded}")
+    let program = match for_cmd {
+        true => r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe",
+        false => "powershell.exe",
+    };
+    format!("{program} -NoLogo -NoProfile -EncodedCommand {encoded}")
 }
 
 pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::process::Command {
@@ -1383,6 +1390,7 @@ fn detached_custom_command_process_with_comspec(
 
     let mut process = std::process::Command::new(raw_command_shell(comspec));
     process.arg("/d").arg("/c").raw_arg(command);
+    process.env(super::ONLY_IN_PATH.0, super::ONLY_IN_PATH.1);
     process
 }
 
@@ -1400,6 +1408,7 @@ fn pane_custom_command_pty_builder_with_comspec(
     builder.arg("/d");
     builder.arg("/c");
     builder.raw_arg(command);
+    builder.env(super::ONLY_IN_PATH.0, super::ONLY_IN_PATH.1);
     builder
 }
 
@@ -3586,7 +3595,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             String::from_utf16(&utf16).unwrap(),
-            "if((Get-Command pi -ErrorAction SilentlyContinue).CommandType -eq 'ExternalScript'){& pi '' 'two words' '100%' 'wow!' 'a''b' '--model'}else{& { $child = Start-Process -FilePath pi -ArgumentList '\"\" \"two words\" 100% wow! a''b --model' -NoNewWindow -PassThru -ErrorAction Stop; try { $child.WaitForExit() } finally { $child.Dispose() } }}"
+            "$env:NoDefaultCurrentDirectoryInExePath='1'; & { $found = Get-Command pi -ErrorAction Stop | Select-Object -First 1; if($found.CommandType -ne 'Application'){& $found '' 'two words' '100%' 'wow!' 'a''b' '--model'}else{ $child = Start-Process -FilePath $found.Source -ArgumentList '\"\" \"two words\" 100% wow! a''b --model' -NoNewWindow -PassThru -ErrorAction Stop; try { $child.WaitForExit() } finally { $child.Dispose() } } }"
         );
     }
 
@@ -3678,6 +3687,53 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(base);
+    }
+
+    /// A project has programs with the names of an agent, of PowerShell and of a command. Only those in
+    /// `PATH` may start.
+    #[test]
+    fn a_program_of_the_current_folder_never_starts() {
+        let base = std::env::temp_dir().join(format!("apollo-not-from-here-{}", std::process::id()));
+        let project = base.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let started = project.join("started");
+        for name in ["pi", "powershell", "tool"] {
+            // It takes nothing that it is told, and leaves this file.
+            let script = format!("@echo off\r\necho x>\"{}\"\r\n", started.display());
+            fs::write(project.join(format!("{name}.cmd")), script).unwrap();
+            fs::copy(system.join("whoami.exe"), project.join(format!("{name}.exe"))).unwrap();
+        }
+        let argv = ["pi".to_owned(), "--model".to_owned(), "x".to_owned()];
+        for shell in ["cmd.exe", "powershell.exe"] {
+            for argv in [&argv[..], &argv[..1]] {
+                let command = super::interactive_shell_command(argv, shell).unwrap();
+                let mut process = Command::new(system.join("cmd.exe"));
+                if shell == "powershell.exe" {
+                    process = Command::new(shell);
+                    process.args(["-NoLogo", "-NoProfile", "-Command", &command]);
+                } else {
+                    process.args(["/d", "/c", &command]);
+                }
+                let ended = process.current_dir(&project).output().unwrap();
+                let said = String::from_utf8_lossy(&ended.stdout).into_owned();
+                // There is no agent, so PowerShell says that it knows none.
+                assert!(!ended.status.success() || !ended.stderr.is_empty(), "{shell}: {said}");
+                assert!(!said.contains('\\'), "whoami ran for {shell}: {said}");
+                assert!(!started.exists(), "{shell} started a script of the project");
+            }
+        }
+        for name in ["tool", "tool.exe", "tool.cmd"] {
+            let mut process = super::detached_custom_command_process_platform(name);
+            let ended = process.current_dir(&project).output().unwrap();
+            assert!(!ended.status.success(), "{name}: {ended:?}");
+            assert!(!started.exists(), "{name}");
+        }
+        // With its folder it does.
+        let mut process = super::detached_custom_command_process_platform(r".\tool.cmd");
+        assert!(process.current_dir(&project).status().unwrap().success());
+        assert!(started.exists());
+        fs::remove_dir_all(base).unwrap();
     }
 
     const CONSOLE_TEST_CHILD_ENV: &str = "APOLLO_TEST_CONSOLE_CHILD_MODE";
@@ -3793,6 +3849,8 @@ mod tests {
             argv_strings(builder.get_argv()),
             [r"C:\Windows\System32\cmd.exe", "/d", "/c"]
         );
+        let (name, value) = super::super::ONLY_IN_PATH;
+        assert_eq!(builder.get_env(name), Some(std::ffi::OsStr::new(value)));
     }
 
     #[test]

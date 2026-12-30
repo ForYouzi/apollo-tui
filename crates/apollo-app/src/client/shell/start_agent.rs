@@ -5,8 +5,9 @@ use super::*;
 use crate::api::schema::{
     AgentLaunchParams, EmptyParams, Method, ResponseResult, TabCreateParams, WorkspaceCreateParams,
 };
-use crate::detect::{agent_label, interactive_agent_executable, Agent};
+use crate::detect::{agent_label, Agent};
 use crate::protocol::endpoint::InstalledAgents;
+use apollo_agents::Os;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 /// The agents that people pick most, in this order. The others follow by name.
@@ -110,7 +111,8 @@ impl ClientShellState {
                     icon: icon.to_owned(),
                     color: color.map(|color| tree_render::signal_color(color, background)),
                     name: agent.name(),
-                    command: interactive_agent_executable(agent),
+                    // The same word on every system.
+                    command: agent.programs(Os::HERE)[0],
                     installed: is_there(agent),
                 }
             })

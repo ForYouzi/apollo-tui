@@ -394,7 +394,7 @@ fn command_params(command: &str) -> Value {
         return params_there(command, place().facts());
     }
     if cfg!(windows) {
-        return json!({"line": command});
+        return line_on_windows(command);
     }
     let process = crate::platform::detached_custom_command_process(command);
     let argv: Vec<_> = std::iter::once(process.get_program())
@@ -404,10 +404,15 @@ fn command_params(command: &str) -> Value {
     json!({"argv": argv})
 }
 
+fn line_on_windows(command: &str) -> Value {
+    let (name, value) = crate::platform::ONLY_IN_PATH;
+    json!({"line": command, "env": {name: value}})
+}
+
 /// The same on another machine, whose system can be another one.
 fn params_there(command: &str, facts: &Facts) -> Value {
     if facts.is_windows() {
-        json!({"line": command})
+        line_on_windows(command)
     } else {
         json!({"argv": ["/bin/sh", "-lc", command]})
     }
@@ -467,7 +472,8 @@ mod tests {
             ..Facts::default()
         };
         let windows = params_there("echo %OS% \"a b\"", &on("windows"));
-        assert_eq!(windows, json!({"line": "echo %OS% \"a b\""}));
+        let env = json!({"NoDefaultCurrentDirectoryInExePath": "1"});
+        assert_eq!(windows, json!({"line": "echo %OS% \"a b\"", "env": env}));
         for os in ["linux", "macos"] {
             let unix = params_there("echo \"a b\"", &on(os));
             assert_eq!(unix, json!({"argv": ["/bin/sh", "-lc", "echo \"a b\""]}));

@@ -236,7 +236,8 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # type = "pane" opens a temporary pane and closes it when the command exits.
 # type = "popup" opens a session-modal terminal without changing the tab layout.
 # Popup width and height accept terminal cells or percentages such as "80%".
-# On Windows, command strings run through cmd.exe /d /c.
+# On Windows, command strings run through cmd.exe /d /c. A program without a folder is
+# looked for in PATH only: write .\\ before one that is in the folder of the pane.
 # [[keys.command]]
 # key = "prefix+alt+g"
 # type = "popup"
@@ -584,6 +585,8 @@ fn launch_workspace(args: &[String]) -> Result<Option<String>, &'static str> {
 }
 
 fn main() -> io::Result<()> {
+    #[cfg(windows)]
+    platform::look_only_in_path();
     // First: `ssh` passes its question as an argument, which is not a command.
     #[cfg(unix)]
     if let Some(code) = remote::run_if_askpass_helper() {

@@ -43,6 +43,7 @@ pub(crate) fn program_in_use() -> Option<&'static Path> {
 pub(crate) fn find() -> Option<PathBuf> {
     let mut folders = folders();
     let told = std::env::var_os(PROGRAM_VARIABLE).map(PathBuf::from);
+    let told = told.filter(|program| program.is_absolute());
     folders.extend(told.as_deref().and_then(Path::parent).map(Path::to_path_buf));
     find_in(&folders)
 }

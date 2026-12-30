@@ -4,7 +4,7 @@
 
 ## Start
 
-Run `apollo` where your work lives. Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), a program that keeps terminals alive when every window closes. `apollo` looks for `apollo-core`, then for `apc`, in your `PATH` and in `~/.local/bin`, and starts it when none runs. Another program that is called `apc` is never used. When core is missing or too old, Apollo says so in one line with the command that helps. For several separate sets of workspaces, see [Sessions](#sessions). The Apollo app shows the same workspaces and tabs; the page [Layout](https://github.com/ForYouzi/apollo-core/wiki/Layout) of apollo-core says how they are kept.
+Run `apollo` where your work lives. Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), a program that keeps terminals alive when every window closes. `apollo` looks for `apollo-core`, then for `apc`, in your `PATH` and in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\apollo-core`), and starts it when none runs. Another program that is called `apc` is never used. When core is missing or too old, Apollo says so in one line with the command that helps. For several separate sets of workspaces, see [Sessions](#sessions). The Apollo app shows the same workspaces and tabs; the page [Layout](https://github.com/ForYouzi/apollo-core/wiki/Layout) of apollo-core says how they are kept.
 
 ## About Apollo
 

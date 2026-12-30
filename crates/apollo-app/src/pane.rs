@@ -32,7 +32,7 @@ mod terminal;
 mod xtgettcap;
 
 use self::agent_detection::{
-    codex_prompt_ready, mark_detection_content_changed, observe_detection_content_change,
+    mark_detection_content_changed, observe_detection_content_change,
 };
 #[cfg(test)]
 pub(crate) use self::terminal::test_encode_key_for_app;
@@ -274,10 +274,9 @@ async fn publish_codex_prompt_observation(
     process_exited: bool,
     last_ready: &mut bool,
 ) {
-    let ready = agent == Some(Agent::Codex)
-        && !process_exited
+    let ready = !process_exited
         && detection.is_some_and(|detection| detection.state == AgentState::Unknown)
-        && codex_prompt_ready(content);
+        && agent.is_some_and(|agent| apollo_agents::rules::shows_first_prompt(agent, content));
     if ready == *last_ready {
         return;
     }

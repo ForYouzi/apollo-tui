@@ -71,6 +71,29 @@ pub(crate) fn launch_executable() -> std::io::Result<std::path::PathBuf> {
     std::env::current_exe()
 }
 
+/// Windows looks for the program of a bare name in the current folder too, which can be a project of
+/// somebody else. With this variable `cmd` and what it starts look only in `PATH`.
+pub(crate) const ONLY_IN_PATH: (&str, &str) = ("NoDefaultCurrentDirectoryInExePath", "1");
+
+/// `PATH` without folders like `.` or an empty one, which mean the current folder. `None`: it
+/// has none of them.
+#[cfg(any(windows, test))]
+fn without_current_folder(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let folders: Vec<_> = std::env::split_paths(path).collect();
+    let kept = folders.iter().filter(|folder| folder.is_absolute());
+    let whole = kept.clone().count() == folders.len();
+    (!whole).then(|| std::env::join_paths(kept).ok()).flatten()
+}
+
+/// Starts of programs by a bare name must not find one in the current folder. It comes before all
+/// other threads.
+#[cfg(windows)]
+pub(crate) fn look_only_in_path() {
+    if let Some(path) = std::env::var_os("PATH").and_then(|path| without_current_folder(&path)) {
+        std::env::set_var("PATH", path);
+    }
+}
+
 pub(crate) fn detached_custom_command_process(command: &str) -> std::process::Command {
     let mut process = detached_custom_command_process_platform(command);
     configure_background_command(&mut process);
@@ -626,6 +649,23 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_current_folder_is_no_part_of_the_path() {
+        let folders = if cfg!(windows) { [r"C:\a", r"D:\b c"] } else { ["/a", "/b c"] };
+        let list = |folders: &[&str]| std::env::join_paths(folders).unwrap();
+        let clean = list(&folders);
+        assert_eq!(super::without_current_folder(&clean), None);
+        let mut others = vec!["", ".", "bin", "../bin"];
+        if cfg!(windows) {
+            others.extend(["C:", r"C:bin", r"\bin"]);
+        }
+        for other in others {
+            let path = list(&[other, folders[0], other, folders[1]]);
+            let found = super::without_current_folder(&path);
+            assert_eq!(found.as_ref(), Some(&clean), "{other:?}");
+        }
+    }
+
     #[test]
     fn interactive_shell_command_quotes_for_posix_and_powershell() {
         let argv = vec![

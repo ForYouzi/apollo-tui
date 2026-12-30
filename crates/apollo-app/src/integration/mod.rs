@@ -170,11 +170,10 @@ fn change(place: &Place, agent: Agent, planner: Planner) -> io::Result<Vec<Strin
     }
 }
 
-/// Writes what a plan says, up to a file of the person that has something else than the plan was
-/// made for. Nothing is written when one of them can't be.
+/// Writes what a plan says, up to a file that has something else than the plan was made for. Nothing is written when one of them can't be.
 fn carry_out(place: &Place, plan: Plan) -> io::Result<Vec<String>> {
     for step in &plan.steps {
-        if let Step::Change { path, before, .. } = step {
+        if let Step::Put { path, before, .. } | Step::Change { path, before, .. } = step {
             // A link that leads nowhere yet is checked when it is written.
             if place.is_here() || before.is_some() {
                 place.may_replace(Path::new(path))?;
@@ -185,9 +184,16 @@ fn carry_out(place: &Place, plan: Plan) -> io::Result<Vec<String>> {
         match step {
             Step::Put {
                 path,
+                before,
                 bytes,
                 program,
-            } => place.put(Path::new(&path), &bytes, program)?,
+            } => {
+                let path = Path::new(&path);
+                place.replace(path, before.as_deref(), &bytes)?;
+                if program {
+                    place.make_executable(path)?;
+                }
+            }
             Step::Change {
                 path,
                 before,
@@ -232,14 +238,14 @@ pub(crate) fn integration_recommendations() -> io::Result<Vec<IntegrationRecomme
         .map(|(agent, hook)| (agent.label(), hook))
         .collect();
     let place = place();
-    let installed = programs::Installed::at(place, &machine(place)?)?;
+    let installed = programs::Installed::at(place, machine(place)?)?;
     let recommend = |target: &IntegrationTarget| {
         let agent = agent_of(*target);
         let hook = hooks.get(agent.label())?;
         Some(IntegrationRecommendation {
             target: *target,
             label: integration_target_label(*target),
-            command: installed.commands_of(agent)[0],
+            command: installed.command_of(agent),
             available: hook.state != IntegrationStatusKind::NotInstalled || installed.has(agent),
             state: hook.state,
         })
