@@ -81,11 +81,15 @@ fn import(world: &Desk, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+fn old_socket(world: &Desk) -> PathBuf {
+    let folder = old_folder(world, &world.session);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder.join("apollo.sock")
+}
+
 /// Answers as an old server does, as long as the test runs.
 fn old_server(world: &Desk) {
-    let socket = old_folder(world, &world.session).join("apollo.sock");
-    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
-    let listener = UnixListener::bind(socket).unwrap();
+    let listener = UnixListener::bind(old_socket(world)).unwrap();
     std::thread::spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
             let mut line = String::new();
@@ -149,7 +153,7 @@ fn a_saved_session_is_made_again_once() {
         json!({"name": "builder", "kind": "claude"})
     );
 
-    // Again: nothing is doubled, also when the import before was cut short.
+    // Again: nothing is doubled.
     let again = import(&world, &["import"]);
     assert!(
         again.contains(&format!(
@@ -158,8 +162,6 @@ fn a_saved_session_is_made_again_once() {
         )),
         "{again}"
     );
-    world.put("tui.import", Value::Null);
-    import(&world, &["import"]);
     assert_eq!(world.layout(), layout);
     assert_eq!(world.records().len(), 4);
 
@@ -201,16 +203,25 @@ impl<'a> Box<'a> {
         there
     }
 
-    fn environment(&self) -> [(&'static str, String); 5] {
-        let folder = self.0.root.join("box");
-        let path = |name: &str| folder.join(name).display().to_string();
-        [
-            ("HOME", path("h")),
-            ("XDG_CONFIG_HOME", path("c")),
-            ("XDG_STATE_HOME", path("s")),
-            ("XDG_RUNTIME_DIR", path("r")),
-            ("PATH", format!("{}:/usr/bin:/bin", self.0.core.display())),
-        ]
+    /// That of the test, with folders and a session of its own.
+    fn environment(&self) -> Vec<(&'static str, String)> {
+        let world = self.0;
+        let mut environment = world.environment();
+        for (name, value) in &mut environment {
+            let folder = match *name {
+                "HOME" => "h",
+                "XDG_CONFIG_HOME" => "c",
+                "XDG_STATE_HOME" => "s",
+                "XDG_RUNTIME_DIR" => "r",
+                "APC_SESSION" => {
+                    *value = BOX_SESSION.to_owned();
+                    continue;
+                }
+                _ => continue,
+            };
+            *value = world.root.join("box").join(folder).display().to_string();
+        }
+        environment
     }
 }
 
@@ -219,7 +230,6 @@ impl Drop for Box<'_> {
         let _ = std::process::Command::new(self.0.core.join("apollo-core"))
             .env_clear()
             .envs(self.environment())
-            .env("APC_SESSION", BOX_SESSION)
             .args(["server", "stop"])
             .output();
     }
@@ -232,6 +242,9 @@ fn an_import_ends_no_program_that_it_did_not_make() {
     };
     save(&world, &world.session);
     let _box = Box::add(&world);
+    // What a shell of the import puts into the background ends with it.
+    let profile = "sleep 300 & echo $! >>\"$HOME/background\"\n";
+    std::fs::write(world.folder(".profile"), profile).unwrap();
     let run = |on: &[&str], label: Option<String>| {
         let program = ["--bg", "--keep", "sleep", "300"];
         let made = world.core(&[&["run"], on, &program[..]].concat());
@@ -260,9 +273,27 @@ fn an_import_ends_no_program_that_it_did_not_make() {
     assert!(before.iter().all(Value::is_u64), "{before:?}");
 
     for args in [&["import", "--check"][..], &["import"], &["import"]] {
-        import(&world, args);
+        let told = import(&world, args);
         assert_eq!(programs(), before, "{args:?}");
+        assert!(!told.contains("box/"), "{told}");
     }
+    let background = std::fs::read_to_string(world.folder("background")).unwrap_or_default();
+    for pid in background.lines() {
+        // SAFETY: signal 0 only looks.
+        let runs = unsafe { libc::kill(pid.parse().unwrap(), 0) } == 0;
+        assert!(!runs, "{pid} goes on: {background}");
+    }
+    if cfg!(target_os = "macos") {
+        assert!(!background.is_empty(), "no shell read its profile");
+    }
+    let told = import(&world, &["import"]);
+    for left in &others[1..3] {
+        assert!(
+            told.contains(&format!("  apollo-core kill {left}\n")),
+            "{told}"
+        );
+    }
+    assert!(!told.contains(&others[3]), "{told}");
     assert_eq!(world.records().len(), 4);
 }
 
@@ -310,13 +341,89 @@ fn agents_of_a_running_server_are_not_started_a_second_time() {
         told.contains("These agents still run in the old server."),
         "{told}"
     );
-    // Only the one without a folder waits.
-    let waiting = |record: &&Value| record["waiting"] == true;
-    assert_eq!(world.records().iter().filter(waiting).count(), 1);
+    no_agent_starts(&world);
+}
+
+/// A window gives every pane a shell, but for the one whose folder is gone.
+fn no_agent_starts(world: &Desk) {
     let window = world.window();
     window.wait_for("code");
+    let runs = |record: &&Value| record["pid"].is_u64();
+    world.until("the shells run", || {
+        world.records().iter().filter(runs).count() == 3
+    });
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(world.starts(), Vec::<String>::new());
+}
+
+#[test]
+fn agents_of_a_server_that_does_not_answer_are_not_started_either() {
+    let Some(world) = Desk::new("silent") else {
+        return;
+    };
+    save(&world, &world.session);
+    // It takes connections and says nothing, as one that is stopped or very busy.
+    let listener = UnixListener::bind(old_socket(&world)).unwrap();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        for connection in listener.incoming() {
+            kept.push(connection);
+        }
+    });
+    let told = import(&world, &["import", "--check"]);
+    assert!(told.contains("the old server does not answer"), "{told}");
+    let told = import(&world, &["import"]);
+    assert!(told.contains("None was started here."), "{told}");
+    assert!(told.contains("w2:p6  claude --resume front"), "{told}");
+    no_agent_starts(&world);
+}
+
+#[test]
+fn an_import_that_is_killed_is_made_good_by_the_next_one() {
+    // At the same time: each one waits until the lease of the dead one ends.
+    std::thread::scope(|scope| {
+        for (at, name) in ["cut1", "cut2", "cut3", "cut4", "cut5"]
+            .into_iter()
+            .enumerate()
+        {
+            scope.spawn(move || killed_and_made_good(at, name));
+        }
+    });
+}
+
+fn killed_and_made_good(at: usize, name: &str) {
+    let Some(world) = Desk::new(name) else {
+        return;
+    };
+    save(&world, &world.session);
+    let _core = world.call("terminal.list", json!({}));
+    let mut first = world.apollo(&["import"]).spawn().unwrap();
+    // It ends at another step each time.
+    world.until("the import works", || {
+        let list = world.call("terminal.list", json!({}));
+        list["terminals"].as_array().unwrap().len() > at.min(3)
+    });
+    if at == 4 {
+        world.until("the panes are there", || {
+            world.layout()["imported"].is_object()
+        });
+    }
+    let _ = first.kill();
+    first.wait().unwrap();
+    // The dead one has its lease for some seconds.
+    world.until("the next import works", || {
+        world.run(&["import"]).status.success()
+    });
+    assert_eq!(world.records().len(), 4, "{name}");
+    assert_eq!(world.layout()["workspaces"].as_array().unwrap().len(), 2);
+    let _window = world.window();
+    world.until("both agents run", || world.starts().len() == 2);
+    std::thread::sleep(Duration::from_secs(1));
+    let mut starts = world.starts();
+    starts.sort();
+    let started =
+        |session: &str, folder: &str| format!("--resume {session} in {}", world.folder(folder));
+    assert_eq!(starts, [started("back", "one"), started("front", "two")]);
 }
 
 #[test]
@@ -342,4 +449,51 @@ fn a_window_says_once_what_runs_in_the_old_server() {
     let second = world.window();
     second.wait_for("#1");
     assert!(!second.screen().contains("Press Enter"));
+}
+
+#[test]
+fn a_start_that_ends_at_the_question_does_not_ask_again() {
+    let Some(world) = Desk::new("asked") else {
+        return;
+    };
+    old_server(&world);
+    let window = world.window();
+    window.wait_for("Press Enter to open Apollo.");
+    drop(window);
+    let second = world.window();
+    second.wait_for("#1");
+    assert!(!second.screen().contains("Press Enter"));
+}
+
+#[test]
+fn neither_a_command_nor_a_script_is_told_about_the_old_server() {
+    let Some(world) = Desk::new("script") else {
+        return;
+    };
+    old_server(&world);
+    let notes = || world.call("doc.get", json!({"name": "tui.import"}))["value"].clone();
+    let told = |output: std::process::Output| {
+        String::from_utf8(output.stdout).unwrap() + &String::from_utf8(output.stderr).unwrap()
+    };
+    let output = world.run(&["workspace", "list"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!told(output).contains("old Apollo server"));
+    // Without a terminal.
+    assert!(!told(world.run(&[])).contains("old Apollo server"));
+    assert_eq!(notes(), Value::Null);
+
+    // In a terminal, but with its input from elsewhere: nobody can press Enter.
+    let line = format!(
+        "{} </dev/null; echo over; exec sleep 300",
+        env!("CARGO_BIN_EXE_apollo")
+    );
+    let ran = world.core(&["run", "--bg", "--keep", "/bin/sh", "-c", &line]);
+    let terminal = ran["address"].as_str().unwrap();
+    let text = || world.text(terminal);
+    world.until("the script opens a window or fails", || {
+        let text = text();
+        text.contains("over") || text.contains("#1")
+    });
+    assert!(!text().contains("Press Enter"), "{}", text());
+    assert_eq!(notes(), Value::Null);
 }
