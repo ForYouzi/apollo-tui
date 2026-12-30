@@ -235,7 +235,7 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
     fs::create_dir_all(&extensions_dir).unwrap();
     fs::write(
         extensions_dir.join("apollo-agent-state.ts"),
-        "// legacy apollo integration\n",
+        "// APOLLO_INTEGRATION_ID=pi\n// APOLLO_INTEGRATION_VERSION=1\n",
     )
     .unwrap();
 
