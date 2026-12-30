@@ -401,7 +401,7 @@ impl ClientShellState {
             ClientContextMenuTarget::Machine(id) => {
                 // It may have been removed in another window.
                 if self.saved_machines().any(|saved| saved == &id) {
-                    self.open_machine_rename(Some(id));
+                    self.ask_machine(super::machine_box::Ask::Rename, Some(id));
                 }
                 outcome.repaint = true;
             }

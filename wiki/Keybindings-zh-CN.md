@@ -66,7 +66,7 @@
 
 也可以用其他常见的说法搜索，例如用 `empty terminal` 找到 `clear pane`，用 `history editor` 找到 `edit scrollback`。
 
-选择 `Connect to remote` 即可[添加另一台机器](Remote-zh-CN#添加机器)，或[转到、重新连接、编辑、停用、移除已保存的机器](Remote-zh-CN#管理机器)。输入机器名称或 `you@devbox` 这样的地址也能找到它。选择 `Rename machine` 可只更改另一台机器的名称。
+选择 `Connect to remote` 即可[添加另一台机器](Remote-zh-CN#添加机器)，或[转到、重新连接、编辑、停用、移除已保存的机器](Remote-zh-CN#管理机器)。输入机器名称或 `you@devbox` 这样的地址也能找到它。选择 `Rename machine` 可只更改另一台机器的名称。`Add machine`、`Disconnect machine`、`Remove machine` 和 `Update apollo-core` 各[只做一件事](Remote-zh-CN#管理机器)。
 
 使用默认标签页快捷键时，Apollo 用 `prefix+Left` 切换到上一个标签页，用 `prefix+Right` 或 `prefix+n` 切换到下一个。重新绑定或禁用标签页快捷键时不会添加相应的方向键快捷键，已有的方向键绑定也不会被覆盖。可在 `[apollo.ui]` 中设置 `command_palette_key` 来更改或禁用命令面板快捷键。
 

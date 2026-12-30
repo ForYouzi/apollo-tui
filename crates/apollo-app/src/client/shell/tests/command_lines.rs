@@ -2,6 +2,7 @@
 use super::*;
 use crate::api::schema::{Method, PaneMoveDestination};
 use crate::client::shell::command_palette::CommandPalette;
+use crate::client::shell::machine_box::BoxKey;
 use crate::client::shell::state::{ClientContextMenuAction, ClientMobileTarget, ShellHitMap};
 
 /// How a person reaches the same without the menu, the click or the request.
@@ -141,6 +142,16 @@ fn clicks() -> Vec<(&'static str, Way)> {
         release_notes_scroll_metrics => SCROLLING,
         release_notes_max_scroll => SCROLLING,
     });
+    clicks.extend(ways!(enum BoxKey {
+        Accept => Line("connect_to_remote"),
+        Edit => Line("rename_machine"),
+        NextField => MOVING,
+        TurnOff => Line("disconnect_machine"),
+        Remove => Line("remove_machine"),
+        Update => Line("update_core"),
+        Copy => No("it copies what the box says"),
+        Back => CLOSING,
+    }));
     clicks.extend(ways!(enum ClientMobileTarget {
         Machine => Line("connect_to_remote"),
         NewWorkspace => Line("new_workspace"),
@@ -258,13 +269,9 @@ fn busy() -> ClientShellSnapshot {
     s
 }
 
-fn shell(config: &str, mut core: ClientShellSnapshot) -> ClientShellState {
+fn shell(config: &str, core: ClientShellSnapshot) -> ClientShellState {
     let config = legacy_shell_config_with(config);
-    core.server_keybindings_toml = config.local_keybindings_profile_toml().ok();
-    let mut shell = ClientShellState::new(
-        ClientShellConfig::from_config_for(&config, true)
-            .with_keybinding_source(ClientShellKeybindingSource::Endpoint),
-    );
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
     let facts = crate::protocol::endpoint::SessionFacts {
         detached_agents: vec![detached("t9", "night shift")],
         ..Default::default()
@@ -314,8 +321,15 @@ fn every_key_menu_and_click_has_a_line_in_the_palette() {
     let mut core = busy();
     core.agents
         .push(agent("pane_2", "tests", AgentStatus::Done, 3));
-    let custom = "[[keys.command]]\nkey = 'prefix+f12'\ncommand = 'true'\ndescription = 'yes'\n";
-    let shell = shell(custom, core);
+    core.commands.push(crate::protocol::ClientShellCommand {
+        command_id: "cmd_1".into(),
+        action: crate::protocol::ClientShellCommandAction::Shell,
+        binding_label: "prefix+f12".into(),
+        binding_labels: vec!["prefix+f12".into()],
+        description: Some("yes".into()),
+    });
+    let own = "[[keys.command]]\nkey = 'prefix+f12'\ntype = 'shell'\ncommand = 'true'\n";
+    let shell = shell(own, core);
     let rows = shell.palette_rows(&CommandPalette::default());
     let has = |id: &str| rows.iter().any(|row| row.id == id);
 

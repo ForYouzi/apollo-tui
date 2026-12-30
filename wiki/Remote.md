@@ -36,11 +36,14 @@ The list shows your saved machines with their address, state and number of agent
 | `Tab` | Edit the host, user, port and name. |
 | `Ctrl+t` | Turn it off. Apollo disconnects and stays disconnected until you turn it on. The agents there keep running. |
 | `Ctrl+d` | Remove it from the list. Apollo asks first, and the agents there keep running. |
+| `Ctrl+r` | Update apollo-core there to the version on your computer. The agents there keep running, also when you close the box. |
 | `Esc` | Clear the search, then go back one level. |
 
 With the mouse, click a row to select it and click it again to open it. The keys at the bottom are buttons too.
 
 To change only the name, right-click the machine in the sidebar and choose `Rename machine`, or choose `Rename machine` in the palette. The palette renames the machine on screen, or your only saved one; otherwise it asks which. `Local`, this computer, keeps its name.
+
+The palette also has `Add machine`, `Disconnect machine` and `Remove machine`. `Update apollo-core` asks which computer: this one gets the newest release, another one the version of this one. In a shell that is `apollo machine update local` or `apollo machine update <machine>`.
 
 A new name is saved at once. A new host, user or port is saved only after Apollo has connected with it. If that fails or you cancel, the machine keeps its old address. Changing the address does not stop the agents that run on the old one.
 

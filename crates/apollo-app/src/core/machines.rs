@@ -20,6 +20,9 @@ const DIAL: Duration = Duration::from_secs(70);
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(10);
 
+/// Core gives a copy up after an hour.
+const UPDATE: Duration = Duration::from_secs(61 * 60);
+
 /// The longest name that core takes.
 pub(crate) const NAME_LENGTH: usize = 32;
 
@@ -220,6 +223,19 @@ pub(crate) fn rename(core: &Core, machine: &str, name: &str) -> Result<(), CoreE
         json!({"machine": machine, "new_name": name}),
     )
     .map(drop)
+}
+
+/// Brings core on a machine to the version of the one here, and starts it again.
+pub(crate) fn update(core: &Core, name: &str) -> Result<(), CoreError> {
+    core.call_for("machine.update", json!({"machine": name}), UPDATE)
+        .map(drop)
+}
+
+/// Installs the newest core on this computer with `apollo-core update`, which says on its error
+/// output what is wrong. Whether it worked.
+pub(crate) fn update_here() -> std::io::Result<bool> {
+    let status = program(None)?.arg("update").status()?;
+    Ok(status.success())
 }
 
 /// Core forgets the machine. What runs there runs on.

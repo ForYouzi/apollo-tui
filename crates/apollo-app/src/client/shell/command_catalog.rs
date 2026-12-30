@@ -428,14 +428,8 @@ impl ClientShellState {
         // It works on machines, not on what is focused in the active one.
         (remote.workspace, remote.tab, remote.pane, remote.stamp) = (None, None, None, None);
         remote.disabled = self.remote_unavailable();
-        let mut rename = remote.clone();
-        (rename.id, rename.label) = ("rename_machine", "Rename machine".into());
-        rename.action = PaletteAction::RenameMachine;
-        rename.disabled = rename.disabled.or_else(|| {
-            let none = self.saved_machines().next().is_none();
-            none.then_some("no saved machine")
-        });
-        rows.extend([remote.clone(), rename]);
+        rows.push(remote.clone());
+        rows.extend(self.machine_lines(&remote));
         rows.extend(self.unbound_lines(s));
         if palette.query.is_empty() {
             for row in &mut rows {

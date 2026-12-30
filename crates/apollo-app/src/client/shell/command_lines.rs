@@ -9,10 +9,12 @@ use crate::api::schema::{
 /// Other words for a row, which the search finds too.
 pub(super) fn other_words(id: &str) -> &'static str {
     match id {
-        "connect_to_remote" => {
-            "add machine ssh host server go to sign in reconnect edit turn on off disable enable remove"
-        }
+        "connect_to_remote" => "machine ssh host server go to sign in reconnect turn on enable",
         "rename_machine" => "remote server host edit name",
+        "add_machine" => "new remote ssh host server",
+        "disconnect_machine" => "turn off disable remote server host",
+        "remove_machine" => "delete forget remote server host",
+        "update_core" => "upgrade machine remote server host apc install newest",
         "last_pane" => "pane before",
         "clear_pane" => "empty terminal",
         "edit_scrollback" => "history editor",
@@ -79,6 +81,32 @@ impl ClientShellState {
             Err(why) => row.disabled = Some(why),
         }
         row
+    }
+
+    /// `remote` is the line for the list of all machines: they work on the same thing.
+    pub(super) fn machine_lines(&self, remote: &PaletteRow) -> Vec<PaletteRow> {
+        let line = |id, label: &str, action, disabled: Option<&'static str>| {
+            let mut row = remote.clone();
+            (row.id, row.label, row.action) = (id, label.to_owned(), action);
+            row.disabled = row.disabled.or(disabled);
+            row
+        };
+        let ask = |id, ask: Ask, none| {
+            let disabled = self.machines_for(ask).is_empty().then_some(none);
+            line(id, ask.title(), PaletteAction::Machine(ask), disabled)
+        };
+        vec![
+            ask("rename_machine", Ask::Rename, "no saved machine"),
+            line(
+                "add_machine",
+                "Add machine",
+                PaletteAction::AddMachine,
+                None,
+            ),
+            ask("disconnect_machine", Ask::TurnOff, "no machine is on"),
+            ask("remove_machine", Ask::Remove, "no saved machine"),
+            ask("update_core", Ask::Update, "no machine"),
+        ]
     }
 
     pub(super) fn unbound_lines(&self, s: &ClientShellSnapshot) -> Vec<PaletteRow> {

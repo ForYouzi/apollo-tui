@@ -66,7 +66,7 @@ Every action has a line here, with its keys beside it. A line that can't run now
 
 The search also finds a line by other common words, such as `empty terminal` for `clear pane` or `history editor` for `edit scrollback`.
 
-Choose `Connect to remote` to [add another machine](Remote#add-a-machine), or to [go to, reconnect, edit, turn off or remove a saved one](Remote#manage-machines). Typing a machine name or an address such as `you@devbox` finds it too. Choose `Rename machine` to change only the name of another machine.
+Choose `Connect to remote` to [add another machine](Remote#add-a-machine), or to [go to, reconnect, edit, turn off or remove a saved one](Remote#manage-machines). Typing a machine name or an address such as `you@devbox` finds it too. Choose `Rename machine` to change only the name of another machine. `Add machine`, `Disconnect machine`, `Remove machine` and `Update apollo-core` do [one thing at once](Remote#manage-machines).
 
 With the default tab bindings, Apollo uses `prefix+Left` for the previous tab and `prefix+Right` or `prefix+n` for the next. Explicit remaps, disabled tab bindings, and occupied arrow shortcuts take precedence. Set `command_palette_key` in `[apollo.ui]` to move or disable the palette.
 

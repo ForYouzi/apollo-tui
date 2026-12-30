@@ -1,3 +1,4 @@
+use super::machine_box::Ask;
 use super::*;
 
 #[path = "command_catalog.rs"]
@@ -34,7 +35,9 @@ enum PaletteAction {
     Apollo(ApolloCommand),
     /// The list of machines, with this search.
     Remote(String),
-    RenameMachine,
+    /// The box with the form of a new machine.
+    AddMachine,
+    Machine(Ask),
     /// Sends the row's `projected` request as it is.
     Send,
     FoldWorktrees {
@@ -205,7 +208,7 @@ impl ClientShellState {
     }
 
     pub(super) fn palette_target_current(&self, row: &PaletteRow) -> bool {
-        if matches!(row.action, PaletteAction::Remote(_) | PaletteAction::RenameMachine) {
+        if matches!(row.action, PaletteAction::Remote(_) | PaletteAction::AddMachine | PaletteAction::Machine(_)) {
             return true;
         }
         if row.stamp.is_none() || self.palette_stamp(&row.endpoint) != row.stamp {
@@ -377,8 +380,13 @@ impl ClientShellState {
                 outcome.repaint = true;
                 return;
             }
-            PaletteAction::RenameMachine => {
-                self.open_machine_rename(None);
+            PaletteAction::AddMachine => {
+                self.add_machine();
+                outcome.repaint = true;
+                return;
+            }
+            PaletteAction::Machine(ask) => {
+                self.ask_machine(*ask, None);
                 outcome.repaint = true;
                 return;
             }
