@@ -906,6 +906,8 @@ pub(super) struct PendingEndpointRequest {
 pub(super) enum ClientEndpointNoticeKind {
     Unsupported,
     Rejected,
+    /// Something that a person began went wrong. It is news each time.
+    Failed,
     Timeout,
     Unavailable,
 }
@@ -1085,7 +1087,6 @@ pub(crate) struct ClientShellState {
     pub(super) machine_targets: HashMap<ClientEndpointId, String>,
     /// The updates of apollo-core that still run, with the name of the computer.
     pub(super) core_updates: HashMap<u64, String>,
-    pub(super) next_file_notice: u64,
     pub(super) next_machine_box: u64,
     pub(super) palette_recents: preferences::PaletteRecents,
     pub(super) sidebar_memory: super::sidebar_memory::SidebarMemory,
@@ -1287,7 +1288,6 @@ impl ClientShellState {
             ssh_hosts: Vec::new(),
             machine_targets: HashMap::new(),
             core_updates: HashMap::new(),
-            next_file_notice: 0,
             next_machine_box: 0,
             tree: Default::default(),
             launch_workspace: None,
@@ -2227,11 +2227,9 @@ impl ClientShellState {
             self.show_done(message, std::time::Instant::now() + shown);
         }
         if !failed.is_empty() {
-            self.next_file_notice += 1;
-            let code = format!("files-{}", self.next_file_notice);
             self.push_endpoint_notice(
-                ClientEndpointNoticeKind::Unavailable,
-                code,
+                ClientEndpointNoticeKind::Failed,
+                "files",
                 "Not copied",
                 failed.join("; "),
             );

@@ -12,7 +12,7 @@ use super::{
     ClientConnection, ClientConnectionMode, HeadlessServer,
 };
 use crate::client::named_paths;
-use crate::core::Core;
+use crate::core::{typed_at, Core, Moment};
 use crate::logging::known;
 use crate::place::{place, Kind};
 use crate::platform::{read_limited_reader, LimitedRead};
@@ -22,17 +22,16 @@ use crate::protocol::{
 };
 use crate::server::client_transport::{FilesCopied, ServerEvent};
 
-/// How long what a person types waits behind files. After that the files are given up.
-const PATIENCE: Duration = Duration::from_secs(10);
 /// How long the look at files of this computer may take. A folder of a network can hang.
 const LOOK: Duration = Duration::from_secs(1);
 
-/// Files on their way. What a person types meanwhile must not come before their paths.
+/// Files on their way. What a person types meanwhile must not come before their paths. When that
+/// waited as long as typing may wait, the files are given up.
 pub(super) struct Copy {
     id: u64,
     client_id: u64,
     target: Target,
-    held: Vec<ServerEvent>,
+    held: Vec<(Moment, ServerEvent)>,
 }
 
 /// What a person typed or dropped, and where.
@@ -80,11 +79,13 @@ impl HeadlessServer {
         else {
             return Some(event);
         };
-        copy.held.push(event);
+        // It can have waited behind other files before.
+        let typed_at = Moment::of_typing();
+        copy.held.push((typed_at, event));
         if copy.held.len() == 1 {
             let (id, events) = (copy.id, self.server_event_tx.clone());
             let waits = crate::thread_spawn::spawn_named("apollo-file-wait", move || {
-                std::thread::sleep(PATIENCE);
+                std::thread::sleep(typed_at.left());
                 let _ = events.blocking_send(ServerEvent::ClientFilesLate { id });
             });
             if waits.is_err() {
@@ -184,9 +185,9 @@ impl HeadlessServer {
         true
     }
 
-    fn type_held(&mut self, client_id: u64, held: Vec<ServerEvent>) {
-        for event in held {
-            match event {
+    fn type_held(&mut self, client_id: u64, held: Vec<(Moment, ServerEvent)>) {
+        for (moment, event) in held {
+            typed_at(moment, || match event {
                 // The person may look at another machine by now.
                 ServerEvent::ClientShellPaneInput {
                     pane_id, events, ..
@@ -198,7 +199,7 @@ impl HeadlessServer {
                 event => {
                     self.handle_server_event(event);
                 }
-            }
+            });
         }
     }
 

@@ -1151,6 +1151,32 @@ fn a_command_that_core_never_confirmed_does_not_run_much_later() {
     assert!(!made.exists(), "{}", window.shown());
 }
 
+/// It waits for a dropped file first, and then for the line.
+#[test]
+fn a_command_behind_a_file_does_not_run_much_later_either() {
+    let Some(world) = World::new("both") else {
+        return;
+    };
+    let file = world.path("here/h/plan.txt");
+    std::fs::write(&file, "a plan").unwrap();
+    let mut window = world.remote_window(&[]);
+    window.types_until("kept=alive; echo now-$kept", "now-alive", PATIENCE);
+    let made = world.path("there/h/made");
+    world.signal_bridges(libc::SIGSTOP);
+    window.press(&format!("\x1b[200~{}\x1b[201~", file.display()));
+    window.press(&format!("\rtouch '{}'\r", made.display()));
+    std::thread::sleep(Duration::from_secs(7));
+
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    world.program("here/bin/ssh", "#!/bin/sh\nexit 255\n");
+    world.signal_bridges(libc::SIGKILL);
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(!made.exists(), "it never went there");
+    world.program("here/bin/ssh", &ssh);
+    window.types_until("echo back-$kept", "back-alive", PATIENCE);
+    assert!(!made.exists(), "{}", window.shown());
+}
+
 #[test]
 fn a_remote_window_waits_for_a_machine_that_is_away_for_long() {
     let Some(world) = World::new("awy") else {
