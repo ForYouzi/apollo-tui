@@ -53,7 +53,7 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 `apollo api subscribe [json]` prints one line for each event. The first line says that the subscription began. Without parameters you get every kind of event that needs no pane. It runs until its output closes, or until the session stops.
 
-No window has to be open. Methods about what a person sees, such as `pane.focus`, go to an open window. The methods `ping`, `server.live_handoff`, `server.ssh_agent.register` and `client_shell.surface.set` are gone; `api call` answers `unknown_method`.
+No window has to be open. Methods about what a person sees, such as `pane.focus`, go to an open window. Without a window, `pane.scroll` and `pane.edit_scrollback` answer `no_window`. `pane.list` leaves out `scroll` for a pane whose history it did not read; `pane.get` always has it. The methods `ping`, `server.live_handoff`, `server.ssh_agent.register` and `client_shell.surface.set` are gone; `api call` answers `unknown_method`.
 
 ## Workspace tree
 

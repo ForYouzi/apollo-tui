@@ -53,7 +53,7 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 `apollo api subscribe [json]` 为每个事件输出一行。第一行表示订阅已开始。不带参数时，会收到所有不需要指定窗格的事件。它会一直运行，直到输出关闭或会话停止。
 
-不需要打开窗口。涉及界面显示的方法（例如 `pane.focus`）会交给打开的窗口处理。方法 `ping`、`server.live_handoff`、`server.ssh_agent.register` 和 `client_shell.surface.set` 已移除；`api call` 会返回 `unknown_method`。
+不需要打开窗口。涉及界面显示的方法（例如 `pane.focus`）会交给打开的窗口处理。没有窗口时，`pane.scroll` 和 `pane.edit_scrollback` 返回 `no_window`。`pane.list` 不读取历史，因此会省略该窗格的 `scroll`；`pane.get` 总是包含它。方法 `ping`、`server.live_handoff`、`server.ssh_agent.register` 和 `client_shell.surface.set` 已移除；`api call` 会返回 `unknown_method`。
 
 ## 工作区树
 
