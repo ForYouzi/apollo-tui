@@ -385,7 +385,7 @@ impl App {
             write_at: None,
             dragged: None,
             events: SharedEvents::default(),
-            windows: Windows::default(),
+            windows: Windows::new(core.connection()),
             news: NewsInOrder::default(),
             repaired: None,
             created: HashMap::new(),

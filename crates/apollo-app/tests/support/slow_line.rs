@@ -19,6 +19,8 @@ def half():
         return usual
 if sys.argv[1:2] != ["connect"]:
     os.execv(core, ["apollo-core"] + sys.argv[1:])
+if os.path.exists(late + "-down"):
+    sys.exit(1)
 open(late + "-pids", "a").write(f"{os.getpid()}\n")
 child = subprocess.Popen([core] + sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 def way(read, write):
@@ -74,4 +76,19 @@ pub fn cut_line(world: &World, client: u32) {
         // SAFETY: the lines that this test started for its own client.
         unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
     }
+}
+
+/// Cuts the line of one client, which gets no other one until [`line_is_back`].
+pub fn line_goes_down(world: &World, client: u32) {
+    let down = world.core.join(format!("apollo-core-{client}-down"));
+    std::fs::write(down, "").unwrap();
+    cut_line(world, client);
+}
+
+/// Waits until the client has a line again.
+pub fn line_is_back(world: &World, client: u32) {
+    let line = world.core.join(format!("apollo-core-{client}"));
+    std::fs::remove_file(line.with_file_name(format!("apollo-core-{client}-down"))).unwrap();
+    let pids = line.with_file_name(format!("apollo-core-{client}-pids"));
+    super::world::wait_until("another line", || pids.exists());
 }
