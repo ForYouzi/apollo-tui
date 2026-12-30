@@ -70,6 +70,17 @@ impl Desk {
         Some(Self(world))
     }
 
+    /// Puts another agent in its place. It runs as npm installs one: a script that a shell runs
+    /// under its own name is no `claude` to those who look at the processes.
+    pub fn agent(&self, script: &str) {
+        let node = self.core.join("node");
+        if !node.exists() {
+            symlink("/bin/bash", node).unwrap();
+        }
+        let script = format!("#!/usr/bin/env node\n{script}");
+        std::fs::write(self.core.join("claude"), script).unwrap();
+    }
+
     /// Types a line into a pane.
     pub fn types(&self, pane: &str, line: &str) {
         let output = self.run(&["pane", "run", pane, line]);
@@ -86,7 +97,7 @@ impl Desk {
     }
 
     pub fn layout(&self) -> Value {
-        self.call("doc.get", json!({"name": "tui.layout"}))["value"].clone()
+        self.call("doc.get", json!({"name": "apollo.layout"}))["value"].clone()
     }
 
     pub fn put(&self, name: &str, value: Value) {
@@ -144,7 +155,7 @@ impl Desk {
         // Not the helper.
         let mut own: Vec<_> = all
             .iter()
-            .filter(|record| record["labels"]["tui.pane"].is_string())
+            .filter(|record| record["labels"]["apollo.pane"].is_string())
             .cloned()
             .collect();
         own.sort_by_key(|record| record["address"].to_string());

@@ -319,7 +319,7 @@ fn planned(layout: &Layout) -> Plan {
             "public_pane_numbers": {"7": 2, "9": 5}, "next_public_pane_number": 8,
             "public_tab_numbers": [3], "next_public_tab_number": 4,
             "tabs": [{"zoomed": false, "root_pane": 7, "layout": split, "panes": {
-                "7": {"cwd": "/work", "agent_session": claude("front"),
+                "7": {"cwd": "/work", "launch_argv": ["claude"], "agent_session": claude("front"),
                       "unmanaged_alias": {"name": "builder", "owner": "claude"}},
                 "9": {"cwd": "/work"}}}]
         }, {
@@ -329,11 +329,17 @@ fn planned(layout: &Layout) -> Plan {
         "detached_agents": [{
             "pane_id": 12, "origin_public_pane_id": "w4:p3", "origin_workspace_id": "w4",
             "detached_at_unix_ms": 77,
-            "pane": {"cwd": "/work", "agent_session": claude("back")}
+            "pane": {"cwd": "/work", "launch_argv": ["claude"], "agent_session": claude("back")}
         }]
     });
     let saved = crate::persist::parse_snapshot(&saved.to_string()).unwrap();
-    plan(&saved, layout, &imported(layout, SESSION), |_: &Path| true)
+    plan(
+        &saved,
+        layout,
+        &imported(layout, SESSION),
+        |_: &Path| true,
+        |_, _| None,
+    )
 }
 
 fn import(process: &Process) -> Result<(), String> {
@@ -404,13 +410,13 @@ fn run(first: (usize, Fault), second: Option<(usize, Fault)>, resumes: bool) -> 
     let all = ["claude --resume back", "claude --resume front"];
     assert_eq!(resumed, all[..if resumes { 2 } else { 0 }]);
     for (space, _, id, pane) in layout.panes() {
-        let labels = &core.terminals[&pane.terminal].labels;
-        assert_eq!(labels["tui.pane"], id);
+        let labels = &core.terminals[pane.terminal.as_ref().unwrap()].labels;
+        assert_eq!(labels["apollo.pane"], id);
         assert!(labels["tui.import"].starts_with("work/"), "{}", space.id);
     }
     let detached = &core.terminals[&layout.detached[0].terminal].labels;
-    assert_eq!(detached["tui.detached"], "1");
-    let builder = &layout.workspaces[0].tabs[0].panes["w1:p2"].terminal;
+    assert_eq!(detached["apollo.detached"], "1");
+    let builder = layout.workspaces[0].tabs[0].panes["w1:p2"].terminal.as_deref().unwrap();
     let names = &core.documents["tui.names"].0;
     assert_eq!(names["dormant"][builder]["name"], "builder");
     let left: HashSet<&str> = core
@@ -418,7 +424,7 @@ fn run(first: (usize, Fault), second: Option<(usize, Fault)>, resumes: bool) -> 
         .iter()
         .filter(|(id, terminal)| terminal.by != "somebody" && !named.contains(id.as_str()))
         // Core lost the layout after the import was over. A repair gives these a place.
-        .filter(|(_, terminal)| !terminal.labels.contains_key("tui.pane"))
+        .filter(|(_, terminal)| !terminal.labels.contains_key("apollo.pane"))
         .map(|(_, terminal)| terminal.by.as_str())
         .collect();
     assert!(left.len() <= left_by_the_dead, "{left:?} left terminals");
