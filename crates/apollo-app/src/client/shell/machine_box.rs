@@ -131,6 +131,8 @@ pub(crate) enum BoxHit {
     Row(Choice),
     Field(usize),
     Launch(usize),
+    /// In the list of agents to start, which looks the same.
+    Start(super::start_agent::StartHit),
 }
 
 /// What the box shows from the window's state, made for every frame.
@@ -1253,7 +1255,7 @@ impl ClientShellState {
                             self.accept_machine_box(outcome);
                         }
                     }
-                    None => {}
+                    Some(BoxHit::Start(_)) | None => {}
                 }
             }
             _ => return,

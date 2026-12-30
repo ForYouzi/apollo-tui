@@ -283,6 +283,10 @@ impl App {
             self.handle_git_status_refreshed(results, cache_updates);
             return Vec::new();
         }
+        if let AppEvent::InstalledAgentsFound(found) = ev {
+            self.installed_agents_found(found);
+            return Vec::new();
+        }
 
         if let AppEvent::RestoredWorktreeSpaceChecked {
             workspace_id,
@@ -1325,11 +1329,13 @@ impl App {
                 return self.handle_agent_view_clear(request.id, params);
             }
             Method::AgentStart(params) => return self.handle_agent_start(request.id, params),
-            Method::AgentPrompt(_) => {
+            Method::AgentFindInstalled(_) => return self.find_installed_agents(request.id),
+            Method::AgentLaunch(params) => return self.launch_agent(request.id, params),
+            Method::AgentPrompt(_) | Method::AgentMessage(_) | Method::AgentInterrupt(_) => {
                 return responses::encode_error(
                     request.id,
                     "invalid_request",
-                    "agent.prompt is handled asynchronously by the app runtime",
+                    "this request is handled asynchronously by the app runtime",
                 );
             }
             Method::AgentWait(_) => {

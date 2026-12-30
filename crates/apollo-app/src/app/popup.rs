@@ -22,8 +22,10 @@ impl App {
         self.state
             .direct_attach_resize_locks
             .remove(&popup.terminal_id);
-        self.state.terminals.remove(&popup.terminal_id);
-        self.shutdown_terminal_runtime(popup.terminal_id);
+        if !popup.peek {
+            self.state.terminals.remove(&popup.terminal_id);
+            self.shutdown_terminal_runtime(popup.terminal_id);
+        }
         self.state.mode = if self.state.active.is_some() {
             Mode::Terminal
         } else {
@@ -116,6 +118,7 @@ impl App {
         ) -> std::io::Result<(TerminalRuntime, Option<Vec<String>>)>,
     {
         super::custom_commands::needs_open_window()?;
+        self.close_peek();
         if self.state.popup_pane.is_some() {
             return Err(std::io::Error::other("popup already open"));
         }
@@ -167,6 +170,7 @@ impl App {
             terminal_id,
             width: geometry.width,
             height: geometry.height,
+            peek: false,
         });
         self.state.mode = Mode::Terminal;
         Ok(())
@@ -191,6 +195,7 @@ impl App {
             terminal_id: terminal_id.clone(),
             width: None,
             height: None,
+            peek: false,
         });
         (pane_id, terminal_id)
     }
@@ -222,6 +227,7 @@ mod tests {
             terminal_id,
             width: None,
             height: None,
+            peek: false,
         });
         app
     }

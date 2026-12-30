@@ -321,6 +321,18 @@ impl World {
         command
     }
 
+    /// Runs a command of core itself, as an agent does.
+    pub fn apc(&self, args: &[&str]) -> Result<(), String> {
+        let core = core_folder().ok_or("this scene needs apollo-core")?;
+        let output = self
+            .command(&Path::new(&core).join("apollo-core"))
+            .args(args)
+            .output()
+            .map_err(io("apollo-core"))?;
+        let said = || format!("{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        output.status.success().then_some(()).ok_or_else(said)
+    }
+
     /// `apollo-core server <verb>` with the environment of one of the computers.
     fn core_server(&self, verb: &str, environment: Vec<(&'static str, String)>) {
         if let Some(core) = core_folder() {

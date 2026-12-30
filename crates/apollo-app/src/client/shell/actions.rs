@@ -123,6 +123,11 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::ClosePane {
+                    if self.peeked().is_some() {
+                        // The box is in front, and its agent goes on.
+                        self.run_peek_command(peek::PeekCommand::Close, outcome);
+                        return;
+                    }
                     if let Some(pane_id) = self
                         .snapshot
                         .as_deref()
@@ -392,8 +397,11 @@ impl ClientShellState {
         let changes_focus = match &method {
             crate::api::schema::Method::WorkspaceFocus(_)
             | crate::api::schema::Method::TabFocus(_)
-            | crate::api::schema::Method::PaneFocus(_)
             | crate::api::schema::Method::PaneFocusDirection(_) => true,
+            // An agent without a pane is only looked at.
+            crate::api::schema::Method::PaneFocus(target) => {
+                crate::workspace::public_pane_workspace(&target.pane_id).is_some()
+            }
             crate::api::schema::Method::WorkspaceCreate(params) => params.focus,
             crate::api::schema::Method::TabCreate(params) => params.focus,
             crate::api::schema::Method::PaneSplit(params) => params.focus,
@@ -654,7 +662,11 @@ impl ClientShellState {
             };
             self.endpoint_notice_seen.remove(&timeout_key);
         }
-        if let Err(error) = &result {
+        let asks = |error: &ClientShellEndpointError| error.code.as_deref() == Some("agent_blocked");
+        let message_waits = matches!(pending.kind, PendingEndpointKind::AgentMessage { .. })
+            && result.as_ref().is_err_and(asks);
+        // The box says itself that a question comes first.
+        if let Some(error) = result.as_ref().err().filter(|_| !message_waits) {
             if self
                 .pending_workspace_highlight
                 .as_ref()
@@ -701,6 +713,15 @@ impl ClientShellState {
         }
         match pending.kind {
             PendingEndpointKind::Generic => {}
+            PendingEndpointKind::PlaceForAgent { kind } => {
+                return (false, self.launch_in(kind, result.ok()));
+            }
+            PendingEndpointKind::AgentMessage { to, text } => {
+                if result.is_err() {
+                    self.give_message_back(to, text);
+                    return (true, Vec::new());
+                }
+            }
             PendingEndpointKind::PinWorkspace => {
                 if result.is_err()
                     && self
@@ -1174,6 +1195,7 @@ impl ClientShellState {
             | KeybindAction::NextAgent
             | KeybindAction::PreviousAgentOnly
             | KeybindAction::NextAgentOnly => {
+                let here = self.looked_at_id();
                 let include_terminals = matches!(
                     action,
                     KeybindAction::PreviousAgent | KeybindAction::NextAgent
@@ -1182,9 +1204,7 @@ impl ClientShellState {
                 if targets.is_empty() {
                     return None;
                 }
-                let current = targets.iter().position(|pane_id| {
-                    Some(pane_id.as_str()) == snapshot.focused_pane_id.as_deref()
-                });
+                let current = targets.iter().position(|pane_id| Some(pane_id) == here.as_ref());
                 let previous = matches!(
                     action,
                     KeybindAction::PreviousAgent | KeybindAction::PreviousAgentOnly

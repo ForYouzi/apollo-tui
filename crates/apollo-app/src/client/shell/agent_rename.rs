@@ -53,6 +53,13 @@ fn displayed<'a>(
     id: &str,
 ) -> Option<&'a crate::protocol::ClientShellAgent> {
     // Stock accepts names as well as IDs. Never let an alias enter that resolver.
+    let kind = |a: &crate::protocol::ClientShellAgent| {
+        a.display_agent.as_deref().or(a.agent.as_deref()).is_some_and(|kind| !kind.is_empty())
+    };
+    let mut without_pane = s.agents.iter().filter(|a| a.pane_id == id && !a.has_pane());
+    if let Some(agent) = without_pane.next() {
+        return (without_pane.next().is_none() && kind(agent)).then_some(agent);
+    }
     let ws = crate::workspace::public_pane_workspace(id)?;
     let mut panes = s.panes.iter().filter(|p| p.pane_id == id);
     let p = panes.next()?;
@@ -63,10 +70,7 @@ fn displayed<'a>(
         && ws == p.workspace_id
         && ws == a.workspace_id
         && p.tab_id == a.tab_id
-        && a.display_agent
-            .as_deref()
-            .or(a.agent.as_deref())
-            .is_some_and(|kind| !kind.is_empty()))
+        && kind(a))
     .then_some(a)
 }
 
@@ -107,7 +111,7 @@ impl ClientShellState {
     pub(super) fn open_focused_agent_rename(&mut self, out: &mut ClientShellInput) {
         self.open_agent_rename_for(
             &self.active_endpoint_id.clone(),
-            &self.focused_pane_id().unwrap_or_default(),
+            &self.looked_at_id().unwrap_or_default(),
             out,
         );
     }

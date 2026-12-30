@@ -378,7 +378,12 @@ impl App {
                     appeared: look.appeared,
                 })
             });
-        if crate::engine::role() == Some(Role::Helper) {
+        if crate::engine::role() != Some(Role::Helper) {
+            // A window has the screens of the panes, but not of what they started.
+            if watched.is_some() && self.child(id).is_some() {
+                self.show_terminal_to_read(id);
+            }
+        } else {
             match watched {
                 Some(_) => self.show_terminal_to_read(id),
                 None => drop(self.terminal_runtimes.remove(id)),
@@ -395,7 +400,7 @@ impl App {
             .state
             .terminals
             .keys()
-            .find(|id| crate::shared::apply::pane_of_terminal(&self.state, id) == Some(pane_id))
+            .find(|id| super::children::pane_showing(&self.state, id) == Some(pane_id))
             .cloned();
         if let Some(id) = id {
             self.report_screen(&id, agent, state);
@@ -442,7 +447,7 @@ impl App {
             .state
             .terminals
             .keys()
-            .find(|id| crate::shared::apply::pane_of_terminal(&self.state, id) == Some(pane_id))
+            .find(|id| super::children::pane_showing(&self.state, id) == Some(pane_id))
             .cloned();
         if let Some(id) = id.filter(|_| self.leads()) {
             self.change_agent(&id, |terminal| terminal.prompt_ready(ready));

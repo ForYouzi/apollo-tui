@@ -20,6 +20,18 @@ pub(crate) struct PopupPaneState {
     pub terminal_id: crate::terminal::TerminalId,
     pub width: Option<crate::popup_size::PopupSize>,
     pub height: Option<crate::popup_size::PopupSize>,
+    /// It only looks at an agent that goes on when it closes.
+    pub peek: bool,
+}
+
+impl PopupPaneState {
+    pub(crate) fn geometry(
+        &self,
+        area: ratatui::layout::Rect,
+    ) -> Option<crate::popup_size::PopupResolvedGeometry> {
+        let geometry = crate::popup_size::resolve_popup_geometry(self.width, self.height, area)?;
+        Some(if self.peek { geometry.with_field() } else { geometry })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -998,6 +1010,11 @@ pub struct AppState {
     pub(crate) popup_pane: Option<PopupPaneState>,
     /// Live agent terminals detached from closed tabs/panes.
     pub(crate) detached_terminals: Vec<DetachedTerminalState>,
+    /// Programs that the panes started, in the order of their start. They have no place in the
+    /// layout.
+    pub(crate) children: Vec<super::children::Child>,
+    /// Programs that lose their pane in this change and go on.
+    pub(crate) released: std::collections::HashSet<crate::terminal::TerminalId>,
     /// Resolved host terminal default colors for theming embedded panes.
     pub host_terminal_theme: TerminalTheme,
     /// Last known foreground host terminal cell size in pixels.
@@ -1233,6 +1250,8 @@ impl AppState {
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
             detached_terminals: Vec::new(),
+            children: Vec::new(),
+            released: std::collections::HashSet::new(),
             host_terminal_theme: TerminalTheme::default(),
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,

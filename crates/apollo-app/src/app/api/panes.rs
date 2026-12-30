@@ -496,6 +496,9 @@ impl App {
 
     pub(super) fn handle_pane_focus(&mut self, id: String, target: PaneTarget) -> String {
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&target.pane_id) else {
+            if self.child_target(&target.pane_id).is_some() {
+                return self.answer_peek(id, &target.pane_id);
+            }
             return pane_not_found(id, &target.pane_id);
         };
         let Some(_tab_idx) = self.state.workspaces[ws_idx].find_tab_index_for_pane(pane_id) else {

@@ -635,6 +635,12 @@ fn mobile_items(
             });
         }
         for row in agents {
+            // The sign, or the same room before the second line.
+            let below = usize::from(row.depth) * 2;
+            let sign = match below {
+                0 => String::new(),
+                room => format!("{:>width$} ", super::families::SIGN, width = room - 1),
+            };
             let endpoint = row.endpoint;
             let agent = row.agent;
             let workspace = endpoint
@@ -705,6 +711,10 @@ fn mobile_items(
                     Line::from(vec![
                         Span::styled("  ", Style::default().bg(background)),
                         Span::styled(
+                            sign,
+                            Style::default().fg(palette.overlay0).bg(background),
+                        ),
+                        Span::styled(
                             status_icon(agent.agent_status, config.status_indicators),
                             Style::default()
                                 .fg(if endpoint.stale() {
@@ -719,7 +729,7 @@ fn mobile_items(
                         Span::styled(
                             crate::ui::truncate_end(
                                 &format!("{} · {primary}", endpoint.label),
-                                usize::from(content_width.saturating_sub(5)),
+                                usize::from(content_width.saturating_sub(5)).saturating_sub(below),
                             ),
                             Style::default()
                                 .fg(foreground)
@@ -729,7 +739,7 @@ fn mobile_items(
                     ]),
                     Line::from(Span::styled(
                         crate::ui::truncate_end(
-                            &format!("  {}", detail.join(" · ")),
+                            &format!("  {:below$}{}", "", detail.join(" · ")),
                             usize::from(content_width),
                         ),
                         Style::default()

@@ -279,4 +279,6 @@ pub enum AppEvent {
     WorktreeRemoveFinished(Box<WorktreeRemoveResult>),
     /// Background worktree discovery completed for an API list/open request.
     WorktreeReadFinished(Box<WorktreeReadResult>),
+    /// The shell said which agents it finds.
+    InstalledAgentsFound(crate::protocol::endpoint::InstalledAgents),
 }

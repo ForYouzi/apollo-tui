@@ -33,11 +33,11 @@ const READS_IN_MS: u64 = 1500;
 /// What this process knows about the agents.
 #[derive(Default)]
 pub(super) struct Agents {
-    records: Records,
+    pub(super) records: Records,
     documents: HashMap<String, (Agent, u64)>,
     /// By document, and with its version.
     pub(super) metadata: HashMap<String, (Metadata, u64)>,
-    names: Names,
+    pub(super) names: Names,
     names_version: u64,
     /// Changes that nobody was told about yet.
     updates: Vec<PaneStateUpdate>,
@@ -68,14 +68,14 @@ impl Agents {
         self.changed = true;
     }
 
-    fn metadata_of(&self, terminal: &str) -> Metadata {
+    pub(super) fn metadata_of(&self, terminal: &str) -> Metadata {
         self.metadata
             .get(&metadata::of_terminal(terminal))
             .map(|(metadata, _)| metadata.clone())
             .unwrap_or_default()
     }
 
-    fn document(&self, terminal: &str) -> Agent {
+    pub(super) fn document(&self, terminal: &str) -> Agent {
         self.documents
             .get(terminal)
             .map(|(agent, _)| agent.clone())
@@ -115,6 +115,7 @@ impl App {
         self.read_names();
         self.follow_agent_view();
         self.follow_workspaces();
+        self.follow_children();
         self.follow_all_agents();
     }
 
@@ -198,6 +199,12 @@ impl App {
         let id = TerminalId::of_core(terminal);
         if kind == "foreground" || kind == "created" {
             self.observe_command(&id);
+        }
+        if matches!(
+            kind,
+            "created" | "restarted" | "finished" | "removed" | "lost" | "keep"
+        ) {
+            self.follow_children();
         }
         self.follow_agent(&id);
         if matches!(kind, "status" | "suspended") {
@@ -346,6 +353,9 @@ impl App {
 
     /// Brings what is known about an agent into the state.
     pub(super) fn follow_agent(&mut self, id: &TerminalId) {
+        if self.child(id).is_some() {
+            return self.follow_child(id);
+        }
         let Some(pane_id) = crate::shared::apply::pane_of_terminal(&self.state, id) else {
             return;
         };

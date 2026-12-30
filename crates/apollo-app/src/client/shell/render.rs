@@ -10,11 +10,11 @@ mod tabs;
 #[cfg(test)]
 pub(in crate::client::shell) use overlays::help_lines;
 
-pub(super) use super::agent_sidebar::{ordered_agent_pane_ids, render_agent_panel};
+pub(super) use super::agent_sidebar::render_agent_panel;
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
 pub(super) use overlays::{
     render_client_overlay, render_command_palette, render_context_menu, render_global_menu,
-    render_machine_overlay,
+    render_machine_overlay, render_start_agent_overlay,
     render_rename_overlay,
 };
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
@@ -346,6 +346,13 @@ impl ShellRenderState<'_> {
         }
     }
 }
+/// What the only machine told besides its snapshot.
+pub(super) fn first_facts(
+    endpoints: &[ClientShellEndpoint],
+) -> Option<&crate::protocol::endpoint::SessionFacts> {
+    endpoints.first()?.facts.as_deref()
+}
+
 pub(super) fn render_shell(
     buffer: &mut Buffer,
     layout: ClientShellLayout,
@@ -390,7 +397,7 @@ pub(super) fn render_shell(
             render_collapsed_sidebar(
                 buffer,
                 layout.sidebar,
-                snapshot,
+                (snapshot, first_facts(state.endpoints)),
                 config,
                 state
                     .selected_workspace_id

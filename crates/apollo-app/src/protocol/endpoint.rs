@@ -131,6 +131,33 @@ pub(crate) struct SessionFacts {
     pub(crate) agent_details: std::collections::BTreeMap<String, crate::api::schema::AgentDetails>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
     pub(crate) terminal_commands: std::collections::BTreeMap<String, crate::api::schema::TerminalCommandInfo>,
+    /// The agents without a pane that others started, by their terminals. Each is among the agents
+    /// too, with its terminal in place of a pane.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
+    pub(crate) children: std::collections::BTreeMap<String, Starter>,
+    /// The agents with a pane that can go back under the one that started them, by their panes.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
+    pub(crate) kept: std::collections::BTreeMap<String, Starter>,
+    /// The agents that can be started there, once a window asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) installed_agents: Option<InstalledAgents>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum InstalledAgents {
+    /// By their names for programs, such as `claude`.
+    Found(Vec<String>),
+    /// The shell did not say it.
+    Unknown,
+}
+
+/// Who started an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Starter {
+    /// Its pane, or its terminal when it has none.
+    pub(crate) id: String,
+    pub(crate) name: String,
 }
 
 fn decode_optional_map<'de, D, T>(deserializer: D) -> Result<std::collections::BTreeMap<String, T>, D::Error>

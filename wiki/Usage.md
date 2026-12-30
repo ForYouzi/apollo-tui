@@ -146,6 +146,16 @@ The same holds after core or the computer restarts. An empty shell is not an age
 
 The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+` new-tab button. A named agent in another split does not lend its name to a focused shell. On older servers without per-tab focus, an ambiguous split uses a folder instead. When a tab has no usable folder, Apollo uses the workspace’s starting folder, then `Tab`. See [Configuration](Configuration) for every tab key.
 
+## Start an agent
+
+Type the name of an agent in a shell, or choose it from a list. The list opens with `Start an agent...` in the menu of a tab, with the same command in the palette, or with `prefix+shift+c`. It shows the agents that the shell of this machine finds, then the others in gray, which you can't choose. Type to search and select with `Up` / `Down`. `Enter` starts the agent in a new tab, and `Ctrl+w` in a new workspace with the folder of the current one. `Esc` closes the list.
+
+Apollo asks the shell of your settings each time the list opens, so it knows the programs that your shell knows. On another machine it asks the shell there.
+
+## Interrupt an agent
+
+Right-click an agent that works and choose `Interrupt`, or press `prefix+shift+i` for the focused one. The agent stops what it does and waits for you, as if you had pressed its own key for this. There is no question first. The entry is only there while the agent works.
+
 ## Background agents
 
 Closing a tab normally stops every terminal in it. To close a tab while keeping its running agents alive in the background, use `--keep-agents`:
@@ -167,9 +177,28 @@ apollo agent reattach <target> [--workspace <id>] [--tab <id> --split right|down
 apollo agent stop <target>
 ```
 
-In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach` or `Stop`.
+In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach`, `Interrupt` or `Stop`.
 
 Saved sessions preserve detached agents alongside open workspaces, including when every tab has been closed. Live hooks and status updates continue reaching detached agents until they are reattached or stopped.
+
+### Agents that agents started
+
+An agent can start another one with `apc run`. That one has no pane. The sidebar shows it directly below the agent that started it, one step to the right and with `↳` before its icon. The same goes for the `workspaces` view, the palette and the other lists of agents. It stays there in every order, and moves along with the agent above it. When it needs you, both go up in the priority order. It never says `done` and never rings.
+
+Click it, press `Enter` on it or go to it with the keys for agents to look at it in a box over your tab. The box has a field for text:
+
+- `Enter` sends the text to the agent. `Shift+Enter`, `Alt+Enter` or `Ctrl+j` starts a new line, and pasted lines stay lines.
+- `Tab` gives your keys and the mouse to the program in the box, and `Tab` again takes them back. When the agent asks something, the field says so and keeps your text: answer with keys first.
+- `Esc` closes the box while the field has your keys. The agent goes on, and the text in the field is still there the next time. `prefix+x` closes the box at any time.
+
+Right-click the entry or the title of the box for more:
+
+- `Keep as a tab` gives the agent its own tab in the workspace of the agent that started it. It then is an agent like any other, and lives on when that one ends. The key is `prefix+t` while the box is open. Right-click it and choose `Send back to ...` to undo this.
+- `Interrupt` stops what it does now.
+- `End` ends the agent, after a question. The key is `prefix+shift+e` while the box is open.
+- `Rename agent` changes its name.
+
+When you close the agent that started them, the agents below it end as well, unless you kept them. One that lives on without the agent that started it is in the `BACKGROUND` section.
 
 ### Agents without a window
 

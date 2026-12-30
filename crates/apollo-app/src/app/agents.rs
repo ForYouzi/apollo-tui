@@ -230,9 +230,12 @@ impl App {
     ) -> Result<crate::api::schema::Request, String> {
         use crate::api::schema::Method;
 
-        let detached = |target: &str| {
-            self.resolve_detached_agent_index(target)
-                .map(|at| self.state.detached_terminals[at].terminal_id.to_string())
+        let detached = |target: &str| match self.resolve_detached_agent_index(target) {
+            Ok(at) => Ok(self.state.detached_terminals[at].terminal_id.to_string()),
+            Err(error) => self
+                .child_target(target)
+                .map(|id| id.to_string())
+                .ok_or(error),
         };
         let bound = match &mut request.method {
             Method::AgentStop(params) => detached(&params.target).map(|id| params.target = id),
@@ -356,12 +359,17 @@ impl App {
         target: &str,
         name: Option<String>,
     ) -> Result<crate::api::schema::AgentInfo, AgentRenameError> {
-        let resolved = self
-            .resolve_agent_target(target)
-            .map_err(AgentRenameError::Target)?;
+        // One without a pane has only its terminal.
+        let (terminal_id, pane) = match self.resolve_agent_target(target) {
+            Ok(resolved) => (resolved.terminal_id, Some((resolved.ws_idx, resolved.pane_id))),
+            Err(error) => {
+                let child = self.child_target(target);
+                (child.ok_or(AgentRenameError::Target(error))?.to_string(), None)
+            }
+        };
         if let Some(value) = name.as_deref() {
             validate_agent_name(value).map_err(AgentRenameError::InvalidName)?;
-            let conflicts = self.agent_name_conflicts(value, &resolved.terminal_id);
+            let conflicts = self.agent_name_conflicts(value, &terminal_id);
             if !conflicts.is_empty() {
                 return Err(AgentRenameError::DuplicateName {
                     name: value.to_string(),
@@ -370,7 +378,7 @@ impl App {
             }
         }
 
-        let Some(terminal) = self.state.terminals.get_mut(resolved.terminal_id.as_str()) else {
+        let Some(terminal) = self.state.terminals.get_mut(terminal_id.as_str()) else {
             return Err(AgentRenameError::Target(TerminalTargetError::NotFound {
                 target: target.to_string(),
             }));
@@ -391,15 +399,20 @@ impl App {
         }
         self.state.mark_session_dirty();
         self.schedule_session_save();
-        if visible_change || !crate::brand::IS_APOLLO_SERVER {
-            self.emit_pane_updated(resolved.ws_idx, resolved.pane_id);
-        }
-        self.agent_info(resolved.ws_idx, resolved.pane_id)
-            .ok_or_else(|| {
-                AgentRenameError::Target(TerminalTargetError::NotFound {
-                    target: target.to_string(),
-                })
+        let info = match pane {
+            Some((ws_idx, pane_id)) => {
+                if visible_change || !crate::brand::IS_APOLLO_SERVER {
+                    self.emit_pane_updated(ws_idx, pane_id);
+                }
+                self.agent_info(ws_idx, pane_id)
+            }
+            None => self.child_info(&crate::terminal::TerminalId::of_core(&terminal_id)),
+        };
+        info.ok_or_else(|| {
+            AgentRenameError::Target(TerminalTargetError::NotFound {
+                target: target.to_string(),
             })
+        })
     }
 
     pub(super) fn start_agent(
@@ -736,9 +749,10 @@ impl App {
             return None;
         }
         let pane = self.pane_metadata(ws_idx, pane_id)?;
+        let name = terminal.agent_name.clone();
         Some(crate::api::schema::AgentInfo {
             terminal_id: pane.terminal_id,
-            name: terminal.agent_name.clone(),
+            name: name.or_else(|| self.name_from_starter(&terminal.id)),
             agent: pane.agent,
             title: pane.title,
             terminal_title: pane.terminal_title,
@@ -796,50 +810,71 @@ impl App {
                 && term.agent_name.as_deref() == Some(name)
                 && !term.has_recovered_name()
             {
-                let presentation = term.effective_presentation();
-                let cwd = self
-                    .terminal_runtimes
-                    .get(&detached.terminal_id)
-                    .and_then(|rt| rt.cwd())
-                    .unwrap_or_else(|| term.cwd.clone())
-                    .display()
-                    .to_string();
-                conflicts.push(crate::api::schema::AgentInfo {
-                    terminal_id: term.id.to_string(),
-                    name: term.agent_name.clone(),
-                    agent: term.effective_agent_label().map(str::to_string),
-                    title: presentation.title,
-                    terminal_title: term.terminal_title.clone(),
-                    terminal_title_stripped: term.terminal_title_stripped(),
-                    display_agent: presentation.display_agent,
-                    agent_status: super::api_helpers::pane_agent_status(term.state, detached.seen),
-                    screen_detection_skipped: term.full_lifecycle_hook_authority_active(),
-                    state_labels: presentation.state_labels,
-                    tokens: term.metadata_tokens.values(),
-                    agent_session: super::creation::terminal_agent_session_info(term),
-                    native_session_name: term.native_session_name().map(str::to_owned),
-                    identity: term.verified_agent_identity(&self.agent_server_id),
-                    workspace_id: detached
-                        .origin_workspace_id
-                        .clone()
-                        .unwrap_or_else(|| "detached".into()),
-                    tab_id: "detached".into(),
-                    pane_id: detached
-                        .origin_public_pane_id
-                        .clone()
-                        .unwrap_or_else(|| "detached".into()),
-                    focused: false,
-                    launch_pending: term.managed_agent_launch_pending(),
-                    interactive_ready: term.managed_agent_interactive_ready(),
-                    state_change_seq: term.last_agent_state_change_seq.unwrap_or(0),
-                    completion_seq: term.last_agent_completion_seq,
-                    cwd: Some(cwd),
-                    foreground_cwd: None,
-                    revision: term.revision,
-                });
+                let home = detached.origin_workspace_id.clone();
+                let mut info =
+                    self.info_without_pane(term, home.unwrap_or_else(|| "detached".into()));
+                info.agent_status = super::api_helpers::pane_agent_status(term.state, detached.seen);
+                info.tab_id = "detached".into();
+                info.pane_id = detached
+                    .origin_public_pane_id
+                    .clone()
+                    .unwrap_or_else(|| "detached".into());
+                conflicts.push(info);
+            }
+        }
+        for child in &self.state.children {
+            let terminal = self.state.terminals.get(&child.terminal_id);
+            let has_name = terminal.is_some_and(|terminal| {
+                terminal.agent_name.as_deref() == Some(name) && !terminal.has_recovered_name()
+            });
+            if has_name && child.terminal_id.as_str() != except_terminal_id {
+                conflicts.extend(self.child_info(&child.terminal_id));
             }
         }
         conflicts
+    }
+
+    /// What is known about an agent that no pane shows. Its terminal stands in for the pane.
+    pub(super) fn info_without_pane(
+        &self,
+        term: &crate::terminal::TerminalState,
+        workspace_id: String,
+    ) -> crate::api::schema::AgentInfo {
+        let presentation = term.effective_presentation();
+        let cwd = self
+            .terminal_runtimes
+            .get(&term.id)
+            .and_then(|rt| rt.cwd())
+            .unwrap_or_else(|| term.cwd.clone())
+            .display()
+            .to_string();
+        crate::api::schema::AgentInfo {
+            terminal_id: term.id.to_string(),
+            name: term.agent_name.clone(),
+            agent: term.effective_agent_label().map(str::to_string),
+            title: presentation.title,
+            terminal_title: term.terminal_title.clone(),
+            terminal_title_stripped: term.terminal_title_stripped(),
+            display_agent: presentation.display_agent,
+            agent_status: super::api_helpers::pane_agent_status(term.state, true),
+            screen_detection_skipped: term.full_lifecycle_hook_authority_active(),
+            state_labels: presentation.state_labels,
+            tokens: term.metadata_tokens.values(),
+            agent_session: super::creation::terminal_agent_session_info(term),
+            native_session_name: term.native_session_name().map(str::to_owned),
+            identity: term.verified_agent_identity(&self.agent_server_id),
+            workspace_id,
+            tab_id: String::new(),
+            pane_id: term.id.to_string(),
+            focused: false,
+            launch_pending: term.managed_agent_launch_pending(),
+            interactive_ready: term.managed_agent_interactive_ready(),
+            state_change_seq: term.last_agent_state_change_seq.unwrap_or(0),
+            completion_seq: term.last_agent_completion_seq,
+            cwd: Some(cwd),
+            foreground_cwd: None,
+            revision: term.revision,
+        }
     }
 
     /// Commit an explicit claim only after the rename or launch succeeds.
@@ -873,6 +908,13 @@ impl App {
                 term.discard_dormant_alias();
             } else if term.has_recovered_name() && term.agent_name.as_deref() == Some(name) {
                 term.clear_agent_name();
+            }
+        }
+        for child in &self.state.children {
+            if let Some(term) = self.state.terminals.get_mut(&child.terminal_id) {
+                if term.has_recovered_name() && term.agent_name.as_deref() == Some(name) {
+                    term.clear_agent_name();
+                }
             }
         }
         for (ws_idx, pane) in changed {

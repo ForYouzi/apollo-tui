@@ -1094,6 +1094,13 @@ pub struct ClientShellAgent {
     pub focused: bool,
 }
 
+impl ClientShellAgent {
+    /// One that another agent started has only a terminal, and that is its `pane_id`.
+    pub(crate) fn has_pane(&self) -> bool {
+        !self.tab_id.is_empty()
+    }
+}
+
 /// Origin-relative geometry for one pane in a rendered pane surface.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bincode::Decode)]
 pub struct PaneSurfacePane {

@@ -42,10 +42,15 @@ pub(crate) struct Record {
     pub suspended: bool,
     /// Goes up when the status leaves `working`.
     pub turn: u64,
+    /// The name that whoever started it gave.
+    pub name: Option<String>,
     pub title: String,
     /// What the program sent as progress, after `9;`.
     pub progress: String,
     pub labels: BTreeMap<String, String>,
+    /// The terminal that started it, and whether it ends with that one.
+    pub parent: Option<String>,
+    pub ends_with_parent: bool,
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -85,12 +90,15 @@ impl Record {
             front: front(&value["foreground"]),
             suspended: value["suspended"] == true,
             turn: value["turn"].as_u64().unwrap_or(0),
+            name: text(&value["name"]),
             title: value["title"].as_str().unwrap_or_default().to_owned(),
             progress: value["progress"]["raw"]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned(),
             labels: serde_json::from_value(value["labels"].clone()).unwrap_or_default(),
+            parent: address(&value["parent"]),
+            ends_with_parent: value["die_with_parent"] == true,
             ..Self::default()
         };
         record.read_status(value);
@@ -125,6 +133,7 @@ impl Record {
                 self.labels = serde_json::from_value(data["labels"].clone()).unwrap_or_default();
             }
             "foreground" => self.front = front(data),
+            "keep" => self.ends_with_parent = data["die_with_parent"] == true,
             "lost" | "finished" => {
                 if data["reason"] == "host_shutdown" && crate::logging::began(COMPUTER) {
                     crate::logging::rare(format_args!("{COMPUTER}"));
@@ -170,6 +179,10 @@ impl Records {
 
     pub(crate) fn get(&self, terminal: &str) -> Option<&Record> {
         self.0.get(terminal)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &Record)> {
+        self.0.iter().map(|(terminal, record)| (terminal.as_str(), record))
     }
 
     /// Takes over the whole record that an answer or an event has.

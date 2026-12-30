@@ -123,6 +123,9 @@ pub(super) struct ShellHitMap {
     /// before (and include) its frame: only those spare its own links.
     pub(super) link_popup: Option<(usize, Rect)>,
     pub(super) popup: Option<PaneHit>,
+    /// The text field and the keys of the box with an agent that has no pane.
+    pub(super) peek_field: Rect,
+    pub(super) peek_keys: Vec<(Rect, super::peek::PeekCommand)>,
     pub(super) pane_splits: Vec<PaneSplitHit>,
     pub(super) agents: Vec<(Rect, String)>,
     pub(super) endpoint_agents: Vec<(Rect, ClientEndpointId, String)>,
@@ -340,6 +343,7 @@ pub(super) enum ClientShellOverlayKind {
     GlobalMenu,
     Settings,
     Machine,
+    StartAgent,
 }
 
 #[derive(Debug)]
@@ -490,6 +494,8 @@ pub(super) enum ClientNavigatorTarget {
 #[derive(Clone, Debug)]
 pub(super) struct ClientNavigatorRow {
     pub(super) depth: u8,
+    /// How far an agent is below one with a pane.
+    pub(super) below: u8,
     pub(super) label: String,
     pub(super) meta: String,
     pub(super) detail: String,
@@ -667,7 +673,13 @@ pub(super) enum ClientContextMenuAction {
     RemoveWorktree,
     ToggleGroup,
     NewTab,
+    StartAgent,
     RenameAgent,
+    Peek,
+    KeepAsTab,
+    SendBack,
+    Interrupt,
+    EndAgent,
     RenameMachine,
     RenamePane,
     ClearPaneName,
@@ -698,6 +710,7 @@ pub(super) enum ClientContextMenuTarget {
         tab_id: String,
         workspace_id: String,
         can_keep_agents: bool,
+        can_start_agents: bool,
     },
     Pane {
         pane_id: String,
@@ -706,10 +719,20 @@ pub(super) enum ClientContextMenuTarget {
         sidebar_row: Option<Box<tree::TreeId>>,
         has_manual_label: bool,
         right_click_passthrough: bool,
+        works: bool,
+        /// Who started it, when it can go back under that one.
+        starter: Option<String>,
     },
     DetachedAgent {
         endpoint_id: ClientEndpointId,
         terminal_id: String,
+        works: bool,
+    },
+    /// An agent without a pane that another one started.
+    Child {
+        row: Option<Box<tree::TreeId>>,
+        terminal_id: String,
+        works: bool,
     },
     /// A saved machine; this computer keeps its name.
     Machine(ClientEndpointId),
@@ -724,7 +747,7 @@ pub(super) struct ClientContextMenuOverlay {
 }
 
 pub(super) struct ClientContextMenuItem {
-    pub(super) label: &'static str,
+    pub(super) label: std::borrow::Cow<'static, str>,
     pub(super) action: ClientContextMenuAction,
 }
 
@@ -742,6 +765,8 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) close_group: bool,
     pub(super) tab_target: Option<ClientTabCloseConfirmation>,
     pub(super) detach_close_params: Option<crate::api::schema::TabDetachCloseParams>,
+    /// An agent without a pane that ends.
+    pub(super) end_agent: Option<String>,
     pub(super) title: String,
     pub(super) detail: String,
 }
@@ -764,6 +789,7 @@ pub(super) enum ClientShellOverlay {
     GlobalMenu(ClientGlobalMenuOverlay),
     Settings(ClientSettingsOverlay),
     Machine(Box<super::machine_box::MachineBox>),
+    StartAgent(Box<super::start_agent::StartAgent>),
 }
 
 impl ClientShellOverlay {
@@ -785,6 +811,7 @@ impl ClientShellOverlay {
             Self::GlobalMenu(_) => ClientShellOverlayKind::GlobalMenu,
             Self::Settings(_) => ClientShellOverlayKind::Settings,
             Self::Machine(_) => ClientShellOverlayKind::Machine,
+            Self::StartAgent(_) => ClientShellOverlayKind::StartAgent,
         }
     }
 }
@@ -799,6 +826,15 @@ pub(super) enum PendingEndpointKind {
     },
     ReleaseNotesDismiss,
     PopupCommand,
+    /// The new tab or workspace in which this agent starts.
+    PlaceForAgent {
+        kind: &'static str,
+    },
+    /// Text for an agent without a pane. It goes back into its field when it did not get there.
+    AgentMessage {
+        to: (ClientEndpointId, String),
+        text: String,
+    },
     ReloadConfig,
     IntegrationList,
     IntegrationInstall,
@@ -1062,6 +1098,7 @@ pub(crate) struct ClientShellState {
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
+    pub(super) peek: super::peek::Peek,
     pub(super) sidebar_collapsed: bool,
     pub(super) sidebar_collapsed_manual: bool,
     pub(super) sidebar_width: u16,
@@ -1279,6 +1316,7 @@ impl ClientShellState {
                 height_px: 1,
             },
             popup_terminal_id: None,
+            peek: Default::default(),
             sidebar_collapsed,
             sidebar_collapsed_manual: preferences.sidebar_collapsed.is_some(),
             sidebar_width,
@@ -1979,6 +2017,8 @@ impl ClientShellState {
             .as_deref()
             .map(|popup| popup.terminal_id.clone());
         if previous_popup != next_popup {
+            self.peek.direct = false;
+            self.tree.dirty = true;
             self.command_dialog_request = None;
             if next_popup.is_some() && matches!(self.overlay, Some(ClientShellOverlay::Settings(_)))
             {

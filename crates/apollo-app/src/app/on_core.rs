@@ -71,6 +71,8 @@ pub(crate) struct OnCore {
     /// A pane whose program is over, and that program.
     ended: Option<(PaneId, TerminalId)>,
     recovery: Recovery,
+    /// Children that go on without who started them. They have no place yet.
+    pub(super) orphans: Vec<(TerminalId, Option<String>)>,
     /// Programs that a command ends, and what tells that they are gone.
     ending: Vec<(TerminalId, std::sync::mpsc::Receiver<bool>)>,
 }
@@ -297,6 +299,7 @@ impl App {
             ended: None,
             recovery: Recovery::new(resumes_agents),
             ending: Vec::new(),
+            orphans: Vec::new(),
             agents: Agents::default(),
             watch: AgentWatch::new(&me),
             seen: Seen::default(),
@@ -524,6 +527,8 @@ impl App {
         if result.is_ok() {
             crate::logging::works("layout");
         }
+        self.state.released.clear();
+        self.follow_children();
         if let Err(error) = &result {
             crate::logging::failing!(
                 "layout",
@@ -546,6 +551,7 @@ impl App {
             return;
         }
         self.send_events();
+        self.place_orphans();
         let changed = self.write_changed_layout();
         self.tell_window(changed);
         self.tell_looked_at();
@@ -674,7 +680,30 @@ impl App {
         };
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
-        self.answer_as_change(id, |app, _| answer(app, request.clone()))
+        let kept = match &request.method {
+            Method::AgentDetach(target) => self.kept_child(&target.target),
+            _ => None,
+        };
+        let adopted = match &request.method {
+            Method::AgentReattach(params) => self.child_target(&params.target),
+            _ => None,
+        };
+        if let Some(id) = &adopted {
+            // First, so that it never ends while it has a tab.
+            self.tie(id, false);
+        }
+        let answer = self.answer_as_change(id, |app, _| answer(app, request.clone()));
+        if let Some(id) = adopted {
+            if self.child(&id).is_none() {
+                self.seed_agents(&[id]);
+                self.show_missing_terminals();
+            }
+        }
+        // It ends with its starter again, but only once it is back there.
+        if let Some(id) = kept.filter(|id| self.child(id).is_some()) {
+            self.tie(&id, true);
+        }
+        answer
     }
 
     /// The answer to a request, as one change of the layout.
@@ -887,7 +916,7 @@ impl App {
 
     /// Shows a terminal only to this process, which reads its screen.
     pub(super) fn show_terminal_to_read(&mut self, terminal: &TerminalId) {
-        if let Some(pane_id) = crate::shared::apply::pane_of_terminal(&self.state, terminal) {
+        if let Some(pane_id) = super::children::pane_showing(&self.state, terminal) {
             self.show_terminal(terminal, pane_id);
         }
         let runtime = self.terminal_runtimes.get(terminal);
@@ -1068,6 +1097,7 @@ impl Host for App {
             .collect();
         self.seed_agents(&added);
         self.follow_workspaces();
+        self.follow_children();
         if crate::engine::role() == Some(Role::Helper) {
             return;
         }

@@ -3,6 +3,9 @@ use super::*;
 use std::collections::BTreeMap;
 
 pub(in crate::client::shell) struct RosterPane {
+    /// How far an agent is below one with a pane, and how urgent its family is.
+    pub below: u8,
+    urgency: u8,
     pub id: TreeId,
     pub workspace: TreeId,
     pub label: String,
@@ -127,6 +130,8 @@ impl Roster {
                     ws: &crate::protocol::ClientShellWorkspace,
                     label,
                     ink| RosterPane {
+            below: 0,
+            urgency: 0,
             focused: focus.is_some_and(|f| f.id == id),
             id,
             workspace: TreeId::new(
@@ -196,8 +201,10 @@ impl Roster {
                 continue;
             };
             let detail = agent_detail(e, a);
+            let mut entry = pane(e, TreeId::agent(e, a), ws, agent_label(a).into(), ink);
+            (entry.below, entry.urgency) = (row.depth, row.rank.0);
             out.rows.push(RosterEntry::Agent(
-                pane(e, TreeId::agent(e, a), ws, agent_label(a).into(), ink),
+                entry,
                 cli_kind(a),
                 a.agent_status,
                 detail.into(),
@@ -253,11 +260,7 @@ impl Roster {
             && !explicit_sort
         {
             out.rows.sort_by_key(|row| {
-                if let RosterEntry::Agent(_, _, status, ..) = row {
-                    std::cmp::Reverse(status_priority(*status))
-                } else {
-                    std::cmp::Reverse(0)
-                }
+                std::cmp::Reverse(row.pane().map_or(0, |pane| pane.urgency))
             });
         }
         if online {

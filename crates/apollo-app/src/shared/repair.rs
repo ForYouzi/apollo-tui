@@ -61,15 +61,27 @@ type Labels = BTreeMap<&'static str, Option<String>>;
 /// log and messages its name and that of its workspace; a detached agent has `tui.detached`.
 pub(crate) fn label_changes(before: &Layout, after: &Layout) -> Vec<(TerminalId, Labels)> {
     let before = labels(before);
-    labels(after)
+    // These go on without a place.
+    let (named, ended) = (after.terminals(), &after.ended);
+    let left = before.iter().filter(|(terminal, _)| {
+        !named.contains(terminal.as_str())
+            && !after.closing.contains_key(*terminal)
+            && ended.iter().all(|entry| entry.terminal != **terminal)
+    });
+    let left = left.map(|(terminal, labels)| {
+        let had = labels.iter().filter(|(_, value)| value.is_some());
+        let none = had.map(|(name, _)| (*name, None)).collect();
+        (TerminalId::from(terminal.as_str()), none)
+    });
+    let changed = labels(after)
         .into_iter()
         .filter_map(|(terminal, mut labels)| {
             if let Some(before) = before.get(&terminal) {
                 labels.retain(|name, value| before.get(name) != Some(value));
             }
             (!labels.is_empty()).then(|| (TerminalId::from(terminal.as_str()), labels))
-        })
-        .collect()
+        });
+    changed.chain(left).collect()
 }
 
 fn labels(layout: &Layout) -> BTreeMap<String, Labels> {

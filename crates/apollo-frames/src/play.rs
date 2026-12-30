@@ -27,9 +27,16 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The new ones are stored beside those of v0.5.8.
+    let (folder, new) = (
+        Path::new(folder),
+        Path::new(folder).with_file_name("v1.0.0"),
+    );
     let scenes: Vec<_> = scenes::SCENES
         .iter()
-        .filter(|(name, _)| only.is_empty() || only.contains(name))
+        .map(|scene| (scene, folder))
+        .chain(scenes::NEW.iter().map(|scene| (scene, new.as_path())))
+        .filter(|((name, _), _)| only.is_empty() || only.contains(name))
         .collect();
     if scenes.is_empty() || scenes.len() < only.len() {
         eprintln!("no such scene");
@@ -39,8 +46,10 @@ pub fn main() -> ExitCode {
     std::thread::scope(|scope| {
         for _ in 0..AT_ONCE {
             scope.spawn(|| {
-                while let Some((name, scene)) = scenes.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let (report, bad) = play(name, *scene, &apollo, Path::new(folder), mode);
+                while let Some(((name, scene), folder)) =
+                    scenes.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    let (report, bad) = play(name, *scene, &apollo, folder, mode);
                     wrong.fetch_add(bad, Ordering::Relaxed);
                     print!("{report}");
                 }
