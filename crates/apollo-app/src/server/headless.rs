@@ -499,6 +499,7 @@ impl HeadlessServer {
             self.app.sync_focus_events();
             self.app.sync_session_save_schedule();
             self.app.sync_core();
+            self.keep_control(false);
             if self.tell_agent_updates() {
                 needs_render = true;
                 needs_full_render = true;
@@ -550,6 +551,8 @@ impl HeadlessServer {
             self.sync_immediate_pty_sources();
             self.stream_host_mouse_capture_mode();
             self.stream_direct_terminal_keyboard_mode();
+
+            self.app.follow_shown_panes(now);
 
             // 7. Render virtually and stream frames. Hidden-only PTY work keeps a
             // bounded classification cadence without delaying presentation work
@@ -1322,6 +1325,12 @@ impl HeadlessServer {
             self.promote_latest_remaining_client();
         }
 
+        if let Some(runtime) = self.runtime_for_terminal_id_string(&terminal_id) {
+            if let Err(error) = runtime.follow() {
+                warn!(%error, terminal_id = %terminal_id, "could not show a terminal");
+            }
+        }
+
         info!(client_id, cols, rows, terminal_id = %terminal_id, "terminal observe client connected");
         true
     }
@@ -1813,6 +1822,23 @@ impl HeadlessServer {
             }
         }
 
+        if let Err(why) = self.app.hold_terminal(&real_terminal_id, takeover) {
+            let reason = match why {
+                crate::app::NotHeld::Taken => format!(
+                    "terminal attach failed: terminal {terminal_id} already has an attached client; retry with --takeover"
+                ),
+                crate::app::NotHeld::Failed(error) => format!("terminal attach failed: {error}"),
+            };
+            self.send_to_client(
+                client_id,
+                ServerMessage::ServerShutdown {
+                    reason: Some(reason),
+                },
+            );
+            self.remove_client_and_resize_if_needed(client_id);
+            return false;
+        }
+
         let stamp = self.allocate_activity_stamp();
         let Some(client) = self.clients.get_mut(&client_id) else {
             return false;
@@ -1840,6 +1866,9 @@ impl HeadlessServer {
             .start_pending_agent_resume_for_terminal(&real_terminal_id, rows, cols, true);
         if let Some(runtime) = self.app.terminal_runtimes.get(&real_terminal_id) {
             runtime.resize(rows, cols, cell_size.width_px, cell_size.height_px);
+            if let Err(error) = runtime.use_alone() {
+                warn!(%error, terminal_id = %terminal_id, "could not show a terminal");
+            }
         }
         true
     }
@@ -2921,6 +2950,15 @@ impl HeadlessServer {
         if self.shutting_down || self.host_shutdown_requested() {
             // During shutdown, respond with server_unavailable.
             Self::reject_api_request_for_shutdown(msg);
+            return false;
+        }
+
+        if let Err(error) = self.app.follow_pane_for(&msg.request.method) {
+            let _ = msg.respond_to.send(crate::app::encode_error(
+                msg.request.id,
+                "pane_not_readable",
+                error.to_string(),
+            ));
             return false;
         }
 

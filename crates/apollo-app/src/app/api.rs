@@ -219,10 +219,13 @@ impl App {
                     }
                     None => {}
                 }
-                app.handle_internal_event_now(AppEvent::PaneDied {
+                let ended = AppEvent::PaneDied {
                     pane_id,
                     exit_reason,
-                })
+                };
+                // Its shell could not start a moment ago.
+                let may_respawn = exit != Some(WorktreeRuntimeExit::NotRestored);
+                app.handle_internal_event_as(ended, may_respawn)
             })
             .unwrap_or_default();
         updates.into_iter().chain(released).collect()
@@ -255,6 +258,15 @@ impl App {
     fn handle_internal_event_now(
         &mut self,
         ev: AppEvent,
+    ) -> Vec<crate::app::actions::PaneStateUpdate> {
+        self.handle_internal_event_as(ev, true)
+    }
+
+    /// `may_respawn`: a pane that keeps a shell gets a new one when its program ended.
+    fn handle_internal_event_as(
+        &mut self,
+        ev: AppEvent,
+        may_respawn: bool,
     ) -> Vec<crate::app::actions::PaneStateUpdate> {
         if matches!(
             &ev,
@@ -345,16 +357,19 @@ impl App {
                 self.close_popup_pane();
                 return Vec::new();
             }
-            let previous_toast = self.state.toast.clone();
-            if let Some(update) = self
-                .state
-                .publish_pane_process_exit_if_agent(*pane_id, false)
-            {
-                self.sync_pane_detection_authority(*pane_id);
-                self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
-                self.emit_pane_state_update(&update);
+            if may_respawn {
+                let previous_toast = self.state.toast.clone();
+                if let Some(update) = self
+                    .state
+                    .publish_pane_process_exit_if_agent(*pane_id, false)
+                {
+                    self.sync_pane_detection_authority(*pane_id);
+                    self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
+                    self.emit_pane_state_update(&update);
+                }
             }
-            if self.runtime_exit_action(*pane_id) == RuntimeExitAction::RespawnShell
+            if may_respawn
+                && self.runtime_exit_action(*pane_id) == RuntimeExitAction::RespawnShell
                 && self.respawn_shell_for_launch_pane(*pane_id, true)
             {
                 self.overlay_panes.remove(pane_id);
@@ -1088,6 +1103,9 @@ impl App {
         }) else {
             return;
         };
+        if event == crate::ghostty::FocusEvent::Gained {
+            self.follow_focused_pane(runtime);
+        }
         runtime.try_send_focus_event(event);
     }
 
@@ -2611,6 +2629,9 @@ mod tests {
                 RuntimeExitAction::RespawnShell
             );
         }
+        // A pane that keeps a shell doesn't get one here either.
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.respawn_shell_on_exit = true;
         app.pending_worktree_remove_runtime_exits.insert(pane_id, 1);
         app.pending_worktree_remove_runtime_restores
             .insert(pane_id, 8);

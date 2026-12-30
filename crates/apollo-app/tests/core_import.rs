@@ -4,7 +4,9 @@
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
+use std::fs::Permissions;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -157,18 +159,9 @@ fn a_saved_session_is_made_again_once() {
         "{again}"
     );
     world.put("tui.import", Value::Null);
-    let left = json!({"argv": ["/bin/sh"], "keep": true, "recovery": "manual", "no_parent": true,
-        "labels": {"tui.import": format!("{}/w2", world.session)}});
-    let left = world.call("terminal.run", left)["address"].clone();
     import(&world, &["import"]);
     assert_eq!(world.layout(), layout);
     assert_eq!(world.records().len(), 4);
-    let list = world.call("terminal.list", json!({}));
-    assert!(!list["terminals"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|one| one["address"] == left));
 
     // The next window goes on with the conversations, in their folders.
     let window = world.window();
@@ -182,6 +175,107 @@ fn a_saved_session_is_made_again_once() {
     world.json(&["workspace", "focus", "w5"]);
     window.wait_for("Saved directory is unavailable");
     assert_eq!(files(&old_folder(&world, &world.session)), before);
+}
+
+/// Another machine, which this core reaches as `box`. Its core ends with the test.
+struct Box<'a>(&'a Desk);
+
+const BOX_SESSION: &str = "acc-box";
+
+impl<'a> Box<'a> {
+    fn add(world: &'a Desk) -> Self {
+        let there = Box(world);
+        let folder = world.root.join("box");
+        for name in ["h", "r"] {
+            std::fs::create_dir_all(folder.join(name)).unwrap();
+        }
+        std::fs::set_permissions(folder.join("r"), Permissions::from_mode(0o700)).unwrap();
+        let environment: Vec<String> = there
+            .environment()
+            .iter()
+            .map(|(name, value)| format!("{name}='{value}'"))
+            .collect();
+        let via = format!("/usr/bin/env -i {} /bin/sh -c", environment.join(" "));
+        let add = ["machine", "add", "--via", &via, "--name", "box"];
+        world.core(&[&add[..], &["--session", BOX_SESSION]].concat());
+        there
+    }
+
+    fn environment(&self) -> [(&'static str, String); 5] {
+        let folder = self.0.root.join("box");
+        let path = |name: &str| folder.join(name).display().to_string();
+        [
+            ("HOME", path("h")),
+            ("XDG_CONFIG_HOME", path("c")),
+            ("XDG_STATE_HOME", path("s")),
+            ("XDG_RUNTIME_DIR", path("r")),
+            ("PATH", format!("{}:/usr/bin:/bin", self.0.core.display())),
+        ]
+    }
+}
+
+impl Drop for Box<'_> {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(self.0.core.join("apollo-core"))
+            .env_clear()
+            .envs(self.environment())
+            .env("APC_SESSION", BOX_SESSION)
+            .args(["server", "stop"])
+            .output();
+    }
+}
+
+#[test]
+fn an_import_ends_no_program_that_it_did_not_make() {
+    let Some(world) = Desk::new("others") else {
+        return;
+    };
+    save(&world, &world.session);
+    let _box = Box::add(&world);
+    let run = |on: &[&str], label: Option<String>| {
+        let program = ["--bg", "--keep", "sleep", "300"];
+        let made = world.core(&[&["run"], on, &program[..]].concat());
+        let terminal = made["address"].as_str().unwrap().to_owned();
+        if let Some(label) = label {
+            let labels = json!({"tui.import": label});
+            let params = json!({"terminal": terminal, "labels": labels});
+            world.call("terminal.label", params);
+        }
+        terminal
+    };
+    let of_this_session = format!("{}/w2", world.session);
+    let others = [
+        run(&["--on", "box"], Some(of_this_session.clone())),
+        run(&[], Some(of_this_session)),
+        run(&[], Some("other/w1".to_owned())),
+        run(&[], None),
+    ];
+    assert!(others[0].starts_with("box/"), "{others:?}");
+    let programs = || {
+        others
+            .each_ref()
+            .map(|one| world.record(one)["pid"].clone())
+    };
+    let before = programs();
+    assert!(before.iter().all(Value::is_u64), "{before:?}");
+
+    for args in [&["import", "--check"][..], &["import"], &["import"]] {
+        import(&world, args);
+        assert_eq!(programs(), before, "{args:?}");
+    }
+    assert_eq!(world.records().len(), 4);
+}
+
+#[test]
+fn a_look_at_what_an_import_would_do_writes_nothing() {
+    let Some(world) = Desk::new("check") else {
+        return;
+    };
+    save(&world, &world.session);
+    let documents = || world.call("doc.list", json!({}))["docs"].clone();
+    let before = documents();
+    import(&world, &["import", "--check"]);
+    assert_eq!(documents(), before);
 }
 
 #[test]
