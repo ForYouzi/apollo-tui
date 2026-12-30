@@ -18,7 +18,7 @@ use crate::api::client::{ApiClient, ApiClientError, ConnectionTarget};
 use crate::api::schema::{EmptyParams, Method, PingParams, Request};
 use crate::app::on_core::Documents;
 use crate::config::Config;
-use crate::core::{Attach, Core};
+use crate::core::{leftovers, session_in, Attach, Core};
 use crate::pane::{PaneLaunchEnv, PaneShellConfig};
 use crate::shared::layout::Layout;
 use crate::shared::sync::{Clock, Emit, SetError, Store, SystemClock};
@@ -365,8 +365,14 @@ impl Host for OnCore {
     }
 
     fn park(&self, terminals: &[&str]) -> Result<(), String> {
-        self.ask("terminal.park", json!({"terminals": terminals}))
-            .map(drop)
+        // Also what the start of a shell put into the background.
+        let sessions: Vec<_> = terminals
+            .iter()
+            .filter_map(|terminal| session_in(&self.core, terminal))
+            .collect();
+        self.ask("terminal.park", json!({"terminals": terminals}))?;
+        leftovers::end(&sessions);
+        Ok(())
     }
 
     fn label(&self, terminal: &str, labels: BTreeMap<&'static str, String>) -> Result<(), String> {
@@ -380,9 +386,13 @@ impl Host for OnCore {
     }
 
     fn end(&self, terminal: &str) {
+        let session = session_in(&self.core, terminal);
         let terminal = json!({"terminal": terminal});
         // It may wait, or be over.
         let _ = self.core.call("terminal.kill", terminal.clone());
+        if let Some(session) = session {
+            leftovers::end(&[session]);
+        }
         if let Err(error) = self.core.call("terminal.rm", terminal) {
             tracing::warn!(%error, "a terminal of this import is left");
         }
