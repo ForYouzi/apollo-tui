@@ -548,8 +548,15 @@ impl App {
             state::Mode::Navigate
         };
 
+        // A command seldom reads a screen. It loads them when it does, as this takes most of the
+        // time that a command needs.
         #[cfg(not(test))]
-        let agent_manifest_summaries = crate::detect::manifest::reload_manifests();
+        let agent_manifest_summaries = if crate::engine::role() == Some(crate::engine::Role::Command)
+        {
+            Vec::new()
+        } else {
+            crate::detect::manifest::reload_manifests()
+        };
         // Nextest runs each unit test in a fresh process. Manifest-sensitive tests reload
         // explicitly; unrelated App tests should not recompile every bundled regex.
         #[cfg(test)]
