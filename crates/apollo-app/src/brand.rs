@@ -185,6 +185,19 @@ pub fn pinned_install_command(windows: bool) -> String {
 /// install it.
 pub const INSTALL_COMMAND: &str = install_command!();
 
+/// For an Intel Mac, instead of an installer. `install.sh` says the same there.
+pub const LAST_FOR_INTEL_MACS: &str =
+    "Apollo 0.5.8 is the last version for Intel Macs; there is no newer build for them.";
+
+/// How to get a newer Apollo on a computer like this one.
+pub const fn update_advice(os: &str, arch: &str) -> &'static str {
+    if str_eq(os, "macos") && str_eq(arch, "x86_64") {
+        LAST_FOR_INTEL_MACS
+    } else {
+        INSTALL_COMMAND
+    }
+}
+
 /// Shown when apollo needs a server but no `apollo-server` sits next to it.
 pub const NO_SERVER: &str = concat!(
     "apollo-server was not found next to apollo; reinstall Apollo with: ",
@@ -253,14 +266,15 @@ fn refusal(args: &[String], on_core: bool) -> Option<&'static str> {
     }
 }
 
-/// apollo never updates itself; `update` and `channel set` print the installer.
+/// apollo never updates itself; `update` and `channel set` print the installer,
+/// or that this computer gets no newer version.
 pub fn update_notice(args: &[String]) -> Option<&'static str> {
     match (
         args.first().map(String::as_str),
         args.get(1).map(String::as_str),
     ) {
         (Some("update"), _) | (Some("channel"), Some("set")) => {
-            Some(INSTALL_COMMAND)
+            Some(update_advice(std::env::consts::OS, std::env::consts::ARCH))
         }
         _ => None,
     }
@@ -526,4 +540,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_intel_mac_hears_that_there_is_no_newer_version() {
+        assert_eq!(super::update_advice("macos", "x86_64"), super::LAST_FOR_INTEL_MACS);
+        for (os, arch) in [("macos", "aarch64"), ("linux", "x86_64"), ("windows", "x86_64")] {
+            assert_eq!(super::update_advice(os, arch), super::INSTALL_COMMAND, "{os} {arch}");
+        }
+        // The installer runs without Apollo, so it has the sentence of its own.
+        let installer = include_str!("../../../install.sh").replace("{last}", "0.5.8");
+        assert!(installer.contains(super::LAST_FOR_INTEL_MACS));
+    }
 }

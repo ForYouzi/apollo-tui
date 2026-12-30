@@ -12,7 +12,7 @@ permissions:
 env:
   RUST_TOOLCHAIN_VERSION: 1.96.1
   # The apollo-core that the tests run on, until it has a release with everything they need.
-  APOLLO_CORE_COMMIT: 6e4003e5a63d7b7130eda68f2925f2e9c2edfb55
+  APOLLO_CORE_COMMIT: f3e376a1418516b9f615ddb4a634d053b9238886
   # Keep file/line backtraces without generating type and variable debug information.
   CARGO_PROFILE_DEV_DEBUG: "1"
   CARGO_PROFILE_TEST_DEBUG: "1"
@@ -74,7 +74,6 @@ jobs:
         run: bash scripts/test-publish-wiki.sh
 
   # Linting needs no Apple tools, so it does not use a scarce macOS runner.
-  # The tests run on Apple silicon; this also covers the Intel release target.
   macos-lint:
     concurrency:
       group: ci-macos-lint-${{ github.event.pull_request.number || github.ref }}
@@ -93,7 +92,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           components: clippy
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - name: Install Zig
         uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
@@ -105,10 +104,12 @@ jobs:
         with:
           cache-bin: false
           key: macos-lint
+          # GitHub moves "latest" to a new system without a word to the cache.
+          env-vars: ImageOS
           save-if: ${{ env.SAVE_CACHES }}
 
       - name: Lint macOS code
-        run: cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin --target x86_64-apple-darwin -- -D warnings
+        run: cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin -- -D warnings
 
   check:
     concurrency:
@@ -121,9 +122,9 @@ jobs:
         include:
           - os: ubuntu-latest
             kind: unix
-          - os: macos-15
+          - os: macos-latest
             kind: unix
-          - os: windows-2022
+          - os: windows-latest
             kind: windows
     runs-on: ${{ matrix.os }}
     # macOS builds and Windows checks + smoke + cache uploads need more than 20 minutes.
@@ -264,6 +265,8 @@ jobs:
         with:
           cache-bin: false
           key: ${{ matrix.os }}
+          # GitHub moves "latest" to a new system without a word to the cache.
+          env-vars: ImageOS
           save-if: ${{ env.SAVE_CACHES }}
 
       # Cargo still rebuilds workspace targets; only rustc's validated query state is retained.
@@ -281,7 +284,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apollo-core
-          key: apollo-core-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APOLLO_CORE_COMMIT }}
+          key: apollo-core-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.APOLLO_CORE_COMMIT }}
 
       - name: Build apollo-core
         if: steps.core.outputs.cache-hit != 'true'
@@ -293,7 +296,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apollo-core
-          key: apollo-core-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APOLLO_CORE_COMMIT }}
+          key: apollo-core-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.APOLLO_CORE_COMMIT }}
 
       - name: Use apollo-core in the tests
         shell: bash
@@ -457,7 +460,7 @@ jobs:
       group: ci-windows-installer-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: false
     name: windows installer
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 45
     env:
       APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
@@ -496,6 +499,8 @@ jobs:
         with:
           cache-bin: false
           key: windows-installer
+          # GitHub moves "latest" to a new system without a word to the cache.
+          env-vars: ImageOS
           save-if: ${{ env.SAVE_CACHES }}
 
       - name: Build both programs

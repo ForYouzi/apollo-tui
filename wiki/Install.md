@@ -10,13 +10,15 @@ Apollo keeps its config, sockets and sessions in `~/.config/apollo` and its stat
 
 ## One-line install
 
-On macOS or Linux, run:
+On a Mac with Apple silicon or on Linux, run:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
 ```
 
-It requires Python 3.7 or newer and curl. Linux also needs glibc 2.28 or newer, as in Ubuntu 20.04, Debian 10 and RHEL 8; releases before 0.5.7 need glibc 2.39. The installer checks this before it downloads. It selects the latest published release, verifies the checksum for this OS and architecture before extraction, installs both binaries under `~/.local/opt/apollo-<version>-<build>`, and links `apollo` and `apollo-server` into `~/.local/bin`. A link is replaced only when it already points into an Apollo install; any other file there is left alone and reported. If `~/.local/bin` is not on `PATH`, the installer prints the line to add to your shell profile.
+It requires Python 3.7 or newer and curl. A Mac needs macOS 11 or newer. Linux also needs glibc 2.28 or newer, as in Ubuntu 20.04, Debian 10 and RHEL 8; releases before 0.5.7 need glibc 2.39. The installer checks the glibc before it downloads. It selects the latest published release, verifies the checksum for this OS and architecture before extraction, installs both binaries under `~/.local/opt/apollo-<version>-<build>`, and links `apollo` and `apollo-server` into `~/.local/bin`. A link is replaced only when it already points into an Apollo install; any other file there is left alone and reported. If `~/.local/bin` is not on `PATH`, the installer prints the line to add to your shell profile.
+
+Version 0.5.8 is the last one for Intel Macs. On an Intel Mac, the installer says so and changes nothing. It still installs 0.5.8 there with `--version 0.5.8`.
 
 Pass options after `-s --`, for example `curl -fsSL … | sh -s -- --version 0.2.0`:
 
@@ -59,7 +61,7 @@ Agent hooks run the `apollo` command to report to Apollo. After any upgrade, `ap
 Download `SHA256SUMS` and one zip from the same [GitHub release](https://github.com/ForYouzi/apollo-tui/releases):
 
 - `apollo-<version>-macos-aarch64.zip` for Apple silicon
-- `apollo-<version>-macos-x86_64.zip` for Intel Macs
+- `apollo-<version>-macos-x86_64.zip` for Intel Macs, up to 0.5.8
 - `apollo-<version>-linux-x86_64.zip` for x86_64 Linux
 - `apollo-<version>-linux-aarch64.zip` for arm64 Linux
 - `apollo-<version>-windows-x86_64.zip` for x64 Windows, from 0.5.0
@@ -93,7 +95,7 @@ Expand-Archive .\apollo-0.5.0-windows-x86_64.zip -DestinationPath apollo-0.5.0
 .\apollo-0.5.0\apollo-server.exe --version
 ```
 
-The zip contains exactly two top-level executables. Expect `apollo 0.2.0 (<commit>)` and `apollo-server 0.2.0 (<commit>)` with the same commit. Put the verified directory on `PATH`; keep the files together and do not mix builds. Neither program updates itself. `apollo update` prints the one-line installer without running it. The legacy `apollo channel set stable` and `apollo channel set preview` commands print the same installer and do not change the config or restart the server. Keep the old directory for rollback.
+The zip contains exactly two top-level executables. Expect `apollo 0.2.0 (<commit>)` and `apollo-server 0.2.0 (<commit>)` with the same commit. Put the verified directory on `PATH`; keep the files together and do not mix builds. Neither program updates itself. `apollo update` prints the one-line installer without running it. On an Intel Mac, 0.5.8 prints it too, and the installer then says that there is no newer version. The legacy `apollo channel set stable` and `apollo channel set preview` commands print the same installer and do not change the config or restart the server. Keep the old directory for rollback.
 
 ## Start a separate session
 
