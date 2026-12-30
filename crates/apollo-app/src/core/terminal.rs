@@ -455,7 +455,7 @@ impl CoreTerminal {
         });
         match self.part() {
             Part::Use => {
-                params["confirm_input"] = json!(true);
+                params["input_id"] = json!(self.typing.id());
                 params["display"] = view.display();
                 params["resumed"] = json!(passive);
                 lock(&self.grid).leads = !passive;

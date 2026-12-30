@@ -100,8 +100,8 @@ fn start(core: &Core) -> std::io::Result<()> {
 #[derive(Debug, PartialEq)]
 enum Holder {
     Helper,
-    /// The helper of another version of Apollo, or one that died and that core doesn't start again,
-    /// by its address.
+    /// The helper of another version of Apollo, or a terminal where none runs any more, by its
+    /// address.
     OldHelper(String),
     /// A program of somebody else, which is never ended.
     SomebodyElse,
@@ -120,7 +120,12 @@ fn who_is(record: &serde_json::Value) -> Holder {
     let labels = &record["labels"];
     match record["address"].as_str() {
         Some(address) if labels[HELPER_LABEL] == "1" => {
-            let runs = record["pid"].is_u64();
+            // Core starts a shell in place of a helper that died twice in a short time.
+            let front = &record["foreground"];
+            let argv = front["argv"].as_array();
+            let is_shell = front["pid"] == record["pid"]
+                && argv.is_some_and(|argv| !argv.iter().any(|word| word == COMMAND));
+            let runs = record["pid"].is_u64() && !is_shell;
             if runs && labels[VERSION_LABEL] == APOLLO_VERSION {
                 Holder::Helper
             } else {
@@ -152,6 +157,17 @@ mod tests {
         let mut dead = helper;
         dead["pid"] = json!(null);
         assert_eq!(who_is(&dead), Holder::OldHelper("t3".into()));
+        for (front, argv, holder) in [
+            (7, json!(["/bin/sh"]), Holder::OldHelper("t3".into())),
+            (7, json!(["/bin/apollo", COMMAND]), Holder::Helper),
+            // A program that the helper started.
+            (8, json!(["/bin/sh"]), Holder::Helper),
+            (7, json!(null), Holder::Helper),
+        ] {
+            let mut helper = record(json!({HELPER_LABEL: "1", VERSION_LABEL: APOLLO_VERSION}));
+            helper["foreground"] = json!({"pid": front, "argv": argv});
+            assert_eq!(who_is(&helper), holder, "{helper}");
+        }
         let old = record(json!({HELPER_LABEL: "1", VERSION_LABEL: "0.0.1"}));
         assert_eq!(who_is(&old), Holder::OldHelper("t3".into()));
         for labels in [json!({}), json!(null), json!({VERSION_LABEL: "0.0.1"})] {

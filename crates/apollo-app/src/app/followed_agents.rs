@@ -8,7 +8,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use super::actions::PaneStateUpdate;
-use super::{App, AppState};
+use super::{background_agents, App, AppState};
 use crate::core::Core;
 use crate::detect::{parse_agent_label, Agent as Kind, AgentState};
 use crate::detect::processes::{Processes, Sight};
@@ -216,6 +216,9 @@ impl App {
             self.tell_seen(&id);
         }
         self.follow_program(&id, kind);
+        if kind == "finished" {
+            self.note_failed_start(terminal, data);
+        }
     }
 
     /// Core, and the process that is in front in a terminal.
@@ -375,6 +378,7 @@ impl App {
             ))
         };
         let quiet_before = quiet(&self.state);
+        let mut steps = vec![background_agents::look(&self.state, id)];
         {
             let (Some(on), Some(terminal)) = (&self.on_core, self.state.terminals.get(id)) else {
                 return;
@@ -402,9 +406,12 @@ impl App {
                     }
                     update
                 }));
+                steps.push(background_agents::look(&self.state, id));
             }
             updates.extend(self.state.follow_agent(pane_id, &facts));
         }
+        steps.push(background_agents::look(&self.state, id));
+        self.note_background_agent(id, &steps);
         self.follow_seen(id, false);
         let finished = |update: &PaneStateUpdate| update.state == AgentState::Idle && !update.seen;
         if updates.iter().any(finished) && self.is_looked_at(id) {
