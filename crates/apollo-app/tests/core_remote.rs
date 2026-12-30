@@ -238,7 +238,7 @@ impl World {
     /// A window of `box` alone, in the session that the test looks at.
     fn remote_window(&self, args: &[&str]) -> Window {
         let session = ["--remote", "box", "--session", &self.session];
-        self.window(&[&session, args].concat())
+        self.window(&[&session[..], args].concat())
     }
 
     fn window(&self, args: &[&str]) -> Window {
