@@ -379,8 +379,9 @@ fn every_agent_has_rules_unless_its_hook_tells_the_state() {
 
 #[test]
 fn manifest_validation_rejects_unknown_fields_empty_rules_invalid_regions_and_regexes() {
-    assert!(parse_manifest(
-        r#"
+    assert!(
+        parse_manifest(
+            r#"
 id = "codex"
 
 [[rules]]
@@ -388,20 +389,24 @@ id = "typo"
 state = "working"
 contain = ["Working"]
 "#
-    )
-    .is_err());
-    assert!(parse_manifest(
-        r#"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_manifest(
+            r#"
 id = "codex"
 
 [[rules]]
 id = "empty"
 state = "working"
 "#
-    )
-    .is_err());
-    assert!(parse_manifest(
-        r#"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_manifest(
+            r#"
 id = "codex"
 
 [[rules]]
@@ -410,10 +415,12 @@ state = "working"
 region = "after_last_promt_marker"
 contains = ["Working"]
 "#
-    )
-    .is_err());
-    assert!(parse_manifest(
-        r#"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_manifest(
+            r#"
 id = "codex"
 
 [[rules]]
@@ -421,10 +428,12 @@ id = "bad_regex"
 state = "working"
 regex = ["["]
 "#
-    )
-    .is_err());
-    assert!(parse_manifest(
-        r#"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_manifest(
+            r#"
 id = "codex"
 
 [[rules]]
@@ -432,14 +441,16 @@ id = "bad_nested_regex"
 state = "working"
 any = [{ line_regex = ["["] }]
 "#
-    )
-    .is_err());
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn manifest_validation_keeps_skip_rules_neutral() {
-    assert!(parse_manifest(
-        r#"
+    assert!(
+        parse_manifest(
+            r#"
 id = "codex"
 
 [[rules]]
@@ -448,10 +459,12 @@ state = "idle"
 skip_state_update = true
 contains = ["menu"]
 "#
-    )
-    .is_err());
-    assert!(parse_manifest(
-        r#"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_manifest(
+            r#"
 id = "codex"
 
 [[rules]]
@@ -461,8 +474,9 @@ skip_state_update = true
 visible_blocker = true
 contains = ["menu"]
 "#
-    )
-    .is_err());
+        )
+        .is_err()
+    );
 }
 
 #[test]

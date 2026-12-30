@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use jsonc_parser::ast::Value as Node;
 use jsonc_parser::common::{Range, Ranged};
-use jsonc_parser::{parse_to_ast, CollectOptions, ParseOptions};
+use jsonc_parser::{CollectOptions, ParseOptions, parse_to_ast};
 use serde_json::Value;
 
 /// JSON without comments and without anything else that is only allowed elsewhere.
@@ -16,6 +16,9 @@ const STRICT: ParseOptions = ParseOptions {
     allow_single_quoted_strings: false,
     allow_hexadecimal_numbers: false,
     allow_unary_plus_numbers: false,
+    allow_bare_decimal_point_numbers: false,
+    allow_non_finite_numbers: false,
+    allow_extended_string_escapes: false,
 };
 
 /// Gives a JSON text another value. What is the same in both keeps its form, its place and its
@@ -54,7 +57,7 @@ impl<'a> Form<'a> {
     fn of(text: &'a str, root: &Node<'_>) -> Self {
         let range = root.range();
         let first = match root {
-            Node::Object(object) => object.properties.first().map(|first| first.range.start),
+            Node::Object(object) => object.properties.first().map(|first| first.range().start),
             _ => None,
         };
         let gap = first.map(|first| &text[range.start + 1..first]);
@@ -86,8 +89,9 @@ impl<'a> Form<'a> {
         match (old, wanted) {
             (Node::Object(object), Value::Object(wanted)) => {
                 let first = object.properties.first();
-                let lines = first
-                    .is_some_and(|first| self.text[range.start..first.range.start].contains('\n'));
+                let lines = first.is_some_and(|first| {
+                    self.text[range.start..first.range().start].contains('\n')
+                });
                 let mut names = BTreeSet::new();
                 let mut parts = Vec::new();
                 for property in &object.properties {
@@ -101,12 +105,12 @@ impl<'a> Form<'a> {
                             let value = self.changed(&property.value, wanted, lines)?;
                             Some(format!(
                                 "{}{value}",
-                                &self.text[property.range.start..start]
+                                &self.text[property.range().start..start]
                             ))
                         }
                         None => None,
                     };
-                    parts.push((property.range, part));
+                    parts.push((property.range(), part));
                 }
                 let colon = first
                     .map(|first| &self.text[first.name.range().end..first.value.range().start]);
@@ -350,7 +354,10 @@ mod tests {
                 format!(",\"hooks\":{{\"SessionStart\":[{ENTRY}]}}"),
             ),
             (spread, format!(",{ENTRY}")),
-            ("{ \"alpha\" : 1@ }", format!(", \"hooks\" : {{\"SessionStart\":[{ENTRY}]}}")),
+            (
+                "{ \"alpha\" : 1@ }",
+                format!(", \"hooks\" : {{\"SessionStart\":[{ENTRY}]}}"),
+            ),
         ] {
             let was = before.replace('@', "");
             let installed = after(install, &was).unwrap();
@@ -358,7 +365,8 @@ mod tests {
             // Again, there is nothing to change.
             assert_eq!(after(install, &installed).unwrap(), installed);
             let removed = after(remove, &installed).unwrap();
-            let empty = [",\"hooks\":{}", ", \"hooks\" : {}"].map(|empty| before.replace('@', empty));
+            let empty =
+                [",\"hooks\":{}", ", \"hooks\" : {}"].map(|empty| before.replace('@', empty));
             assert!(removed == was || empty.contains(&removed), "{removed}");
         }
     }

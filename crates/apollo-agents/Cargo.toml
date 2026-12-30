@@ -2,8 +2,8 @@
 [package]
 name = "apollo-agents"
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.95"
+edition = "2024"
+rust-version = "1.101"
 description = "What Apollo TUI and the Apollo app know about coding agents"
 license = "Apache-2.0"
 publish = false
@@ -14,11 +14,11 @@ default = ["screen"]
 screen = ["dep:regex", "dep:toml"]
 
 [dependencies]
-jsonc-parser = { version = "0.33.1", default-features = false, features = ["cst", "serde_json"] }
-regex = { version = "1", optional = true }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-toml = { version = "0.8", optional = true }
+jsonc-parser = { version = "0.35.0", default-features = false, features = ["cst", "serde_json"] }
+regex = { version = "1.13.2", optional = true }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = { version = "1.2.3", optional = true }
 
 [dev-dependencies]
-toml = "0.8"
+toml = "1.2.3"

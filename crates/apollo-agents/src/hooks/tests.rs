@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::agents::{hook_path, settings_paths};
 use super::config_edit::*;
@@ -547,10 +547,12 @@ fn install_claude_writes_hook_and_updates_settings() {
         settings["hooks"]["SessionStart"][0]["matcher"],
         "^(startup|resume|clear|compact|fork)$"
     );
-    assert!(settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap()
-        .contains(" session"));
+    assert!(
+        settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains(" session")
+    );
     assert!(settings["hooks"].get("UserPromptSubmit").is_none());
     assert!(settings["hooks"].get("PreToolUse").is_none());
     assert!(settings["hooks"].get("PermissionRequest").is_none());
@@ -700,10 +702,12 @@ fn install_codex_writes_hook_and_updates_hooks_and_config() {
     assert_eq!(installed.hooks_path, codex_dir.join("hooks.json"));
     assert_eq!(installed.config_path, codex_dir.join("config.toml"));
     assert_eq!(hook_content, script(Agent::Codex, Os::HERE));
-    assert!(hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap()
-        .contains(" session"));
+    assert!(
+        hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains(" session")
+    );
     assert!(hooks["hooks"].get("UserPromptSubmit").is_none());
     assert!(hooks["hooks"].get("PreToolUse").is_none());
     assert!(hooks["hooks"].get("PermissionRequest").is_none());
@@ -993,11 +997,12 @@ fn install_copilot_writes_hook_and_updates_settings() {
     assert_eq!(settings["theme"], "dark");
     assert_eq!(settings["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
     assert_eq!(settings["hooks"]["PreToolUse"][0]["command"], "echo keep");
-    assert!(settings["hooks"]["SessionStart"][0]
-        [if cfg!(windows) { "powershell" } else { "bash" }]
-    .as_str()
-    .unwrap()
-    .contains(script_name(Agent::GithubCopilot, Os::HERE)));
+    assert!(
+        settings["hooks"]["SessionStart"][0][if cfg!(windows) { "powershell" } else { "bash" }]
+            .as_str()
+            .unwrap()
+            .contains(script_name(Agent::GithubCopilot, Os::HERE))
+    );
 
     remove_var("HOME");
     let _ = fs::remove_dir_all(base);
@@ -1218,13 +1223,17 @@ fn install_droid_writes_hook_to_settings() {
     assert_eq!(installed.settings_path, droid_dir.join("settings.json"));
     assert_eq!(hook_content, script(Agent::Droid, Os::HERE));
     assert_eq!(settings["theme"], "factory-dark");
-    assert!(settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap()
-        .contains(script_name(Agent::Droid, Os::HERE)));
-    assert!(settings["hooks"]["SessionStart"][0]
-        .get("matcher")
-        .is_none());
+    assert!(
+        settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains(script_name(Agent::Droid, Os::HERE))
+    );
+    assert!(
+        settings["hooks"]["SessionStart"][0]
+            .get("matcher")
+            .is_none()
+    );
     for (event, action) in events(Agent::Droid) {
         let command = settings["hooks"][event][0]["hooks"][0]["command"]
             .as_str()
@@ -1493,10 +1502,12 @@ fn opencode_reuses_json_registration_in_symlinked_config_directory() {
         serde_json::from_str::<Value>(&fs::read_to_string(jsonc_path).unwrap()).unwrap(),
         json!({"plugin":["another"]})
     );
-    assert!(run(Agent::OpenCode, remove)
-        .unwrap()
-        .updated_tui_configs
-        .is_empty());
+    assert!(
+        run(Agent::OpenCode, remove)
+            .unwrap()
+            .updated_tui_configs
+            .is_empty()
+    );
     assert_eq!(fs::read_link(&dir).unwrap(), dotfiles);
     assert!(!result.plugin_path.exists());
     assert!(!result.tui_plugin_path.exists());
@@ -1517,10 +1528,12 @@ fn opencode_install_defers_v2_registration_while_migration_pending() {
 
     assert!(installed.cli_config_path.is_none());
     assert!(!opencode_dir.join("cli.json").exists());
-    assert!(opencode_dir
-        .join("apollo-opencode")
-        .join("tui.js")
-        .is_file());
+    assert!(
+        opencode_dir
+            .join("apollo-opencode")
+            .join("tui.js")
+            .is_file()
+    );
 
     remove_var("HOME");
     let _ = fs::remove_dir_all(base);
@@ -1575,10 +1588,12 @@ fn opencode_json_config_validation_precedes_asset_changes() {
     fs::write(&plugin, "previous integration").unwrap();
     let config = dir.join("tui.json");
     fs::write(&config, r#"{"plugin":{}}"#).unwrap();
-    assert!(run(Agent::OpenCode, install)
-        .unwrap_err()
-        .to_string()
-        .contains("plugin list"));
+    assert!(
+        run(Agent::OpenCode, install)
+            .unwrap_err()
+            .to_string()
+            .contains("plugin list")
+    );
     assert_eq!(fs::read_to_string(&plugin).unwrap(), "previous integration");
     assert!(!dir.join("tui.jsonc").exists());
     assert!(!dir.join("apollo-tui-session.js").exists());
@@ -1665,10 +1680,12 @@ fn install_opencode_invalid_tui_config_does_not_write_plugins() {
     let err = run(Agent::OpenCode, install).unwrap_err().to_string();
 
     assert!(err.contains("plugin list"));
-    assert!(!opencode_dir
-        .join("plugins")
-        .join("apollo-agent-state.js")
-        .exists());
+    assert!(
+        !opencode_dir
+            .join("plugins")
+            .join("apollo-agent-state.js")
+            .exists()
+    );
     assert!(!opencode_dir.join("apollo-tui-session.js").exists());
 
     remove_var("HOME");
@@ -1926,7 +1943,12 @@ fn hermes_block_sequences_preserve_indentation_comments_and_siblings() {
             "plugins: # selected\n# keep comment\n{padding}- other-plugin\nmodel: example\n"
         );
         let installed = update_hermes_enabled_plugin(&input, true);
-        assert_eq!(installed, format!("plugins: # selected\n{padding}- apollo-agent-state\n# keep comment\n{padding}- other-plugin\nmodel: example\n"));
+        assert_eq!(
+            installed,
+            format!(
+                "plugins: # selected\n{padding}- apollo-agent-state\n# keep comment\n{padding}- other-plugin\nmodel: example\n"
+            )
+        );
         assert_eq!(update_hermes_enabled_plugin(&installed, true), installed);
         assert_eq!(update_hermes_enabled_plugin(&installed, false), input);
     }
@@ -1958,7 +1980,10 @@ fn hermes_sequence_membership_is_scoped_to_direct_enabled_items() {
 fn install_hermes_does_not_treat_disabled_as_a_flat_plugin_list() {
     let input = "plugins:\n    disabled:\n    - apollo-agent-state\nmodel: example\n";
     let installed = update_hermes_enabled_plugin(input, true);
-    assert_eq!(installed, "plugins:\n    enabled:\n      - apollo-agent-state\n    disabled:\n    - apollo-agent-state\nmodel: example\n");
+    assert_eq!(
+        installed,
+        "plugins:\n    enabled:\n      - apollo-agent-state\n    disabled:\n    - apollo-agent-state\nmodel: example\n"
+    );
     assert_eq!(update_hermes_enabled_plugin(&installed, true), installed);
     let uninstalled = update_hermes_enabled_plugin(&installed, false);
     assert_eq!(
@@ -1974,13 +1999,25 @@ fn install_hermes_does_not_treat_disabled_as_a_flat_plugin_list() {
 #[test]
 fn uninstall_hermes_keeps_empty_sequences_and_removes_duplicate_direct_items() {
     for (input, expected) in [
-        ("plugins:\n  enabled: # keep\n  - 'apollo-agent-state'\n  - apollo-agent-state # duplicate\n  disabled: []\n", "plugins:\n  enabled: [] # keep\n  disabled: []\n"),
-        ("plugins: # keep\n- apollo-agent-state\n", "plugins: [] # keep\n"),
-        ("plugins:\n    enabled: [apollo-agent-state, apollo-agent-state] # keep\n", "plugins:\n    enabled: [] # keep\n"),
+        (
+            "plugins:\n  enabled: # keep\n  - 'apollo-agent-state'\n  - apollo-agent-state # duplicate\n  disabled: []\n",
+            "plugins:\n  enabled: [] # keep\n  disabled: []\n",
+        ),
+        (
+            "plugins: # keep\n- apollo-agent-state\n",
+            "plugins: [] # keep\n",
+        ),
+        (
+            "plugins:\n    enabled: [apollo-agent-state, apollo-agent-state] # keep\n",
+            "plugins:\n    enabled: [] # keep\n",
+        ),
     ] {
         let uninstalled = update_hermes_enabled_plugin(input, false);
         assert_eq!(uninstalled, expected);
-        assert_eq!(update_hermes_enabled_plugin(&uninstalled, false), uninstalled);
+        assert_eq!(
+            update_hermes_enabled_plugin(&uninstalled, false),
+            uninstalled
+        );
     }
 }
 
@@ -2125,8 +2162,14 @@ fn hermes_does_not_match_scalar_prefixes_or_nested_continuations() {
 #[test]
 fn hermes_flow_sequence_edits_keep_following_comments() {
     for (input, expected) in [
-        ("plugins: [other] # selected\n# keep following comment\nmodel: example\n", "plugins: # selected\n  - apollo-agent-state\n  - other\n# keep following comment\nmodel: example\n"),
-        ("plugins:\n    enabled: [other] # selected\n    # keep following comment\n    disabled: []\n", "plugins:\n    enabled: # selected\n      - apollo-agent-state\n      - other\n    # keep following comment\n    disabled: []\n"),
+        (
+            "plugins: [other] # selected\n# keep following comment\nmodel: example\n",
+            "plugins: # selected\n  - apollo-agent-state\n  - other\n# keep following comment\nmodel: example\n",
+        ),
+        (
+            "plugins:\n    enabled: [other] # selected\n    # keep following comment\n    disabled: []\n",
+            "plugins:\n    enabled: # selected\n      - apollo-agent-state\n      - other\n    # keep following comment\n    disabled: []\n",
+        ),
     ] {
         assert_eq!(update_hermes_enabled_plugin(input, true), expected);
         assert_eq!(update_hermes_enabled_plugin(expected, true), expected);
@@ -2144,7 +2187,10 @@ fn hermes_install_and_uninstall_are_idempotent_with_indentless_config() {
 
     let installed = run(Agent::Hermes, install).unwrap();
     let first = fs::read_to_string(&config_path).unwrap();
-    assert_eq!(first, "plugins:\n  enabled:\n  - apollo-agent-state\n  - example-plugin\n  disabled:\n  - other-plugin\n");
+    assert_eq!(
+        first,
+        "plugins:\n  enabled:\n  - apollo-agent-state\n  - example-plugin\n  disabled:\n  - other-plugin\n"
+    );
     assert!(installed.plugin_dir.join("__init__.py").is_file());
     run(Agent::Hermes, install).unwrap();
     assert_eq!(fs::read_to_string(&config_path).unwrap(), first);
@@ -2639,10 +2685,12 @@ fn install_and_uninstall_letta_preserve_unrelated_settings_and_hooks() {
     assert!(entries[1].get("matcher").is_none());
     assert_eq!(entries[1]["hooks"][0]["timeout"], 10_000);
     assert_eq!(entries[1]["hooks"][0]["quiet"], true);
-    assert!(entries[1]["hooks"][0]["command"]
-        .as_str()
-        .unwrap()
-        .ends_with("session"));
+    assert!(
+        entries[1]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("session")
+    );
     assert_eq!(settings["theme"], "dark");
 
     run(Agent::Letta, install).unwrap();
@@ -2697,10 +2745,12 @@ fn install_letta_does_not_publish_hook_when_settings_are_invalid() {
     set_var("HOME", &home);
 
     assert!(run(Agent::Letta, install).is_err());
-    assert!(!letta_dir
-        .join("hooks")
-        .join(script_name(Agent::Letta, Os::HERE))
-        .exists());
+    assert!(
+        !letta_dir
+            .join("hooks")
+            .join(script_name(Agent::Letta, Os::HERE))
+            .exists()
+    );
 
     if let Some(home) = previous_home {
         set_var("HOME", home);
@@ -2796,9 +2846,11 @@ fn uninstall_cursor_removes_apollo_hooks_and_preserves_others() {
     let result = run(Agent::Cursor, remove).unwrap();
     assert!(result.removed_hook_file);
     assert!(result.updated_hooks);
-    assert!(!cursor_dir
-        .join(script_name(Agent::Cursor, Os::HERE))
-        .is_file());
+    assert!(
+        !cursor_dir
+            .join(script_name(Agent::Cursor, Os::HERE))
+            .is_file()
+    );
 
     let hooks_file: Value =
         serde_json::from_str(&fs::read_to_string(cursor_dir.join("hooks.json")).unwrap()).unwrap();
@@ -3017,11 +3069,13 @@ fn uninstall_mastracode_removes_apollo_hooks_and_preserves_others() {
     let result = run(Agent::Mastracode, remove).unwrap();
     assert!(result.removed_hook_file);
     assert!(result.updated_hooks);
-    assert!(!base
-        .join(".mastracode")
-        .join("hooks")
-        .join(script_name(Agent::Mastracode, Os::HERE))
-        .is_file());
+    assert!(
+        !base
+            .join(".mastracode")
+            .join("hooks")
+            .join(script_name(Agent::Mastracode, Os::HERE))
+            .is_file()
+    );
 
     let hooks_file: Value =
         serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();

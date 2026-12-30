@@ -12,7 +12,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent::{basename, lookup_name, Agent, Os};
+use crate::agent::{Agent, Os, basename, lookup_name};
 use crate::processes::{Owner, Processes};
 
 /// `<agent>/<id>`, from the hook.
@@ -250,7 +250,7 @@ fn known(agent: Agent) -> Option<(Options, &'static [&'static str])> {
             (only(&["--conversation"]), &["--conversation", PLACE])
         }
         Agent::Gemini | Agent::Cline | Agent::Kiro | Agent::Amp | Agent::Maki | Agent::Muse => {
-            return None
+            return None;
         }
     })
 }

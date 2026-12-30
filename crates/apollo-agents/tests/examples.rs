@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use apollo_agents::names::{Names, Running};
 use apollo_agents::processes::{Processes, Sight};
-use apollo_agents::{hooks, Agent, Elsewhere, Os};
-use serde_json::{json, Value};
+use apollo_agents::{Agent, Elsewhere, Os, hooks};
+use serde_json::{Value, json};
 
 fn read(file: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()

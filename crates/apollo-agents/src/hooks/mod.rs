@@ -19,7 +19,7 @@ mod scripts;
 mod version;
 
 pub use folders::VARIABLES;
-pub use version::{needed_version, NeededVersion};
+pub use version::{NeededVersion, needed_version};
 
 /// The computer that the agent runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]

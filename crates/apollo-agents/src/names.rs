@@ -156,10 +156,10 @@ impl Names {
     /// it for later.
     pub fn give(&mut self, name: &str, agent: Running<'_>, starting_until_ms: Option<u64>) {
         let Some(kind) = agent.kind else { return };
-        if let Some(live) = self.live.remove(name) {
-            if live.terminal != agent.terminal {
-                self.sleep(name, live);
-            }
+        if let Some(live) = self.live.remove(name)
+            && live.terminal != agent.terminal
+        {
+            self.sleep(name, live);
         }
         self.forget(agent.terminal);
         self.cleared.remove(agent.terminal);
@@ -229,10 +229,8 @@ impl Names {
                     if agent.session.is_some() {
                         live.session = agent.session.map(str::to_owned);
                     }
-                } else if !starts {
-                    if let Some(live) = self.live.remove(&name) {
-                        self.sleep(&name, live);
-                    }
+                } else if !starts && let Some(live) = self.live.remove(&name) {
+                    self.sleep(&name, live);
                 }
                 continue;
             }

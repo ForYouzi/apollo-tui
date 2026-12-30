@@ -1,13 +1,13 @@
 //! Where the hook of each agent is, and how the agent is told to run it.
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::command::{encoded_hook_command, hook_command, plain_shell_command};
 use super::config_edit::*;
 use super::draft::Draft;
 use super::json_text::{json_file, rewrite_json};
-use super::scripts::{plugin, script, script_name, version, version_in, Plugin, HERMES_MANIFEST};
-use super::{name, opencode, Files, Hook, HookState, Machine, Plan};
+use super::scripts::{HERMES_MANIFEST, Plugin, plugin, script, script_name, version, version_in};
+use super::{Files, Hook, HookState, Machine, Plan, name, opencode};
 use crate::agent::{Agent, Os};
 
 /// An event of an agent, and what its hook is told about it.

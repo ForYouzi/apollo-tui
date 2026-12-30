@@ -1,6 +1,6 @@
 //! Which agent a job in a terminal is, from its processes.
 
-use crate::agent::{basename, lookup_name, Agent};
+use crate::agent::{Agent, basename, lookup_name};
 
 /// What only a client can look up about the machine that the processes run on.
 pub trait System {
@@ -75,10 +75,10 @@ pub fn identify_agent_process_in_job(
         .find(|process| process.pid == job.process_group_id)
     {
         let candidate = normalized_process_name(system, process);
-        if let Some(agent) = Agent::parse(&candidate) {
-            if agent != Agent::Letta || is_interactive_letta_process(system, process) {
-                return Some((agent, candidate, process.pid));
-            }
+        if let Some(agent) = Agent::parse(&candidate)
+            && (agent != Agent::Letta || is_interactive_letta_process(system, process))
+        {
+            return Some((agent, candidate, process.pid));
         }
     }
 
@@ -107,12 +107,11 @@ fn normalized_process_name(system: &dyn System, process: &ForegroundProcess) -> 
     let effective = process.argv0.as_deref().unwrap_or(&process.name);
     let lower_effective = effective.to_lowercase();
 
-    if is_generic_runtime_or_shell(&lower_effective) {
-        if let Some(wrapped_agent) =
+    if is_generic_runtime_or_shell(&lower_effective)
+        && let Some(wrapped_agent) =
             wrapped_agent_name_from_runtime_argv(system, &lower_effective, process.argv.as_deref())
-        {
-            return wrapped_agent;
-        }
+    {
+        return wrapped_agent;
     }
 
     if Agent::parse(effective).is_some() {
@@ -121,17 +120,15 @@ fn normalized_process_name(system: &dyn System, process: &ForegroundProcess) -> 
 
     if let Some(runtime) = process.argv.as_deref().and_then(|argv| argv.first()) {
         let runtime_name = lookup_name(basename(runtime));
-        if matches!(runtime_name.as_str(), "node" | "bun") {
-            if let Some(wrapped_agent) =
+        if matches!(runtime_name.as_str(), "node" | "bun")
+            && let Some(wrapped_agent) =
                 wrapped_agent_name_from_runtime_argv(system, runtime, process.argv.as_deref())
-            {
-                if matches!(
-                    Agent::parse(&wrapped_agent),
-                    Some(Agent::Qwen | Agent::Cline | Agent::Letta)
-                ) {
-                    return wrapped_agent;
-                }
-            }
+            && matches!(
+                Agent::parse(&wrapped_agent),
+                Some(Agent::Qwen | Agent::Cline | Agent::Letta)
+            )
+        {
+            return wrapped_agent;
         }
     }
 
@@ -280,7 +277,7 @@ fn windows_cmd_arg_agent_name(system: &dyn System, argv: &[String]) -> Option<St
             "/c" | "/k" => {
                 return args
                     .next()
-                    .and_then(|command| command_text_agent_name(system, command))
+                    .and_then(|command| command_text_agent_name(system, command));
             }
             "/d" | "/s" | "/q" | "/a" | "/u" | "/e:on" | "/e:off" | "/f:on" | "/f:off"
             | "/v:on" | "/v:off" => continue,

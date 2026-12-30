@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::Agent;
-use crate::jobs::{agent_in_job, ForegroundJob, ForegroundProcess, System};
+use crate::jobs::{ForegroundJob, ForegroundProcess, System, agent_in_job};
 
 /// The process that is the agent. A later one can get the same number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
