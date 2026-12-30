@@ -19,7 +19,7 @@ use crate::shared::conversation::{self, Candidate, Held};
 use crate::terminal::TerminalId;
 
 const NO_FOLDER: &str =
-    "Saved directory is unavailable. Restore the directory and restart this session.";
+    "Saved directory is unavailable. The pane comes back when the directory is there again.";
 /// How long core may take to start one program.
 const START: Duration = Duration::from_secs(40);
 /// How long to try again when core is busy, or another process brings the terminal back.

@@ -51,7 +51,7 @@ const TERMINAL_SESSION_CONTROL_USAGE: &str =
 pub(crate) const AGENT_HELP_FOOTER: &str = concat!(
     "Are you an AI? Use these resources ONLY IF your task specifically asks you to:\n",
     "  Control Apollo panes, agents, or workspaces:\n",
-    "    SKIP if a Apollo skill is already in your context. Otherwise run: apollo --skill\n",
+    "    SKIP if an Apollo skill is already in your context. Otherwise run: apollo --skill\n",
     "  Help a human understand or set up Apollo, or debug a problem with it:\n",
     "    read the source and docs: https://github.com/ForYouzi/apollo-tui",
 );

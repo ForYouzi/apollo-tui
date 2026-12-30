@@ -339,7 +339,7 @@ impl Running {
 /// that core has in it. Core refuses while the session runs.
 pub(crate) fn delete(name: &str) -> Result<(), CoreError> {
     let Some(found) = look_up(Some(name))? else {
-        return Ok(());
+        return Err(CoreError::new("not_found", format!("there is no session {name}")));
     };
     if found.state == State::Unknown {
         return Err(unsure(&found));

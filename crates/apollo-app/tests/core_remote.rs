@@ -477,20 +477,34 @@ fn the_list_of_machines_is_that_of_core() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["machines"][0].clone()
     };
     assert_eq!(of_core()["name"], "office");
-    world.says(&["machine", "rename", &id, "--label", "Build Box"]);
+    world.says(&["machine", "rename", &id, "--label", "lab"]);
+    assert_eq!(of_core()["name"], "lab");
+    world.says(&["machine", "rename", "lab", "--label", "Build Box"]);
     assert_eq!(machine(&world)["label"], "build-box");
     assert_eq!(of_core()["name"], "build-box");
 
-    world.says(&["machine", "disable", &id]);
-    assert_eq!(machine(&world)["enabled"], false);
-    assert_eq!(of_core()["paused"], true);
+    for one in [&id, "build-box"] {
+        world.says(&["machine", "disable", one]);
+        assert_eq!(machine(&world)["enabled"], false);
+        assert_eq!(of_core()["paused"], true);
+        world.says(&["machine", "enable", one]);
+        assert_eq!(machine(&world)["enabled"], true);
+    }
+    world.says(&["machine", "disable", "build-box"]);
     let refused = world.fails(&["--machine", "build-box", "workspace", "list"]);
     assert!(refused.contains("disabled"), "{refused}");
     world.says(&["machine", "enable", &id]);
     world.says(&["--machine", "build-box", "workspace", "list"]);
 
-    world.says(&["machine", "remove", &id]);
+    for wrong in ["update", "remove", "enable", "disable"] {
+        let refused = world.fails(&["machine", wrong, "office"]);
+        assert!(refused.contains("unknown machine 'office'"), "{refused}");
+    }
+    world.says(&["machine", "remove", "build-box"]);
     assert_eq!(world.json(&["machine", "list", "--json"]), json!([]));
+    assert_eq!(of_core(), Value::Null);
+    world.add_machine();
+    world.says(&["machine", "remove", &world.machine_id()]);
     assert_eq!(of_core(), Value::Null);
 }
 
@@ -514,10 +528,11 @@ fn core_is_updated_here_and_on_the_other_machine() {
             .unwrap();
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["pid"].clone()
     };
-    let before = core(&world);
-    let id = world.json(&["machine", "list", "--json"])[0]["id"].clone();
-    world.says(&["machine", "update", id.as_str().unwrap()]);
-    assert_ne!(core(&world), before, "its core was started again");
+    for one in ["office", &world.machine_id()] {
+        let before = core(&world);
+        world.says(&["machine", "update", one]);
+        assert_ne!(core(&world), before, "its core was started again");
+    }
     assert_eq!(
         world.panes("there")[0]["pid"],
         pane,
@@ -916,12 +931,15 @@ fn a_window_shows_a_machine_and_comes_back_after_a_lost_connection() {
     let Some(world) = World::new("back") else {
         return;
     };
+    world.is_called_far_host();
     world.add_machine();
     let create = ["--machine", "office", "workspace", "create", "--label"];
     world.says(&[&create[..], &["faraway"]].concat());
     world.select_machine();
     let window = world.window(&[]);
     window.see("office");
+    // The pill at the tabs has the name of the machine that the panes run on.
+    window.see("far-host");
     window.see("faraway");
 
     // The list follows what others do.
@@ -1102,6 +1120,20 @@ impl World {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("endpoint-selection.json"), choice.to_string()).unwrap();
         }
+    }
+
+    /// Both computers are this one, so core there needs another name to tell them apart.
+    fn is_called_far_host(&self) {
+        let core = |args: &[&str]| {
+            let output = self.command("there", "apollo-core").args(args).output().unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        core(&["server", "start"]);
+        core(&["server", "stop"]);
+        let file = self.path("there/s/apollo-core").join(&self.session).join("core.json");
+        let mut known: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        known["name"] = json!("far-host");
+        std::fs::write(&file, known.to_string()).unwrap();
     }
 
     fn machine_id(&self) -> String {
