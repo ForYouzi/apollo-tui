@@ -5,11 +5,12 @@ Stdlib only. Run from anywhere with:
 
     python3 -I scripts/apollo-og-card.py
 
-Requires rsvg-convert (librsvg; `brew install librsvg`). Other renderers give
+Requires Rec Sans Mt.Baker and rsvg-convert (librsvg; `brew install librsvg`). Other renderers give
 different pixels, so there is no fallback: the committed PNG must be reproducible.
 """
 
 import base64
+import os
 import shutil
 import subprocess
 import sys
@@ -26,7 +27,9 @@ HEIGHT = 630
 BACKGROUND = "#141617"
 ACCENT = "#fabd2f"
 FOREGROUND = "#d5c4a1"
-FONT = "-apple-system, Helvetica, Arial, sans-serif"
+FAMILY = "Rec Sans Mt.Baker"
+# A name with a dot has to stand in quotes.
+FONT = f"'{FAMILY}'"
 TITLE = "Apollo TUI"
 TAGLINE = "A tmux-style terminal workspace for coding agents"
 
@@ -60,10 +63,26 @@ def find_rsvg_convert():
     return shutil.which("rsvg-convert")
 
 
+def has_font() -> bool:
+    """Whether Fontconfig finds both faces: a renderer takes another font without a word."""
+    fc_match = shutil.which("fc-match")
+    if not fc_match:
+        return False
+    return all(
+        subprocess.run(
+            [fc_match, "-f", "%{family}|%{style}", f"{FAMILY}:style={style}"],
+            capture_output=True, encoding="utf-8",
+        ).stdout == f"{FAMILY}|{style}"
+        for style in ("Regular", "Bold")
+    )
+
+
 def render_with_rsvg(rsvg: str, svg_path: Path, output: Path) -> None:
     subprocess.run(
         [rsvg, "-w", str(WIDTH), "-h", str(HEIGHT), "-o", str(output), str(svg_path)],
         check=True,
+        # Pango on macOS asks CoreText by default, which misses the upright faces.
+        env={**os.environ, "PANGOCAIRO_BACKEND": "fc"},
     )
 
 
@@ -76,6 +95,9 @@ def main() -> int:
         rsvg = find_rsvg_convert()
         if not rsvg:
             print("error: rsvg-convert not found; install librsvg (brew install librsvg)", file=sys.stderr)
+            return 1
+        if not has_font():
+            print(f"error: install {FAMILY} (Regular and Bold)", file=sys.stderr)
             return 1
         render_with_rsvg(rsvg, svg_path, OUTPUT)
     print(f"wrote {OUTPUT.relative_to(ROOT)} ({WIDTH}x{HEIGHT})")
