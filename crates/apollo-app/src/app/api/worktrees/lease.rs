@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::shared::lease::{give_back, Holder};
+use crate::shared::lease::{give_back, Holder, Owner};
 use crate::shared::sync::{Clock, Store};
 
 const LOOK_EVERY_MS: u64 = 100;
@@ -17,6 +17,7 @@ const KEEP_EVERY: Duration = Duration::from_secs(1);
 /// Dropping it gives the lease back.
 #[derive(Debug)]
 pub(crate) struct RepositoryLease {
+    owner: Owner,
     stop: Option<mpsc::Sender<()>>,
     keeper: Option<JoinHandle<()>>,
 }
@@ -69,6 +70,11 @@ impl RepositoryLease {
         });
         match keeper {
             Ok(keeper) => Ok(Self {
+                owner: Owner {
+                    lease: document,
+                    holder: me,
+                    process: crate::engine::mark(),
+                },
                 stop: Some(stop),
                 keeper: Some(keeper),
             }),
@@ -77,6 +83,13 @@ impl RepositoryLease {
                 Err(NotTaken::Failed(error.to_string()))
             }
         }
+    }
+}
+
+impl RepositoryLease {
+    /// Who has this lease, for what must not outlive the work.
+    pub(super) fn owner(&self) -> &Owner {
+        &self.owner
     }
 }
 

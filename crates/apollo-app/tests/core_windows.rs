@@ -571,7 +571,7 @@ fn a_program_of_somebody_else_with_the_name_of_the_helper_lives_on() {
 }
 
 #[test]
-fn a_closed_pane_leaves_no_program_in_the_background() {
+fn a_closed_pane_ends_its_program_and_leaves_the_background_alone() {
     let Some(world) = World::new("behind") else {
         return;
     };
@@ -579,8 +579,8 @@ fn a_closed_pane_leaves_no_program_in_the_background() {
         // SAFETY: signal 0 only asks whether the process is there.
         unsafe { libc::kill(pid, 0) == 0 }
     };
-    // Typed into a shell, as a person does. The last one makes a session of its own.
-    let script = "sleep 300 & echo $! >first; nohup sleep 300 >/dev/null 2>&1 & echo $! >second; \
+    // Typed into a shell, as a person does: the shell itself, and two that shall outlive it.
+    let script = "echo $$ >first; nohup sleep 300 >/dev/null 2>&1 & echo $! >second; \
         perl -e 'use POSIX; fork and exit; setsid; open F, \">third\"; print F $$; close F; sleep 300'";
     for how in ["pane", "tab", "workspace", "stop"] {
         let made = world.result(&["workspace", "create", "--cwd", world.root.to_str().unwrap()]);
@@ -611,12 +611,12 @@ fn a_closed_pane_leaves_no_program_in_the_background() {
             _ => world.run(&["server", "stop"]),
         };
         assert!(closed.status.success(), "{how}: {closed:?}");
-        wait_until(how, || !runs(pids[0]) && !runs(pids[1]));
-        assert!(
-            runs(pids[2]),
-            "{how}: a program with its own session goes on"
-        );
-        // SAFETY: the program that this test started.
-        unsafe { libc::kill(pids[2], libc::SIGKILL) };
+        wait_until(how, || !runs(pids[0]));
+        std::thread::sleep(Duration::from_millis(500));
+        for pid in &pids[1..] {
+            assert!(runs(*pid), "{how}: a program in the background goes on");
+            // SAFETY: a program that this test started.
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
     }
 }

@@ -1,6 +1,6 @@
 //! Changing the shared layout: lease, read, apply, change, capture, write.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,14 +8,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::apply::{apply, pane_of_terminal, Applied, Channels};
+use super::apply::{apply, pane_of_terminal, restore_view, view, Applied, Channels, Known, View};
 use super::capture::capture;
 use super::events::LayoutEvent;
-use super::layout::{Layout, Pending, DOCUMENT};
+use super::layout::{Extra, Layout, Pending, DOCUMENT};
 use super::names;
-use super::repair::{repair, LiveTerminal};
-use crate::app::state::AppState;
-use crate::core::leftovers::Session;
+use super::lease::Owner;
+use super::repair::{is_old, repair, LiveTerminal};
+use crate::app::state::{AppState, Mode, PaneFocusTarget};
 use crate::layout::PaneId;
 use crate::terminal::TerminalId;
 
@@ -94,10 +94,7 @@ pub(crate) trait Host {
     fn take_emits(&mut self) -> Vec<Emit>;
     /// The layout was written. Put the labels of terminals right here.
     fn written(&mut self, before: &Layout, after: &Layout);
-    /// What runs in a terminal, asked before it is killed.
-    fn session_in(&mut self, terminal: &TerminalId) -> Option<Session>;
-    /// Ends the terminal with everything in this session.
-    fn kill(&mut self, terminal: &TerminalId, session: Option<Session>);
+    fn kill(&mut self, terminal: &TerminalId);
     /// Those of the killed terminals that are gone now. The others stay in `closing` until
     /// `Shared::ended` or a repair, so that a process that dies leaves no program behind.
     fn gone(&mut self, killed: Vec<TerminalId>) -> Vec<TerminalId> {
@@ -151,6 +148,52 @@ impl From<SetError> for Trouble {
     }
 }
 
+/// What was in the state when a change began. A round that isn't written may have taken it away.
+struct Before {
+    panes: Known,
+    overlays: HashSet<PaneId>,
+    view: View,
+    selected: Option<String>,
+    previous_focus: Option<PaneFocusTarget>,
+    mode: Mode,
+}
+
+impl Before {
+    fn of(state: &AppState, overlays: HashSet<PaneId>) -> Self {
+        let selected = state.workspaces.get(state.selected);
+        Self {
+            panes: Known::of(state, &overlays),
+            overlays,
+            view: view(state),
+            selected: selected.map(|workspace| workspace.id.clone()),
+            previous_focus: state.previous_pane_focus.clone(),
+            mode: state.mode,
+        }
+    }
+
+    /// Goes back to where the person was, unless an overlay came or went: that isn't in the
+    /// layout, so no other round does it again.
+    fn restore(&self, state: &mut AppState, overlays: &HashSet<PaneId>) {
+        if *overlays != self.overlays {
+            return;
+        }
+        restore_view(state, &self.view);
+        let selected = state
+            .workspaces
+            .iter()
+            .position(|workspace| Some(&workspace.id) == self.selected.as_ref());
+        state.selected = selected.unwrap_or(state.selected);
+        let previous = self.previous_focus.clone();
+        state.previous_pane_focus = previous.filter(|focus| {
+            let mut workspaces = state.workspaces.iter();
+            workspaces.any(|ws| ws.pane_state(focus.pane_id).is_some())
+        });
+        if !state.workspaces.is_empty() {
+            state.mode = self.mode;
+        }
+    }
+}
+
 /// A program that was started in this change.
 struct Started {
     what: String,
@@ -172,6 +215,8 @@ struct Core {
     loaded: bool,
     lease: Option<(Lease, u64)>,
     changing: bool,
+    /// What this process had before the change that is going on, until that is written.
+    before: Option<Before>,
     started: Vec<Started>,
     ops: BTreeSet<String>,
     trouble: Option<Trouble>,
@@ -209,6 +254,7 @@ impl Shared {
                 loaded: false,
                 lease: None,
                 changing: false,
+                before: None,
                 started: Vec::new(),
                 ops: BTreeSet::new(),
                 trouble: None,
@@ -256,7 +302,7 @@ impl Shared {
             }
             core.take_over(value, version, connection)?
         };
-        Ok(bring(host, base.as_ref(), &layout))
+        Ok(self.bring(host, base.as_ref(), &layout))
     }
 
     /// Run today's code as one change of the shared layout. `intent` runs on
@@ -334,12 +380,12 @@ impl Shared {
             host,
             |shared, host| {
                 let live = live(host).map_err(ChangeError::Store)?;
-                let (last, now_ms) = {
+                let (last, current, now_ms) = {
                     let core = shared.core();
-                    (core.layout.clone(), core.clock.now_ms())
+                    (core.layout.clone(), core.renewed_holds(), core.clock.now_ms())
                 };
-                let repaired = repair(&last, &live, now_ms);
-                let applied = bring(host, Some(&last), &repaired.layout);
+                let repaired = repair(&current, &live, now_ms);
+                let applied = shared.bring(host, Some(&last), &repaired.layout);
                 let events = applied.events.clone();
                 host.applied(applied);
                 host.publish(&events);
@@ -354,14 +400,15 @@ impl Shared {
     }
 
     /// From inside `change`: the programs of `panes` end, but the panes stay. `start` gives them
-    /// new ones, or they are closed.
-    pub(crate) fn hold(&self, panes: &[String]) {
+    /// new ones, or they are closed. They wait as long as `owner` lives.
+    pub(crate) fn hold(&self, panes: &[String], owner: &Owner) {
         let mut core = self.core();
         if !core.changing || core.trouble.is_some() {
             return;
         }
         let mut next = core.layout.clone();
         let since_ms = core.clock.now_ms();
+        let owner = serde_json::to_value(owner).unwrap_or_default();
         for pane in panes {
             if core.layout.pane_ids().contains(pane.as_str()) {
                 next.pending.insert(
@@ -369,7 +416,7 @@ impl Shared {
                     Pending {
                         pane: pane.clone(),
                         since_ms,
-                        extra: Default::default(),
+                        extra: Extra::from_iter([(OWNER.to_owned(), owner.clone())]),
                     },
                 );
             }
@@ -398,7 +445,7 @@ impl Shared {
             |shared, _| {
                 let mut next = shared.core().layout.clone();
                 for terminal in terminals {
-                    next.is_closed(terminal.as_str());
+                    next.closing.remove(terminal.as_str());
                 }
                 Ok(Step {
                     result: (),
@@ -499,6 +546,7 @@ impl Shared {
         let mut core = self.core();
         core.release_lease();
         core.changing = false;
+        core.before = None;
         core.started.clear();
         core.ops.clear();
         core.started_on = None;
@@ -534,6 +582,7 @@ impl Shared {
         self.fetch(host, again)?;
         // What an earlier round sent never happened.
         host.take_emits();
+        self.look_as_before(host);
         {
             let mut core = self.core();
             core.trouble = None;
@@ -588,15 +637,6 @@ impl Shared {
         };
         // They end like the others: only when it is written.
         kill.extend(unused);
-        // Noted in the same write: nobody can ask for it when the program is gone.
-        for terminal in &kill {
-            if !next.sessions.contains_key(terminal.as_str()) {
-                let session = host.session_in(terminal);
-                next.sessions
-                    .extend(session.map(|session| (terminal.to_string(), session)));
-            }
-        }
-        let sessions = next.sessions.clone();
         for (old, new, terminal) in used {
             // Its program knows the id of an earlier round.
             if let Some(pane) = pane_of_terminal(host.state(), &terminal) {
@@ -611,13 +651,14 @@ impl Shared {
             if next != before || !emit.is_empty() {
                 core.write(next.clone(), &emit)?;
             }
+            core.before = None;
             before
         };
         if next != before {
             host.written(&before, &next);
         }
         for terminal in &kill {
-            host.kill(terminal, sessions.get(terminal.as_str()).cloned());
+            host.kill(terminal);
         }
         let gone = host.gone(kill);
         // The change is written. If this fails, a repair does it later.
@@ -643,9 +684,31 @@ impl Shared {
                 return Ok(());
             }
         };
-        let applied = bring(host, base.as_ref(), &layout);
+        let applied = self.bring(host, base.as_ref(), &layout);
         host.applied(applied);
         Ok(())
+    }
+
+    fn bring<H: Host>(&self, host: &mut H, base: Option<&Layout>, layout: &Layout) -> Applied {
+        let hidden = host.hidden_panes();
+        let channels = host.channels();
+        let mut core = self.core();
+        let before = core.before.as_mut().map(|before| &mut before.panes);
+        let applied = apply(host.state(), base, layout, &hidden, before.as_deref(), &channels);
+        if let Some(before) = before {
+            before.add(Known::of(host.state(), &hidden));
+        }
+        applied
+    }
+
+    /// Each round starts where the person was before the first one.
+    fn look_as_before<H: Host>(&self, host: &mut H) {
+        let hidden = host.hidden_panes();
+        let state = host.state();
+        match &mut self.core().before {
+            Some(before) => before.restore(state, &hidden),
+            none => *none = Some(Before::of(state, hidden)),
+        }
     }
 
     /// Remove killed terminals from `closing`.
@@ -655,7 +718,7 @@ impl Shared {
                 let mut core = self.core();
                 let mut next = core.layout.clone();
                 for terminal in closed {
-                    next.is_closed(terminal.as_str());
+                    next.closing.remove(terminal.as_str());
                 }
                 if next == core.layout {
                     return Ok(());
@@ -684,8 +747,9 @@ impl Shared {
             let started: Vec<TerminalId> = core.started.drain(..).map(|s| s.terminal).collect();
             (core.layout.clone(), started, std::mem::take(&mut core.ops))
         };
-        let applied = bring(host, Some(&layout), &layout);
+        let applied = self.bring(host, Some(&layout), &layout);
         host.applied(applied);
+        self.look_as_before(host);
         if started.is_empty() && ops.is_empty() {
             return;
         }
@@ -722,8 +786,7 @@ impl Shared {
             match written {
                 Ok(()) => {
                     for terminal in &left {
-                        let session = host.session_in(terminal);
-                        host.kill(terminal, session);
+                        host.kill(terminal);
                     }
                     let gone = host.gone(left);
                     let _ = self.forget_closing(host, &gone);
@@ -752,18 +815,31 @@ fn surely_failed(error: &io::Error) -> bool {
     crate::core::CoreError::inside(error).is_none_or(|error| !error.may_have_started())
 }
 
+/// The field of a held pane with the `Owner`.
+const OWNER: &str = "owner";
+
 /// The entry of `pending` for a pane whose program ends while the pane stays.
 fn hold_entry(pane: &str) -> String {
     format!("hold-{}", names::part(pane))
 }
 
-fn bring<H: Host>(host: &mut H, base: Option<&Layout>, layout: &Layout) -> Applied {
-    let hidden = host.hidden_panes();
-    let channels = host.channels();
-    apply(host.state(), base, layout, &hidden, &channels)
-}
-
 impl Core {
+    /// The layout, in which panes are held from now on if their owner still works.
+    fn renewed_holds(&self) -> Layout {
+        let mut layout = self.layout.clone();
+        let now_ms = self.clock.now_ms();
+        for entry in layout.pending.values_mut() {
+            let owner = entry.extra.get(OWNER).cloned();
+            let owner = owner.and_then(|owner| serde_json::from_value::<Owner>(owner).ok());
+            if is_old(entry.since_ms, now_ms)
+                && owner.is_some_and(|owner| owner.lives(&*self.store, &*self.clock))
+            {
+                entry.since_ms = now_ms;
+            }
+        }
+        layout
+    }
+
     /// Whether the state has this version already.
     fn has(&self, version: u64, connection: u64) -> bool {
         self.loaded && version == self.version && connection == self.connection

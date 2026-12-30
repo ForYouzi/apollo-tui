@@ -124,14 +124,9 @@ fn end_own() {
         own.ending = true;
         (std::mem::take(&mut own.terminals), own.document.take())
     };
-    let sessions: Vec<_> = terminals
-        .iter()
-        .filter_map(|terminal| crate::core::session_in(core, terminal))
-        .collect();
     for terminal in terminals {
         core.post("terminal.kill", json!({"terminal": terminal}));
     }
-    crate::core::leftovers::end(&sessions);
     let Some(name) = document else {
         return;
     };

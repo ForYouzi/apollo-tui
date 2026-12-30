@@ -9,13 +9,16 @@ use std::{
 
 pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
 
-use super::{desktop, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess, Signal};
+use super::{
+    desktop, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess, Signal,
+};
 
 mod clipboard;
 
 pub(crate) use super::unix_common::{
-    create_remote_ssh_config_dir, create_remote_ssh_config_file, hostname, local_datetime,
-    remote_bridge_endpoint_path, remote_reattach_argument, remote_reattach_program,
+    create_remote_ssh_config_dir,
+    create_remote_ssh_config_file, hostname, local_datetime, remote_bridge_endpoint_path,
+    remote_reattach_argument, remote_reattach_program,
     remote_ssh_config_paths, set_default_plugin_pane_pwd, shutdown_client_stream,
     status_commands_supported, wait_client_stream_readable, write_client_stream,
     ClientStreamReader, PinnedSshControlSocket,
@@ -839,22 +842,10 @@ pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
 }
 
 pub fn session_processes(child_pid: u32) -> Vec<u32> {
-    session_of(child_pid)
-        .map(session_members)
-        .unwrap_or_default()
-}
+    let Some(session_id) = process_session_id(child_pid) else {
+        return Vec::new();
+    };
 
-/// The number of the session that this process is in. One that is over and waits for its parent
-/// counts as gone.
-pub fn session_of(pid: u32) -> Option<u32> {
-    let stat = process_job_stat(pid)?;
-    (!matches!(stat.state, 'Z' | 'X'))
-        .then(|| u32::try_from(stat.session).ok())
-        .flatten()
-        .filter(|session| *session > 0)
-}
-
-pub fn session_members(session: u32) -> Vec<u32> {
     let mut pids = Vec::new();
     for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let file_name = entry.file_name();
@@ -868,7 +859,7 @@ pub fn session_members(session: u32) -> Vec<u32> {
         let Ok(pid) = pid_str.parse::<u32>() else {
             continue;
         };
-        if session_of(pid) == Some(session) {
+        if process_session_id(pid) == Some(session_id) {
             pids.push(pid);
         }
     }
@@ -941,10 +932,12 @@ pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
 pub fn read_clipboard_image() -> Option<ClipboardImage> {
     let deadline = std::time::Instant::now() + clipboard::TIMEOUT;
     if running_inside_wsl() {
-        if let Some(image) = read_wsl_clipboard_image_with_command_until(
-            |program| Command::new(desktop::program(program)),
-            deadline,
-        ) {
+        if let Some(image) =
+            read_wsl_clipboard_image_with_command_until(
+                |program| Command::new(desktop::program(program)),
+                deadline,
+            )
+        {
             return Some(image);
         }
     }
@@ -1214,6 +1207,13 @@ fn read_wsl_clipboard_image_with_command(
         command,
         std::time::Instant::now() + clipboard::TIMEOUT,
     )
+}
+
+fn process_session_id(pid: u32) -> Option<i32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = stat.get(stat.rfind(')')? + 2..)?;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    fields.get(3)?.parse().ok()
 }
 
 #[cfg(test)]

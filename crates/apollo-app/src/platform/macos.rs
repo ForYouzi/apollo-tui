@@ -10,13 +10,14 @@ use std::sync::OnceLock;
 pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
 
 use super::{
-    desktop, read_limited_reader, ClipboardCommand, ClipboardImage, ForegroundJob,
-    ForegroundProcess, LimitedRead, Signal,
+    desktop, read_limited_reader, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess,
+    LimitedRead, Signal,
 };
 
 pub(crate) use super::unix_common::{
-    create_remote_ssh_config_dir, create_remote_ssh_config_file, hostname, local_datetime,
-    remote_bridge_endpoint_path, remote_reattach_argument, remote_reattach_program,
+    create_remote_ssh_config_dir,
+    create_remote_ssh_config_file, hostname, local_datetime, remote_bridge_endpoint_path,
+    remote_reattach_argument, remote_reattach_program,
     remote_ssh_config_paths, set_default_plugin_pane_pwd, shutdown_client_stream,
     status_commands_supported, wait_client_stream_readable, write_client_stream,
     ClientStreamReader, PinnedSshControlSocket,
@@ -1186,22 +1187,14 @@ pub fn session_processes(child_pid: u32) -> Vec<u32> {
         return Vec::new();
     }
 
-    session_of(child_pid)
-        .map(session_members)
-        .unwrap_or_default()
-}
+    let target_session = unsafe { libc::getsid(child_pid as libc::c_int) };
+    if target_session <= 0 {
+        return Vec::new();
+    }
 
-/// The number of the session that this process is in.
-pub fn session_of(pid: u32) -> Option<u32> {
-    // SAFETY: it only reads.
-    let session = unsafe { libc::getsid(pid as libc::pid_t) };
-    u32::try_from(session).ok().filter(|session| *session > 0)
-}
-
-pub fn session_members(session: u32) -> Vec<u32> {
     all_pids()
         .into_iter()
-        .filter(|pid| session_of(*pid) == Some(session))
+        .filter(|pid| unsafe { libc::getsid(*pid as libc::pid_t) } == target_session)
         .collect()
 }
 
@@ -1336,11 +1329,7 @@ mod tests {
         let buf = build_procargs2(
             "/opt/homebrew/bin/nono",
             &["nono", "run", "APOLLO_AGENT=codex", "--", "claude"],
-            &[
-                "PATH=/usr/bin",
-                "APOLLO_AGENT=claude",
-                "TERM=xterm-256color",
-            ],
+            &["PATH=/usr/bin", "APOLLO_AGENT=claude", "TERM=xterm-256color"],
         );
 
         let env = procargs2_env(&buf).expect("expected env block");

@@ -385,20 +385,3 @@ fn a_pane_comes_back_beside_what_changed_since() {
     assert_eq!(panes, ["w1:p1", "w1:p2", "w1:p3", "w1:p5"]);
     assert_eq!(Layout::read(serde_json::to_value(&back).unwrap()), Ok(back));
 }
-
-#[test]
-fn what_a_closed_terminal_left_in_the_background_is_ended_by_a_repair() {
-    let mut old = layout();
-    old.closing.insert("t8".into(), NOW - 59_000);
-    let session = serde_json::from_value(json!({"id": 812, "processes": [[900, 1], [901, 2]]}));
-    old.sessions.insert("t8".into(), session.unwrap());
-    // Its process died after the kill: the terminal is gone, its background is not.
-    let soon = repair(&old, &all(), NOW);
-    assert_eq!((soon.layout, soon.kill), (old.clone(), vec![]));
-    let later = repair(&old, &all(), NOW + 1_000);
-    assert_eq!(later.kill, [TerminalId::from("t8")]);
-    assert_eq!(later.layout, old, "noted until it is done");
-    let mut done = later.layout;
-    done.is_closed("t8");
-    assert_eq!(done, layout());
-}

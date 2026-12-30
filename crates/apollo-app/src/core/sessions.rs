@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::leftovers;
 use super::{find, Core, CoreError};
 
 /// Tells every window and command of Apollo on a core that it is about to end.
@@ -200,12 +199,6 @@ fn end(core: &Core, terminals: &[Value], park: bool) -> Result<(), CoreError> {
     let (parked, killed): (Vec<_>, Vec<_>) = terminals.iter().partition(|terminal| {
         park && terminal["keep"] == true && !has_label(terminal, HELPER_LABEL)
     });
-    let sessions: Vec<_> = terminals
-        .iter()
-        .filter_map(|terminal| {
-            leftovers::Session::led_by(terminal["pid"].as_u64()?.try_into().ok()?)
-        })
-        .collect();
     for terminal in killed {
         let terminal = json!({"terminal": terminal["address"]});
         match core.call("terminal.kill", terminal.clone()) {
@@ -215,12 +208,12 @@ fn end(core: &Core, terminals: &[Value], park: bool) -> Result<(), CoreError> {
             _ => drop(core.call("terminal.rm", terminal)),
         }
     }
-    if !parked.is_empty() {
-        let parked: Vec<_> = parked.iter().map(|terminal| &terminal["address"]).collect();
-        core.call("terminal.park", json!({"terminals": parked}))?;
+    if parked.is_empty() {
+        return Ok(());
     }
-    leftovers::end(&sessions);
-    Ok(())
+    let parked: Vec<_> = parked.iter().map(|terminal| &terminal["address"]).collect();
+    core.call("terminal.park", json!({"terminals": parked}))
+        .map(drop)
 }
 
 /// Ends everything of ours for now, also what starts or changes meanwhile. It comes back with the

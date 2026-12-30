@@ -48,6 +48,21 @@ fn at_checkout(repo: &Path, script: &str) {
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A `PATH` with a git that waits before it removes a worktree.
+fn slow_removal(world: &World, repo: &Path, started: &Path, go: &Path) -> String {
+    let slow = repo.with_file_name("slow");
+    std::fs::create_dir(&slow).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' worktree remove '*) {} ;; esac\nPATH=/usr/bin:/bin exec git \"$@\"\n",
+        waits(started, go)
+    );
+    std::fs::write(slow.join("git"), script).unwrap();
+    std::fs::set_permissions(slow.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let environment = world.environment();
+    let path = environment.iter().find(|(name, _)| *name == "PATH");
+    format!("{}:{}", slow.display(), path.unwrap().1)
+}
+
 /// Says that it started, and waits for a sign to go on.
 fn waits(started: &Path, go: &Path) -> String {
     format!(
@@ -451,21 +466,7 @@ fn a_program_that_moved_into_a_worktree_while_git_removes_it_lives() {
     };
     let repo = repository(&world);
     let (started, go) = (repo.with_file_name("started"), repo.with_file_name("go"));
-    // A git that waits before it removes a worktree.
-    let slow = repo.with_file_name("slow");
-    std::fs::create_dir(&slow).unwrap();
-    let script = format!(
-        "#!/bin/sh\ncase \" $* \" in *' worktree remove '*) {} ;; esac\nPATH=/usr/bin:/bin exec git \"$@\"\n",
-        waits(&started, &go)
-    );
-    std::fs::write(slow.join("git"), script).unwrap();
-    std::fs::set_permissions(slow.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = world
-        .environment()
-        .into_iter()
-        .find(|(name, _)| *name == "PATH")
-        .unwrap()
-        .1;
+    let path = slow_removal(&world, &repo, &started, &go);
 
     for force in [true, false] {
         let made = create(&world, &repo, if force { "forced" } else { "clean" });
@@ -477,7 +478,7 @@ fn a_program_that_moved_into_a_worktree_while_git_removes_it_lives() {
         args.extend(force.then_some("--force"));
         let mut remove = world
             .apollo(&args)
-            .env("PATH", format!("{}:{path}", slow.display()))
+            .env("PATH", &path)
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
@@ -839,7 +840,7 @@ fn ids_are_never_used_twice_and_a_closed_pane_ends_what_runs_in_it() {
 
     let file = world.root.join("pid");
     let middle = format!("{first}:p2");
-    let run = format!("sleep 300 & echo $! > '{}'; wait", file.display());
+    let run = format!("echo $$ > '{}'; exec sleep 300", file.display());
     assert!(world.run(&["pane", "run", &middle, &run]).status.success());
     let read = || std::fs::read_to_string(&file).unwrap_or_default();
     wait_until("the program runs", || read().ends_with('\n'));
@@ -863,5 +864,199 @@ fn ids_are_never_used_twice_and_a_closed_pane_ends_what_runs_in_it() {
     assert_eq!(ids, [format!("{first}:p1"), format!("{first}:p3")]);
     world.fails(&["pane", "get", &middle]);
     assert_eq!(split(&format!("{first}:p1")), format!("{first}:p4"));
+    assert_layout_fits(&world);
+}
+
+#[test]
+fn a_request_that_waited_is_about_what_it_named_at_first() {
+    let Some(world) = World::new("named") else {
+        return;
+    };
+    let repo = repository(&world);
+    let cwd = repo.to_str().unwrap();
+    let other = repo.with_file_name("other");
+    std::fs::create_dir(&other).unwrap();
+    git(&other, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(other.join("README.md"), "other\n").unwrap();
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "--quiet", "-m", "initial"]);
+    let id = |made: &Value| text(&made["workspace"]["workspace_id"]).to_owned();
+    let folder = |made: &Value| PathBuf::from(text(&made["worktree"]["path"]));
+    // They are 1 to 4 in the list: the repository, two worktrees of it, and another repository.
+    let (named, spared) = (
+        create(&world, &repo, "named"),
+        create(&world, &repo, "spared"),
+    );
+    let foreign = world.result(&["workspace", "create", "--cwd", other.to_str().unwrap()]);
+    let program = text(&spared["root_pane"]["terminal_id"]).to_owned();
+    std::fs::write(folder(&spared).join("work"), "not saved\n").unwrap();
+    let (started, go) = (repo.with_file_name("started"), repo.with_file_name("go"));
+
+    // Another process works on the repository, and others change the order meanwhile.
+    let queued = |branch: &str, args: &[&str], meanwhile: &dyn Fn()| -> Output {
+        at_checkout(&repo, &waits(&started, &go));
+        let mut busy = start(
+            &world,
+            &["worktree", "create", "--cwd", cwd, "--branch", branch],
+        );
+        wait_until("git works", || started.exists());
+        let mut waiting = start(&world, args);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(waiting.try_wait().unwrap().is_none(), "it did not wait");
+        meanwhile();
+        std::fs::write(&go, "").unwrap();
+        assert!(busy.wait().unwrap().success());
+        let output = waiting.wait_with_output().unwrap();
+        for file in [&started, &go, &repo.join(".git/hooks/post-checkout")] {
+            std::fs::remove_file(file).unwrap();
+        }
+        output
+    };
+    let spared_lives = || {
+        assert!(
+            folder(&spared).join("work").exists(),
+            "another checkout is gone"
+        );
+        assert_eq!(world.terminal(&program)["state"], "live");
+    };
+
+    let remove = ["worktree", "remove", "--workspace", "2", "--force"];
+    let output = queued("busy-1", &remove, &|| {
+        let to = json!({"workspace_id": id(&spared), "insert_index": 1});
+        call(&world, "workspace.move", to);
+    });
+    spared_lives();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!folder(&named).exists());
+
+    // What it named is closed meanwhile, and the next one takes its place.
+    let named = create(&world, &repo, "closed");
+    let to = json!({"workspace_id": id(&named), "insert_index": 1});
+    call(&world, "workspace.move", to);
+    let output = queued("busy-2", &remove, &|| {
+        let close = json!({"workspace_id": id(&named)});
+        call(&world, "workspace.close", close);
+    });
+    spared_lives();
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(error_of(&output), "workspace_not_found");
+    assert!(folder(&named).exists());
+
+    // A new worktree is made in the repository that was named.
+    let new = ["worktree", "create", "--workspace", "1", "--branch", "new"];
+    let output = queued("busy-3", &new, &|| {
+        let to = json!({"workspace_id": id(&foreign), "insert_index": 0});
+        call(&world, "workspace.move", to);
+    });
+    assert!(output.status.success(), "{output:?}");
+    assert!(git(&repo, &["branch", "--list", "new"]).contains("new"));
+    assert_eq!(git(&other, &["branch", "--list", "new"]), "");
+    assert_layout_fits(&world);
+}
+
+#[test]
+fn force_deletes_no_folder_that_git_refused_to_remove() {
+    let Some(world) = World::new("copy") else {
+        return;
+    };
+    let repo = repository(&world);
+    let made = create(&world, &repo, "moved");
+    let checkout = PathBuf::from(text(&made["worktree"]["path"]));
+    let workspace = text(&made["workspace"]["workspace_id"]).to_owned();
+    let moved = repo.with_file_name("moved");
+    let place = |path: &Path| path.to_str().unwrap().to_owned();
+    git(
+        &repo,
+        &["worktree", "move", &place(&checkout), &place(&moved)],
+    );
+    // A copy at the old place, with work that is nowhere else.
+    let copied = Command::new("cp")
+        .arg("-R")
+        .arg(&moved)
+        .arg(&checkout)
+        .status();
+    assert!(copied.unwrap().success());
+    std::fs::write(checkout.join("work"), "not saved\n").unwrap();
+
+    let (_, said) = world.fails(&["worktree", "remove", "--workspace", &workspace, "--force"]);
+    assert!(checkout.join("work").exists(), "{said}");
+    assert!(moved.join("README.md").exists());
+    assert!(said.contains("worktree_remove_failed"), "{said}");
+    assert!(said.contains("is not a working tree"), "{said}");
+    let panes = world.result(&["pane", "list", "--workspace", &workspace]);
+    assert_eq!(panes["panes"].as_array().unwrap().len(), 1);
+    assert_layout_fits(&world);
+}
+
+/// As if what is pending began `ms` earlier.
+fn age_pending(world: &World, ms: u64) {
+    wait_until("the layout is written", || {
+        let mut document = world.call("doc.get", json!({"name": "tui.layout"}));
+        let mut layout = document["value"].take();
+        let pending = layout["pending"].as_object_mut().unwrap();
+        assert!(!pending.is_empty(), "nothing is pending");
+        for entry in pending.values_mut() {
+            entry["since_ms"] = json!(entry["since_ms"].as_u64().unwrap() - ms);
+        }
+        let version = document["version"].take();
+        let change = json!({"name": "tui.layout", "value": layout, "version": version});
+        world.try_call("doc.set", change).is_ok()
+    });
+}
+
+#[test]
+fn panes_wait_as_long_as_git_works_and_no_longer_than_its_process_lives() {
+    let Some(world) = World::new("long") else {
+        return;
+    };
+    let repo = repository(&world);
+    let made = create(&world, &repo, "long");
+    let checkout = text(&made["worktree"]["path"]).to_owned();
+    let workspace = text(&made["workspace"]["workspace_id"]).to_owned();
+    let pane = text(&made["root_pane"]["pane_id"]).to_owned();
+    git(&repo, &["worktree", "lock", &checkout]);
+    let (started, go) = (repo.with_file_name("started"), repo.with_file_name("go"));
+    let path = slow_removal(&world, &repo, &started, &go);
+    let remove = || {
+        let mut command =
+            world.apollo(&["worktree", "remove", "--workspace", &workspace, "--force"]);
+        command.env("PATH", &path);
+        command.stdout(Stdio::null()).stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    // Each command that starts looks for what others left half done.
+    let panes = || {
+        let listed = world.result(&["pane", "list"])["panes"].take();
+        let listed = listed.as_array().unwrap().iter();
+        listed
+            .map(|one| text(&one["pane_id"]).to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    let removal = remove();
+    wait_until("git works", || started.exists());
+    for _ in 0..2 {
+        age_pending(&world, 90_000);
+        assert!(panes().contains(&pane), "git still works");
+    }
+    std::fs::write(&go, "").unwrap();
+    let output = removal.wait_with_output().unwrap();
+    assert_eq!(error_of(&output), "worktree_remove_failed", "{output:?}");
+    assert!(panes().contains(&pane));
+    assert_layout_fits(&world);
+    std::fs::remove_file(&started).unwrap();
+    std::fs::remove_file(&go).unwrap();
+
+    let mut removal = remove();
+    wait_until("git works", || started.exists());
+    removal.kill().unwrap();
+    removal.wait().unwrap();
+    // Its lease of 15 seconds counts as work.
+    std::thread::sleep(Duration::from_secs(16));
+    age_pending(&world, 90_000);
+    wait_until("nobody waits for a process that died", || {
+        !panes().contains(&pane)
+    });
+    std::fs::write(&go, "").unwrap();
     assert_layout_fits(&world);
 }
