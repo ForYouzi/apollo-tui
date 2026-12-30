@@ -435,16 +435,16 @@ mod tests {
 
     #[test]
     fn a_session_with_a_running_program_is_not_deleted() {
-        let mut waits = terminal("t1", None, json!({"tui.pane": "w1:p1"}));
+        let mut waits = terminal("t1", None, json!({"apollo.pane": "w1:p1"}));
         waits["waiting"] = json!(true);
         assert!(!runs(&waits));
-        assert!(runs(&terminal("t2", None, json!({"tui.pane": "w1:p2"}))));
+        assert!(runs(&terminal("t2", None, json!({"apollo.pane": "w1:p2"}))));
         assert!(!runs(&terminal("t3", None, json!({"tui.helper": "1"}))));
     }
 
     #[test]
     fn terminals_of_machines_are_not_touched() {
-        let ours = json!({"tui.pane": "w1:p1"});
+        let ours = json!({"apollo.pane": "w1:p1"});
         let here = only_here(vec![
             terminal("t1", None, ours.clone()),
             terminal("box/t1", None, ours.clone()),
@@ -459,7 +459,7 @@ mod tests {
         let mut ended = terminal("t2", Some("t1"), json!({}));
         ended["state"] = json!("finished");
         let found = split(vec![
-            terminal("t1", None, json!({"tui.pane": "w1:p1"})),
+            terminal("t1", None, json!({"apollo.pane": "w1:p1"})),
             ended,
             terminal("t3", Some("t2"), json!({})),
             terminal("t4", None, json!({"apollo.name": "reviewer"})),

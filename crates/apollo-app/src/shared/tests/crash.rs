@@ -165,7 +165,7 @@ fn run(operation: Operation, faults: &[(usize, Fault)]) -> usize {
             core.wanted_gone
                 .lock()
                 .unwrap()
-                .insert(closed.terminal.clone());
+                .insert(closed.terminal.clone().unwrap());
             act(&mut b, "pane.close", json!({"pane_id": pane})).unwrap();
         }
     });

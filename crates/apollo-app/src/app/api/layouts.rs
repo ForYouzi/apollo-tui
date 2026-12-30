@@ -171,6 +171,9 @@ impl App {
                 .state
                 .terminal_ids_for_tab(target_ws_idx, target_tab_idx);
             let plugin_pane_ids = self.state.pane_ids_for_tab(target_ws_idx, target_tab_idx);
+            if let Some(id) = self.public_tab_id(target_ws_idx, target_tab_idx) {
+                self.state.closed_whole.insert(id);
+            }
             let Some(ws) = self.state.workspaces.get_mut(target_ws_idx) else {
                 return encode_error(id, "tab_not_found", "tab not found");
             };

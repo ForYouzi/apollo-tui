@@ -42,6 +42,7 @@ pub(crate) mod names;
 pub(crate) mod records;
 pub(crate) mod repair;
 pub(crate) mod sync;
+mod unseen;
 
 #[cfg(test)]
 mod tests;

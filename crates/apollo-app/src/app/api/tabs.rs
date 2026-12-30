@@ -250,6 +250,7 @@ impl App {
                 );
             }
             let workspace = self.workspace_info(ws_idx);
+            self.state.closed_whole.insert(tab_id.clone());
             self.state.selected = ws_idx;
             self.state.close_selected_workspace();
             self.state.remove_plugin_pane_records(pane_ids);
@@ -271,6 +272,7 @@ impl App {
             return encode_success(id, ResponseResult::Ok {});
         }
 
+        self.state.closed_whole.insert(tab_id.clone());
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return tab_not_found(id, &target.tab_id);
         };
@@ -446,6 +448,7 @@ impl App {
                 }
             }
             self.state.clear_removed_pane_references(removed_pane_ids);
+            self.state.closed_whole.insert(tab_id.clone());
             self.state.selected = ws_idx;
             self.state.close_workspaces(close_indices);
             self.shutdown_detached_terminal_runtimes();
@@ -469,6 +472,7 @@ impl App {
             return encode_success(id, ResponseResult::TabDetached { detached_agents });
         }
 
+        self.state.closed_whole.insert(tab_id.clone());
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return tab_not_found(id, &params.tab_id);
         };

@@ -422,7 +422,7 @@ impl App {
             let (layout, _) = shared.layout();
             let in_layout = layout
                 .panes()
-                .any(|(_, _, _, pane)| pane.terminal == id.as_str());
+                .any(|(_, _, _, pane)| pane.has(id.as_str()));
             in_layout
                 || layout
                     .detached

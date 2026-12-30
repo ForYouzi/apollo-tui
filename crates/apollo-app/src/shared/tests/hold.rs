@@ -25,7 +25,7 @@ fn owner() -> Owner {
 }
 
 fn terminal_of(fake: &Fake, pane: &str) -> String {
-    fake.layout().pane_mut(pane).unwrap().terminal.clone()
+    fake.layout().pane_mut(pane).unwrap().terminal.clone().unwrap()
 }
 
 #[test]

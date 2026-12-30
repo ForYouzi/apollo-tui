@@ -1,7 +1,9 @@
 use super::super::apply::{apply, restore_view, view, View};
 use super::super::capture::capture;
 use super::super::events::{difference, LayoutEvent};
-use super::super::layout::{Layout, ReadError, Tree};
+use apollo_layout::ReadError;
+
+use super::super::layout::{Layout, Tree};
 use super::*;
 
 const EXAMPLE: &str = r#"
@@ -157,14 +159,15 @@ fn unknown_fields_survive_a_change() {
         panic!("w3:p7 is still a leaf");
     };
     assert_eq!(later(extra), Some(json!(5)));
-    let moved = layout.panes().find(|(_, _, _, pane)| pane.terminal == "t2").unwrap();
+    let moved = layout.panes().find(|(_, _, _, pane)| pane.has("t2")).unwrap();
     assert_eq!(moved.2, "w1:p3", "w1:p2 was used once");
     assert_eq!(later(&moved.3.extra), Some(json!(6)));
     assert_eq!(moved.3.right_click, "pane");
     assert_eq!(later(&moved.3.plugin.as_ref().unwrap().extra), Some(json!(7)));
     assert_eq!(later(&layout.detached[0].extra), Some(json!(8)));
     assert_eq!(later(&layout.pending["op-1"].extra), Some(json!(9)));
-    assert_eq!(layout.closing, BTreeMap::from([("t8".into(), 3)]));
+    let closing = layout.closing.iter().map(|(id, entry)| (id.as_str(), entry.since_ms));
+    assert_eq!(closing.collect::<Vec<_>>(), [("t8", 3)]);
     process.check();
 }
 

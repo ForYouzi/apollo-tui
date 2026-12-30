@@ -102,58 +102,20 @@ impl WorkspaceGitStatusSnapshot {
 }
 
 static NEXT_WORKSPACE_ID: AtomicU64 = AtomicU64::new(1);
-const PUBLIC_ID_ALPHABET: &[u8; 32] = b"123456789ABCDEFGHJKMNPQRSTVWXYZ0";
-
 pub(crate) fn generate_workspace_id() -> String {
     let counter = NEXT_WORKSPACE_ID.fetch_add(1, Ordering::Relaxed);
     format!("w{}", encode_public_number(counter as usize))
 }
 
-pub(crate) fn encode_public_number(mut value: usize) -> String {
-    if value == 0 {
-        return "0".to_string();
-    }
-
-    let mut encoded = Vec::new();
-    while value > 0 {
-        let digit = (value - 1) % PUBLIC_ID_ALPHABET.len();
-        encoded.push(PUBLIC_ID_ALPHABET[digit] as char);
-        value = (value - 1) / PUBLIC_ID_ALPHABET.len();
-    }
-    encoded.iter().rev().collect()
-}
-
-pub(crate) fn decode_public_number(value: &str) -> Option<usize> {
-    let mut decoded = 0usize;
-    for ch in value.chars() {
-        let digit = PUBLIC_ID_ALPHABET
-            .iter()
-            .position(|candidate| *candidate as char == ch)?;
-        decoded = decoded
-            .checked_mul(PUBLIC_ID_ALPHABET.len())?
-            .checked_add(digit + 1)?;
-    }
-    Some(decoded)
-}
-
-pub(crate) fn public_workspace_number(id: &str) -> Option<usize> {
-    id.strip_prefix('w').and_then(decode_public_number)
-}
+pub(crate) use apollo_layout::ids::{
+    decode_number as decode_public_number, encode_number as encode_public_number,
+    pane_id as public_pane_id_for_number, tab_id as public_tab_id_for_number,
+    workspace_number as public_workspace_number,
+};
 
 /// Return the workspace part of a canonical pane ID; a lookup need not be live.
 pub(crate) fn public_pane_workspace(id: &str) -> Option<&str> {
-    let (ws, pane) = id.split_once(":p")?;
-    public_workspace_number(ws).filter(|n| *n > 0)?;
-    decode_public_number(pane).filter(|n| *n > 0)?;
-    Some(ws)
-}
-
-pub(crate) fn public_pane_id_for_number(workspace_id: &str, pane_number: usize) -> String {
-    format!("{workspace_id}:p{}", encode_public_number(pane_number))
-}
-
-pub(crate) fn public_tab_id_for_number(workspace_id: &str, tab_number: usize) -> String {
-    format!("{workspace_id}:t{}", encode_public_number(tab_number))
+    apollo_layout::ids::split_pane_id(id).map(|(workspace, _)| workspace)
 }
 
 #[cfg(test)]

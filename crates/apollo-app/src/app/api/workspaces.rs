@@ -305,6 +305,8 @@ impl App {
                 )
             })
             .collect::<Vec<_>>();
+        let ids = closed_workspaces.iter().map(|(id, _)| id.clone());
+        self.state.closed_whole.extend(ids);
         self.state.selected = index;
         self.state.close_workspaces(close_indices);
         self.shutdown_detached_terminal_runtimes();

@@ -153,6 +153,21 @@ pub(crate) fn mark() -> String {
     format!("{pid}-{started}")
 }
 
+/// This computer, by the id of its core.
+pub(crate) fn computer() -> Option<&'static str> {
+    crate::core::active()?.hello()["core"]["id"].as_str()
+}
+
+/// This process, for what it does to the shared layout in several steps.
+pub(crate) fn writer() -> Option<crate::shared::layout::Writer> {
+    let pid = std::process::id();
+    Some(crate::shared::layout::Writer {
+        computer: computer()?.to_owned(),
+        pid,
+        started_ms: crate::platform::process_started_ms(pid)?,
+    })
+}
+
 /// Whether the process with this mark still runs.
 pub(crate) fn runs(mark: &str) -> bool {
     let Some((pid, started)) = mark.split_once('-') else {

@@ -287,6 +287,8 @@ pub struct Writer {
     /// The id of the core of that computer.
     pub computer: String,
     pub pid: u32,
+    /// When it started, in milliseconds since 1970 by the clock of that computer. Two seconds of
+    /// difference are the same time: two clients can work it out in two ways.
     pub started_ms: u64,
 }
 

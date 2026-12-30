@@ -10,7 +10,8 @@ use tokio::sync::{mpsc, Notify};
 
 use super::capture::detached_cwd;
 use super::events::{difference, LayoutEvent};
-use super::layout::{pane_number, tab_number, Layout, Space, Split, Tab, Tree};
+use super::layout::{pane_number, program, tab_number, Layout, Space, Split, Tab, Tree};
+use super::unseen;
 use crate::app::state::{AppState, DetachedTerminalState, Mode, PluginPaneRecord};
 use crate::events::AppEvent;
 use crate::layout::{Node, PaneId, TileLayout};
@@ -111,6 +112,8 @@ pub(crate) fn apply(
     before: Option<&Known>,
     channels: &Channels,
 ) -> Applied {
+    let (base, layout) = (base.map(unseen::seen), unseen::seen(layout));
+    let (base, layout) = (base.as_ref(), &layout);
     crate::workspace::reserve_workspace_number(layout.next_ws);
     let named = layout.terminals();
     let mut known = Known::of(state, hidden);
@@ -128,7 +131,7 @@ pub(crate) fn apply(
     for (_, _, name, pane) in layout.panes() {
         let same = known
             .by_terminal
-            .get(pane.terminal.as_str())
+            .get(program(pane))
             .copied()
             .or_else(|| {
                 let (pane_id, terminal) = known.by_name.get(name)?;
@@ -146,11 +149,10 @@ pub(crate) fn apply(
     let base_argv: HashMap<&str, &Option<Vec<String>>> = base
         .into_iter()
         .flat_map(|base| {
-            let panes = base.panes().map(|(_, _, _, pane)| (&pane.terminal, &pane.argv));
+            let panes = base.panes().map(|(_, _, _, pane)| (program(pane), &pane.argv));
             let detached = base.detached.iter();
-            panes.chain(detached.map(|entry| (&entry.terminal, &entry.argv)))
+            panes.chain(detached.map(|entry| (entry.terminal.as_str(), &entry.argv)))
         })
-        .map(|(terminal, argv)| (terminal.as_str(), argv))
         .collect();
     let mut update = |state: &mut AppState,
                       terminal: &str,
@@ -180,7 +182,7 @@ pub(crate) fn apply(
     for (space, _, name, pane) in layout.panes() {
         update(
             state,
-            &pane.terminal,
+            program(pane),
             ids[name],
             &pane.label,
             space.pane_cwd(pane).to_owned(),
@@ -302,7 +304,7 @@ pub(crate) fn apply(
 fn cwds(layout: &Layout) -> HashMap<&str, String> {
     layout
         .panes()
-        .map(|(space, _, _, pane)| (pane.terminal.as_str(), space.pane_cwd(pane).to_owned()))
+        .map(|(space, _, _, pane)| (program(pane), space.pane_cwd(pane).to_owned()))
         .chain(
             layout
                 .detached
@@ -516,8 +518,8 @@ fn build_tab(
         let mut view = known
             .views
             .remove(&pane_id)
-            .unwrap_or_else(|| PaneState::new(TerminalId::from(pane.terminal.as_str())));
-        view.attached_terminal_id = TerminalId::from(pane.terminal.as_str());
+            .unwrap_or_else(|| PaneState::new(TerminalId::from(program(pane))));
+        view.attached_terminal_id = TerminalId::from(program(pane));
         view.right_click_passthrough = pane.right_click == "pane";
         tab.panes.insert(pane_id, view);
     }

@@ -1975,6 +1975,12 @@ pub fn process_start_token(pid: u32) -> Option<u64> {
     ProcessIdentity::open(pid)?.creation_time()
 }
 
+/// When a process started, in milliseconds since 1970.
+pub fn process_started_ms(pid: u32) -> Option<u64> {
+    // Windows counts tenths of a microsecond since 1601.
+    (process_start_token(pid)? / 10_000).checked_sub(11_644_473_600_000)
+}
+
 /// Returns `pid` while that same process, matched by its creation time, is
 /// still running for the pane shell `shell_pid`. Windows has no job control,
 /// so the process stands in for its own group.

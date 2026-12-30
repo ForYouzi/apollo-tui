@@ -471,10 +471,11 @@ impl App {
         let ended: Vec<_> = layout
             .panes()
             .filter(|(_, _, id, pane)| {
-                live.iter().all(|terminal| terminal.id != pane.terminal)
+                pane.terminal.is_some()
+                    && !live.iter().any(|terminal| pane.has(&terminal.id))
                     && layout.pending.values().all(|entry| entry.pane != *id)
             })
-            .map(|(_, _, _, pane)| TerminalId::from(pane.terminal.as_str()))
+            .filter_map(|(_, _, _, pane)| pane.terminal.as_deref().map(TerminalId::from))
             .collect();
         for terminal in ended {
             // The change reads the layout anew: the pane can have another program there.
@@ -1136,7 +1137,7 @@ mod tests {
     fn the_terminals_of_other_machines_are_not_repaired_here() {
         let record = |address: &str, state: &str| {
             json!({"address": address, "state": state, "created_ms": 5, "cwd": "/a",
-                   "labels": {"tui.pane": "w1:p1"}})
+                   "labels": {"apollo.pane": "w1:p1"}})
         };
         assert_eq!(live_terminal(&record("t7", "live")).unwrap().id, "t7");
         assert!(live_terminal(&record("box/t7", "live")).is_none());

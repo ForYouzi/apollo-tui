@@ -183,8 +183,8 @@ impl Fake {
                 created_ms: self.now_ms(),
                 cwd: "/src".into(),
                 labels: BTreeMap::from([
-                    ("tui.pane".into(), pane.into()),
-                    ("tui.op".into(), op.into()),
+                    ("apollo.pane".into(), pane.into()),
+                    ("apollo.op".into(), op.into()),
                 ]),
             },
         );

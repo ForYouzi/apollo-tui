@@ -96,8 +96,8 @@ fn hundred_changes(seed: u64) -> usize {
     for terminal in fake.live() {
         let pane = layout
             .panes()
-            .find(|(_, _, _, pane)| pane.terminal == terminal.id);
-        assert_eq!(terminal.labels["tui.pane"], pane.unwrap().2);
+            .find(|(_, _, _, pane)| pane.terminal.as_ref() == Some(&terminal.id));
+        assert_eq!(terminal.labels["apollo.pane"], pane.unwrap().2);
     }
     for pane in &started {
         assert!(layout.pane_ids().contains(layout.resolve(pane)), "{pane}");
@@ -432,7 +432,7 @@ fn a_moved_pane_has_a_new_id_and_the_old_one_finds_it() {
         process.check();
     }
     assert_eq!(b.pane("w1:p2"), raw, "the pane stays the same here");
-    let label = fake.terminals.lock().unwrap()[terminal.as_str()].labels["tui.pane"].clone();
+    let label = fake.terminals.lock().unwrap()[terminal.as_str()].labels["apollo.pane"].clone();
     assert_eq!(label, "w3:p2");
     assert_eq!(b.focus(&two), "w2:p1");
 
@@ -551,7 +551,7 @@ fn an_agent_is_detached_and_reattached_for_everybody() {
     let labels = fake.terminals.lock().unwrap()[terminal.as_str()]
         .labels
         .clone();
-    assert_eq!(labels["tui.detached"], "1");
+    assert_eq!(labels["apollo.detached"], "1");
 
     a.call(
         "agent.reattach",
@@ -561,7 +561,7 @@ fn an_agent_is_detached_and_reattached_for_everybody() {
     let labels = fake.terminals.lock().unwrap()[terminal.as_str()]
         .labels
         .clone();
-    assert!(!labels.contains_key("tui.detached"));
+    assert!(!labels.contains_key("apollo.detached"));
     for process in [&mut a, &mut b] {
         assert!(process.app.state.detached_terminals.is_empty());
         assert_eq!(process.pane("w1:p2"), process.pane("w1:p3"));

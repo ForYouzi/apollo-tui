@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::apply::{apply, pane_of_terminal, restore_view, view, Applied, Channels, Known, View};
-use super::capture::capture;
+use super::capture::{capture, closing};
 use super::events::LayoutEvent;
 use super::layout::{Extra, Layout, Pending, DOCUMENT};
 use super::names;
@@ -19,7 +19,7 @@ use crate::app::state::{AppState, Mode, PaneFocusTarget};
 use crate::layout::PaneId;
 use crate::terminal::TerminalId;
 
-pub(crate) const LEASE: &str = "tui.lease.layout";
+pub(crate) const LEASE: &str = "apollo.lease.layout";
 pub(super) const LEASE_MS: u64 = 15_000;
 /// Renew a lease that has less than this left.
 const RENEW_BELOW_MS: u64 = 10_000;
@@ -334,6 +334,7 @@ impl Shared {
         self.cycle(
             host,
             |shared, host| {
+                host.state().closed_whole.clear();
                 let result = intent(host);
                 let hidden = host.hidden_panes();
                 let (last, now_ms, mut ended) = {
@@ -345,6 +346,7 @@ impl Shared {
                     (last.clone(), core.clock.now_ms(), core.ended.clone())
                 };
                 let mut next = capture(host.state(), &last, &hidden, now_ms);
+                host.state().closed_whole.clear();
                 // Core keeps these for a while, so they are not to be forgotten there now.
                 ended.retain(|terminal| {
                     next.closing.contains_key(terminal) && !last.closing.contains_key(terminal)
@@ -416,6 +418,10 @@ impl Shared {
                     Pending {
                         pane: pane.clone(),
                         since_ms,
+                        content: None,
+                        to: None,
+                        by: None,
+                        closed: false,
                         extra: Extra::from_iter([(OWNER.to_owned(), owner.clone())]),
                     },
                 );
@@ -500,7 +506,11 @@ impl Shared {
                 Pending {
                     pane: pane.to_owned(),
                     since_ms: core.clock.now_ms(),
-                    extra: Default::default(),
+                    content: None,
+                    to: None,
+                    by: crate::engine::writer(),
+                    closed: false,
+                    extra: Extra::new(),
                 },
             );
             if let Err(trouble) = core.write(next, &[]) {
@@ -631,7 +641,7 @@ impl Shared {
             let (used, unused) = core.settle_started(&next);
             let now_ms = core.clock.now_ms();
             for terminal in &unused {
-                next.closing.insert(terminal.to_string(), now_ms);
+                next.closing.insert(terminal.to_string(), closing(now_ms));
             }
             (used, unused)
         };
@@ -776,7 +786,9 @@ impl Shared {
                 let mut next = core.layout.clone();
                 next.pending.retain(|op, _| !ops.contains(op));
                 for terminal in &left {
-                    next.closing.entry(terminal.to_string()).or_insert(now_ms);
+                    next.closing
+                        .entry(terminal.to_string())
+                        .or_insert_with(|| closing(now_ms));
                 }
                 if next == core.layout {
                     return;
@@ -804,7 +816,7 @@ impl Shared {
         let pending = core.layout.pending.values().map(|entry| entry.since_ms);
         let ended = core.layout.ended.iter().map(|entry| entry.since_ms);
         pending
-            .chain(core.layout.closing.values().copied())
+            .chain(core.layout.closing.values().map(|entry| entry.since_ms))
             .chain(ended)
             .min()
     }
