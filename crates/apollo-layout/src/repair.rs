@@ -384,6 +384,7 @@ fn adopt(layout: &mut Layout, terminal: &LiveTerminal, pane: &str, now_ms: u64) 
         id: tab,
         name: None,
         automatic: false,
+        asked_for: None,
         root: id.clone(),
         layout: Tree::leaf(id.clone()),
         panes: BTreeMap::from([(id.clone(), entry)]),

@@ -64,6 +64,9 @@ pub struct Space {
     pub cwd: String,
     #[serde(default)]
     pub worktree: Option<Worktree>,
+    /// What a script called it that started a program for it, with the label `apollo.space`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_for: Option<String>,
     #[serde(default = "one")]
     pub next_tab: usize,
     #[serde(default = "one")]
@@ -92,6 +95,9 @@ pub struct Tab {
     /// A client named it after what was started. A name that a person gives ends that.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub automatic: bool,
+    /// What a script called it that started a program for it, with the label `apollo.tab`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_for: Option<String>,
     pub root: String,
     pub layout: Tree,
     pub panes: BTreeMap<String, Pane>,
@@ -327,6 +333,7 @@ impl Space {
             name: None,
             cwd,
             worktree: None,
+            asked_for: None,
             next_tab: 1,
             next_pane: 1,
             tabs: Vec::new(),

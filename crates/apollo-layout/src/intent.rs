@@ -157,6 +157,11 @@ pub enum Spot {
         tab_name: Option<String>,
         #[serde(default)]
         worktree: Option<Worktree>,
+        /// What a script called the workspace and the tab: the next program for them finds them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked_for: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab_asked_for: Option<String>,
         /// Its place among the workspaces; the end when absent.
         #[serde(default)]
         at: Option<usize>,
@@ -168,6 +173,8 @@ pub enum Spot {
         /// The client named it after what it starts.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         automatic: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked_for: Option<String>,
         /// Its place among the tabs; the end when absent.
         #[serde(default)]
         at: Option<usize>,
@@ -193,6 +200,8 @@ impl Spot {
             name: None,
             tab_name: None,
             worktree: None,
+            asked_for: None,
+            tab_asked_for: None,
             at: None,
         }
     }
@@ -530,20 +539,10 @@ impl Layout {
                     (false, _) => return Err(not_found(&pane)),
                 }
             }
-            Spot::NewTab {
-                workspace,
-                name,
-                automatic,
-                at,
-            } => match (self.space(&workspace).is_some(), &home) {
-                (true, _) => Spot::NewTab {
-                    workspace,
-                    name,
-                    automatic,
-                    at,
-                },
+            Spot::NewTab { ref workspace, .. } => match (self.space(workspace).is_some(), &home) {
+                (true, _) => to,
                 (false, Some(home)) if runs => self.own_tab(home, &content),
-                (false, _) => return Err(not_found(&workspace)),
+                (false, _) => return Err(not_found(workspace)),
             },
             Spot::Again { pane } => match &home {
                 Some(home) if runs => self.own_tab(home, &content),
@@ -556,6 +555,7 @@ impl Layout {
                 cwd,
                 name,
                 worktree,
+                asked_for,
                 at,
                 ..
             } => {
@@ -567,6 +567,7 @@ impl Layout {
                 let mut space = Space::new(workspace.clone(), cwd.clone());
                 space.name.clone_from(name);
                 space.worktree.clone_from(worktree);
+                space.asked_for.clone_from(asked_for);
                 let at = at.unwrap_or(usize::MAX).min(self.workspaces.len());
                 self.workspaces.insert(at, space);
                 workspace
@@ -607,15 +608,18 @@ impl Layout {
                 }
                 tab.panes.insert(id.clone(), content);
             }
-            Spot::NewWorkspace { tab_name, .. } => {
-                space.add_tab(&id, content, tab_name, false, None)
-            }
+            Spot::NewWorkspace {
+                tab_name,
+                tab_asked_for,
+                ..
+            } => space.add_tab(&id, content, tab_name, false, tab_asked_for, None),
             Spot::NewTab {
                 name,
                 automatic,
+                asked_for,
                 at,
                 ..
-            } => space.add_tab(&id, content, name, automatic, at),
+            } => space.add_tab(&id, content, name, automatic, asked_for, at),
             Spot::Again { pane } => return Err(not_found(&pane)),
         }
         self.name_places(&id, made);
@@ -629,6 +633,7 @@ impl Layout {
                 workspace: space.id.clone(),
                 name: None,
                 automatic: false,
+                asked_for: None,
                 at: None,
             },
             None => Spot::new_workspace(content.cwd.clone()),
@@ -784,13 +789,31 @@ impl Layout {
     }
 
     /// Where a program goes that somebody started for this workspace, and maybe for this tab, with
-    /// the labels `apollo.space` and `apollo.tab`.
+    /// the labels `apollo.space` and `apollo.tab`: beside the last pane of the tab. A name that is
+    /// no id makes a new workspace or tab, which the next program for it finds.
     pub fn place_for(&self, workspace: &str, tab: Option<&str>, cwd: Option<String>) -> Spot {
-        let Some(space) = self.space(workspace) else {
-            return Spot::new_workspace(cwd);
+        let asked = |asked_for: &Option<String>, name: &str| asked_for.as_deref() == Some(name);
+        let mut spaces = self.workspaces.iter();
+        let space = self
+            .space(workspace)
+            .or_else(|| spaces.find(|space| asked(&space.asked_for, workspace)));
+        let Some(space) = space else {
+            return Spot::NewWorkspace {
+                cwd: cwd.unwrap_or_else(|| "/".into()),
+                name: None,
+                tab_name: None,
+                worktree: None,
+                asked_for: Some(workspace.to_owned()),
+                tab_asked_for: tab.map(str::to_owned),
+                at: None,
+            };
         };
-        let tab = tab.and_then(|id| space.tabs.iter().find(|tab| tab.id == id));
-        let last = tab.and_then(|tab| tab.layout.panes().last().map(ToString::to_string));
+        let known = tab.and_then(|name| {
+            let mut tabs = space.tabs.iter();
+            let by_id = space.tabs.iter().find(|tab| tab.id == name);
+            by_id.or_else(|| tabs.find(|tab| asked(&tab.asked_for, name)))
+        });
+        let last = known.and_then(|tab| tab.layout.panes().last().map(ToString::to_string));
         match last {
             Some(pane) => Spot::Beside {
                 pane,
@@ -802,6 +825,7 @@ impl Layout {
                 workspace: space.id.clone(),
                 name: None,
                 automatic: false,
+                asked_for: tab.map(str::to_owned),
                 at: None,
             },
         }
@@ -951,12 +975,14 @@ impl Space {
         content: Pane,
         name: Option<String>,
         automatic: bool,
+        asked_for: Option<String>,
         at: Option<usize>,
     ) {
         let tab = Tab {
             id: self.take_tab_id(),
             name: name.filter(|name| !name.is_empty()),
             automatic,
+            asked_for,
             root: pane.to_owned(),
             layout: Tree::leaf(pane.to_owned()),
             panes: BTreeMap::from([(pane.to_owned(), content)]),

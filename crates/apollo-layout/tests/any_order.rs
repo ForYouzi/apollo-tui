@@ -111,6 +111,7 @@ impl World {
                 workspace,
                 name: None,
                 automatic: false,
+                asked_for: None,
                 at: Some(dice.below(4)),
             },
             (1..=3, Some(pane), _) => Spot::Beside {
@@ -124,6 +125,8 @@ impl World {
                 name: None,
                 tab_name: None,
                 worktree: None,
+                asked_for: None,
+                tab_asked_for: None,
                 at: Some(dice.below(3)),
             },
         }
