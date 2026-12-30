@@ -842,3 +842,37 @@ fn the_same_version_after_a_new_connection_is_another_layout() {
         .collect();
     assert_eq!(names, ["one", "from b", "from a"]);
 }
+
+#[test]
+fn the_id_of_a_pane_whose_start_was_unclear_is_not_used_again() {
+    let (fake, mut a, _) = two();
+    a.new_workspace("one");
+    let next = |process: &Process| {
+        let workspace = &process.app.state.workspaces[0];
+        public_pane_id_for_number(&workspace.id, workspace.next_public_pane_number)
+    };
+    let mut start = |unclear: bool| {
+        // As the app does it: the number goes up only when the program runs.
+        a.change(|process| {
+            let pane = next(process);
+            let core = process.fake.clone();
+            let started = process.shared.clone().start(&pane, "x", |op| {
+                let terminal = core.run(&pane, op);
+                if unclear {
+                    return Err(crate::core::CoreError::unanswered("terminal.run").into());
+                }
+                Ok(terminal)
+            });
+            assert_eq!(started.is_err(), unclear);
+            if unclear {
+                let again = process.shared.clone().start(&pane, "y", |_| unreachable!());
+                assert!(again.is_err(), "in the same change neither");
+            }
+        })
+        .unwrap();
+    };
+    start(true);
+    start(false);
+    let started = fake.started.lock().unwrap().clone();
+    assert_eq!(started, ["w1:p1", "w1:p2", "w1:p3"]);
+}

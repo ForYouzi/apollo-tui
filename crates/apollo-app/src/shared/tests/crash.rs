@@ -15,6 +15,8 @@ pub(super) enum Fault {
     DiesAfter,
     /// Core does it, but the answer never comes.
     LosesAnswer,
+    /// Core does it, and then starts again with the layout from before its last write.
+    Restarts,
     /// Core doesn't do it.
     Fails,
     /// This process sleeps for over a minute, and another one settles what is left.
@@ -24,10 +26,11 @@ pub(super) enum Fault {
     SleepsWhileOldestCloses,
 }
 
-const FAULTS: [Fault; 7] = [
+const FAULTS: [Fault; 8] = [
     Fault::DiesBefore,
     Fault::DiesAfter,
     Fault::LosesAnswer,
+    Fault::Restarts,
     Fault::Fails,
     Fault::Sleeps,
     Fault::SleepsWhileNewestCloses,
@@ -61,7 +64,7 @@ fn opens(
     })
 }
 
-const OPERATIONS: [Operation; 9] = [
+const OPERATIONS: [Operation; 10] = [
     ("split", |process| {
         opens(
             process,
@@ -111,6 +114,13 @@ const OPERATIONS: [Operation; 9] = [
     ("take an agent back", |process| {
         act(process, "agent.reattach", json!({"target": "sleeper"}))
     }),
+    ("give a program without a place one", |process| {
+        let fake = process.fake.clone();
+        fake.run("w1:p9", "op-of-nobody");
+        fake.sleep_ms(70_000);
+        let shared = process.shared.clone();
+        process.here(|process| shared.repair(process, |_| Ok(fake.live())))
+    }),
 ];
 
 /// One workspace: two panes, the second with an agent, and a tab. And a detached agent.
@@ -128,15 +138,16 @@ fn desk() -> (Arc<Fake>, Process, Process) {
     (fake, a, b)
 }
 
-/// Runs one operation with a fault at its call `at`. Gives whether that call came.
-fn run(name: &str, operation: Operation, fault: Fault, at: usize) -> bool {
+/// Runs one operation with faults, each some calls after the one before. Gives how many came.
+fn run(operation: Operation, faults: &[(usize, Fault)]) -> usize {
+    let name = operation.0;
     let (fake, mut a, b) = desk();
     let begun = fake.layout();
     let before = names_of(&begun);
     let closes = operation.0.starts_with("close");
     let b = Arc::new(Mutex::new(b));
     let (other, core) = (b.clone(), fake.clone());
-    fake.fail_at(at, fault, move || {
+    fake.fail_at(faults, move |fault| {
         core.sleep_ms(70_000);
         let mut b = other.lock().unwrap();
         b.refresh();
@@ -159,11 +170,12 @@ fn run(name: &str, operation: Operation, fault: Fault, at: usize) -> bool {
         }
     });
     let result = catch_unwind(AssertUnwindSafe(|| (operation.1)(&mut a)));
-    let came = fake.clear_fault();
-    if !came {
+    let count = faults.len() - fake.clear_faults();
+    let came = count == faults.len();
+    if !came && faults.len() == 1 {
         assert_ne!(fake.layout(), begun, "{name}: it did nothing");
     }
-    let what = format!("{name}, {fault:?} at call {at}");
+    let what = format!("{name}, {faults:?}");
     if let Err(panic) = &result {
         assert!(panic.is::<Dead>(), "{what}: it broke");
     }
@@ -193,58 +205,104 @@ fn run(name: &str, operation: Operation, fault: Fault, at: usize) -> bool {
             assert!(named.contains(terminal), "{what}: {terminal} is lost");
         }
     }
-    if fault == Fault::Sleeps || !came {
+    if faults.len() == 1 && (faults[0].1 == Fault::Sleeps || !came) {
         // Only somebody else worked: everything that was there and not closed is there.
         assert!(result.is_ok(), "{what}");
     }
     let programs = fake.started.lock().unwrap().len();
-    assert!(programs <= 6, "{what}: a program was started twice");
+    assert!(programs <= 7, "{what}: a program was started twice");
     later.check();
-    came
+    count
 }
 
 fn names_of(layout: &Layout) -> HashSet<String> {
     layout.terminals().into_iter().map(str::to_owned).collect()
 }
 
-#[test]
-fn no_program_is_ended_or_lost_wherever_an_operation_is_cut_short() {
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|info| {
-        if !info.payload().is::<Dead>() {
-            eprintln!("{info}");
-        }
-    }));
-    let mut cases = 0;
-    let mut failed = Vec::new();
-    for operation in OPERATIONS {
-        for fault in FAULTS {
-            let mut at = 0;
-            loop {
-                let ran = catch_unwind(AssertUnwindSafe(|| run(operation.0, operation, fault, at)));
-                cases += 1;
-                match ran {
-                    Ok(true) => at += 1,
-                    Ok(false) => break,
-                    Err(why) => {
-                        let why = why
-                            .downcast_ref::<String>()
-                            .cloned()
-                            .unwrap_or_else(|| "?".into());
-                        failed.push(why);
-                        at += 1;
-                    }
-                }
-                assert!(at < 60, "{}: too many calls", operation.0);
+/// Runs cases until the last fault comes too late, and collects what went wrong.
+#[derive(Default)]
+struct Cases {
+    count: usize,
+    failed: Vec<String>,
+}
+
+impl Cases {
+    /// Gives how many faults came.
+    fn run(&mut self, operation: Operation, faults: &[(usize, Fault)]) -> usize {
+        self.count += 1;
+        match catch_unwind(AssertUnwindSafe(|| run(operation, faults))) {
+            Ok(came) => came,
+            Err(why) => {
+                let why = why.downcast_ref::<String>().cloned();
+                self.failed
+                    .push(why.unwrap_or_else(|| format!("{}, {faults:?}: ?", operation.0)));
+                faults.len()
             }
         }
     }
-    std::panic::set_hook(hook);
-    assert!(cases > 300, "{cases} cases");
-    assert!(
-        failed.is_empty(),
-        "{} of {cases} cases:\n{}",
-        failed.len(),
-        failed.join("\n")
-    );
+
+    fn all(run: impl FnOnce(&mut Self)) {
+        let mut cases = Self::default();
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|info| {
+            // Processes that die here are no news.
+            if !info.payload().is::<Dead>() {
+                eprintln!("{info}");
+            }
+        }));
+        run(&mut cases);
+        std::panic::set_hook(hook);
+        let Self { count, failed } = cases;
+        assert!(count > 300, "{count} cases");
+        assert!(
+            failed.is_empty(),
+            "{} of {count} cases:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
+    }
+}
+
+/// More calls than any operation has.
+const CALLS: usize = 60;
+
+#[test]
+fn no_program_is_ended_or_lost_wherever_an_operation_is_cut_short() {
+    Cases::all(|cases| {
+        for operation in OPERATIONS {
+            for fault in FAULTS {
+                let calls = (0..CALLS).take_while(|at| cases.run(operation, &[(*at, fault)]) == 1);
+                assert!(calls.count() < CALLS, "{}: too many calls", operation.0);
+            }
+        }
+    });
+}
+
+#[test]
+fn no_program_is_ended_or_lost_when_a_second_thing_goes_wrong() {
+    let first = [Fault::LosesAnswer, Fault::Restarts, Fault::Fails];
+    let second = [
+        Fault::DiesAfter,
+        Fault::Restarts,
+        Fault::Sleeps,
+        Fault::SleepsWhileOldestCloses,
+    ];
+    Cases::all(|cases| {
+        for operation in OPERATIONS {
+            for (one, two) in first
+                .into_iter()
+                .flat_map(|one| second.map(|two| (one, two)))
+            {
+                'first: for at in 0..CALLS {
+                    for later in 0..CALLS {
+                        match cases.run(operation, &[(at, one), (later, two)]) {
+                            0 => break 'first,
+                            1 => break,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    });
 }

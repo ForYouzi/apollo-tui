@@ -834,4 +834,63 @@ mod tests {
         assert_eq!(CoreError::inside(&error), Some(&missing));
         assert_eq!(CoreError::inside(&std::io::Error::other("x")), None);
     }
+
+    /// A core that greets and then takes everything in. Its output stays open.
+    #[cfg(unix)]
+    fn greeting_core() -> Arc<Core> {
+        let hello = json!({"jsonrpc": "2.0", "id": 0, "result": hello(GENERATION, &METHODS)});
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                "read hello; printf '%s\\n' \"$HELLO\"; cat >/dev/null",
+            ])
+            .env("HELLO", hello.to_string());
+        Core::connect(command).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn stream_on(core: &Arc<Core>, channel: u32) -> Stream {
+        let open = Open {
+            items: mpsc::channel().0,
+            method: "terminal.attach".into(),
+            params: Arc::default(),
+            channel: Arc::new(AtomicU32::new(channel)),
+        };
+        let stream = Stream {
+            core: core.clone(),
+            channel: open.channel.clone(),
+            params: open.params.clone(),
+        };
+        lock(&core.shared).streams.insert(channel, open);
+        stream
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_typed_on_a_channel_that_can_be_another_terminals() {
+        let core = greeting_core();
+        let (ended, lost, closed) = (
+            stream_on(&core, 5),
+            stream_on(&core, 6),
+            stream_on(&core, 7),
+        );
+        for stream in [&ended, &lost, &closed] {
+            assert_eq!(stream.input(b"x"), Ok(()));
+        }
+        // Core says that one is over, and this process closes another one.
+        core.receive(5, CLOSE, br#"{"reason":"exited"}"#.to_vec());
+        closed.close();
+        assert_eq!(ended.input(b"rm x").unwrap_err().kind, "lost");
+        assert_eq!(closed.input(b"rm x").unwrap_err().kind, "lost");
+        assert_eq!(lost.input(b"x"), Ok(()));
+        // The connection breaks. The next one gives the numbers anew.
+        let again = core.lose();
+        assert_eq!(lost.input(b"rm x").unwrap_err().kind, "lost");
+        let open: Vec<_> = again
+            .iter()
+            .filter(|stream| stream.channel.load(Ordering::Acquire) == NOWHERE)
+            .collect();
+        assert_eq!(open.len(), 1, "only this one is opened again");
+    }
 }

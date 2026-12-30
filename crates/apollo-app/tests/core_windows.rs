@@ -103,22 +103,16 @@ fn two_windows_and_a_command_share_the_layout() {
     assert_eq!(ids.len(), 23, "an id was used twice");
 
     // One window ends and takes no program with it.
-    let before = world.core(&["ls"])["terminals"].as_array().unwrap().len();
+    let before = world.programs();
     assert_eq!(before, 23);
     first.types(&format!("{CONTROL}d"));
     assert!(first.end().success());
-    assert_eq!(
-        world.core(&["ls"])["terminals"].as_array().unwrap().len(),
-        before
-    );
+    assert_eq!(world.programs(), before);
     second.types("echo two-$((40+2))\r");
     second.wait_for("two-42");
     second.child.kill().unwrap();
     second.end();
-    assert_eq!(
-        world.core(&["ls"])["terminals"].as_array().unwrap().len(),
-        before
-    );
+    assert_eq!(world.programs(), before);
 }
 
 #[test]
@@ -259,8 +253,5 @@ fn a_window_whose_terminal_goes_leaves_nothing_behind() {
         new.iter().any(|folder| !folder.exists()),
         "{new:?} of {pid:?} is still there"
     );
-    assert_eq!(
-        world.core(&["ls"])["terminals"].as_array().unwrap().len(),
-        1
-    );
+    assert_eq!(world.programs(), 1);
 }

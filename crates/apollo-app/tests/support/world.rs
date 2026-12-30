@@ -72,6 +72,9 @@ impl World {
             ("APC_SESSION", self.session.clone()),
             ("SHELL", "/bin/sh".into()),
             ("TERM", "xterm-256color".into()),
+            // As in a login from elsewhere: then core doesn't start through the launchd of the
+            // person who runs the tests.
+            ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22".into()),
         ]
     }
 
@@ -152,6 +155,13 @@ impl World {
         let sessions = list["sessions"].as_array().unwrap();
         let found = sessions.iter().find(|one| one["session"] == session);
         found.map_or(Value::Null, |one| one["state"].clone())
+    }
+
+    /// How many programs of a person run. Apollo's helper is none.
+    pub fn programs(&self) -> usize {
+        let list = self.core(&["ls"]);
+        let all = list["terminals"].as_array().unwrap();
+        all.iter().filter(|one| one["name"] != "tui-helper").count()
     }
 
     /// A program that isn't Apollo's.

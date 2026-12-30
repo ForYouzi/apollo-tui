@@ -580,6 +580,50 @@ impl App {
         true
     }
 
+    /// `1` is another workspace after somebody closed the first one, and a change can run
+    /// again after that. So what a request closes is settled before it runs.
+    fn with_lasting_ids(
+        &self,
+        mut request: crate::api::schema::Request,
+    ) -> crate::api::schema::Request {
+        let tab = |id: &str| {
+            let (workspace, tab) = self.parse_tab_id(id)?;
+            self.public_tab_id(workspace, tab)
+        };
+        let pane = |id: &str| {
+            let (workspace, pane) = self.parse_pane_id(id)?;
+            self.public_pane_id(workspace, pane)
+        };
+        let (id, lasting) = match &mut request.method {
+            Method::WorkspaceClose(params) => {
+                let at = self.parse_workspace_id(&params.workspace_id);
+                let lasting = at.map(|at| self.public_workspace_id(at));
+                (&mut params.workspace_id, lasting)
+            }
+            Method::TabClose(params) => {
+                let lasting = tab(&params.tab_id);
+                (&mut params.tab_id, lasting)
+            }
+            Method::TabDetachClose(params) => {
+                let lasting = tab(&params.tab_id);
+                (&mut params.tab_id, lasting)
+            }
+            Method::PaneClose(params) => {
+                let lasting = pane(&params.pane_id);
+                (&mut params.pane_id, lasting)
+            }
+            Method::PluginPaneClose(params) => {
+                let lasting = pane(&params.pane_id);
+                (&mut params.pane_id, lasting)
+            }
+            _ => return request,
+        };
+        if let Some(lasting) = lasting {
+            *id = lasting;
+        }
+        request
+    }
+
     pub(crate) fn answer_changing_layout(
         &mut self,
         request: crate::api::schema::Request,
@@ -589,6 +633,7 @@ impl App {
             return answer(self, request);
         }
         let id = request.id.clone();
+        let request = self.with_lasting_ids(request);
         self.change_layout(|app| answer(app, request.clone()))
             .unwrap_or_else(|error| {
                 super::api::responses::encode_error(id, "layout_not_changed", error.to_string())

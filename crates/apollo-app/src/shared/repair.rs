@@ -6,6 +6,8 @@ use super::layout::{split_pane_id, Detached, Extra, Layout, Pane, Space, Tab, Tr
 use crate::terminal::TerminalId;
 use crate::workspace::encode_public_number;
 
+/// Every label of this client begins so.
+const OURS: &str = "tui.";
 /// The label with the id of the pane that a terminal belongs to.
 pub(crate) const PANE_LABEL: &str = "tui.pane";
 /// The label with the entry of `pending` that a terminal was started for.
@@ -163,11 +165,14 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         if named.contains(terminal) {
             return false;
         }
-        let lives = alive.contains_key(terminal.as_str());
-        if lives {
+        // Only what is ours is ended, whatever a layout says.
+        let ours = alive
+            .get(terminal.as_str())
+            .is_some_and(|terminal| terminal.labels.keys().any(|label| label.starts_with(OURS)));
+        if ours {
             kill.push(TerminalId::from(terminal.as_str()));
         }
-        lives
+        ours
     });
 
     let mut lost: Vec<&LiveTerminal> = live

@@ -265,10 +265,10 @@ fn sessions_share_nothing_and_are_deleted_only_when_stopped() {
     world.create_workspace();
     world.json(&["--session", "second", "workspace", "list"]);
     let in_second = world.core_in("second", &["ls", "--all"]);
-    assert_eq!(
-        in_second["terminals"],
-        json!([]),
-        "two sessions share nothing"
+    let in_second = in_second["terminals"].as_array().unwrap();
+    assert!(
+        in_second.iter().all(|one| one["name"] == "tui-helper"),
+        "two sessions share nothing: {in_second:?}"
     );
 
     let folder = world.root.to_str().unwrap();
