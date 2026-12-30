@@ -1,7 +1,7 @@
 //! Events for the subscribers of every process. One process tells what happened, on a topic; all
 //! others hear it. What a process didn't hear, it finds in the layout itself.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,8 @@ pub(super) struct SharedEvents {
     /// The last layout whose events were all heard here, and what was heard since.
     known: Layout,
     heard: Vec<(EventKind, String)>,
+    /// The versions whose writers told what they mean, since `known`.
+    told: BTreeSet<u64>,
     /// The version of `known`, and since when the state has a newer one.
     known_version: u64,
     behind: Option<Instant>,
@@ -335,7 +337,14 @@ impl App {
                 }
             }
         }
-        if layout.is_some() && layout == self.shared_layout().map(|(_, version)| version) {
+        let now = self.shared_layout().map(|(_, version)| version);
+        let (Some(told), Some(events)) = (layout, self.shared_events()) else {
+            return;
+        };
+        events.told.insert(told);
+        // Somebody who tells nothing can have written in between. That is found out later.
+        let all_told = |version| (events.known_version + 1..=version).all(|one| events.told.contains(&one));
+        if layout == now && all_told(told) {
             self.all_heard();
         }
     }
@@ -349,6 +358,7 @@ impl App {
             events.known = layout;
             events.known_version = version;
             events.heard.clear();
+            events.told.clear();
             events.behind = None;
         }
     }
