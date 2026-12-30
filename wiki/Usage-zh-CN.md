@@ -268,7 +268,7 @@ apollo agent stop <target>
 
 窗格里的程序可以用 Kitty 图形协议显示图像。Apollo 在你的终端里绘制它们，所以你的终端也必须支持 Kitty 图形。客户端启动时会询问你的终端是否支持 Kitty 图形；如果终端作答但不接受，Apollo 就不向它发送图像。与终端设备属性回复一起到达的回答也算数，即使排在它之后。在 `debug` 级别下，[日志](#日志)会记录图像是否开启，以及图像以数据还是文件发送。此功能默认开启。在 `[terminal]` 下设置 `kitty_graphics = false` 可关闭；改动需要重启 Apollo 才生效。
 
-开启时，窗格用 `kitty apollo <version>` 回答 XTVERSION 查询（`CSI > q`）。Claude Code 只在这个名称以 `ghostty` 或 `kitty` 开头时显示图像缩略图；以 `ghostty` 开头时，它还会在普通点击时打开链接。Claude Code 只在全屏渲染器（`/tui fullscreen`）中绘制缩略图。从 2.1.353 起缩略图默认开启，但使用第三方提供方或网关时除外。在这些情况下，或在 2.1.346 到 2.1.352 版中，设置 `CLAUDE_CODE_IMAGE_THUMBNAILS=1` 即可开启。Apollo 把每张缩略图按行发送为带裁剪的放置；1.6.1 之前的 SonicTerm 忽略裁剪，每一行都会把整张图压扁绘制。没有缩略图时，粘贴的图片显示为文字 `[Image #1]`。关闭图像时，窗格回答 `libghostty`。
+开启时，窗格用 `kitty apollo <version>` 回答 XTVERSION 查询（`CSI > q`）。Claude Code 只在这个名称以 `ghostty` 或 `kitty` 开头时显示图像缩略图；以 `ghostty` 开头时，它还会在普通点击时打开链接。Claude Code 只在全屏渲染器（`/tui fullscreen`）中绘制缩略图。从 2.1.353 起缩略图默认开启，但使用第三方提供方或网关时除外。在这些情况下，或在 2.1.346 到 2.1.352 版中，设置 `CLAUDE_CODE_IMAGE_THUMBNAILS=1` 即可开启。Apollo 把每张缩略图按行发送为带裁剪的放置；1.6.1 之前的 SonicTerm 忽略裁剪，每一行都会把整张图压扁绘制。没有缩略图时，粘贴的图片显示为文字 `[Image #1]`。关闭图像时，新窗格回答 `apollo <version>`。窗格会一直使用它启动时的名称。
 
 窗格还会设置 `TERM_PROGRAM=kitty` 和 `TERM_PROGRAM_VERSION=apollo <version>`，因为有些程序只读取这些变量。关闭图像时，它们是 `apollo` 和 `<version>`，这样程序就不会发送无法绘制的图像。要判断程序是否运行在 Apollo 中，请查看 `APOLLO_PANE_ID`，而不是 `TERM_PROGRAM`。
 
