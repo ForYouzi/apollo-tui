@@ -23,6 +23,7 @@ use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::pty::actor::{PtyIoActor, PtyIoActorConfig, PtyIoActorHandle, PtyReadResult};
 use crate::render_signal::RenderSignal;
+use crate::shared::sync::{Clock as _, SystemClock};
 use crate::terminal::command::{changed_observation, CommandObservation};
 
 mod agent_detection;
@@ -2244,22 +2245,23 @@ fn run_on_core(
     let unset = variables_of_core();
     // A pane without agents is a popup or the like: it belongs to its window only.
     let temporary = is_temporary(agent_detection);
-    let run = |labels: std::collections::BTreeMap<&'static str, String>| {
-        let launch = crate::core::Launch {
-            command: cmd,
-            unset: &unset,
-            scrollback_bytes,
-            labels,
-            temporary,
-        };
-        crate::core::run(core, &launch, view)
+    let launch = |labels: std::collections::BTreeMap<&'static str, String>| crate::core::Launch {
+        command: cmd,
+        unset: &unset,
+        scrollback_bytes,
+        labels,
+        temporary,
     };
+    let run = |labels| crate::core::run(core, &launch(labels), view);
     if temporary {
-        let record = run([
+        let op = format!("own-{:016x}", SystemClock.random());
+        let labels = [
             (crate::shared::repair::POPUP_LABEL, "1".to_owned()),
             (crate::shared::repair::WINDOW_LABEL, crate::engine::mark()),
-        ]
-        .into())?;
+            (crate::shared::repair::OP_LABEL, op.clone()),
+        ];
+        let label = (crate::shared::repair::OP_LABEL, op.as_str());
+        let record = crate::core::run_own(core, &launch(labels.into()), view, label)?;
         if let Some(id) = record["address"].as_str() {
             crate::engine::owns(id);
         }
@@ -3772,7 +3774,13 @@ impl PaneRuntime {
                     );
                     // A pane that was there already is shown when it comes on the screen.
                     if shows && (started || temporary) {
-                        shown.attach(false)?;
+                        shown.attach(false).inspect_err(|_| {
+                            const OP: &str = crate::shared::repair::OP_LABEL;
+                            if let (true, Some(op)) = (temporary, record["labels"][OP].as_str()) {
+                                // It runs, but nobody would see it.
+                                crate::core::end_own(core, (OP, op));
+                            }
+                        })?;
                     }
                     PaneRuntimeIo::Core(Box::new(shown))
                 }
