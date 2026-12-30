@@ -419,7 +419,12 @@ impl App {
         let window = crate::engine::role() == Some(Role::Window);
         let events = self.event_tx.clone();
         crate::core::machines::when_away(move || {
-            let _ = events.blocking_send(AppEvent::Core(CoreNews::Away));
+            let news = match crate::core::machines::elsewhere() {
+                Some(_) => CoreNews::Away,
+                // Nobody told it: core was stopped by itself.
+                None => CoreNews::Told(STOP_TOPIC.to_owned(), Box::default()),
+            };
+            let _ = events.blocking_send(AppEvent::Core(news));
         });
         // Listen first: what changes after the first read is told.
         let news = News {

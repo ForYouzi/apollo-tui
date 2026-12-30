@@ -235,6 +235,28 @@ fn a_window_survives_the_death_of_core() {
     assert!(window.end().success());
 }
 
+/// Somebody stops core without Apollo. The window must not start it again.
+#[test]
+fn a_window_ends_when_core_was_stopped_and_leaves_it_stopped() {
+    let Some(world) = World::new("gone") else {
+        return;
+    };
+    let mut window = Window::open(&world, &[]);
+    window.wait_for("$");
+    let core = |args: &[&str]| {
+        let output = world.command(world.core.join("apollo-core"), args).output();
+        String::from_utf8(output.unwrap().stdout).unwrap()
+    };
+    core(&["server", "stop"]);
+    let begun = std::time::Instant::now();
+    while window.child.try_wait().unwrap().is_none() {
+        assert!(!core(&["--json", "server", "ls"]).contains("\"running\":true"));
+        assert!(begun.elapsed().as_secs() < 30, "{}", window.screen());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(window.shows("server shut down"), "it says why");
+}
+
 #[test]
 fn what_is_typed_while_core_restarts_arrives_whole_and_once() {
     let Some(world) = World::new("typed") else {
