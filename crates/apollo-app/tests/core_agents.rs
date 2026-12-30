@@ -1401,14 +1401,18 @@ fn reads_a_full_screen(world: &World, name: &str) {
     run(world, &id, name);
     wait_for_status(world, &id, "idle");
     let shows = |line: &str| {
-        let read = world.call("terminal.read", json!({"terminal": terminal, "scroll": "never"}));
+        let read = world.call(
+            "terminal.read",
+            json!({"terminal": terminal, "scroll": "never"}),
+        );
         read["text"].as_str().unwrap().contains(line)
     };
     wait_until("it draws", || shows("line 300"));
-    let want: String = (181..=300).map(|line| format!("line {line:03}\n")).collect();
-    let read = |source: &str| {
-        world.says(&["agent", "read", &id, "--lines", "120", "--source", source])
-    };
+    let want: String = (181..=300)
+        .map(|line| format!("line {line:03}\n"))
+        .collect();
+    let read =
+        |source: &str| world.says(&["agent", "read", &id, "--lines", "120", "--source", source]);
     for source in ["recent", "recent_unwrapped", "recent"] {
         let both = std::thread::scope(|scope| {
             let readers = [(); 2].map(|()| scope.spawn(|| read(source)));
@@ -1419,7 +1423,10 @@ fn reads_a_full_screen(world: &World, name: &str) {
         }
         assert!(shows("line 300"), "its view is back");
         // So that core reads it again.
-        world.call("terminal.send", json!({"terminal": terminal, "text": "x", "force": true}));
+        world.call(
+            "terminal.send",
+            json!({"terminal": terminal, "text": "x", "force": true}),
+        );
         std::thread::sleep(Duration::from_millis(300));
     }
 
@@ -1439,7 +1446,10 @@ fn reads_a_full_screen(world: &World, name: &str) {
     let scrolled = world.root.join("h/scrolled");
     std::fs::remove_file(&scrolled).unwrap();
     let text = read("recent");
-    assert!(text.contains("line 300") && !text.contains("line 200"), "{text}");
+    assert!(
+        text.contains("line 300") && !text.contains("line 200"),
+        "{text}"
+    );
     assert!(!scrolled.exists());
     attached.types("\x02");
     attached.types("q");

@@ -55,5 +55,7 @@ fn a_pane_opens_although_the_settings_want_more_history_than_core_keeps() {
     let pane = world.workspace("one");
     world.types(&pane, "echo it wo''rks");
     let terminal = world.terminal(&pane);
-    world.until("the pane runs", || world.text(&terminal).contains("it works"));
+    world.until("the pane runs", || {
+        world.text(&terminal).contains("it works")
+    });
 }
