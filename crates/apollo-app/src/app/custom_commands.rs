@@ -1,16 +1,17 @@
 use std::fs;
 use std::io::{self, Write};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ratatui::layout::Direction;
+use serde_json::json;
 
 use super::{App, Mode};
+use crate::core::Core;
 use crate::place::{place, Place, Run};
 
 const WRITE_THERE: Duration = Duration::from_secs(20);
-/// The most that core takes.
-const MOST_THERE: Duration = Duration::from_secs(3600);
 
 /// Names a command by what it does, so that the next window knows it again: each has a registry
 /// of its own. A command with another definition never gets the same id.
@@ -303,8 +304,8 @@ impl App {
         &mut self,
         binding: &crate::config::CustomCommandKeybind,
     ) -> std::io::Result<()> {
-        if !place().is_here() {
-            return self.spawn_custom_command_there(&binding.command);
+        if let Place::There { core, .. } = place() {
+            return self.spawn_custom_command_there(core, &binding.command);
         }
         let mut command = crate::platform::detached_custom_command_process(&binding.command);
         command
@@ -321,31 +322,23 @@ impl App {
         Ok(())
     }
 
-    /// Runs it there. Core ends it with this window, and after an hour.
-    fn spawn_custom_command_there(&self, command: &str) -> io::Result<()> {
-        let command = command.to_owned();
+    /// Starts it there and leaves it alone, as here.
+    fn spawn_custom_command_there(&self, core: &Arc<Core>, command: &str) -> io::Result<()> {
         let (env, cwd) = self.custom_command_env();
+        let env: std::collections::BTreeMap<_, _> = env.into_iter().collect();
+        let mut params = json!({
+            "argv": ["/bin/sh", "-c", r#"/bin/sh -lc "$1" </dev/null >/dev/null 2>&1 &"#, "sh", command],
+            "env": env,
+            "keep_background": true,
+        });
+        if let Some(cwd) = cwd {
+            params["cwd"] = json!(cwd);
+        }
+        let core = Arc::clone(core);
         crate::thread_spawn::spawn_named("apollo-command-there", move || {
-            let env: Vec<_> = env
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str()))
-                .collect();
-            let ended = place().run(&Run {
-                argv: &[
-                    "/bin/sh",
-                    "-c",
-                    r#"exec /bin/sh -lc "$1" >/dev/null 2>&1"#,
-                    "sh",
-                    &command,
-                ],
-                cwd: cwd.as_deref(),
-                env: &env,
-                limit: MOST_THERE,
-                ..Run::default()
-            });
-            if let Err(error) = ended {
+            if let Err(error) = core.call("machine.exec", params) {
                 tracing::error!(
-                    "a custom command on another machine failed: {}",
+                    "a custom command on another machine did not start: {}",
                     crate::logging::known(&error)
                 );
             }
