@@ -184,22 +184,29 @@ impl Desk {
     /// What the hook of an agent writes. It says that the shell of the pane is one, which started
     /// so much later.
     pub fn conversation(&self, pane: &str, session: &str, started_ms: u64) {
+        let (shell, started) = self.program(pane);
+        let owner = json!({"pid": shell, "started_ms": started + started_ms});
         let name = format!("tui.agent.{}", self.terminal(pane));
-        let session = json!({"kind": "id", "value": session, "source": "apollo:claude"});
+        self.put(&name, Self::conversation_of(session, &owner));
+    }
+
+    /// The program of a pane, and when it started.
+    pub fn program(&self, pane: &str) -> (Value, u64) {
         let terminal = self.terminal(pane);
         let shell = self.record(&terminal)["pid"].clone();
         let known = self.call("terminal.processes", json!({"terminal": terminal}));
-        let known = known["processes"].as_array().unwrap().iter();
-        let started = known.clone().find(|one| one["pid"] == shell).unwrap()["started_ms"].as_u64();
-        let started_ms = started.unwrap() + started_ms;
-        let owner = json!({"pid": shell, "started_ms": started_ms});
-        let options =
-            json!({"session": session["value"], "started_ms": started_ms, "argv": ["claude"]});
-        self.put(
-            &name,
-            json!({"kind": "claude", "incarnation": 1, "session": session, "owner": owner,
-                   "options": options}),
-        );
+        let mut known = known["processes"].as_array().unwrap().iter();
+        let program = known.find(|one| one["pid"] == shell).unwrap();
+        (shell, program["started_ms"].as_u64().unwrap())
+    }
+
+    /// The document of an agent with this process.
+    pub fn conversation_of(session: &str, owner: &Value) -> Value {
+        let options = json!({"session": session, "started_ms": owner["started_ms"],
+            "argv": ["claude"]});
+        let session = json!({"kind": "id", "value": session, "source": "apollo:claude"});
+        json!({"kind": "claude", "incarnation": 1, "session": session, "owner": owner,
+               "options": options})
     }
 
     /// Core, and the processes that hold its programs: after an update the old one stays beside

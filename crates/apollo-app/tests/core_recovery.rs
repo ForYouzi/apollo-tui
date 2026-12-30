@@ -271,16 +271,14 @@ fn an_agent_that_was_closed_while_nobody_looked_stays_away() {
     let pane = world.workspace("one");
     let terminal = world.terminal(&pane);
     // The agent of the document ran before core started the program that the terminal has now.
-    world.conversation(&pane, "closed", 0);
+    let owner = json!({"pid": 1, "started_ms": world.program(&pane).1 - 60_000});
+    let mut closed = Desk::conversation_of("closed", &owner);
+    // Without these, those who look at the agents don't know it.
+    closed["terminal"] = json!(terminal);
+    closed["session"]["agent"] = json!("claude");
     let name = format!("tui.agent.{terminal}");
-    let document = || world.call("doc.get", json!({"name": name}))["value"].clone();
-    let mut before = document();
-    let started = before["owner"]["started_ms"].as_u64().unwrap() - 60_000;
-    before["terminal"] = json!(terminal);
-    before["session"]["agent"] = json!("claude");
-    before["owner"] = json!({"pid": 1, "started_ms": started});
-    before["options"]["started_ms"] = json!(started);
-    world.put(&name, before);
+    world.put(&name, closed);
+    let document = || world.call("doc.get", json!({"name": name}));
     // The next one that looks at the agents starts now.
     let all = world.call("terminal.list", json!({}))["terminals"].take();
     let helper = all
@@ -290,9 +288,16 @@ fn an_agent_that_was_closed_while_nobody_looked_stays_away() {
         .find(|one| one["address"] != *terminal);
     signal_kill(&helper.unwrap()["pid"]);
     world.until("the end of the agent is known", || {
-        document()["ended"].is_object()
+        document()["value"]["ended"].is_object()
     });
-    std::thread::sleep(Duration::from_secs(1));
+    world.until("its conversation is given up", || {
+        document()["value"]["ended"]["session"].is_null()
+    });
+    // After ten seconds every conversation of an agent that ended goes.
+    let last = document();
+    let waited =
+        last["now_ms"].as_u64().unwrap() - last["value"]["ended"]["at_ms"].as_u64().unwrap();
+    assert!(waited < 9_000, "given up only after {waited} ms");
     world.crash();
     world.all_run(1);
     std::thread::sleep(Duration::from_secs(2));
