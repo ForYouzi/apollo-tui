@@ -315,12 +315,13 @@ exec(sys.stdin.read())" "$@"
 class WindowsInstaller(unittest.TestCase):
     def test_stage_locks_do_not_publish_partial_installs_or_hide_a_bad_program(self):
         source = Path(os.environ['APOLLO_TEST_BIN_DIR']).resolve()
-        # Hold a real reader after the version probe. Release it on the first
-        # backoff, not on a timer that can race a slow Windows runner.
+        # Hold a real reader after the version probe, which sets `line` for a bad
+        # program too. Release it on the first backoff, not on a timer that can
+        # race a slow Windows runner.
         probe = r'''
 $ErrorActionPreference = 'Stop'
 $global:reader = $null
-$bp = Set-PSBreakpoint -Script $env:INSTALLER -Variable client -Mode Write -Action {
+$bp = Set-PSBreakpoint -Script $env:INSTALLER -Variable line -Mode Write -Action {
     $stage = Get-ChildItem -LiteralPath $env:DEST -Directory -Filter '.apollo-install-*'
     $global:reader = [IO.File]::OpenRead((Join-Path $stage.FullName 'apollo.exe'))
 }
