@@ -14,8 +14,10 @@
 pub mod ids;
 mod intent;
 mod layout;
+mod process;
 mod repair;
 
 pub use intent::{Done, Intent, Made, Refused, Spot, What};
 pub use layout::*;
+pub use process::{gone, process, Process};
 pub use repair::*;

@@ -11,15 +11,15 @@ const EXAMPLE: &str = r#"
  "workspaces": [{"id": "w1", "name": null, "cwd": "/src/app", "worktree": null, "next_tab": 2, "next_pane": 3,
    "tabs": [{"id": "w1:t1", "name": null, "root": "w1:p1",
      "layout": {"split": "right", "ratio": 0.5, "first": {"pane": "w1:p1"}, "second": {"pane": "w1:p2"}},
-     "panes": {"w1:p1": {"terminal": "t7", "label": null, "right_click": "apollo", "plugin": null}}}]}],
+     "panes": {"w1:p1": {"terminal": "t7", "number": 1, "label": null, "right_click": "apollo", "plugin": null}}}]}],
  "detached": [{"terminal": "t9", "pane": "w1:p4", "workspace": "w1", "tab_name": null, "since_ms": 0}],
  "moved": {"w1:p2": "w2:p1"},
  "pending": {"op-5f2c": {"pane": "w1:p5", "since_ms": 0}},
- "closing": {"t8": 0}}
+ "closing": {"t8": {"since_ms": 0}}}
 "#;
 
-fn pane(terminal: &str) -> Value {
-    json!({"terminal": terminal, "label": null, "right_click": "apollo", "plugin": null})
+fn pane(terminal: &str, number: usize) -> Value {
+    json!({"terminal": terminal, "number": number, "label": null, "right_click": "apollo", "plugin": null})
 }
 
 /// A layout with everything in it, and a field `later` that nobody knows in
@@ -38,23 +38,23 @@ fn rich() -> Value {
                     "second": {"split": "down", "ratio": 0.75,
                                "first": {"pane": "w3:p2"}, "second": {"pane": "w3:p9"}}},
                  "panes": {
-                    "w3:p7": pane("t1"),
-                    "w3:p2": {"terminal": "t2", "label": "tail", "right_click": "pane", "later": 6,
+                    "w3:p7": pane("t1", 1),
+                    "w3:p2": {"terminal": "t2", "number": 2, "label": "tail", "right_click": "pane", "later": 6,
                               "plugin": {"plugin_id": "p", "entrypoint": "e", "later": 7}},
-                    "w3:p9": {"terminal": "t3", "label": null, "right_click": "apollo", "plugin": null,
+                    "w3:p9": {"terminal": "t3", "number": 3, "label": null, "right_click": "apollo", "plugin": null,
                               "cwd": "/tmp/x", "argv": ["just", "dev"]}}},
                 {"id": "w3:t1", "name": null, "root": "w3:p1",
-                 "layout": {"pane": "w3:p1"}, "panes": {"w3:p1": pane("t4")}}]},
+                 "layout": {"pane": "w3:p1"}, "panes": {"w3:p1": pane("t4", 4)}}]},
             {"id": "w1", "name": null, "cwd": "/src/app", "worktree": null, "next_tab": 2, "next_pane": 3,
              "tabs": [{"id": "w1:t1", "name": null, "root": "w1:p1",
-                       "layout": {"pane": "w1:p1"}, "panes": {"w1:p1": pane("t5")}}]}],
+                       "layout": {"pane": "w1:p1"}, "panes": {"w1:p1": pane("t5", 1)}}]}],
         "detached": [
             {"terminal": "t9", "pane": "w3:p5", "workspace": "w3", "tab_name": "old", "since_ms": 77,
              "label": "bot", "cwd": "/src/bot", "argv": ["bot"], "later": 8},
             {"terminal": "t10", "pane": null, "workspace": null, "tab_name": null, "since_ms": 0}],
         "moved": {"w1:p2": "w3:p7", "w2:p1": "w3:p5", "w2:p2": "w1:p2"},
         "pending": {"op-1": {"pane": "w3:p19", "since_ms": 5, "later": 9}},
-        "closing": {"t8": 3}
+        "closing": {"t8": {"since_ms": 3}}
     })
 }
 
@@ -62,7 +62,7 @@ fn state_with(doc: &Value) -> (Process, Layout) {
     let fake = Fake::new();
     fake.put(DOCUMENT, doc.clone());
     fake.next_terminal.store(100, Ordering::Relaxed);
-    let process = Process::new(&fake, "a");
+    let process = Process::new(&fake);
     let layout = fake.layout();
     (process, layout)
 }
@@ -182,7 +182,7 @@ fn a_newer_or_broken_layout_is_not_used() {
     assert_eq!(Layout::read(Value::Null), Ok(Layout::default()));
 
     let fake = Fake::new();
-    let mut process = Process::new(&fake, "a");
+    let mut process = Process::new(&fake);
     process.new_workspace("one");
     fake.put(DOCUMENT, newer.clone());
     let result = process.change(|process| process.app.state.workspaces.clear());
@@ -196,7 +196,7 @@ fn what_does_not_fit_together_is_left_out() {
     let mut doc = rich();
     let tab = &mut doc["workspaces"][0]["tabs"][0];
     tab["root"] = json!("w3:p99");
-    tab["panes"]["w3:p44"] = pane("t44");
+    tab["panes"]["w3:p44"] = pane("t44", 5);
     tab["panes"]["w3:p7"]["terminal"] = json!("t2");
     doc["workspaces"][1]["tabs"][0]["panes"] = json!({});
     doc["workspaces"][0]["next_pane"] = json!(1);
@@ -267,7 +267,7 @@ fn a_difference_has_the_names_of_today() {
     doc["workspaces"][0]["tabs"][1]["name"] = json!("two");
     doc["workspaces"][0]["tabs"].as_array_mut().unwrap().reverse();
     doc["workspaces"][1]["name"] = json!("app");
-    doc["workspaces"][1]["tabs"][0]["panes"] = json!({"w1:p1": pane("t5"), "w1:p3": pane("t20")});
+    doc["workspaces"][1]["tabs"][0]["panes"] = json!({"w1:p1": pane("t5", 1), "w1:p3": pane("t20", 2)});
     doc["workspaces"][1]["tabs"][0]["layout"] = json!({"split": "down", "ratio": 0.5,
         "first": {"pane": "w1:p1"}, "second": {"pane": "w1:p3"}});
     doc["workspaces"].as_array_mut().unwrap().reverse();

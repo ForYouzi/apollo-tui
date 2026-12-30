@@ -1,9 +1,9 @@
 //! The document `apollo.layout`, which the Apollo app shares. Its format and its rules are the crate
 //! `apollo-layout`; here is what the state of this program needs of it.
 
-pub(crate) use apollo_layout::ids::{pane_number, split_pane_id, tab_number};
+pub(crate) use apollo_layout::ids::{pane_number, tab_number};
 pub(crate) use apollo_layout::{
-    Closing, Detached, Extra, Layout, Pane, Pending, Plugin, Space, Split, Tab, Tree, Worktree,
+    Closing, Detached, Extra, Layout, Pane, Pending, Plugin, Space, Split, Spot, Tab, Tree, Worktree,
     Writer, DOCUMENT,
 };
 

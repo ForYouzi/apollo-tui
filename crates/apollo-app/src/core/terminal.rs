@@ -78,7 +78,7 @@ pub(crate) struct Launch<'a> {
     pub(crate) command: &'a CommandBuilder,
     pub(crate) unset: &'a [&'a str],
     pub(crate) scrollback_bytes: usize,
-    pub(crate) labels: BTreeMap<&'static str, String>,
+    pub(crate) labels: BTreeMap<String, String>,
     /// Not in the layout and gone with its end, as a popup.
     pub(crate) temporary: bool,
 }

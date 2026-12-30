@@ -3,13 +3,28 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::layout::Extra;
 use super::names::part;
-use super::sync::{Clock, Lease, SetError, Store, LEASE_MS};
+use super::sync::{Clock, SetError, Store};
+
+pub(super) const LEASE_MS: u64 = 15_000;
 
 /// Renew a lease that has less than this left.
 const RENEW_BELOW_MS: u64 = 10_000;
 /// With less than this left, a holder does nothing any more.
 const ACT_ABOVE_MS: u64 = 5_000;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Lease {
+    #[serde(default)]
+    holder: String,
+    #[serde(default)]
+    epoch: u64,
+    #[serde(default)]
+    expires_ms: u64,
+    #[serde(flatten)]
+    extra: Extra,
+}
 
 pub(crate) fn document(what: &str) -> String {
     format!("tui.lease.{}", part(what))

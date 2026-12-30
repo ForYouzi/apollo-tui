@@ -636,6 +636,9 @@ impl Workspace {
             .map(|tab| tab.number)
             .expect("workspace must always have at least one tab");
         let launch_env = self.launch_env_for_new_pane(tab_number, pane_number, extra_env);
+        if let Some(pane) = self.focused_pane_id() {
+            self.new_pane_goes_beside(pane, direction, None);
+        }
         let new_pane = self
             .active_tab_mut()
             .expect("workspace must always have at least one tab")
@@ -785,6 +788,24 @@ impl Workspace {
         )
     }
 
+    /// Tells the shared layout where the pane goes that is made now.
+    fn new_pane_goes_beside(&self, pane: PaneId, direction: Direction, ratio: Option<f32>) {
+        use crate::shared::layout::{Split, Spot};
+        if let (Some(shared), Some(number)) =
+            (crate::engine::shared(), self.public_pane_number(pane))
+        {
+            shared.goes_to(Spot::Beside {
+                pane: public_pane_id_for_number(&self.id, number),
+                split: match direction {
+                    Direction::Horizontal => Split::Right,
+                    Direction::Vertical => Split::Down,
+                },
+                ratio: ratio.unwrap_or(0.5),
+                before: false,
+            });
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn split_pane_with_runtime(
         &mut self,
@@ -806,6 +827,7 @@ impl Workspace {
         let pane_number = self.next_public_pane_number;
         let tab_number = self.tabs[tab_idx].number;
         let launch_env = self.launch_env_for_new_pane(tab_number, pane_number, extra_env);
+        self.new_pane_goes_beside(pane_id, direction, ratio);
         let tab = &mut self.tabs[tab_idx];
         let new_pane = match if let Some(argv) = argv {
             tab.split_pane_argv(

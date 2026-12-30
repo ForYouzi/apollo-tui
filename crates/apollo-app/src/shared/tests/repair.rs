@@ -41,7 +41,7 @@ fn all() -> Vec<LiveTerminal> {
 #[test]
 fn one_process_repairs_and_the_other_follows() {
     let fake = Fake::new();
-    let (mut a, mut b) = (Process::new(&fake, "a"), Process::new(&fake, "b"));
+    let (mut a, mut b) = (Process::new(&fake), Process::new(&fake));
     let workspace = a.new_workspace("one");
     a.split(&workspace, Direction::Horizontal, "two");
     b.refresh();

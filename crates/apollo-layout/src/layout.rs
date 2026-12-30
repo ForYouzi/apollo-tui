@@ -398,10 +398,10 @@ impl Space {
     }
 }
 
-impl Pane {
-    pub fn new(terminal: String) -> Self {
+impl Default for Pane {
+    fn default() -> Self {
         Self {
-            terminal: Some(terminal),
+            terminal: None,
             app: None,
             number: 0,
             label: None,
@@ -411,6 +411,15 @@ impl Pane {
             argv: None,
             resume: None,
             extra: Extra::new(),
+        }
+    }
+}
+
+impl Pane {
+    pub fn new(terminal: String) -> Self {
+        Self {
+            terminal: Some(terminal),
+            ..Self::default()
         }
     }
 

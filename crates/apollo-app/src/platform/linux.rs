@@ -710,17 +710,6 @@ pub fn process_start_token(pid: u32) -> Option<u64> {
     process_job_stat(pid).map(|stat| stat.start_time)
 }
 
-/// When a process started, in milliseconds since 1970, about a second exact.
-pub fn process_started_ms(pid: u32) -> Option<u64> {
-    let ticks = process_start_token(pid)?;
-    // SAFETY: it only reads a setting.
-    let per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    let stat = std::fs::read_to_string("/proc/stat").ok()?;
-    let boot = stat.lines().find_map(|line| line.strip_prefix("btime "))?;
-    let boot: u64 = boot.trim().parse().ok()?;
-    Some(boot * 1000 + ticks * 1000 / per_second.max(1))
-}
-
 /// Process group of `pid` while that same process, matched by its start
 /// token, is alive in the terminal session of the pane shell `shell_pid`.
 /// A stopped or backgrounded job still counts.

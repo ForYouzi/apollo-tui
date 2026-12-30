@@ -323,7 +323,7 @@ fn session_delete_leaves_what_other_programs_have_in_it() {
         return;
     };
     world.create_workspace();
-    // The workspace made `tui.layout` already.
+    // The workspace made `apollo.layout` already.
     world.call(
         "doc.set",
         json!({"name": "apollo-app", "value": {}, "version": 0}),

@@ -1,5 +1,5 @@
-//! Sessions of core, and what Apollo has in one: its terminals, which are those with a `tui.`
-//! label, and its documents, whose names start with `tui.`. Other programs can use the same core.
+//! Sessions of core, and what Apollo has in one: its terminals, which are those of the shared
+//! layout and those with a `tui.` label, and its documents. Other programs can use the same core.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,6 +13,8 @@ use super::{find, Core, CoreError};
 /// Tells every window and command of Apollo on a core that it is about to end.
 pub(crate) const STOP_TOPIC: &str = "tui.stop";
 const OURS: &str = "tui.";
+/// The terminals of the layout, whichever client started them.
+const IN_LAYOUT: &str = crate::shared::repair::PANE_LABEL;
 const HELPER_LABEL: &str = "tui.helper";
 /// Time for windows to leave, so that none takes the end of its programs for a closed pane.
 const LEAVE_TIME: Duration = Duration::from_millis(300);
@@ -133,7 +135,8 @@ fn text<'a>(terminal: &'a Value, field: &str) -> &'a str {
     terminal[field].as_str().unwrap_or_default()
 }
 
-/// Ours are the terminals with a `tui.` label, and what a program in one of them started.
+/// Ours are the terminals in the layout or with a `tui.` label, and what a program in one of them
+/// started.
 fn split(all: Vec<Value>) -> Terminals {
     let by_address: HashMap<_, _> = all
         .iter()
@@ -145,7 +148,7 @@ fn split(all: Vec<Value>) -> Terminals {
         (0..all.len()).any(|_| {
             let Some(terminal) = next else { return false };
             next = by_address.get(text(terminal, "parent")).copied();
-            has_label(terminal, OURS)
+            has_label(terminal, OURS) || terminal["labels"][IN_LAYOUT].is_string()
         })
     };
     let ours: Vec<bool> = all.iter().map(is_ours).collect();
@@ -158,6 +161,10 @@ fn split(all: Vec<Value>) -> Terminals {
         }
     }
     found
+}
+
+fn is_our_document(name: &str) -> bool {
+    name.starts_with(OURS) || name == crate::shared::layout::DOCUMENT
 }
 
 /// The list of a core has the terminals of its machines too. They belong to the sessions there.
@@ -277,8 +284,9 @@ fn end_waiting(core: &Core, session: &str) -> Result<(), CoreError> {
 fn forget(core: &Core) -> Result<(), CoreError> {
     let mut last = None;
     for _ in 0..TRIES {
-        let answer = core.call("doc.list", json!({"prefix": OURS}))?;
-        let docs = answer["docs"].as_array().map_or(&[][..], Vec::as_slice);
+        let answer = core.call("doc.list", json!({}))?;
+        let all = answer["docs"].as_array().into_iter().flatten();
+        let docs: Vec<_> = all.filter(|doc| is_our_document(text(doc, "name"))).collect();
         if docs.is_empty() {
             return Ok(());
         }
@@ -309,7 +317,7 @@ fn has_others(core: &Core) -> Result<bool, CoreError> {
     let docs = core.call("doc.list", json!({}))?;
     let machines = core.call("machine.list", json!({}))?;
     let network = core.call("network.status", json!({}))?;
-    let foreign = |doc: &Value| !text(doc, "name").starts_with(OURS);
+    let foreign = |doc: &Value| !is_our_document(text(doc, "name"));
     Ok(docs["docs"].as_array().into_iter().flatten().any(foreign)
         || machines["machines"]
             .as_array()

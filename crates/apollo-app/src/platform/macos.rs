@@ -985,11 +985,6 @@ pub fn process_start_token(pid: u32) -> Option<u64> {
     process_bsdinfo(pid).map(|info| bsdinfo_start_token(&info))
 }
 
-/// When a process started, in milliseconds since 1970.
-pub fn process_started_ms(pid: u32) -> Option<u64> {
-    process_start_token(pid).map(|micros| micros / 1000)
-}
-
 /// Process group of `pid` while that same process, matched by its start
 /// token, is alive on the terminal of the pane shell `shell_pid`. A stopped or
 /// backgrounded job still counts.

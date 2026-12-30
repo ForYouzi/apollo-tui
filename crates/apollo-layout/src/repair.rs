@@ -113,6 +113,20 @@ pub fn label_changes(before: &Layout, after: &Layout) -> Vec<(String, Labels)> {
     changes
 }
 
+/// The labels that living programs should have and don't: whoever wrote the layout may have died
+/// before it gave them. For after a repair.
+pub fn missing_labels(layout: &Layout, live: &[LiveTerminal]) -> Vec<(String, Labels)> {
+    let mut wanted = labels(layout);
+    let missing = live.iter().filter_map(|terminal| {
+        let mut labels = wanted.remove(&terminal.id)?;
+        labels.retain(|name, value| {
+            terminal.label(name).unwrap_or_default() != value.as_deref().unwrap_or_default()
+        });
+        (!labels.is_empty()).then(|| (terminal.id.clone(), labels))
+    });
+    missing.collect()
+}
+
 /// The labels for the program of `op`, for the call that starts it.
 pub fn start_labels(layout: &Layout, op: &str) -> BTreeMap<String, String> {
     let mut started = layout.clone();

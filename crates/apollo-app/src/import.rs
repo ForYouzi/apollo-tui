@@ -431,7 +431,7 @@ impl Import {
                 theme: Default::default(),
                 appearance: None,
             },
-            BTreeMap::from([(LABEL, self.label(&new.from))]),
+            BTreeMap::from([(LABEL.to_owned(), self.label(&new.from))]),
         )?;
         let terminal = record["address"]
             .as_str()

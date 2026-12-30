@@ -1,7 +1,7 @@
 //! What a repair does. The tests are those that Apollo TUI had for its own layout.
 
 use apollo_layout::ids::split_pane_id;
-use apollo_layout::{Closing, Layout, LiveTerminal, Pane, Repaired, Seen, Tree};
+use apollo_layout::{missing_labels, Closing, Layout, LiveTerminal, Pane, Repaired, Seen, Tree};
 use serde_json::json;
 
 fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Repaired {
@@ -322,4 +322,25 @@ fn a_pane_comes_back_beside_what_changed_since() {
     panes.sort_unstable();
     assert_eq!(panes, ["w1:p1", "w1:p2", "w1:p3", "w1:p5"]);
     assert_eq!(Layout::read(serde_json::to_value(&back).unwrap()), Ok(back));
+}
+
+#[test]
+fn a_program_gets_the_labels_that_its_writer_did_not_give() {
+    let layout = layout();
+    let mut living = all();
+    let missing = missing_labels(&layout, &living);
+    assert_eq!(missing.len(), 4);
+    for (terminal, labels) in missing {
+        let terminal = living.iter_mut().find(|one| one.id == terminal).unwrap();
+        for (name, value) in labels {
+            match value {
+                Some(value) => terminal.labels.insert(name.into(), value),
+                None => terminal.labels.remove(name),
+            };
+        }
+    }
+    assert_eq!(living[1].labels["apollo.pane"], "w1:p2");
+    assert_eq!(living[3].labels["apollo.detached"], "1");
+    living.push(live("t9", 0, &[("apollo.pane", "w1:p7")]));
+    assert_eq!(missing_labels(&layout, &living), []);
 }

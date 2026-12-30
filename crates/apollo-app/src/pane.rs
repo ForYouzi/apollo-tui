@@ -2215,7 +2215,7 @@ pub(crate) fn run_shell_on_core(
     launch_env: &PaneLaunchEnv,
     scrollback_bytes: usize,
     view: &crate::core::Attach,
-    labels: std::collections::BTreeMap<&'static str, String>,
+    labels: std::collections::BTreeMap<String, String>,
 ) -> std::io::Result<serde_json::Value> {
     let launch = crate::core::Launch {
         command: &shell_command(cwd, shell_config, launch_env)?,
@@ -2245,7 +2245,7 @@ fn run_on_core(
     let unset = variables_of_core();
     // A pane without agents is a popup or the like: it belongs to its window only.
     let temporary = is_temporary(agent_detection);
-    let launch = |labels: std::collections::BTreeMap<&'static str, String>| crate::core::Launch {
+    let launch = |labels: std::collections::BTreeMap<String, String>| crate::core::Launch {
         command: cmd,
         unset: &unset,
         scrollback_bytes,
@@ -2259,7 +2259,8 @@ fn run_on_core(
             (crate::shared::repair::POPUP_LABEL, "1".to_owned()),
             (crate::shared::repair::WINDOW_LABEL, crate::engine::mark()),
             (crate::shared::repair::OP_LABEL, op.clone()),
-        ];
+        ]
+        .map(|(name, value)| (name.to_owned(), value));
         let label = (crate::shared::repair::OP_LABEL, op.as_str());
         let record = crate::core::run_own(core, &launch(labels.into()), view, label)?;
         if let Some(id) = record["address"].as_str() {
@@ -2275,16 +2276,18 @@ fn run_on_core(
     };
     let pane_labels = [
         (crate::shared::repair::PANE_LABEL, pane.clone()),
+        (crate::shared::repair::BY_LABEL, "tui".to_owned()),
         (crate::app::SEEN_LABEL, "0".to_owned()),
-    ];
+    ]
+    .map(|(name, value)| (name.to_owned(), value));
     let Some(shared) = crate::engine::shared().filter(|shared| shared.is_changing()) else {
         return Ok(run(pane_labels.into())?);
     };
     let what = format!("{:?} {:?}", cmd.get_argv(), cmd.get_cwd());
     let mut record = None;
-    let terminal = shared.start(&pane, &what, |op| {
-        let op = (crate::shared::repair::OP_LABEL, op.to_owned());
-        let started = run(pane_labels.clone().into_iter().chain([op]).collect())?;
+    let cwd = cmd.get_cwd().map(|cwd| cwd.to_string_lossy().into_owned());
+    let terminal = shared.start(&pane, &what, cwd, |labels| {
+        let started = run(pane_labels.into_iter().chain(labels).collect())?;
         let id = started["address"].as_str().map(crate::terminal::TerminalId::of_core);
         record = Some(started);
         id.ok_or_else(|| std::io::Error::other("apollo-core gave no terminal"))

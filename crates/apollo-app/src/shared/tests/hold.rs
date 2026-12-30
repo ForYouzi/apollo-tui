@@ -7,8 +7,8 @@ use super::*;
 /// A workspace `w1` with two panes, in two processes.
 fn two_with_a_split() -> (Arc<Fake>, Process, Process, String) {
     let fake = Fake::new();
-    let mut a = Process::new(&fake, "a");
-    let mut b = Process::new(&fake, "b");
+    let mut a = Process::new(&fake);
+    let mut b = Process::new(&fake);
     let workspace = a.new_workspace("one");
     a.split(&workspace, Direction::Horizontal, "right");
     b.refresh();
@@ -110,29 +110,6 @@ fn what_is_held_is_what_is_there_when_the_change_is_written() {
     let layout = fake.layout();
     let pending: Vec<_> = layout.pending.values().map(|entry| &entry.pane).collect();
     assert_eq!(pending, [&held[0]]);
-}
-
-#[test]
-fn what_follows_a_change_comes_before_the_changes_of_others() {
-    let (fake, mut a, _, _) = two_with_a_split();
-    let shared = a.shared.clone();
-    let core = fake.clone();
-    let mut then = 0;
-    a.here(|process| {
-        shared.change_then(
-            process,
-            |process| process.app.state.workspaces[0].set_custom_name("new".into()),
-            |_, ()| {
-                then += 1;
-                assert_eq!(core.layout().workspaces[0].name.as_deref(), Some("new"));
-                let (lease, _) = core.doc(super::super::sync::LEASE);
-                assert_eq!(lease["holder"], "a");
-                assert!(lease["expires_ms"].as_u64().unwrap() >= core.now_ms() + 10_000);
-            },
-        )
-    })
-    .unwrap();
-    assert_eq!(then, 1);
 }
 
 #[test]

@@ -1,10 +1,9 @@
-use super::super::sync::LEASE;
 use super::*;
 use crate::detect::{Agent, AgentState};
 
 pub(super) fn two() -> (Arc<Fake>, Process, Process) {
     let fake = Fake::new();
-    let (a, b) = (Process::new(&fake, "a"), Process::new(&fake, "b"));
+    let (a, b) = (Process::new(&fake), Process::new(&fake));
     (fake, a, b)
 }
 
@@ -54,8 +53,8 @@ fn hundred_changes(seed: u64) -> usize {
     let b = Arc::new(Mutex::new((b, 0)));
     for number in 0..50 {
         // B works in the middle of A's change, at another place each time:
-        // before or after A's reads and writes, while A holds the lease.
-        let mut calls = fake.random() % 9;
+        // before or after A's reads and writes.
+        let mut calls = fake.random() % 5;
         let (other, core) = (b.clone(), fake.clone());
         fake.on_call(move |_, _| {
             calls = calls.wrapping_sub(1);
@@ -111,59 +110,6 @@ fn hundred_changes(seed: u64) -> usize {
 }
 
 #[test]
-fn a_crashed_holder_blocks_nobody_longer_than_its_lease() {
-    let (fake, mut a, _) = two();
-    let start = fake.now_ms();
-    fake.put(
-        LEASE,
-        json!({"holder": "gone", "epoch": 4, "expires_ms": start + 15_000, "later": 1}),
-    );
-    a.new_workspace("one");
-    let waited = fake.now_ms() - start;
-    assert!((15_000..16_000).contains(&waited), "{waited}");
-    let (lease, _) = fake.doc(LEASE);
-    assert_eq!(
-        lease,
-        json!({"holder": "a", "epoch": 5, "expires_ms": 0, "later": 1})
-    );
-
-    // A holder with a clock that runs ahead.
-    let start = fake.now_ms();
-    fake.put(
-        LEASE,
-        json!({"holder": "gone", "epoch": 9, "expires_ms": start + 3_600_000}),
-    );
-    a.new_workspace("two");
-    let waited = fake.now_ms() - start;
-    assert!((15_000..16_000).contains(&waited), "{waited}");
-    assert_eq!(fake.layout().workspaces.len(), 2);
-
-    // The next holder doesn't wait, and the same one keeps its epoch.
-    let start = fake.now_ms();
-    a.new_workspace("three");
-    assert_eq!(fake.now_ms(), start);
-    assert_eq!(fake.doc(LEASE).0["epoch"], 10);
-}
-
-#[test]
-fn a_long_change_renews_its_lease() {
-    let (fake, mut a, _) = two();
-    a.new_workspace("one");
-    let core = fake.clone();
-    a.change(|process| {
-        let at = process.app.state.workspaces[0].test_add_tab(Some("slow"));
-        let pane = process.app.state.workspaces[0].tabs[at].root_pane;
-        core.sleep_ms(8_000);
-        process.fill(0, pane, "slow").unwrap();
-        let (lease, _) = core.doc(LEASE);
-        assert_eq!(lease["expires_ms"], core.now_ms() + 15_000);
-        assert_eq!(lease["holder"], "a");
-    })
-    .unwrap();
-    assert_eq!(fake.layout().workspaces[0].tabs.len(), 2);
-}
-
-#[test]
 fn a_program_is_started_once_even_when_the_change_runs_again() {
     let (fake, mut a, b) = two();
     let workspace = a.new_workspace("one");
@@ -204,6 +150,39 @@ fn a_program_is_started_once_even_when_the_change_runs_again() {
     );
 }
 
+/// Two write between the first try, which starts a program, and the one that gets through, which
+/// finds that somebody else made what it wanted.
+#[test]
+fn a_program_that_a_later_try_does_not_need_ends() {
+    let (fake, mut a, _) = two();
+    a.new_workspace("one");
+    let core = fake.clone();
+    let mut left = 2;
+    fake.on_call(move |call, name| {
+        let started = core.started.lock().unwrap().len() == 2;
+        if call == "set" && name == DOCUMENT && started && left > 0 {
+            left -= 1;
+            core.put(DOCUMENT, core.doc(DOCUMENT).0);
+        }
+    });
+    let mut runs = 0;
+    a.change(|process| {
+        runs += 1;
+        if runs == 1 {
+            let pane = process.app.state.workspaces[0].test_split(Direction::Horizontal);
+            process.fill(0, pane, "x").unwrap();
+        }
+        process.app.state.workspaces[0].set_custom_name(format!("name {runs}"));
+    })
+    .unwrap();
+    assert_eq!(runs, 3);
+    let layout = fake.layout();
+    assert_eq!(layout.terminals().len(), 1);
+    assert_eq!(fake.alive().len(), 1, "nobody has the other one");
+    assert!(layout.pending.is_empty() && layout.closing.is_empty());
+    a.check();
+}
+
 #[test]
 fn eight_conflicts_take_the_change_back() {
     let (fake, mut a, _) = two();
@@ -211,7 +190,7 @@ fn eight_conflicts_take_the_change_back() {
     let before = fake.layout();
     let core = fake.clone();
     fake.on_call(move |call, name| {
-        // Somebody who ignores the lease and writes before every write.
+        // Somebody who writes before every write.
         if call == "set" && name == DOCUMENT && core.started.lock().unwrap().len() > 1 {
             let (value, _) = core.doc(DOCUMENT);
             core.put(DOCUMENT, value);
@@ -272,7 +251,7 @@ fn a_new_pane_is_pending_before_its_program_starts() {
         .change(|process| {
             let pane = process.app.state.workspaces[0].test_split(Direction::Horizontal);
             let shared = process.shared.clone();
-            let result = shared.start(&format!("{workspace}:p2"), "x", |_| {
+            let result = shared.start(&format!("{workspace}:p2"), "x", None, |_| {
                 Err(io::Error::other("no such program"))
             });
             process.app.state.workspaces[0].close_pane(pane);
@@ -747,7 +726,7 @@ fn a_program_that_a_repair_placed_meanwhile_is_not_ended_or_started_again() {
         .map(|(_, _, _, pane)| pane.terminal.clone())
         .collect();
     assert_eq!(placed.len(), 2, "one pane for each program");
-    assert_eq!(placed.into_iter().collect::<HashSet<_>>(), fake.alive());
+    assert_eq!(placed.into_iter().flatten().collect::<HashSet<_>>(), fake.alive());
     assert!(fake.log().iter().all(|line| !line.starts_with("kill")));
 }
 
@@ -763,7 +742,8 @@ fn a_program_that_is_being_closed_gets_no_pane_again() {
             .unwrap()
             .3
             .terminal
-            .clone();
+            .clone()
+            .unwrap();
         b.change(|process| {
             process.app.handle_api_request(
                 serde_json::from_value(
@@ -782,7 +762,10 @@ fn a_program_that_is_being_closed_gets_no_pane_again() {
             .unwrap()
             .insert(terminal.clone(), live);
         let mut layout = core.layout();
-        layout.closing.insert(terminal, core.now_ms());
+        layout.closing.insert(
+            terminal,
+            serde_json::from_value(json!({"since_ms": core.now_ms()})).unwrap(),
+        );
         core.put(DOCUMENT, serde_json::to_value(&layout).unwrap());
     });
     let layout = fake.layout();
@@ -799,8 +782,8 @@ fn a_program_that_may_run_is_found_by_its_label() {
         .change(|process| {
             let shared = process.shared.clone();
             let pane = process.app.state.workspaces[0].test_split(Direction::Horizontal);
-            let result = shared.start(&format!("{workspace}:p2"), "x", |op| {
-                core.run(&format!("{workspace}:p2"), op);
+            let result = shared.start(&format!("{workspace}:p2"), "x", None, |labels| {
+                core.run_with(labels);
                 Err(crate::core::CoreError::unanswered("terminal.run").into())
             });
             process.app.state.workspaces[0].close_pane(pane);
@@ -856,8 +839,8 @@ fn the_id_of_a_pane_whose_start_was_unclear_is_not_used_again() {
         a.change(|process| {
             let pane = next(process);
             let core = process.fake.clone();
-            let started = process.shared.clone().start(&pane, "x", |op| {
-                let terminal = core.run(&pane, op);
+            let started = process.shared.clone().start(&pane, "x", None, |labels| {
+                let terminal = core.run_with(labels);
                 if unclear {
                     return Err(crate::core::CoreError::unanswered("terminal.run").into());
                 }
@@ -865,7 +848,7 @@ fn the_id_of_a_pane_whose_start_was_unclear_is_not_used_again() {
             });
             assert_eq!(started.is_err(), unclear);
             if unclear {
-                let again = process.shared.clone().start(&pane, "y", |_| unreachable!());
+                let again = process.shared.clone().start(&pane, "y", None, |_| unreachable!());
                 assert!(again.is_err(), "in the same change neither");
             }
         })

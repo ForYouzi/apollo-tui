@@ -54,7 +54,7 @@ A program is never ended or lost because a client died in between. This is why s
 | A program ended by itself | The pane is gone. `ended` has its place if there was an error | Core keeps the terminal for a minute. If it was a shutdown, core gives the program back, and the pane is where it was |
 
 - When a process dies between two steps, the next client that repairs finishes them. It does so at once when it can tell that the process is gone, else after a minute.
-- A client repairs when it starts, when its connection comes back, and when it missed something. Only for this it takes the lease `apollo.lease.layout`.
+- A client repairs when it starts, when its connection comes back, and when it missed something. Two that repair at the same moment do no harm: the second write is refused, and that client then finds nothing left to do. Labels that a program lacks are given again.
 - A pane goes when its program exited or was killed, never because core lost it.
 - Closing a pane ends its program. What a person put in the background there goes on.
 - A program that somebody started with the label `apollo.space` gets a pane in that workspace, and with `apollo.tab` in that tab. A name that is no id makes a new one, and the next program with this name finds it.

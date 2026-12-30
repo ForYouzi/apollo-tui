@@ -33,7 +33,7 @@ use crate::shared::lease::{self, Holder};
 use crate::shared::metadata;
 use crate::shared::names;
 use crate::shared::records;
-use crate::shared::repair::{label_changes, LiveTerminal};
+use crate::shared::repair::{label_changes, missing_labels, Labels, LiveTerminal};
 use crate::shared::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, SystemClock};
 use crate::terminal::TerminalId;
 
@@ -284,7 +284,7 @@ impl App {
         self.check_documents(core)?;
         let me = format!("{}-{:x}", std::process::id(), SystemClock.random());
         let store: Arc<dyn Store> = Arc::new(Documents::new(core.clone()));
-        let shared = Shared::new(store.clone(), Arc::new(SystemClock), me.clone());
+        let shared = Shared::new(store.clone(), Arc::new(SystemClock));
         crate::engine::share(shared.clone());
         self.on_core = Some(OnCore {
             core: core.clone(),
@@ -455,11 +455,27 @@ impl App {
         let live = live_terminals(&core).map_err(ChangeError::Store)?;
         self.close_ended_panes(&live);
         let (layout, _) = shared.layout();
+        self.give_labels(missing_labels(&layout, &live));
         if crate::shared::repair::fits(&layout, &live, SystemClock.now_ms()) {
             return Ok(());
         }
         let result = shared.repair(self, |_| live_terminals(&core));
         self.settle(result)
+    }
+
+    fn give_labels(&self, changes: Vec<(String, Labels)>) {
+        let Some(on) = &self.on_core else {
+            return;
+        };
+        for (terminal, labels) in changes {
+            // An empty value takes a label away.
+            let labels: serde_json::Map<_, _> = labels
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), json!(value.unwrap_or_default())))
+                .collect();
+            on.core
+                .post("terminal.label", json!({"terminal": terminal, "labels": labels}));
+        }
     }
 
     /// Programs that ended while nobody looked close their panes as others do, and subscribers
@@ -1051,20 +1067,7 @@ impl Host for App {
     }
 
     fn written(&mut self, before: &Layout, after: &Layout) {
-        let Some(on) = &self.on_core else {
-            return;
-        };
-        for (terminal, labels) in label_changes(before, after) {
-            // An empty value takes a label away.
-            let labels: serde_json::Map<_, _> = labels
-                .into_iter()
-                .map(|(name, value)| (name.to_owned(), json!(value.unwrap_or_default())))
-                .collect();
-            on.core.post(
-                "terminal.label",
-                json!({"terminal": terminal.as_str(), "labels": labels}),
-            );
-        }
+        self.give_labels(label_changes(before, after));
     }
 
     fn kill(&mut self, terminal: &TerminalId) {

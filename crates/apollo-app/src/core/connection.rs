@@ -278,6 +278,9 @@ fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), 
         Some("unsupported_generation") => return Err(too_new("")),
         _ => return Err(CoreError::from_reply(&reply["error"])),
     }
+    if let Some(now_ms) = hello["now_ms"].as_u64() {
+        crate::app::follow_clock_of_core(now_ms);
+    }
     std::thread::spawn(move || {
         for line in BufReader::new(errors).lines().map_while(Result::ok) {
             tracing::warn!(line, "apollo-core connect");
