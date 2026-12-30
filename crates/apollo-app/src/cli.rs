@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use crate::api::client::{ApiClient, ApiClientError};
+use crate::api::client::ApiClientError;
 use crate::api::schema::{Method, Request};
 
 macro_rules! print {
@@ -30,11 +30,9 @@ pub(crate) mod notification;
 pub(crate) mod pane;
 pub(crate) mod plugin;
 pub(crate) mod projection;
-mod protocol_guard;
 #[cfg(all(test, unix))]
 mod request_tests;
 mod server;
-mod server_not_running;
 mod spec;
 pub(crate) use spec::print_requested_help;
 mod about;
@@ -97,12 +95,6 @@ pub(super) fn print_read_response(response: &serde_json::Value) -> std::io::Resu
     Ok(0)
 }
 
-/// True when `server live-handoff <args>` would hand off rather than print
-/// help or a usage error.
-pub(crate) fn live_handoff_would_run(args: &[String]) -> bool {
-    server::live_handoff_would_run(args)
-}
-
 pub(crate) fn maybe_run_machine(args: &[String]) -> Option<std::io::Result<CommandOutcome>> {
     target::maybe_run(args)
 }
@@ -124,12 +116,7 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
     }
 
     let exit_code = match command {
-        "server" => {
-            let Some(exit_code) = server::run_server_command(&args[2..])? else {
-                return Ok(CommandOutcome::NotCli);
-            };
-            exit_code
-        }
+        "server" => server::run_server_command(&args[2..])?,
         "api" => api::run_api_command(&args[2..])?,
         "about" => about::run(&args[2..])?,
         "status" => status::run_status_command(&args[2..])?,
@@ -172,7 +159,6 @@ fn api_group(name: &str) -> Option<clap::Command> {
 
 fn run_channel_command(args: &[String]) -> std::io::Result<i32> {
     match args.first().map(|arg| arg.as_str()) {
-        Some("set") => channel_set(&args[1..]),
         Some("show") if args.len() == 1 => {
             let config = crate::config::Config::load().config;
             println!("{}", config.update.channel.as_str());
@@ -186,111 +172,6 @@ fn run_channel_command(args: &[String]) -> std::io::Result<i32> {
             print_channel_help();
             Ok(2)
         }
-    }
-}
-
-fn channel_set(args: &[String]) -> std::io::Result<i32> {
-    let Some(channel) = parse_channel_set_arg(args) else {
-        eprintln!("usage: apollo channel set <stable|preview>");
-        return Ok(2);
-    };
-
-    if let Some(reason) = channel_set_rejection(
-        channel,
-        crate::update::preview_channel_rejection_for_current_install(),
-    ) {
-        eprintln!("{reason}.");
-        return Ok(1);
-    }
-
-    let path = crate::config::config_path();
-    let content = if path.exists() {
-        std::fs::read_to_string(&path)?
-    } else {
-        String::new()
-    };
-    if let Err(err) = content.parse::<toml::Table>() {
-        eprintln!(
-            "config file at {} is invalid TOML: {err}. Fix it before changing the update channel.",
-            path.display()
-        );
-        return Ok(1);
-    }
-
-    let updated = crate::config::upsert_section_value(
-        &content,
-        "update",
-        "channel",
-        &format!("\"{channel}\""),
-    );
-    if let Err(err) = updated.parse::<toml::Table>() {
-        eprintln!(
-            "changing the update channel would make {} invalid TOML: {err}; leaving config unchanged",
-            path.display()
-        );
-        return Ok(1);
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&path, updated)?;
-    println!(
-        "Apollo update channel set to {channel} in {}.",
-        path.display()
-    );
-
-    match channel_set_install_action(
-        crate::update::package_manager_channel_update_guidance_for_current_install(),
-    ) {
-        ChannelSetInstallAction::PrintGuidance(guidance) => {
-            println!("{guidance}");
-            return Ok(0);
-        }
-        ChannelSetInstallAction::RunSelfUpdate => {}
-    }
-
-    crate::platform::end_cli_output();
-    if let Err(err) = crate::update::self_update(crate::update::SelfUpdateOptions::default()) {
-        eprintln!("update failed: {err}");
-        eprintln!("Run `apollo update` to retry.");
-        return Ok(1);
-    }
-
-    Ok(0)
-}
-
-fn parse_channel_set_arg(args: &[String]) -> Option<&str> {
-    let channel = args.first().map(|arg| arg.as_str())?;
-    if args.len() == 1 && matches!(channel, "stable" | "preview") {
-        Some(channel)
-    } else {
-        None
-    }
-}
-
-fn channel_set_rejection(
-    channel: &str,
-    install_rejection: Option<&'static str>,
-) -> Option<&'static str> {
-    if channel == "preview" {
-        return install_rejection;
-    }
-
-    None
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChannelSetInstallAction {
-    RunSelfUpdate,
-    PrintGuidance(&'static str),
-}
-
-fn channel_set_install_action(
-    package_manager_guidance: Option<&'static str>,
-) -> ChannelSetInstallAction {
-    match package_manager_guidance {
-        Some(guidance) => ChannelSetInstallAction::PrintGuidance(guidance),
-        None => ChannelSetInstallAction::RunSelfUpdate,
     }
 }
 
@@ -407,7 +288,7 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
         path.display()
     );
     println!("Built-in v2 keybindings will apply after Apollo restarts or reloads config.");
-    println!("If a Apollo server is running, run `apollo server reload-config` to apply this now.");
+    println!("If Apollo is open, run `apollo server reload-config` to apply this now.");
     println!(
         "To restore: cp {} {}",
         backup_path.display(),
@@ -507,19 +388,11 @@ fn session_stop(args: &[String]) -> std::io::Result<i32> {
             Err(code) => return Ok(code),
         };
 
-    let target = match crate::session::parse_target_name(&name) {
-        Ok(target) => target,
-        Err(message) => {
-            print_session_error("invalid_session_name", &message);
-            return Ok(1);
-        }
-    };
-    let stopped = if crate::core::in_use() {
-        crate::session::stop_core_session(&name)
-    } else {
-        crate::session::stop_session(target.as_deref()).map(|session| (session, 0))
-    };
-    match stopped {
+    if let Err(message) = crate::session::parse_target_name(&name) {
+        print_session_error("invalid_session_name", &message);
+        return Ok(1);
+    }
+    match crate::session::stop_core_session(&name) {
         Ok((session, others)) => {
             server::print_others_live_on(&session.name, others);
             if json {
@@ -546,12 +419,7 @@ fn session_delete(args: &[String]) -> std::io::Result<i32> {
             Err(code) => return Ok(code),
         };
 
-    let deleted = if crate::core::in_use() {
-        crate::session::delete_core_session(&name)
-    } else {
-        crate::session::delete_session(&name)
-    };
-    match deleted {
+    match crate::session::delete_core_session(&name) {
         Ok(session) => {
             if json {
                 _print_json(&serde_json::json!({
@@ -797,103 +665,20 @@ pub(super) fn send_ok_request(method: Method) -> std::io::Result<i32> {
 }
 
 pub(super) fn send_request(request: &Request) -> std::io::Result<serde_json::Value> {
-    send_json(&request.id, request)
+    send_json(request)
 }
 
 /// Sends a request that may be of any shape; the API says what is wrong with it.
-fn send_json(id: &str, request: &impl Serialize) -> std::io::Result<serde_json::Value> {
-    crate::api::client::read_json_line(&mut open_stream(id, request)?)
-        .map_err(api_client_error_to_io)
+fn send_json(request: &impl Serialize) -> std::io::Result<serde_json::Value> {
+    crate::api::client::read_json_line(&mut open_stream(request)?).map_err(api_client_error_to_io)
 }
 
 /// Sends a request, and gives what the API answers line by line.
-fn open_stream(id: &str, request: &impl Serialize) -> std::io::Result<impl std::io::BufRead> {
+fn open_stream(request: &impl Serialize) -> std::io::Result<impl std::io::BufRead> {
     let client = target::api_client()?;
-    // On core, the state and the API are in this process.
-    if !crate::core::in_use() {
-        ensure_server_protocol_compatible(&client, id)?;
-    }
     client
         .send(request)
-        .map_err(|err| map_server_not_running_or_io(err, id, &client))
-}
-
-pub(super) fn send_request_unchecked(request: &Request) -> std::io::Result<serde_json::Value> {
-    let client = target::api_client()?;
-    client
-        .request_value(request)
-        .map_err(|err| map_server_not_running_or_io(err, &request.id, &client))
-}
-
-fn ensure_server_protocol_compatible(client: &ApiClient, request_id: &str) -> std::io::Result<()> {
-    let status = client
-        .status()
-        .map_err(|err| map_server_not_running_or_io(err, request_id, client))?;
-    let server_protocol = status
-        .protocol
-        .ok_or_else(|| std::io::Error::other("server ping did not include a protocol version"))?;
-    let Some(response) =
-        protocol_guard::mismatch_response(request_id, server_protocol, &target::restart_guidance())
-    else {
-        return Ok(());
-    };
-
-    eprintln!(
-        "{}",
-        serde_json::to_string(&response).map_err(std::io::Error::other)?
-    );
-    Err(protocol_guard::reported_error())
-}
-
-pub(crate) fn protocol_mismatch_was_reported(err: &std::io::Error) -> bool {
-    protocol_guard::was_reported(err)
-}
-
-pub(crate) fn server_not_running_was_reported(err: &std::io::Error) -> bool {
-    server_not_running::was_reported(err)
-}
-
-/// Returns the `ErrorResponse` carried by a `server_not_running` marker, if any,
-/// so the edge that surfaces the error can print it exactly once (deferred
-/// printing: recovering callers like plugin offline fallback print nothing).
-pub(crate) fn server_not_running_reported_response(
-    err: &std::io::Error,
-) -> Option<&crate::api::schema::ErrorResponse> {
-    server_not_running::reported_response(err)
-}
-
-/// True when an io::Error indicates nothing is listening on the API socket.
-/// Classify by `ErrorKind` only: Windows named pipes surface different raw
-/// errno values than Unix domain sockets but the same error kinds.
-pub(super) fn server_not_running_error(err: &std::io::Error) -> bool {
-    matches!(
-        err.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-    )
-}
-
-/// Maps an `ApiClientError` from a socket command into the io::Error that
-/// bubbles up to `main`. A dead-server connect failure is reported as a
-/// friendly `server_not_running` JSON error plus a recognizable marker; all
-/// other errors fall through unchanged so existing handling is preserved.
-fn map_server_not_running_or_io(
-    err: ApiClientError,
-    request_id: &str,
-    client: &ApiClient,
-) -> std::io::Error {
-    if target::is_remote() {
-        return target::remote_error(api_client_error_to_io(err));
-    }
-    match err {
-        ApiClientError::Io(io_err) if crate::core::CoreError::inside(&io_err).is_some() => io_err,
-        ApiClientError::Io(io_err) if server_not_running_error(&io_err) => {
-            server_not_running::reported_error(server_not_running::response(
-                request_id,
-                &client.socket_path(),
-            ))
-        }
-        err => api_client_error_to_io(err),
-    }
+        .map_err(|err| target::remote_error(api_client_error_to_io(err)))
 }
 
 fn api_client_error_to_io(err: ApiClientError) -> std::io::Error {
@@ -987,10 +772,8 @@ fn print_session_table(sessions: &[crate::session::SessionInfo]) {
         println!(
             "{:<20} {:<8} {:<48} {}",
             session.name,
-            if session.state == Some(crate::core::sessions::State::Unknown) {
+            if session.state == crate::core::sessions::State::Unknown {
                 "unknown"
-            } else if session.state.is_none() && session.connection_error.is_some() {
-                "unavailable"
             } else if session.running {
                 "running"
             } else {
@@ -1050,48 +833,6 @@ fn _print_json<T: Serialize>(value: &T) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn parses_channel_set_argument() {
-        assert_eq!(
-            super::parse_channel_set_arg(&["preview".to_string()]),
-            Some("preview")
-        );
-        assert_eq!(
-            super::parse_channel_set_arg(&["stable".to_string()]),
-            Some("stable")
-        );
-        assert_eq!(super::parse_channel_set_arg(&["nightly".to_string()]), None);
-        assert_eq!(
-            super::parse_channel_set_arg(&["preview".to_string(), "stable".to_string()]),
-            None
-        );
-    }
-
-    #[test]
-    fn channel_set_only_applies_package_rejection_to_preview() {
-        assert_eq!(
-            super::channel_set_rejection("preview", Some("no preview")),
-            Some("no preview")
-        );
-        assert_eq!(
-            super::channel_set_rejection("stable", Some("no preview")),
-            None
-        );
-        assert_eq!(super::channel_set_rejection("preview", None), None);
-    }
-
-    #[test]
-    fn channel_set_skips_self_update_for_package_manager_guidance() {
-        assert_eq!(
-            super::channel_set_install_action(Some("use package manager")),
-            super::ChannelSetInstallAction::PrintGuidance("use package manager")
-        );
-        assert_eq!(
-            super::channel_set_install_action(None),
-            super::ChannelSetInstallAction::RunSelfUpdate
-        );
-    }
-
-    #[test]
     fn session_name_parser_accepts_option_terminator() {
         for name in ["-h", "--json"] {
             assert_eq!(
@@ -1115,44 +856,6 @@ mod tests {
             super::parse_env_assignment("APOLLO_ROLE").unwrap_err(),
             "env must use KEY=VALUE"
         );
-    }
-
-    #[test]
-    fn maps_dead_server_connect_failure_to_friendly_error() {
-        use crate::api::client::{ApiClient, ApiClientError};
-
-        let client = ApiClient::local();
-        let socket = client.socket_path().display().to_string();
-
-        // The helper does NOT print; it returns a recognizable marker carrying
-        // the ErrorResponse so the surfacing edge can print it exactly once.
-        let mapped = super::map_server_not_running_or_io(
-            ApiClientError::Io(std::io::Error::from(std::io::ErrorKind::NotFound)),
-            "cli:workspace:create",
-            &client,
-        );
-
-        let response = super::server_not_running::reported_response(&mapped)
-            .expect("dead-server connect failure should carry a server_not_running response");
-        assert_eq!(response.id, "cli:workspace:create");
-        assert_eq!(response.error.code, "server_not_running");
-        assert!(response.error.message.contains(&socket));
-
-        // The mapping is recognizable without string matching.
-        assert!(super::server_not_running::was_reported(&mapped));
-    }
-
-    #[test]
-    fn classifier_ignores_unrelated_io_kinds() {
-        use crate::api::client::{ApiClient, ApiClientError};
-
-        let client = ApiClient::local();
-        let mapped = super::map_server_not_running_or_io(
-            ApiClientError::Io(std::io::Error::from(std::io::ErrorKind::TimedOut)),
-            "cli:workspace:create",
-            &client,
-        );
-        assert!(!super::server_not_running::was_reported(&mapped));
     }
 
     #[test]

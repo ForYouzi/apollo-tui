@@ -490,7 +490,7 @@ fn wait_for_named_agent(
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             // Let the server reconcile its matching startup deadline before
             // returning so the pending name is immediately reusable.
-            let _ = resolve_agent_target_unchecked(name, "cli:agent:start:timeout");
+            let _ = resolve_agent_target(name, "cli:agent:start:timeout");
             return Ok(Err(agent_wait_timeout()));
         }
         let poll_id = "cli:agent:start";
@@ -498,10 +498,10 @@ fn wait_for_named_agent(
             first_poll = false;
             resolve_agent_target(name, poll_id)?
         } else {
-            resolve_agent_target_unchecked(name, poll_id)?
+            resolve_agent_target(name, poll_id)?
         };
         if response.get("error").is_some() {
-            response = resolve_agent_target_unchecked(fallback_pane_id, poll_id)?;
+            response = resolve_agent_target(fallback_pane_id, poll_id)?;
             if response.get("error").is_some() {
                 std::thread::sleep(AGENT_START_POLL_INTERVAL);
                 continue;
@@ -634,16 +634,6 @@ fn print_agent_transport_error(
     request_id: &str,
     code: &str,
 ) -> std::io::Result<i32> {
-    if super::protocol_mismatch_was_reported(&err) {
-        return Ok(1);
-    }
-    // A dead-server marker reaches here from `send_request` in the agent
-    // startup path; surface its deferred response exactly once instead of
-    // printing a second, generic transport-error line.
-    if let Some(response) = super::server_not_running_reported_response(&err) {
-        let value = serde_json::to_value(response).map_err(std::io::Error::other)?;
-        return super::print_response(&value);
-    }
     super::print_response(&cli_agent_error(request_id, code, err.to_string()))
 }
 
@@ -664,13 +654,6 @@ fn cli_agent_error(id: &str, code: &str, message: impl Into<String>) -> serde_js
 
 fn resolve_agent_target(target: &str, request_id: &str) -> std::io::Result<serde_json::Value> {
     super::send_request(&agent_get_request(target, request_id))
-}
-
-fn resolve_agent_target_unchecked(
-    target: &str,
-    request_id: &str,
-) -> std::io::Result<serde_json::Value> {
-    super::send_request_unchecked(&agent_get_request(target, request_id))
 }
 
 fn agent_get_request(target: &str, request_id: &str) -> Request {

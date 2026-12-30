@@ -1902,12 +1902,13 @@ impl App {
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
             return invalid_agent(id);
         };
-        self.hear_hook(&terminal_id, || crate::events::AppEvent::HookAgentReleased {
-            pane_id,
-            source: params.source.clone(),
-            known_agent: crate::detect::parse_agent_label(&agent_label),
-            agent_label: agent_label.clone(),
-            seq: params.seq,
+        self.hear_hook(&terminal_id, || {
+            crate::events::AppEvent::HookAgentReleased {
+                pane_id,
+                source: params.source.clone(),
+                agent_label: agent_label.clone(),
+                seq: params.seq,
+            }
         });
 
         encode_success(id, ResponseResult::Ok {})
@@ -1950,9 +1951,6 @@ impl App {
             Ok(bytes) => bytes,
             Err(key) => return encode_error(id, "invalid_key", format!("unsupported key {key}")),
         };
-        if let Err(err) = runtime.validate_input_submission(&bytes) {
-            return encode_error(id, "pane_send_failed", err.to_string());
-        }
         if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
             return encode_error(id, "pane_send_failed", err.to_string());
         }
@@ -1977,18 +1975,14 @@ impl App {
         };
         let workspace_id = self.public_workspace_id(ws_idx);
         let layout_update_target = self.layout_update_target_after_pane_removal(ws_idx, pane_id);
-        if self.state.close_pane_would_close_workspace(ws_idx, pane_id) {
-            self.require_restored_group_close_ready(
-                &id,
-                &self.state.workspace_close_indices(ws_idx),
-            )?;
-            if self.state.confirm_implicit_worktree_group_close(ws_idx) {
-                return Err(encode_error(
-                    id,
-                    "confirmation_required",
-                    "closing this pane would close a worktree group",
-                ));
-            }
+        if self.state.close_pane_would_close_workspace(ws_idx, pane_id)
+            && self.state.confirm_implicit_worktree_group_close(ws_idx)
+        {
+            return Err(encode_error(
+                id,
+                "confirmation_required",
+                "closing this pane would close a worktree group",
+            ));
         }
         let workspace_snapshot = self.workspace_info(ws_idx);
         let terminal_id = self.state.terminal_id_for_pane(ws_idx, pane_id);

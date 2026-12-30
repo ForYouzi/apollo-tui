@@ -565,15 +565,6 @@ mod tests {
         "server/headless/bootstrap.rs",
         "update.rs",
     ];
-    /// Goes with the old server.
-    const OLD: [&str; 6] = [
-        "handoff_runtime.rs",
-        "ipc.rs",
-        "platform/macos/launchd_spawn.rs",
-        "pty/",
-        "server/autodetect.rs",
-        "server/handoff.rs",
-    ];
 
     fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
         for file in std::fs::read_dir(folder).unwrap() {
@@ -629,9 +620,6 @@ mod tests {
             let text = text.as_ref();
             if !TALKERS.iter().any(|talker| name.starts_with(talker)) && printing.is_match(text) {
                 found.push(format!("{name}: prints"));
-            }
-            if OLD.iter().any(|old| name.starts_with(old)) {
-                continue;
             }
             for (rule, pattern) in &rules {
                 for at in pattern.find_iter(text) {

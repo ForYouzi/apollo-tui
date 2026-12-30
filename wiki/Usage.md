@@ -22,14 +22,14 @@ Use `--json` on any of these lists for the full response. Piping or redirecting 
 
 ## Server commands
 
-- `apollo server` starts core without a window, for example on a computer that you reach only by SSH. On Windows, `apollo server --allow-unelevated-clients` from an elevated terminal starts a core that ordinary programs of your account can use too; it gives them the rights of that core.
+- `apollo server` starts core without a window, for example on a computer that you reach only by SSH. On Windows, `apollo server --allow-unelevated-clients` from an elevated terminal starts a core that ordinary programs of your account can use too; it gives them the rights of that core. It replaces the setting `[server].allow_unelevated_clients` of 0.5.8.
 - `apollo server stop` ends what Apollo runs in core, without a question. Open windows close. Panes that belong to the layout come back at the next start, with new shells in the same folders.
 - Core stops too, unless other programs have terminals in it, such as the Apollo desktop app. Then it goes on, and the command says so.
 - `apollo server stop --all` stops core with everything in it. It lists the terminals of other programs first. In a terminal it asks before it ends them. In a script it doesn't ask.
 - `apollo server reload-config` reads `config.toml` again in every open window. It prints the mistakes in the file; a part with a mistake keeps its old settings.
-- `apollo status` shows this program and core. It does not start core. `apollo status --json` has the same fields for scripts: `protocol` is the protocol generation of core, and `server_binary_stale` means that core was updated on disk and the old one still runs.
+- `apollo status` shows this program and core. It does not start core. `apollo status --json` prints the same for scripts: `protocol` is the protocol generation of core, and `server_binary_stale` means that core was updated on disk and the old one still runs. The fields `detached_server_daemon`, `surface_interest` and `capabilities.live_handoff` of 0.5.8 are gone.
 
-`apollo server live-handoff` is gone. Programs keep running while core restarts or updates.
+Programs keep running while core restarts or updates.
 
 ## Sessions
 
@@ -55,7 +55,7 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 It doesn't matter which window or command made a change: every subscriber hears it once. If a subscriber loses its connection to core, it compares the layout with the one it knew, and prints what changed. A pane that was opened and closed in between is not reported. `workspace.focused`, `tab.focused` and `pane.focused` come from each window for itself. `pane.scroll_changed` needs an open window that shows the pane.
 
-No window has to be open. Methods about what a person sees, such as `pane.focus`, go to an open window. Without a window, `pane.scroll` and `pane.edit_scrollback` answer `no_window`. `pane.list` leaves out `scroll` for a pane whose history it did not read; `pane.get` always has it. The methods `ping`, `server.live_handoff`, `server.ssh_agent.register` and `client_shell.surface.set` are gone; `api call` answers `unknown_method`.
+No window has to be open. Methods about what a person sees, such as `pane.focus`, go to an open window. Without a window, `pane.scroll` and `pane.edit_scrollback` answer `no_window`. `pane.list` leaves out `scroll` for a pane whose history it did not read; `pane.get` always has it. `api call` answers `unknown_method` for any other method.
 
 ## Plugins
 
@@ -98,7 +98,7 @@ To show just one workspace in a window, right-click its workspace label and choo
 
 While focus is pending, Apollo does not send typing or paste to the previous pane. Press `Esc` to cancel, or use your detach binding (default `prefix+d`). If focus cannot be confirmed, the window shows a notice instead of staying locked. Select `All workspaces` before following a notification outside this workspace or opening a worktree that changes focus.
 
-To open two windows on the same local server, run one command in each terminal, using existing workspace IDs or exact, unique names:
+To open two windows on the same session, run one command in each terminal, using existing workspace IDs or exact, unique names:
 
 ```sh
 apollo --workspace 'Build team'
@@ -213,7 +213,7 @@ Local panes link URLs only when they are labelled or titled like `ssh`, `mosh`, 
 
 `Ctrl`-click a link to open it. A plain click does not open links in Apollo; a program that reads the mouse gets it instead. Your terminal can open the links it receives with its own gesture, such as `Cmd`-click on macOS.
 
-Starting with Apollo 0.1.1, you can open a web link without the mouse in [copy mode](Keybindings#copy-mode). As with Ctrl-click, the server can handle the link through an installed plugin. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
+Starting with Apollo 0.1.1, you can open a web link without the mouse in [copy mode](Keybindings#copy-mode). As with Ctrl-click, an installed plugin can handle the link. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
 
 Agents that send OSC 7501 can report their status directly. A `state=clear` report or a return to the idle shell ends that status. Repeated identical reports do not wake detection. On macOS and Linux, a recognized agent that is still running or suspended in the pane's background keeps its identity and matching name until its process exits or is replaced. Matching hooks can still supply its state; the foreground screen does not describe a background job. Copilot CLI detection pairs selection prompts with their footer controls and checks the bottom 14 lines for background-agent working status.
 
@@ -237,7 +237,7 @@ Apollo does not show iTerm2 (OSC 1337) or Sixel images from panes.
 
 With `host_cwd = "osc7"`, apollo reports the focused local pane's folder to your terminal as OSC 7 (`ESC ] 7 ; file://...`) when the folder changes or focus moves, so new terminal tabs and splits start there. The folder is the pane's foreground process folder as the operating system reports it.
 
-Before sending, apollo asks the server which programs run in the pane. Nothing is sent while a remote shell runs there, inside an SSH login, for remote endpoints, or for panes labelled as a remote shell. It works on macOS and Linux only. The default is `osc7`; set `host_cwd = "off"` to disable it.
+Before sending, Apollo asks core which programs run in the pane. Nothing is sent while a remote shell runs there, inside an SSH login, for remote endpoints, or for panes labelled as a remote shell. It works on macOS and Linux only. The default is `osc7`; set `host_cwd = "off"` to disable it.
 
 ## Messages
 
@@ -249,9 +249,9 @@ To use another corner, set `position` under `[ui.toast.apollo]` for agent messag
 
 ## Config banner
 
-`apollo-server` reads the shared settings and reports the client-only `[apollo]` table as an unknown section. A local Apollo client hides that one expected warning when Apollo’s own parse of the table is clean. Mixed warnings, different summaries, and remote diagnostics remain visible. `apollo config check` checks both.
+When `config.toml` has a mistake, a banner in the window says so. `apollo config check` prints every mistake, also when no core runs.
 
-A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo config` warning: at startup apollo uses its defaults, on a live reload it keeps its current settings. Every stock setting is kept.
+A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo config` warning: at startup apollo uses its defaults, on a live reload it keeps its current settings. Every other setting is kept.
 
 ## Logs
 

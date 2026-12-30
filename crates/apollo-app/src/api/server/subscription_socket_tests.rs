@@ -6,6 +6,7 @@ use crate::api::schema::{
 use crate::ipc::{poll_local_stream_read_count, LocalStreamReadCount};
 use interprocess::local_socket::traits::Listener as _;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use tokio::sync::mpsc;
 
@@ -48,8 +49,7 @@ impl SocketTest {
         let api_tx = self.api_tx.clone();
         let hub = self.hub.clone();
         let running = Arc::clone(&self.running);
-        let worker =
-            std::thread::spawn(move || handle_connection(server, &api_tx, &hub, &running, None));
+        let worker = std::thread::spawn(move || handle_connection(server, &api_tx, &hub, &running));
         self.workers.push(worker);
         Client {
             stream,

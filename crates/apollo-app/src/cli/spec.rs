@@ -19,7 +19,6 @@ pub(super) fn command() -> Command {
                 .value_parser(["local", "server"])
                 .help("Choose local or server keybindings for remote attach"),
         )
-        .arg(flag("handoff").help("Legacy remote option; Apollo does not replace a listener"))
         .arg(flag("default-config").help("Print default configuration and exit"))
         .arg(flag("skill").help("Print the agent skill file and exit"))
         .arg(
@@ -129,9 +128,7 @@ fn write_requested_help(
 }
 
 fn update_command() -> Command {
-    Command::new("update")
-        .about("Print the installer command; Apollo does not update itself")
-        .arg(flag("handoff").hide(true))
+    Command::new("update").about("Print the installer command; Apollo does not update itself")
 }
 
 fn status_command() -> Command {
@@ -172,23 +169,16 @@ fn channel_command() -> Command {
 }
 
 fn server_command() -> Command {
-    let on_core = crate::core::in_use();
-    let command = if on_core {
-        Command::new("server")
-            .about("Start apollo-core, or control what Apollo runs in it")
-            .subcommand(
-                Command::new("stop")
-                    .about("End what Apollo runs in apollo-core; its panes come back at the next start")
-                    .arg(flag("all").help("Stop apollo-core itself, with what other programs run in it")),
-            )
-    } else {
-        Command::new("server")
-            .about("Control a running server; use `apollo-server server` to start one")
-            .subcommand(super::server::live_handoff_command())
-            .subcommand(Command::new("stop").about("Stop the running server"))
-    };
-    let command = command
-        .subcommand(Command::new("reload-config").about("Reload config in the running server"))
+    let command = Command::new("server")
+        .about("Start apollo-core, or control what Apollo runs in it")
+        .subcommand(
+            Command::new("stop")
+                .about("End what Apollo runs in apollo-core; its panes come back at the next start")
+                .arg(
+                    flag("all").help("Stop apollo-core itself, with what other programs run in it"),
+                ),
+        )
+        .subcommand(Command::new("reload-config").about("Read config.toml again in every window"))
         .subcommand(
             Command::new("agent-manifests")
                 .about("Show active agent detection manifests")
@@ -206,7 +196,7 @@ fn server_command() -> Command {
     #[cfg(windows)]
     let command = command.arg(
         flag("allow-unelevated-clients")
-            .help("Allow ordinary same-account clients to control this elevated server"),
+            .help("Start an elevated apollo-core that ordinary programs of this account can use"),
     );
     command
 }
@@ -583,8 +573,8 @@ mod tests {
                 "no command: {line}"
             );
             assert!(
-                fate == "stays" || fate.starts_with("gone: "),
-                "neither stays nor gone: {line}"
+                fate == "stays" || fate.starts_with("inner: "),
+                "neither stays nor inner: {line}"
             );
             if test != "-" {
                 let (file, name) = test.split_once("::").unwrap();
@@ -788,7 +778,6 @@ mod tests {
         assert!(!crate::DEFAULT_CONFIG.contains("channel used by background version checks"));
         let update = long_help(&["update"]);
         assert!(update.contains("Print the installer command"), "{update}");
-        assert!(!update.contains("Try live handoff after installing"));
         let set = long_help(&["channel", "set"]);
         assert!(set.contains("does not switch channels"), "{set}");
         assert!(long_help(&["server"]).contains("Start apollo-core"));

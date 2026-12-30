@@ -292,7 +292,11 @@ impl MachineBox {
                     },
                 };
                 keys.extend([accept(label), (BoxKey::NextField, "tab", "next field")]);
-                if self.asks.is_some() { "close" } else { "back" }
+                if self.asks.is_some() {
+                    "close"
+                } else {
+                    "back"
+                }
             }
             Stage::Question { kind, .. } => {
                 match kind {

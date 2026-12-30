@@ -18,7 +18,7 @@ AI 智能体与人类贡献者使用同一套流程。先查找已有议题，�
 just test
 just lint
 just check
-cargo build --release --locked --features apollo --bin apollo --bin apollo-server
+cargo build --release --locked --features apollo --bin apollo
 ```
 
 这些命令会启用 `apollo` 特性。它只增加 Apollo CLI 测试，因此运行一次也覆盖默认构建。
@@ -29,7 +29,7 @@ cargo build --release --locked --features apollo --bin apollo --bin apollo-serve
 
 | 任务 | 运行器 | 内容 |
 |---|---|---|
-| `check` | Linux、Apple 芯片的 macOS、Windows | 完整测试套件一次、脚本测试，以及两个程序的版本检查。Linux 和 Windows 还会运行代码检查。 |
+| `check` | Linux、Apple 芯片的 macOS、Windows | 完整测试套件一次、脚本测试，以及程序的版本检查。Linux 和 Windows 还会运行代码检查。 |
 | `macos lint` | Linux | 针对 Apple 芯片检查 macOS 代码。 |
 | `windows installer` | Windows | 测试安装脚本，包含一次完整的发布构建。 |
 
@@ -43,7 +43,7 @@ macOS 上的 `check` 任务将官方 tmux 3.8a 二进制文件下载到私有的
 
 在 Unix 上，`just check` 包含 Windows 交叉检查。通过 `LIBGHOSTTY_VT_WINDOWS_LIBC` 使用已有 SDK，或在许可证持有人同意后运行 `just setup-windows-cross`。不得擅自接受许可证或安装共享工具链。交叉编译不能代替原生运行测试。每台机器同时只运行一个大型 Cargo 检查，并避免并行工作树覆盖相同的目标二进制文件。
 
-涉及用户可见行为时，在临时会话中运行真实 CLI 或 TUI、Apollo 功能测试以及匹配的可执行文件对。`scripts/apollo-accept.sh` 和 `scripts/apollo-screenshots.sh` 使用 `scripts/apollo-env.sh`。它们需要包含 `apollo-core` 的文件夹（前者用 `--core DIR`，后者用第二个参数），否则从 `APOLLO_TEST_CORE` 或 `PATH` 中查找，并在本机和模拟的 SSH 主机上各启动自己的 core。每次 tmux 调用都通过私有 socket 上的 `tm`。不要修改操作者的配置、socket、SSH 文件、tmux 服务或 launchd 任务。受版本管理的截图必须由捕获脚本生成，通过隐私检查后才能复制图片。tmux 不保留图片，所以脚本在 `scripts/apollo-graphics-host.py` 下运行客户端。它回应 Kitty 图形查询，记录客户端放置的图片，再由渲染器把图片画在捕获的文字上。演示文字使用 Rec Mono St.Helens 的常规、粗体、斜体和粗斜体，单元格宽度为 0.6 em。私用区图标使用 Symbols Nerd Font Mono。脚本要求已安装这些字形，并将副本放入临时目录。在 macOS 上，光栅化程序使用 CoreText，并为这些字体缺少的符号使用系统后备字体；Fontconfig 文件不会隔离 CoreText。检查最终 PNG，确认没有缺字。
+涉及用户可见行为时，在临时会话中运行真实 CLI 或 TUI，并运行 Apollo 功能测试。`scripts/apollo-accept.sh` 和 `scripts/apollo-screenshots.sh` 使用 `scripts/apollo-env.sh`。它们需要包含 `apollo-core` 的文件夹（前者用 `--core DIR`，后者用第二个参数），否则从 `APOLLO_TEST_CORE` 或 `PATH` 中查找，并在本机和模拟的 SSH 主机上各启动自己的 core。每次 tmux 调用都通过私有 socket 上的 `tm`。不要修改操作者的配置、socket、SSH 文件、tmux 服务或 launchd 任务。受版本管理的截图必须由捕获脚本生成，通过隐私检查后才能复制图片。tmux 不保留图片，所以脚本在 `scripts/apollo-graphics-host.py` 下运行客户端。它回应 Kitty 图形查询，记录客户端放置的图片，再由渲染器把图片画在捕获的文字上。演示文字使用 Rec Mono St.Helens 的常规、粗体、斜体和粗斜体，单元格宽度为 0.6 em。私用区图标使用 Symbols Nerd Font Mono。脚本要求已安装这些字形，并将副本放入临时目录。在 macOS 上，光栅化程序使用 CoreText，并为这些字体缺少的符号使用系统后备字体；Fontconfig 文件不会隔离 CoreText。检查最终 PNG，确认没有缺字。
 
 ## 审查与合并
 
@@ -62,8 +62,8 @@ PR 应包含范围、议题、实际命令、结果和剩余限制，并设置�
 ## 工程约定
 
 - `AppState` 和 `PaneState` 必须能在没有 PTY 的情况下测试。终端句柄、异步任务和进程属于运行时对象。渲染前完成几何计算和状态修改；渲染只负责绘制。
-- 可行时将共享会话事实放在服务端状态和公共 API 中。选择、侧栏布局、鼠标状态、浮层和绘制留在客户端。不要把预览或待处理的焦点请求当作键盘输入目标。
-- 客户端展示使用 `crate::brand::IS_APOLLO`，配套服务器专属持久化使用 `crate::brand::IS_APOLLO_SERVER`。优先连接兼容监听器；不要为更换角色或升级而替换它。验证同目录的配套可执行文件。不要通过 SSH 上传任一角色；只有在引导式设置中，并且用户确认了确切的命令后，才能通过 SSH 安装。回退和迁移规则见[安装](Install-zh-CN)。
+- 每个 `apollo` 进程都自己运行共享状态，代码在 `src/server/` 和 `src/app/` 中，由 `src/engine.rs` 启动。所有窗口和命令必须一致的内容保存在 apollo-core 中。可行时将共享会话事实放在那里和公共 API 中。选择、侧栏布局、鼠标状态、浮层和绘制留在客户端。不要把预览或待处理的焦点请求当作键盘输入目标。
+- 不要通过 SSH 上传程序。只有在引导式设置中，并且用户确认了确切的命令后，才能通过 SSH 安装 apollo-core。
 - generation-1 编解码、枚举标签、测试样本摘要和方法结构不可变。新增 JSON 字段必须可选或具有字段专用默认值。不兼容改动要协商新方法或编解码。测试旧读取器和服务器，不得改写样本来掩盖不兼容。可选操作失败只能影响发起请求的客户端。
 - 操作系统专属实现放在 `crates/apollo-app/src/platform/`，使用编译期条件。日志使用 `tracing` 的 `error!`、`info!` 或 `debug!`，并只写一段自己的文字；规则在 `src/logging.rs` 中，绕过它们的代码会让一个测试失败。生产代码避免 `unwrap()`，优先复用已有依赖、辅助函数和 UI 模式。
 - 在渲染、布局、检测、PTY 和广播路径中，按事件、窗格和连接客户端计算工作量。展示操作避免 I/O 和终端锁，并保留隐藏窗格的提前返回。修改热点路径时，固定几何尺寸，用一个和至少 15 个有内容的窗格运行 `just bench-render-scale`，同时保留确定性正确性测试。`APOLLO_RENDER_PROF=<文件>` 每秒把绘制的次数和用时写入一个文件。
@@ -79,7 +79,7 @@ PR 应包含范围、议题、实际命令、结果和剩余限制，并设置�
 
 Apollo 在仓库根目录使用虚拟 Cargo 工作区，在 `Cargo.toml` 中统一声明共享元数据和依赖，与 SonicTerm 的目录与 crate 约定保持一致：
 
-- `crates/apollo-app/` — `apollo` 包（包含 `apollo` 客户端与 `apollo-server` 配套服务两个可执行文件，以及 `src/`、`tests/`、`build.rs`）。操作系统专属代码放在 `crates/apollo-app/src/platform/`，单元测试和集成测试放在所属 crate 内。
+- `crates/apollo-app/` — `apollo` 包（包含程序 `apollo`，以及 `src/`、`tests/`、`build.rs`）。操作系统专属代码放在 `crates/apollo-app/src/platform/`，单元测试和集成测试放在所属 crate 内。
 - `crates/apollo-frames/` — 记录某个 `apollo` 构建的日常屏幕，以及窗格收到的按键、鼠标和粘贴字节。`just frames` 把调试构建与 `crates/apollo-frames/v0.5.8/` 中的参考比较，参考来自已发布的 v0.5.8。少数允许的差异列在 `src/allowed.rs` 中，每个都有原因；检查时会打印它们。它需要 Linux 或 macOS。
 - `apollo-layout` 和 `apollo-agents` 来自 apollo-core 仓库，提交写在 `Cargo.toml` 中。它们是 Apollo TUI 和 Apollo 应用共用的布局和智能体知识，见[布局](https://github.com/ForYouzi/apollo-core/wiki/Layout-zh-CN)和[智能体](https://github.com/ForYouzi/apollo-core/wiki/Agents-zh-CN)。先在那里修改，再更新这里的提交。
 - `crates/ghostty-vt/` — 绑定内置 `libghostty-vt` 运行时的 `ghostty-vt` crate。
@@ -106,7 +106,7 @@ Apollo 在仓库根目录使用虚拟 Cargo 工作区，在 `Cargo.toml` 中统�
 cargo nextest run --locked -E 'test(all_bundled_manifests_parse_and_validate)'
 ```
 
-验证两个二进制文件的标签、版本和内嵌身份。每个压缩包恰好包含对应平台的 `apollo` 和 `apollo-server`（Windows 上为 `apollo.exe` 和 `apollo-server.exe`），并列在 `SHA256SUMS` 中。CI 生成发行说明；不要另行跟踪或上传发行说明文件。验证 GitHub Release 和附件后，才能报告已发布。
+验证二进制文件的标签、版本和内嵌身份。每个压缩包恰好包含对应平台的 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE` 和 `NOTICE`，并列在 `SHA256SUMS` 中。CI 生成发行说明；不要另行跟踪或上传发行说明文件。验证 GitHub Release 和附件后，才能报告已发布。
 
 ## 清理
 

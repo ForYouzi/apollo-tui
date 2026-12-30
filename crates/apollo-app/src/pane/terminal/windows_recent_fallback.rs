@@ -510,12 +510,12 @@ mod tests {
     }
 
     #[test]
-    fn seed_history_updates_fallback() {
+    fn output_updates_fallback() {
         let (tx, _rx) = mpsc::channel(4);
         let terminal = crate::ghostty::Terminal::new(5, 2, 1024).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
 
-        pane.seed_history_ansi("abcdefghij\r\nend");
+        pane.process_pty_bytes(PaneId::from_raw(1), 0, b"abcdefghij\r\nend", &tx);
         pane.resize(3, 10, 8, 16);
 
         let core = pane.core.lock().unwrap();

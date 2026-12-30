@@ -3,8 +3,8 @@
 //!     apollo-frames record <apollo> <folder> [scene…]
 //!     apollo-frames check <apollo> <folder> [scene…]
 //!
-//! `<apollo>` is the program to run, with its `apollo-server` beside it. Each scene gets its own
-//! home, server and terminal in a temporary folder; `APOLLO_FRAMES_KEEP=1` keeps it for a look.
+//! `<apollo>` is the program to run. Each scene gets its own home, core and terminal in a temporary
+//! folder; `APOLLO_FRAMES_KEEP=1` keeps it for a look.
 
 #[cfg(unix)]
 mod allowed;

@@ -15,7 +15,6 @@ use super::plugins::{
     InstalledPluginInfo, PluginActionInfo, PluginCommandLogInfo, PluginInvocationContext,
     PluginPaneInfo,
 };
-use super::server::ServerCapabilities;
 use super::session::SessionSnapshot;
 use super::tabs::TabInfo;
 use super::workspaces::WorkspaceInfo;
@@ -42,12 +41,6 @@ pub struct ErrorBody {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponseResult {
-    Pong {
-        version: String,
-        protocol: u32,
-        #[serde(default)]
-        capabilities: Option<ServerCapabilities>,
-    },
     SessionSnapshot {
         snapshot: Box<SessionSnapshot>,
     },

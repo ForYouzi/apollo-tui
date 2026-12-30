@@ -72,8 +72,9 @@ fn api_snapshot(args: &[String]) -> std::io::Result<i32> {
     })?)
 }
 
-/// Methods that only made sense with a server, and end with it.
-const GONE: [&str; 3] = ["client_shell.surface.set", "ping", "server.live_handoff"];
+/// Methods that no command runs: a window sends the first to its own state, and the import asks the
+/// old server with the other.
+const INNER: [&str; 2] = ["client_shell.surface.set", "ping"];
 
 /// Who answers a method.
 #[derive(Debug, PartialEq, Eq)]
@@ -85,12 +86,12 @@ enum Answers {
     Nobody,
 }
 
-fn who_answers(method: &str, on_core: bool) -> Answers {
+fn who_answers(method: &str) -> Answers {
     match method {
         "events.subscribe" => Answers::Stream,
-        "server.stop" if on_core => Answers::Stop,
-        method if on_core && GONE.contains(&method) => Answers::Nobody,
-        // It also says that it doesn't know a method.
+        "server.stop" => Answers::Stop,
+        method if INNER.contains(&method) => Answers::Nobody,
+        method if !Method::OPERATIONS.iter().any(|known| known.name == method) => Answers::Nobody,
         _ => Answers::Api,
     }
 }
@@ -134,7 +135,7 @@ fn api_call(args: &[String]) -> std::io::Result<i32> {
         }
     };
     const ID: &str = "cli:api:call";
-    match who_answers(method, crate::core::in_use()) {
+    match who_answers(method) {
         Answers::Stream => {
             eprintln!("{SUBSCRIBE_USAGE}");
             Ok(2)
@@ -155,7 +156,6 @@ fn api_call(args: &[String]) -> std::io::Result<i32> {
         Answers::Api => {
             exit_on_a_signal();
             super::print_response(&super::send_json(
-                ID,
                 &serde_json::json!({"id": ID, "method": method, "params": params}),
             )?)
         }
@@ -184,7 +184,6 @@ fn api_subscribe(args: &[String]) -> std::io::Result<i32> {
     const ID: &str = "cli:api:subscribe";
     exit_on_a_signal();
     let mut lines = super::open_stream(
-        ID,
         &serde_json::json!({"id": ID, "method": "events.subscribe", "params": params}),
     )?;
     crate::platform::exit_when_output_closes()?;
@@ -283,34 +282,26 @@ mod tests {
     fn every_method_of_the_schema_has_somebody_to_answer_it() {
         for operation in Method::OPERATIONS {
             let name = operation.name;
-            let on_core = match name {
+            let who = match name {
                 "events.subscribe" => Answers::Stream,
                 "server.stop" => Answers::Stop,
-                name if GONE.contains(&name) => Answers::Nobody,
+                name if INNER.contains(&name) => Answers::Nobody,
                 _ => Answers::Api,
             };
-            assert_eq!(who_answers(name, true), on_core, "{name}");
-            let today = if name == "events.subscribe" {
-                Answers::Stream
-            } else {
-                Answers::Api
-            };
-            assert_eq!(who_answers(name, false), today, "{name}");
+            assert_eq!(who_answers(name), who, "{name}");
         }
         let list = include_str!("../../../../schema/apollo-methods.tsv");
-        let gone: Vec<_> = list
+        let mut inner: Vec<_> = list
             .lines()
-            .filter(|line| line.contains("\tgone: "))
+            .filter(|line| line.contains("\tinner: "))
             .filter_map(|line| line.split('\t').next())
             .collect();
-        assert_eq!(gone.len(), GONE.len());
-        for gone in gone {
-            assert!(GONE.contains(&gone), "{gone}");
-        }
-        for gone in GONE {
+        inner.sort_unstable();
+        assert_eq!(inner, INNER);
+        for name in INNER {
             assert!(
-                Method::OPERATIONS.iter().any(|known| known.name == gone),
-                "{gone}"
+                Method::OPERATIONS.iter().any(|known| known.name == name),
+                "{name}"
             );
         }
     }

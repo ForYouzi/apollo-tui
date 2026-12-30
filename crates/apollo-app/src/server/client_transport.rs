@@ -699,8 +699,6 @@ pub(crate) enum ServerEvent {
     ClientDisconnected { client_id: u64 },
     /// A client writer drained its render slot and can accept another render.
     ClientWriterDrained { client_id: u64 },
-    /// Ctrl+C or external shutdown signal received.
-    QuitSignal,
 }
 
 /// Clamp client-reported terminal dimensions to a minimum viable size.

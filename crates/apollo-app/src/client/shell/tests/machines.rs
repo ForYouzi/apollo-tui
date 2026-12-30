@@ -155,10 +155,18 @@ fn the_palette_has_one_entry_for_every_machine() {
     let (mut window, _) = Window::with_saved(ClientEndpointStatus::Attention);
     let rows = window.search("");
     assert_eq!(rows.iter().filter(|row| *row == remote[0]).count(), 1);
-    assert!(!rows.iter().any(|row| row.contains("workbox") || row.contains("devbox")), "{rows:?}");
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.contains("workbox") || row.contains("devbox")),
+        "{rows:?}"
+    );
     assert_eq!(window.search("add machine"), ["Add machine"]);
     for words in ["ssh", "remote", "sign in", "reconnect"] {
-        assert!(window.search(words).contains(&remote[0].to_owned()), "{words}");
+        assert!(
+            window.search(words).contains(&remote[0].to_owned()),
+            "{words}"
+        );
     }
     // Any machine finds it too, and the list opens with the same search.
     for (typed, listed) in [
@@ -597,7 +605,10 @@ fn the_palette_adds_disconnects_and_removes_a_machine() {
     window.type_text("\r");
     assert_eq!(recorded::take(), [format!("remove {ID}")]);
     window.changed(Ok(()));
-    assert!(window.shell.overlay.is_none(), "it was opened for this one thing");
+    assert!(
+        window.shell.overlay.is_none(),
+        "it was opened for this one thing"
+    );
 }
 
 #[test]
@@ -617,14 +628,20 @@ fn the_palette_updates_core_here_and_on_a_machine() {
 
     let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
     let view = choose(&mut window, "update apollo-core");
-    assert!(view.contains("this computer") && view.contains("workbox"), "{view}");
+    assert!(
+        view.contains("this computer") && view.contains("workbox"),
+        "{view}"
+    );
     assert!(view.contains("↵ update") && !view.contains("^R"), "{view}");
     assert!(recorded::take().is_empty(), "it asks which");
     window.type_text("workbox\r");
     yes(&mut window);
     assert_eq!(recorded::take(), [format!("update {ID}")]);
     let view = window.changed(Err("no space left".into()));
-    assert!(view.contains("Could not update workbox") && view.contains("no space left"), "{view}");
+    assert!(
+        view.contains("Could not update workbox") && view.contains("no space left"),
+        "{view}"
+    );
 }
 
 #[test]
@@ -635,15 +652,22 @@ fn core_on_a_machine_is_updated_in_the_list() {
     yes(&mut window);
     assert_eq!(recorded::take(), [format!("update {ID}")]);
     let view = window.changed(Ok(()));
-    assert!(view.contains("Connect to remote"), "back in the list: {view}");
+    assert!(
+        view.contains("Connect to remote"),
+        "back in the list: {view}"
+    );
 
-    window.shell.set_endpoint_status(&id, ClientEndpointStatus::Disabled);
+    window
+        .shell
+        .set_endpoint_status(&id, ClientEndpointStatus::Disabled);
     assert!(!window.draw().contains("^R"), "it is off");
     window.type_text("\x12");
     assert!(recorded::take().is_empty());
 
     // It goes on without the box.
-    window.shell.set_endpoint_status(&id, ClientEndpointStatus::Online);
+    window
+        .shell
+        .set_endpoint_status(&id, ClientEndpointStatus::Online);
     window.type_text("\x12");
     yes(&mut window);
     assert_eq!(recorded::take(), [format!("update {ID}")]);
@@ -654,7 +678,10 @@ fn core_on_a_machine_is_updated_in_the_list() {
     let failed = MachineEvent::Changed(update, Err("no space left".into()));
     assert!(window.shell.receive_machine_event(failed));
     let view = window.draw();
-    assert!(view.contains("not updated on workbox") && view.contains("no space left"), "{view}");
+    assert!(
+        view.contains("not updated on workbox") && view.contains("no space left"),
+        "{view}"
+    );
 }
 
 #[test]

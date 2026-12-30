@@ -78,7 +78,13 @@ impl ClientShellState {
             if let Some(local) = local.filter(|_| ask == Ask::Update) {
                 if matches(&format!("{} {THIS_COMPUTER}", local.label)) {
                     let row = self.saved_row(local, THIS_COMPUTER.to_owned());
-                    rows.insert(0, ListRow { choice: Choice::Local, ..row });
+                    rows.insert(
+                        0,
+                        ListRow {
+                            choice: Choice::Local,
+                            ..row
+                        },
+                    );
                 }
             }
             return rows;

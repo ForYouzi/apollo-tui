@@ -1306,10 +1306,10 @@ mod tests {
 
     #[test]
     fn a_core_that_lacks_a_method_has_to_be_updated() {
-        assert_eq!(check(&hello(GENERATION, &METHODS)), Ok(()));
+        assert_eq!(check(&hello(GENERATION, METHODS)), Ok(()));
         for old in [
             hello(GENERATION, &METHODS[1..]),
-            hello(0, &METHODS),
+            hello(0, METHODS),
             json!({}),
         ] {
             let error = check(&old).unwrap_err();
@@ -1324,7 +1324,7 @@ mod tests {
 
     #[test]
     fn a_core_of_another_generation_wants_a_newer_apollo() {
-        let error = check(&hello(GENERATION + 1, &METHODS)).unwrap_err();
+        let error = check(&hello(GENERATION + 1, METHODS)).unwrap_err();
         assert_eq!(error.kind, "too_new");
         assert!(error.message.ends_with(crate::brand::INSTALL_COMMAND));
         assert!(error.message.contains("apollo-core 0.0.9 is too new"));
@@ -1355,7 +1355,7 @@ mod tests {
     /// A core that greets and then takes everything in. Its output stays open.
     #[cfg(unix)]
     fn greeting_core() -> Arc<Core> {
-        let hello = json!({"jsonrpc": "2.0", "id": 0, "result": hello(GENERATION, &METHODS)});
+        let hello = json!({"jsonrpc": "2.0", "id": 0, "result": hello(GENERATION, METHODS)});
         let mut command = Command::new("/bin/sh");
         command
             .args([

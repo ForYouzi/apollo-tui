@@ -3992,31 +3992,6 @@
           ],
           "type": "object"
         },
-        "ServerLiveHandoffParams": {
-          "properties": {
-            "expected_protocol": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
-            "expected_version": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "import_exe": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "type": "object"
-        },
         "SplitDirection": {
           "enum": [
             "right",
@@ -4979,22 +4954,6 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/EmptyParams"
-            }
-          },
-          "required": [
-            "method",
-            "params"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "method": {
-              "const": "server.live_handoff",
-              "type": "string"
-            },
-            "params": {
-              "$ref": "#/schemas/request/$defs/ServerLiveHandoffParams"
             }
           },
           "required": [
@@ -9932,39 +9891,6 @@
           "oneOf": [
             {
               "properties": {
-                "capabilities": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/schemas/success_response/$defs/ServerCapabilities"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "default": null
-                },
-                "protocol": {
-                  "format": "uint32",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "type": {
-                  "const": "pong",
-                  "type": "string"
-                },
-                "version": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "type",
-                "version",
-                "protocol"
-              ],
-              "type": "object"
-            },
-            {
-              "properties": {
                 "snapshot": {
                   "$ref": "#/schemas/success_response/$defs/SessionSnapshot"
                 },
@@ -11323,40 +11249,6 @@
               "type": "object"
             }
           ]
-        },
-        "ServerCapabilities": {
-          "properties": {
-            "detached_server_daemon": {
-              "default": false,
-              "type": "boolean"
-            },
-            "endpoint_protocol_generation": {
-              "description": "Stable client-owned endpoint generation supported by this server.",
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
-            "health_check": {
-              "default": false,
-              "description": "Whether this server supports endpoint health probes.",
-              "type": "boolean"
-            },
-            "live_handoff": {
-              "type": "boolean"
-            },
-            "surface_interest": {
-              "default": false,
-              "description": "Whether this server supports explicit client-shell surface interest.",
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "live_handoff"
-          ],
-          "type": "object"
         },
         "SessionSnapshot": {
           "properties": {

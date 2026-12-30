@@ -60,7 +60,7 @@ apollo_env_run() { echo "local:$*" >&3; }
                 result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8",
                                         env={**os.environ, "CORE": "core"})
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), ["remote:core server stop", "local:core server stop"])
+                self.assertEqual(result.stdout.splitlines(), ["remote:core server stop", "remote:env APC_SESSION=lab core server stop", "local:core server stop"])
 
     def test_gallery_explicitly_sets_its_40_column_width(self) -> None:
         text = SHOTS.read_text(encoding="utf-8")
@@ -84,7 +84,6 @@ apollo_env_run() { echo "local:$*" >&3; }
             self.assertEqual(staged["ui"]["sidebar_width"], 40)
             self.assertEqual(staged["theme"], original["theme"])
             self.assertEqual(staged["keys"], original["keys"])
-            self.assertFalse(staged["remote"]["manage_ssh_config"])
             self.assertEqual(original["apollo"]["ui"]["tab_icons"]["claude"], "")
             self.assertEqual(staged["apollo"]["ui"]["tab_icons"]["claude"], "")
             icons = tomllib.loads((SHOTS.parent / "fixtures/apollo-capture-icons.toml").read_text(encoding="utf-8"))

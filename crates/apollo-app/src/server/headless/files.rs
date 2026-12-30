@@ -214,9 +214,6 @@ impl HeadlessServer {
         target: &Target,
         text: String,
     ) -> bool {
-        if self.handoff_in_progress {
-            return false;
-        }
         let paste = [ClientPaneInputEvent::Paste(text)];
         let [ClientPaneInputEvent::Paste(text)] = &paste else {
             return false;

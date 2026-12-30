@@ -104,14 +104,12 @@ impl Machine {
         })
         .map_err(|error| CoreError::new("busy", error.to_string()))?;
         let core = core.clone();
-        crate::thread_spawn::spawn_named("apollo-line", move || {
-            loop {
-                let answer = core.call_for("server.status", json!({}), SILENCE);
-                if answer.is_err_and(|error| error.kind == "timeout") {
-                    core.hang_up();
-                }
-                std::thread::sleep(LOOK_EVERY);
+        crate::thread_spawn::spawn_named("apollo-line", move || loop {
+            let answer = core.call_for("server.status", json!({}), SILENCE);
+            if answer.is_err_and(|error| error.kind == "timeout") {
+                core.hang_up();
             }
+            std::thread::sleep(LOOK_EVERY);
         })
         .map(drop)
         .map_err(|error| CoreError::new("unavailable", error.to_string()))
@@ -272,7 +270,11 @@ pub(crate) fn sessions(core: &Core, machine: &Machine) -> Vec<String> {
     let used = |session: &&Value| {
         session["running"] == true && session["terminals"].as_u64().unwrap_or(0) > 0
     };
-    let sessions = list["sessions"].as_array().into_iter().flatten().filter(used);
+    let sessions = list["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(used);
     sessions
         .filter_map(|session| session["session"].as_str().map(str::to_owned))
         .collect()
@@ -507,49 +509,60 @@ pub(crate) fn stay_without_line() {
     IS_ALONE.store(true, Ordering::Release);
 }
 
-/// `tell` is called when this process stays although its machine is away for long.
+/// `tell` is called when the connection is away for long: this process stays although its machine
+/// is, or somebody stopped its session here.
 pub(crate) fn when_away(tell: impl Fn() + Send + Sync + 'static) {
     let _ = AWAY.set(Box::new(tell));
 }
 
-/// The line to the machine of this process is lost. It is dialed again meanwhile, and what is
-/// typed waits. After that a window with other machines shows this one as away and starts the next
-/// process for it.
+/// The connection of this process is lost. It is dialed again meanwhile, and what is typed waits.
+/// After that a window with other machines shows this one as away and starts the next process for
+/// it, and one whose session somebody stopped here ends.
 pub(super) fn lost(core: &Weak<Core>) {
-    let (Some(machine), Some(main)) = (elsewhere(), core.upgrade().filter(|core| core.is_main()))
-    else {
+    let Some(main) = core.upgrade().filter(|core| core.is_main()) else {
         return;
     };
     let (core, line) = (core.clone(), main.connection());
     let waits = crate::thread_spawn::spawn_named("apollo-line-lost", move || {
         std::thread::sleep(super::typed::LONGEST);
-        let still = core.upgrade().filter(|core| core.is_away() && core.connection() == line);
+        let still = core
+            .upgrade()
+            .filter(|core| core.is_away() && core.connection() == line);
         if still.is_none() {
             return;
         }
-        if !IS_ALONE.load(Ordering::Acquire) || !may_dial() {
-            crate::remote::end_lost(&machine.name);
+        let stopped = !may_dial();
+        if let Some(machine) = elsewhere() {
+            if stopped || !IS_ALONE.load(Ordering::Acquire) {
+                crate::remote::end_lost(&machine.name);
+            }
+        } else if !stopped {
+            return;
         }
         if let Some(tell) = AWAY.get() {
             tell();
         }
     });
-    if waits.is_err() {
+    if let (Err(_), Some(machine)) = (waits, elsewhere()) {
         crate::remote::end_lost(&machine.name);
     }
 }
 
-/// Dialing a machine starts the core of this computer. It must not do that after somebody stopped
-/// the session. A core that crashed leaves its socket.
+/// Dialing starts the core of this computer. It must not do that after somebody stopped the
+/// session, or while it starts again by itself. A core that crashed leaves its socket.
 pub(super) fn may_dial() -> bool {
-    if elsewhere().is_none() {
+    // A pipe of Windows is gone with its core, however that ended.
+    if cfg!(windows) && elsewhere().is_none() {
         return true;
     }
-    super::sessions::look_up(None).is_ok_and(|session| {
-        session.is_some_and(|session| {
-            session.state == super::sessions::State::Running
-                || session.socket.is_some_and(|socket| std::path::Path::new(&socket).exists())
-        })
+    let Ok(session) = super::sessions::look_up(None) else {
+        return elsewhere().is_none();
+    };
+    session.is_some_and(|session| {
+        session.state != super::sessions::State::Stopped
+            || session
+                .socket
+                .is_some_and(|socket| std::path::Path::new(&socket).exists())
     })
 }
 

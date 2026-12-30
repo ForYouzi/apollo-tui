@@ -419,7 +419,12 @@ impl App {
         let window = crate::engine::role() == Some(Role::Window);
         let events = self.event_tx.clone();
         crate::core::machines::when_away(move || {
-            let _ = events.blocking_send(AppEvent::Core(CoreNews::Away));
+            let news = match crate::core::machines::elsewhere() {
+                Some(_) => CoreNews::Away,
+                // Nobody told it: core was stopped by itself.
+                None => CoreNews::Told(STOP_TOPIC.to_owned(), Box::default()),
+            };
+            let _ = events.blocking_send(AppEvent::Core(news));
         });
         // Listen first: what changes after the first read is told.
         let news = News {
@@ -464,27 +469,25 @@ impl App {
         Ok(())
     }
 
-    /// Says it when core could not keep the saved layout.
+    /// Notes what a window says when core could not keep the saved layout.
     fn check_documents(&mut self, core: &Core) -> std::io::Result<()> {
         let status = core.call("server.status", json!({}))?;
         if let Some(id) = status["core"]["id"].as_str() {
             self.agent_server_id = id.to_owned();
         }
         let why = status["documents_why"].as_str().unwrap_or_default();
-        let told = match status["documents"].as_str() {
+        self.layout_diagnostic = match status["documents"].as_str() {
             Some("unreadable") => {
                 return Err(std::io::Error::other(format!(
                     "apollo-core can't read its saved layout: {why}"
                 )));
             }
-            Some("recovered") => format!(
+            Some("recovered") => Some(format!(
                 "the saved layout was damaged; the one before the last change is back: {why}"
-            ),
-            Some("lost") => format!("the saved layout was damaged and is lost: {why}"),
-            _ => return Ok(()),
+            )),
+            Some("lost") => Some(format!("the saved layout was damaged and is lost: {why}")),
+            _ => None,
         };
-        self.state.config_diagnostic =
-            super::with_recovery_diagnostic(self.state.config_diagnostic.take(), Some(&told));
         Ok(())
     }
 
@@ -600,10 +603,7 @@ impl App {
         for terminal in ended {
             // The change reads the layout anew: the pane can have another program there.
             if let Some(pane_id) = self.note_ended(&terminal) {
-                self.handle_internal_event(AppEvent::PaneDied {
-                    pane_id,
-                    exit_reason: crate::platform::ChildExitReason::Exited,
-                });
+                self.handle_internal_event(AppEvent::PaneDied { pane_id });
             }
         }
     }
@@ -922,7 +922,7 @@ impl App {
                 self.tell_window_again();
                 if let Some(core) = self.core() {
                     if let Err(error) = self.check_documents(&core) {
-                        self.state.config_diagnostic = Some(error.to_string());
+                        self.layout_diagnostic = Some(error.to_string());
                     }
                 }
                 return self.handle_core_news(CoreNews::Missed);
@@ -1089,10 +1089,7 @@ impl App {
         };
         let events = self.event_tx.clone();
         crate::core::kill(&on.core, terminal.as_str(), move |_| {
-            let _ = events.blocking_send(AppEvent::PaneDied {
-                pane_id,
-                exit_reason: crate::platform::ChildExitReason::Exited,
-            });
+            let _ = events.blocking_send(AppEvent::PaneDied { pane_id });
             drop(ended);
         });
     }

@@ -16,55 +16,6 @@ const INVALID_AGENT_TIMEOUT_MESSAGE: &str =
 pub(crate) use apollo_agents::names::valid_name as validate_agent_name;
 
 impl App {
-    pub(super) fn handle_terminal_alias_event(
-        &mut self,
-        event: crate::events::AppEvent,
-    ) -> Vec<super::actions::PaneStateUpdate> {
-        if let crate::events::AppEvent::AgentProcessDetected {
-            pane_id,
-            agent,
-            observed_at,
-        } = &event
-        {
-            // Recheck only an attached, still-waiting candidate: a probe can
-            // queue while its foreground job changes. Stock detection still
-            // receives the event even when it cannot prove alias ownership.
-            if crate::brand::IS_APOLLO_SERVER {
-                let terminal_id = self
-                    .find_pane(*pane_id)
-                    .map(|(_, pane)| pane.attached_terminal_id.clone())
-                    .or_else(|| {
-                        self.state
-                            .detached_terminals
-                            .iter()
-                            .find(|detached| detached.pane_id == *pane_id)
-                            .map(|detached| detached.terminal_id.clone())
-                    });
-                if let Some(id) = terminal_id {
-                    if self
-                        .state
-                        .terminals
-                        .get(&id)
-                        .is_some_and(|t| t.dormant_alias_name().is_some())
-                    {
-                        let confirmed = self
-                            .terminal_runtimes
-                            .get(&id)
-                            .and_then(live_runtime_agent)
-                            == Some(*agent);
-                        return self.state.observe_agent_process(
-                            *pane_id,
-                            *agent,
-                            *observed_at,
-                            confirmed,
-                        );
-                    }
-                }
-            }
-        }
-        self.state.handle_app_event(event)
-    }
-
     pub(super) fn collect_agent_infos(&self) -> Vec<crate::api::schema::AgentInfo> {
         self.state
             .workspaces
@@ -453,10 +404,6 @@ impl App {
         if timeout <= AGENT_START_SETTLE_DELAY || timeout > MAX_AGENT_START_TIMEOUT {
             return Err(AgentStartError::InvalidTimeout);
         }
-
-        runtime
-            .validate_input_submission(&bytes)
-            .map_err(|err| AgentStartError::InputFailed(err.to_string()))?;
 
         let now = Instant::now();
         let begin = |terminal: &mut crate::terminal::TerminalState| {
