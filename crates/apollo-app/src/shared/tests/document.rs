@@ -125,6 +125,7 @@ fn applying_a_layout_twice_changes_nothing() {
         Some(&layout),
         &layout,
         &HashSet::new(),
+        None,
         &channels,
     );
     assert_eq!(applied, Applied::default());
@@ -296,6 +297,7 @@ fn a_folder_seen_here_is_kept_until_the_document_changes_it() {
         Some(&layout),
         &others,
         &HashSet::new(),
+        None,
         &channels,
     );
     let cwd = |id: &str| process.app.state.terminals[id].cwd.display().to_string();

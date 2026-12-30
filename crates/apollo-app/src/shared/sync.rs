@@ -1,6 +1,6 @@
 //! Changing the shared layout: lease, read, apply, change, capture, write.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,14 +8,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::apply::{apply, pane_of_terminal, Applied, Channels};
+use super::apply::{apply, pane_of_terminal, restore_view, view, Applied, Channels, Known, View};
 use super::capture::capture;
 use super::events::LayoutEvent;
 use super::layout::{Extra, Layout, Pending, DOCUMENT};
 use super::names;
 use super::lease::Owner;
 use super::repair::{is_old, repair, LiveTerminal};
-use crate::app::state::AppState;
+use crate::app::state::{AppState, Mode, PaneFocusTarget};
 use crate::layout::PaneId;
 use crate::terminal::TerminalId;
 
@@ -148,6 +148,52 @@ impl From<SetError> for Trouble {
     }
 }
 
+/// What was in the state when a change began. A round that isn't written may have taken it away.
+struct Before {
+    panes: Known,
+    overlays: HashSet<PaneId>,
+    view: View,
+    selected: Option<String>,
+    previous_focus: Option<PaneFocusTarget>,
+    mode: Mode,
+}
+
+impl Before {
+    fn of(state: &AppState, overlays: HashSet<PaneId>) -> Self {
+        let selected = state.workspaces.get(state.selected);
+        Self {
+            panes: Known::of(state, &overlays),
+            overlays,
+            view: view(state),
+            selected: selected.map(|workspace| workspace.id.clone()),
+            previous_focus: state.previous_pane_focus.clone(),
+            mode: state.mode,
+        }
+    }
+
+    /// Goes back to where the person was, unless an overlay came or went: that isn't in the
+    /// layout, so no other round does it again.
+    fn restore(&self, state: &mut AppState, overlays: &HashSet<PaneId>) {
+        if *overlays != self.overlays {
+            return;
+        }
+        restore_view(state, &self.view);
+        let selected = state
+            .workspaces
+            .iter()
+            .position(|workspace| Some(&workspace.id) == self.selected.as_ref());
+        state.selected = selected.unwrap_or(state.selected);
+        let previous = self.previous_focus.clone();
+        state.previous_pane_focus = previous.filter(|focus| {
+            let mut workspaces = state.workspaces.iter();
+            workspaces.any(|ws| ws.pane_state(focus.pane_id).is_some())
+        });
+        if !state.workspaces.is_empty() {
+            state.mode = self.mode;
+        }
+    }
+}
+
 /// A program that was started in this change.
 struct Started {
     what: String,
@@ -169,6 +215,8 @@ struct Core {
     loaded: bool,
     lease: Option<(Lease, u64)>,
     changing: bool,
+    /// What this process had before the change that is going on, until that is written.
+    before: Option<Before>,
     started: Vec<Started>,
     ops: BTreeSet<String>,
     trouble: Option<Trouble>,
@@ -206,6 +254,7 @@ impl Shared {
                 loaded: false,
                 lease: None,
                 changing: false,
+                before: None,
                 started: Vec::new(),
                 ops: BTreeSet::new(),
                 trouble: None,
@@ -253,7 +302,7 @@ impl Shared {
             }
             core.take_over(value, version, connection)?
         };
-        Ok(bring(host, base.as_ref(), &layout))
+        Ok(self.bring(host, base.as_ref(), &layout))
     }
 
     /// Run today's code as one change of the shared layout. `intent` runs on
@@ -336,7 +385,7 @@ impl Shared {
                     (core.layout.clone(), core.renewed_holds(), core.clock.now_ms())
                 };
                 let repaired = repair(&current, &live, now_ms);
-                let applied = bring(host, Some(&last), &repaired.layout);
+                let applied = shared.bring(host, Some(&last), &repaired.layout);
                 let events = applied.events.clone();
                 host.applied(applied);
                 host.publish(&events);
@@ -497,6 +546,7 @@ impl Shared {
         let mut core = self.core();
         core.release_lease();
         core.changing = false;
+        core.before = None;
         core.started.clear();
         core.ops.clear();
         core.started_on = None;
@@ -532,6 +582,7 @@ impl Shared {
         self.fetch(host, again)?;
         // What an earlier round sent never happened.
         host.take_emits();
+        self.look_as_before(host);
         {
             let mut core = self.core();
             core.trouble = None;
@@ -600,6 +651,7 @@ impl Shared {
             if next != before || !emit.is_empty() {
                 core.write(next.clone(), &emit)?;
             }
+            core.before = None;
             before
         };
         if next != before {
@@ -632,9 +684,31 @@ impl Shared {
                 return Ok(());
             }
         };
-        let applied = bring(host, base.as_ref(), &layout);
+        let applied = self.bring(host, base.as_ref(), &layout);
         host.applied(applied);
         Ok(())
+    }
+
+    fn bring<H: Host>(&self, host: &mut H, base: Option<&Layout>, layout: &Layout) -> Applied {
+        let hidden = host.hidden_panes();
+        let channels = host.channels();
+        let mut core = self.core();
+        let before = core.before.as_mut().map(|before| &mut before.panes);
+        let applied = apply(host.state(), base, layout, &hidden, before.as_deref(), &channels);
+        if let Some(before) = before {
+            before.add(Known::of(host.state(), &hidden));
+        }
+        applied
+    }
+
+    /// Each round starts where the person was before the first one.
+    fn look_as_before<H: Host>(&self, host: &mut H) {
+        let hidden = host.hidden_panes();
+        let state = host.state();
+        match &mut self.core().before {
+            Some(before) => before.restore(state, &hidden),
+            none => *none = Some(Before::of(state, hidden)),
+        }
     }
 
     /// Remove killed terminals from `closing`.
@@ -673,8 +747,9 @@ impl Shared {
             let started: Vec<TerminalId> = core.started.drain(..).map(|s| s.terminal).collect();
             (core.layout.clone(), started, std::mem::take(&mut core.ops))
         };
-        let applied = bring(host, Some(&layout), &layout);
+        let applied = self.bring(host, Some(&layout), &layout);
         host.applied(applied);
+        self.look_as_before(host);
         if started.is_empty() && ops.is_empty() {
             return;
         }
@@ -746,12 +821,6 @@ const OWNER: &str = "owner";
 /// The entry of `pending` for a pane whose program ends while the pane stays.
 fn hold_entry(pane: &str) -> String {
     format!("hold-{}", names::part(pane))
-}
-
-fn bring<H: Host>(host: &mut H, base: Option<&Layout>, layout: &Layout) -> Applied {
-    let hidden = host.hidden_panes();
-    let channels = host.channels();
-    apply(host.state(), base, layout, &hidden, &channels)
 }
 
 impl Core {

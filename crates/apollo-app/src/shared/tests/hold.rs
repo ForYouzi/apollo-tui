@@ -164,3 +164,93 @@ fn a_pane_is_held_as_long_as_its_owner_works() {
         assert!(fake.layout().pending.is_empty());
     }
 }
+
+/// A change names a pane, and closes it. Somebody else writes just before, so it runs again.
+#[test]
+fn a_change_that_runs_again_finds_the_panes_and_the_place_that_it_knew() {
+    let (fake, mut a, _, workspace) = two_with_a_split();
+    a.new_workspace("two");
+    let name = format!("{workspace}:p2");
+    let (at, pane) = a.app.parse_pane_id(&name).unwrap();
+    a.app.state.switch_workspace(at);
+    let last = Some(crate::app::state::PaneFocusTarget {
+        workspace_id: workspace.clone(),
+        pane_id: a.pane(&format!("{workspace}:p1")),
+    });
+    a.app.state.previous_pane_focus.clone_from(&last);
+    a.app.state.selected = 1;
+    a.app.state.mode = crate::app::Mode::Navigate;
+    let tab = &mut a.app.state.workspaces[at].tabs[0];
+    tab.layout.focus_pane(pane);
+    tab.zoomed = true;
+    tab.panes.get_mut(&pane).unwrap().seen = false;
+
+    let core = fake.clone();
+    let mut left = 3;
+    fake.on_call(move |call, name| {
+        if call == "set" && name == DOCUMENT && left > 0 {
+            left -= 1;
+            let (mut layout, _) = core.doc(DOCUMENT);
+            layout["test"] = left.into();
+            core.put(DOCUMENT, layout);
+        }
+    });
+    let mut found = Vec::new();
+    a.change(|process| {
+        let state = &mut process.app.state;
+        let tab = &state.workspaces[at].tabs[0];
+        found.push((
+            (state.active, state.selected, state.mode),
+            (tab.layout.focused(), tab.zoomed, tab.panes[&pane].seen),
+            state.previous_pane_focus.clone(),
+        ));
+        state.mode = crate::app::Mode::Terminal;
+        state.selected = at;
+        state.close_selected_workspace();
+    })
+    .unwrap();
+    let place = (Some(at), 1, crate::app::Mode::Navigate);
+    assert_eq!(found, vec![(place, (pane, true, false), last); 4]);
+    assert_eq!(fake.layout().workspaces.len(), 1);
+    a.check();
+}
+
+/// The first try closes a pane and moves another one. Meanwhile somebody else gives one a new
+/// program and moves the other. Both are still the panes that this process knows.
+#[test]
+fn a_pane_that_others_change_during_a_change_stays_the_same_pane() {
+    let (fake, mut a, b, workspace) = two_with_a_split();
+    a.new_workspace("two");
+    let names = [format!("{workspace}:p1"), format!("{workspace}:p2")];
+    let known = names.clone().map(|name| a.pane(&name));
+    let core = fake.clone();
+    let (mut once, others) = (Some(b), names.clone());
+    fake.on_call(move |call, name| {
+        let Some(mut b) = (call == "set" && name == DOCUMENT).then(|| once.take()).flatten() else {
+            return;
+        };
+        b.refresh();
+        b.change(|process| {
+            let (at, pane) = process.app.parse_pane_id(&others[0]).unwrap();
+            process.fill(at, pane, "again").unwrap();
+        })
+        .unwrap();
+        b.call(
+            "pane.move",
+            json!({"pane_id": others[1], "destination": {"type": "new_workspace"}}),
+        );
+        assert_eq!(core.layout().workspaces.len(), 3);
+    });
+    let mut found = Vec::new();
+    a.change(|process| {
+        found.push(names.clone().map(|name| process.pane(&name)));
+        let state = &mut process.app.state;
+        state.selected = 0;
+        state.close_selected_workspace();
+    })
+    .unwrap();
+    assert_eq!(found, [known, known]);
+    assert_eq!(a.pane(&names[1]), known[1]);
+    assert_eq!(fake.layout().workspaces.len(), 2);
+    a.check();
+}
