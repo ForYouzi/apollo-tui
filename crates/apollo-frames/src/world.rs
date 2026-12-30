@@ -245,7 +245,6 @@ impl World {
             // As over SSH: nothing is started in the person's launchd.
             ("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 2".into()),
         ]
-        .into()
     }
 
     /// Adds another computer, `demo-host`, which `ssh` reaches.

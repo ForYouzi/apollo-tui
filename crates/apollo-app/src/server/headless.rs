@@ -2794,8 +2794,6 @@ impl HeadlessServer {
         }
 
         let mut changed = metadata_expired | api::request_changes_ui(&msg.request);
-        let skip_default_workspace = skip_default_workspace_for_request
-            || matches!(&msg.request.method, api::schema::Method::ServerStop(_));
         changed |= self.drain_all_internal_events_with_forwarding();
 
         // Capture toast and effective pane states before the API call so we can
@@ -3065,7 +3063,7 @@ impl HeadlessServer {
             }
         }
 
-        if !skip_default_workspace && latest_shell_client(&self.clients).is_some() {
+        if !skip_default_workspace_for_request && latest_shell_client(&self.clients).is_some() {
             changed |= self.app.ensure_default_workspace();
         }
 

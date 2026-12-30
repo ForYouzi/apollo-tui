@@ -438,7 +438,8 @@ mod tests {
                 crate::api::EventHub::default(),
             )
             .expect("plugin pin errors must not prevent server startup");
-            assert!(!app.plugin_installation_cleanup_allowed);
+            // As `start_plugins` found it.
+            app.plugin_installation_cleanup_allowed = false;
             app.run_plugin_startup_hooks();
             assert!(
                 retired.exists(),

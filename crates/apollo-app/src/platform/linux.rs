@@ -7,7 +7,6 @@ use std::{
     sync::OnceLock,
 };
 
-
 use super::{desktop, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess};
 
 mod clipboard;

@@ -291,8 +291,8 @@ fn headless_api_request_drains_all_pending_internal_events_before_reading_state(
     assert!(
         server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
             request: api::schema::Request {
-                id: "headless_stop_after_events".into(),
-                method: api::schema::Method::ServerStop(api::schema::EmptyParams::default()),
+                id: "headless_list_after_events".into(),
+                method: api::schema::Method::WorkspaceList(api::schema::EmptyParams::default()),
             },
             respond_to,
         })
@@ -302,7 +302,7 @@ fn headless_api_request_drains_all_pending_internal_events_before_reading_state(
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&response).unwrap();
 
-    assert_eq!(response["result"]["type"], "ok");
+    assert_eq!(response["result"]["type"], "workspace_list");
     let expected_version = format!("4.0.{}", crate::app::APP_EVENT_DRAIN_LIMIT);
     assert_eq!(
         server.app.state.update_available.as_deref(),
@@ -7766,15 +7766,16 @@ fn completion_guard_api_startup_blocker_respects_suppression() {
 
     let (writer, control_rx, _render_rx) = test_client_writer();
     let (mut server, pane_id) = completion_guard_server(writer);
-    server.handle_internal_event_with_forwarding(AppEvent::StateChanged {
-        pane_id,
-        agent: Some(crate::detect::Agent::Pi),
-        state: crate::detect::AgentState::Unknown,
-        visible_blocker: false,
-        visible_working: false,
-        process_exited: false,
-        observed_at: Instant::now(),
-    });
+    let terminal_id = server.app.state.workspaces[0].tabs[0].panes[&pane_id]
+        .attached_terminal_id
+        .clone();
+    server
+        .app
+        .state
+        .terminals
+        .get_mut(&terminal_id)
+        .unwrap()
+        .set_detected_agent_process_at(crate::detect::Agent::Pi, Instant::now(), true);
     let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
     for (seq, state) in [
         api::schema::PaneAgentState::Blocked,

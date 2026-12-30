@@ -53,7 +53,6 @@ mod windows;
 mod worktrees;
 
 use std::collections::HashMap;
-#[cfg(unix)]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1318,14 +1317,14 @@ mod tests {
         }
 
         let response = app.handle_api_request(crate::api::schema::Request {
-            id: "req_server_stop_after_events".into(),
-            method: crate::api::schema::Method::ServerStop(
+            id: "req_list_after_events".into(),
+            method: crate::api::schema::Method::WorkspaceList(
                 crate::api::schema::EmptyParams::default(),
             ),
         });
         let response: serde_json::Value = serde_json::from_str(&response).unwrap();
 
-        assert_eq!(response["result"]["type"], "ok");
+        assert_eq!(response["result"]["type"], "workspace_list");
         let expected_version = format!("3.0.{APP_EVENT_DRAIN_LIMIT}");
         assert_eq!(
             app.state.update_available.as_deref(),

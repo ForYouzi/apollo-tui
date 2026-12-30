@@ -1902,11 +1902,13 @@ impl App {
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
             return invalid_agent(id);
         };
-        self.hear_hook(&terminal_id, || crate::events::AppEvent::HookAgentReleased {
-            pane_id,
-            source: params.source.clone(),
-            agent_label: agent_label.clone(),
-            seq: params.seq,
+        self.hear_hook(&terminal_id, || {
+            crate::events::AppEvent::HookAgentReleased {
+                pane_id,
+                source: params.source.clone(),
+                agent_label: agent_label.clone(),
+                seq: params.seq,
+            }
         });
 
         encode_success(id, ResponseResult::Ok {})

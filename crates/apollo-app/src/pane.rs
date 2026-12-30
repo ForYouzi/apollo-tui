@@ -558,7 +558,7 @@ struct ToldFolders {
 }
 
 /// PTY runtime for a pane. Owns the terminal, I/O channels, and background tasks.
-/// Dropping this aborts async tasks and closes the PTY. An already-running bounded
+/// Dropping this aborts async tasks; core keeps the program. An already-running bounded
 /// compression step may finish before releasing its terminal reference.
 pub struct PaneRuntime {
     pane_id: PaneId,
@@ -577,6 +577,9 @@ pub struct PaneRuntime {
     // Task handles for deterministic shutdown
     compression: TerminalCompressionTask,
     detect_handle: tokio::task::AbortHandle,
+    /// What a test without core would have started.
+    #[cfg(test)]
+    launched: Mutex<Option<CommandBuilder>>,
 }
 
 enum PaneRuntimeIo {
@@ -1555,12 +1558,17 @@ impl PaneRuntime {
     ) -> std::io::Result<Self> {
         let Some(core) = crate::core::active() else {
             #[cfg(test)]
-            return Ok(Self::test_without_core(
-                pane_id,
-                rows,
-                cols,
-                scrollback_limit_bytes,
-            ));
+            {
+                let runtime =
+                    Self::test_without_core(pane_id, rows, cols, scrollback_limit_bytes, program);
+                runtime
+                    .terminal
+                    .apply_host_terminal_theme(host_terminal_theme);
+                let _ = runtime
+                    .terminal
+                    .apply_host_terminal_appearance(host_terminal_appearance);
+                return Ok(runtime);
+            }
             #[cfg(not(test))]
             return Err(std::io::ErrorKind::NotConnected.into());
         };
@@ -1748,6 +1756,8 @@ impl PaneRuntime {
             watched,
             compression,
             detect_handle,
+            #[cfg(test)]
+            launched: Mutex::new(None),
         })
     }
 
@@ -2416,13 +2426,40 @@ impl PaneRuntime {
     }
 
     /// A pane whose program is not there, as a unit test has no core.
-    fn test_without_core(pane_id: PaneId, rows: u16, cols: u16, scrollback: usize) -> Self {
+    /// The program of a test that has no core is only noted: `test_run_program` runs it.
+    fn test_without_core(
+        pane_id: PaneId,
+        rows: u16,
+        cols: u16,
+        scrollback: usize,
+        program: PaneProgram,
+    ) -> Self {
         let (mut runtime, input) =
             Self::test_with_channel_and_scrollback_bytes(cols, rows, scrollback, &[], 1024);
         runtime.pane_id = pane_id;
         // Nobody reads what is typed, and typing works.
         std::mem::forget(input);
+        if let PaneProgram::Start(cmd) = program {
+            // As core tells it.
+            runtime.reported_cwd = Arc::new(Mutex::new(cmd.get_cwd().map(Into::into)));
+            runtime.launched = Mutex::new(Some(cmd));
+        }
         runtime
+    }
+
+    /// Runs the program that core would have started, once and without a terminal.
+    pub(crate) fn test_run_program(&self) -> Option<std::process::Output> {
+        let cmd = self.launched.lock().unwrap().take()?;
+        let (program, args) = cmd.get_argv().split_first()?;
+        let mut run = std::process::Command::new(program);
+        run.args(args)
+            .env_clear()
+            .envs(cmd.iter_full_env_as_str())
+            .stdin(std::process::Stdio::null());
+        if let Some(cwd) = cmd.get_cwd() {
+            run.current_dir(cwd);
+        }
+        Some(run.output().unwrap())
     }
 
     pub(crate) fn test_with_channel_capacity(
@@ -2563,6 +2600,7 @@ impl PaneRuntime {
                 watched: tokio::sync::watch::Sender::new(None),
                 compression,
                 detect_handle: tokio::spawn(async {}).abort_handle(),
+                launched: Mutex::new(None),
             },
             rx,
         )

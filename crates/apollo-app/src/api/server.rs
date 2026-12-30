@@ -75,6 +75,9 @@ pub(crate) fn start_server(
                 });
             },
         );
+    })
+    .inspect_err(|_| {
+        let _ = std::fs::remove_file(path);
     })?;
     Ok(ServerHandle(running))
 }
@@ -470,6 +473,7 @@ mod windows_tests {
     use super::*;
     use interprocess::local_socket::traits::Listener as _;
     use std::io::{BufRead, BufReader};
+    use std::path::PathBuf;
     use std::sync::mpsc::{self, Receiver};
 
     fn local_stream_pair(name: &str) -> (LocalStream, LocalStream, PathBuf) {

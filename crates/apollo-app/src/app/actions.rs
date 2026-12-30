@@ -3153,15 +3153,7 @@ mod tests {
         app.toast_config.delay_seconds = 0;
         let pane_id = app.workspaces[1].tabs[0].root_pane;
         if acquired {
-            app.handle_app_event(AppEvent::StateChanged {
-                pane_id,
-                agent: Some(Agent::Pi),
-                state: crate::detect::AgentState::Unknown,
-                visible_blocker: false,
-                visible_working: false,
-                process_exited: false,
-                observed_at: Instant::now(),
-            });
+            see_agent_process(&mut app, pane_id, Agent::Pi);
         }
         for &state in states {
             app.handle_app_event(AppEvent::StateChanged {
@@ -3395,6 +3387,20 @@ mod tests {
         );
     }
 
+    /// Core says that this agent runs in front, before its screen says anything.
+    fn see_agent_process(app: &mut AppState, pane_id: PaneId, agent: Agent) {
+        let terminal_id = app
+            .workspaces
+            .iter()
+            .find_map(|ws| ws.terminal_id(pane_id))
+            .unwrap()
+            .clone();
+        app.terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .set_detected_agent_process_at(agent, Instant::now(), true);
+    }
+
     #[test]
     fn first_idle_after_process_detection_is_not_completion() {
         let mut state = app_with_workspaces(&["active", "background"]);
@@ -3402,15 +3408,7 @@ mod tests {
         state.active = Some(0);
         let pane_id = *state.workspaces[1].panes.keys().next().unwrap();
 
-        state.handle_app_event(AppEvent::StateChanged {
-            pane_id,
-            agent: Some(Agent::Pi),
-            state: crate::detect::AgentState::Unknown,
-            visible_blocker: false,
-            visible_working: false,
-            process_exited: false,
-            observed_at: Instant::now(),
-        });
+        see_agent_process(&mut state, pane_id, Agent::Pi);
         let direct_idle = state
             .handle_app_event(AppEvent::StateChanged {
                 pane_id,

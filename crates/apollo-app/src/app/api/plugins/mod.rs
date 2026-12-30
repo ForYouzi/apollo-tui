@@ -971,6 +971,14 @@ action = "open"
             .to_string()
     }
 
+    /// Runs what core would have started in the new panes, and gives what it printed.
+    fn run_programs_of_panes(app: &App) -> Vec<std::process::Output> {
+        app.terminal_runtimes
+            .values()
+            .filter_map(|runtime| runtime.test_run_program())
+            .collect()
+    }
+
     /// Wait for non-empty contents at `path`. Shell `>` creates the file empty
     /// before the command writes, so waiting on existence alone can read EOF.
     /// `pump` advances any event loop the command depends on.
@@ -1738,30 +1746,16 @@ command = ["cmd.exe", "/d", "/c", '.\slot.cmd', "default"]
             let ResponseResult::PluginPaneOpened { plugin_pane } = response_result(&open) else {
                 panic!("failed to open {entrypoint} plugin pane: {open}");
             };
+            let printed = run_programs_of_panes(&app);
             if entrypoint == "long" {
-                let Some((ws_idx, pane_id)) = app.parse_pane_id(&plugin_pane.pane.pane_id) else {
-                    panic!("opened pane id should parse");
-                };
-                let runtime = app
-                    .state
-                    .runtime_for_pane_in_workspace(&app.terminal_runtimes, ws_idx, pane_id)
-                    .expect("long executable pane runtime");
                 let expected = child_cwd.join(where_probe).canonicalize().unwrap();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                loop {
-                    // The pane is a narrow split, so the long path wraps across many rows.
-                    let text = runtime.recent_unwrapped_text(400);
-                    if text.lines().any(|line| {
-                        std::fs::canonicalize(line.trim()).is_ok_and(|path| path == expected)
-                    }) {
-                        break;
-                    }
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "long where.exe output missing from pane: {text:?}"
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                let text = String::from_utf8_lossy(&printed[0].stdout);
+                assert!(
+                    text.lines().any(|line| std::fs::canonicalize(line.trim())
+                        .is_ok_and(|path| path == expected)),
+                    "long where.exe output missing: {:?}",
+                    printed[0]
+                );
                 continue;
             }
             let capture = read_capture_when_ready(
@@ -1777,21 +1771,7 @@ command = ["cmd.exe", "/d", "/c", '.\slot.cmd', "default"]
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();
         }
-        // PTY actor shutdown is queued, so its Windows handles can outlive `shutdown()`.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            match std::fs::remove_dir_all(&cleanup_root) {
-                Ok(()) => break,
-                Err(error) => {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "failed to remove {} after runtime shutdown: {error}",
-                        cleanup_root.display()
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-            }
-        }
+        std::fs::remove_dir_all(&cleanup_root).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -1859,6 +1839,7 @@ command = ["sh", "-c", '"$APOLLO_BIN_PATH" --list >/dev/null; printf "%s\n" "$?"
                 response_result(&open),
                 ResponseResult::PluginPaneOpened { .. }
             ));
+            run_programs_of_panes(&app);
             let pane_status = read_capture_when_ready(&plugin_root.join("pane-status"), || {});
             for (_, runtime) in app.terminal_runtimes.drain() {
                 runtime.shutdown();
@@ -1984,6 +1965,7 @@ command = ["sh", "-c", "printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \"$PWD\" \
         };
         assert!(app.state.plugin_panes.contains_key(&opened_pane_id));
 
+        run_programs_of_panes(&app);
         let text = read_capture_when_ready(&capture, || {});
         let mut lines = text.lines();
         assert_eq!(lines.next(), Some(canonical_path_string(&root).as_str()));
@@ -2083,6 +2065,7 @@ command = ["sh", "-c", "printf '%s\n%s\n%s\n' \"$APOLLO_PLUGIN_ROOT\" \"$APOLLO_
             panic!("expected plugin pane opened response: {open}");
         };
 
+        run_programs_of_panes(&app);
         let text = read_capture_when_ready(&capture, || {});
         let mut lines = text.lines();
         assert_eq!(lines.next(), Some(canonical_path_string(&root).as_str()));
@@ -2393,7 +2376,7 @@ title = "Plugin Popup"
 placement = "popup"
 width = "80%"
 height = "40%"
-command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'; sleep 1"]
+command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'"]
 "#,
             env_capture.display()
         );
@@ -2423,6 +2406,7 @@ command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'; sleep 1"]
         let duplicate: crate::api::schema::ErrorResponse =
             serde_json::from_str(&duplicate).unwrap();
         assert_eq!(duplicate.error.code, "ui_busy");
+        run_programs_of_panes(&app);
         assert_eq!(
             read_capture_when_ready(&env_capture, || {
                 app.drain_internal_events();

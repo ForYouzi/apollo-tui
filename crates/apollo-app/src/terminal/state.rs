@@ -1726,6 +1726,7 @@ impl TerminalState {
             == ("apollo:opencode", "opencode", Some("select"), None)
     }
 
+    #[cfg(test)]
     pub fn set_persisted_agent_session(
         &mut self,
         session: crate::agent_resume::PersistedAgentSession,

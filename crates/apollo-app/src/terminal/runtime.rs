@@ -548,6 +548,10 @@ impl TerminalRuntime {
 
 #[cfg(test)]
 impl TerminalRuntime {
+    pub(crate) fn test_run_program(&self) -> Option<std::process::Output> {
+        self.0.test_run_program()
+    }
+
     pub(crate) fn test_watched_screen(
         &self,
     ) -> tokio::sync::watch::Receiver<Option<crate::pane::Watched>> {
