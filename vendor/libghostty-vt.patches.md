@@ -287,3 +287,38 @@ verification:
 (cd vendor/libghostty-vt && zig build test-lib-vt -Dtest-filter='cursorAbsolute keeps the hyperlink when style migration splits the page')
 just maintenance-test
 ```
+
+## 0009 build with Visual Studio 2026
+
+status: active
+
+patch: `vendor/patches/libghostty-vt/0009-visual-studio-2026.patch`
+
+herdr issue: none; from apollo-core, `crates/ghostty-vt/msvc-2026.patch`
+
+upstream discussion: not opened
+
+upstream pr: not opened
+
+vendored base: `1e5cdb865807abc990181efb8ebfa9122955cce2`
+
+local files:
+
+- `vendor/libghostty-vt/pkg/highway/build.zig`
+- `vendor/libghostty-vt/pkg/simdutf/build.zig`
+- `vendor/libghostty-vt/src/build/SharedDeps.zig`
+
+reason: The C++ library of Visual Studio 2026 (14.52) stops with `STL1000:
+Unexpected compiler version, expected Clang 22 or newer`, and Zig 0.16.0 has
+Clang 21. It looks only at the version. Ghostty uses little of that library, and
+it compiles. The patch sets the macro that Microsoft has for this case, only for
+the MSVC ABI.
+
+remove when: Zig has Clang 22, and the Windows jobs of CI pass without this patch.
+
+verification: a Windows computer with Visual Studio 2026, as `windows-latest`:
+
+```sh
+just test-one ghostty
+just maintenance-test
+```

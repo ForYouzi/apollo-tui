@@ -1,6 +1,8 @@
 //! Windows and commands at the same time, with the real program on a real core.
 #![cfg(unix)]
 
+use std::time::{Duration, Instant};
+
 use serde_json::Value;
 
 #[path = "support/world.rs"]
@@ -566,4 +568,55 @@ fn a_program_of_somebody_else_with_the_name_of_the_helper_lives_on() {
         );
         all.iter().any(|one| one["name"] == "tui-helper-2")
     });
+}
+
+#[test]
+fn a_closed_pane_ends_its_program_and_leaves_the_background_alone() {
+    let Some(world) = World::new("behind") else {
+        return;
+    };
+    let runs = |pid: i32| {
+        // SAFETY: signal 0 only asks whether the process is there.
+        unsafe { libc::kill(pid, 0) == 0 }
+    };
+    // Typed into a shell, as a person does: the shell itself, and two that shall outlive it.
+    let script = "echo $$ >first; nohup sleep 300 >/dev/null 2>&1 & echo $! >second; \
+        perl -e 'use POSIX; fork and exit; setsid; open F, \">third\"; print F $$; close F; sleep 300'";
+    for how in ["pane", "tab", "workspace", "stop"] {
+        let made = world.result(&["workspace", "create", "--cwd", world.root.to_str().unwrap()]);
+        let pane = made["root_pane"]["pane_id"].as_str().unwrap();
+        world.run(&["pane", "run", pane, script]);
+        let pids = ["first", "second", "third"].map(|file| {
+            let file = world.root.join(file);
+            let read = || std::fs::read_to_string(&file).unwrap_or_default();
+            let screen = || String::from_utf8(world.run(&["pane", "read", pane]).stdout).unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            while read().trim().parse::<i32>().is_err() {
+                assert!(Instant::now() < until, "{how}, {file:?}: {}", screen());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let pid = read().trim().parse::<i32>().unwrap();
+            std::fs::remove_file(&file).unwrap();
+            pid
+        });
+        assert!(pids.iter().all(|pid| runs(*pid)), "{how}: {pids:?}");
+        let closed = match how {
+            "pane" => world.run(&["pane", "close", pane]),
+            "tab" => world.run(&["tab", "close", made["tab"]["tab_id"].as_str().unwrap()]),
+            "workspace" => world.run(&[
+                "workspace",
+                "close",
+                made["workspace"]["workspace_id"].as_str().unwrap(),
+            ]),
+            _ => world.run(&["server", "stop"]),
+        };
+        assert!(closed.status.success(), "{how}: {closed:?}");
+        wait_until(how, || !runs(pids[0]));
+        std::thread::sleep(Duration::from_millis(500));
+        for pid in &pids[1..] {
+            assert!(runs(*pid), "{how}: a program in the background goes on");
+            // SAFETY: a program that this test started.
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
+    }
 }
