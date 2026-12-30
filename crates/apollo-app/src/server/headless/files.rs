@@ -9,7 +9,7 @@ use tracing::error;
 
 use super::{
     apply_client_pane_input_events, apply_client_popup_input_events, paste_payload_for_runtime,
-    ClientConnection, ClientConnectionMode, HeadlessServer,
+    ClientConnectionMode, HeadlessServer,
 };
 use crate::client::named_paths;
 use crate::core::{typed_at, Core, Moment};
@@ -185,28 +185,72 @@ impl HeadlessServer {
         true
     }
 
+    /// All goes where the person typed or dropped it. Another machine, another tab or a popup can be
+    /// in front by now.
     fn type_held(&mut self, client_id: u64, held: Vec<(Moment, ServerEvent)>) {
         for (moment, event) in held {
-            typed_at(moment, || match event {
-                // The person may look at another machine by now.
-                ServerEvent::ClientShellPaneInput {
-                    pane_id, events, ..
-                } if !self.is_active_shell(client_id) => {
-                    if let Some(runtime) = self.runtime_of_pane(&pane_id) {
-                        let _ = apply_client_pane_input_events(runtime, &events);
+            typed_at(moment, || {
+                // The files that were dropped before it can be on their way only now.
+                let Some(event) = self.wait_for_files(event) else {
+                    return;
+                };
+                let Some((_, target)) = typed(&event) else {
+                    return;
+                };
+                match event {
+                    ServerEvent::ClientDroppedFiles { text, .. } => {
+                        self.drop_files(client_id, target, text);
                     }
-                }
-                event => {
-                    self.handle_server_event(event);
+                    ServerEvent::ClientClipboardImage {
+                        extension, data, ..
+                    } => {
+                        self.paste_picture(client_id, target, &extension, data);
+                    }
+                    ServerEvent::ClientShellPaneInput { events, .. }
+                    | ServerEvent::ClientShellPopupInput { events, .. }
+                        if !self.is_in_front(client_id, &target) =>
+                    {
+                        self.type_into(&target, &events);
+                    }
+                    event => {
+                        self.handle_server_event(event);
+                    }
                 }
             });
         }
     }
 
-    fn is_active_shell(&self, client_id: u64) -> bool {
-        self.clients
-            .get(&client_id)
-            .is_some_and(ClientConnection::is_active_shell_client)
+    fn is_in_front(&self, client_id: u64, target: &Target) -> bool {
+        self.may_paste(client_id, target)
+            && match target {
+                Target::DirectTerminal => true,
+                Target::Pane(pane_id) => {
+                    let pane = self.app.parse_pane_id(pane_id);
+                    pane.is_some_and(|(workspace, pane)| {
+                        self.shell_client_views_pane(client_id, workspace, pane)
+                    })
+                }
+                Target::Popup(_) => self.shows_popup(client_id),
+            }
+    }
+
+    /// Types into a pane or a popup, wherever the person is. Whether it is there.
+    fn type_into(&self, target: &Target, events: &[ClientPaneInputEvent]) -> bool {
+        match target {
+            Target::DirectTerminal => false,
+            Target::Pane(pane_id) => self
+                .runtime_of_pane(pane_id)
+                .is_some_and(|runtime| apply_client_pane_input_events(runtime, events).is_ok()),
+            Target::Popup(terminal_id) => {
+                let popup = self.app.state.popup_pane.as_ref();
+                popup
+                    .filter(|popup| popup.terminal_id.as_str() == terminal_id)
+                    .and_then(|popup| self.app.terminal_runtimes.get(&popup.terminal_id))
+                    .is_some_and(|runtime| {
+                        apply_client_popup_input_events(runtime, events).is_ok()
+                    })
+            }
+        }
     }
 
     fn runtime_of_pane(&self, pane_id: &str) -> Option<&crate::terminal::TerminalRuntime> {
@@ -241,23 +285,7 @@ impl HeadlessServer {
                 let bytes = Bytes::from(paste_payload_for_runtime(runtime, text));
                 runtime.try_send_bytes(bytes).is_ok()
             }
-            Target::Pane(pane_id) => {
-                let Some(runtime) = self.runtime_of_pane(pane_id) else {
-                    return false;
-                };
-                apply_client_pane_input_events(runtime, &paste).is_ok()
-            }
-            Target::Popup(terminal_id) => {
-                let popup = self.app.state.popup_pane.as_ref();
-                let Some(popup) = popup.filter(|popup| popup.terminal_id.as_str() == terminal_id)
-                else {
-                    return false;
-                };
-                let Some(runtime) = self.app.terminal_runtimes.get(&popup.terminal_id) else {
-                    return false;
-                };
-                apply_client_popup_input_events(runtime, &paste).is_ok()
-            }
+            Target::Pane(_) | Target::Popup(_) => self.type_into(target, &paste),
         };
         if !typed {
             error!("the path of a file did not reach its pane");
