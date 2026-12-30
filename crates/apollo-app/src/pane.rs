@@ -2840,9 +2840,9 @@ pub(crate) const WINDOWS_POWERSHELL_SHELL_INTEGRATION_COMMAND: &str = r"if ($nul
 
 /// What makes a login shell of a shell that is started by its name.
 ///
-/// Only shells of the POSIX kind that have such a flag get it. Shells such as cmd.exe and
-/// PowerShell know no login and start plain.
-fn login_shell_args(shell: &str) -> &'static [&'static str] {
+/// Shells such as cmd.exe and elvish know no login and start plain. On Windows some shells that
+/// know one always started plain, and still do.
+fn login_shell_args(shell: &str, target: ShellLaunchTarget) -> &'static [&'static str] {
     let name = shell
         .rsplit(['/', '\\'])
         .next()
@@ -2851,6 +2851,11 @@ fn login_shell_args(shell: &str) -> &'static [&'static str] {
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     match name {
         "sh" | "bash" | "zsh" | "ksh" | "dash" | "ash" | "mksh" | "fish" | "csh" | "tcsh" => {
+            &["-l"]
+        }
+        "nu" | "xonsh" | "yash" | "rc" | "osh" | "ysh" | "pwsh"
+            if target != ShellLaunchTarget::Windows =>
+        {
             &["-l"]
         }
         _ => &[],
@@ -2871,7 +2876,7 @@ fn pane_shell_command_builder_for_target(
             CommandBuilder::new_default_prog()
         } else {
             let mut cmd = CommandBuilder::new(&shell);
-            cmd.args(login_shell_args(&shell));
+            cmd.args(login_shell_args(&shell, target));
             cmd
         };
         cmd.env("SHELL", shell);
@@ -2880,7 +2885,7 @@ fn pane_shell_command_builder_for_target(
 
     let mut cmd = CommandBuilder::new(&shell);
     if login {
-        cmd.args(login_shell_args(&shell));
+        cmd.args(login_shell_args(&shell, target));
     }
     if uses_windows_powershell_pane_shell_for_target(shell_config, target) {
         cmd.args([
@@ -6301,7 +6306,7 @@ mod tests {
             "C:\\Program Files\\Git\\bin\\bash.exe",
         ] {
             assert_eq!(
-                login_shell_args(shell),
+                login_shell_args(shell, ShellLaunchTarget::Windows),
                 &["-l"],
                 "shell {shell:?} should get the login flag"
             );
@@ -6322,10 +6327,17 @@ mod tests {
             "C:\\Windows\\System32\\cmd.exe",
         ] {
             assert_eq!(
-                login_shell_args(shell),
+                login_shell_args(shell, ShellLaunchTarget::Windows),
                 &[] as &[&str],
                 "shell {shell:?} must not get a login flag"
             );
+        }
+        for (shell, args) in [
+            ("/opt/homebrew/bin/nu", &["-l"][..]),
+            ("/usr/local/bin/pwsh", &["-l"]),
+            ("/usr/bin/elvish", &[]),
+        ] {
+            assert_eq!(login_shell_args(shell, ShellLaunchTarget::Macos), args);
         }
     }
 
