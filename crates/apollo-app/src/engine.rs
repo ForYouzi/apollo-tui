@@ -237,7 +237,9 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
     crate::thread_spawn::spawn_named("apollo-engine", move || {
         let _ends_too = EndsProcess;
         let failed = ready.clone();
-        if let Err(error) = crate::server::headless::run_engine(ready) {
+        let result = crate::server::headless::run_engine(ready);
+        let left = result.is_ok() && crate::core::machines::elsewhere().is_some();
+        if let Err(error) = result {
             tracing::error!("cannot go on: {}", crate::logging::known(&error));
             if let Err(std::sync::mpsc::SendError(Err(error))) = failed.send(Err(error)) {
                 // It worked before. The panic hook of a window gives the terminal back.
@@ -245,8 +247,9 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
             }
         }
         if role == Role::Helper {
-            // The next window or command starts another one.
-            std::process::exit(1);
+            // The next window or command starts another one. Without an error somebody stopped
+            // Apollo on the machine of this one, and nobody starts it again.
+            std::process::exit(i32::from(!left));
         }
     })?;
     started

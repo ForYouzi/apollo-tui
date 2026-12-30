@@ -6,6 +6,7 @@ mod plan;
 #[cfg(test)]
 mod tests;
 
+use apollo_agents::resume;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, IsTerminal, Write};
@@ -15,7 +16,6 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::agent_resume::options;
 use crate::api::client::{ApiClient, ApiClientError, ConnectionTarget};
 use crate::api::schema::{EmptyParams, Method, PaneProcessInfoParams, PingParams, Request};
 use crate::app::on_core::Documents;
@@ -259,14 +259,16 @@ impl CommandLines {
             )
             .unwrap_or_default()
         });
+        let agent = apollo_agents::Agent::from_label(agent)?;
         let processes = answer["process_info"]["foreground_processes"].as_array()?;
         processes.iter().find_map(|process| {
             let argv: Vec<String> = serde_json::from_value(process["argv"].clone()).ok()?;
-            if !options::runs(agent, &argv) {
+            if !resume::runs(agent, &argv) {
                 return None;
             }
             let pid = process["pid"].as_u64()?.try_into().ok()?;
-            let folder = crate::platform::process_variable(pid, options::folder_variable(agent)?);
+            let folder = resume::folder_variable(agent)
+                .and_then(|variable| crate::platform::process_variable(pid, variable));
             Some((argv, folder))
         })
     }

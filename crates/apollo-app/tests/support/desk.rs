@@ -181,18 +181,44 @@ impl Desk {
         text.lines().map(str::to_owned).collect()
     }
 
-    /// What the hook of an agent writes.
+    /// What the hook of an agent does. It says that the shell of the pane is one, which started so
+    /// much later.
     pub fn conversation(&self, pane: &str, session: &str, started_ms: u64) {
-        let name = format!("tui.agent.{}", self.terminal(pane));
-        let session = json!({"kind": "id", "value": session, "source": "apollo:claude"});
-        let owner = json!({"pid": 1, "started_ms": started_ms});
-        let options =
-            json!({"session": session["value"], "started_ms": started_ms, "argv": ["claude"]});
-        self.put(
-            &name,
-            json!({"kind": "claude", "incarnation": 1, "session": session, "owner": owner,
-                   "options": options}),
+        let terminal = self.terminal(pane);
+        let shell = self.record(&terminal)["pid"].clone();
+        let known = self.call("terminal.processes", json!({"terminal": terminal}));
+        let mut known = known["processes"].as_array().unwrap().iter();
+        let started = known.find(|one| one["pid"] == shell).unwrap()["started_ms"].as_u64();
+        self.told(pane, session, &shell, started.unwrap() + started_ms);
+        let argv = ["claude", "--resume", session];
+        let key = format!("claude/{session}");
+        self.call(
+            "terminal.resume",
+            json!({"terminal": terminal, "argv": argv, "key": key}),
         );
+    }
+
+    /// The labels of an agent that is this process.
+    pub fn told(&self, pane: &str, session: &str, pid: &Value, started_ms: u64) {
+        let argv = r#"["claude","--resume","{conversation}"]"#;
+        let resume =
+            format!(r#"{{"agent":"claude","pid":{pid},"started_ms":{started_ms},"argv":{argv}}}"#);
+        let labels = json!({
+            "apollo.conversation": format!("claude/{session}"),
+            "apollo.conversation-pid": pid.to_string(),
+            "apollo.resume": resume,
+        });
+        let terminal = self.terminal(pane);
+        self.call(
+            "terminal.label",
+            json!({"terminal": terminal, "labels": labels}),
+        );
+    }
+
+    /// How the agent of a pane starts again, as its label says it.
+    pub fn way_back(&self, pane: &str) -> Value {
+        let labels = self.record(&self.terminal(pane))["labels"].take();
+        serde_json::from_str(labels["apollo.resume"].as_str().unwrap_or("null")).unwrap()
     }
 
     /// Core, and the processes that hold its programs: after an update the old one stays beside

@@ -226,6 +226,8 @@ pub struct HeadlessServer {
     server_keybindings: crate::config::LiveKeybindConfig,
     /// Full server config warning shown to clients that use server keybindings.
     server_config_diagnostic: Option<String>,
+    /// What its window says while the machine of this process is out of reach.
+    away: Option<String>,
     /// Server config warning with keybinding diagnostics removed for local-keybinding clients.
     server_config_diagnostic_without_keybindings: Option<String>,
     /// Writable direct attach owner per terminal id string.
@@ -387,6 +389,7 @@ impl HeadlessServer {
             api_window_title: None,
             server_keybindings,
             server_config_diagnostic,
+            away: None,
             server_config_diagnostic_without_keybindings,
             terminal_attach_owners: HashMap::new(),
             pending_alt_screen_reads: Vec::new(),
@@ -798,7 +801,7 @@ impl HeadlessServer {
         self.app.sync_pending_agent_resume_deadline(now);
         if self
             .app
-            .start_pending_agent_resumes(now, self.app.pending_agent_resume_due(now))
+            .start_pending_agent_resumes(self.app.pending_agent_resume_due(now))
         {
             for client in self.clients.values_mut() {
                 client.request_recompute();
@@ -3082,6 +3085,16 @@ impl HeadlessServer {
         }
         if matches!(
             &msg.request.method,
+            api::schema::Method::IntegrationList(_)
+                | api::schema::Method::IntegrationInstall(_)
+                | api::schema::Method::IntegrationUninstall(_)
+        ) && !crate::place::place().is_here()
+        {
+            self.app.integrate_there(msg.request, msg.respond_to);
+            return changed;
+        }
+        if matches!(
+            &msg.request.method,
             api::schema::Method::WorktreeCreate(_)
                 | api::schema::Method::WorktreeRemove(_)
                 | api::schema::Method::WorktreeList(_)
@@ -3409,7 +3422,7 @@ impl HeadlessServer {
             self.app.sync_pending_agent_resume_deadline(now);
             changed |= self
                 .app
-                .start_pending_agent_resumes(now, self.app.pending_agent_resume_due(now));
+                .start_pending_agent_resumes(self.app.pending_agent_resume_due(now));
         }
         changed
     }

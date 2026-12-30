@@ -334,13 +334,19 @@ impl Tui {
     /// afterwards, so that this takes no time from it.
     fn draws(&self, begun: Instant, what: &str, fits: impl Fn(&str) -> bool) -> Duration {
         wait_until(what, || fits(&self.window.screen()));
-        let bytes = self.window.shown.lock().unwrap().clone();
-        let came = self.came.lock().unwrap().clone();
-        let (at, _) = came
-            .iter()
-            .filter(|(at, _)| *at >= begun)
-            .find(|(_, end)| fits(&terminal_screen::text(&bytes[..*end], 120, 30)))
-            .expect("it was drawn after the key");
+        // Its output can be here a moment before the time of it is noted.
+        let mut drawn = None;
+        wait_until(what, || {
+            let came = self.came.lock().unwrap().clone();
+            let bytes = self.window.shown.lock().unwrap().clone();
+            drawn = came
+                .iter()
+                .filter(|(at, _)| *at >= begun)
+                .find(|(_, end)| fits(&terminal_screen::text(&bytes[..*end], 120, 30)))
+                .map(|(at, _)| *at);
+            drawn.is_some()
+        });
+        let at = drawn.unwrap();
         at.duration_since(begun)
     }
 
@@ -438,6 +444,54 @@ fn a_person_closes_one_of_the_two_programs_and_goes_on_in_the_other() {
     app.close();
 }
 
+/// A person looks at a tab in the app only. The window here has another size, but doesn't show it.
+#[test]
+fn a_tab_that_only_the_app_shows_keeps_its_size() {
+    let Some(world) = new_world("size") else {
+        return;
+    };
+    arrange(&world);
+    let mut app = App::open(&world);
+    app.agrees(&world);
+    app.run("pane.focus", json!({"pane": "w1:p1"}));
+    let size = |terminal: &str| {
+        let record = world.call("terminal.get", json!({"terminal": terminal}));
+        (record["cols"].clone(), record["rows"].clone())
+    };
+    let new_tab = |app: &mut App| {
+        let before = programs(&world);
+        app.keys("cmd-t");
+        wait_until("a tab from the app", || {
+            programs(&world).len() == before.len() + 1
+        });
+        app.agrees(&world);
+        let mut now = programs(&world).into_iter();
+        now.find(|one| !before.contains(one)).unwrap().0
+    };
+    let stays = |terminal: &str, wanted: &(Value, Value), when: &str| {
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end {
+            assert_eq!(size(terminal), *wanted, "{when}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // The app is alone, so this is the size that it gives a tab.
+    let first = new_tab(&mut app);
+    let alone = size(&first);
+    stays(&first, &alone, "the app is alone");
+
+    let tui = Tui::open(&world);
+    tui.window.wait_for("left> ");
+    stays(&first, &alone, "a window opened on another tab");
+
+    let second = new_tab(&mut app);
+    stays(&second, &alone, "a new tab while the window is open");
+    assert!(tui.window.screen().contains("left> "));
+    app.close();
+    tui.close();
+}
+
 /// What was measured: from which of the two, what, and how long.
 #[derive(Default)]
 struct Times(Vec<(&'static str, &'static str, Duration)>);
@@ -466,7 +520,9 @@ impl Times {
                 .map(|one| one.2)
                 .collect();
             all.sort();
-            let (median, longest) = (all[all.len() / 2], all[all.len() - 1]);
+            // Of an even number of times, the one between the two in the middle.
+            let median = (all[(all.len() - 1) / 2] + all[all.len() / 2]) / 2;
+            let longest = all[all.len() - 1];
             eprintln!(
                 "{from:12} {what:18} {:4} ms   {:4} ms",
                 median.as_millis(),

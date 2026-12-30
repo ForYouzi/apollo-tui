@@ -95,6 +95,8 @@ pub(crate) enum CoreNews {
     Layout,
     /// Another shared document has another version: its name.
     Document(String),
+    /// The document about a window: its name, and what core has under it.
+    Window(String, Box<serde_json::Value>),
     /// A terminal changed: its address, what happened, and core's data about it.
     Terminal(String, String, Box<serde_json::Value>),
     /// The processes of a terminal, or none when core couldn't tell.
@@ -106,6 +108,8 @@ pub(crate) enum CoreNews {
     Terminals(Box<serde_json::Value>),
     /// Some news were lost.
     Missed,
+    /// The machine of this process is out of reach for some time already.
+    Away,
     /// Nobody told what this version of the layout means.
     Silent(u64),
     /// The connection was lost and is back, perhaps to a core that started again.
@@ -273,9 +277,11 @@ pub enum AppEvent {
         segment_index: usize,
         result: Result<Option<String>, String>,
     },
-    /// No other process works on the repository now.
+    /// How it is with the hooks of the agents on the other machine.
+    HooksSeen(Vec<crate::integration::IntegrationRecommendation>),
     /// Git was asked about what a request to add or remove a worktree needs.
     WorktreeAsked(Box<(crate::api::schema::Request, std::sync::mpsc::Sender<String>)>),
+    /// No other process works on the repository now.
     WorktreeTurn(Box<WorktreeTurn>),
     /// Background `git worktree add` completed.
     WorktreeAddFinished(Box<WorktreeAddResult>),

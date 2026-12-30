@@ -1,18 +1,30 @@
 //! The helper: this program without a window, in a terminal of core. It does what has to go on
-//! while no window is open.
+//! while no window is open. A machine that core knows has one of its own, also on this computer.
 
+use std::io::Read as _;
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
 use crate::brand::APOLLO_VERSION;
-use crate::core::Core;
+use crate::core::{machines, Core};
 use crate::shared::repair::HELPER_LABEL;
 
 /// Core gives a name to one terminal only, so there is one helper. The others are for when a
 /// program of somebody else has the first one.
-const NAMES: [&str; 3] = ["tui-helper", "tui-helper-2", "tui-helper-3"];
+const NAME: &str = "tui-helper";
+const NAMES: usize = 3;
 pub(crate) const COMMAND: &str = "helper";
+/// Before the id of the machine that a helper is for.
+const ON: &str = "--on";
+/// The process that works there. The one before it waits for the line, so that core sees one
+/// program that runs on.
+const NOW: &str = "--now";
+/// How long after a lost line the next try comes, if no news about the machine come before.
+const TRY_AGAIN: Duration = Duration::from_secs(60);
+const AFTER_LOSS: Duration = Duration::from_secs(3);
 const VERSION_LABEL: &str = "tui.helper-version";
 /// How long to wait for the end of the helper of another version.
 const REPLACE_FOR: Duration = Duration::from_secs(10);
@@ -35,23 +47,41 @@ const VARIABLES: [&str; 12] = [
 
 /// Starts the helper if none runs.
 pub(crate) fn ensure(core: &Core) {
-    if crate::core::machines::elsewhere().is_some() {
+    let started = match machines::elsewhere() {
         // This program isn't there.
-        return;
-    }
-    if let Err(error) = start(core) {
+        Some(machine) => machines::home()
+            .map_err(Into::into)
+            .and_then(|home| start(&home, Some(&machine.id))),
+        None => start(core, None),
+    };
+    if let Err(error) = started {
         tracing::error!("cannot start the helper: {}", crate::logging::known(&error));
     }
 }
 
-fn start(core: &Core) -> std::io::Result<()> {
+fn names(machine: Option<&str>) -> impl Iterator<Item = String> {
+    let first = match machine {
+        // Core takes 32 characters.
+        Some(id) => format!("{NAME}-{id:.12}"),
+        None => NAME.to_owned(),
+    };
+    (1..=NAMES).map(move |number| match number {
+        1 => first.clone(),
+        _ => format!("{first}-{number}"),
+    })
+}
+
+fn start(core: &Core, machine: Option<&str>) -> std::io::Result<()> {
     let program = std::env::current_exe()?;
-    let argv = json!([program, COMMAND]);
+    let argv = match machine {
+        Some(id) => json!([program, COMMAND, ON, id]),
+        None => json!([program, COMMAND]),
+    };
     let env: std::collections::BTreeMap<_, _> = VARIABLES
         .into_iter()
         .filter_map(|name| Some((name, std::env::var(name).ok()?)))
         .collect();
-    let mut names = NAMES.into_iter();
+    let mut names = names(machine);
     let mut run = json!({
         "argv": argv,
         "literal": true,
@@ -136,13 +166,89 @@ fn who_is(record: &serde_json::Value) -> Holder {
     }
 }
 
-/// Runs until core ends it.
-pub(crate) fn run() -> std::io::Result<()> {
+/// Runs until core ends it. `args` are those after the name of this command.
+pub(crate) fn run(args: &[String]) -> std::io::Result<()> {
+    match args {
+        [] => {}
+        [on, id] if on == ON => return stay_with(id),
+        [on, id, now] if on == ON && now == NOW => {
+            // It ends with the process that waits for it.
+            crate::thread_spawn::spawn_named("apollo-helper-ends", || {
+                let _ = std::io::stdin().read(&mut [0]);
+                std::process::exit(1);
+            })?;
+            let home = machines::home()?;
+            machines::work_on(&home, machines::reached(&home, id)?)?;
+        }
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "this command is for Apollo only",
+            ))
+        }
+    }
     crate::logging::started();
     crate::engine::start(crate::engine::Role::Helper)?;
     loop {
         std::thread::park();
     }
+}
+
+enum News {
+    /// Something about a machine changed.
+    Machine,
+    /// The helper there ended, and whether somebody stopped Apollo there.
+    Ended(bool),
+}
+
+/// Helps on a machine whenever core has a line to it, until it is off or gone from the list, or
+/// somebody stopped Apollo there. The next window on it starts another helper.
+fn stay_with(id: &str) -> std::io::Result<()> {
+    let core = crate::core::connect()?;
+    let (tell, news) = channel();
+    let told = tell.clone();
+    machines::watch(&core, move |_| {
+        let _ = told.send(News::Machine);
+    })?;
+    // The helper there ends when this closes.
+    let mut runs: Option<ChildStdin> = None;
+    loop {
+        match machines::find(&core, id) {
+            Err(error) if error.kind == "machine_unknown" => break,
+            Ok(machine) if machine.paused => break,
+            Ok(machine) if machine.is_connected() && runs.is_none() => {
+                runs = help_there(id, tell.clone())?;
+            }
+            _ => {}
+        }
+        match news.recv_timeout(TRY_AGAIN) {
+            Ok(News::Ended(true)) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(News::Ended(false)) => {
+                runs = None;
+                std::thread::sleep(AFTER_LOSS);
+            }
+            Ok(News::Machine) | Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+    drop(runs);
+    if let Ok(terminal) = std::env::var(crate::plugin_runs::TERMINAL_VARIABLE) {
+        // Else core starts it again.
+        core.call("terminal.kill", json!({"terminal": terminal}))?;
+    }
+    Ok(())
+}
+
+fn help_there(id: &str, tell: Sender<News>) -> std::io::Result<Option<ChildStdin>> {
+    let mut helper = Command::new(std::env::current_exe()?)
+        .args([COMMAND, ON, id, NOW])
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let input = helper.stdin.take();
+    crate::thread_spawn::spawn_named("apollo-helper-there", move || {
+        let left = helper.wait().is_ok_and(|status| status.success());
+        let _ = tell.send(News::Ended(left));
+    })?;
+    Ok(input)
 }
 
 #[cfg(test)]

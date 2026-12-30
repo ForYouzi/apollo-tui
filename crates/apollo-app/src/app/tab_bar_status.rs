@@ -8,6 +8,7 @@ use super::{state::TabBarStatusSegment, App};
 use crate::config::TabBarRightEntryConfig;
 use crate::core::{Core, CoreError};
 use crate::engine::Role;
+use crate::place::{place, Facts};
 
 const DATETIME_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 /// For core's answer after the time of a command is over.
@@ -34,7 +35,6 @@ impl App {
         entries: &[TabBarRightEntryConfig],
         separator: &str,
     ) {
-        self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
         self.tab_bar_datetimes.clear();
         self.tab_bar_commands.clear();
         self.stop_tab_bar_commands();
@@ -200,8 +200,9 @@ impl App {
         Ok(self.tab_bar_core.clone())
     }
 
-    /// Ends the commands that still run.
+    /// Ends the commands that still run. What they say after this counts no more.
     pub(super) fn stop_tab_bar_commands(&mut self) {
+        self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
         if let Some(core) = self.tab_bar_core.take() {
             core.close();
         }
@@ -389,6 +390,9 @@ fn strip_terminal_control_sequences(value: &[u8]) -> Vec<u8> {
 
 /// `argv` or `line` of core's `machine.exec`, for the shell that runs every custom command.
 fn command_params(command: &str) -> Value {
+    if !place().is_here() {
+        return params_there(command, place().facts());
+    }
     if cfg!(windows) {
         return json!({"line": command});
     }
@@ -398,6 +402,15 @@ fn command_params(command: &str) -> Value {
         .map(|word| word.to_string_lossy())
         .collect();
     json!({"argv": argv})
+}
+
+/// The same on another machine, whose system can be another one.
+fn params_there(command: &str, facts: &Facts) -> Value {
+    if facts.is_windows() {
+        json!({"line": command})
+    } else {
+        json!({"argv": ["/bin/sh", "-lc", command]})
+    }
 }
 
 fn run_status_command(
@@ -445,6 +458,20 @@ mod tests {
             api_rx,
             crate::api::EventHub::default(),
         )
+    }
+
+    #[test]
+    fn a_command_there_gets_the_shell_of_its_system() {
+        let on = |os: &str| Facts {
+            os: os.into(),
+            ..Facts::default()
+        };
+        let windows = params_there("echo %OS% \"a b\"", &on("windows"));
+        assert_eq!(windows, json!({"line": "echo %OS% \"a b\""}));
+        for os in ["linux", "macos"] {
+            let unix = params_there("echo \"a b\"", &on(os));
+            assert_eq!(unix, json!({"argv": ["/bin/sh", "-lc", "echo \"a b\""]}));
+        }
     }
 
     #[test]

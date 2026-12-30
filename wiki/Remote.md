@@ -81,7 +81,13 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 
 Apollo itself is not needed there. If it is installed, a window on your computer does not start it.
 
-Workspaces, tabs and names of a machine are kept in its own core. Every window on that machine shows the same, wherever it runs. When the connection is lost, saved machines connect again by themselves, and the programs run on meanwhile. A window started with `--remote` ends and shows the command that opens it again.
+Workspaces, tabs and names of a machine are kept in its own core. Every window on that machine shows the same, wherever it runs. Shells, start folders, scrollback, worktree folders and key commands there follow the Apollo config of that machine: `[terminal]`, `[session]`, `[worktrees]`, `[advanced]` and `[keys]`. Without one, they have the defaults, such as the login shell there. Colors, sounds and the sidebar are those of your computer.
+
+When the connection is lost, or core there restarts, the window stays and connects again by itself. The programs there run on meanwhile.
+
+- What you type reaches them if the connection is back within 10 seconds. What you type later is dropped, up to the end of its line.
+- After those 10 seconds, a machine is shown as `reconnecting`.
+- A window started with `--remote` stays open as long as it takes. It ends only when the connection is lost and the machine asks for a login, or when someone stopped the session on your computer meanwhile.
 
 If something is missing, Apollo says so and shows what to do:
 
@@ -93,12 +99,11 @@ The window and the commands for a machine use the same session: the one you name
 
 ## Changes since 0.5.8
 
-- Only `apollo-core` is needed on another machine. Apollo is never looked for, started or installed there. A window of Apollo 0.5.8 can still connect to this computer.
+- Only `apollo-core` is needed on another machine. Apollo is never looked for, started or installed there.
 - The layout of a machine is in the core of that machine. A layout that Apollo 0.5.8 kept there stays with Apollo 0.5.8.
 - Names of machines follow the rules of core, as above. There is one list for each session, shared with the Apollo app.
 - Programs in a pane there get no `APOLLO_*` variables, and there is no `apollo` command for them unless you install it.
-- An agent that reports nothing itself has a new status only while a window is connected to that machine.
-- A pane whose program ended while nobody was connected closes when the next window comes.
+- An agent that reports nothing itself has a new status only while a window or the helper of some computer is connected to that machine. The helper is a program without a window. It starts with the first window or command on a machine, runs in core on your computer, and ends when you turn the machine off or remove it.
+- A pane whose program ended while neither a window nor a helper was connected closes when the next one comes.
 - `apollo --machine <name> server stop` ends the terminals of Apollo there. Core there runs on.
 - `manage_ssh_config` under `[remote]` has no effect. Core runs `ssh`, and connections share one login.
-- Without `--session`, `apollo --remote` opens the default session there. It does not ask which one.

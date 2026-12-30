@@ -427,8 +427,6 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # Resume supported AI-agent panes into their native conversation sessions after
 # a restart of the computer or of apollo-core. Requires official integrations that report session refs.
 # resume_agents_on_restore = true
-# Milliseconds between automatic agent restores; 0 starts them without spacing.
-# startup_per_agent_delay_ms = 100
 
 [experimental]
 # Allow launching apollo from inside a apollo-managed pane.
@@ -723,7 +721,7 @@ fn main() -> io::Result<()> {
 
     // Started by a window or a command, in a terminal of core.
     if args.get(1).map(|s| s.as_str()) == Some(helper::COMMAND) {
-        return helper::run();
+        return helper::run(&args[2..]);
     }
 
     // Hidden client mode: connect to an existing server's client socket.
@@ -886,7 +884,7 @@ fn main() -> io::Result<()> {
         println!("Options:");
         println!("  --session <name>    Use or create a named persistent session");
         println!("  --machine <label-or-id>  Run an API command on a saved SSH machine");
-        println!("  --remote <target>   Attach through SSH to a remote Apollo server");
+        println!("  --remote <target>   Open the apollo-core of another machine through SSH");
         println!("  --remote-keybindings <local|server>");
         println!("                      Keybindings for --remote app attach (default: local)");
         println!("  --handoff           Legacy remote option; Apollo does not replace a listener");
