@@ -2,7 +2,9 @@
 //! at both ends.
 #![cfg(unix)]
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -65,6 +67,19 @@ impl World {
         let output = core.arg("--json").args(args).output().unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
         serde_json::from_slice(&output.stdout).unwrap_or_default()
+    }
+
+    /// Asks core on the other machine, and gives the whole answer.
+    fn ask_there(&self, method: &str, params: Value) -> Value {
+        let mut core = self.command("there", "apollo-core");
+        core.arg("connect").stdin(Stdio::piped());
+        let mut core = core.stdout(Stdio::piped()).spawn().unwrap();
+        let ask = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let mut input = core.stdin.take().unwrap();
+        input.write_all(format!("{ask}\n").as_bytes()).unwrap();
+        drop(input);
+        let output = core.wait_with_output().unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
     }
 
     /// The terminals there in which the hooks run without a window.
@@ -345,6 +360,16 @@ fn hooks_run_there_once_with_and_without_a_window() {
         assert_eq!(statuses(), expected);
     };
 
+    // An agent that says how it is when this test says so.
+    let agent = "#!/bin/sh\nwhile read -r word; do [ \"$word\" != quit ] || exit; done\n";
+    world.program("there/bin/claude", agent);
+    let types = |text: &str| world.says(&["--machine", "office", "pane", "run", pane, text]);
+    types("claude");
+    wait("the agent runs", || {
+        let programs = world.core_there(&["ps", &terminal]).to_string();
+        programs.contains("bin/claude").then_some(())
+    });
+
     // No process of Apollo runs now, on neither computer but this one's helper.
     std::thread::sleep(QUIET);
     for state in ["working", "blocked", "working", "idle"] {
@@ -356,22 +381,8 @@ fn hooks_run_there_once_with_and_without_a_window() {
     let mut window = world.window(&[]);
     window.sees("office");
     let holder = || {
-        let mut core = world.command("there", "apollo-core");
-        core.arg("connect").stdin(std::process::Stdio::piped());
-        core.stdout(std::process::Stdio::piped());
-        let mut core = core.spawn().unwrap();
-        let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "doc.get",
-                         "params": {"name": "tui.lease.hooks"}});
-        std::io::Write::write_all(
-            &mut core.stdin.take().unwrap(),
-            format!("{ask}\n").as_bytes(),
-        )
-        .unwrap();
-        let output = core.wait_with_output().unwrap();
-        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
-        answer["result"]["value"]["expires_ms"]
-            .as_u64()
-            .unwrap_or(0)
+        let lease = world.ask_there("doc.get", json!({"name": "tui.lease.hooks"}));
+        lease["result"]["value"]["expires_ms"].as_u64().unwrap_or(0)
     };
     wait("the window runs the hooks", || (holder() > 0).then_some(()));
     report("working");
@@ -391,9 +402,8 @@ fn hooks_run_there_once_with_and_without_a_window() {
     assert_eq!(world.followers()[0]["address"], follower[0]["address"]);
 
     // The end of the program is told once, though the next command closes its pane.
-    let run = ["pane", "run", pane, "exit"];
-    let output = world.run(&[&["--machine", "office"], &run[..]].concat());
-    assert!(output.status.success(), "{output:?}");
+    types("quit");
+    types("exit");
     wait("hooks hear of the end", || {
         let logs = world.logs_there();
         (!of(&logs, "pane.exited").is_empty()).then_some(())
@@ -407,6 +417,102 @@ fn hooks_run_there_once_with_and_without_a_window() {
     // Nobody needs the script any more.
     world.there(&["plugin", "disable", "example.hook"]);
     assert_eq!(world.followers().len(), 0);
+}
+
+/// A new start of core runs them, and nobody else is there. A process that died left others.
+#[test]
+fn hooks_that_nobody_else_runs_run_there() {
+    let Some(world) = World::new("pl-left") else {
+        return;
+    };
+    world.add_machine();
+    world.link_there(
+        "example.left",
+        r#"
+[[startup]]
+command = ["sh", "-c", "echo $APOLLO_PLUGIN_EVENT"]
+[[events]]
+on = "tab.renamed"
+command = ["sh", "-c", "printf %s \"$APOLLO_PLUGIN_EVENT_JSON\"; echo $APOLLO_TAB_ID >&2"]
+"#,
+    );
+    let follower = world.followers();
+    assert_eq!(follower.len(), 1);
+
+    // The computer goes down: core comes back with the terminals it keeps.
+    let sessions = world.core_there(&["server", "ls"]);
+    let mut ended: Vec<i32> = Vec::new();
+    for session in sessions["sessions"].as_array().unwrap() {
+        ended.extend(session["pid"].as_i64().map(|pid| pid as i32));
+    }
+    let list = std::process::Command::new("ps")
+        .args(["-axo", "pid=,command="])
+        .output()
+        .unwrap();
+    let list = String::from_utf8_lossy(&list.stdout).into_owned();
+    let folder = world.path("there/r").display().to_string();
+    let holders = list.lines().filter(|line| line.contains(&folder));
+    ended.extend(holders.map(|line| {
+        line.split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<i32>()
+            .unwrap()
+    }));
+    assert!(ended.len() > 1, "{sessions} {list}");
+    for pid in ended {
+        // SAFETY: a program that this test started, by its number.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    world.core_there(&["ls"]);
+    let folder = format!("there/s/apollo-dev/sessions/{}/plugin-runs", world.session);
+    let run = |number: u32, file: &str| {
+        let file = world.path(&format!("{folder}/{number}/{file}"));
+        std::fs::read_to_string(file).ok()
+    };
+    wait("the start hook runs without Apollo", || {
+        (run(1, "code")? == "0\n").then_some(())
+    });
+    assert_eq!(run(1, "out").unwrap(), "startup\n");
+
+    // The owner of a hook is on another computer, so only time tells that it is gone.
+    let event = |tab: &str| {
+        json!({"event": "tab_renamed", "data": {
+            "type": "tab_renamed", "tab_id": tab, "workspace_id": "w7", "label": "a \"b\" \\ c\nd é",
+        }})
+    };
+    let waiting = |owner: &str, layout: u64, tab: &str| json!({"owner": owner, "teller": owner, "since_ms": 1, "layout": layout, "event": event(tab)});
+    let hooks = world.ask_there("doc.get", json!({"name": "tui.hooks"}));
+    assert_eq!(
+        hooks["result"]["value"],
+        json!({"started": true, "waiting": {}})
+    );
+    let left = json!({"started": true, "waiting": {
+        "001": waiting("77-a.gone", 0, "w7:t1"),
+        // The layout never got its change.
+        "002": waiting("script", 9999, "w7:t2"),
+        "003": waiting("script", 0, "w7:t3"),
+    }});
+    let version = &hooks["result"]["version"];
+    let write = json!({"name": "tui.hooks", "ephemeral": true, "version": version, "value": left});
+    world.ask_there("doc.set", write);
+    for (number, tab) in [(2, "w7:t3"), (3, "w7:t1")] {
+        let end = std::time::Instant::now() + Duration::from_secs(100);
+        while run(number, "code").is_none() {
+            assert!(std::time::Instant::now() < end, "no hook for {tab}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let heard: Value = serde_json::from_str(&run(number, "out").unwrap()).unwrap();
+        assert_eq!(heard, event(tab));
+        assert_eq!(run(number, "err").unwrap(), format!("{tab}\n"));
+    }
+    wait("they are noted as over", || {
+        let hooks = world.ask_there("doc.get", json!({"name": "tui.hooks"}));
+        (hooks["result"]["value"]["waiting"] == json!({})).then_some(())
+    });
+    world.there(&["workspace", "list"]);
+    std::thread::sleep(QUIET);
+    assert_eq!(world.logs_there().len(), 3);
 }
 
 #[test]

@@ -270,16 +270,23 @@ clean() {
 # shellcheck disable=SC2016
 JSON='
 function here() { return D == 0 ? "" : (P[D] == "" ? "" : P[D] "|") N[D] }
-function literal() { if (L != "") { V[here()] = L; L = "" } }
+# Keys keep their order for `written`.
+function put(v,    h) {
+    h = here()
+    if (D && !(h in V)) KEYS[P[D], ++COUNT[P[D]]] = N[D]
+    V[h] = v
+    return h
+}
+function literal() { if (L != "") { put(L); L = "" } }
 function parse(s,    q, n, i, j, m, c, t, k) {
-    split("", V); D = 0; L = ""; KEY = 0
+    split("", V); split("", COUNT); D = 0; L = ""; KEY = 0
     n = split(s, q, "\"")
     for (i = 1; i <= n; i++) {
         t = q[i]; m = length(t)
         for (j = 1; j <= m; j++) {
             c = substr(t, j, 1)
             if (c == "{" || c == "[") {
-                k = here(); V[k] = c
+                k = put(c)
                 D++; P[D] = k; O[D] = c == "{"; N[D] = 0; KEY = O[D]
             } else if (c == "}" || c == "]") { literal(); D--; KEY = 0
             } else if (c == ",") { literal(); if (O[D]) KEY = 1; else N[D]++
@@ -289,10 +296,39 @@ function parse(s,    q, n, i, j, m, c, t, k) {
         if (i == n) break
         t = q[++i]
         while (match(t, /\\+$/) && RLENGTH % 2) t = t "\"" q[++i]
-        if (KEY) N[D] = t; else V[here()] = "\"" t "\""
+        if (KEY) N[D] = t; else put("\"" t "\"")
     }
 }
 function text(v) { return substr(v, 2, length(v) - 2) }
+# What is at this place, as JSON.
+function written(at,    v, i, k, list) {
+    v = V[at]
+    if (v != "{" && v != "[") return v
+    for (i = 1; i <= COUNT[at]; i++) {
+        k = KEYS[at, i]
+        list = list (i > 1 ? "," : "") (v == "{" ? "\"" k "\":" : "") written(at "|" k)
+    }
+    return v list (v == "{" ? "}" : "]")
+}
+function answer(s) { parse(s); return V["result"] == "{" }
+# What the layout says about a pane, or else a tab or a workspace, for a hook. TAB is the tab.
+function about(ws, tab, pane,    at, w, t, more) {
+    TAB = tab
+    for (at in V) {
+        if (pane != "" && V[at] == "{" && at ~ /\|panes\|[^|]*$/ && substr(at, length(at) - length(pane)) == "|" pane) {
+            t = at; sub(/\|panes\|.*/, "", t); TAB = text(V[t "|id"])
+        } else if (pane == "" && tab != "" && V[at] == "\"" tab "\"" && at ~ /\|tabs\|[0-9]+\|id$/) { t = at; sub(/\|id$/, "", t)
+        } else if (V[at] == "\"" ws "\"" && at ~ /\|workspaces\|[0-9]+\|id$/) { w = at; sub(/\|id$/, "", w) }
+    }
+    if (ws != "") more = more ",\"workspace_id\":\"" ws "\""
+    if (SPACE == "" && V[w "|name"] ~ /^"/) SPACE = V[w "|name"]
+    if (SPACE != "") more = more ",\"workspace_label\":" SPACE
+    if (CWD != "" || w != "") more = more ",\"workspace_cwd\":" (CWD != "" ? CWD : V[w "|cwd"])
+    if (TAB != "") more = more ",\"tab_id\":\"" TAB "\""
+    if (t != "") more = more ",\"tab_label\":" (V[t "|name"] ~ /^"/ ? V[t "|name"] : "\"" substr(t, match(t, /[0-9]+$/)) + 1 "\"")
+    if (pane != "") more = more ",\"focused_pane_id\":\"" pane "\""
+    return more
+}
 '
 
 # Finds out what hooks have to hear. It gets the event of core, the terminals as they were, and the
@@ -305,26 +341,15 @@ function agent_status(word, turn, seen, was) {
     if (seen == "" && (was == "working" || was == "blocked") && turn > 0) { UNSEEN = turn - 1; return "done" }
     return seen != "" && turn > seen + 0 ? "done" : "idle"
 }
-function hook(name, a, data,    pane, at, w, t, ws, tab, more) {
-    pane = PANE[a]; ws = pane; sub(/:.*/, "", ws); tab = "-"
-    more = "\"workspace_id\":\"" ws "\""
-    for (at in V) if (V[at] == "{" && at ~ /\|panes\|[^|]*$/ && substr(at, length(at) - length(pane)) == "|" pane) {
-        t = at; sub(/\|panes\|.*/, "", t); w = t; sub(/\|tabs\|.*/, "", w)
-        tab = text(V[t "|id"])
-        if (SPACE != "") more = more ",\"workspace_label\":" SPACE
-        more = more ",\"workspace_cwd\":" (CWD != "" ? CWD : V[w "|cwd"])
-        more = more ",\"tab_id\":" V[t "|id"]
-        more = more ",\"tab_label\":" (V[t "|name"] ~ /^"/ ? V[t "|name"] : "\"" substr(t, match(t, /[0-9]+$/)) + 1 "\"")
-    }
-    more = more ",\"focused_pane_id\":\"" pane "\""
+function hook(name, a, data,    pane, ws, more, k) {
+    pane = PANE[a]; ws = pane; sub(/:.*/, "", ws)
+    more = about(ws, "", pane)
     if (CWD != "") more = more ",\"focused_pane_cwd\":" CWD
     if (AGENT != "") more = more ",\"focused_pane_agent\":\"" AGENT "\",\"focused_pane_status\":\"" STATUS "\""
-    more = more ",\"invocation_source\":\"api\",\"correlation_id\":\"" name "\""
-    k = name; gsub(/\./, "_", k)
+    k = name; sub(/\./, "_", k)
     data = "{\"event\":\"" k "\",\"data\":{\"type\":\"" k "\",\"pane_id\":\"" pane "\",\"workspace_id\":\"" ws "\"" data "}}"
-    HOOKS = HOOKS "hook\t" name "\t" a "\t" ws "\t" tab "\t" pane "\t" data "\t{" more "}\n"
+    HOOKS = HOOKS "hook\t" name "\t" a "\t" ws "\t" (TAB == "" ? "-" : TAB) "\t" pane "\t" data "\t{" substr(more, 2) ",\"invocation_source\":\"api\",\"correlation_id\":\"" name "\"}\n"
 }
-function answer(s) { parse(s); return V["result"] == "{" }
 # Keeps what is asked of each terminal.
 function keep(prefix,    i, a, at) {
     for (i = 0; (at = prefix "|" i) in V; i++) {
@@ -369,9 +394,10 @@ NR == 5 {
     if (!answer($0)) exit 1
     lease = V["result|version"]; now = V["result|now_ms"] + 0
     if (lease != held) { held = lease; since = now }
+    quiet = V["result|value|expires_ms"] + 0 > 0 && now - since < 20000 ? 1 : 0
     # Its owner can have another clock, so only this counts: was it given back or not renewed?
-    print "lease\t" held "\t" sprintf("%.0f", since)
-    if (V["result|value|expires_ms"] + 0 > 0 && now - since < 20000) { quiet = 1; exit }
+    print "lease\t" held "\t" sprintf("%.0f", since) "\t" quiet
+    if (quiet) exit
     next
 }
 NR == 6 {
@@ -420,6 +446,71 @@ NR == 6 {
 }
 '
 
+# Takes over the hooks that a process left, and those of the start of core. Its input is `tui.hooks`
+# and the layout; `waits` has the hooks that somebody else has, and since when; `over` has those
+# that ran.
+# shellcheck disable=SC2016
+LEFT='
+function id_of(at, what,    v) {
+    v = V[at "|" what "_id"]
+    if (v == "") v = V[at "|workspace|" what "_id"]
+    if (v == "") v = V[at "|tab|" what "_id"]
+    if (v == "") v = V[at "|pane|" what "_id"]
+    return v ~ /^"/ ? text(v) : ""
+}
+NR == 1 {
+    if (!answer($0)) exit 1
+    version = V["result|version"] + 0; now = V["result|now_ms"] + 0
+    n = split(waits, K, " ")
+    for (i = 1; i <= n; i++) { split(K[i], pair, "="); SINCE[pair[1]] = pair[2] }
+    n = split(over, K, " ")
+    for (i = 1; i <= n; i++) OVER[K[i]] = 1
+    if (V["result|value|started"] != "true") {
+        id = sprintf("%013.0f-000001-script", now)
+        changed = 1; MINE[++mine] = id; START[id] = 1
+        value = "\"" id "\":{\"owner\":\"script\",\"teller\":\"script\",\"since_ms\":" sprintf("%.0f", now) "}"
+    }
+    all = "result|value|waiting"
+    for (i = 1; i <= COUNT[all]; i++) {
+        id = KEYS[all, i]; at = all "|" id
+        if (id in OVER) { changed = 1; continue }
+        owner = text(V[at "|owner"]); known = id "/" owner
+        # Clocks of computers differ, so what counts is how long this was seen.
+        if (owner == "script" || ((known in SINCE) && now - SINCE[known] >= 60000)) {
+            MINE[++mine] = id
+            V[at "|owner"] = "\"script\""
+            if (owner != "script") changed = 1
+            LAYOUT[id] = V[at "|layout"] + 0
+            if (V[at "|event"] == "{") {
+                NAME[id] = text(V[at "|event|event"]); JSON[id] = written(at "|event")
+                data = at "|event|data"
+                WS[id] = id_of(data, "workspace"); IN[id] = id_of(data, "tab"); PANE[id] = id_of(data, "pane")
+                if (WS[id] == "") WS[id] = text(V[data "|workspace_ids|0"])
+            } else START[id] = 1
+        } else left = left (left == "" ? "" : " ") known "=" ((known in SINCE) ? SINCE[known] : sprintf("%.0f", now))
+        value = value (value == "" ? "" : ",") "\"" id "\":" written(at)
+    }
+    next
+}
+NR == 2 {
+    if (!answer($0)) exit 1
+    print "waits\t" left
+    if (changed) print "set\t{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"doc.set\",\"params\":{\"name\":\"tui.hooks\",\"ephemeral\":true,\"version\":" version ",\"value\":{\"started\":true,\"waiting\":{" value "}}}}"
+    for (i = 1; i <= mine; i++) {
+        id = MINE[i]
+        print "over\t" id
+        if (START[id]) print "hook\tstartup\t-\t-\t-\t-\t-\t{\"invocation_source\":\"startup\",\"correlation_id\":\"plugin.startup\"}"
+        # Without its change of the layout, nothing happened.
+        else if (LAYOUT[id] <= V["result|version"] + 0) {
+            name = NAME[id]; sub(/_/, ".", name); SPACE = CWD = ""
+            more = about(WS[id], IN[id], PANE[id])
+            more = more ",\"invocation_source\":\"api\",\"correlation_id\":\"" name "\""
+            print "hook\t" name "\t-\t" (WS[id] == "" ? "-" : WS[id]) "\t" (TAB == "" ? "-" : TAB) "\t" (PANE[id] == "" ? "-" : PANE[id]) "\t" JSON[id] "\t{" substr(more, 2) "}"
+        }
+    }
+}
+'
+
 ask() {
     printf '{"jsonrpc":"2.0","id":1,"method":"%s","params":%s}\n' "$1" "$2"
 }
@@ -445,14 +536,45 @@ look() {
         terminals=$(printf '%s\n' "$answers" | head -n 1)
         while IFS=$tab read -r what a b c d e f g; do
             case $what in
-            lease) held=$a since=$b ;;
+            lease) held=$a since=$b quiet=$c ;;
             label) "$core" label "$a" "$b" >/dev/null 2>&1 ;;
             hook) tell "$a" "$b" "$c" "$d" "$e" "$f" "$g" ;;
             esac
         done <<END
 $found
 END
+        case $1 in look | *'"terminals"'*) [ "$quiet" = 1 ] || left ;; esac
         return
+    done
+}
+
+# Runs the hooks that wait for nobody.
+left() {
+    try=0
+    while [ "$try" -lt 10 ]; do
+        try=$((try + 1))
+        answers=$({
+            ask doc.get '{"name":"tui.hooks"}'
+            ask doc.get '{"name":"apollo.layout"}'
+        } | "$core" connect) || return
+        found=$(printf '%s\n' "$answers" |
+            awk -v waits="$waits" -v over="$over" "$JSON$LEFT") || return
+        write=$(printf '%s\n' "$found" | sed -n "s/^set$tab//p")
+        if [ -n "$write" ] && ! printf '%s\n' "$write" | "$core" connect | grep -q '"result"'; then
+            continue
+        fi
+        # They are noted as over next time, which has to work before they are looked at again.
+        over=
+        while IFS=$tab read -r what a b c d e f g; do
+            case $what in
+            waits) waits=$a ;;
+            over) over="$over $a" ;;
+            hook) tell "$a" "$b" "$c" "$d" "$e" "$f" "$g" ;;
+            esac
+        done <<END
+$found
+END
+        [ -n "$over" ] || return 0
     done
 }
 
@@ -460,10 +582,13 @@ END
 tell() {
     APOLLO_PLUGIN_EVENT=$1 APC_TERMINAL_ID=$2 APOLLO_WORKSPACE_ID=$3 APOLLO_TAB_ID=$4
     APOLLO_PANE_ID=$5 APOLLO_PLUGIN_EVENT_JSON=$6 APOLLO_PLUGIN_CONTEXT_JSON=$7
-    export APOLLO_PLUGIN_EVENT APOLLO_WORKSPACE_ID APOLLO_PANE_ID APOLLO_PLUGIN_EVENT_JSON
-    export APOLLO_PLUGIN_CONTEXT_JSON APC_TERMINAL_ID
-    [ "$APOLLO_TAB_ID" = - ] || export APOLLO_TAB_ID
     (
+        export APOLLO_PLUGIN_EVENT APOLLO_PLUGIN_CONTEXT_JSON
+        [ "$APC_TERMINAL_ID" = - ] && unset APC_TERMINAL_ID || export APC_TERMINAL_ID
+        [ "$APOLLO_WORKSPACE_ID" = - ] || export APOLLO_WORKSPACE_ID
+        [ "$APOLLO_TAB_ID" = - ] || export APOLLO_TAB_ID
+        [ "$APOLLO_PANE_ID" = - ] || export APOLLO_PANE_ID
+        [ "$APOLLO_PLUGIN_EVENT_JSON" = - ] || export APOLLO_PLUGIN_EVENT_JSON
         hooks() { :; }
         # shellcheck disable=SC1090 # Apollo writes it: the hooks of the plugins that are there.
         . "$table"
@@ -473,7 +598,7 @@ tell() {
 
 # Runs hooks while no window of Apollo does. It ends when no plugin has any.
 follow() {
-    held='' since=0 terminals=-
+    held='' since=0 terminals=- waits='' over=''
     while [ -e "$table" ]; do
         {
             "$core" events &

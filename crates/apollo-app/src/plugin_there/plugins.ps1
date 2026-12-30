@@ -280,7 +280,7 @@ function Question($id, $method, $params) {
 function Label($terminal, $name) {
     if ($terminal.labels -and $terminal.labels.PSObject.Properties[$name]) { $terminal.labels.$name } else { '' }
 }
-$held = $null; $since = 0; $known = @{}
+$held = $null; $since = 0; $known = @{}; $quiet = $true; $waits = @{}; $over = @()
 
 # The same as LOOK in plugins.sh.
 function Look($event) {
@@ -297,7 +297,8 @@ function Look($event) {
         $script:known = $live
         $lease = $lease.result
         if ($lease.version -ne $script:held) { $script:held = $lease.version; $script:since = $lease.now_ms }
-        if ($lease.value.expires_ms -gt 0 -and $lease.now_ms - $script:since -lt 20000) { return }
+        $script:quiet = $lease.value.expires_ms -gt 0 -and $lease.now_ms - $script:since -lt 20000
+        if ($script:quiet) { return }
         $agents = @{}
         if ($heard.result.value) {
             foreach ($entry in $heard.result.value.PSObject.Properties) { $agents[$entry.Name] = $entry.Value }
@@ -385,6 +386,10 @@ function Tell($name, $terminal, $data, $told, $layout) {
         APOLLO_PLUGIN_CONTEXT_JSON = ConvertTo-Json -Compress -Depth 20 $context
     }
     if ($tab) { $more.APOLLO_TAB_ID = $tab.id }
+    Run-Hooks $name $more
+}
+
+function Run-Hooks($name, $more) {
     if (-not [System.IO.File]::Exists($table)) { return }
     $hooks = ConvertFrom-Json ([System.IO.File]::ReadAllText($table, $utf8))
     foreach ($hook in @($hooks.$name)) {
@@ -392,6 +397,76 @@ function Tell($name, $terminal, $data, $told, $layout) {
         $more.APOLLO_PLUGIN_ID = $hook.id
         [void](Start-Run $hook.plugin $hook.root $hook.config $hook.about $hook.argv $more)
     }
+}
+
+# The same as LEFT in plugins.sh: runs the hooks that wait for nobody.
+function Left {
+    for ($try = 0; $try -lt 10; $try++) {
+        $hooks, $layout = Ask @(
+            (Question 1 'doc.get' @{ name = 'tui.hooks' }), (Question 2 'doc.get' @{ name = 'apollo.layout' }))
+        if (-not $hooks.result -or -not $layout.result) { return }
+        $now = $hooks.result.now_ms
+        $waiting = [ordered]@{}; $mine = [ordered]@{}; $waits = @{}; $changed = $false
+        if (-not $hooks.result.value.started) {
+            $id = '{0:D13}-000001-script' -f [long]$now
+            $mine[$id] = $waiting[$id] = @{ owner = 'script'; teller = 'script'; since_ms = $now }
+            $changed = $true
+        }
+        $all = if ($hooks.result.value.waiting) { @($hooks.result.value.waiting.PSObject.Properties) } else { @() }
+        foreach ($entry in $all) {
+            $id = $entry.Name; $hook = $entry.Value
+            if ($id -in $script:over) { $changed = $true; continue }
+            $key = "$id/$($hook.owner)"
+            $first = if ($script:waits[$key]) { $script:waits[$key] } else { $now }
+            # Clocks of computers differ, so what counts is how long this was seen.
+            if ($hook.owner -eq 'script') { $mine[$id] = $hook
+            } elseif ($now - $first -ge 60000) { $hook.owner = 'script'; $mine[$id] = $hook; $changed = $true
+            } else { $waits[$key] = $first }
+            $waiting[$id] = $hook
+        }
+        $script:waits = $waits
+        if ($changed) {
+            $value = @{ started = $true; waiting = $waiting }
+            $write = @{ name = 'tui.hooks'; ephemeral = $true; version = $hooks.result.version; value = $value }
+            if (-not (Ask (Question 1 'doc.set' $write))[0].result) { continue }
+        }
+        # They are noted as over next time, which has to work before they are looked at again.
+        $script:over = @($mine.Keys)
+        foreach ($hook in $mine.Values) {
+            if (-not $hook.event) {
+                $context = '{"invocation_source":"startup","correlation_id":"plugin.startup"}'
+                Run-Hooks 'startup' @{ APOLLO_PLUGIN_EVENT = 'startup'; APOLLO_PLUGIN_CONTEXT_JSON = $context }
+            # Without its change of the layout, nothing happened.
+            } elseif (-not $hook.layout -or $hook.layout -le $layout.result.version) {
+                Tell-Left $hook.event $layout.result.value
+            }
+        }
+        if (-not $script:over.Count) { return }
+    }
+}
+
+function Tell-Left($event, $layout) {
+    $name = ([regex]'_').Replace($event.event, '.', 1)
+    $ids = @{}
+    foreach ($what in 'workspace', 'tab', 'pane') {
+        foreach ($at in $event.data, $event.data.workspace, $event.data.tab, $event.data.pane) {
+            if (-not $ids[$what] -and $at."${what}_id" -is [string]) { $ids[$what] = $at."${what}_id" }
+        }
+    }
+    if (-not $ids.workspace) { $ids.workspace = @($event.data.workspace_ids)[0] }
+    $context = [ordered]@{}
+    $more = @{ APOLLO_PLUGIN_EVENT = $name; APOLLO_PLUGIN_EVENT_JSON = ConvertTo-Json -Compress -Depth 20 $event }
+    if ($ids.workspace) {
+        $more.APOLLO_WORKSPACE_ID = $context.workspace_id = $ids.workspace
+        $space = $layout.workspaces | Where-Object { $_.id -eq $ids.workspace } | Select-Object -First 1
+        if ($space.name) { $context.workspace_label = $space.name }
+        if ($space) { $context.workspace_cwd = $space.cwd }
+    }
+    if ($ids.tab) { $more.APOLLO_TAB_ID = $context.tab_id = $ids.tab }
+    if ($ids.pane) { $more.APOLLO_PANE_ID = $context.focused_pane_id = $ids.pane }
+    $context.invocation_source = 'api'; $context.correlation_id = $name
+    $more.APOLLO_PLUGIN_CONTEXT_JSON = ConvertTo-Json -Compress -Depth 20 $context
+    Run-Hooks $name $more
 }
 
 function Follow {
@@ -404,13 +479,14 @@ function Follow {
         $line = $events.StandardOutput.ReadLineAsync()
         while ([System.IO.File]::Exists($table)) {
             # From time to time, as nobody tells when a lease runs out.
-            if (-not $line.Wait(5000)) { Look $null; continue }
+            if (-not $line.Wait(5000)) { Look $null; if (-not $script:quiet) { Left }; continue }
             if ($null -eq $line.Result) { break }
             $event = ConvertFrom-Json $line.Result
             $line = $events.StandardOutput.ReadLineAsync()
             $of = $event.params
             if ($event.terminals -or $of.terminals -or $of.type -in 'status', 'finished', 'labels' -or
                 $of.data.name -eq 'tui.lease.hooks') { Look $event }
+            if ($event.terminals -and -not $script:quiet) { Left }
         }
         if (-not $events.HasExited) { $events.Kill() }
         Start-Sleep 1

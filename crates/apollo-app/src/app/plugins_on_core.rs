@@ -48,7 +48,7 @@ impl PluginHooks {
 
 /// Whether the process with this name runs, or may do so on another computer.
 fn lives(name: &str) -> bool {
-    crate::engine::is_alive(name).unwrap_or(true)
+    name == hooks::SCRIPT || crate::engine::is_alive(name).unwrap_or(true)
 }
 
 impl App {
@@ -105,7 +105,7 @@ impl App {
             Some((id.to_owned(), hooks.to_owned()))
         });
         if let Err(error) = there.follow(self.state.installed_plugins.values(), running) {
-            tracing::warn!(
+            tracing::error!(
                 "hooks do not run there without a window: {}",
                 crate::logging::known(&error)
             );

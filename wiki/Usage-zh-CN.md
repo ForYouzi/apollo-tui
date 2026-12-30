@@ -90,7 +90,7 @@ core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进�
 
 插件在安装它的机器上工作。在命令前加上 `--machine <name>`：`apollo --machine office plugin install OWNER/REPO`、`plugin link /full/path`、`plugin list`、`plugin log list`。文件、列表和运行记录都在那台机器上，插件的命令和窗格也在那里运行。从 GitHub 安装时，那里需要有 Git。
 
-连接结束后，操作和钩子会继续运行。没有窗口连接到那台机器时，Apollo 的一个小型脚本会运行 `pane.agent_detected`、`pane.agent_status_changed` 和 `pane.exited` 的钩子。它位于 core 的一个名为 `tui-plugin-hooks` 的终端中；那里没有插件使用这类钩子时，它就会消失。其他事件的钩子由做出更改的窗口或命令运行。如果已连接的窗口崩溃，有关智能体的钩子最多等待约 20 秒。
+连接结束后，操作和钩子会继续运行。没有窗口连接到那台机器时，Apollo 的一个小型脚本会运行 `pane.agent_detected`、`pane.agent_status_changed` 和 `pane.exited` 的钩子；core 自行重新启动时，它也会运行启动钩子。它位于 core 的一个名为 `tui-plugin-hooks` 的终端中；那里没有插件使用钩子时，它就会消失。其他事件的钩子由做出更改的窗口或命令运行。如果该窗口或命令在运行钩子之前就结束了，脚本会在约一分钟后运行它们。如果已连接的窗口崩溃，有关智能体的钩子最多等待约 20 秒。
 
 那台机器上没有 `apollo`，因此那里的插件使用 `apc`。`APC_TERMINAL_ID` 是该窗格的终端。`APOLLO_BIN_PATH` 指向一个只会说明这一点并以代码 127 结束的程序。
 

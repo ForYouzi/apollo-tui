@@ -90,7 +90,7 @@ A command of a plugin runs in the plugin's folder and gets these variables:
 
 A plugin works on the machine where it is installed. Put `--machine <name>` before the command: `apollo --machine office plugin install OWNER/REPO`, `plugin link /full/path`, `plugin list`, `plugin log list`. The files, the list and the runs are on that machine, and commands and panes of the plugin run there. Git has to be there to install from GitHub. 
 
-Actions and hooks go on when the connection ends. While no window is connected to that machine, a small script of Apollo runs the hooks for `pane.agent_detected`, `pane.agent_status_changed` and `pane.exited`. It is in one terminal of core named `tui-plugin-hooks`, and it is gone when no plugin there has such a hook. Hooks for all other events run with the window or command that makes the change. When a window that is connected crashes, hooks about agents wait up to about 20 seconds.
+Actions and hooks go on when the connection ends. While no window is connected to that machine, a small script of Apollo runs the hooks for `pane.agent_detected`, `pane.agent_status_changed` and `pane.exited`, and the start hooks when core starts again by itself. It is in one terminal of core named `tui-plugin-hooks`, and it is gone when no plugin there has a hook. Hooks for all other events run with the window or command that makes the change. If that one dies before it ran them, the script does so after about a minute. When a window that is connected crashes, hooks about agents wait up to about 20 seconds.
 
 `apollo` is not on that machine, so plugins there use `apc`. `APC_TERMINAL_ID` names the terminal of the pane. `APOLLO_BIN_PATH` leads to a program that only says this and ends with code 127.
 

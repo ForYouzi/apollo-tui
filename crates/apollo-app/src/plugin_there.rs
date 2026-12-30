@@ -15,7 +15,7 @@ use base64::Engine as _;
 use serde_json::json;
 
 use crate::api::schema::{
-    EventKind, InstalledPluginInfo, PluginCommandLogInfo, PluginCommandStatus, PluginPlatform,
+    InstalledPluginInfo, PluginCommandLogInfo, PluginCommandStatus, PluginPlatform,
 };
 use crate::core::{Core, CoreError};
 use crate::place::{Facts, Place};
@@ -48,13 +48,8 @@ const FOLLOWER: &str = "tui-plugin-hooks";
 pub(crate) const FOLLOWS: &str = "plugins";
 /// Which hooks and which script the follower has.
 pub(crate) const HOOKS_LABEL: &str = "tui.plugin-hooks";
-/// What the script can tell hooks. The rest comes from windows and commands, which run the hooks
-/// for it themselves.
-const FOLLOWED: [EventKind; 3] = [
-    EventKind::PaneAgentDetected,
-    EventKind::PaneAgentStatusChanged,
-    EventKind::PaneExited,
-];
+/// The event of hooks that run when core starts.
+const STARTUP: &str = "startup";
 
 /// The machine of this process, if it is another one.
 #[derive(Clone)]
@@ -526,7 +521,17 @@ impl There {
                 .is_none_or(|platforms| platforms.contains(&self.platform()))
         };
         let mut hooks = Vec::new();
-        for event in FOLLOWED.map(EventKind::dot_name) {
+        for plugin in &plugins {
+            let wanted = plugin.startup.iter().filter(|hook| {
+                let platforms = hook.platforms.as_ref();
+                supported(platforms.map_or(&plugin.platforms, |_| &hook.platforms))
+            });
+            hooks.extend(wanted.map(|hook| (STARTUP, *plugin, &hook.command)));
+        }
+        // The script finds out some events itself, and runs the hooks for others when the process
+        // that made them died.
+        let events = crate::api::schema::PLUGIN_HOOK_EVENT_KINDS;
+        for event in events.iter().map(|kind| kind.dot_name()) {
             for plugin in &plugins {
                 let wanted = plugin.events.iter().filter(|hook| {
                     let platforms = if hook.platforms.is_some() {
