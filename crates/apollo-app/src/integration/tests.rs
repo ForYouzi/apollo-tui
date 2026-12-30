@@ -6,7 +6,6 @@ use super::registry::*;
 use super::targets::*;
 #[cfg(windows)]
 use super::test_support::symlink_file;
-use super::types::*;
 use super::version::*;
 use super::*;
 
