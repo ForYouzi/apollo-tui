@@ -38,23 +38,33 @@ pub(super) struct NewTerminal {
     pub pane: String,
     pub cwd: PathBuf,
     pub session: Option<PersistedAgentSession>,
-    /// The command that starts the agent of `session`, without the conversation.
-    pub start: Vec<String>,
+    /// The command that starts the agent of `session` as it was started, without the
+    /// conversation. `None` when nobody can tell, or when it can't be done again.
+    pub start: Option<Vec<String>>,
     pub resume: Option<ReportedAgentResume>,
     pub name: Option<AgentName>,
 }
 
+/// The words of an agent that runs in a pane of the old server, and its moved folder if that can
+/// be read.
+pub(super) type CommandLine = (Vec<String>, Option<String>);
+
 impl NewTerminal {
-    /// How its agent goes on.
+    /// How its agent goes on as it was started, with no other rights.
     pub(super) fn agent(&self) -> Option<AgentResumePlan> {
         if let Some(resume) = &self.resume {
             return Some(resume.plan(&self.cwd));
         }
-        let session = self.session.as_ref()?;
-        if options::folder_variable(&session.agent).is_some() {
-            return options::plan(session, &self.start);
-        }
-        agent_resume::plan(&session.source, &session.agent, &session.session_ref)
+        options::plan(self.session.as_ref()?, self.start.as_ref()?)
+    }
+
+    /// The command that opens its conversation, if only without the options of its agent.
+    pub(super) fn command(&self) -> Option<Vec<String>> {
+        let plain = || {
+            let session = self.session.as_ref()?;
+            agent_resume::plan(&session.source, &session.agent, &session.session_ref)
+        };
+        self.agent().or_else(plain).map(|plan| plan.argv)
     }
 }
 
@@ -75,12 +85,14 @@ pub(super) struct Plan {
     pub missing: Vec<String>,
 }
 
-/// Plans what is not in `known` yet. `is_folder` says whether a folder is there.
+/// Plans what is not in `known` yet. `is_folder` says whether a folder is there, and
+/// `command_line` how an agent runs in a pane of the old server.
 pub(super) fn plan(
     old: &SessionSnapshot,
     layout: &Layout,
     known: &HashSet<String>,
     is_folder: impl Fn(&Path) -> bool,
+    command_line: impl Fn(&str, &str) -> Option<CommandLine>,
 ) -> Plan {
     let mut maker = Maker {
         plan: Plan {
@@ -90,6 +102,7 @@ pub(super) fn plan(
         conversations: HashSet::new(),
         names: HashSet::new(),
         is_folder: &is_folder,
+        command_line: &command_line,
     };
     let mut ids = HashMap::new();
     for (at, space) in old.workspaces.iter().enumerate() {
@@ -125,6 +138,7 @@ struct Maker<'a> {
     conversations: HashSet<String>,
     names: HashSet<String>,
     is_folder: &'a dyn Fn(&Path) -> bool,
+    command_line: &'a dyn Fn(&str, &str) -> Option<CommandLine>,
 }
 
 impl Maker<'_> {
@@ -213,9 +227,15 @@ impl Maker<'_> {
             entry.cwd = Some(text(&saved.cwd)).filter(|cwd| *cwd != space.cwd);
             panes.insert(pane_id.clone(), entry);
             let place = title(workspace, pane_id);
+            let old = workspace
+                .id
+                .as_deref()
+                .zip(workspace.public_pane_numbers.get(pane));
+            let old = old.map(|(space, number)| public_pane_id_for_number(space, *number));
             self.terminal(
                 saved,
                 &place,
+                old.as_deref(),
                 NewTerminal {
                     key: pane_id.clone(),
                     from: from.to_owned(),
@@ -224,7 +244,7 @@ impl Maker<'_> {
                     pane: pane_id.clone(),
                     cwd: saved.cwd.clone(),
                     session: None,
-                    start: Vec::new(),
+                    start: None,
                     resume: None,
                     name: None,
                 },
@@ -281,6 +301,7 @@ impl Maker<'_> {
         self.terminal(
             &old.pane,
             "a background agent",
+            old.origin_public_pane_id.as_deref(),
             NewTerminal {
                 key: from.clone(),
                 from: from.clone(),
@@ -289,7 +310,7 @@ impl Maker<'_> {
                 pane: pane.clone().unwrap_or_default(),
                 cwd: old.pane.cwd.clone(),
                 session: None,
-                start: Vec::new(),
+                start: None,
                 resume: None,
                 name: None,
             },
@@ -297,7 +318,14 @@ impl Maker<'_> {
         self.plan.made.insert(from, pane.unwrap_or_default());
     }
 
-    fn terminal(&mut self, saved: &PaneSnapshot, place: &str, mut new: NewTerminal) {
+    /// `old` is the id of the pane in the old server.
+    fn terminal(
+        &mut self,
+        saved: &PaneSnapshot,
+        place: &str,
+        old: Option<&str>,
+        mut new: NewTerminal,
+    ) {
         if !(self.is_folder)(&saved.cwd) {
             self.plan.missing.push(format!(
                 "{place}: the folder {} is gone; the pane waits until it is there again",
@@ -335,16 +363,12 @@ impl Maker<'_> {
             .or_else(|| new.name.as_ref().map(|name| name.kind.clone()));
         match plan {
             Some(plan) if self.conversations.insert(plan.dedupe_key.clone()) => {
-                new.start = started_as(&plan.agent, saved);
+                let runs = old
+                    .filter(|_| resume.is_none())
+                    .and_then(|pane| (self.command_line)(&plan.agent, pane));
+                new.start = started_as(&plan.agent, saved, runs);
                 new.session = session;
                 new.resume = resume;
-                if new.agent().is_none() {
-                    new.session = None;
-                    self.plan.missing.push(format!(
-                        "{place}: {} was started with an option that is not known here, so it does not go on",
-                        plan.agent
-                    ));
-                }
             }
             Some(plan) => self.plan.missing.push(format!(
                 "{place}: another pane goes on with this conversation of {}",
@@ -362,15 +386,14 @@ impl Maker<'_> {
     }
 }
 
-/// How the old server started an agent, if it did. It never saved what a person typed.
-/// Empty when that can't be done again.
-fn started_as(agent: &str, saved: &PaneSnapshot) -> Vec<String> {
-    match &saved.launch_argv {
-        Some(argv) if options::runs(agent, argv) => {
-            options::start_again(agent, argv, "").unwrap_or_default()
-        }
-        _ => vec![agent.to_owned()],
-    }
+/// The old server never saved what a person typed, only what it started itself.
+fn started_as(agent: &str, saved: &PaneSnapshot, runs: Option<CommandLine>) -> Option<Vec<String>> {
+    let saved = || {
+        let argv = saved.launch_argv.clone()?;
+        options::runs(agent, &argv).then_some((argv, None))
+    };
+    let (argv, folder) = runs.or_else(saved)?;
+    options::start_again(agent, &argv, folder.as_deref())
 }
 
 fn name(saved: &PaneSnapshot) -> Option<AgentName> {
@@ -487,6 +510,16 @@ mod tests {
 
     use super::*;
 
+    /// Nothing is known about what runs in the old server.
+    fn plan(
+        old: &SessionSnapshot,
+        layout: &Layout,
+        known: &HashSet<String>,
+        is_folder: impl Fn(&Path) -> bool,
+    ) -> Plan {
+        super::plan(old, layout, known, is_folder, |_, _| None)
+    }
+
     fn snapshot(value: Value) -> SessionSnapshot {
         crate::persist::parse_snapshot(&value.to_string()).unwrap()
     }
@@ -599,30 +632,46 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_goes_on_with_the_options_that_the_old_server_gave_it() {
-        let agent = |argv: Value| {
+    fn an_agent_goes_on_only_as_it_was_started() {
+        fn words(line: &str) -> Vec<String> {
+            line.split(' ').map(str::to_owned).collect()
+        }
+        // `launched` is what the old server saved, `runs` what runs there now.
+        let agent = |launched: Option<&str>, runs: Option<&str>| {
             let mut old = saved();
-            let argv = serde_json::from_value(argv).unwrap();
             let pane = old.workspaces[0].tabs[0].panes.get_mut(&7).unwrap();
-            pane.launch_argv = argv;
-            let plan = plan(&old, &Layout::default(), &HashSet::new(), there);
-            let told = plan.missing.iter().any(|line| line.contains("option"));
-            (plan.terminals[0].agent().map(|plan| plan.argv), told)
+            pane.launch_argv = launched.map(words);
+            let command_line = |agent: &str, pane: &str| {
+                assert_eq!(agent, "claude");
+                let line = runs.filter(|_| pane == "w1:p2")?;
+                Some((words(line), None))
+            };
+            let plan = super::plan(
+                &old,
+                &Layout::default(),
+                &HashSet::new(),
+                there,
+                command_line,
+            );
+            let first = &plan.terminals[0];
+            let goes_on = first.agent().is_some();
+            (goes_on, first.command().unwrap().join(" "))
         };
-        let back = |options: &[&str]| {
-            let argv = [&["claude"], options, &["--resume", "s1"]].concat();
-            (
-                Some(argv.iter().map(|word| word.to_string()).collect()),
-                false,
-            )
-        };
-        assert_eq!(agent(json!(null)), back(&[]));
-        assert_eq!(agent(json!(["just", "dev"])), back(&[]));
-        assert_eq!(
-            agent(json!(["claude", "--permission-mode", "plan", "go"])),
-            back(&["--permission-mode", "plan"])
-        );
-        assert_eq!(agent(json!(["claude", "--unknown"])), (None, true));
+        let plan = "claude --permission-mode plan";
+        let as_it_was = (true, format!("{plan} --resume s1"));
+        let plain = |goes_on| (goes_on, "claude --resume s1".to_owned());
+        assert_eq!(agent(None, Some(&format!("{plan} go"))), as_it_was);
+        assert_eq!(agent(Some(plan), None), as_it_was);
+        assert_eq!(agent(Some("claude --verbose"), Some(plan)), as_it_was);
+        assert_eq!(agent(None, Some("claude")), plain(true));
+        for (launched, runs) in [
+            (None, None),
+            (Some("just dev"), None),
+            (Some("claude --unknown"), None),
+            (Some("claude"), Some("claude --unknown")),
+        ] {
+            assert_eq!(agent(launched, runs), plain(false), "{launched:?} {runs:?}");
+        }
     }
 
     #[test]
