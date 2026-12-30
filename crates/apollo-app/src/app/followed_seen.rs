@@ -117,7 +117,13 @@ impl App {
                     on.seen.0.insert(id.clone(), Some(turn));
                 }
             }
-            Err(error) => tracing::warn!(%error, terminal = id.as_str(), "not noted as seen"),
+            Err(error) => {
+                crate::logging::core_failed!(
+                    error,
+                    "{} was not noted as seen",
+                    crate::logging::terminal(id.as_str())
+                );
+            }
         }
     }
 }

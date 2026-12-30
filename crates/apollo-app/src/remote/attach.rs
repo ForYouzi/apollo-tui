@@ -250,7 +250,12 @@ impl SavedSshSetup {
         probe_remote_endpoint(&ssh, &remote_apollo)?;
         Ok(remote_apollo.machine_metadata().or_else(|| {
             discover_remote_api_metadata(&ssh, session_name)
-                .inspect_err(|error| tracing::debug!(%error, "could not capture SSH setup metadata"))
+                .inspect_err(|error| {
+                    tracing::debug!(
+                        "nothing known about the other machine: {}",
+                        crate::logging::known(error)
+                    );
+                })
                 .ok()
         }))
     }
@@ -721,7 +726,10 @@ impl RemoteSsh {
         let managed_config = if manage_ssh_config {
             write_managed_ssh_config(&target)
                 .inspect_err(|err| {
-                    tracing::debug!(%err, "could not write managed ssh config; using plain ssh");
+                    tracing::debug!(
+                        "uses ssh without settings of its own: {}",
+                        crate::logging::known(err)
+                    );
                 })
                 .ok()
         } else {
@@ -803,7 +811,10 @@ impl RemoteSsh {
                 if error.kind() == io::ErrorKind::NotFound {
                     return Ok(true);
                 }
-                tracing::debug!(%error, "could not pin managed SSH transport; using normal connection");
+                tracing::debug!(
+                    "uses ssh without settings of its own: {}",
+                    crate::logging::known(&error)
+                );
                 return Ok(false);
             }
         };
@@ -2010,7 +2021,10 @@ impl SshStdioBridge {
                             let _ =
                                 failure_tx.try_send(io::Error::new(err.kind(), err.to_string()));
                             if noninteractive {
-                                tracing::warn!(error = %err, "saved SSH endpoint bridge failed");
+                                tracing::debug!(
+                                    "the way to a machine broke: {}",
+                                    crate::logging::known(&err)
+                                );
                             } else {
                                 eprintln!("apollo: remote bridge failed: {err}");
                             }
@@ -2021,7 +2035,10 @@ impl SshStdioBridge {
                     }
                     Err(err) => {
                         if noninteractive {
-                            tracing::warn!(error = %err, "saved SSH endpoint listener failed");
+                            tracing::debug!(
+                                "the way to a machine broke: {}",
+                                crate::logging::known(&err)
+                            );
                         } else {
                             eprintln!("apollo: remote bridge listener failed: {err}");
                         }
@@ -2156,7 +2173,10 @@ impl BridgeUploadStop {
     fn cancel(&self) {
         if !self.stopped.swap(true, Ordering::AcqRel) {
             if let Err(error) = self.wake.cancel() {
-                tracing::debug!(%error, "remote bridge read cancellation failed");
+                tracing::debug!(
+                    "cannot stop reading from a machine: {}",
+                    crate::logging::known(&error)
+                );
             }
         }
     }

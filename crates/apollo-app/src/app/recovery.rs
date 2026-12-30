@@ -112,7 +112,11 @@ impl App {
         let config =
             crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode);
         crate::pane::shell_argv(config).unwrap_or_else(|error| {
-            tracing::warn!(%error, "the shell of the config can't be used");
+            crate::logging::failing!(
+                "shell",
+                "the shell of the settings can't be used: {}",
+                crate::logging::known(&error)
+            );
             None
         })
     }
@@ -175,7 +179,10 @@ impl App {
             let _ = events.blocking_send(AppEvent::Core(CoreNews::Recovered(terminal, outcome)));
         });
         if let Err(error) = started {
-            tracing::warn!(%error, "could not bring a terminal back");
+            tracing::error!(
+                "cannot start a thread to bring a terminal back: {}",
+                crate::logging::known(&error)
+            );
             if let Some(recovery) = self.recovery() {
                 recovery.busy = None;
             }
@@ -253,7 +260,11 @@ impl App {
             }
             Outcome::Gone => {
                 if let Err(error) = self.repair_layout() {
-                    tracing::warn!(%error, "a pane without a terminal stays");
+                    crate::logging::failing!(
+                        "layout",
+                        "a pane without a terminal stays: {}",
+                        crate::logging::known(&error)
+                    );
                 }
             }
         }
@@ -346,7 +357,11 @@ fn bring_back(core: &Arc<Core>, start: &Start) -> Outcome {
             match given {
                 Ok(_) => params["screen"] = json!(false),
                 Err(error) => {
-                    tracing::warn!(%error, terminal = start.terminal, "an agent is not resumed");
+                    crate::logging::core_failed!(
+                        error,
+                        "the agent of {} is not resumed",
+                        crate::logging::terminal(&start.terminal)
+                    );
                     params["argv"] = json!(start.clean_shell);
                 }
             }
@@ -438,8 +453,11 @@ fn agree_patiently(core: &Arc<Core>, terminal: &str) -> Option<Conversation> {
     loop {
         match agree(core, terminal) {
             Ok(conversation) => return conversation,
-            Err(error) if Instant::now() >= until => {
-                tracing::warn!(%error, terminal, "a conversation is not known");
+            Err(_) if Instant::now() >= until => {
+                tracing::debug!(
+                    "the conversation of {} is not known",
+                    crate::logging::terminal(terminal)
+                );
                 return None;
             }
             Err(_) => std::thread::sleep(PAUSE),
@@ -452,7 +470,11 @@ fn forget(core: &Core, terminal: &str) {
         "terminal.resume",
         json!({"terminal": terminal, "argv": null}),
     ) {
-        tracing::debug!(%error, terminal, "core keeps no command to resume");
+        tracing::debug!(
+            "core keeps the old command to resume {}: {}",
+            crate::logging::terminal(terminal),
+            crate::logging::known(&error)
+        );
     }
 }
 
@@ -518,8 +540,11 @@ impl Agents {
                 }
                 return;
             }
-            Err(error) => {
-                tracing::warn!(%error, terminal, "a conversation is not known");
+            Err(_) => {
+                tracing::debug!(
+                    "the conversation of {} is not known",
+                    crate::logging::terminal(terminal)
+                );
                 return;
             }
         };
@@ -543,7 +568,11 @@ impl Agents {
         match given {
             Ok(_) => drop(self.given().insert(terminal.to_owned())),
             Err(error) => {
-                tracing::info!(%error, terminal, "core keeps no command to resume");
+                tracing::debug!(
+                    "core has no command to resume {}: {}",
+                    crate::logging::terminal(terminal),
+                    crate::logging::known(&error)
+                );
             }
         }
     }

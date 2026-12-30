@@ -141,12 +141,11 @@ function Outer-State($Plan) {
     return $state
 }
 function Get-GauntletClientTrace($Plan) {
-    # The client writes its mapper trace into the named session's data directory.
-    # The client log grows independently of the transport log, so this keeps its
+    # The mapper trace grows independently of the transport trace, so this keeps its
     # own cursor rather than reusing the transport line count.
-    $log = Join-Path $Plan.config_home "apollo/sessions/$($Plan.session)/apollo-client.log"
+    $log = $Plan.mapper_trace
     if (-not (Test-Path -LiteralPath $log)) { return $null }
-    $lines = @(Get-Content -LiteralPath $log | Where-Object { $_ -like '*windows input trace: input batch*' })
+    $lines = @(Get-Content -LiteralPath $log)
     $since = if ($Plan.ContainsKey('client_trace_lines')) { [int]$Plan.client_trace_lines } else { 0 }
     $Plan.client_trace_lines = $lines.Count
     if ($lines.Count -le $since) { return @() }
@@ -208,7 +207,8 @@ try {
             $shellToml = $pwsh | ConvertTo-Json -Compress
             [IO.File]::WriteAllText($config, "onboarding = false`n[terminal]`ndefault_shell = $shellToml`n[ui]`nmouse_capture = true`n")
             $plan = @{ root = $root; work = $work; nonce = $nonce; session = $nonce; config = $config; config_home = $configHome;
-                path = $path; mode = $mode; profile = $Profile; exe = $exe; pwsh = $pwsh; input_trace = (Join-Path $work 'input-transport.log') }
+                path = $path; mode = $mode; profile = $Profile; exe = $exe; pwsh = $pwsh; input_trace = (Join-Path $work 'input-transport.log');
+                mapper_trace = (Join-Path $work 'input-mapper.log') }
             $planPath = Join-Path $work 'plan.json'
             Write-GauntletJson $planPath $plan
             $window = [IntPtr]::Zero; $windowPid = 0; $server = $null; $launcher = $null; $clipboardSequence = $null; $injectionAuthorized = $false

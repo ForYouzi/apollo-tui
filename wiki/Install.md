@@ -123,13 +123,13 @@ If the saved layout is damaged, apollo-core takes its copy. The window then says
 
 Before 1.0.0, programs ran in `apollo-server`. A running program can't move to apollo-core, so it stays there until you end it.
 
-If an old server runs when you open the first window, Apollo says once what is in it and how to open it with the old version. Press Enter to go on.
+If an old server runs when you open the first window, Apollo says once what is in it and how to open it with the old version. Press Enter to go on. Commands and scripts are not told.
 
 `apollo import` makes the workspaces of the old server again on apollo-core: tabs, splits, folders, names, background agents, and the conversations of agents. It reads the old saved files and changes none of them. It never touches a running old server.
 
-- `apollo import --check` only says what would be made, and what can't come along: the running programs, the text on the screens, and folders that are gone.
-- If the old server has ended, its agents go on with their conversations in the next window. If it still runs, the panes get a shell, and the import prints the command of each conversation. End the agent in the old server before you use it.
-- You can run the import again. What it made before is not made twice, also when you closed it since.
+- `apollo import --check` changes nothing. It only says what would be made, and what can't come along: the running programs, the text on the screens, and folders that are gone.
+- If the old server has ended, its agents go on with their conversations in the next window. If it still runs, the panes get a shell, and the import prints the command of each conversation. End the agent in the old server before you use it. If the old server doesn't answer, the import says so and does the same: its agents may still run there.
+- You can run the import again. What it made before is not made twice, also when you closed it since. If an import was cut off, run it again after 15 seconds. It ends no program that it didn't start itself. If the one before left terminals that no pane shows, it prints the commands to remove them.
 - `apollo --session NAME import` imports a named session. apollo-core allows 1 to 32 of `a-z 0-9 - _ .` in a name. For an old name that doesn't fit, choose a new one: `apollo --session NEW import --from OLD`.
 
 When you need the old server no longer, stop it with its own version and delete the old files in `~/.config/apollo`: `session.json`, `session-history.json`, `session-snapshots`, `session-backups`, and the same ones in `sessions/NAME`. Keep `config.toml` and `plugins.json`.

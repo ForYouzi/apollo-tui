@@ -1,4 +1,5 @@
 //! `apollo api subscribe` in a test.
+#![allow(dead_code)] // Each test file uses a part of it.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Stdio};

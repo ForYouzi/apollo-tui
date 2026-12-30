@@ -50,6 +50,7 @@ pub use self::{
 pub(crate) use self::io::config_with_apollo_for_test;
 #[cfg(test)]
 pub(crate) use self::io::CONFIG_READS;
+pub(crate) use self::io::log_setting;
 pub(crate) use self::keybinds::{format_key_combo, parse_key_combo};
 pub(crate) use self::write::{update_file_at, write_edit, ConfigEdit};
 pub(crate) use self::{
@@ -135,8 +136,15 @@ impl Config {
             .chain(window_title_diagnostics(&self.ui.window_title))
             .chain(self.invalid_sidebar_bounds_diagnostic())
             .chain(self.invalid_headless_size_diagnostic())
+            .chain(self.log_diagnostic())
             .chain(self.pane_history_diagnostic())
             .collect()
+    }
+
+    pub(crate) fn log_diagnostic(&self) -> Option<String> {
+        (!crate::logging::is_level(&self.log)).then(|| {
+            r#"invalid log level: use "error", "info" or "debug"; it counts as "info""#.to_owned()
+        })
     }
 
     /// Core has this setting now.

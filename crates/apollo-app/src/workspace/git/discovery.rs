@@ -293,13 +293,10 @@ fn strip_git_config_comment(value: &str) -> &str {
 }
 
 fn git_trimmed_stdout(repo_root: &Path, args: &[&str]) -> Option<String> {
-    let output = crate::noninteractive_process::command("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(args)
-        .output()
-        .ok()?;
-    if !output.status.success() {
+    let mut words = vec!["-C".to_owned(), repo_root.display().to_string()];
+    words.extend(args.iter().map(|&word| word.to_owned()));
+    let output = crate::git_process::run(&words, crate::git_process::QUESTION).ok()?;
+    if !output.success() {
         return None;
     }
 

@@ -320,14 +320,12 @@ fn git_ahead_behind_between(
     upstream_oid: &str,
 ) -> Option<(usize, usize)> {
     let range = format!("{head_oid}...{upstream_oid}");
-    let output = crate::noninteractive_process::command("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["rev-list", "--left-right", "--count", &range])
-        .output()
-        .ok()?;
+    let folder = cwd.display().to_string();
+    let words = ["-C", &folder, "rev-list", "--left-right", "--count", &range];
+    let output =
+        crate::git_process::run(&words.map(str::to_owned), crate::git_process::COUNT).ok()?;
 
-    if !output.status.success() {
+    if !output.success() {
         return None;
     }
 

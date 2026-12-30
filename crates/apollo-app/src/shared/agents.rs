@@ -63,6 +63,23 @@ pub(crate) struct Resume {
 pub(crate) struct Ended {
     pub kind: String,
     pub at_ms: u64,
+    /// Its conversation, and the command to open it, until its terminal lived on for a while: when
+    /// the computer shuts down, an agent ends before its shell, and has to come back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Session>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Resume>,
+}
+
+impl Ended {
+    /// How long a terminal has to live on after its agent.
+    const MAY_COME_BACK_MS: u64 = 10_000;
+
+    /// Whether the agent ended for good, but its conversation is still kept.
+    pub(crate) fn is_over(&self, now_ms: u64) -> bool {
+        (self.session.is_some() || self.resume.is_some())
+            && now_ms >= self.at_ms + Self::MAY_COME_BACK_MS
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -122,8 +139,39 @@ pub(crate) fn read<T: DeserializeOwned + Default>(name: &str, value: Value) -> T
     if value.is_null() {
         return T::default();
     }
-    serde_json::from_value(value).unwrap_or_else(|error| {
-        tracing::warn!(%error, name, "a document is not readable");
-        T::default()
-    })
+    let what = format!("document {name}");
+    match serde_json::from_value(value) {
+        Ok(read) => {
+            crate::logging::works(&what);
+            read
+        }
+        Err(error) => {
+            let error = crate::logging::known(&error);
+            crate::logging::failing!(&what, "{what} counts as empty: {error}");
+            T::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_conversation_is_kept_for_a_while_after_its_agent() {
+        let mut ended = Ended {
+            kind: "claude".into(),
+            at_ms: 5,
+            session: None,
+            resume: None,
+        };
+        assert!(!ended.is_over(20_000));
+        ended.resume = Some(Resume {
+            source: "apollo:claude".into(),
+            agent: "claude".into(),
+            argv: vec!["claude".into()],
+        });
+        assert!(!ended.is_over(10_004));
+        assert!(ended.is_over(10_005));
+    }
 }

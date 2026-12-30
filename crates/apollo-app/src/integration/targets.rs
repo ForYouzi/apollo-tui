@@ -1137,7 +1137,11 @@ pub(super) fn rollback_letta_install_file(
 
 fn cleanup_letta_install_artifact(path: &Path) {
     if let Err(err) = remove_file_if_exists(path) {
-        tracing::warn!(path = %path.display(), %err, "failed to remove Letta install artifact");
+        tracing::debug!(
+            "cannot remove {}: {}",
+            path.display(),
+            crate::logging::known(&err)
+        );
     }
 }
 

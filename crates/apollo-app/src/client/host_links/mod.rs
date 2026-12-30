@@ -296,7 +296,10 @@ impl HostLinker {
             .and_then(|events| match spawn_worker(loop_sender(events.clone())) {
                 Ok(paths) => Some(PathCache::new(paths)),
                 Err(error) => {
-                    tracing::warn!(%error, "apollo-link-stat did not start; linking URLs only");
+                    tracing::error!(
+                        "cannot look for the files of links, only URLs open: {}",
+                        crate::logging::known(&error)
+                    );
                     None
                 }
             });

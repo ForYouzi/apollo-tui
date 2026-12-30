@@ -92,6 +92,9 @@ pub(crate) trait Host {
     fn publish(&mut self, events: &[LayoutEvent]);
     /// The events that today's code sent since the last call.
     fn take_emits(&mut self) -> Vec<Emit>;
+    /// What was sent in this change didn't happen. When `surely` is false, that isn't known for
+    /// what the last `take_emits` gave: the answer to its write can be lost.
+    fn take_back_emits(&mut self, surely: bool);
     /// The layout was written. Put the labels of terminals right here.
     fn written(&mut self, before: &Layout, after: &Layout);
     fn kill(&mut self, terminal: &TerminalId);
@@ -120,6 +123,8 @@ impl fmt::Display for ChangeError {
         }
     }
 }
+
+impl std::error::Error for ChangeError {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Lease {
@@ -581,7 +586,7 @@ impl Shared {
         self.core().take_lease()?;
         self.fetch(host, again)?;
         // What an earlier round sent never happened.
-        host.take_emits();
+        host.take_back_emits(true);
         self.look_as_before(host);
         {
             let mut core = self.core();
@@ -605,13 +610,13 @@ impl Shared {
             mut next,
             mut kill,
         } = step(self, host).map_err(Trouble::Error)?;
+        if let Some(trouble) = self.core().trouble.take() {
+            return Err(trouble);
+        }
         let emit = host.take_emits();
 
         let (used, unused) = {
             let mut core = self.core();
-            if let Some(trouble) = core.trouble.take() {
-                return Err(trouble);
-            }
             {
                 let before = core.layout.pane_ids();
                 let after = next.pane_ids();
@@ -738,7 +743,7 @@ impl Shared {
 
     /// Take a change back that didn't get through.
     fn undo<H: Host>(&self, host: &mut H) {
-        host.take_emits();
+        host.take_back_emits(false);
         let (layout, started, ops) = {
             let mut core = self.core();
             if !core.loaded {

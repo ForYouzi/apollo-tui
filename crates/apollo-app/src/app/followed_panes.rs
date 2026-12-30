@@ -73,7 +73,11 @@ impl Followed {
             }
             Err(error) => {
                 if !self.failed.contains_key(id) {
-                    tracing::warn!(%error, terminal = id.as_str(), "could not show a terminal");
+                    crate::logging::core_failed!(
+                        error,
+                        "cannot show {}",
+                        crate::logging::terminal(id.as_str())
+                    );
                 }
                 self.note_failure(id);
                 false
@@ -173,7 +177,13 @@ impl App {
         let passive = !self.followed.used && self.is_used_elsewhere(&id);
         match terminal.attach(passive) {
             Ok(_) => drop(terminal.wait_for_picture(PATIENCE)),
-            Err(error) => tracing::debug!(%error, terminal = id.as_str(), "no focus for a pane"),
+            Err(error) => {
+                tracing::debug!(
+                    "cannot focus {}: {}",
+                    crate::logging::terminal(id.as_str()),
+                    crate::logging::known(&error)
+                );
+            }
         }
     }
 

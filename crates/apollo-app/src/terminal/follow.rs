@@ -21,6 +21,9 @@ use crate::shared::metadata::Metadata;
 use crate::shared::names::part;
 use crate::shared::records::{Record, BY_PROGRAM, BY_SCREEN};
 
+/// How old core's word about what is in front can be.
+const CORE_LOOKS_WITHIN_MS: u64 = 1_000;
+
 /// What decides whether a report of a hook counts: the last order of each source, reports that
 /// wait for their process, and conversations that are over.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -74,9 +77,15 @@ impl Facts<'_> {
             .agent
             .owner
             .is_some_and(|owner| Some(owner.pid) == record.pid);
+        // Core looks twice a second who is in front: it may not have seen a new agent yet.
+        let is_new = self
+            .agent
+            .owner
+            .is_some_and(|owner| self.now_ms < owner.started_ms + CORE_LOOKS_WITHIN_MS);
         record.status.is_none()
             && !record.suspended
             && record.shell_in_front()
+            && !is_new
             && !(is_the_agent && record.pid.is_some())
     }
 
@@ -510,9 +519,14 @@ impl TerminalState {
         if next.kind != before.kind {
             next.owner = None;
         }
-        next.ended = self.recent_agent_process_exit.map(|exit| Ended {
-            kind: agent_label(exit.agent).to_owned(),
-            at_ms: clock::ms(exit.observed_at),
+        next.ended = self.recent_agent_process_exit.map(|exit| {
+            let known = before.ended.as_ref().filter(|_| before.kind.is_none());
+            known.cloned().unwrap_or_else(|| Ended {
+                kind: agent_label(exit.agent).to_owned(),
+                at_ms: clock::ms(exit.observed_at),
+                session: before.session.clone(),
+                resume: before.resume.clone(),
+            })
         });
         next.unclear = self
             .unclear_agent
@@ -629,7 +643,7 @@ mod tests {
                 record: &self.record,
                 names: &self.names,
                 metadata: &self.metadata,
-                now_ms: 1_000,
+                now_ms: 5_000,
             })
         }
 
@@ -711,6 +725,18 @@ mod tests {
         record["suspended"] = json!(false);
         record["status"] = Value::Null;
         world.core(record);
+        assert_eq!(world.shown().0, None);
+    }
+
+    #[test]
+    fn a_new_agent_is_there_before_core_sees_that_the_shell_is_not_in_front() {
+        let shell = json!({"pid": SHELL, "foreground": {"pid": SHELL, "name": "sh"}});
+        let mut world = World::with("pi");
+        world.agent.owner.as_mut().unwrap().started_ms = 4_500;
+        world.core(shell.clone());
+        assert_eq!(world.shown().0, Some("pi"));
+        world.agent.owner.as_mut().unwrap().started_ms = 4_000;
+        world.core(shell);
         assert_eq!(world.shown().0, None);
     }
 

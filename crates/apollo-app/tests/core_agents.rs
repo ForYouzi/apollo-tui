@@ -5,7 +5,7 @@
 #[path = "support/world.rs"]
 mod world;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use world::{wait_until, Window, World};
@@ -72,9 +72,17 @@ fn pane(world: &World) -> (String, String) {
 /// Runs `line` in a pane, and waits until the agent in it is known.
 fn run(world: &World, pane: &str, line: &str) {
     types(world, pane, line);
-    wait_until(&format!("{line} runs"), || {
-        world.run(&["agent", "get", pane]).status.success()
-    });
+    let until = Instant::now() + Duration::from_secs(20);
+    while !world.run(&["agent", "get", pane]).status.success() {
+        if Instant::now() > until {
+            let terminal = world.result(&["pane", "get", pane])["pane"]["terminal_id"].take();
+            let terminal = terminal.as_str().unwrap();
+            let screen = world.core(&["read", terminal]);
+            let processes = world.call("terminal.processes", json!({"terminal": terminal}));
+            panic!("{line} is no agent. Its screen: {screen}\nIts processes: {processes}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn works(world: &World, args: &[&str]) {
@@ -227,9 +235,10 @@ fn a_name_without_its_label_gets_it() {
 #[test]
 fn a_wrapped_and_a_suspended_agent_stay_the_same() {
     let Some(world) = world("wrap") else { return };
-    program(&world, "npx", "#!/bin/sh\n\"$@\"\n");
+    // No system has a program of this name, which its shell could find first.
+    program(&world, "own-launcher", "#!/bin/sh\n\"$@\"\n");
     let (pane, terminal) = pane(&world);
-    run(&world, &pane, "npx claude");
+    run(&world, &pane, "own-launcher claude");
     assert_eq!(agent(&world, &pane)["agent"], "claude");
     types(&world, &pane, "quit");
     wait_until("it ended", || {
@@ -280,8 +289,11 @@ fn every_hook_reports_with_no_window_open() {
         let name = first["options"]["agent"].as_str().unwrap();
         program(&world, name, SILENT_AGENT);
         if name == "letta" {
-            // A script of this name counts only when it runs in Node.
-            std::fs::copy("/bin/cat", world.root.join("h/bin/letta")).unwrap();
+            // A script of this name counts only when it runs in Node: here, a shell with that name.
+            let node = world.root.join("h/bin/node");
+            std::os::unix::fs::symlink("/bin/sh", &node).unwrap();
+            let script = SILENT_AGENT.replacen("/bin/sh", node.to_str().unwrap(), 1);
+            program(&world, name, &script);
         }
         let (pane, terminal) = pane(&world);
         run(&world, &pane, name);
@@ -424,7 +436,8 @@ fn a_prompt_is_typed_as_each_agent_needs_it_and_waits_for_its_turn() {
             .unwrap()
             .to_owned()
     };
-    assert_eq!(prompt("idle 1", &[]), "done");
+    // It is in the tab that the next window opens with.
+    assert_eq!(prompt("idle 1", &[]), "idle");
     assert_eq!(prompt("blocked 1", &["--until", "blocked"]), "blocked");
     assert_eq!(
         refused(&world, &["agent", "prompt", &pane, "more"]),
@@ -755,14 +768,15 @@ fn a_reported_agent_stays_in_a_plain_shell_and_goes_with_its_process() {
 #[test]
 fn a_command_that_goes_to_an_agent_has_seen_its_work() {
     let Some(world) = world("focus") else { return };
-    let (first, _) = pane(&world);
     pane(&world);
-    run(&world, &first, "claude");
-    types(&world, &first, "idle 1");
-    wait_for_status(&world, &first, "done");
-    let agent = world.result(&["agent", "focus", &first]);
+    // Behind the first one, which the next window opens with.
+    let (second, _) = pane(&world);
+    run(&world, &second, "claude");
+    types(&world, &second, "idle 1");
+    wait_for_status(&world, &second, "done");
+    let agent = world.result(&["agent", "focus", &second]);
     assert_eq!(agent["agent"]["focused"], true);
-    assert_eq!(status(&world, &first), "idle");
+    assert_eq!(status(&world, &second), "idle");
 }
 
 #[test]

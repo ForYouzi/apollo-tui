@@ -65,12 +65,12 @@ PR 应包含范围、议题、实际命令、结果和剩余限制，并设置�
 - 可行时将共享会话事实放在服务端状态和公共 API 中。选择、侧栏布局、鼠标状态、浮层和绘制留在客户端。不要把预览或待处理的焦点请求当作键盘输入目标。
 - 客户端展示使用 `crate::brand::IS_APOLLO`，配套服务器专属持久化使用 `crate::brand::IS_APOLLO_SERVER`。优先连接兼容监听器；不要为更换角色或升级而替换它。验证同目录的配套可执行文件。不要通过 SSH 上传任一角色；只有在引导式设置中，并且用户确认了确切的命令后，才能通过 SSH 安装。回退和迁移规则见[安装](Install-zh-CN)。
 - generation-1 编解码、枚举标签、测试样本摘要和方法结构不可变。新增 JSON 字段必须可选或具有字段专用默认值。不兼容改动要协商新方法或编解码。测试旧读取器和服务器，不得改写样本来掩盖不兼容。可选操作失败只能影响发起请求的客户端。
-- 操作系统专属实现放在 `crates/apollo-app/src/platform/`，使用编译期条件。诊断使用 `tracing`，生产代码避免 `unwrap()`，优先复用已有依赖、辅助函数和 UI 模式。
-- 在渲染、布局、检测、PTY 和广播路径中，按事件、窗格和连接客户端计算工作量。展示操作避免 I/O 和终端锁，并保留隐藏窗格的提前返回。修改热点路径时，固定几何尺寸，用一个和至少 15 个有内容的窗格运行 `just bench-render-scale`，同时保留确定性正确性测试。
+- 操作系统专属实现放在 `crates/apollo-app/src/platform/`，使用编译期条件。日志使用 `tracing` 的 `error!`、`info!` 或 `debug!`，并只写一段自己的文字；规则在 `src/logging.rs` 中，绕过它们的代码会让一个测试失败。生产代码避免 `unwrap()`，优先复用已有依赖、辅助函数和 UI 模式。
+- 在渲染、布局、检测、PTY 和广播路径中，按事件、窗格和连接客户端计算工作量。展示操作避免 I/O 和终端锁，并保留隐藏窗格的提前返回。修改热点路径时，固定几何尺寸，用一个和至少 15 个有内容的窗格运行 `just bench-render-scale`，同时保留确定性正确性测试。`APOLLO_RENDER_PROF=<文件>` 每秒把绘制的次数和用时写入一个文件。
 - 弹出窗口和覆盖窗格只属于一个窗口。它的终端带有标签 `tui.popup` 和 `tui.window`，不在布局中。窗口关闭时会结束它。窗口被强制终止后，由该 core 上的下一个 Apollo 进程结束它。绝不要在 `App::change_layout` 中启动这类程序，或其他只能运行一次的命令：如果其他进程同时修改了布局，这次修改会再运行一遍。
 - 修改恢复或身份逻辑时，测试对抗性的工作区、标签和窗格状态，并使用已有不变量辅助函数。保存的别名不是进程或恢复命令：仅当智能体类型及已有原生会话引用与窗格中的实时证据匹配时才恢复。
 - 检测智能体时捕获检测缓冲区，而不是滚动后的视口。在临时会话中测试真实的空闲、工作和阻塞转换，并测试合成引擎规则。不要覆盖已有清单自定义文件。Apollo 内置清单，不使用托管目录。
-- 智能体钩子（`crates/apollo-app/src/integration/assets/`）运行 `APOLLO_BIN_PATH` 指定的 `apollo` 命令，未设置时从 `PATH` 查找。它们只需要 `APOLLO_ENV=1` 和 `APOLLO_PANE_ID`，不打开套接字；`apollo` 缺失或卡住时，也绝不让智能体出错、向其输出内容或拖慢它。修改钩子时，要提高该文件和 `src/integration/mod.rs` 中的版本号。`just integration-assets-test` 用 `apollo` 的替身运行每个钩子；输入和预期报告在 `hooks.fixture.json` 中。
+- 智能体钩子（`crates/apollo-app/src/integration/assets/`）运行 `APOLLO_BIN_PATH` 指定的 `apollo` 命令，未设置时从 `PATH` 查找。该命令从 `PATH`、`~/.local/bin` 或 `APOLLO_CORE_PATH` 所在的文件夹中找到 core，每个窗格都有这个变量。它们只需要 `APOLLO_ENV=1` 和 `APOLLO_PANE_ID`，不打开套接字；`apollo` 缺失或卡住时，也绝不让智能体出错、向其输出内容或拖慢它。修改钩子时，要提高该文件和 `src/integration/mod.rs` 中的版本号。`just integration-assets-test` 用 `apollo` 的替身运行每个钩子；输入和预期报告在 `hooks.fixture.json` 中。
 - 保留第三方代码历史、许可证和声明。在 `vendor/libghostty-vt.patches.md` 中记录每个 libghostty-vt 补丁、原因、基线、验证和移除条件。更新第三方代码后，确认保留的补丁仍可反向应用。
 
 ## 目录与 crate 结构

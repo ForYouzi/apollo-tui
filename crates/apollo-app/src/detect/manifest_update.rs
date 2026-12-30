@@ -180,7 +180,7 @@ pub(crate) fn auto_update(events: tokio::sync::mpsc::Sender<crate::events::AppEv
             return;
         }
         Err(err) => {
-            tracing::warn!("agent detection manifest update failed: {err}");
+            tracing::error!("cannot look for newer rules that find agents");
             let mut status = load_status();
             status.last_check_unix = Some(now_unix());
             status.last_result = Some(format!("failed: {err}"));
@@ -282,10 +282,9 @@ fn check_and_update_from_url(url: &str) -> Result<ManifestUpdateOutput, String> 
                 );
             }
             Err(err) => {
-                tracing::warn!(
-                    agent = agent_label(entry.agent),
-                    error = %err,
-                    "agent detection manifest update failed for agent"
+                tracing::error!(
+                    "cannot get newer rules that find {}",
+                    agent_label(entry.agent)
                 );
                 let cached_version = cached_remote_version(entry.agent);
                 status.agents.insert(
@@ -303,7 +302,7 @@ fn check_and_update_from_url(url: &str) -> Result<ManifestUpdateOutput, String> 
     }
 
     if let Err(err) = save_status(&status) {
-        tracing::warn!("failed to save agent detection manifest update status: {err}");
+        tracing::error!("cannot save which rules that find agents are here");
         status.last_result = Some(format!("failed_to_save_status: {err}"));
     }
     Ok(ManifestUpdateOutput {
@@ -362,7 +361,7 @@ fn parse_catalog(content: &str) -> Result<Vec<CatalogAgent>, String> {
     let mut agents = Vec::new();
     for entry in catalog.agents {
         let Some(agent) = parse_agent_label(&entry.id) else {
-            tracing::warn!(agent = entry.id, "skipping unknown remote manifest agent");
+            tracing::debug!("rules came for an agent that this version doesn't know");
             continue;
         };
         if entry.path.trim().is_empty() {
@@ -393,11 +392,8 @@ pub(crate) fn load_status() -> ManifestUpdateStatus {
     let Ok(content) = fs::read_to_string(&path) else {
         return ManifestUpdateStatus::default();
     };
-    toml::from_str(&content).unwrap_or_else(|err| {
-        tracing::warn!(
-            path = %path.display(),
-            "failed to parse agent detection manifest status: {err}"
-        );
+    toml::from_str(&content).unwrap_or_else(|_| {
+        tracing::error!("{} is damaged and counts as empty", path.display());
         ManifestUpdateStatus::default()
     })
 }
@@ -462,12 +458,8 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp_path);
         err.to_string()
     })?;
-    if let Err(err) = sync_parent_dir(parent) {
-        tracing::warn!(
-            path = %path.display(),
-            error = %err,
-            "agent detection manifest committed but parent directory sync failed"
-        );
+    if sync_parent_dir(parent).is_err() {
+        tracing::debug!("{} is saved, but maybe not yet on the disk", path.display());
     }
     Ok(())
 }

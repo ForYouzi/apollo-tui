@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -26,10 +27,23 @@ pub(crate) const SESSION_VARIABLE: &str = "APC_SESSION";
 /// One socket, whatever the session.
 pub(crate) const SOCKET_VARIABLE: &str = "APC_SOCKET";
 
+/// The path of core, for `apollo` in a pane: a shell or a hook there can have another `PATH`.
+pub(crate) const PROGRAM_VARIABLE: &str = "APOLLO_CORE_PATH";
+
+static USED: OnceLock<PathBuf> = OnceLock::new();
+
+/// The program that this process reaches core with, once it did.
+pub(crate) fn program_in_use() -> Option<&'static Path> {
+    USED.get().map(PathBuf::as_path)
+}
+
 /// `apollo-core`, else `apc` if that is a link to it. Another program can be called `apc`, so it
 /// has to say who it is.
 pub(crate) fn find() -> Option<PathBuf> {
-    find_in(&folders())
+    let mut folders = folders();
+    let told = std::env::var_os(PROGRAM_VARIABLE).map(PathBuf::from);
+    folders.extend(told.as_deref().and_then(Path::parent).map(Path::to_path_buf));
+    find_in(&folders)
 }
 
 fn folders() -> Vec<PathBuf> {
@@ -102,6 +116,7 @@ fn program(session: Option<&str>) -> Result<Command, CoreError> {
             format!("apollo-core is not installed; install it with: {INSTALL_COMMAND}"),
         )
     })?;
+    let _ = USED.set(program.clone());
     let mut command = Command::new(program);
     if let Some(session) = session {
         command.env(SESSION_VARIABLE, session);

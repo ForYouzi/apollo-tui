@@ -102,6 +102,16 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 
 不设置颜色时沿用原版外观。
 
+## 日志
+
+`config.toml` 顶部的 `log` 决定 Apollo 向[日志](Usage-zh-CN#日志)写入多少内容：`"error"`、`"info"`（默认）或 `"debug"`。
+
+```toml
+log = "debug"
+```
+
+已打开的窗口在重新读取设置时采用新值，即按 `prefix+r` 或运行 `apollo server reload-config`。其他任何值都会给出警告，并按 `"info"` 处理。`APOLLO_LOG=debug apollo` 只为一次启动设置级别，不管设置里写了什么。
+
 ## 重启之后
 
 计算机重启或 apollo-core 结束后，下一个 Apollo 窗口会逐个恢复所有窗格，每个窗格都回到原来的文件夹。普通窗格会得到新的 shell，按 `[terminal] default_shell` 和 `shell_mode` 启动。如果窗格的文件夹已不存在，窗格会说明原因并等待。重新建立该文件夹，再打开一个新窗口即可。
