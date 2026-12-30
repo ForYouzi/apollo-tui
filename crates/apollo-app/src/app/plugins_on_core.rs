@@ -17,8 +17,10 @@ const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// How often a helper for another machine looks whether the script there still works, and whether
 /// another session changed the plugins.
 const LOOK_THERE_EVERY: Duration = Duration::from_secs(60);
-/// Some computers know only the second in which a program began.
-const ABOUT_MS: u64 = 1_000;
+/// A document that nobody writes. Core says what time it is with every answer about one.
+const CLOCK: &str = "apollo.clock";
+/// Linux knows only the second in which it started, so a program can seem that much older.
+const LINUX_MS: u64 = 1_000;
 
 /// What this process has to do with the hooks of plugins.
 pub(super) struct PluginHooks {
@@ -133,10 +135,15 @@ impl App {
     fn session_begins(&self) -> Result<bool, String> {
         let core = self.core().ok_or("no core")?;
         let ask = |method: &str, params| core.call(method, params).map_err(|error| error.to_string());
+        // The time first: with it after, a slow line would make core look younger than it is. Of a
+        // document that nobody has: the others of another machine come from a copy here, which has
+        // no time.
+        let now = ask("doc.get", json!({"name": CLOCK}))?["now_ms"].as_u64();
         let up = ask("server.status", json!({}))?["uptime_ms"].as_u64();
-        let now = ask("doc.get", json!({"name": hooks::DOCUMENT}))?["now_ms"].as_u64();
         let began = now.zip(up).map(|(now, up)| now.saturating_sub(up));
         let began = began.ok_or("core doesn't say when it began")?;
+        let is_linux = crate::place::place().facts().os == "linux";
+        let step = if is_linux { LINUX_MS } else { 0 };
         let list = ask("terminal.list", json!({}))?;
         for terminal in list["terminals"].as_array().into_iter().flatten() {
             let id = terminal["address"].as_str().unwrap_or_default();
@@ -148,12 +155,10 @@ impl App {
             let programs = core.call("terminal.processes", json!({"terminal": id}));
             let programs = programs.unwrap_or_default();
             let mut programs = programs["processes"].as_array().into_iter().flatten();
-            // It began before core, or with its terminal, which is older than core.
             let old = programs.any(|program| {
+                let started = program["started_ms"].as_u64();
                 program["pid"] == terminal["pid"]
-                    && program["started_ms"].as_u64().is_some_and(|started| {
-                        started + ABOUT_MS < began || started < made + ABOUT_MS
-                    })
+                    && started.is_some_and(|started| started + step < began)
             });
             if old {
                 return Ok(false);

@@ -538,15 +538,15 @@ function Run-Hooks($once, $name, $more) {
 # Whether a session begins: no terminal has a program that ran before this core did. $null: core
 # does not say.
 function Begins {
-    $status, $list, $clock = Ask @((Question 1 'server.status' @{}), (Question 2 'terminal.list' @{}),
-        (Question 3 'doc.get' @{ name = 'apollo.hooks' }))
-    if (-not $clock.result -or -not $status.result) { return $null }
+    # The time first: with it after, core would look younger than it is.
+    $clock, $status, $list = Ask @((Question 1 'doc.get' @{ name = 'apollo.clock' }),
+        (Question 2 'server.status' @{}), (Question 3 'terminal.list' @{}))
+    if (-not $status.result -or -not $list.result) { return $null }
     $start = $clock.result.now_ms - $status.result.uptime_ms
     foreach ($one in $list.result.terminals) {
         if (-not $one.pid -or $one.address -match '/' -or $one.created_ms -ge $start) { continue }
         $all = (Ask (Question 1 'terminal.processes' @{ terminal = $one.address }))[0].result.processes
-        if ($all | Where-Object { $_.pid -eq $one.pid -and
-                ($_.started_ms + 1000 -lt $start -or $_.started_ms -lt $one.created_ms + 1000) }) { return $false }
+        if ($all | Where-Object { $_.pid -eq $one.pid -and $_.started_ms -lt $start }) { return $false }
     }
     $true
 }

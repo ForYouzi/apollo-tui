@@ -439,6 +439,12 @@ fn hooks_run_there_once_with_and_without_a_window() {
     heard(&["working", "blocked", "working", "done"]);
 
     // A window for that machine is open, and its helper takes over.
+    // The list of machines is on the screen from the start.
+    for app in ["apollo", "apollo-dev"] {
+        let config = world.path("here/c").join(app).join("config.toml");
+        let config_text = "onboarding = false\n[ui]\nsidebar_start_collapsed = false\n";
+        std::fs::write(config, config_text).unwrap();
+    }
     let mut window = world.window(&[]);
     window.sees("office");
     let holder = || {
@@ -594,18 +600,25 @@ command = ["sh", "-c", "printf %s \"$APOLLO_PLUGIN_EVENT_JSON\"; echo $APOLLO_TA
         // Core has no answer while the program is gone.
         let programs: Value = serde_json::from_slice(&core.output().unwrap().stdout).ok()?;
         let programs = programs["processes"].as_array()?.clone();
-        let mut programs = programs.iter().filter(|one| one["foreground"] == true);
-        let script = programs.find(|one| one["argv"].to_string().contains("follow"))?;
+        let of_script = |one: &&Value| one["argv"].to_string().contains("follow");
+        let programs: Vec<_> = programs.iter().filter(of_script).collect();
+        // It has parts that are processes with the same words. This is the one that has the others.
+        let is_part = |one: &Value| programs.iter().any(|all| all["pid"] == one["parent"]);
+        let script = programs.iter().find(|one| !is_part(one))?;
         script["pid"].as_i64().map(|pid| pid as i32)
     };
-    for _ in 0..2 {
-        let pid = wait("the script", script);
+    let mut deaths = 0;
+    let mut pid = Some(wait("the script", script));
+    while let Some(now) = pid {
+        deaths += 1;
+        // Core gives it another chance when it lived for ten seconds.
+        assert!(deaths < 6, "core starts it again and again");
         // SAFETY: a program that this test started, by its number.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-        wait("it is gone", || (script() != Some(pid)).then_some(()));
+        unsafe { libc::kill(now, libc::SIGKILL) };
+        wait("it is gone", || (script() != Some(now)).then_some(()));
         std::thread::sleep(QUIET);
+        pid = script();
     }
-    assert_eq!(script(), None);
     world.connected(true);
     world.there(&["workspace", "list"]);
     assert!(script().is_some(), "the next command repairs it");
@@ -653,5 +666,5 @@ fn at_most_32_commands_of_plugins_run_there_at_once() {
         .iter()
         .map(|log| log["status"].as_str().unwrap())
         .collect();
-    assert_eq!(states, ["failed", "succeeded"]);
+    assert_eq!(states, ["failed", "succeeded"], "{logs:?}");
 }
