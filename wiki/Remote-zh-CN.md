@@ -80,5 +80,6 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 - 没有匹配的 Apollo：`no matching Apollo <version> on <host> (looked for ...); install it there with: ...`
 - 那里是自带服务器的旧版 Apollo：`Apollo <old version> on <host> is too old for Apollo <version>; update it there with: ...`
 - 没有 core：`apollo-core is not installed on <host>; install it there with: ...`
+- 没有匹配 Apollo 的 Intel Mac：`<host> is an Intel Mac. Apollo 0.5.8 is the last version for Intel Macs; there is no newer build for them.` 这种情况没有可用的命令，命令面板也不会提供安装。
 
 远程主机是 Windows 时，显示的是 PowerShell 命令。`apollo --remote` 从不在远程机器上安装任何内容。只有命令面板可以安装，而且必须先由你确认它显示的命令。Apollo 从不上传自己。

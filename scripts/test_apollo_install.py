@@ -213,6 +213,49 @@ esac
         body = script[script.index('def install():'):]
         self.assertLess(body.index('require_glibc(version)'), body.index("'SHA256SUMS', archive"))
 
+    def install_on_mac(self, machine, kernel, *args):
+        """Runs the script as on a Mac that Python and the kernel describe this way."""
+        tools = self.home / 'tools'
+        tools.mkdir(exist_ok=True)
+        (tools / 'python3').write_text(f"""#!/bin/sh
+shift 2
+exec '{sys.executable}' -I -c "import platform, sys
+platform.system, platform.machine, platform.version = lambda: 'Darwin', lambda: '{machine}', lambda: '{kernel}'
+exec(sys.stdin.read())" "$@"
+""")
+        (tools / 'curl').write_text('#!/bin/sh\necho "$@" >> "$HOME/requests"\nexit 22\n')
+        for tool in tools.iterdir():
+            tool.chmod(0o755)
+        return subprocess.run(['sh', str(ROOT / 'install.sh'), '--install-root', str(self.dest), *args], cwd=self.home,
+                              env={**os.environ, 'HOME': str(self.home), 'PATH': f'{tools}:{os.environ["PATH"]}'},
+                              capture_output=True, text=True)
+
+    def test_an_intel_mac_hears_that_0_5_8_is_the_last_version_and_nothing_changes(self):
+        intel = ('x86_64', 'Darwin Kernel Version 24.6.0; root:xnu-11417/RELEASE_X86_64')
+        for args in [(), ('--version', '1.0.0'), ('--version', '0.10.0'), ('--version', '1.0.0', '--from-dir', str(self.home))]:
+            with self.subTest(args=args):
+                result = self.install_on_mac(*intel, *args)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Apollo 0.5.8 is the last version for Intel Macs; there is no newer build for them. Nothing was changed.', result.stderr)
+                self.assertTrue(result.stderr.rstrip().endswith('install.sh | sh -s -- --version 0.5.8'), result.stderr)
+                self.assertFalse((self.home / 'requests').exists())
+                self.assertFalse(self.dest.exists())
+                self.assertFalse((self.home / '.local').exists())
+
+    def test_the_last_version_for_intel_macs_still_installs_there(self):
+        self.archive = self.home / 'apollo-0.5.8-macos-x86_64.zip'
+        self.payload = {role: data.replace(VERSION.encode(), b'0.5.8') for role, data in self.payload.items()}
+        self.pack()
+        result = self.install_on_mac('x86_64', 'RELEASE_X86_64', '--version', '0.5.8', '--from-dir', str(self.home))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.dest / 'apollo-0.5.8-1234567/apollo').is_file())
+
+    def test_a_translated_python_on_apple_silicon_gets_the_apple_silicon_files(self):
+        self.archive = self.home / f'apollo-{VERSION}-macos-aarch64.zip'
+        self.pack()
+        result = self.install_on_mac('x86_64', 'RELEASE_ARM64_T6030', '--version', VERSION, '--from-dir', str(self.home))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_a_binary_that_cannot_start_gives_one_readable_reason(self):
         self.payload['apollo'] = b'#!/bin/sh\necho "$0: missing library" >&2\nexit 1\n'
         self.pack()

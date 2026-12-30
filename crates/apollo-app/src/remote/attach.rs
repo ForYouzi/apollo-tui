@@ -289,13 +289,16 @@ struct RemotePlatform {
 }
 
 impl RemotePlatform {
-    fn from_uname(os: &str, arch: &str) -> Option<Self> {
+    /// `kernel` is `uname -v`: a translated shell on Apple silicon says x86_64, but
+    /// its kernel does not.
+    fn from_uname(os: &str, arch: &str, kernel: &str) -> Option<Self> {
         let os = match os.trim() {
             "Linux" => "linux",
             "Darwin" => "macos",
             _ => return None,
         };
         let arch = match arch.trim() {
+            "x86_64" if os == "macos" && kernel.contains("ARM64") => "aarch64",
             "x86_64" | "amd64" => "x86_64",
             "aarch64" | "arm64" => "aarch64",
             _ => return None,
@@ -327,6 +330,10 @@ impl RemotePlatform {
 
     fn is_windows(&self) -> bool {
         self.os == "windows"
+    }
+
+    fn is_intel_mac(&self) -> bool {
+        self.os == "macos" && self.arch == "x86_64"
     }
 }
 
@@ -1201,6 +1208,16 @@ fn find_ready_apollo(
             None => {}
         }
     }
+    if remote_apollo.platform.is_intel_mac() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "{} is an Intel Mac. {}",
+                ssh.target(),
+                crate::brand::LAST_FOR_INTEL_MACS
+            ),
+        ));
+    }
     missing.core = !remote_core_found(ssh, &remote_apollo.platform)?;
     Ok(Err(missing))
 }
@@ -1293,14 +1310,15 @@ fn detect_remote_platform(ssh: &RemoteSsh) -> io::Result<DetectedRemotePlatform>
         }
     }
 
-    let output = ssh.sh_output("uname -s\nuname -m\n")?;
+    let output = ssh.sh_output("uname -s\nuname -m\nuname -v\n")?;
     let mut windows_uname_hint = false;
     let posix_error = if output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let mut lines = stdout.lines();
         let os = lines.next().unwrap_or_default();
         let arch = lines.next().unwrap_or_default();
-        if let Some(platform) = RemotePlatform::from_uname(os, arch) {
+        let kernel = lines.next().unwrap_or_default();
+        if let Some(platform) = RemotePlatform::from_uname(os, arch, kernel) {
             return Ok(DetectedRemotePlatform {
                 platform,
                 setup_note: None,
@@ -4042,12 +4060,25 @@ function Get-Process {
         let platform = String::from_utf8(platform).unwrap();
         let mut lines = platform.lines();
         assert_eq!(
-            RemotePlatform::from_uname(lines.next().unwrap(), lines.next().unwrap()),
+            RemotePlatform::from_uname(lines.next().unwrap(), lines.next().unwrap(), ""),
             Some(RemotePlatform {
                 os: "linux",
                 arch: "x86_64"
             })
         );
+    }
+
+    #[test]
+    fn a_translated_shell_does_not_make_apple_silicon_an_intel_mac() {
+        for (os, arch, kernel, intel) in [
+            ("Darwin", "x86_64", "Darwin Kernel Version 24.6.0; root:xnu-11417/RELEASE_X86_64", true),
+            ("Darwin", "x86_64", "Darwin Kernel Version 27.2.0; root:xnu-13432/RELEASE_ARM64_T6030", false),
+            ("Darwin", "arm64", "Darwin Kernel Version 27.2.0; root:xnu-13432/RELEASE_ARM64_T6030", false),
+            ("Linux", "x86_64", "#1 SMP", false),
+        ] {
+            let platform = RemotePlatform::from_uname(os, arch, kernel).unwrap();
+            assert_eq!(platform.is_intel_mac(), intel, "{os} {arch} {kernel}");
+        }
     }
 
     #[cfg(unix)]
