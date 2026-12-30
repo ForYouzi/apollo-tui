@@ -34,7 +34,6 @@ pub(crate) struct Status {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Record {
-    pub created_ms: u64,
     pub pid: Option<u32>,
     pub front: Option<Front>,
     pub status: Option<Status>,
@@ -83,7 +82,6 @@ fn state(word: &str) -> Option<AgentState> {
 impl Record {
     pub(crate) fn read(value: &Value) -> Self {
         let mut record = Self {
-            created_ms: value["created_ms"].as_u64().unwrap_or(0),
             pid: number(&value["pid"]),
             front: front(&value["foreground"]),
             suspended: value["suspended"] == true,
