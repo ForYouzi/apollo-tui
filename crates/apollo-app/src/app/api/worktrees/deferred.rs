@@ -636,6 +636,11 @@ impl App {
                 }
                 (ws_idx, false)
             } else {
+                let membership = super::worktree_membership(&source, path.to_path_buf(), true);
+                crate::engine::comes(|coming| {
+                    coming.name.clone_from(&api.label);
+                    coming.worktree = Some((&membership).into());
+                });
                 match self.create_workspace_with_options(path.to_path_buf(), api.focus) {
                     Ok(ws_idx) => (ws_idx, true),
                     Err(err) => {

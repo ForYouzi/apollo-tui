@@ -104,7 +104,7 @@ fn normalize_utf8_bom(content: &str) -> String {
     }
 
     let mut normalized = content.to_owned();
-    while let Err(error) = normalized.parse::<toml::Value>() {
+    while let Err(error) = normalized.parse::<toml::Table>() {
         let Some(span) = error.span() else {
             break;
         };
@@ -253,7 +253,7 @@ fn log_mistakes(content: &str, diagnostics: &[String]) {
 
 /// Stock apollo's one-pass startup parse (upstream `Config::load`, unchanged).
 fn load_from_str(content: &str) -> LoadedConfig {
-    match deserialize_with_ignored::<Config, _>(toml::Deserializer::new(content)) {
+    match toml_with_ignored::<Config>(content) {
         Ok((config, ignored_keys)) => {
             let (unknown_sections, mut diagnostics) = unknown_top_level_sections_from_str(content);
             diagnostics.extend(unknown_config_key_diagnostics(
@@ -393,15 +393,9 @@ fn load_live_config_with_content() -> (Result<LoadedConfig, Vec<String>>, Option
 }
 
 fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>> {
-    let value = content
-        .parse::<toml::Value>()
+    let table = &content
+        .parse::<toml::Table>()
         .map_err(|err| vec![format!("config parse error: {err}; keeping current config")])?;
-    let table = value.as_table().ok_or_else(|| {
-        vec![
-            "config parse error: top-level config must be a table; keeping current config"
-                .to_string(),
-        ]
-    })?;
 
     let mut config = Config::default();
     let mut diagnostics = unknown_top_level_section_diagnostics(table);
@@ -522,16 +516,13 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
 }
 
 fn unknown_top_level_sections_from_str(content: &str) -> (Vec<String>, Vec<String>) {
-    let Ok(value) = content.parse::<toml::Value>() else {
-        return (Vec::new(), Vec::new());
-    };
-    let Some(table) = value.as_table() else {
+    let Ok(table) = content.parse::<toml::Table>() else {
         return (Vec::new(), Vec::new());
     };
 
     let mut keys = Vec::new();
     let mut diagnostics = Vec::new();
-    for (key, value) in table {
+    for (key, value) in &table {
         if let Some(diagnostic) = unknown_top_level_section_diagnostic(key, value) {
             keys.push(key.clone());
             diagnostics.push(diagnostic);
@@ -675,6 +666,12 @@ fn suggest_toast_tables(diagnostics: &mut [String], config: &toml::Table) {
             }
         }
     }
+}
+
+fn toml_with_ignored<'de, T: serde::Deserialize<'de>>(
+    content: &'de str,
+) -> Result<(T, Vec<Vec<ConfigKeyPathSegment>>), toml::de::Error> {
+    deserialize_with_ignored(toml::Deserializer::parse(content)?)
 }
 
 fn deserialize_with_ignored<'de, T, D>(
@@ -996,7 +993,7 @@ fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str
             return;
         }
     };
-    match deserialize_with_ignored::<ApolloRoot, _>(toml::Deserializer::new(content)) {
+    match toml_with_ignored::<ApolloRoot>(content) {
         Ok((mut root, ignored_keys)) => {
             if inherit_stock_right {
                 root.apollo.ui.tab_bar_right = None;
@@ -1594,27 +1591,27 @@ mouse_capture = false
             normalized,
             "onboarding = false\n[terminal]\ndefault_shell = \"pwsh.exe\"\n"
         );
-        assert!(normalized.parse::<toml::Value>().is_ok());
+        assert!(normalized.parse::<toml::Table>().is_ok());
     }
 
     #[test]
     fn normalize_utf8_bom_preserves_boms_in_multiline_basic_strings() {
         let content = "[theme]\nname = \"\"\"\nfirst\n\u{feff}second\n\"\"\"\n";
-        assert!(content.parse::<toml::Value>().is_ok());
+        assert!(content.parse::<toml::Table>().is_ok());
         assert_eq!(normalize_utf8_bom(content), content);
     }
 
     #[test]
     fn normalize_utf8_bom_preserves_boms_in_multiline_literal_strings() {
         let content = "[theme]\nname = '''\nfirst\n\u{feff}second\n'''\n";
-        assert!(content.parse::<toml::Value>().is_ok());
+        assert!(content.parse::<toml::Table>().is_ok());
         assert_eq!(normalize_utf8_bom(content), content);
     }
 
     #[test]
     fn normalize_utf8_bom_preserves_string_boms_despite_other_errors() {
         let content = "[theme]\nname = \"\"\"\nfirst\n\u{feff}second\n\"\"\"\nbroken = \n";
-        assert!(content.parse::<toml::Value>().is_err());
+        assert!(content.parse::<toml::Table>().is_err());
         assert_eq!(normalize_utf8_bom(content), content);
     }
 

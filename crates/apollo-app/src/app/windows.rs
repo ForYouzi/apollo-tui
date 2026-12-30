@@ -88,6 +88,8 @@ pub(super) struct Windows {
     waiting: Vec<Waiting>,
     /// The other open windows, by their documents.
     others: std::collections::HashMap<String, OpenWindow>,
+    /// Whether this process hears of every change of those.
+    follows: bool,
     next_id: u64,
     later: Later,
 }
@@ -290,8 +292,23 @@ impl App {
             .max_by_key(|(_, window)| (window.shows(terminal), window.used_ms))
     }
 
-    /// The windows that are open now, by the name of their document.
+    /// The windows that are open now, by the name of their document. A window hears of the others,
+    /// so it asks nobody.
     fn open_windows(&self) -> Vec<(String, OpenWindow)> {
+        let known = self.windows_seen().filter(|windows| windows.follows);
+        let Some(windows) = known else {
+            return self.ask_for_windows();
+        };
+        let own = self.window_document().map(|name| (name, &windows.told));
+        let others = windows.others.iter().map(|(name, window)| (name.clone(), window));
+        own.into_iter()
+            .chain(others)
+            .filter(|(_, window)| window.is_open())
+            .map(|(name, window)| (name, window.clone()))
+            .collect()
+    }
+
+    fn ask_for_windows(&self) -> Vec<(String, OpenWindow)> {
         let Some(core) = self.core() else {
             return Vec::new();
         };
@@ -318,8 +335,9 @@ impl App {
     /// Looks for the other open windows.
     pub(super) fn find_other_windows(&mut self) {
         let own = self.window_document();
-        let others = self.open_windows();
+        let others = self.ask_for_windows();
         if let Some(windows) = self.windows() {
+            windows.follows = crate::engine::has_window();
             windows.others = others
                 .into_iter()
                 .filter(|(name, _)| Some(name) != own.as_ref())
@@ -593,7 +611,7 @@ impl App {
             let (layout, _) = shared.layout();
             let in_layout = layout
                 .panes()
-                .any(|(_, _, _, pane)| pane.terminal == id.as_str());
+                .any(|(_, _, _, pane)| pane.has(id.as_str()));
             in_layout
                 || layout
                     .detached

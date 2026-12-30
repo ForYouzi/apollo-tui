@@ -14,7 +14,7 @@ mod typed;
 
 use std::sync::{Arc, OnceLock};
 
-pub(crate) use connection::{Core, CoreError, Stream, Viewer, GENERATION};
+pub(crate) use connection::{Asked, Core, CoreError, Stream, Viewer, GENERATION};
 pub(crate) use find::{
     find, program_in_use, start, PROGRAM_VARIABLE, SESSION_VARIABLE,
     SOCKET_VARIABLE,
