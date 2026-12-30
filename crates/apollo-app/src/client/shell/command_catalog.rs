@@ -436,6 +436,7 @@ impl ClientShellState {
             none.then_some("no saved machine")
         });
         rows.extend([remote.clone(), rename]);
+        rows.extend(self.unbound_lines(s));
         if palette.query.is_empty() {
             for row in &mut rows {
                 if row.stamp.is_some() {
@@ -450,12 +451,7 @@ impl ClientShellState {
         }
         let query = palette.query.to_lowercase();
         rows.retain(|r| {
-            // Other words for the same thing.
-            let also = match r.id {
-                "connect_to_remote" => "add machine ssh host server go to sign in reconnect edit turn on off disable enable remove",
-                "rename_machine" => "remote server host edit name",
-                _ => "",
-            };
+            let also = super::lines::other_words(r.id);
             let fields = format!("{} {} {} {also}", r.group, r.label, r.keys).to_lowercase();
             // Every row names a mode, so the shown keys count only when asked for.
             let named = |mode: &str| query.contains(&mode.to_lowercase());

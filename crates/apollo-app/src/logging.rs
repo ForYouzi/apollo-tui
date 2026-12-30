@@ -551,12 +551,13 @@ mod tests {
     }
 
     /// Talk to the person who runs a command, before or after a window.
-    const TALKERS: [&str; 11] = [
+    const TALKERS: [&str; 12] = [
         "main.rs",
         "cli.rs",
         "cli/",
         "client/mod.rs",
         "client/terminal_sessions.rs",
+        "core/machines.rs",
         "import.rs",
         "integration/registry.rs",
         "remote.rs",

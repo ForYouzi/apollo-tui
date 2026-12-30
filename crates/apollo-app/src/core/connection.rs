@@ -16,7 +16,7 @@ use super::typed::{Program, Typing};
 /// The protocol generation of core that Apollo speaks.
 pub(crate) const GENERATION: u32 = 1;
 /// What Apollo calls. A core without one of them is too old.
-const METHODS: [&str; 39] = [
+const METHODS: [&str; 40] = [
     "doc.get",
     "doc.list",
     "doc.set",
@@ -38,6 +38,7 @@ const METHODS: [&str; 39] = [
     "terminal.attach",
     "terminal.clear",
     "terminal.get",
+    "terminal.interrupt",
     "terminal.keep",
     "terminal.kill",
     "terminal.label",

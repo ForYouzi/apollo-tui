@@ -1,0 +1,93 @@
+//! Lines of the command palette that no key has, in a real window on a real core.
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+
+use serde_json::Value;
+
+#[path = "support/world.rs"]
+mod world;
+
+use world::{wait_until, Window, World};
+
+/// Works until something is typed, and notes what that was.
+const AGENT: &str = r#"#!/bin/sh
+stty raw -echo
+printf '\033]7501;state=working:app=claude-code\007'
+exec cat > "$HOME/typed"
+"#;
+
+/// Finds a line and takes it.
+fn choose(window: &Window, search: &str, line: &str) {
+    window.types("\x11p");
+    window.wait_for("Command palette");
+    window.types(search);
+    window.wait_for(line);
+    window.types("\r");
+    window.wait_without("Command palette");
+}
+
+fn agents(world: &World, list: &str) -> Vec<Value> {
+    let mut agents = world.result(&["agent", "list"]);
+    serde_json::from_value(agents[list].take()).unwrap_or_default()
+}
+
+fn count(world: &World, what: &str) -> usize {
+    let list = world.result(&[what, "list"]);
+    list[format!("{what}s")].as_array().unwrap().len()
+}
+
+#[test]
+fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
+    let Some(world) = World::new("palette") else {
+        return;
+    };
+    let bin = world.root.join("h/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("claude"), AGENT).unwrap();
+    let runs = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(bin.join("claude"), runs).unwrap();
+    let mut window = Window::open_known(&world);
+
+    choose(&window, "split vertical", "split vertical");
+    wait_until("a second pane", || count(&world, "pane") == 2);
+    choose(&window, "start agent claude", "Start agent · claude");
+    let works = || {
+        let agents = agents(&world, "agents");
+        agents.len() == 1 && agents[0]["agent_status"] == "working"
+    };
+    wait_until("the agent works", works);
+    assert_eq!(agents(&world, "agents")[0]["name"], "claude");
+
+    choose(&window, "interrupt agent", "Interrupt agent");
+    let typed = world.root.join("h/typed");
+    wait_until("the key of the agent", || {
+        std::fs::read(&typed).is_ok_and(|bytes| bytes == b"\x1b")
+    });
+
+    choose(&window, "agent to background", "Send agent to background");
+    wait_until("it is in the background", || {
+        agents(&world, "agents").is_empty() && agents(&world, "detached_agents").len() == 1
+    });
+    assert_eq!(count(&world, "pane"), 1);
+    choose(&window, "bring back", "Bring back agent · claude");
+    wait_until("it is back", || agents(&world, "agents").len() == 1);
+    assert!(agents(&world, "detached_agents").is_empty());
+
+    // It came back in front, so the next lines are about its pane.
+    let tabs = count(&world, "tab");
+    choose(&window, "split vertical", "split vertical");
+    wait_until("a pane beside it", || count(&world, "pane") == 3);
+    choose(&window, "pane to new tab", "Move pane to new tab");
+    wait_until("one more tab", || count(&world, "tab") == tabs + 1);
+    choose(
+        &window,
+        "pane to new workspace",
+        "Move pane to new workspace",
+    );
+    wait_until("one more workspace", || count(&world, "workspace") == 2);
+    assert_eq!(count(&world, "pane"), 3, "none was closed");
+
+    window = window.hang_up();
+    window.end();
+}

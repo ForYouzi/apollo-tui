@@ -1,0 +1,426 @@
+//! Palette rows for what otherwise only a menu, a click or a command does. None has a key.
+use super::*;
+use crate::api::schema::{
+    AgentReattachParams, AgentStartParams, AgentStatus, AgentTarget, PaneInputSetParams,
+    PaneMoveDestination, PaneMoveParams, PaneRenameParams, PaneRightClickTarget, PaneSwapParams,
+    SplitDirection,
+};
+
+/// Other words for a row, which the search finds too.
+pub(super) fn other_words(id: &str) -> &'static str {
+    match id {
+        "connect_to_remote" => {
+            "add machine ssh host server go to sign in reconnect edit turn on off disable enable remove"
+        }
+        "rename_machine" => "remote server host edit name",
+        "last_pane" => "pane before",
+        "clear_pane" => "empty terminal",
+        "edit_scrollback" => "history editor",
+        "copy_mode" => "select text",
+        "open_notification_target" => "alert message",
+        "newest_alert" => "notification message waiting blocked finished",
+        "focus_agent" => "switch to agent",
+        "interrupt_agent" => "stop cancel esc",
+        "agent_to_background" => "detach keep hide",
+        "agent_from_background" => "reattach attach get back",
+        "stop_background_agent" => "end kill detached",
+        "close_tab_keep_agents" => "background detach",
+        "start_agent" => "new run",
+        "swap_pane" => "exchange",
+        "zoom" => "full size maximize",
+        "worktree_group" => "fold unfold",
+        _ => "",
+    }
+}
+
+/// What tells two rows with the same id apart.
+pub(super) fn target_of(method: &Method) -> Option<&str> {
+    match method {
+        Method::AgentStart(params) => Some(&params.kind),
+        Method::AgentReattach(params) => Some(&params.target),
+        Method::AgentStop(target) => Some(&target.target),
+        Method::PaneSwap(params) => params.target_pane_id.as_deref(),
+        Method::PaneMove(params) => match &params.destination {
+            PaneMoveDestination::Tab { tab_id, .. } => Some(tab_id),
+            PaneMoveDestination::NewTab { workspace_id, .. } => workspace_id.as_deref(),
+            PaneMoveDestination::NewWorkspace { .. } => None,
+        },
+        _ => None,
+    }
+}
+
+/// `claude`, or `claude-2` when somebody has that name already.
+fn free_name(kind: &str, taken: &HashSet<&str>) -> String {
+    let mut name = kind.to_owned();
+    let mut number = 2;
+    while taken.contains(name.as_str()) {
+        name = format!("{kind}-{number}");
+        number += 1;
+    }
+    name
+}
+
+impl ClientShellState {
+    /// A row that sends `method`, or says why there is none.
+    fn line(
+        &self,
+        id: &'static str,
+        group: &'static str,
+        label: impl Into<String>,
+        method: Result<Method, &'static str>,
+    ) -> PaletteRow {
+        let mut row = self.catalog_row(id, group, label.into(), String::new(), PaletteAction::Send);
+        match method {
+            Ok(method) => {
+                row.disabled = (!self.supports_endpoint_method(&method))
+                    .then_some("not supported by endpoint");
+                row.projected = Some(Box::new(method));
+            }
+            Err(why) => row.disabled = Some(why),
+        }
+        row
+    }
+
+    pub(super) fn unbound_lines(&self, s: &ClientShellSnapshot) -> Vec<PaletteRow> {
+        let mut rows = self.agent_lines(s);
+        rows.extend(self.pane_lines(s));
+        rows.push(self.worktree_group_line(s));
+        rows
+    }
+
+    fn agent_lines(&self, s: &ClientShellSnapshot) -> Vec<PaletteRow> {
+        const GROUP: &str = "Agents";
+        let pane = s.focused_pane_id.as_deref();
+        let agent = s
+            .agents
+            .iter()
+            .find(|agent| Some(agent.pane_id.as_str()) == pane);
+        let focused = || -> Result<AgentTarget, &'static str> {
+            let agent = agent.ok_or("no agent in focused pane")?;
+            Ok(AgentTarget {
+                target: agent.pane_id.clone(),
+            })
+        };
+        let mut rows = vec![
+            self.newest_alert_line(pane),
+            self.line(
+                "interrupt_agent",
+                GROUP,
+                "Interrupt agent",
+                focused().map(Method::AgentInterrupt),
+            ),
+            self.line(
+                "agent_to_background",
+                GROUP,
+                "Send agent to background",
+                focused().map(Method::AgentDetach),
+            ),
+        ];
+
+        let detached = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .and_then(|endpoint| endpoint.facts.as_deref())
+            .map_or(&[][..], |facts| &facts.detached_agents);
+        for (id, label) in [
+            ("agent_from_background", "Bring back agent"),
+            ("stop_background_agent", "Stop background agent"),
+        ] {
+            if detached.is_empty() {
+                rows.push(self.line(id, GROUP, label, Err("no agent in background")));
+            }
+            for agent in detached {
+                let name = agent
+                    .name
+                    .as_deref()
+                    .or(agent.display_agent.as_deref())
+                    .or(agent.agent.as_deref())
+                    .unwrap_or(&agent.terminal_id);
+                let target = agent.terminal_id.clone();
+                let method = if id == "stop_background_agent" {
+                    Method::AgentStop(AgentTarget { target })
+                } else {
+                    self.reattach_method(target)
+                };
+                let mut row = self.line(id, GROUP, format!("{label} · {name}"), Ok(method));
+                // It works on that agent, whatever is focused.
+                (row.tab, row.pane) = (None, None);
+                rows.push(row);
+            }
+        }
+
+        let taken: HashSet<&str> = s
+            .agents
+            .iter()
+            .filter_map(|agent| agent.name.as_deref())
+            .chain(detached.iter().filter_map(|agent| agent.name.as_deref()))
+            .collect();
+        for kind in crate::detect::Agent::ALL.map(crate::detect::agent_label) {
+            let method = match (pane, agent) {
+                (None, _) => Err("no focused pane"),
+                (_, Some(_)) => Err("focused pane has an agent"),
+                (Some(pane), None) => Ok(Method::AgentStart(AgentStartParams {
+                    name: free_name(kind, &taken),
+                    kind: kind.to_owned(),
+                    pane_id: pane.to_owned(),
+                    args: Vec::new(),
+                    timeout_ms: None,
+                })),
+            };
+            rows.push(self.line(
+                "start_agent",
+                GROUP,
+                format!("Start agent · {kind}"),
+                method,
+            ));
+        }
+        rows
+    }
+
+    /// The agent that needs a person, or finished unseen, last.
+    fn newest_alert_line(&self, focused: Option<&str>) -> PaletteRow {
+        let newest = aggregate_navigation::aggregate_agent_rows(
+            &self.endpoints,
+            &self.active_endpoint_id,
+            self.config.agent_panel_sort,
+        )
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                row.agent.agent_status,
+                AgentStatus::Blocked | AgentStatus::Done
+            ) && !row.endpoint.stale()
+                && !(row.endpoint.endpoint_id == &self.active_endpoint_id
+                    && Some(row.agent.pane_id.as_str()) == focused)
+        })
+        .max_by_key(|row| row.recency);
+        let mut row = self.line(
+            "newest_alert",
+            "Agents",
+            "Go to newest alert",
+            Err("no other agent waits for you"),
+        );
+        if let Some(newest) = newest {
+            let target = ClientEndpointFocusTarget::Pane(newest.agent.pane_id.clone());
+            row.endpoint = newest.endpoint.endpoint_id.clone();
+            row.stamp = self.palette_stamp(&row.endpoint);
+            let current = row.stamp.as_ref().is_some_and(|stamp| {
+                self.navigator_activation_current(&row.endpoint, Some(&target), stamp)
+            });
+            row.disabled = (!current).then_some("target unavailable");
+            row.action = PaletteAction::Focus(target);
+        }
+        row
+    }
+
+    fn pane_lines(&self, s: &ClientShellSnapshot) -> Vec<PaletteRow> {
+        const GROUP: &str = "Panes";
+        const NONE: &str = "no focused pane";
+        let pane = s.focused_pane_id.as_deref().and_then(|id| {
+            let mut panes = s.panes.iter();
+            panes.find(|pane| pane.pane_id == id)
+        });
+        let of_pane = |make: &dyn Fn(String) -> Method| {
+            pane.map(|pane| make(pane.pane_id.clone())).ok_or(NONE)
+        };
+        let to = |destination: PaneMoveDestination| {
+            of_pane(&|pane_id| {
+                Method::PaneMove(PaneMoveParams {
+                    pane_id,
+                    destination: destination.clone(),
+                    focus: true,
+                })
+            })
+        };
+        let alone = |same: &dyn Fn(&crate::protocol::ClientShellPane) -> bool| {
+            s.panes.iter().filter(|pane| same(pane)).count() == 1
+        };
+        let only_in_tab = pane.is_some_and(|pane| alone(&|other| other.tab_id == pane.tab_id));
+        let only_in_workspace =
+            pane.is_some_and(|pane| alone(&|other| other.workspace_id == pane.workspace_id));
+
+        let mut rows = Vec::new();
+        let tabs = s.tabs.iter().filter(|tab| {
+            pane.is_some_and(|pane| {
+                tab.workspace_id == pane.workspace_id && tab.tab_id != pane.tab_id
+            })
+        });
+        for tab in tabs {
+            let destination = PaneMoveDestination::Tab {
+                tab_id: tab.tab_id.clone(),
+                target_pane_id: None,
+                split: SplitDirection::Right,
+                ratio: None,
+            };
+            let label = format!("Move pane to tab · {}", tab.label);
+            rows.push(self.line("move_pane_to_tab", GROUP, label, to(destination)));
+        }
+        let new_tab = to(PaneMoveDestination::NewTab {
+            workspace_id: None,
+            label: None,
+        });
+        rows.push(self.line(
+            "move_pane_to_new_tab",
+            GROUP,
+            "Move pane to new tab",
+            new_tab.and_then(|method| (!only_in_tab).then_some(method).ok_or("only pane in tab")),
+        ));
+        let workspaces = s.workspaces.iter().filter(|workspace| {
+            pane.is_some_and(|pane| workspace.workspace_id != pane.workspace_id)
+        });
+        for workspace in workspaces {
+            let destination = PaneMoveDestination::NewTab {
+                workspace_id: Some(workspace.workspace_id.clone()),
+                label: None,
+            };
+            let label = format!("Move pane to workspace · {}", workspace.label);
+            rows.push(self.line("move_pane_to_workspace", GROUP, label, to(destination)));
+        }
+        let new_workspace = to(PaneMoveDestination::NewWorkspace {
+            label: None,
+            tab_label: None,
+        });
+        rows.push(self.line(
+            "move_pane_to_new_workspace",
+            GROUP,
+            "Move pane to new workspace",
+            new_workspace.and_then(|method| {
+                (!only_in_workspace)
+                    .then_some(method)
+                    .ok_or("only pane in workspace")
+            }),
+        ));
+
+        if only_in_tab || pane.is_none() {
+            rows.push(self.line("swap_pane", GROUP, "Swap pane", Err("no other pane in tab")));
+        }
+        let others = s.panes.iter().filter(|other| {
+            pane.is_some_and(|pane| other.tab_id == pane.tab_id && other.pane_id != pane.pane_id)
+        });
+        for other in others {
+            let agent = s.agents.iter().find(|agent| agent.pane_id == other.pane_id);
+            let name = other
+                .label
+                .as_deref()
+                .or_else(|| agent.and_then(|agent| agent.name.as_deref()))
+                .unwrap_or(&other.pane_id);
+            let method = of_pane(&|pane_id| {
+                Method::PaneSwap(PaneSwapParams {
+                    pane_id: None,
+                    direction: None,
+                    source_pane_id: Some(pane_id),
+                    target_pane_id: Some(other.pane_id.clone()),
+                })
+            });
+            rows.push(self.line(
+                "swap_pane",
+                GROUP,
+                format!("Swap pane with · {name}"),
+                method,
+            ));
+        }
+
+        let named = pane.is_some_and(|pane| pane.label.is_some());
+        let unnamed = of_pane(&|pane_id| {
+            Method::PaneRename(PaneRenameParams {
+                pane_id,
+                label: None,
+            })
+        });
+        rows.push(self.line(
+            "clear_pane_name",
+            GROUP,
+            "Clear pane name",
+            unnamed.and_then(|method| named.then_some(method).ok_or("pane has no name")),
+        ));
+        let passes = pane.is_some_and(|pane| pane.right_click_passthrough);
+        rows.push(self.line(
+            "pane_right_clicks",
+            GROUP,
+            if passes {
+                "Use Apollo right-click menu"
+            } else {
+                "Send right-clicks to pane"
+            },
+            of_pane(&|pane_id| {
+                Method::PaneInputSet(PaneInputSetParams {
+                    pane_id,
+                    right_click: if passes {
+                        PaneRightClickTarget::Apollo
+                    } else {
+                        PaneRightClickTarget::Pane
+                    },
+                })
+            }),
+        ));
+        rows
+    }
+
+    fn worktree_group_line(&self, s: &ClientShellSnapshot) -> PaletteRow {
+        let mut row = self.line(
+            "worktree_group",
+            "Workspaces",
+            "Collapse worktrees",
+            Err("workspace has no worktrees"),
+        );
+        let group = row
+            .workspace
+            .as_ref()
+            .and_then(|target| {
+                let mut workspaces = s.workspaces.iter();
+                workspaces.find(|workspace| workspace.workspace_id == target.workspace_id)
+            })
+            .and_then(|workspace| self.worktree_group(s, workspace));
+        if let Some((key, collapsed)) = group {
+            if collapsed {
+                row.label = "Expand worktrees".into();
+            }
+            row.disabled = None;
+            row.action = PaletteAction::FoldWorktrees {
+                key,
+                fold: !collapsed,
+            };
+        }
+        row
+    }
+
+    /// The group of a workspace that has worktrees below it, and whether they are folded away.
+    pub(in crate::client::shell) fn worktree_group(
+        &self,
+        s: &ClientShellSnapshot,
+        workspace: &crate::protocol::ClientShellWorkspace,
+    ) -> Option<(String, bool)> {
+        let parent = workspace.worktree.as_ref()?;
+        let has_children = !parent.is_linked_worktree
+            && s.workspaces.iter().any(|other| {
+                other
+                    .worktree
+                    .as_ref()
+                    .is_some_and(|other| other.key == parent.key && other.is_linked_worktree)
+            });
+        has_children.then(|| {
+            let collapsed = self.group_is_collapsed(&self.active_endpoint_id, &parent.key);
+            (parent.key.clone(), collapsed)
+        })
+    }
+
+    /// Brings an agent from the background into the workspace that this window shows alone, or
+    /// back to its own.
+    pub(in crate::client::shell) fn reattach_method(&self, target: String) -> Method {
+        let workspace_id = self
+            .tree
+            .pin
+            .as_ref()
+            .filter(|pin| pin.endpoint_id == self.active_endpoint_id)
+            .map(|pin| pin.workspace_id.clone());
+        Method::AgentReattach(AgentReattachParams {
+            target,
+            workspace_id,
+            tab_id: None,
+            tab_label: None,
+            split: None,
+            focus: true,
+        })
+    }
+}

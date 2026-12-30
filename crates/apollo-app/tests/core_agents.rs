@@ -509,6 +509,62 @@ fn an_agent_in_the_background_goes_on_and_comes_back() {
 }
 
 #[test]
+fn an_agent_is_interrupted_with_the_key_it_knows() {
+    let Some(world) = world("stop") else { return };
+    let (reports, _) = pane(&world);
+    let (silent, _) = pane(&world);
+    run(&world, &reports, "claude bytes");
+    program(
+        &world,
+        "pi",
+        "#!/bin/sh\ntrap 'echo ctrl+c >> \"$HOME/pi\"' INT\nwhile :; do sleep 0.1; done\n",
+    );
+    run(&world, &silent, "pi");
+    world.json(&["agent", "rename", &reports, "worker"]);
+
+    works(&world, &["agent", "interrupt", "worker"]);
+    works(&world, &["agent", "interrupt", &silent]);
+    let has = |file: &str, text: &str| {
+        let file = world.root.join("h").join(file);
+        std::fs::read_to_string(file).is_ok_and(|typed| typed.starts_with(text))
+    };
+    wait_until("an agent that reports gets Esc", || has("bytes", "\u{1b}"));
+    wait_until("another one gets Ctrl+C", || has("pi", "ctrl+c"));
+
+    let nobody = pane(&world).0;
+    assert_eq!(
+        refused(&world, &["agent", "interrupt", &nobody]),
+        "agent_not_found"
+    );
+}
+
+#[test]
+fn a_pin_of_another_app_stays_with_its_agent() {
+    let Some(world) = world("pin") else { return };
+    let (pane, terminal) = pane(&world);
+    run(&world, &pane, "claude");
+    let label = json!({"terminal": terminal, "labels": {"apollo.pinned": "1"}});
+    world.call("terminal.label", label);
+    let pinned = |world: &World| {
+        let agents = world.call("terminal.list", json!({"all": true}));
+        let agents = agents["terminals"].as_array().unwrap().iter();
+        agents
+            .filter(|one| one["labels"]["apollo.pinned"] == "1")
+            .count()
+    };
+
+    world.json(&["agent", "rename", &pane, "worker"]);
+    assert_eq!(pinned(&world), 1);
+    world.json(&["agent", "detach", "worker"]);
+    world.json(&["agent", "reattach", "worker"]);
+    assert_eq!(pinned(&world), 1);
+    world.json(&["agent", "rename", "worker", "--clear"]);
+    works(&world, &["server", "stop"]);
+    world.json(&["workspace", "list"]);
+    assert_eq!(pinned(&world), 1, "a stop and a start");
+}
+
+#[test]
 fn an_identity_ends_with_the_process_of_the_agent() {
     let Some(world) = world("ident") else { return };
     let (pane, _) = pane(&world);

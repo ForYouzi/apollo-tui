@@ -20,6 +20,7 @@ fn params(args: &[&str]) -> serde_json::Value {
         Operation::Wait(params) => Method::AgentWait(params),
         Operation::Prompt(params) => Method::AgentPrompt(params),
         Operation::Start(params) => Method::AgentStart(params),
+        Operation::Interrupt(params) => Method::AgentInterrupt(params),
         Operation::Detach(params) => Method::AgentDetach(params),
         Operation::Reattach(params) => Method::AgentReattach(params),
         Operation::Stop(params) => Method::AgentStop(params),
@@ -274,6 +275,10 @@ fn agent_projection_clap_relations_and_help_before_transport() {
 
 #[test]
 fn agent_detach_reattach_and_stop_projections() {
+    assert_eq!(
+        params(&["interrupt", "worker-1"]),
+        serde_json::json!({"target":"worker-1"})
+    );
     assert_eq!(
         params(&["detach", "worker-1"]),
         serde_json::json!({"target":"worker-1"})

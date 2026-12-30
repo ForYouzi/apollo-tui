@@ -544,6 +544,24 @@ impl App {
         encode_success(id, ResponseResult::Ok {})
     }
 
+    /// Tells an agent to stop its work. Core knows the key for it, and types it only when nothing
+    /// else is being typed.
+    pub(super) fn handle_agent_interrupt(&mut self, id: String, target: AgentTarget) -> String {
+        let terminal = match self.resolve_agent_target(&target.target) {
+            Ok(resolved) => resolved.terminal_id,
+            Err(err) => return encode_error_body(id, self.agent_target_error_body(err)),
+        };
+        let Some(core) = self.core() else {
+            return encode_error(id, "agent_interrupt_failed", "the agent does not run on core");
+        };
+        // Whether it stopped shows in its status.
+        let params = serde_json::json!({"terminal": terminal.as_str(), "timeout": 0});
+        match core.call("terminal.interrupt", params) {
+            Ok(_) => encode_success(id, ResponseResult::Ok {}),
+            Err(error) => encode_error(id, "agent_interrupt_failed", error.to_string()),
+        }
+    }
+
     pub(super) fn handle_agent_detach(&mut self, id: String, target: AgentTarget) -> String {
         let resolved = match self.resolve_agent_target(&target.target) {
             Ok(resolved) => resolved,

@@ -46,6 +46,26 @@ If the hostname is not on the tab bar, free space there shows `Control Mode`. Wh
 
 Press `prefix+p` to search by command, group, or shortcut. Words can be in any order; case does not matter. Select with `Up` / `Down` or `Ctrl+p` / `Ctrl+n`, then press `Enter` or click the displayed row. `Esc` clears the query first and closes the palette when the query is empty. Actions use the usual prompts and confirmations. Recent commands are kept for each machine, also after you close the window.
 
+Every action has a line here, with its keys beside it. A line that can't run now says why. These have no key:
+
+| Line | What it does |
+| --- | --- |
+| `Start agent · <kind>` | Starts an agent in the focused pane, which must wait at its shell |
+| `Interrupt agent` | Tells the agent in the focused pane to stop its work |
+| `Send agent to background` | Closes the focused pane and keeps its agent running |
+| `Bring back agent · <name>` / `Stop background agent · <name>` | Shows an [agent from the background](Usage#background-agents) in a tab again, or ends it |
+| `Close tab (keep agents)` | Closes the tab; its agents go to the background |
+| `Go to newest alert` | Goes to the agent that last asked for you or finished unseen |
+| `Move pane to tab · <tab>` / `Move pane to new tab` | Moves the focused pane within its workspace |
+| `Move pane to workspace · <workspace>` / `Move pane to new workspace` | Moves the focused pane to a new tab there |
+| `Swap pane with · <pane>` | Trades places with another pane of the tab |
+| `Clear pane name` | Shows the pane without the name you gave it |
+| `Send right-clicks to pane` / `Use Apollo right-click menu` | Says who gets a right-click in the pane |
+| `Collapse worktrees` / `Expand worktrees` | Folds the worktrees below a workspace |
+| `Focus workspace` / `All workspaces` | Shows one workspace in this window, or all |
+
+The search also finds a line by other common words, such as `empty terminal` for `clear pane` or `history editor` for `edit scrollback`.
+
 Choose `Connect to remote` to [add another machine](Remote#add-a-machine), or to [go to, reconnect, edit, turn off or remove a saved one](Remote#manage-machines). Typing a machine name or an address such as `you@devbox` finds it too. Choose `Rename machine` to change only the name of another machine.
 
 With the default tab bindings, Apollo uses `prefix+Left` for the previous tab and `prefix+Right` or `prefix+n` for the next. Explicit remaps, disabled tab bindings, and occupied arrow shortcuts take precedence. Set `command_palette_key` in `[apollo.ui]` to move or disable the palette.
