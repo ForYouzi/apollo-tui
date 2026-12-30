@@ -384,12 +384,12 @@ pub(crate) fn move_to(
     let new = match add(&format!("{name:.28}-new"), session) {
         Ok(new) => {
             // Another machine can have the name, so the old one stays until the new one has it.
-            if name != old.name {
-                rename(core, &new.name, name).inspect_err(|_| forget(core, &new))?;
-            }
-            remove(core, &old.name).inspect_err(|_| forget(core, &new))?;
             if name == old.name {
+                remove(core, &old.name).inspect_err(|_| forget(core, &new.name))?;
                 rename(core, &new.name, name)?;
+            } else {
+                rename(core, &new.name, name).inspect_err(|_| forget(core, &new.name))?;
+                remove(core, &old.name).inspect_err(|_| forget(core, name))?;
             }
             new
         }
@@ -413,8 +413,8 @@ pub(crate) fn move_to(
 }
 
 /// Takes a machine away that nobody wanted in the end.
-pub(crate) fn forget(core: &Core, machine: &Machine) {
-    if let Err(error) = remove(core, &machine.id) {
+pub(crate) fn forget(core: &Core, name: &str) {
+    if let Err(error) = remove(core, name) {
         tracing::error!(
             "a machine stays in the list that nobody saved: {}",
             crate::logging::known(&error)

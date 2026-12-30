@@ -246,7 +246,7 @@ impl Setup {
         self.emit(&SetupStep::Ready)
             .and_then(|()| self.wait_for(|input| matches!(input, SetupInput::Save)))
             .inspect_err(|_| match machines::home() {
-                Ok(core) => machines::forget(&core, &machine),
+                Ok(core) => machines::forget(&core, &machine.name),
                 Err(error) => tracing::error!(
                     "a machine stays in the list that nobody saved: {}",
                     crate::logging::known(&error)
