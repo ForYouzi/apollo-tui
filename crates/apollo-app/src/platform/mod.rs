@@ -63,18 +63,6 @@ fn monitor_host_power(
 
 pub use apollo_agents::{ForegroundJob, ForegroundProcess};
 
-/// Kernel peer credentials plus process creation time, never a PID from a message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LocalPeer {
-    pub pid: u32,
-    pub start: u64,
-}
-
-#[cfg(not(unix))]
-pub(crate) fn live_local_peer(_stream: &crate::ipc::LocalStream) -> Option<LocalPeer> {
-    None
-}
-
 #[cfg(unix)]
 pub(crate) use unix_common::{poll_fd_readable, read_fd};
 

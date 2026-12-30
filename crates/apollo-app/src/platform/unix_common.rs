@@ -292,14 +292,14 @@ fn set_sigpipe_disposition(handler: libc::sighandler_t) {
     }
 }
 
-/// Do not accept credentials cached on a closed descriptor after PID reuse.
-/// MSG_PEEK leaves the TUI reader's bytes alone and MSG_DONTWAIT doesn't change its flags.
-pub(crate) fn live_local_peer(stream: &crate::ipc::LocalStream) -> Option<super::LocalPeer> {
+/// The process at the other end, as the kernel says it. Nothing for a connection that is closed: its
+/// number can belong to another process by now.
+/// MSG_PEEK leaves the reader's bytes alone and MSG_DONTWAIT doesn't change its flags.
+pub(crate) fn live_local_peer(stream: &crate::ipc::LocalStream) -> Option<u32> {
     use std::os::fd::{AsFd as _, AsRawFd as _};
     let crate::ipc::LocalStream::UdSocket(socket) = stream;
     let fd = socket.as_fd().as_raw_fd();
     let pid = super::socket_peer_pid(fd)?;
-    let start = super::process_start_token(pid)?;
     // A disconnected Unix socket may still have unread data. In that case
     // MSG_PEEK alone can return bytes from a process that no longer exists.
     let mut status = libc::pollfd {
@@ -325,7 +325,7 @@ pub(crate) fn live_local_peer(stream: &crate::ipc::LocalStream) -> Option<super:
     };
     (read > 0
         || (read < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock))
-        .then_some(super::LocalPeer { pid, start })
+        .then_some(pid)
 }
 
 /// True when `ancestor` started `pid`, directly or through other processes.
@@ -545,7 +545,7 @@ mod tests {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[test]
-fn a_closed_tui_with_unread_data_is_not_live_peer_proof() {
+fn a_closed_connection_with_unread_data_has_no_live_peer() {
     use interprocess::local_socket::traits::Listener as _;
     use std::io::Write;
     let path = std::env::temp_dir().join(format!("arn-hup-{}", std::process::id()));
@@ -553,14 +553,7 @@ fn a_closed_tui_with_unread_data_is_not_live_peer_proof() {
     let client = crate::ipc::connect_local_stream(&path).unwrap();
     let mut server = listener.accept().unwrap();
     std::fs::remove_file(path).unwrap();
-    let peer = live_local_peer(&client).expect("fresh connected descriptor");
-    assert_eq!(
-        (peer.pid, peer.start),
-        (
-            std::process::id(),
-            super::process_start_token(std::process::id()).unwrap()
-        )
-    );
+    assert_eq!(live_local_peer(&client), Some(std::process::id()));
     server.write_all(b"undelivered frame").unwrap();
     drop(server);
     assert_eq!(

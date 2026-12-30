@@ -2,6 +2,7 @@
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -23,8 +24,18 @@ fn choose(window: &Window, search: &str, line: &str) {
     window.wait_for("Command palette");
     window.types(search);
     window.wait_for(line);
-    window.types("\r");
-    window.wait_without("Command palette");
+    // A line that changed since it was drawn is not taken, and the palette says so and stays: a
+    // status can arrive at any moment. Then a person presses Enter again.
+    let is_open = || window.screen().contains("Command palette");
+    let asked = Instant::now();
+    while is_open() {
+        assert!(asked.elapsed() < Duration::from_secs(20), "{line}:\n{}", window.screen());
+        window.types("\r");
+        let drawn = Instant::now() + Duration::from_secs(1);
+        while is_open() && Instant::now() < drawn {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 fn agents(world: &World, list: &str) -> Vec<Value> {
