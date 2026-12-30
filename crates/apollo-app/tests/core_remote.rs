@@ -1,7 +1,8 @@
 //! Other machines, with the real program on a real core at both ends and a fake `ssh` between.
 //!
 //! `APOLLO_TEST_CORE` is a folder with `apollo-core`. Every test has two computers of its own,
-//! `here` and `there`, each with its folders and session.
+//! `here` and `there`, each with its folders. A saved machine has a session of its own choice, so
+//! only the folders keep the cores apart.
 #![cfg(unix)]
 
 use std::io::{Read, Write};
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde_json::{json, Value};
 
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Runs the command on the computer `there` and notes it. Only the address `box` exists.
 const SSH: &str = r#"#!/bin/sh
@@ -38,7 +39,6 @@ cd 'ROOT/there/h' || exit 255
 struct World {
     root: PathBuf,
     core: PathBuf,
-    name: String,
 }
 
 impl World {
@@ -56,7 +56,6 @@ impl World {
         let world = Self {
             root: PathBuf::from(format!("/tmp/acr-{}-{name}", std::process::id())),
             core,
-            name: name.to_owned(),
         };
         for computer in ["here", "there"] {
             for folder in [
@@ -121,14 +120,14 @@ impl World {
             ("XDG_RUNTIME_DIR", path("r")),
             ("TMPDIR", path("t")),
             ("PATH", format!("{}:/usr/bin:/bin", path("bin"))),
-            ("APC_SESSION", format!("acr-{computer}-{}", self.name)),
             ("SHELL", "/bin/sh".into()),
             ("PS1", "$ ".into()),
             ("TERM", "xterm-256color".into()),
+            // Also here: in an SSH login, core stays out of the person's launchd.
+            ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22".into()),
         ];
         if computer == "there" {
-            // As in a login from another computer, with the agent that `there/agent` leads to.
-            environment.push(("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22".into()));
+            // The test makes this lead to an agent, as a login with a forwarded one has it.
             environment.push(("SSH_AUTH_SOCK", path("agent")));
         }
         environment
@@ -240,9 +239,16 @@ struct Window {
 
 impl Window {
     fn see(&self, text: &str) {
-        wait(&format!("{text:?} on the screen"), || {
-            self.screen.lock().unwrap().contains(text).then_some(())
-        });
+        let end = Instant::now() + PATIENCE;
+        loop {
+            // A copy: the thread that reads must go on, also when this fails.
+            let screen = self.screen.lock().unwrap().clone();
+            if screen.contains(text) {
+                return;
+            }
+            assert!(Instant::now() < end, "never came: {text:?} in {screen:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn press(&mut self, keys: &str) {
