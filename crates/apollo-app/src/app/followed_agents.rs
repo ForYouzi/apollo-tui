@@ -196,6 +196,7 @@ impl App {
         if matches!(kind, "status" | "turn") && !counts_on {
             self.tell_seen(&id);
         }
+        self.follow_program(&id, kind);
     }
 
     /// Takes over a record that core gave as an answer.

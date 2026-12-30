@@ -86,9 +86,8 @@ struct Waiting {
 
 /// Requests about what a person sees, or that a window keeps for now.
 fn needs_window(method: &Method) -> bool {
-    let name = method.operation().name;
     matches!(
-        name,
+        method.operation().name,
         "notification.show"
             | "command.invoke"
             | "client.window_title.set"
