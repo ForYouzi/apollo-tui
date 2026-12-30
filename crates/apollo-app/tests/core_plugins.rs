@@ -862,3 +862,113 @@ mv "$APOLLO_PLUGIN_ROOT/result-$kind.tmp" "$APOLLO_PLUGIN_ROOT/result-$kind"
         assert_eq!(text, version);
     }
 }
+
+/// Keeps every command of a plugin from starting while this is there.
+struct NoStart(std::fs::File);
+
+impl NoStart {
+    fn new(world: &World) -> Self {
+        let state = world.root.join("s/apollo-dev/sessions");
+        let runs = state.join(&world.session).join("plugin-logs");
+        std::fs::create_dir_all(&runs).unwrap();
+        let mut counter = std::fs::OpenOptions::new();
+        let counter = counter.create(true).truncate(false).write(true);
+        let counter = counter.open(runs.join(".next")).unwrap();
+        counter.lock().unwrap();
+        Self(counter)
+    }
+
+    /// Kills a command that is about to start the command of a plugin.
+    fn kill(self, world: &World, args: &[&str]) {
+        let mut command = world.apollo(args).stdout(Stdio::null()).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        assert!(command.try_wait().unwrap().is_none(), "it didn't wait");
+        command.kill().unwrap();
+        command.wait().unwrap();
+        drop(self.0);
+    }
+}
+
+fn events_of(logs: &[Value]) -> Vec<&str> {
+    logs.iter()
+        .map(|log| log["event"].as_str().unwrap_or_default())
+        .collect()
+}
+
+#[test]
+fn a_hook_runs_although_the_process_that_had_it_died() {
+    let Some(world) = World::new("died") else {
+        return;
+    };
+    link(&world, "example.died", HOOKS);
+    let quiet = || std::thread::sleep(std::time::Duration::from_secs(2));
+
+    // The first command on this core dies before the start hook runs.
+    NoStart::new(&world).kill(&world, &["workspace", "list"]);
+    world.json(&["workspace", "list"]);
+    assert_eq!(events_of(&finished(&world, 1)), ["startup"]);
+
+    // The one that made a workspace dies before the hook for it runs.
+    let folder = world.root.to_str().unwrap();
+    let create = ["workspace", "create", "--cwd", folder, "--no-focus"];
+    NoStart::new(&world).kill(&world, &create);
+    world.json(&["workspace", "list"]);
+    finished(&world, 2);
+
+    // The helper dies before it hears about a workspace that is its to tell.
+    let window = Window::open_known(&world);
+    let helper = || {
+        let terminals = world.call("terminal.list", json!({}));
+        let mut terminals = terminals["terminals"].as_array().unwrap().iter();
+        let helper = terminals.find(|one| one["labels"]["tui.helper"] == "1")?;
+        Some(helper["pid"].as_i64()? as i32)
+    };
+    wait_until("the helper takes the hooks", || {
+        let lease = world.call("doc.get", json!({"name": "tui.lease.hooks"}));
+        let holder = lease["value"]["holder"].as_str().unwrap_or_default();
+        helper().is_some_and(|helper| holder.starts_with(&format!("{helper}-")))
+    });
+    let before = logs(&world).len();
+    let helper = helper().unwrap();
+    // SAFETY: the helper of this test's own core.
+    unsafe { libc::kill(helper, libc::SIGSTOP) };
+    world.json(&create);
+    // SAFETY: as above.
+    unsafe { libc::kill(helper, libc::SIGKILL) };
+    finished(&world, before + 1);
+    drop(window);
+    quiet();
+    let logs = logs(&world);
+    let events = events_of(&logs);
+    let created = events.iter().filter(|event| **event == "workspace.created");
+    assert_eq!(created.count(), 2, "{logs:#?}");
+    assert_eq!(
+        events.iter().filter(|event| **event == "startup").count(),
+        1
+    );
+}
+
+#[test]
+fn a_command_is_over_when_it_ends_and_not_when_what_it_left_does() {
+    let Some(world) = World::new("left") else {
+        return;
+    };
+    let folder = link(
+        &world,
+        "example.left",
+        r#"
+[[actions]]
+id = "leave"
+title = "Leave something"
+command = ["sh", "-c", "echo said; (sleep 6; echo later; touch done) &"]
+"#,
+    );
+    world.json(&["plugin", "action", "invoke", "leave"]);
+    let log = finished(&world, 1).remove(0);
+    assert!(!folder.join("done").exists(), "it waited for what goes on");
+    assert_eq!(log["status"], "succeeded");
+    assert_eq!(log["stdout"], "said\n");
+    // What goes on can still write.
+    wait_until("the rest goes on", || folder.join("done").exists());
+    assert_eq!(logs(&world), [log]);
+}
