@@ -331,8 +331,7 @@ esac
     const { os, include, exclude } = ci.check.strategy.matrix;
     expect(os).toEqual(["ubuntu-latest", "windows-latest", "macos-latest"]);
     expect(include).toEqual([{ kind: "unix" }, { os: "windows-latest", kind: "windows" }]);
-    // Only a part of v1.0.0 goes without macOS.
-    expect(exclude).toEqual([{ os: "${{ startsWith(github.ref_name, 'feat/v1-') && 'macos-latest' || 'none' }}" }]);
+    expect(exclude).toBeUndefined();
     expect(ci.check.strategy["fail-fast"]).toBe(false);
     for (const name of ["check", "windows-installer"]) expect(ci[name].env.APOLLO_BUILD_COMMIT_OVERRIDE, name).toBe("${{ github.sha }}");
     const steps = ci.check.steps;

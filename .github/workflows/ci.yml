@@ -113,9 +113,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        # A part of v1.0.0 does without the scarce macOS runner.
-        exclude:
-          - os: ${{ startsWith(github.ref_name, 'feat/v1-') && 'macos-latest' || 'none' }}
         include:
           - kind: unix
           - os: windows-latest
