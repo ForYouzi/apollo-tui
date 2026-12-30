@@ -92,7 +92,7 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 
 ## 自 0.5.8 以来的变化
 
-- 另一台机器上只需要 `apollo-core`。不会在那里查找、启动或安装 Apollo。Apollo 0.5.8 的窗口仍然可以连接到这台电脑。
+- 另一台机器上只需要 `apollo-core`。不会在那里查找、启动或安装 Apollo。
 - 一台机器的布局保存在那台机器的 core 中。Apollo 0.5.8 在那里保存的布局仍归 Apollo 0.5.8 所有。
 - 机器名称遵循上述 core 的规则。每个会话有一份列表，与 Apollo 应用共用。
 - 那里窗格中的程序没有 `APOLLO_*` 变量；除非你自行安装，否则也没有 `apollo` 命令。

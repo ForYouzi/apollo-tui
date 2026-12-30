@@ -92,7 +92,7 @@ The window and the commands for a machine use the same session: the one you name
 
 ## Changes since 0.5.8
 
-- Only `apollo-core` is needed on another machine. Apollo is never looked for, started or installed there. A window of Apollo 0.5.8 can still connect to this computer.
+- Only `apollo-core` is needed on another machine. Apollo is never looked for, started or installed there.
 - The layout of a machine is in the core of that machine. A layout that Apollo 0.5.8 kept there stays with Apollo 0.5.8.
 - Names of machines follow the rules of core, as above. There is one list for each session, shared with the Apollo app.
 - Programs in a pane there get no `APOLLO_*` variables, and there is no `apollo` command for them unless you install it.

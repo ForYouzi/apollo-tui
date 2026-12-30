@@ -3,29 +3,18 @@
 
 use std::io;
 
-/// `--on <machine>`, or `--here` when the engine of the window itself has ended. A window of
-/// v0.5.8 on another computer runs it through SSH without either.
+/// `--on <machine>`, or `--here` when the engine of the window itself has ended.
 pub(crate) fn run_remote_client_bridge(args: &[String]) -> io::Result<()> {
-    let (ours, idle_timeout) = match args {
-        [] => (false, false),
-        [option]
-            if option == "--idle-timeout-v1"
-                && crate::platform::REMOTE_BRIDGE_IDLE_TIMEOUT_SUPPORTED =>
-        {
-            (false, true)
-        }
-        [option] if option == "--here" => (true, false),
-        [option, machine] if option == "--on" => {
-            work_on(machine)?;
-            (true, false)
-        }
+    match args {
+        [option] if option == "--here" => {}
+        [option, machine] if option == "--on" => work_on(machine)?,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "this command is for windows of Apollo only",
             ))
         }
-    };
+    }
     crate::logging::started();
     crate::engine::start(crate::engine::Role::Window)?;
 
@@ -40,11 +29,9 @@ pub(crate) fn run_remote_client_bridge(args: &[String]) -> io::Result<()> {
         )
     })?;
 
-    if ours {
-        // What came before this line is not for the window.
-        println!("\n{}", super::attach::REMOTE_OUTPUT_READY_MARKER);
-    }
-    let result = crate::platform::forward_remote_bridge_stdio(stream, idle_timeout);
+    // What came before this line is not for the window.
+    println!("\n{}", super::attach::REMOTE_OUTPUT_READY_MARKER);
+    let result = crate::platform::forward_remote_bridge_stdio(stream);
     crate::logging::ended("its window left");
     result
 }
