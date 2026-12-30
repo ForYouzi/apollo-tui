@@ -457,7 +457,9 @@ impl App {
 
     /// Whether this terminal is in the tab that the next window opens with.
     fn opens_with(&self, id: &TerminalId) -> bool {
-        let View { workspace, tabs, .. } = saved_view();
+        let View {
+            workspace, tabs, ..
+        } = Saved::read().view;
         let in_front = |place: &&crate::workspace::Workspace| Some(&place.id) == workspace.as_ref();
         let Some(place) = self.state.workspaces.iter().find(in_front) else {
             return self.terminals_in_front().contains(id);
