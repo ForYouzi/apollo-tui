@@ -23,6 +23,7 @@ use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::pty::actor::{PtyIoActor, PtyIoActorConfig, PtyIoActorHandle, PtyReadResult};
 use crate::render_signal::RenderSignal;
+use crate::shared::sync::{Clock as _, SystemClock};
 use crate::terminal::command::{changed_observation, CommandObservation};
 
 mod agent_detection;
@@ -1990,7 +1991,7 @@ pub struct PaneRuntime {
 
 enum PaneRuntimeIo {
     Actor(PtyIoActorHandle),
-    Core(crate::core::CoreTerminal),
+    Core(Box<crate::core::CoreTerminal>),
     #[cfg(test)]
     TestChannel {
         sender: mpsc::Sender<Bytes>,
@@ -2084,12 +2085,8 @@ impl PaneRuntimeIo {
                     terminal_responses,
                 );
             }
-            // Core tells the program about its size and answers for it. Only a window has a say.
-            PaneRuntimeIo::Core(terminal) => {
-                if crate::engine::has_window() {
-                    terminal.resize(cols, rows, (cell_width_px, cell_height_px));
-                }
-            }
+            // Core tells the program about its size and answers for it.
+            PaneRuntimeIo::Core(_) => {}
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { resize_tx, .. } => {
                 let _ = resize_tx.send((rows, cols, cell_width_px, cell_height_px));
@@ -2248,22 +2245,23 @@ fn run_on_core(
     let unset = variables_of_core();
     // A pane without agents is a popup or the like: it belongs to its window only.
     let temporary = is_temporary(agent_detection);
-    let run = |labels: std::collections::BTreeMap<&'static str, String>| {
-        let launch = crate::core::Launch {
-            command: cmd,
-            unset: &unset,
-            scrollback_bytes,
-            labels,
-            temporary,
-        };
-        crate::core::run(core, &launch, view)
+    let launch = |labels: std::collections::BTreeMap<&'static str, String>| crate::core::Launch {
+        command: cmd,
+        unset: &unset,
+        scrollback_bytes,
+        labels,
+        temporary,
     };
+    let run = |labels| crate::core::run(core, &launch(labels), view);
     if temporary {
-        let record = run([
+        let op = format!("own-{:016x}", SystemClock.random());
+        let labels = [
             (crate::shared::repair::POPUP_LABEL, "1".to_owned()),
             (crate::shared::repair::WINDOW_LABEL, crate::engine::mark()),
-        ]
-        .into())?;
+            (crate::shared::repair::OP_LABEL, op.clone()),
+        ];
+        let label = (crate::shared::repair::OP_LABEL, op.as_str());
+        let record = crate::core::run_own(core, &launch(labels.into()), view, label)?;
         if let Some(id) = record["address"].as_str() {
             crate::engine::owns(id);
         }
@@ -2309,11 +2307,16 @@ fn is_temporary(agent_detection: AgentDetection) -> bool {
 type OnRead = Box<dyn FnMut(&[u8]) -> PtyReadResult + Send>;
 
 /// Shows what core sends about a pane's terminal.
+#[derive(Clone)]
 struct PaneViewer {
     pane_id: PaneId,
     id: crate::terminal::TerminalId,
     temporary: bool,
-    on_read: OnRead,
+    /// A hash of everything that came, in a process that answers one command. So the next one
+    /// gives the same content the same revision.
+    seen: Option<u64>,
+    reported_cwd: Arc<Mutex<Option<std::path::PathBuf>>>,
+    on_read: Arc<Mutex<OnRead>>,
     terminal: Arc<PaneTerminal>,
     content_seq: Arc<AtomicU64>,
     content_write_lock: Arc<Mutex<()>>,
@@ -2322,11 +2325,38 @@ struct PaneViewer {
     events: mpsc::Sender<AppEvent>,
 }
 
+impl PaneViewer {
+    fn note_content(&mut self, bytes: &[u8]) {
+        /// FNV-1a.
+        const START: u64 = 0xcbf2_9ce4_8422_2325;
+        const PRIME: u64 = 0x0100_0000_01b3;
+        /// Every JSON reader takes these numbers. An odd one stands for a change that goes on.
+        const REVISION: u64 = (1 << 53) - 2;
+        let Some(seen) = &mut self.seen else {
+            return;
+        };
+        let start = if *seen == 0 { START } else { *seen };
+        *seen = bytes.iter().fold(start, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(PRIME)
+        });
+        self.content_seq.store(*seen & REVISION, Ordering::Release);
+    }
+
+    fn read(&self, bytes: &[u8]) -> PtyReadResult {
+        let mut on_read = self
+            .on_read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        on_read(bytes)
+    }
+}
+
 impl crate::core::Viewer for PaneViewer {
     fn data(&mut self, bytes: &[u8]) -> Vec<Bytes> {
         /// A size report of mode 2048, which core sends itself.
         const SIZE_REPORT: &[u8] = b"\x1b[48;";
-        let mut answers = (self.on_read)(bytes).terminal_responses;
+        let mut answers = self.read(bytes).terminal_responses;
+        self.note_content(bytes);
         answers.retain(|answer| !answer.starts_with(SIZE_REPORT));
         answers
     }
@@ -2361,11 +2391,18 @@ impl crate::core::Viewer for PaneViewer {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.content_seq.fetch_add(1, Ordering::AcqRel);
-            if let Err(error) = self.terminal.ghostty.load_snapshot(snapshot, &title) {
-                error!(pane = self.pane_id.raw(), %error, "could not show a snapshot");
+            match self.terminal.ghostty.load_snapshot(snapshot, &title) {
+                Ok(Some(cwd)) => {
+                    publish_reported_cwd(self.pane_id, cwd, &self.reported_cwd, &self.events);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    error!(pane = self.pane_id.raw(), %error, "could not show a snapshot");
+                }
             }
             self.content_seq.fetch_add(1, Ordering::Release);
         }
+        self.note_content(snapshot);
         self.render_dirty.request_terminal_title(self.pane_id);
         self.render_dirty.request_pty(self.pane_id);
         self.render_notify.notify_one();
@@ -2374,7 +2411,7 @@ impl crate::core::Viewer for PaneViewer {
     fn reopened(&mut self, _answer: &serde_json::Value) {
         // The paint that follows has the history too.
         const RESET: &[u8] = b"\x1bc\x1b[3J";
-        let _ = (self.on_read)(RESET);
+        let _ = self.read(RESET);
     }
 
     fn closed(&mut self, reason: serde_json::Value) {
@@ -2801,16 +2838,11 @@ fn resolve_shell_for_login_mode(shell: &str) -> io::Result<String> {
 /// prompt would show success after a failed command (verified on 5.1).
 pub(crate) const WINDOWS_POWERSHELL_SHELL_INTEGRATION_COMMAND: &str = r"if ($null -eq $global:__ApolloOriginalPrompt) { $global:__ApolloOriginalPrompt = $function:prompt; function global:prompt { $out = @(& $global:__ApolloOriginalPrompt) -join ' '; $loc = $ExecutionContext.SessionState.Path.CurrentLocation; if ($loc.Provider.Name -eq 'FileSystem') { try { [Environment]::CurrentDirectory = $loc.ProviderPath } catch {}; $esc = [string][char]27; $out += $esc + ']9;9;' + $loc.ProviderPath + $esc + '\' }; $out } }";
 
-/// Login flags appended when launching POSIX-style shells on Windows.
+/// What makes a login shell of a shell that is started by its name.
 ///
-/// `portable-pty`'s default-program path resolves to `%ComSpec%` (cmd.exe) on
-/// Windows and ignores the `SHELL` env override, and the Unix argv0-prefix
-/// login convention does not exist there. A login shell therefore has to be
-/// launched directly with the shell's own login flag. Only POSIX-style shells
-/// that define one (the sh family, fish, and csh/tcsh) get it; Windows-native
-/// shells such as cmd.exe and PowerShell have no login concept and launch
-/// plain.
-fn windows_login_shell_args(shell: &str) -> &'static [&'static str] {
+/// Only shells of the POSIX kind that have such a flag get it. Shells such as cmd.exe and
+/// PowerShell know no login and start plain.
+fn login_shell_args(shell: &str) -> &'static [&'static str] {
     let name = shell
         .rsplit(['/', '\\'])
         .next()
@@ -2830,21 +2862,25 @@ fn pane_shell_command_builder_for_target(
     target: ShellLaunchTarget,
 ) -> io::Result<CommandBuilder> {
     let shell = pane_shell(shell_config.default_shell);
-    // Unix login shells go through portable-pty's default-program builder so
-    // they receive the login argv0 convention. Windows has no such convention
-    // and the default-program builder would launch cmd.exe, so Windows login
-    // shells are built directly below like every other direct-shell target.
-    if shell_mode_uses_login_shell(shell_config.mode, target)
-        && target != ShellLaunchTarget::Windows
-    {
-        let mut cmd = CommandBuilder::new_default_prog();
-        cmd.env("SHELL", resolve_shell_for_login_mode(&shell)?);
+    let login = shell_mode_uses_login_shell(shell_config.mode, target);
+    let on_windows = target == ShellLaunchTarget::Windows;
+    if login && !on_windows {
+        let shell = resolve_shell_for_login_mode(&shell)?;
+        // Core starts the login shell of this person itself. It doesn't know the one of the config.
+        let mut cmd = if shell_config.default_shell.trim().is_empty() {
+            CommandBuilder::new_default_prog()
+        } else {
+            let mut cmd = CommandBuilder::new(&shell);
+            cmd.args(login_shell_args(&shell));
+            cmd
+        };
+        cmd.env("SHELL", shell);
         return Ok(cmd);
     }
 
     let mut cmd = CommandBuilder::new(&shell);
-    if shell_mode_uses_login_shell(shell_config.mode, target) {
-        cmd.args(windows_login_shell_args(&shell));
+    if login {
+        cmd.args(login_shell_args(&shell));
     }
     if uses_windows_powershell_pane_shell_for_target(shell_config, target) {
         cmd.args([
@@ -2865,6 +2901,13 @@ pub(crate) fn shell_argv(shell_config: PaneShellConfig<'_>) -> io::Result<Option
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect()
     }))
+}
+
+/// The login shell of this person in full, as core starts it by itself.
+pub(crate) fn login_shell_argv(default_shell: &str) -> Vec<String> {
+    let shell = pane_shell(default_shell);
+    let shell = resolve_shell_for_login_mode(&shell).unwrap_or(shell);
+    vec![shell, "-l".to_owned()]
 }
 
 fn pane_shell_command_builder(shell_config: PaneShellConfig<'_>) -> io::Result<CommandBuilder> {
@@ -3541,6 +3584,7 @@ impl PaneRuntime {
             };
             (core, view)
         });
+        let started = matches!(program, PaneProgram::Start(_));
         let (spawned, record) = match (program, &on_core) {
             (PaneProgram::Found(record), _) => (None, record),
             (PaneProgram::Start(cmd), Some((core, view))) => {
@@ -3558,6 +3602,11 @@ impl PaneRuntime {
                 (Some(spawned), serde_json::Value::Null)
             }
         };
+
+        if let Some(title) = record["title"].as_str().filter(|title| !title.is_empty()) {
+            terminal.ghostty.show_title(title);
+            render_dirty.request_terminal_title(pane_id);
+        }
 
         // --- Child watcher task ---
         let child_pid = Arc::new(AtomicU32::new(0));
@@ -3629,6 +3678,7 @@ impl PaneRuntime {
         let size_render_notify = render_notify.clone();
         let size_render_dirty = render_dirty.clone();
         let exit_events = events.clone();
+        let told_cwd = reported_cwd.clone();
         let io = {
             let terminal = terminal.clone();
             let response_writer = response_tx.clone();
@@ -3700,11 +3750,14 @@ impl PaneRuntime {
                 (Some((core, view)), _) => {
                     let id = record["address"].as_str().unwrap_or_default();
                     let temporary = is_temporary(agent_detection);
+                    let shows = crate::engine::has_window();
                     let viewer = PaneViewer {
                         pane_id,
                         id: crate::terminal::TerminalId::of_core(id),
                         temporary,
-                        on_read,
+                        seen: (!shows).then_some(0),
+                        reported_cwd: told_cwd,
+                        on_read: Arc::new(Mutex::new(on_read)),
                         terminal: pane_terminal,
                         content_seq: size_content_seq,
                         content_write_lock: size_content_write_lock,
@@ -3712,14 +3765,30 @@ impl PaneRuntime {
                         render_dirty: size_render_dirty,
                         events: exit_events,
                     };
-                    PaneRuntimeIo::Core(crate::core::CoreTerminal::attach(
+                    let part = if shows {
+                        crate::core::Part::Use
+                    } else {
+                        crate::core::Part::Observe
+                    };
+                    let shown = crate::core::CoreTerminal::new(
                         core,
                         id,
-                        &view,
-                        !crate::engine::has_window(),
+                        view,
+                        part,
                         temporary,
-                        Box::new(viewer),
-                    )?)
+                        Box::new(move || Box::new(viewer.clone())),
+                    );
+                    // A pane that was there already is shown when it comes on the screen.
+                    if shows && (started || temporary) {
+                        shown.attach(false).inspect_err(|_| {
+                            const OP: &str = crate::shared::repair::OP_LABEL;
+                            if let (true, Some(op)) = (temporary, record["labels"][OP].as_str()) {
+                                // It runs, but nobody would see it.
+                                crate::core::end_own(core, (OP, op));
+                            }
+                        })?;
+                    }
+                    PaneRuntimeIo::Core(Box::new(shown))
                 }
                 (None, Some(master)) => {
                     PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
@@ -4414,6 +4483,19 @@ impl PaneRuntime {
             return;
         }
         self.current_size.set(size);
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            terminal.resize(cols, rows, (cell_width_px, cell_height_px));
+            if !terminal.leads() {
+                // The screen keeps the size that the terminal has. A cell is as large as in this
+                // window.
+                let _guard = self
+                    .content_write_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.terminal.resize_cells(cell_width_px, cell_height_px);
+                return;
+            }
+        }
         let _content_write_guard = match self.content_write_lock.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -4455,6 +4537,13 @@ impl PaneRuntime {
     }
 
     pub fn clear_screen(&self) -> Result<(), String> {
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            // Every window gets a new picture, this one too.
+            return terminal
+                .clear()
+                .map(drop)
+                .map_err(|error| error.to_string());
+        }
         let guard = match self.content_write_lock.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -4792,6 +4881,10 @@ impl PaneRuntime {
         let Ok(bytes) = crate::ghostty::encode_focus(event) else {
             return false;
         };
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            terminal.report(&bytes);
+            return true;
+        }
         if let Err(err) = self.try_send_bytes(Bytes::from(bytes)) {
             warn!(err = %err, ?event, "failed to forward pane focus event");
         }
@@ -4914,6 +5007,99 @@ impl PaneRuntime {
             PaneRuntimeIo::Core(terminal) => Some(terminal.id()),
             _ => None,
         }
+    }
+
+    /// Follows the terminal and has a say in its size, in a process that shows only this one.
+    pub(crate) fn use_alone(&self) -> std::io::Result<()> {
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            terminal.take_part(crate::core::Part::Use);
+            terminal.attach(false)?;
+        }
+        self.follow()
+    }
+
+    /// The terminal, if core runs it and it isn't one of this window only, such as a popup.
+    pub(crate) fn shared_terminal(&self) -> Option<&crate::core::CoreTerminal> {
+        match &self.io {
+            PaneRuntimeIo::Core(terminal) if !terminal.is_temporary() => Some(terminal),
+            _ => None,
+        }
+    }
+
+    /// Takes over what core says about a terminal that isn't followed: its record, or a part.
+    /// Gives the pane if it has another title now.
+    pub(crate) fn take_record(&self, record: &serde_json::Value) -> Option<PaneId> {
+        let title = record["title"].as_str().filter(|title| {
+            self.terminal.terminal_title().unwrap_or_default() != **title
+        });
+        if let Some(title) = title {
+            self.terminal.ghostty.show_title(title);
+        }
+        if let Some(pid) = record["pid"].as_u64().and_then(|pid| pid.try_into().ok()) {
+            self.child_pid.store(pid, Ordering::Release);
+        }
+        let size = |name: &str| record[name].as_u64().and_then(|size| size.try_into().ok());
+        if let (PaneRuntimeIo::Core(terminal), Some(cols), Some(rows)) =
+            (&self.io, size("cols"), size("rows"))
+        {
+            terminal.has_size(cols, rows);
+        }
+        title.map(|_| self.pane_id)
+    }
+
+    /// Stops following the terminal and forgets its screen.
+    pub(crate) fn leave(&self) {
+        let Some(terminal) = self.shared_terminal() else {
+            return;
+        };
+        terminal.detach();
+        let guard = self
+            .content_write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.content_seq.fetch_add(1, Ordering::AcqRel);
+        if let Err(error) = self.terminal.ghostty.forget() {
+            warn!(pane = self.pane_id.raw(), %error, "could not forget a screen");
+        }
+        self.content_seq.fetch_add(1, Ordering::Release);
+        drop(guard);
+    }
+
+    /// Follows the terminal from now on. Its picture comes later.
+    pub(crate) fn follow_later(&self) -> std::io::Result<()> {
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            terminal.attach(true)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the screen of the terminal is here.
+    pub(crate) fn has_screen(&self) -> bool {
+        match &self.io {
+            PaneRuntimeIo::Core(terminal) => terminal.is_attached(),
+            _ => true,
+        }
+    }
+
+    /// Whether this process reads the screen for its agent.
+    pub(crate) fn watches_screen(&self) -> bool {
+        self.watched.borrow().is_some()
+    }
+
+    /// Follows the terminal, if core runs it, and waits for its first picture.
+    pub(crate) fn follow(&self) -> std::io::Result<()> {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+        let PaneRuntimeIo::Core(terminal) = &self.io else {
+            return Ok(());
+        };
+        terminal.attach(true)?;
+        if terminal.wait_for_picture(PATIENCE) {
+            return Ok(());
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "apollo-core did not send the screen",
+        ))
     }
 
     pub fn child_pid(&self) -> Option<u32> {
@@ -6005,32 +6191,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn login_shell_builder_uses_default_prog_with_resolved_shell_env() {
-        let cmd = pane_shell_command_builder_for_target(
-            PaneShellConfig::new("/bin/sh", crate::config::ShellModeConfig::Login),
-            ShellLaunchTarget::OtherUnix,
-        )
-        .unwrap();
-        assert!(cmd.is_default_prog());
-        assert_eq!(
-            cmd.get_env("SHELL").and_then(std::ffi::OsStr::to_str),
-            Some("/bin/sh")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn auto_shell_builder_uses_login_shell_on_macos_target() {
-        let cmd = pane_shell_command_builder_for_target(
-            PaneShellConfig::new("/bin/sh", crate::config::ShellModeConfig::Auto),
-            ShellLaunchTarget::Macos,
-        )
-        .unwrap();
-        assert!(cmd.is_default_prog());
-        assert_eq!(
-            cmd.get_env("SHELL").and_then(std::ffi::OsStr::to_str),
-            Some("/bin/sh")
-        );
+    fn a_login_shell_of_the_config_is_named_and_that_of_the_person_is_not() {
+        for (mode, target) in [
+            (
+                crate::config::ShellModeConfig::Login,
+                ShellLaunchTarget::OtherUnix,
+            ),
+            (
+                crate::config::ShellModeConfig::Auto,
+                ShellLaunchTarget::Macos,
+            ),
+        ] {
+            let build = |shell| {
+                pane_shell_command_builder_for_target(PaneShellConfig::new(shell, mode), target)
+                    .unwrap()
+            };
+            let of_config = build("/bin/sh");
+            assert_eq!(of_config.get_argv(), &["/bin/sh", "-l"]);
+            assert_eq!(of_config.get_env("SHELL"), Some("/bin/sh".as_ref()));
+            assert!(build(" ").is_default_prog());
+        }
     }
 
     #[test]
@@ -6099,7 +6279,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_login_shell_args_maps_posix_shells_to_login_flag() {
+    fn login_shell_args_maps_posix_shells_to_login_flag() {
         for shell in [
             "sh",
             "sh.exe",
@@ -6121,7 +6301,7 @@ mod tests {
             "C:\\Program Files\\Git\\bin\\bash.exe",
         ] {
             assert_eq!(
-                windows_login_shell_args(shell),
+                login_shell_args(shell),
                 &["-l"],
                 "shell {shell:?} should get the login flag"
             );
@@ -6129,7 +6309,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_login_shell_args_omits_flag_for_shells_without_login_concept() {
+    fn login_shell_args_omits_flag_for_shells_without_login_concept() {
         for shell in [
             "cmd",
             "cmd.exe",
@@ -6142,7 +6322,7 @@ mod tests {
             "C:\\Windows\\System32\\cmd.exe",
         ] {
             assert_eq!(
-                windows_login_shell_args(shell),
+                login_shell_args(shell),
                 &[] as &[&str],
                 "shell {shell:?} must not get a login flag"
             );
@@ -6313,7 +6493,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(cmd.is_default_prog());
+        assert_eq!(cmd.get_argv()[0].to_str(), shell.to_str());
         assert_eq!(
             cmd.get_env("SHELL").and_then(std::ffi::OsStr::to_str),
             shell.to_str()

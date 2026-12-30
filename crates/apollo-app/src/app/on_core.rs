@@ -14,7 +14,7 @@ use super::followed_seen::Seen;
 use super::recovery::Recovery;
 use super::shared_events::{of_write, SharedEvents, TOPIC as EVENT_TOPIC};
 use super::window_title::TITLE;
-use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC};
+use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC, WINDOW};
 use super::App;
 use crate::api::schema::Method;
 use crate::app::state::AppState;
@@ -305,6 +305,21 @@ impl App {
             only_here: false,
             repair_at: Instant::now() + REPAIR_EVERY,
         });
+        let window = crate::engine::role() == Some(Role::Window);
+        let mut docs = vec![
+            DOCUMENT.to_owned(),
+            plugin_registry::DOCUMENT.to_owned(),
+            given_names::DOCUMENT.to_owned(),
+            super::api::AGENT_VIEW.to_owned(),
+            DISMISSED.to_owned(),
+            format!("{}*", agents::PREFIX),
+            format!("{}*", metadata::PREFIX),
+            lease::document(super::agent_watch::LEASE),
+            format!("{}*", super::held_terminal::LEASE),
+        ];
+        if window {
+            docs.push(format!("{WINDOW}*"));
+        }
         // Listen first: what changes after the first read is told.
         let news = News {
             events: self.event_tx.clone(),
@@ -313,16 +328,7 @@ impl App {
         core.open(
             "events.subscribe",
             json!({
-                "docs": [
-                    DOCUMENT,
-                    plugin_registry::DOCUMENT,
-                    given_names::DOCUMENT,
-                    super::api::AGENT_VIEW,
-                    DISMISSED,
-                    format!("{}*", agents::PREFIX),
-                    format!("{}*", metadata::PREFIX),
-                    lease::document(super::agent_watch::LEASE),
-                ],
+                "docs": docs,
                 "topics": [
                     EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
                     NOTIFY_TOPIC,
@@ -348,6 +354,9 @@ impl App {
         self.follow_folders();
         self.follow_conversations(core)?;
         self.find_place();
+        if window {
+            self.find_other_windows();
+        }
         self.start_plugins();
         self.request_git_identity_refresh(std::time::Instant::now());
         Ok(())
@@ -682,12 +691,22 @@ impl App {
                 return self.handle_core_news(CoreNews::Missed);
             }
             // They ask for a new picture themselves when there is something to see.
+            CoreNews::Document(name) if name.starts_with(WINDOW) => {
+                return self.hear_window(&name);
+            }
+            CoreNews::Document(name) if name.starts_with(super::held_terminal::LEASE) => {
+                return self.lead_left_panes();
+            }
             CoreNews::Document(name) => return self.hear_document(&name),
             CoreNews::Terminal(terminal, kind, data) => {
+                self.hear_hidden_pane(&terminal, &kind, &data);
                 return self.hear_terminal(&terminal, &kind, &data);
             }
             CoreNews::Processes(terminal, list) => return self.hear_processes(&terminal, list),
-            CoreNews::Terminals(terminals) => return self.hear_terminals(&terminals),
+            CoreNews::Terminals(terminals) => {
+                self.meet_hidden_panes(&terminals);
+                return self.hear_terminals(&terminals);
+            }
             CoreNews::Missed => {
                 self.follow_dismissed();
                 self.follow_layout()
@@ -744,7 +763,8 @@ impl App {
     }
 
     /// Core is about to end: don't dial it again, which would start it.
-    pub(crate) fn leave_core(&self) {
+    pub(crate) fn leave_core(&mut self) {
+        self.stop_tab_bar_commands();
         if let Some(on) = &self.on_core {
             on.core.leave();
         }
@@ -752,6 +772,10 @@ impl App {
 
     /// Shows the panes that have nothing to show, after news were missed.
     fn show_missing_terminals(&mut self) {
+        // The helper looks only at the panes that it has to read.
+        if crate::engine::role() == Some(Role::Helper) {
+            return;
+        }
         let missing: Vec<_> = self
             .state
             .terminals
@@ -819,7 +843,7 @@ impl App {
         });
     }
 
-    fn tell_ended(&self, terminal: &TerminalId) {
+    pub(super) fn tell_ended(&self, terminal: &TerminalId) {
         let news = CoreNews::Ended(terminal.clone());
         let _ = self.event_tx.try_send(AppEvent::Core(news));
     }
@@ -830,6 +854,7 @@ impl App {
         let pane_id = crate::shared::apply::pane_of_terminal(&self.state, terminal)?;
         let on = self.on_core.as_mut()?;
         on.ended = Some((pane_id, terminal.clone()));
+        on.shared.saw_end(terminal);
         Some(pane_id)
     }
 
@@ -847,29 +872,65 @@ impl App {
         if let Some(pane_id) = crate::shared::apply::pane_of_terminal(&self.state, terminal) {
             self.show_terminal(terminal, pane_id);
         }
+        let runtime = self.terminal_runtimes.get(terminal);
+        if let Some(Err(error)) = runtime.map(|runtime| runtime.follow_later()) {
+            tracing::warn!(%error, terminal = terminal.as_str(), "could not read a terminal");
+        }
     }
 
     /// Shows a terminal of core in a pane.
     pub(super) fn show_terminal(&mut self, terminal: &TerminalId, pane_id: PaneId) {
-        let Some(on) = &self.on_core else {
+        let Some(core) = self.core() else {
             return;
         };
-        if self.terminal_runtimes.get(terminal).is_some() {
-            return;
-        }
-        let record = match on
-            .core
-            .call("terminal.get", json!({"terminal": terminal.as_str()}))
-        {
-            Ok(record) => record,
+        match core.call("terminal.get", json!({"terminal": terminal.as_str()})) {
+            Ok(record) => self.give_terminal(terminal, pane_id, record),
             Err(error) => {
                 tracing::warn!(%error, terminal = terminal.as_str(), "a pane has no terminal");
                 if error.kind == "not_found" {
                     self.tell_ended(terminal);
                 }
+            }
+        }
+    }
+
+    fn show_terminals(&mut self, added: &[(TerminalId, PaneId)]) {
+        let new =
+            |(terminal, _): &&(TerminalId, PaneId)| self.terminal_runtimes.get(terminal).is_none();
+        let added: Vec<_> = added.iter().filter(new).collect();
+        let Some(core) = self.core().filter(|_| !added.is_empty()) else {
+            return;
+        };
+        let mut records = match core.call("terminal.list", json!({})) {
+            Ok(mut answer) => match answer["terminals"].take() {
+                Value::Array(records) => records,
+                _ => Vec::new(),
+            },
+            Err(error) => {
+                tracing::warn!(%error, "the panes have no terminals");
                 return;
             }
         };
+        for (terminal, pane_id) in added {
+            let found = records
+                .iter()
+                .position(|record| record["address"] == terminal.as_str());
+            match found {
+                Some(at) => self.give_terminal(terminal, *pane_id, records.swap_remove(at)),
+                // Core lists every terminal that isn't over.
+                None => {
+                    tracing::warn!(terminal = terminal.as_str(), "a pane has no terminal");
+                    self.tell_ended(terminal);
+                }
+            }
+        }
+    }
+
+    /// Gives a pane its terminal, from core's record.
+    pub(super) fn give_terminal(&mut self, terminal: &TerminalId, pane_id: PaneId, record: Value) {
+        if self.terminal_runtimes.get(terminal).is_some() {
+            return;
+        }
         if record["state"] == "finished" {
             self.tell_ended(terminal);
             return;
@@ -977,9 +1038,7 @@ impl Host for App {
         if crate::engine::role() == Some(Role::Helper) {
             return;
         }
-        for (terminal, pane_id) in &applied.added {
-            self.show_terminal(terminal, *pane_id);
-        }
+        self.show_terminals(&applied.added);
     }
 
     fn publish(&mut self, events: &[LayoutEvent]) {

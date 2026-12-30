@@ -1,6 +1,6 @@
 # Apollo TUI — agent guide
 
-[CLAUDE.md](CLAUDE.md) imports this guide.
+All rules are here. [CLAUDE.md](CLAUDE.md) only imports this guide.
 
 Maintain `ForYouzi/apollo-tui` on the user’s behalf. Own routine decisions, verification, delivery and cleanup within the authorized task. Ask only for decisions that genuinely need the user. Human and AI contributors follow the same rules; this guide grants no GitHub permissions.
 
@@ -15,14 +15,16 @@ Check behavior against the commit being changed. Read English pages normally and
 
 ## Deliver work
 
-1. Search existing issues first. Every change needs an Apollo issue with a `vX.Y.Z` milestone (no `apollo` prefix) and relevant labels; every PR must link to it.
+1. Always milestone → issue → pull request. Search existing issues first. Every change has an Apollo issue with relevant labels, and every issue a milestone. Milestones and tags are called `vX.Y.Z` and nothing else, with no `apollo` before it. Open what is missing before the work. A PR without a linked issue is not opened and not merged.
 2. Start a task branch from current `origin/master`. Use a separate worktree for concurrent work. Keep unrelated changes out and state dependencies.
 3. Reproduce bugs before fixing, add a regression, then replay. For features, define the observable result first. Test visible changes with the real CLI/TUI in disposable fixtures.
 4. Use lowercase conventional commit subjects, no emoji or AI co-author trailer. Propose the subject before committing; include `refs #123` in its body. Push only the task branch, after checking the diff for scope and secrets.
-5. When authorized, push a coherent task commit and open an issue-linked draft PR early so hosted CI runs alongside local verification and review. List pending checks and keep the PR draft until local verification and review finish; do not claim unfinished work is done. PRs state scope, issue, commands run, results and limits; set milestone and labels. Keep issues updated and separate local results from hosted CI.
-6. Use `Fixes #123` or `Closes #123` for full completion; `Refs #123` for partial or related work. **Close completed issues when the fixing PR merges. Do not wait for a release.** Keep unfinished issues open; track publication separately.
-7. Merge or release only when requested and authorized. Required checks must succeed on the exact reviewed head. Missing, pending, skipped, cancelled or failed checks block merge. Never bypass protection, disable gates or use an admin override.
+5. When authorized, push a coherent task commit and open an issue-linked draft PR early so hosted CI runs alongside local verification and review. Keep one list “Pending” at the top of the PR: open findings, checks not run or red on the newest commit, parts not merged, open decisions, and what the owner still tests. Keep the PR draft until local verification and review finish; do not claim unfinished work is done. PRs state scope, issue, commands run, results and limits; set milestone and labels. Keep issues updated and separate local results from hosted CI.
+6. Put `Fixes #123` for each issue that the PR resolves at the top of its text; `Refs #123` for partial or related work. Check the links with `gh pr view --json closingIssuesReferences` when you open it and again right before the merge. **Close completed issues when the fixing PR merges. Do not wait for a release.** Keep unfinished issues open; track publication separately.
+7. Merge or release only when requested and authorized, by squash, and only when the list “Pending” is empty. Tag only what is merged, checked and tested by the owner. Required checks must succeed on the exact reviewed head. Missing, pending, skipped, cancelled or failed checks block merge. Never bypass protection, disable gates or use an admin override. One exception, while GitHub has too few Macs: when a macOS job is the only check that is missing or got no machine, the whole suite, the tests on a real core and all frames must pass on the owner’s Mac on that same commit, and the PR says the commit and the numbers. A macOS job that ran and failed is looked at first.
 8. After merge, verify default-branch CI and Wiki publication for the merge SHA, then clean up. An unchanged Wiki can be a successful no-op. Report blockers plainly; avoid repeated status-only updates.
+
+A new push cancels the runs of the one before. Put `[skip ci]` in the last commit of a push that needs no result, and let one whole run end on a commit you care about. Every CI and release job uses the latest image: `ubuntu-latest`, `macos-latest`, `windows-latest`, and for ARM Linux, which has no such name, `ubuntu-26.04-arm`. No job needs an Intel Mac.
 
 Before remote writes, verify origin’s fetch/push URLs, `gh auth status`, the target repo and live account permission. Never push to the upstream repository; contributors without write access use their own fork. PR approval does not authorize releases, tag moves or permission changes.
 

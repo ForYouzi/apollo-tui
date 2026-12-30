@@ -56,9 +56,8 @@ impl World {
             eprintln!("not tested: APOLLO_TEST_CORE is not set to the folder of apollo-core");
             return None;
         };
-        // Short: a path of a socket has at most 104 bytes on macOS.
         let world = Self {
-            root: PathBuf::from(format!("/tmp/acr-{}-{name}", std::process::id())),
+            root: own_folders::world(name),
             core,
             session: format!("acr-{name}"),
         };
@@ -273,7 +272,7 @@ impl Drop for World {
                 let _ = core(name, &["server", "stop"]);
             }
         }
-        let _ = std::fs::remove_dir_all(&self.root);
+        own_folders::remove_world(&self.root);
     }
 }
 
@@ -296,6 +295,14 @@ impl Window {
             assert!(Instant::now() < end, "never came: {text:?} in {screen:?}");
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// The space after the prompt isn't drawn where the screen was empty.
+    fn see_prompt(&self) {
+        wait("the prompt", || {
+            let screen = self.screen.lock().unwrap();
+            (screen.contains("$ ") || screen.contains("$\x1b")).then_some(())
+        });
     }
 
     fn press(&mut self, keys: &str) {
@@ -535,7 +542,7 @@ fn a_window_can_use_the_keys_of_the_other_machine() {
         std::fs::write(config, "onboarding = false\n[keys]\nprefix = \"ctrl+g\"\n").unwrap();
     }
     let mut window = world.window(&["--remote", "box", "--remote-keybindings", "server"]);
-    window.see("$ ");
+    window.see_prompt();
     window.press("\x07c");
     wait("the new tab", || {
         (world.panes("there").len() == 2).then_some(())
@@ -557,7 +564,7 @@ fn a_saved_machine_comes_back_after_a_lost_connection() {
         "faraway",
     ]);
     let mut window = world.window(&[]);
-    window.see("$ ");
+    window.see_prompt();
     window.press("\x11b");
     window.see("faraway");
 
@@ -610,7 +617,7 @@ fn a_picture_dropped_on_a_window_reaches_the_program_there_whole() {
     std::fs::write(&dropped, &picture).unwrap();
 
     let mut window = world.window(&["--remote", "box"]);
-    window.see("$ ");
+    window.see_prompt();
     window.press("cp ");
     window.press(&format!("\x1b[200~{}\x1b[201~", dropped.display()));
     window.see("clipboard.png");
@@ -676,7 +683,7 @@ fn programs_there_use_the_ssh_agent_from_here_also_after_a_reconnect() {
     symlink(&socket, &agent_link).unwrap();
 
     let mut window = world.window(&["--remote", "box"]);
-    window.see("$ ");
+    window.see_prompt();
     // The same program looks again and again.
     window.press("while :; do ssh-add -l >k 2>&1; mv k keys; sleep 0.1; done\r");
     let listed = world.path("there/h/keys");

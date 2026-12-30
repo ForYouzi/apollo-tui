@@ -11,7 +11,7 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
 /// The variables that name a folder of a person, and what is there in a test.
-const FOLDERS: [(&str, &str); 9] = [
+const FOLDERS: [(&str, &str); 12] = [
     ("HOME", "h"),
     ("USERPROFILE", "h"),
     ("APPDATA", "c"),
@@ -21,6 +21,9 @@ const FOLDERS: [(&str, &str); 9] = [
     ("XDG_DATA_HOME", "d"),
     ("XDG_CACHE_HOME", "k"),
     ("XDG_RUNTIME_DIR", "r"),
+    ("TMPDIR", "t"),
+    ("TMP", "t"),
+    ("TEMP", "t"),
 ];
 /// What a test must not take over from a pane or a session around it.
 const LEFT_OUT: [&str; 3] = ["APC_", "HC_", "APOLLO_"];
@@ -70,6 +73,67 @@ static BEFORE_MAIN: extern "C" fn() = {
 /// Says that the folders are those of a test, and of which process.
 const OWNER: &str = "APOLLO_TEST_PROCESS";
 
+const ROOT_NAME: &str = "apt-";
+/// Set by a person who wants to look at the folders of a test that failed.
+const KEEP: &str = "APOLLO_KEEP_TESTS";
+
+/// A test program that was killed could not clean up. The next one does it.
+fn remove_left_folders(base: &Path) {
+    for folder in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let name = folder.file_name();
+        let process: Option<u32> = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(ROOT_NAME)?.parse().ok());
+        if process.is_some_and(is_gone) {
+            remove(&folder.path());
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_gone(process: u32) -> bool {
+    // SAFETY: signal 0 only asks whether the process is there.
+    let there = unsafe { libc::kill(process as i32, 0) } == 0;
+    !there && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// The machines of CI are new each time.
+#[cfg(windows)]
+fn is_gone(_process: u32) -> bool {
+    false
+}
+
+/// Stops the cores of a test and removes its folder. What still ends can write meanwhile.
+fn remove(root: &Path) {
+    let worlds = std::fs::read_dir(root).into_iter().flatten().flatten();
+    let places = worlds.flat_map(|world| {
+        let world = world.path();
+        ["r", "here/r", "there/r"].map(|place| world.join(place))
+    });
+    for sockets in std::iter::once(root.join("r")).chain(places) {
+        stop_cores(&sockets);
+    }
+    for _ in 0..20 {
+        let _ = std::fs::remove_dir_all(root);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        if !root.exists() {
+            return;
+        }
+    }
+}
+
+/// A short folder for one test, below that of this test program.
+pub fn world(name: &str) -> PathBuf {
+    root().join(name)
+}
+
+/// Removes the folder of one test, also after it failed.
+pub fn remove_world(root: &Path) {
+    if std::env::var_os(KEEP).is_none() {
+        remove(root);
+    }
+}
+
 fn move_to_own_folders() {
     // Short: the path of a socket has at most 104 bytes on macOS.
     let base = if cfg!(windows) {
@@ -78,8 +142,9 @@ fn move_to_own_folders() {
         // Where it really is on macOS, as the programs say it.
         std::fs::canonicalize("/tmp").expect("a folder for tests")
     };
+    remove_left_folders(&base);
     let process = std::process::id();
-    let root = base.join(format!("apt-{process}"));
+    let root = base.join(format!("{ROOT_NAME}{process}"));
     for (variable, folder) in FOLDERS {
         let folder = root.join(folder);
         std::fs::create_dir_all(&folder).expect("make the folders of a test");
@@ -96,7 +161,9 @@ fn move_to_own_folders() {
     let path = clean_path();
     for (name, _) in std::env::vars_os() {
         let known = name.to_str().unwrap_or_default();
-        if known != TEST_CORE && LEFT_OUT.iter().any(|start| known.starts_with(start)) {
+        if ![TEST_CORE, KEEP].contains(&known)
+            && LEFT_OUT.iter().any(|start| known.starts_with(start))
+        {
             std::env::remove_var(&name);
         }
     }
@@ -168,11 +235,10 @@ pub fn asked_of_the_desktop() -> Vec<String> {
 
 extern "C" fn move_out() {
     if let Some(root) = ROOT.get() {
-        stop_cores(&root.join("r"));
         for sockets in MORE_SOCKETS.lock().iter().flat_map(|more| more.iter()) {
             stop_cores(sockets);
         }
-        let _ = std::fs::remove_dir_all(root);
+        remove_world(root);
     }
 }
 

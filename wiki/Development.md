@@ -33,7 +33,7 @@ Each hosted CI run has these build jobs:
 | `macos lint` | Linux | Lints the macOS code for Apple silicon and Intel. |
 | `windows installer` | Windows | Tests the installer, with a full release build. |
 
-macOS runners are scarce, so CI uses only one. A CI run does not test on an Intel Mac. The release workflow builds both macOS targets on one Intel runner and runs the Intel pair there.
+macOS runners are scarce, so CI uses only one. No job needs an Intel Mac. The release workflow builds both macOS targets on one Apple silicon runner and runs the Apple silicon pair there. The Intel pair is only built and its identity checked.
 
 The `check` job has 45 minutes on macOS and Windows, and 20 minutes on Linux. The budget includes smoke tests and cache uploads. All test and failure gates still apply. After the test suite, the version, installer, acceptance and smoke steps still report when an earlier step failed. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before they build or test.
 

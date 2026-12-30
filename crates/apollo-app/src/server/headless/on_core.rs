@@ -32,9 +32,13 @@ impl HeadlessServer {
             | CoreNews::Terminal(..)
             | CoreNews::Terminals(_)
             | CoreNews::Processes(..) => {
+                let told = matches!(news, CoreNews::Document(_));
                 self.sync_foreground_client_state();
                 let view = self.app.state.agent_view_override.clone();
                 self.app.handle_core_news(news);
+                if told {
+                    self.keep_control(true);
+                }
                 let another_view = self.app.state.agent_view_override != view;
                 self.tell_agent_updates() || another_view
             }
@@ -51,6 +55,16 @@ impl HeadlessServer {
                 self.reapply_controlled_shell_tab_geometry(false);
                 true
             }
+        }
+    }
+
+    /// Lets the one go who looked at a terminal alone, when another process took its control.
+    pub(super) fn keep_control(&mut self, told: bool) {
+        if let Some(terminal) = self.app.keep_held_terminal(told) {
+            self.shutdown_terminal_stream_clients(
+                terminal.as_str(),
+                "terminal attach taken over".to_owned(),
+            );
         }
     }
 
