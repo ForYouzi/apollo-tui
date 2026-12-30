@@ -111,6 +111,38 @@ fn started(world: &World) -> String {
     started.into_iter().collect()
 }
 
+/// Puts a gate into the way of core's answers, for every process of `world`. A closed gate holds
+/// them back, while core still gets the calls.
+fn gate_answers(world: &mut World) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = world.root.join("gate");
+    std::fs::create_dir(&folder).unwrap();
+    let program = folder.join("apollo-core");
+    let script = format!(
+        r#"#!/bin/sh
+CORE='{0}/apollo-core'
+[ "$1" = connect ] || exec "$CORE" "$@"
+export CORE AT='{1}'/$PPID
+sh -c 'echo $$ >"$AT.line"; exec "$CORE" connect' | sh -c 'echo $$ >"$AT.gate"; exec cat'
+"#,
+        world.core.display(),
+        folder.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    world.core = folder;
+}
+
+/// Sends a signal to a part of the gate of this window: `gate`, or `line` behind it.
+fn signal_gate(world: &World, window: &Window, part: &str, signal: i32) {
+    let window = window.child.process_id().unwrap();
+    let pid = std::fs::read_to_string(world.core.join(format!("{window}.{part}"))).unwrap();
+    // SAFETY: a process of the script above.
+    let sent = unsafe { libc::kill(pid.trim().parse().unwrap(), signal) };
+    assert_eq!(sent, 0, "no {part} of the window");
+}
+
 /// One connection to core.
 struct Line {
     child: Child,
@@ -433,6 +465,54 @@ impl Rogue {
         self.stop.store(true, Ordering::Relaxed);
         self.thread.take().unwrap().join().unwrap()
     }
+}
+
+/// Opens a popup whose program starts while core's answer to that stays behind the gate.
+fn popup_without_an_answer(world: &World, window: &Window) {
+    window.types("\x11");
+    // The window told core that a person uses it, so it has nothing else to ask now.
+    std::thread::sleep(Duration::from_millis(1500));
+    signal_gate(world, window, "gate", libc::SIGSTOP);
+    window.types("\x1bg");
+    wait_until("the program runs", || started(world) == "g");
+}
+
+#[test]
+fn a_popup_whose_answer_is_lost_with_the_connection_opens() {
+    let Some(mut world) = new_world("answer") else {
+        return;
+    };
+    gate_answers(&mut world);
+    let window = Window::open(&world, false);
+    popup_without_an_answer(&world, &window);
+    signal_gate(&world, &window, "gate", libc::SIGKILL);
+    signal_gate(&world, &window, "line", libc::SIGKILL);
+    window.waits_for("in the popup");
+    window.echoes("typed after that");
+    assert_eq!((private(&world).len(), started(&world).as_str()), (1, "g"));
+    window.types("\x04");
+    window.loses("in the popup");
+    wait_until("nothing is left", || private(&world).is_empty());
+}
+
+#[test]
+fn a_popup_whose_answer_comes_much_too_late_ends_unseen() {
+    let Some(mut world) = new_world("late") else {
+        return;
+    };
+    gate_answers(&mut world);
+    let window = Window::open(&world, false);
+    popup_without_an_answer(&world, &window);
+    // Longer than a window waits for core, and then for the popup.
+    std::thread::sleep(Duration::from_secs(26));
+    assert_eq!(private(&world).len(), 1);
+    signal_gate(&world, &window, "gate", libc::SIGCONT);
+    wait_until("nobody sees it, so it ends", || private(&world).is_empty());
+    assert!(!window.text().contains("in the popup"));
+    window.types("\x1b");
+    std::thread::sleep(Duration::from_millis(300));
+    window.popup();
+    assert_eq!((private(&world).len(), started(&world).as_str()), (1, "gg"));
 }
 
 #[test]

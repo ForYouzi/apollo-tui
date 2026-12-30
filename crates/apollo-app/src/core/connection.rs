@@ -82,6 +82,13 @@ impl CoreError {
         Self::new("timeout", format!("apollo-core did not answer {method}"))
     }
 
+    /// Whether a program that was to start can run in spite of this error. Core itself can be
+    /// unsure.
+    pub(crate) fn may_have_started(&self) -> bool {
+        matches!(self.kind.as_str(), "timeout" | "lost" | "unavailable")
+            || !self.data["started"].is_null()
+    }
+
     pub(super) fn unreachable(message: impl Into<String>) -> Self {
         Self::new("unreachable", message)
     }
