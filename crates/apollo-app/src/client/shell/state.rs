@@ -284,7 +284,6 @@ pub(super) struct WorkspaceHit {
 
 #[derive(Debug)]
 pub(crate) enum ClientShellAction {
-    RenameAgent(u64),
     Endpoint {
         endpoint_id: ClientEndpointId,
         boot_id: String,
@@ -792,6 +791,7 @@ impl ClientShellOverlay {
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
     Generic,
+    AgentRename,
     PinWorkspace,
     ProductAnnouncementDismiss {
         version: String,
@@ -1035,10 +1035,6 @@ pub(super) struct ClientCopyModeState {
 }
 
 pub(crate) struct ClientShellState {
-    pub(in crate::client) rename_session:
-        Option<std::sync::Arc<super::super::agent_rename::Session>>,
-    pub(in crate::client) rename_worker:
-        Option<std::sync::mpsc::SyncSender<super::super::agent_rename::Submission>>,
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
     /// `None` in windows that cannot add machines.
     pub(super) machine_events: Option<crate::client::events::ClientEndpointEvents>,
@@ -1242,8 +1238,6 @@ impl ClientShellState {
                 .extend(saved.collapsed_groups);
         }
         Self {
-            rename_session: None,
-            rename_worker: None,
             machine_diagnostics: Default::default(),
             machine_events: None,
             ssh_hosts: Vec::new(),

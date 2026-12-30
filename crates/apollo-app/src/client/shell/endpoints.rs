@@ -192,7 +192,7 @@ impl ClientShellState {
         endpoint_id: &ClientEndpointId,
         status: ClientEndpointStatus,
     ) {
-        if endpoint_id.is_local() && status != ClientEndpointStatus::Online {
+        if endpoint_id == &self.active_endpoint_id && status != ClientEndpointStatus::Online {
             self.retire_agent_rename();
         }
         if matches!(
@@ -722,9 +722,7 @@ impl ClientShellState {
             &snapshot,
             std::time::Instant::now(),
         );
-        if endpoint_id.is_local() {
-            self.check_rename_snapshot(&snapshot, generation);
-        }
+        self.check_rename_snapshot(endpoint_id, &snapshot, generation);
         let previous = self.endpoints[index].snapshot.as_deref();
         let facts_changed = self.endpoints[index].facts.as_deref() != facts.as_ref();
         self.tree.dirty |= self.config.apollo_ui

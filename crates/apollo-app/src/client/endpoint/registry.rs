@@ -88,7 +88,6 @@ pub(crate) struct EndpointRegistry {
     input_enabled: bool,
     connections: HashMap<ClientEndpointId, EndpointConnection>,
     failures: Vec<EndpointTransportFailure>,
-    rename_session: Option<std::sync::Arc<super::super::agent_rename::Session>>,
     last_health_tick: Instant,
 }
 
@@ -99,7 +98,6 @@ impl EndpointRegistry {
             input_enabled: false,
             connections: HashMap::new(),
             failures: Vec::new(),
-            rename_session: None,
             last_health_tick: Instant::now(),
         }
     }
@@ -121,39 +119,6 @@ impl EndpointRegistry {
         registry
     }
 
-    pub(in crate::client) fn bind_rename_session(
-        &mut self,
-        session: Option<std::sync::Arc<super::super::agent_rename::Session>>,
-    ) {
-        if let Some(old) = self.rename_session.take() {
-            old.retire();
-        }
-        if let Some(s) = session {
-            if self.accepts(&ClientEndpointId::Local, s.generation) {
-                self.rename_session = Some(s);
-            } else {
-                s.retire();
-            }
-        }
-        self.sync_rename_session();
-    }
-    fn sync_rename_session(&self) {
-        if let Some(s) = &self.rename_session {
-            s.activate(
-                self.active.is_local()
-                    && self.active_surface_available()
-                    && self.accepts(&ClientEndpointId::Local, s.generation),
-            );
-        }
-    }
-    pub(in crate::client) fn has_rename_session(
-        &self,
-        s: &std::sync::Arc<super::super::agent_rename::Session>,
-    ) -> bool {
-        self.rename_session
-            .as_ref()
-            .is_some_and(|current| std::sync::Arc::ptr_eq(current, s))
-    }
     pub(crate) fn active_id(&self) -> &ClientEndpointId {
         &self.active
     }
@@ -173,12 +138,10 @@ impl EndpointRegistry {
 
     pub(crate) fn freeze_input(&mut self) {
         self.input_enabled = false;
-        self.sync_rename_session();
     }
 
     pub(crate) fn unfreeze_input(&mut self) {
         self.input_enabled = true;
-        self.sync_rename_session();
     }
 
     pub(crate) fn connection(&self, endpoint_id: &ClientEndpointId) -> Option<&EndpointConnection> {
@@ -193,9 +156,6 @@ impl EndpointRegistry {
         negotiation: EndpointNegotiation,
         surface_active: bool,
     ) {
-        if endpoint_id.is_local() {
-            self.bind_rename_session(None);
-        }
         let health = (!endpoint_id.is_local() && negotiation.supports_health_check())
             .then(|| EndpointHealth::new(Instant::now()));
         if let Some(mut previous) = self.connections.insert(
@@ -306,7 +266,6 @@ impl EndpointRegistry {
             return false;
         }
         self.active = endpoint_id.clone();
-        self.sync_rename_session();
         true
     }
 
@@ -320,7 +279,6 @@ impl EndpointRegistry {
         };
         let changed = connection.surface_active != active;
         connection.surface_active = active;
-        self.sync_rename_session();
         changed
     }
 
@@ -349,9 +307,6 @@ impl EndpointRegistry {
     }
 
     pub(crate) fn disconnect(&mut self, endpoint_id: &ClientEndpointId) {
-        if endpoint_id.is_local() {
-            self.bind_rename_session(None);
-        }
         self.failures
             .retain(|failure| &failure.endpoint_id != endpoint_id);
         if let Some(mut connection) = self.connections.remove(endpoint_id) {
@@ -393,9 +348,6 @@ impl EndpointRegistry {
         else {
             return;
         };
-        if endpoint_id.is_local() {
-            self.bind_rename_session(None);
-        }
         let failure = EndpointTransportFailure {
             endpoint_id: endpoint_id.clone(),
             generation,
@@ -419,7 +371,6 @@ impl EndpointRegistry {
 
 impl Drop for EndpointRegistry {
     fn drop(&mut self) {
-        self.bind_rename_session(None);
         let deadline = Instant::now() + std::time::Duration::from_millis(250);
         for connection in self.connections.values_mut() {
             let _ = connection.transport.send(&ClientMessage::Detach);

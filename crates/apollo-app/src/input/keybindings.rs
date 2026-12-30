@@ -275,7 +275,7 @@ commands! {
     focus_agent, FocusAgent, "Agents", "focus agent";
     @apollo
     command_palette, Palette, "Global", "command palette", "prefix+p", "control mode";
-    rename_agent, RenameAgent, "Agents", "Rename agent", "prefix+a", "verified Local agent";
+    rename_agent, RenameAgent, "Agents", "Rename agent", "prefix+a", "focused agent";
     inspect_sidebar, InspectSidebar, "Sidebar", "Inspect sidebar entry", "prefix+i", "selected or focused pane";
     workspace_menu, WorkspaceMenu, "Workspaces", "workspace menu", "prefix+f7", "focused workspace";
     tab_menu, TabMenu, "Tabs", "tab menu", "prefix+f8", "focused tab";

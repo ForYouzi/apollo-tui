@@ -22,7 +22,7 @@ In the navigator, `Enter` opens the highlighted row after Apollo has drawn it. I
 
 Press `prefix+Up` for the previous agent or terminal and `prefix+Down` for the next agent or terminal in the order the sidebar draws them. Items in folded workspaces are skipped, and the step reveals the target row in the sidebar. These shortcuts change focus directly and wrap within the pinned workspace when `Focus workspace` is active. Set `keys.previous_agent` and `keys.next_agent` to remap or disable them. To skip terminals and step through agents only, use **Previous agent** and **Next agent** in the command palette, or bind `keys.previous_agent_only` and `keys.next_agent_only` (unbound by default).
 
-Press `prefix+Alt+Down` or `prefix+Alt+Up` to preview another agent in the index without redirecting typing. Press `prefix+w` to select a tree row. `Up` and `Down` preview without changing server focus. `Left` folds a branch and `Right` expands it; `h` and `l` keep their pane-focus bindings. `>` and the selection highlight mark the preview while the active row uses its focus highlight. Press `Enter` after the preview is drawn to focus that workspace or agent. Inside the tree selector, bare `r` renames the selected workspace on the active machine without switching focus. Outside the selector, the default `prefix+r` reloads the config, and `prefix+Shift+R` opens pane resize mode. Workspace commands such as `W` (rename), `D` (close), and `Shift+N` (new workspace) use that displayed workspace, including through confirmation. On a verified Local connection, `r` on an agent renames that agent without focusing its pane. Switch machines before acting on a workspace on another machine. Pane commands require the focused context. If a selected row disappears, use `Up` or `Down` to choose a nearby row and wait for its highlight before pressing `Enter`. `Esc` or the prefix cancels. On a small screen or with a compact or hidden sidebar, selection is temporary and does not change your sidebar preference.
+Press `prefix+Alt+Down` or `prefix+Alt+Up` to preview another agent in the index without redirecting typing. Press `prefix+w` to select a tree row. `Up` and `Down` preview without changing server focus. `Left` folds a branch and `Right` expands it; `h` and `l` keep their pane-focus bindings. `>` and the selection highlight mark the preview while the active row uses its focus highlight. Press `Enter` after the preview is drawn to focus that workspace or agent. Inside the tree selector, bare `r` renames the selected workspace on the active machine without switching focus. Outside the selector, the default `prefix+r` reloads the config, and `prefix+Shift+R` opens pane resize mode. Workspace commands such as `W` (rename), `D` (close), and `Shift+N` (new workspace) use that displayed workspace, including through confirmation. `r` on an agent renames that agent without focusing its pane. Switch machines before acting on a workspace on another machine. Pane commands require the focused context. If a selected row disappears, use `Up` or `Down` to choose a nearby row and wait for its highlight before pressing `Enter`. `Esc` or the prefix cancels. On a small screen or with a compact or hidden sidebar, selection is temporary and does not change your sidebar preference.
 
 ## Control mode
 
@@ -70,7 +70,7 @@ Choose `Connect to remote` to [add another machine](Remote#add-a-machine), or to
 
 With the default tab bindings, Apollo uses `prefix+Left` for the previous tab and `prefix+Right` or `prefix+n` for the next. Explicit remaps, disabled tab bindings, and occupied arrow shortcuts take precedence. Set `command_palette_key` in `[apollo.ui]` to move or disable the palette.
 
-Use `prefix+a` if unoccupied, or select `Rename agent` in the palette, to [rename the focused Local agent](Usage#agent-names). Set `rename_agent_key` to change the chord; an empty string leaves only the palette entry.
+Use `prefix+a` if unoccupied, or select `Rename agent` in the palette, to [rename the focused agent](Usage#agent-names). Set `rename_agent_key` to change the chord; an empty string leaves only the palette entry.
 
 Choose [About Apollo](Usage#about-apollo) to see diagnostics. Use `Up` / `Down`, `PageUp` / `PageDown`, `Home` or `End` to scroll, `c` to copy the full report, and `Esc` to close.
 
@@ -115,7 +115,7 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |
 | Apollo (tree selector) | `tree_expand` | `Right` |
 | Apollo (tree selector) | `tree_fold` | `Left` |
-| Apollo (verified Local agent) | `rename_agent` | `prefix+a` |
+| Apollo (focused agent) | `rename_agent` | `prefix+a` |
 | Global | `detach` | `prefix+d` |
 | Global | `help` | `prefix+?` |
 | Global | `open_notification_target` | `prefix+shift+o` |

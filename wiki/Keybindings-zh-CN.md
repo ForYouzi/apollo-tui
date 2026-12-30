@@ -22,7 +22,7 @@
 
 按 `prefix+Up` 切换到侧栏绘制顺序中的上一个智能体或终端，按 `prefix+Down` 切换到下一个智能体或终端。折叠工作区中的条目会被跳过，切换时会在侧栏中滚动显示目标行。这两个快捷键直接切换焦点；启用 `Focus workspace` 后，只在固定工作区内循环。可用 `keys.previous_agent` 和 `keys.next_agent` 重映射或禁用。如需跳过终端、只在智能体之间切换，可在命令面板中使用 **previous agent** 和 **next agent**，或自行绑定 `keys.previous_agent_only` 和 `keys.next_agent_only`（默认未绑定）。
 
-按 `prefix+Alt+Down` 或 `prefix+Alt+Up` 在索引中预览其他智能体，不切换输入窗格。按 `prefix+w` 选择树中的一行。`Up`、`Down` 只预览，不改变服务器焦点；`Left` 折叠分支，`Right` 展开分支，`h`、`l` 仍按配置切换窗格。`>` 和选中高亮标记当前预览，活动行使用焦点背景高亮。等预览标记显示后，按 `Enter` 切换到该工作区或智能体。在树选择界面中，单按 `r` 可重命名当前机器上选中的工作区，不会切换焦点。在选择界面外，默认的 `prefix+r` 重新加载配置，`prefix+Shift+R` 进入窗格大小调整模式。`W`（重命名）、`D`（关闭）、`Shift+N`（新建工作区）等工作区命令均针对屏幕上选中的工作区，确认时也不会改换目标。在经验证的 Local 连接上，选中智能体后按 `r` 可将其重命名，不会切换窗格焦点。要操作另一台机器上的工作区，请先切换机器。窗格命令需要当前焦点。选中行消失时，请按 `Up` 或 `Down` 选择附近的行，待高亮显示后再按 `Enter`。按 `Esc` 或前缀键取消。在小屏幕上或侧栏已收起、隐藏时，只会临时显示选择界面，不会改变侧栏偏好。
+按 `prefix+Alt+Down` 或 `prefix+Alt+Up` 在索引中预览其他智能体，不切换输入窗格。按 `prefix+w` 选择树中的一行。`Up`、`Down` 只预览，不改变服务器焦点；`Left` 折叠分支，`Right` 展开分支，`h`、`l` 仍按配置切换窗格。`>` 和选中高亮标记当前预览，活动行使用焦点背景高亮。等预览标记显示后，按 `Enter` 切换到该工作区或智能体。在树选择界面中，单按 `r` 可重命名当前机器上选中的工作区，不会切换焦点。在选择界面外，默认的 `prefix+r` 重新加载配置，`prefix+Shift+R` 进入窗格大小调整模式。`W`（重命名）、`D`（关闭）、`Shift+N`（新建工作区）等工作区命令均针对屏幕上选中的工作区，确认时也不会改换目标。选中智能体后按 `r` 可将其重命名，不会切换窗格焦点。要操作另一台机器上的工作区，请先切换机器。窗格命令需要当前焦点。选中行消失时，请按 `Up` 或 `Down` 选择附近的行，待高亮显示后再按 `Enter`。按 `Esc` 或前缀键取消。在小屏幕上或侧栏已收起、隐藏时，只会临时显示选择界面，不会改变侧栏偏好。
 
 ## 控制模式
 
@@ -70,7 +70,7 @@
 
 使用默认标签页快捷键时，Apollo 用 `prefix+Left` 切换到上一个标签页，用 `prefix+Right` 或 `prefix+n` 切换到下一个。重新绑定或禁用标签页快捷键时不会添加相应的方向键快捷键，已有的方向键绑定也不会被覆盖。可在 `[apollo.ui]` 中设置 `command_palette_key` 来更改或禁用命令面板快捷键。
 
-若 `prefix+a` 未被占用，可按此组合键，或在命令面板中选择 `Rename agent`，[重命名当前本机智能体](Usage-zh-CN#智能体名称)。通过 `rename_agent_key` 更改组合键；设为空字符串则只保留命令面板入口。
+若 `prefix+a` 未被占用，可按此组合键，或在命令面板中选择 `Rename agent`，[重命名当前智能体](Usage-zh-CN#智能体名称)。通过 `rename_agent_key` 更改组合键；设为空字符串则只保留命令面板入口。
 
 选择 [About Apollo](Usage-zh-CN#关于-apollo) 查看诊断信息。用 `Up` / `Down`、`PageUp` / `PageDown`、`Home` 或 `End` 滚动，按 `c` 复制完整报告，按 `Esc` 关闭。
 
@@ -115,7 +115,7 @@
 | Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |
 | Apollo (tree selector) | `tree_expand` | `Right` |
 | Apollo (tree selector) | `tree_fold` | `Left` |
-| Apollo (verified Local agent) | `rename_agent` | `prefix+a` |
+| Apollo (focused agent) | `rename_agent` | `prefix+a` |
 | Global | `detach` | `prefix+d` |
 | Global | `help` | `prefix+?` |
 | Global | `open_notification_target` | `prefix+shift+o` |

@@ -668,6 +668,10 @@ impl ClientShellState {
                 self.record_palette_success(row);
             }
         }
+        if matches!(pending.kind, PendingEndpointKind::AgentRename) {
+            let repaint = self.finish_agent_rename(request_id, result.map(|_| ()));
+            return (repaint, Vec::new());
+        }
         if let PendingEndpointKind::PaneLinkResolve { target } = pending.kind {
             return self.complete_link_hover(target, result);
         }
@@ -737,7 +741,9 @@ impl ClientShellState {
                     self.tree.pending_pin = None;
                 }
             }
-            PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
+            PendingEndpointKind::PaneLinkResolve { .. } | PendingEndpointKind::AgentRename => {
+                unreachable!("handled above")
+            }
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {
                 return match result {
                     Ok(_) => (false, Vec::new()),

@@ -907,6 +907,31 @@ fn on_the_other_machine(world: &World) -> Window {
 }
 
 #[test]
+fn a_person_names_an_agent_on_the_other_machine() {
+    let Some(world) = World::new("nam") else {
+        return;
+    };
+    let mut window = on_the_other_machine(&world);
+    // An agent is a program that says so.
+    window.types_until(
+        "printf '\\033]7501;state=idle:app=claude-code\\007'; echo agent-$kept",
+        "agent-alive",
+        PATIENCE,
+    );
+    let agents = || {
+        let list = world.json(&["--machine", "office", "agent", "list"]);
+        list["result"]["agents"].as_array().unwrap().clone()
+    };
+    wait("the agent", || (agents().len() == 1).then_some(()));
+    window.press("\x11a");
+    window.sees("Empty name clears the label");
+    window.press("\x03night shift\r");
+    wait("its name", || {
+        (agents()[0]["name"] == "night shift").then_some(())
+    });
+}
+
+#[test]
 fn a_person_stays_on_the_other_machine_while_the_core_here_goes_and_returns() {
     let Some(world) = World::new("loc") else {
         return;

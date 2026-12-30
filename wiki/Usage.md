@@ -111,7 +111,7 @@ Both views retain every identity line when height permits. Narrow rows reserve s
 
 ## Agent names
 
-Press `prefix+a` or run `Rename agent` from the palette to name the focused agent. To name a different agent without changing focus, open the tree with `prefix+w`, highlight the agent, and press `r`. Enter a name such as `Agent Hello`, or clear the field and save to restore the agent’s usual label. On rejection the editor keeps your text. Renaming an agent from the keyboard, palette, or sidebar menu requires a verified active Local connection on macOS or Linux. It is unavailable over `--remote`, on a saved SSH endpoint, with client-only or conflicting socket overrides, or on Windows.
+Press `prefix+a` or run `Rename agent` from the palette to name the focused agent. To name a different agent without changing focus, open the tree with `prefix+w`, highlight the agent, and press `r`. Enter a name such as `Agent Hello`, or clear the field and save to restore the agent’s usual label. On rejection the editor keeps your text. This works the same on another machine and on Windows. The machine of the agent must be on screen.
 
 Names are case-sensitive and keep spaces, punctuation and Unicode exactly as entered. Use one nonblank line of at most 1024 UTF-8 bytes. Control characters, line separators and pane IDs such as `w1:p2` are not names. Names must be unique among live explicitly named agents. Quote a name with spaces in the shell:
 
