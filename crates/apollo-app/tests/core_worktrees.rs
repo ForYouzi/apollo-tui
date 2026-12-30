@@ -1102,7 +1102,11 @@ fn a_silent_repository_ends_no_program_and_leaves_no_git() {
     let started = repo.with_file_name("started");
     let folder = repo.with_file_name("noted");
     std::fs::create_dir(&folder).unwrap();
-    let path = path_with_git(&world, &folder, &format!("echo $$ >> '{}'", started.display()));
+    let path = path_with_git(
+        &world,
+        &folder,
+        &format!("echo $$ >> '{}'", started.display()),
+    );
     let gits = || -> Vec<i32> {
         let started = std::fs::read_to_string(&started).unwrap_or_default();
         started.lines().map(|pid| pid.parse().unwrap()).collect()
