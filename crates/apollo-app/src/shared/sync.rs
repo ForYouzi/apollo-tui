@@ -15,7 +15,6 @@ use super::layout::{Layout, Pending, DOCUMENT};
 use super::names;
 use super::repair::{repair, LiveTerminal};
 use crate::app::state::AppState;
-use crate::core::leftovers::Session;
 use crate::layout::PaneId;
 use crate::terminal::TerminalId;
 
@@ -94,10 +93,7 @@ pub(crate) trait Host {
     fn take_emits(&mut self) -> Vec<Emit>;
     /// The layout was written. Put the labels of terminals right here.
     fn written(&mut self, before: &Layout, after: &Layout);
-    /// What runs in a terminal, asked before it is killed.
-    fn session_in(&mut self, terminal: &TerminalId) -> Option<Session>;
-    /// Ends the terminal with everything in this session.
-    fn kill(&mut self, terminal: &TerminalId, session: Option<Session>);
+    fn kill(&mut self, terminal: &TerminalId);
     /// Those of the killed terminals that are gone now. The others stay in `closing` until
     /// `Shared::ended` or a repair, so that a process that dies leaves no program behind.
     fn gone(&mut self, killed: Vec<TerminalId>) -> Vec<TerminalId> {
@@ -398,7 +394,7 @@ impl Shared {
             |shared, _| {
                 let mut next = shared.core().layout.clone();
                 for terminal in terminals {
-                    next.is_closed(terminal.as_str());
+                    next.closing.remove(terminal.as_str());
                 }
                 Ok(Step {
                     result: (),
@@ -588,15 +584,6 @@ impl Shared {
         };
         // They end like the others: only when it is written.
         kill.extend(unused);
-        // Noted in the same write: nobody can ask for it when the program is gone.
-        for terminal in &kill {
-            if !next.sessions.contains_key(terminal.as_str()) {
-                let session = host.session_in(terminal);
-                next.sessions
-                    .extend(session.map(|session| (terminal.to_string(), session)));
-            }
-        }
-        let sessions = next.sessions.clone();
         for (old, new, terminal) in used {
             // Its program knows the id of an earlier round.
             if let Some(pane) = pane_of_terminal(host.state(), &terminal) {
@@ -617,7 +604,7 @@ impl Shared {
             host.written(&before, &next);
         }
         for terminal in &kill {
-            host.kill(terminal, sessions.get(terminal.as_str()).cloned());
+            host.kill(terminal);
         }
         let gone = host.gone(kill);
         // The change is written. If this fails, a repair does it later.
@@ -655,7 +642,7 @@ impl Shared {
                 let mut core = self.core();
                 let mut next = core.layout.clone();
                 for terminal in closed {
-                    next.is_closed(terminal.as_str());
+                    next.closing.remove(terminal.as_str());
                 }
                 if next == core.layout {
                     return Ok(());
@@ -722,8 +709,7 @@ impl Shared {
             match written {
                 Ok(()) => {
                     for terminal in &left {
-                        let session = host.session_in(terminal);
-                        host.kill(terminal, session);
+                        host.kill(terminal);
                     }
                     let gone = host.gone(left);
                     let _ = self.forget_closing(host, &gone);

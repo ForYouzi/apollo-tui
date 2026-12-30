@@ -7,7 +7,6 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::core::leftovers::Session;
 use crate::workspace::{
     decode_public_number, public_pane_id_for_number, public_tab_id_for_number,
     public_workspace_number,
@@ -46,9 +45,6 @@ pub(crate) struct Layout {
     /// Terminals to kill, and since when.
     #[serde(default)]
     pub closing: BTreeMap<String, u64>,
-    /// What ran in the terminals in `closing`: it ends too.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub sessions: BTreeMap<String, Session>,
     /// Panes that went because their program ended, oldest first. When the computer shuts down,
     /// a shell can end before core, and core gives its terminal back at the next start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -245,7 +241,6 @@ impl Default for Layout {
             moved_order: Vec::new(),
             pending: BTreeMap::new(),
             closing: BTreeMap::new(),
-            sessions: BTreeMap::new(),
             ended: Vec::new(),
             extra: Extra::new(),
         }
@@ -502,12 +497,6 @@ impl Layout {
                     .map(move |(id, pane)| (space, tab, id.as_str(), pane))
             })
         })
-    }
-
-    /// This terminal is gone with everything that ran in it.
-    pub(crate) fn is_closed(&mut self, terminal: &str) {
-        self.closing.remove(terminal);
-        self.sessions.remove(terminal);
     }
 
     /// The terminals that a pane or a detached agent names.

@@ -839,7 +839,7 @@ fn ids_are_never_used_twice_and_a_closed_pane_ends_what_runs_in_it() {
 
     let file = world.root.join("pid");
     let middle = format!("{first}:p2");
-    let run = format!("sleep 300 & echo $! > '{}'; wait", file.display());
+    let run = format!("echo $$ > '{}'; exec sleep 300", file.display());
     assert!(world.run(&["pane", "run", &middle, &run]).status.success());
     let read = || std::fs::read_to_string(&file).unwrap_or_default();
     wait_until("the program runs", || read().ends_with('\n'));

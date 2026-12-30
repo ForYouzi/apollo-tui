@@ -9,7 +9,6 @@ use base64::Engine as _;
 use portable_pty::CommandBuilder;
 use serde_json::{json, Value};
 
-use super::leftovers::{self, Session};
 use super::{Core, CoreError, Stream, Viewer};
 use crate::shared::sync::{Clock as _, SystemClock};
 use crate::terminal_theme::{HostAppearance, RgbColor, TerminalTheme};
@@ -138,12 +137,7 @@ pub(crate) fn end_own(core: &Arc<Core>, (name, value): (&str, &str)) {
     let ending = crate::thread_spawn::spawn_named("apollo-core-end-own", move || {
         let mut patience = LATE_START;
         while let Some(terminal) = find_own(&core, (&name, &value), patience) {
-            let id = terminal["address"].as_str().unwrap_or_default();
-            let session = session_in(&core, id);
-            let _ = core.call("terminal.kill", json!({"terminal": id}));
-            if let Some(session) = session {
-                leftovers::end(&[session]);
-            }
+            let _ = core.call("terminal.kill", json!({"terminal": terminal["address"]}));
             // Once more, as the connection can be lost again.
             patience = START_SEEN;
         }
@@ -208,7 +202,7 @@ pub(crate) fn run(
             error.data["terminal"].as_str(),
             error.data["started"].is_null(),
         ) {
-            kill(core, id, session_in(core, id), |_| {});
+            kill(core, id, |_| {});
         }
     })
 }
@@ -278,8 +272,6 @@ struct PictureState {
     last_part: Option<Instant>,
 }
 
-/// How long to wait for what core knows about a terminal before it is ended.
-const RECORD_TIME: Duration = Duration::from_secs(1);
 /// A picture without an end is there when nothing more came for this long.
 const QUIET: Duration = Duration::from_millis(50);
 
@@ -462,16 +454,14 @@ impl CoreTerminal {
         }
         let picture = Arc::<Picture>::default();
         let (viewer, watched, grid) = ((self.viewer)(), picture.clone(), self.grid.clone());
-        let (_, stream) = self
-            .core
-            .open("terminal.attach", params, move |answer, _| {
-                Box::new(Watcher {
-                    viewer,
-                    grid,
-                    picture: watched,
-                    whole: answer["paint"] == "snapshot",
-                })
-            })?;
+        let (_, stream) = self.core.open("terminal.attach", params, move |answer, _| {
+            Box::new(Watcher {
+                viewer,
+                grid,
+                picture: watched,
+                whole: answer["paint"] == "snapshot",
+            })
+        })?;
         *attached = Some(Attached { stream, picture });
         Ok(true)
     }
@@ -623,8 +613,7 @@ impl CoreTerminal {
 
     /// Ends the program and forgets the terminal.
     pub(crate) fn kill(&self) {
-        let session = session_in(&self.core, &self.id);
-        kill(&self.core, &self.id, session, |_| {});
+        kill(&self.core, &self.id, |_| {});
     }
 }
 
@@ -638,8 +627,9 @@ pub(crate) fn type_steps(
     pause: std::time::Duration,
     conditions: Value,
 ) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
-    let data =
-        |bytes: &[u8]| json!({"data": base64::engine::general_purpose::STANDARD.encode(bytes)});
+    let data = |bytes: &[u8]| {
+        json!({"data": base64::engine::general_purpose::STANDARD.encode(bytes)})
+    };
     let mut steps = Vec::new();
     if !text.is_empty() {
         steps.push(data(text));
@@ -666,22 +656,8 @@ pub(crate) fn type_steps(
     answer
 }
 
-/// What runs in a terminal of this computer, to end all of it later.
-pub(crate) fn session_in(core: &Core, id: &str) -> Option<Session> {
-    let record = core
-        .call_for("terminal.get", json!({"terminal": id}), RECORD_TIME)
-        .ok()?;
-    Session::led_by(record["pid"].as_u64()?.try_into().ok()?)
-}
-
-/// Ends the program of a terminal with everything in its session, and forgets the terminal.
-/// `session` is what [`session_in`] said before. `ended` hears whether it is gone.
-pub(crate) fn kill(
-    core: &Arc<Core>,
-    id: &str,
-    session: Option<Session>,
-    ended: impl FnOnce(bool) + Send + 'static,
-) {
+/// Ends the program of a terminal and forgets the terminal. `ended` hears whether it is gone.
+pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce(bool) + Send + 'static) {
     let (core, id) = (core.clone(), id.to_owned());
     // Sent before the lease of the layout is given back, so the terminal can't move in between.
     let asked = core.ask("terminal.kill", json!({"terminal": id}));
@@ -701,8 +677,7 @@ pub(crate) fn kill(
                 false
             }
         };
-        let nothing_left = session.is_none_or(|session| leftovers::end(&[session]));
-        ended(gone && nothing_left);
+        ended(gone);
     });
     if let Err(error) = ending {
         tracing::warn!(%error, "could not start the end of a terminal");

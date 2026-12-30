@@ -375,11 +375,7 @@ impl Host for Process {
         }
     }
 
-    fn session_in(&mut self, _: &TerminalId) -> Option<crate::core::leftovers::Session> {
-        None
-    }
-
-    fn kill(&mut self, terminal: &TerminalId, _: Option<crate::core::leftovers::Session>) {
+    fn kill(&mut self, terminal: &TerminalId) {
         self.fake
             .log
             .lock()
