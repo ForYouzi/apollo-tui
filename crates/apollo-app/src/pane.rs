@@ -955,13 +955,13 @@ impl crate::core::Viewer for PaneViewer {
         }
     }
 
-    fn snapshot(&mut self, snapshot: &[u8]) {
-        let title = crate::core::active()
-            .and_then(|core| {
-                let terminal = serde_json::json!({"terminal": self.id.as_str()});
-                let record = core.call("terminal.get", terminal).ok()?;
-                record["title"].as_str().map(str::to_owned)
-            })
+    fn snapshot(
+        &mut self,
+        snapshot: &[u8],
+        record: &dyn Fn() -> Option<serde_json::Value>,
+    ) {
+        let title = record()
+            .and_then(|record| record["title"].as_str().map(str::to_owned))
             .unwrap_or_default();
         {
             let _guard = self

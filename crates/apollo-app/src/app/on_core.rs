@@ -96,6 +96,8 @@ const REPAIR_EVERY: Duration = Duration::from_secs(30);
 
 /// How often a border that a person drags is written.
 const DRAG_EVERY: Duration = Duration::from_millis(100);
+/// How long what a person didn't do waits before it is written.
+const WRITE_LATER: Duration = Duration::from_millis(200);
 /// How long to wait after a write that failed.
 const WRITE_AGAIN: Duration = Duration::from_secs(1);
 
@@ -352,7 +354,7 @@ fn about_terminals() -> Value {
 
 /// Sends together what the start of a process asks, so that it takes one trip to core and not one
 /// for each. The answers to the subscriptions say which document changed since.
-pub(crate) fn ask_ahead(core: &Core) {
+pub(crate) fn ask_ahead(core: &Arc<Core>) {
     let get = |name: &str| ("doc.get", json!({"name": name}));
     let list = |prefix: &str| ("doc.list", json!({"prefix": prefix}));
     core.send_ahead([
@@ -647,6 +649,19 @@ impl App {
     pub(super) fn note_state_change(&mut self) {
         if let Some(on) = &mut self.on_core {
             on.changed = true;
+            if crate::engine::role() != Some(Role::Command) {
+                // What nobody did here, such as a new folder, waits until the screen is drawn. Other
+                // processes write the same, and then there is nothing left to write.
+                on.write_at.get_or_insert_with(|| Instant::now() + WRITE_LATER);
+            }
+        }
+    }
+
+    /// This process ends: nothing waits any more.
+    pub(crate) fn write_what_is_left(&mut self) {
+        if let Some(on) = &mut self.on_core {
+            on.write_at = None;
+            self.write_changed_layout();
         }
     }
 
@@ -656,7 +671,8 @@ impl App {
             return;
         }
         self.send_events();
-        let changed = self.write_changed_layout();
+        let changed = self.on_core.as_ref().is_some_and(|on| on.changed);
+        self.write_changed_layout();
         self.tell_window(changed);
         self.tell_looked_at();
         self.expire_asks();
@@ -712,13 +728,13 @@ impl App {
     }
 
     /// Writes what changed in the state outside of [`Self::change_layout`], such as a folder.
-    fn write_changed_layout(&mut self) -> bool {
+    fn write_changed_layout(&mut self) {
         let Some(on) = &mut self.on_core else {
-            return false;
+            return;
         };
         let now = Instant::now();
         if on.write_at.is_some_and(|at| now < at) || !std::mem::take(&mut on.changed) {
-            return false;
+            return;
         }
         // The next step of a border waits for a pause too.
         let step = on.dragged.take();
@@ -727,7 +743,7 @@ impl App {
         let hidden = self.hidden_panes();
         let differs = || crate::shared::capture::capture(&self.state, &last, &hidden, 0) != last;
         if step.is_none() && !differs() {
-            return true;
+            return;
         }
         let written = self.change_layout(|app| {
             // Somebody else can have written meanwhile, and the state has the old place again.
@@ -743,7 +759,6 @@ impl App {
             on.write_at = Some(Instant::now() + WRITE_AGAIN);
             on.changed = true;
         }
-        true
     }
 
     /// `1` is another workspace after somebody closed the first one, and a change can run

@@ -209,7 +209,8 @@ impl Other {
                 "it never came: {:#?}",
                 self.layout().0
             );
-            if line["params"]["data"]["name"] == DOCUMENT {
+            // One that waited is of a change before.
+            if at >= begun && line["params"]["data"]["name"] == DOCUMENT {
                 // The next answers are later, but this is when it could draw.
                 if fits(&self.layout().0) {
                     return at.duration_since(begun);

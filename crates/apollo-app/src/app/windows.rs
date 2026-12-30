@@ -73,6 +73,8 @@ impl OpenWindow {
 pub(super) struct Windows {
     told: OpenWindow,
     version: u64,
+    /// The last write. Nobody waits for it, as only this process writes its document.
+    written: Option<crate::core::Asked>,
     renew_at: Option<Instant>,
     used: bool,
     used_at: Option<Instant>,
@@ -402,7 +404,7 @@ impl App {
         window.expires_ms = now_ms + EXPIRES_MS;
         windows.renew_at = Some(now + RENEW);
         let last = std::mem::replace(&mut windows.told, window.clone());
-        let version = windows.version;
+        let written = windows.written.take();
         if moved {
             windows
                 .saved
@@ -416,25 +418,18 @@ impl App {
         let Some(core) = self.core().filter(|_| crate::engine::tells_window(&name)) else {
             return;
         };
-        let written = core.call(
-            "doc.set",
-            json!({"name": name, "value": window, "version": version, "ephemeral": true}),
-        );
-        let version = match written {
-            Ok(answer) => answer["version"].as_u64(),
-            // It has another version than this window thinks: the next turn writes it.
-            Err(_) => {
-                if let Some(windows) = self.windows() {
-                    windows.renew_at = None;
-                }
-                core.call("doc.get", json!({"name": name}))
-                    .ok()
-                    .and_then(|doc| doc["version"].as_u64())
-            }
+        let Some(windows) = self.windows() else {
+            return;
         };
-        if let (Some(version), Some(windows)) = (version, self.windows()) {
-            windows.version = version;
+        if written.is_some_and(|written| core.hear(&written).is_err()) {
+            // It has another version than this window thinks.
+            let doc = core.call("doc.get", json!({"name": name})).ok();
+            windows.version = doc.and_then(|doc| doc["version"].as_u64()).unwrap_or(0);
         }
+        let write = json!({"name": name, "value": window, "version": windows.version,
+                           "ephemeral": true});
+        windows.written = core.ask("doc.set", write).ok();
+        windows.version += 1;
     }
 
     /// Core may have started again, which ends the document about this window.
@@ -442,6 +437,7 @@ impl App {
         if let Some(windows) = self.windows() {
             windows.renew_at = None;
             windows.version = 0;
+            windows.written = None;
         }
     }
 

@@ -627,6 +627,8 @@ impl HeadlessServer {
             }
         }
 
+        self.app.write_what_is_left();
+
         Ok(())
     }
 

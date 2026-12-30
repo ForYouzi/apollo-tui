@@ -331,10 +331,10 @@ impl Viewer for Watcher {
         }
     }
 
-    fn snapshot(&mut self, snapshot: &[u8]) {
+    fn snapshot(&mut self, snapshot: &[u8], record: &dyn Fn() -> Option<Value>) {
         let mut state = self.picture.lock();
         if !state.cut_off {
-            self.viewer.snapshot(snapshot);
+            self.viewer.snapshot(snapshot, record);
             state.complete = true;
             self.picture.changed.notify_all();
         }
