@@ -3,7 +3,8 @@
 #![cfg(unix)]
 
 use std::io::Read;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -356,4 +357,98 @@ fn a_mailbox_takes_64_messages_of_4096_bytes() {
     team.world
         .json(&["team", "ack", id, "--credential-file", team.token(1)]);
     team.send(0, 1, "one-more", "small");
+}
+
+#[test]
+fn enroll_saves_a_credential_and_send_finds_the_recipient_by_name() {
+    let Some(mut team) = Team::new("names", &[]) else {
+        return;
+    };
+    for name in ["author", "reviewer"] {
+        let agent = team.start(name);
+        team.agents.push(agent);
+    }
+    let world = &team.world;
+    for (at, name) in ["author", "reviewer"].into_iter().enumerate() {
+        let enroll = [
+            "team",
+            "enroll",
+            "demo",
+            name,
+            "--credential-file",
+            team.token(at),
+        ];
+        let enrolled = world.json(&enroll);
+        assert_eq!(enrolled["result"]["type"], "team_member_enrolled");
+        assert_eq!(enrolled["result"]["member"]["current_alias"], name);
+        let saved = std::fs::metadata(team.token(at)).unwrap();
+        assert_eq!(saved.permissions().mode() & 0o777, 0o600);
+        let token = std::fs::read_to_string(team.token(at)).unwrap();
+        assert_eq!(token.len(), 65);
+        assert!(!enrolled.to_string().contains(token.trim()));
+        assert_eq!(team.fails(&enroll), "credential_file_failed", "it is there");
+    }
+    let body = team.tokens.join("body");
+    std::fs::write(&body, BODY).unwrap();
+    let send = |to: &str, id: &str| {
+        [
+            "team",
+            "send",
+            "--credential-file",
+            team.token(0),
+            "--to",
+            to,
+            "--id",
+            id,
+            "--body-file",
+        ]
+        .into_iter()
+        .chain([body.to_str().unwrap()])
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+    };
+    let args = send("reviewer", "by-name");
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let sent = world.result(&args)["receipt"].take();
+    let polled = team.poll(1);
+    assert_eq!(polled.len(), 1);
+    assert_eq!(polled[0]["message_id"], sent["message_id"]);
+    assert_eq!(polled[0]["body"], BODY);
+    let args = send("nobody", "to-nobody");
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    assert_eq!(team.fails(&args), "not_found");
+
+    // Nothing stays of a member whose credential can't be saved.
+    world.json(&["team", "create", "second"]);
+    let file = team.tokens.join("unsaved");
+    let path = file.to_str().unwrap();
+    let mut enroll = world.apollo(&[
+        "team",
+        "enroll",
+        "second",
+        "author",
+        "--credential-file",
+        path,
+    ]);
+    // SAFETY: both calls are allowed between fork and exec, and only that process gets the limit.
+    unsafe {
+        enroll.pre_exec(|| {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let limit = libc::rlimit {
+                rlim_cur: 1,
+                rlim_max: 1,
+            };
+            match libc::setrlimit(libc::RLIMIT_FSIZE, &limit) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
+    }
+    let output = enroll.output().unwrap();
+    let said: Value = serde_json::from_slice(&output.stderr)
+        .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+    assert_eq!(said["error"]["code"], "credential_write_failed");
+    assert!(!file.exists());
+    let members = world.result(&["team", "members", "second"]);
+    assert_eq!(members["members"], json!([]));
 }

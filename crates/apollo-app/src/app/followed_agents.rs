@@ -197,6 +197,7 @@ impl App {
         if matches!(kind, "status" | "turn") && !counts_on {
             self.tell_seen(&id);
         }
+        self.follow_program(&id, kind);
     }
 
     /// Core, and the process that is in front in a terminal.
