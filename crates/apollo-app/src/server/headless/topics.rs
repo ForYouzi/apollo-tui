@@ -19,6 +19,16 @@ pub(super) fn of(request: &Request) -> Option<&'static str> {
     }
 }
 
+/// A process of Apollo as the log calls it: `cmd[4242]`. Anybody can send a topic, so nothing else
+/// counts.
+fn process(name: &str) -> Option<String> {
+    let (who, number) = name.strip_suffix(']')?.split_once('[')?;
+    let number: u32 = number.parse().ok()?;
+    ["tui", "cmd", "helper"]
+        .contains(&who)
+        .then(|| format!("{who}[{number}]"))
+}
+
 fn request(topic: &str) -> Option<Request> {
     let method = match topic {
         CONFIG_TOPIC => Method::ServerReloadConfig(EmptyParams::default()),
@@ -41,8 +51,10 @@ impl HeadlessServer {
     pub(super) fn do_as_told(&mut self, topic: &str, data: &serde_json::Value) -> bool {
         if topic == STOP_TOPIC {
             self.app.leave_core();
-            self.server_stop
-                .request(ShutdownReason::ApiStop { caller: None });
+            let caller = data["by"].as_str().and_then(process);
+            let by = caller.as_deref().unwrap_or("another program");
+            crate::logging::rare(format_args!("{by} stopped the session"));
+            self.server_stop.request(ShutdownReason::ApiStop { caller });
             return false;
         }
         if self.app.is_from_me(data) {
@@ -80,5 +92,13 @@ mod tests {
             assert_eq!(of(&told), Some(topic));
         }
         assert_eq!(request("tui.focus"), None);
+    }
+
+    #[test]
+    fn who_stopped_a_session_is_a_process_of_apollo_or_nobody_known() {
+        assert_eq!(process("cmd[4242]").as_deref(), Some("cmd[4242]"));
+        for other in ["cmd", "SECRET[1]", "tui[SECRET]", "tui[1] SECRET]", "[1]"] {
+            assert_eq!(process(other), None, "{other}");
+        }
     }
 }

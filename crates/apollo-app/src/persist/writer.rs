@@ -36,9 +36,9 @@ impl SessionWriter {
 
     fn preserve_snapshot_history(&self, prune: bool) {
         if let Err(err) = preserve_snapshot_history(&self.path, prune) {
-            tracing::warn!(
-                event = "persist.snapshot", outcome = "error", path = %self.path.display(),
-                err = %err, "failed to preserve session snapshot"
+            tracing::error!(
+                "no copy of the saved session was made: {}",
+                crate::logging::known(&err)
             );
         }
     }
@@ -56,18 +56,28 @@ impl SessionWriter {
             super::io::save_to_path(&self.path, snapshot)
         });
         if let Err(err) = result {
-            crate::logging::session_save_failed(&self.path, &err.to_string());
+            crate::logging::failing!(
+                "saved session",
+                "the session was not saved: {}",
+                crate::logging::known(&err)
+            );
             return;
         }
+        crate::logging::works("saved session");
         // Optional history failure must not reclassify our committed layout as unloaded.
         self.protect_unloaded = false;
         self.preserve_snapshot_history(true);
         self.prune_committed_recovery();
         let history_path = self.path.with_file_name("session-history.json");
         if let Err(err) = super::io::save_history_to_path(&history_path, history) {
-            crate::logging::session_save_failed(&history_path, &err.to_string());
+            crate::logging::failing!(
+                "saved history",
+                "the history of the panes was not saved: {}",
+                crate::logging::known(&err)
+            );
+        } else {
+            crate::logging::works("saved history");
         }
-        crate::logging::session_saved(&self.path, snapshot.workspaces.len());
     }
 
     pub(crate) fn clear(&mut self) {
@@ -79,15 +89,20 @@ impl SessionWriter {
             super::io::clear_path(&self.path)
         });
         if let Err(err) = result {
-            crate::logging::session_clear_failed(&self.path, &err.to_string());
+            tracing::error!(
+                "the saved session was not removed: {}",
+                crate::logging::known(&err)
+            );
             return;
         }
         let history_path = self.path.with_file_name("session-history.json");
         if let Err(err) = super::io::clear_path(&history_path) {
-            crate::logging::session_clear_failed(&history_path, &err.to_string());
+            tracing::error!(
+                "the saved history was not removed: {}",
+                crate::logging::known(&err)
+            );
         }
         self.prune_committed_recovery();
-        crate::logging::session_cleared(&self.path);
     }
 
     fn prune_committed_recovery(&self) {
@@ -102,8 +117,10 @@ impl SessionWriter {
             });
             if let Err(err) = result {
                 if err.kind() != io::ErrorKind::NotFound {
-                    tracing::warn!(event = "persist.backup", subsystem = "persist", outcome = "prune_error",
-                        path = %directory.display(), err = %err, "failed to prune committed session recovery copies");
+                    tracing::debug!(
+                        "old copies of the saved session stay: {}",
+                        crate::logging::known(&err)
+                    );
                 }
             }
         }
@@ -200,23 +217,15 @@ fn preserve_existing_in(
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
         }
-        tracing::info!(
-            event = "persist.backup",
-            subsystem = "persist",
-            outcome = "ok",
-            path = %path.display(),
-            backup_path = %backup.display(),
-            "preserved session recovery copy"
-        );
         if let Some(keep) = keep {
             if let Err(err) = prune_backups(&older, keep) {
                 if directory_name == "session-snapshots" {
                     std::fs::remove_file(&backup)?;
                     return Err(err);
                 }
-                tracing::warn!(
-                    event = "persist.backup", subsystem = "persist", outcome = "prune_error",
-                    path = %directory.display(), err = %err, "failed to prune session recovery copies"
+                tracing::debug!(
+                    "old copies of the saved session stay: {}",
+                    crate::logging::known(&err)
                 );
             }
         }

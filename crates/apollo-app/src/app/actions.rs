@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use tracing::warn;
+use tracing::debug;
 
 use crate::detect::{Agent, AgentState};
 use crate::events::AppEvent;
@@ -26,13 +26,6 @@ fn is_background_completion_transition(prev_state: AgentState, new_state: AgentS
 
 fn is_completion_transition(change: &EffectiveStateChange) -> bool {
     is_background_completion_transition(change.previous_state, change.state)
-}
-
-fn public_tab_id_for_index(ws: &crate::workspace::Workspace, tab_idx: usize) -> Option<String> {
-    let tab_number = ws.public_tab_number(tab_idx)?;
-    Some(crate::workspace::public_tab_id_for_number(
-        &ws.id, tab_number,
-    ))
 }
 
 pub fn active_tab_suppresses_notifications(
@@ -430,20 +423,23 @@ impl AppState {
             .is_some_and(|tab_idx| tab_idx == self.workspaces[ws_idx].active_tab)
     }
 
+    /// Whether a pane is on the screen: in the tab in front, and not hidden by a zoomed one.
+    pub(crate) fn pane_is_drawn(&self, ws_idx: usize, pane_id: PaneId) -> bool {
+        self.pane_is_in_active_tab(ws_idx, pane_id)
+            && self.workspaces[ws_idx]
+                .active_tab()
+                .is_some_and(|tab| !tab.zoomed || tab.layout.focused() == pane_id)
+    }
+
     pub fn switch_workspace(&mut self, idx: usize) {
         if idx < self.workspaces.len() {
             let previous_focus = self.current_pane_focus_target();
             self.active = Some(idx);
             self.selected = idx;
-            let workspace_id = self.workspaces[idx].id.clone();
-            crate::logging::workspace_focused(&workspace_id);
             self.mark_session_dirty();
             if let Some(ws) = self.workspaces.get_mut(idx) {
                 let active_tab = ws.active_tab;
                 ws.switch_tab(active_tab);
-                let tab_id =
-                    public_tab_id_for_index(ws, active_tab).unwrap_or_else(|| workspace_id.clone());
-                crate::logging::tab_focused(&workspace_id, &tab_id);
             }
             self.record_pane_focus_after_navigation(previous_focus);
         }
@@ -462,19 +458,11 @@ impl AppState {
         }
 
         let previous_focus = self.current_pane_focus_target();
-        let workspace_changed = self.active != Some(ws_idx);
         self.active = Some(ws_idx);
         self.selected = ws_idx;
-        let workspace_id = self.workspaces[ws_idx].id.clone();
-        if workspace_changed {
-            crate::logging::workspace_focused(&workspace_id);
-        }
         self.mark_session_dirty();
         if let Some(ws) = self.workspaces.get_mut(ws_idx) {
             ws.switch_tab(tab_idx);
-            let tab_id =
-                public_tab_id_for_index(ws, tab_idx).unwrap_or_else(|| workspace_id.clone());
-            crate::logging::tab_focused(&workspace_id, &tab_id);
         }
         self.record_pane_focus_after_navigation(previous_focus);
         true
@@ -488,9 +476,6 @@ impl AppState {
                 return;
             };
             ws.switch_tab(idx);
-            let workspace_id = ws.id.clone();
-            let tab_id = public_tab_id_for_index(ws, idx).unwrap_or_else(|| workspace_id.clone());
-            crate::logging::tab_focused(&workspace_id, &tab_id);
             self.mark_session_dirty();
             self.record_pane_focus_after_navigation(previous_focus);
         }
@@ -509,8 +494,9 @@ impl AppState {
         };
 
         let mut changed = false;
-        for pane in tab.panes.values_mut() {
-            if !pane.seen {
+        let shown = tab.zoomed.then(|| tab.layout.focused());
+        for (pane_id, pane) in &mut tab.panes {
+            if !pane.seen && shown.is_none_or(|shown| shown == *pane_id) {
                 pane.seen = true;
                 changed = true;
             }
@@ -752,9 +738,6 @@ impl AppState {
         for idx in &close_indices {
             terminal_ids.extend(self.terminal_ids_for_workspace(*idx));
             pane_ids.extend(self.pane_ids_for_workspace(*idx));
-            if let Some(workspace_id) = self.workspaces.get(*idx).map(|ws| ws.id.clone()) {
-                crate::logging::workspace_closed(&workspace_id);
-            }
         }
         let active_workspace_id = self
             .active
@@ -1102,13 +1085,9 @@ impl AppState {
             let Some(ws) = self.workspaces.get_mut(ws_idx) else {
                 return false;
             };
-            let workspace_id = ws.id.clone();
-            let closing_tab_id =
-                public_tab_id_for_index(ws, ws.active_tab).unwrap_or_else(|| workspace_id.clone());
             ws.close_active_tab();
             self.remove_plugin_pane_records(pane_ids);
             self.remove_unattached_terminal_ids(terminal_ids);
-            crate::logging::tab_closed(&workspace_id, &closing_tab_id);
         }
         false
     }
@@ -1611,7 +1590,7 @@ impl AppState {
             AppEvent::TerminalBell { .. } => Vec::new(),
             AppEvent::ClipboardWrite { .. } | AppEvent::Core(_) => Vec::new(),
             AppEvent::TerminalCwdReported { pane_id, cwd } => {
-                if !cwd.is_absolute() || !cwd.is_dir() {
+                if !crate::place::place().may_be_folder(&cwd) {
                     return Vec::new();
                 }
                 let Some(terminal_id) = self
@@ -1663,7 +1642,7 @@ impl AppState {
                 }
                 Vec::new()
             }
-            AppEvent::WorktreeTurn(_) => Vec::new(),
+            AppEvent::WorktreeAsked(_) | AppEvent::WorktreeTurn(_) => Vec::new(),
             AppEvent::WorktreeAddFinished(_) => Vec::new(),
             AppEvent::WorktreeRemoveFinished(_) => Vec::new(),
             AppEvent::WorktreeReadFinished(_) => Vec::new(),
@@ -2026,6 +2005,7 @@ impl AppState {
         let is_active_tab = self.pane_is_in_active_tab(ws_idx, pane_id);
         let suppress_active_tab_notifications =
             active_tab_suppresses_notifications(is_active_tab, self.outer_terminal_focus);
+        let drawn = self.pane_is_drawn(ws_idx, pane_id);
         let pane = self.workspaces[ws_idx]
             .tabs
             .iter_mut()
@@ -2034,7 +2014,7 @@ impl AppState {
         if change.state != AgentState::Idle {
             pane.seen = true;
         } else if !suppress_completion && is_completion_transition(change) {
-            pane.seen = suppress_active_tab_notifications;
+            pane.seen = suppress_active_tab_notifications && drawn;
         }
         let seen = pane.seen;
 
@@ -2274,7 +2254,7 @@ impl AppState {
                 self.mark_session_dirty();
                 return;
             }
-            warn!(pane = pane_id.raw(), "PaneDied for unknown pane");
+            debug!("the program of a pane ended that is gone already");
             return;
         };
 

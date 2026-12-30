@@ -9,6 +9,7 @@ use base64::Engine as _;
 use portable_pty::CommandBuilder;
 use serde_json::{json, Value};
 
+use super::typed::Typing;
 use super::{Core, CoreError, Stream, Viewer};
 use crate::shared::sync::{Clock as _, SystemClock};
 use crate::terminal_theme::{HostAppearance, RgbColor, TerminalTheme};
@@ -143,7 +144,10 @@ pub(crate) fn end_own(core: &Arc<Core>, (name, value): (&str, &str)) {
         }
     });
     if let Err(error) = ending {
-        tracing::warn!(%error, "could not start the end of a program that nobody sees");
+        tracing::error!(
+            "cannot start a thread to end a program that nobody sees: {}",
+            crate::logging::known(&error)
+        );
     }
 }
 
@@ -384,6 +388,7 @@ pub(crate) struct CoreTerminal {
     /// What the terminal has.
     grid: Arc<Mutex<Grid>>,
     attached: Mutex<Option<Attached>>,
+    typing: Arc<Typing>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -412,6 +417,7 @@ impl CoreTerminal {
                 leads: false,
             })),
             attached: Mutex::default(),
+            typing: Arc::default(),
         }
     }
 
@@ -446,6 +452,7 @@ impl CoreTerminal {
         });
         match self.part() {
             Part::Use => {
+                params["input_id"] = json!(self.typing.id());
                 params["display"] = view.display();
                 params["resumed"] = json!(passive);
                 lock(&self.grid).leads = !passive;
@@ -454,14 +461,18 @@ impl CoreTerminal {
         }
         let picture = Arc::<Picture>::default();
         let (viewer, watched, grid) = ((self.viewer)(), picture.clone(), self.grid.clone());
-        let (_, stream) = self.core.open("terminal.attach", params, move |answer, _| {
+        let typing = self.typing.clone();
+        let show = move |answer: &Value, _: &Stream| -> Box<dyn Viewer> {
             Box::new(Watcher {
                 viewer,
                 grid,
                 picture: watched,
                 whole: answer["paint"] == "snapshot",
             })
-        })?;
+        };
+        let (_, stream) = self
+            .core
+            .open_to_type("terminal.attach", params, typing, show)?;
         *attached = Some(Attached { stream, picture });
         Ok(true)
     }
@@ -673,14 +684,21 @@ pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce(bool) + Send +
             Ok(_) => false,
             Err(error) if error.kind == "not_found" => true,
             Err(error) => {
-                tracing::warn!(%error, id, "could not end a terminal");
+                tracing::error!(
+                    "cannot end {}: {}",
+                    crate::logging::terminal(&id),
+                    crate::logging::known(&error)
+                );
                 false
             }
         };
         ended(gone);
     });
     if let Err(error) = ending {
-        tracing::warn!(%error, "could not start the end of a terminal");
+        tracing::error!(
+            "cannot start a thread for the end of a terminal: {}",
+            crate::logging::known(&error)
+        );
     }
 }
 

@@ -1,13 +1,26 @@
 use std::io;
 
-use tracing::{debug, warn};
-
 use crate::protocol::NotifyKind;
 
 use super::shell;
 
 #[cfg(not(windows))]
 use crate::platform::show_desktop_notification as show_untargeted_system_notification;
+
+fn log_shown(result: io::Result<bool>) {
+    const WHAT: &str = "notifications";
+    match result {
+        Ok(_) if crate::logging::over(WHAT) => {
+            tracing::info!("notifications can be shown again");
+        }
+        Ok(_) => {}
+        Err(error) => crate::logging::failing!(
+            WHAT,
+            "cannot show a notification: {}",
+            crate::logging::known(&error)
+        ),
+    }
+}
 
 #[cfg(windows)]
 fn queue_system_notification(
@@ -24,9 +37,7 @@ fn queue_system_notification(
                 let result = tokio::task::spawn_blocking(task)
                     .await
                     .unwrap_or_else(|err| Err(io::Error::other(err)));
-                if let Err(err) = result {
-                    warn!(err = %err, "failed to emit system notification");
-                }
+                log_shown(result);
             }
         });
         sender
@@ -63,10 +74,10 @@ pub(super) fn handle_shell_notification_effects(
                 }
             }
             shell::ClientShellNotificationEffect::Terminal { title, body } => {
-                if let Err(err) = crate::terminal_notify::show_notification(&title, body.as_deref())
-                {
-                    warn!(err = %err, "failed to emit terminal notification");
-                }
+                log_shown(crate::terminal_notify::show_notification(
+                    &title,
+                    body.as_deref(),
+                ));
             }
             shell::ClientShellNotificationEffect::System {
                 title,
@@ -78,9 +89,7 @@ pub(super) fn handle_shell_notification_effects(
                 let result = show_system_notification(&title, body.as_deref(), target, event_tx);
                 #[cfg(not(windows))]
                 let result = crate::platform::show_desktop_notification(&title, body.as_deref());
-                if let Err(err) = result {
-                    warn!(err = %err, "failed to emit system notification");
-                }
+                log_shown(result);
             }
         }
     }
@@ -154,10 +163,6 @@ pub(super) fn handle_notify_with_notifiers(
     match kind {
         NotifyKind::Sound => {
             let Some(sound) = sound_from_notify_message(message) else {
-                warn!(
-                    message = message,
-                    "received unknown sound notification from server"
-                );
                 return;
             };
             if sound_config.enabled {
@@ -165,22 +170,10 @@ pub(super) fn handle_notify_with_notifiers(
             }
         }
         NotifyKind::Toast => {
-            debug!(
-                message = message,
-                "received terminal toast notification from server"
-            );
-            if let Err(err) = show_terminal_notification(message, body) {
-                warn!(err = %err, "failed to emit terminal notification");
-            }
+            log_shown(show_terminal_notification(message, body));
         }
         NotifyKind::SystemToast => {
-            debug!(
-                message = message,
-                "received system toast notification from server"
-            );
-            if let Err(err) = show_system_notification(message, body) {
-                warn!(err = %err, "failed to emit system notification");
-            }
+            log_shown(show_system_notification(message, body));
         }
     }
 }

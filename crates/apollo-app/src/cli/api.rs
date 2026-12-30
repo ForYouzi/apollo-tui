@@ -73,11 +73,7 @@ fn api_snapshot(args: &[String]) -> std::io::Result<i32> {
 }
 
 /// Methods that only made sense with a server, and end with it.
-const GONE: [&str; 3] = [
-    "client_shell.surface.set",
-    "ping",
-    "server.live_handoff",
-];
+const GONE: [&str; 3] = ["client_shell.surface.set", "ping", "server.live_handoff"];
 
 /// Who answers a method.
 #[derive(Debug, PartialEq, Eq)]
@@ -111,8 +107,8 @@ fn parse_params(text: Option<&String>) -> Result<serde_json::Value, serde_json::
 /// of its engine behind.
 fn exit_on_a_signal() {
     const INTERRUPTED: i32 = 130;
-    if let Err(error) = ctrlc::set_handler(|| std::process::exit(INTERRUPTED)) {
-        tracing::warn!(%error, "no handler for ctrl+c");
+    if ctrlc::set_handler(|| std::process::exit(INTERRUPTED)).is_err() {
+        tracing::debug!("no handler for ctrl+c");
     }
 }
 

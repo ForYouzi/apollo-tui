@@ -1,9 +1,5 @@
 use super::*;
 
-pub(super) fn init_logging() {
-    crate::logging::init_file_logging("apollo-client.log");
-}
-
 pub(super) fn apply_reload(
     state: &mut ClientState,
     endpoints: &mut endpoint::EndpointRegistry,
@@ -187,9 +183,6 @@ pub(super) fn apply_local_client_config(
             };
             if !invalid_section("ui") && loaded.config.invalid_sidebar_bounds_diagnostic().is_none()
             {
-                for diagnostic in loaded.config.ui.sound.diagnostics() {
-                    warn!(diagnostic = %diagnostic, "local sound config diagnostic");
-                }
                 *sound_config = loaded.config.ui.sound.clone();
                 *redraw_on_focus_gained = loaded.config.ui.redraw_on_focus_gained;
                 *draw_host_cursor = should_draw_host_cursor(loaded.config.ui.host_cursor);
@@ -198,12 +191,9 @@ pub(super) fn apply_local_client_config(
             if !invalid_section("keys") {
                 *remote_image_paste_key = client_remote_image_paste_key(&loaded.config);
             }
-            debug!("reloaded local client config");
+            debug!("read the settings again");
             (!invalid_section("apollo")).then(|| loaded.config.apollo.ui.clone())
         }
-        Err(diagnostics) => {
-            warn!(diagnostics = ?diagnostics, "failed to reload local client config; keeping current client config");
-            None
-        }
+        Err(_) => None,
     }
 }

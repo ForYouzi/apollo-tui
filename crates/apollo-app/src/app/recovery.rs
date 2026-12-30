@@ -14,6 +14,7 @@ use crate::agent_resume::options;
 use crate::core::{Core, CoreError, Viewer};
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
+use crate::place::place;
 use crate::shared::conversation::{self, decide, without_options, Candidate, Conversation, PREFIX};
 use crate::shared::sync::{SetError, Store};
 use crate::terminal::TerminalId;
@@ -114,7 +115,11 @@ impl App {
         let config =
             crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode);
         crate::pane::shell_argv(config).unwrap_or_else(|error| {
-            tracing::warn!(%error, "the shell of the config can't be used");
+            crate::logging::failing!(
+                "shell",
+                "the shell of the settings can't be used: {}",
+                crate::logging::known(&error)
+            );
             None
         })
     }
@@ -177,7 +182,10 @@ impl App {
             let _ = events.blocking_send(AppEvent::Core(CoreNews::Recovered(terminal, outcome)));
         });
         if let Err(error) = started {
-            tracing::warn!(%error, "could not bring a terminal back");
+            tracing::error!(
+                "cannot start a thread to bring a terminal back: {}",
+                crate::logging::known(&error)
+            );
             if let Some(recovery) = self.recovery() {
                 recovery.busy = None;
             }
@@ -255,7 +263,11 @@ impl App {
             }
             Outcome::Gone => {
                 if let Err(error) = self.repair_layout() {
-                    tracing::warn!(%error, "a pane without a terminal stays");
+                    crate::logging::failing!(
+                        "layout",
+                        "a pane without a terminal stays: {}",
+                        crate::logging::known(&error)
+                    );
                 }
             }
         }
@@ -281,6 +293,10 @@ impl App {
 
     /// Keeps the folder of a terminal for the next time it is brought back.
     fn follow_folder(&mut self, terminal: &TerminalId) {
+        let record = self.on_core.as_ref().and_then(|on| on.agents.record(terminal.as_str()));
+        if let (Some(record), Some(runtime)) = (record, self.terminal_runtimes.get(terminal)) {
+            runtime.take_folders(record);
+        }
         if crate::engine::role() == Some(Role::Command) {
             return;
         }
@@ -295,7 +311,7 @@ impl App {
         };
         let cwd = std::path::PathBuf::from(cwd);
         // The shell may have told the same folder by another path.
-        if state.cwd != cwd && std::fs::canonicalize(&state.cwd).ok().as_ref() != Some(&cwd) {
+        if state.cwd != cwd && place().real_path(&state.cwd) != cwd {
             state.cwd = cwd;
             self.note_state_change();
         }
@@ -348,7 +364,11 @@ fn bring_back(core: &Arc<Core>, start: &Start) -> Outcome {
             match given {
                 Ok(_) => params["screen"] = json!(false),
                 Err(error) => {
-                    tracing::warn!(%error, terminal = start.terminal, "an agent is not resumed");
+                    crate::logging::core_failed!(
+                        error,
+                        "the agent of {} is not resumed",
+                        crate::logging::terminal(&start.terminal)
+                    );
                     params["argv"] = json!(start.clean_shell);
                 }
             }
@@ -432,7 +452,9 @@ fn agree(core: &Arc<Core>, terminal: &str) -> Result<Option<Conversation>, Strin
         forget(core, lost);
     }
     let mut keeps = decision.keeps;
-    if let (Some(conversation), Some(home)) = (&mut keeps, std::env::home_dir()) {
+    // Its files are read only on this computer.
+    let home = std::env::home_dir().filter(|_| place().is_here());
+    if let (Some(conversation), Some(home)) = (&mut keeps, home) {
         options::leave_out_empty(&mut conversation.plan, &home);
     }
     Ok(keeps)
@@ -457,6 +479,7 @@ fn note_options(core: &Arc<Core>, terminal: &str, document: &str) -> Result<(), 
         .and_then(|process| serde_json::from_value::<Vec<String>>(process["argv"].clone()).ok());
     let folder = options::folder_variable(agent)
         .zip(u32::try_from(pid).ok())
+        .filter(|_| place().is_here())
         .and_then(|(name, pid)| crate::platform::process_variable(pid, name));
     let (Some(argv), Some(folder)) = (argv, folder) else {
         return Err("its process can't be read".into());
@@ -476,8 +499,11 @@ fn agree_patiently(core: &Arc<Core>, terminal: &str) -> Option<Conversation> {
     loop {
         match agree(core, terminal) {
             Ok(conversation) => return conversation,
-            Err(error) if Instant::now() >= until => {
-                tracing::warn!(%error, terminal, "a conversation is not known");
+            Err(_) if Instant::now() >= until => {
+                tracing::debug!(
+                    "the conversation of {} is not known",
+                    crate::logging::terminal(terminal)
+                );
                 return None;
             }
             Err(_) => std::thread::sleep(PAUSE),
@@ -490,7 +516,11 @@ fn forget(core: &Core, terminal: &str) {
         "terminal.resume",
         json!({"terminal": terminal, "argv": null}),
     ) {
-        tracing::debug!(%error, terminal, "core keeps no command to resume");
+        tracing::debug!(
+            "core keeps the old command to resume {}: {}",
+            crate::logging::terminal(terminal),
+            crate::logging::known(&error)
+        );
     }
 }
 
@@ -498,7 +528,7 @@ fn forget(core: &Core, terminal: &str) {
 /// runs the agent and stays when it ends; else the login shell does.
 fn resume_params(terminal: &str, conversation: &Conversation, shell: Option<&[String]>) -> Value {
     let argv = &conversation.plan.argv;
-    match shell.filter(|_| cfg!(unix)) {
+    match shell.filter(|_| !place().facts().is_windows()) {
         Some(shell) => {
             let quoted = super::agent_resume::shell_command_from_argv;
             // Without the trap, zsh and newer bash give up the whole line when Ctrl+C ends the
@@ -559,8 +589,11 @@ impl Agents {
                 }
                 return;
             }
-            Err(error) => {
-                tracing::warn!(%error, terminal, "a conversation is not known");
+            Err(_) => {
+                tracing::debug!(
+                    "the conversation of {} is not known",
+                    crate::logging::terminal(terminal)
+                );
                 return;
             }
         };
@@ -584,7 +617,11 @@ impl Agents {
         match given {
             Ok(_) => drop(self.given().insert(terminal.to_owned())),
             Err(error) => {
-                tracing::info!(%error, terminal, "core keeps no command to resume");
+                tracing::debug!(
+                    "core has no command to resume {}: {}",
+                    crate::logging::terminal(terminal),
+                    crate::logging::known(&error)
+                );
                 // An earlier one must not come instead.
                 forget(&self.core, terminal);
             }

@@ -62,10 +62,12 @@ No window has to be open. Methods about what a person sees, such as `pane.focus`
 A plugin is a folder with an `apollo-plugin.toml`. `apollo plugin install OWNER/REPO` gets one from GitHub, and `apollo plugin link FOLDER` uses a folder of yours. All sessions share the installed plugins. `plugin link`, `list`, `install`, `update` and `uninstall` also work while no core runs, and start none. Apollo keeps the list in `plugins/registry.json` in its settings folder; core has a copy.
 
 - **Actions** run at once, in the background. An action goes on when its window closes.
-- **Event hooks** run once for each event, also when no window is open: `apollo workspace create` runs the `workspace.created` hooks. When Apollo loses the connection to core, hooks for what happens meanwhile may not run.
+- **Event hooks** run once for each event, also when no window is open: `apollo workspace create` runs the `workspace.created` hooks.
 - **Start hooks** run once each time core starts, with the first window or command that uses it.
 
-`apollo plugin log list` shows the last runs with their output and exit code. A run is a file, `plugin-logs/<plugin>/<number>.json` in the state folder, or in `sessions/<name>/plugin-logs/` there for a named session. Apollo keeps the last 200 runs of each plugin, and 64 KiB each of output and errors. At most 32 commands of plugins run at the same time.
+Core notes each hook before it runs. If the Apollo process that should run it ends or crashes, another one runs it: a window or the helper within about 10 seconds, or else the next command. When nobody knows whether a hook ran, it runs again. So after a crash a hook can run twice; write hooks so that this does no harm. When a process crashes in the middle of a change, a hook can also run for a change that did not happen. The helper runs the hooks for agents. When it was gone for a while, `pane.agent_detected` and `pane.agent_status_changed` hooks hear only how each agent is afterwards. Hooks that wait are lost only when core itself ends.
+
+`apollo plugin log list` shows the last runs with their output and exit code. A run is a file, `plugin-logs/<plugin>/<number>.json` in the state folder, or in `sessions/<name>/plugin-logs/` there for a named session. Apollo keeps the last 200 runs of each plugin, and 64 KiB each of output and errors. At most 32 commands of plugins run at the same time. A run ends when its command ends. A program that the command leaves in the background goes on, but what it prints later is not in the log.
 
 A command of a plugin runs in the plugin's folder and gets these variables:
 
@@ -158,6 +160,8 @@ Plain shell panes in the closed tab shut down as usual, while each agent termina
 apollo agent detach <target>
 ```
 
+A background agent rings and notifies like one in a tab that is not in front.
+
 `apollo agent list` lists running background agents in a `BACKGROUND AGENTS` table (or under `detached_agents` in JSON output). Bring a background agent back into a tab or stop it at any time using its terminal ID, agent name, or original pane ID:
 
 ```sh
@@ -175,9 +179,11 @@ Agents run on, and commands about them work, when no window is open. `apollo age
 
 The first window or command starts a helper: `apollo helper` in a terminal of core named `tui-helper`. It finds out which agents run, and reads the screen of those that do not report their state. Only one process does that at a time. When it ends, a window takes over within 15 seconds, or the next command starts the helper again. The helper is in no list of panes, and `apc ls` shows it.
 
-An agent is `done` when it finished work that nobody saw yet, in any window. It is `idle` as soon as one window with the focus shows its tab. All windows, commands and the desktop app agree on that.
+An agent is `done` when it finished work that nobody saw yet, in any window. It is `idle` as soon as one window with the focus shows its tab. While no window is open, the tab that the next one opens with counts as seen. All windows, commands and the desktop app agree on that. An agent that reports an error is `blocked`, as it needs you, but it still takes a prompt.
 
 When several windows are open, the one with the focus rings the bell, plays sounds, sends notifications and writes to the clipboard. When none has the focus, it is the one that was used last. Without a window nothing of that happens, and `apollo notification show` answers `no_foreground_client`.
+
+When the program of a new pane ends with an error within two seconds, the pane is gone at once. A notice then shows its exit code and its last lines.
 
 When `apollo agent start` fails, takes too long or ends in a question for you, the name is free again.
 
@@ -201,7 +207,7 @@ Agents that send OSC 7501 can report their status directly. A `state=clear` repo
 
 ## Images
 
-Programs in a pane can show images with the Kitty graphics protocol. Apollo draws them in your terminal, so your terminal must draw Kitty graphics too. When the client starts, it asks your terminal whether it draws Kitty graphics. If the terminal answers without accepting, Apollo sends it no images. An answer that arrives together with the terminal's device attributes reply still counts, even after it. The client log (`apollo-client.log` in the Apollo config folder) records whether images are on, the terminal's answer, and whether images go as inline data or as files. This is on by default. Set `kitty_graphics = false` under `[terminal]` to turn it off; the change needs an Apollo restart.
+Programs in a pane can show images with the Kitty graphics protocol. Apollo draws them in your terminal, so your terminal must draw Kitty graphics too. When the client starts, it asks your terminal whether it draws Kitty graphics. If the terminal answers without accepting, Apollo sends it no images. An answer that arrives together with the terminal's device attributes reply still counts, even after it. At the level `debug`, the [log](#logs) says whether images are on, and whether they go as data or as files. This is on by default. Set `kitty_graphics = false` under `[terminal]` to turn it off; the change needs an Apollo restart.
 
 While it is on, a pane answers the XTVERSION query (`CSI > q`) with `kitty apollo <version>`. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`, and with `ghostty` it also opens links on a plain click. Claude Code draws thumbnails only in its fullscreen renderer (`/tui fullscreen`). From 2.1.353 they are on by default, except with a third-party provider or a gateway. Set `CLAUDE_CODE_IMAGE_THUMBNAILS=1` to turn them on there, or in 2.1.346 to 2.1.352. Apollo sends each thumbnail as one cropped placement per row; SonicTerm before 1.6.1 ignores the crop and draws every row as the whole image, squashed. Without thumbnails a pasted image shows as the text `[Image #1]`. With images off, the pane answers `libghostty`.
 
@@ -234,3 +240,32 @@ To use another corner, set `position` under `[ui.toast.apollo]` for agent messag
 `apollo-server` reads the shared settings and reports the client-only `[apollo]` table as an unknown section. A local Apollo client hides that one expected warning when Apollo’s own parse of the table is clean. Mixed warnings, different summaries, and remote diagnostics remain visible. `apollo config check` checks both.
 
 A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo config` warning: at startup apollo uses its defaults, on a live reload it keeps its current settings. Every stock setting is kept.
+
+## Logs
+
+When something goes wrong, look into `apollo.log` in the state folder, `~/.local/state/apollo/`. `apollo --help` prints its path. All windows, commands and sessions write to this one file:
+
+```text
+2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.0, session default
+2026-12-29T17:31:40.007Z error tui[4242]: cannot show a notification: No such file or directory (os error 2)
+2026-12-29T17:32:08.310Z info  tui[4242]: machine "office" is out of reach
+2026-12-29T18:02:51.660Z info  cmd[5151]: stops session default
+2026-12-29T18:02:51.671Z info  tui[4242]: cmd[5151] stopped the session
+2026-12-29T18:02:51.734Z info  tui[4242]: ended: the session was stopped
+```
+
+Each event is one line: the time in UTC, the level, who wrote it with its process ID, and what happened. A window writes as `tui`, a command as `cmd`, and the helper as `helper`.
+
+| Level | What it is for |
+| --- | --- |
+| `error` | Something failed, and you lost something or may have to act |
+| `info` | Rare events: a window started, or ended and why; Apollo-core is connected or lost; who stopped a session; a machine is there or away; an update; a plugin that failed. This is the default |
+| `debug` | What helps to find a fault |
+
+Set the level with `log` in the [settings](Configuration#log), or for one start with `APOLLO_LOG=debug apollo`. Programs in panes don't get that variable.
+
+What fails again and again is one line when it begins. Each further try is `debug`, and one more line says when it is over. A line about a terminal has the names you know it by: `t7 (agent "Fix login", pane "server", space "storefront")`.
+
+The log never holds what you type, what programs print, their arguments, prompts, messages, the clipboard, or tokens. It also doesn't quote your settings, ssh, or a server. It says what kind of error it was. It does hold the names of terminals and machines, and paths.
+
+Over 1 MB, the file moves to `apollo.log.1`, in place of an older one. [Apollo-core has logs of its own](https://github.com/ForYouzi/apollo-core/wiki/Usage#logs), which say when a program started and ended.

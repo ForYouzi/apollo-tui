@@ -102,6 +102,16 @@ What each type shows:
 
 Unset colours keep the stock look.
 
+## Log
+
+`log` at the top of `config.toml` chooses how much Apollo writes to its [log](Usage#logs): `"error"`, `"info"` (the default) or `"debug"`.
+
+```toml
+log = "debug"
+```
+
+Open windows take a new value when they read the settings again, with `prefix+r` or `apollo server reload-config`. Any other word is a warning, and counts as `"info"`. `APOLLO_LOG=debug apollo` sets the level for one start, whatever the setting says.
+
 ## After a restart
 
 When the computer restarts, or apollo-core ends, the next Apollo window brings every pane back in its folder, one after the other. A plain pane gets a new shell: `[terminal] default_shell` and `shell_mode` apply. If the folder of a pane is gone, the pane says so and waits. Make the folder again and open a new window.

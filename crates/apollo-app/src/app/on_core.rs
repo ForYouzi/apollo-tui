@@ -11,6 +11,7 @@ use super::agent_watch::AgentWatch;
 use super::dismissed::DISMISSED;
 use super::followed_agents::Agents;
 use super::followed_seen::Seen;
+use super::plugins_on_core::PluginHooks;
 use super::recovery::Recovery;
 use super::shared_events::{of_write, SharedEvents, TOPIC as EVENT_TOPIC};
 use super::window_title::TITLE;
@@ -29,7 +30,7 @@ use crate::shared::apply::{Applied, Channels};
 use crate::shared::events::LayoutEvent;
 use crate::shared::given_names;
 use crate::shared::layout::{Layout, DOCUMENT};
-use crate::shared::lease::{self, Holder};
+use crate::shared::lease;
 use crate::shared::metadata;
 use crate::shared::names;
 use crate::shared::records;
@@ -49,7 +50,7 @@ const ENDING: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub(crate) struct OnCore {
     core: Arc<Core>,
-    shared: Shared,
+    pub(super) shared: Shared,
     /// Names this process.
     me: String,
     /// The state changed since it was last compared with the layout.
@@ -59,9 +60,9 @@ pub(crate) struct OnCore {
     pub(super) agents: Agents,
     pub(super) watch: AgentWatch,
     pub(super) seen: Seen,
-    /// Whether this process runs the hooks of plugins for all.
-    pub(super) hooks: Holder,
-    store: Arc<dyn Store>,
+    pub(super) hooks: PluginHooks,
+    pub(super) store: Arc<dyn Store>,
+    pub(super) background: super::background_agents::Background,
     /// What happens now is told by every process itself.
     only_here: bool,
     /// When the helper brings the layout and the terminals together again.
@@ -300,7 +301,8 @@ impl App {
             agents: Agents::default(),
             watch: AgentWatch::new(&me),
             seen: Seen::default(),
-            hooks: Holder::new(super::plugins_on_core::HOOKS_LEASE, &me),
+            hooks: PluginHooks::new(&me),
+            background: Default::default(),
             store,
             only_here: false,
             repair_at: Instant::now() + REPAIR_EVERY,
@@ -443,6 +445,7 @@ impl App {
             return Ok(());
         };
         let applied = shared.refresh(self)?;
+        crate::logging::works("layout");
         self.applied(applied);
         Ok(())
     }
@@ -458,6 +461,7 @@ impl App {
         if crate::shared::repair::fits(&layout, &live, SystemClock.now_ms()) {
             return Ok(());
         }
+        self.send_events();
         let result = shared.repair(self, |_| live_terminals(&core));
         self.settle(result)
     }
@@ -512,18 +516,22 @@ impl App {
         self.send_events();
         let begun = std::time::Instant::now();
         let result = shared.change_then(self, intent, then);
-        tracing::debug!(
-            ms = begun.elapsed().as_millis() as u64,
-            "changed the shared layout"
-        );
+        tracing::debug!("changed the layout in {} ms", begun.elapsed().as_millis());
         self.settle(result)
     }
 
     /// The end of a change: its events count, or never happened.
     fn settle<R>(&mut self, result: Result<R, ChangeError>) -> Result<R, ChangeError> {
-        self.settle_events(result.is_ok());
+        self.settle_events(&result);
+        if result.is_ok() {
+            crate::logging::works("layout");
+        }
         if let Err(error) = &result {
-            tracing::warn!(%error, "the shared layout was not changed");
+            crate::logging::failing!(
+                "layout",
+                "the layout was not changed: {}",
+                crate::logging::known(error)
+            );
         }
         result
     }
@@ -549,6 +557,7 @@ impl App {
             self.tidy_names();
         }
         self.help();
+        self.look_after_hooks();
         self.repair_when_due();
     }
 
@@ -569,7 +578,11 @@ impl App {
         if due {
             on.repaired = Some(now + std::time::Duration::from_millis(limit));
             if let Err(error) = self.repair_layout() {
-                tracing::warn!(%error, "could not settle the shared layout");
+                crate::logging::failing!(
+                    "layout",
+                    "cannot repair the layout: {}",
+                    crate::logging::known(&error)
+                );
             }
         }
     }
@@ -726,7 +739,10 @@ impl App {
                 return;
             }
             CoreNews::Gone(terminal) => match self.on_core.as_ref().map(|on| on.shared.clone()) {
-                Some(shared) => shared.ended(self, &[terminal]),
+                Some(shared) => {
+                    self.send_events();
+                    shared.ended(self, &[terminal])
+                }
                 None => Ok(()),
             },
             CoreNews::Lost(terminal) => {
@@ -739,7 +755,11 @@ impl App {
             }
         };
         if let Err(error) = result {
-            tracing::warn!(%error, "could not follow the shared layout");
+            crate::logging::failing!(
+                "layout",
+                "cannot follow the layout: {}",
+                crate::logging::known(&error)
+            );
         }
         self.render_dirty.request_generic();
         self.render_notify.notify_one();
@@ -753,7 +773,7 @@ impl App {
         let message = json!({"topic": topic, "data": {"from": on.me, "about": about}});
         // A command ends right after its answer, so this has to be out before.
         if let Err(error) = on.core.call("events.emit", message) {
-            tracing::warn!(%error, topic, "could not tell the other windows");
+            crate::logging::core_failed!(error, "cannot tell the other windows");
         }
     }
 
@@ -874,7 +894,11 @@ impl App {
         }
         let runtime = self.terminal_runtimes.get(terminal);
         if let Some(Err(error)) = runtime.map(|runtime| runtime.follow_later()) {
-            tracing::warn!(%error, terminal = terminal.as_str(), "could not read a terminal");
+            crate::logging::core_failed!(
+                error,
+                "cannot read {}",
+                crate::logging::terminal(terminal.as_str())
+            );
         }
     }
 
@@ -886,7 +910,11 @@ impl App {
         match core.call("terminal.get", json!({"terminal": terminal.as_str()})) {
             Ok(record) => self.give_terminal(terminal, pane_id, record),
             Err(error) => {
-                tracing::warn!(%error, terminal = terminal.as_str(), "a pane has no terminal");
+                tracing::debug!(
+                    "no terminal for a pane, {}: {}",
+                    crate::logging::terminal(terminal.as_str()),
+                    crate::logging::known(&error)
+                );
                 if error.kind == "not_found" {
                     self.tell_ended(terminal);
                 }
@@ -907,7 +935,7 @@ impl App {
                 _ => Vec::new(),
             },
             Err(error) => {
-                tracing::warn!(%error, "the panes have no terminals");
+                crate::logging::core_failed!(error, "no terminals for the panes");
                 return;
             }
         };
@@ -919,7 +947,10 @@ impl App {
                 Some(at) => self.give_terminal(terminal, *pane_id, records.swap_remove(at)),
                 // Core lists every terminal that isn't over.
                 None => {
-                    tracing::warn!(terminal = terminal.as_str(), "a pane has no terminal");
+                    tracing::debug!(
+                        "no terminal for a pane, {}",
+                        crate::logging::terminal(terminal.as_str())
+                    );
                     self.tell_ended(terminal);
                 }
             }
@@ -969,7 +1000,11 @@ impl App {
                 self.terminal_runtimes.insert(terminal.clone(), runtime);
             }
             Err(error) => {
-                tracing::warn!(%error, terminal = terminal.as_str(), "could not show a terminal");
+                crate::logging::core_failed!(
+                    error,
+                    "cannot show {}",
+                    crate::logging::terminal(terminal.as_str())
+                );
             }
         }
     }
@@ -1047,6 +1082,10 @@ impl Host for App {
 
     fn take_emits(&mut self) -> Vec<Emit> {
         self.stage_events()
+    }
+
+    fn take_back_emits(&mut self, surely: bool) {
+        self.take_back_events(surely);
     }
 
     fn written(&mut self, before: &Layout, after: &Layout) {

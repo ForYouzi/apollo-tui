@@ -98,12 +98,11 @@ struct Watcher {
 
 impl Watcher {
     fn handle(&self, event: LoginwindowEvent) {
-        tracing::info!(?event, "macos loginwindow notification");
         let mut intent = self.intent.lock();
         let shutdown = observe(&mut intent, event, monotonic_now_ns());
         drop(intent);
         if shutdown {
-            tracing::info!("host shutdown requested; preserving session before pane termination");
+            tracing::info!("the computer shuts down");
             self.requested.store(true, Ordering::Release);
             (self.wake)();
         }
@@ -127,11 +126,13 @@ pub(crate) fn monitor_host_shutdown(
     let registration = match Registration::new(LOGINWINDOW_PREFIX, watcher) {
         Ok(registration) => registration,
         Err(err) => {
-            tracing::debug!(err = %err, "host shutdown notification unavailable");
+            tracing::debug!(
+                "cannot hear when the computer shuts down: {}",
+                crate::logging::known(&err)
+            );
             return None;
         }
     };
-    tracing::debug!("host shutdown notification ready");
     // Dropping the monitor aborts this task, which cancels the registration.
     Some(tokio::spawn(async move {
         let _registration = registration;

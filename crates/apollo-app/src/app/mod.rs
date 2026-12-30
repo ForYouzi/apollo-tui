@@ -24,6 +24,7 @@ mod creation;
 mod command_places;
 mod custom_commands;
 mod dismissed;
+mod background_agents;
 mod followed_agents;
 mod followed_metadata;
 mod failed_start;
@@ -58,7 +59,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const MIN_RENDER_INTERVAL: Duration = Duration::from_millis(16);
-const GIT_REMOTE_STATUS_REFRESH_INTERVAL: Duration = Duration::from_millis(1500);
 const GIT_REPO_DISCOVERY_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const AUTO_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const PENDING_AGENT_RESUME_THEME_WAIT: Duration = Duration::from_millis(750);
@@ -66,7 +66,6 @@ const SESSION_SAVE_DEBOUNCE: Duration = Duration::from_secs(5);
 
 use ratatui::layout::Rect;
 use tokio::sync::{mpsc, Notify};
-use tracing::info;
 
 use crate::config::Config;
 use crate::events::AppEvent;
@@ -244,7 +243,7 @@ fn load_plugin_registry(
         return std::collections::HashMap::new();
     }
     let entries = crate::plugin_installations::load(leases).unwrap_or_else(|err| {
-        tracing::warn!(%err, "failed to load plugin installations");
+        tracing::error!("cannot read the plugins: {}", crate::logging::known(&err));
         Vec::new()
     });
     let entries = crate::persist::plugin_registry::reload_manifests(entries, |path, enabled| {
@@ -347,11 +346,6 @@ fn resolve_palette_for_theme_name(
     host: Option<&crate::terminal_theme::TerminalTheme>,
 ) -> state::Palette {
     let mut palette = state::Palette::from_name(name).unwrap_or_else(|| {
-        tracing::warn!(
-            theme = name,
-            fallback = fallback_name,
-            "unknown theme, falling back"
-        );
         state::Palette::from_name(fallback_name).unwrap_or_else(state::Palette::catppuccin)
     });
 
@@ -520,10 +514,8 @@ impl App {
             restored_terminals = terminals;
             restored_terminal_runtimes = terminal_runtimes.into();
             if ws.is_empty() && detached.is_empty() {
-                crate::logging::session_restored(0, "empty");
                 (Vec::new(), Vec::new(), None, 0)
             } else {
-                crate::logging::session_restored(ws.len(), "ok");
                 let active = snap.active.filter(|&i| i < ws.len());
                 let selected = snap.selected.min(ws.len().saturating_sub(1));
                 (ws, detached, active, selected)
@@ -536,11 +528,6 @@ impl App {
 
         let worktree_directory =
             crate::worktree::expand_tilde_absolute_path(&config.worktrees.directory);
-
-        info!(
-            pane_scrollback_limit_bytes = config.advanced.scrollback_limit_bytes,
-            "using pane scrollback configuration"
-        );
 
         let latest_release_notes = crate::release_notes::load_latest();
         let update_available = latest_release_notes
@@ -674,7 +661,7 @@ impl App {
             if let Err(err) = crate::thread_spawn::spawn_named("apollo-update-check", move || {
                 crate::update::auto_update(update_tx)
             }) {
-                tracing::warn!(err = %err, "failed to spawn update check thread");
+                tracing::error!("cannot look for updates: {}", crate::logging::known(&err));
             }
         }
         if manifest_check_enabled {
@@ -682,7 +669,10 @@ impl App {
             if let Err(err) = crate::thread_spawn::spawn_named("apollo-manifest-check", move || {
                 crate::detect::manifest_update::auto_update(manifest_update_tx)
             }) {
-                tracing::warn!(err = %err, "failed to spawn agent manifest check thread");
+                tracing::error!(
+                    "cannot look for newer rules that find agents: {}",
+                    crate::logging::known(&err)
+                );
             }
         }
 
@@ -715,7 +705,7 @@ impl App {
             followed: followed_panes::Followed::default(),
             event_tx,
             event_rx,
-            last_git_remote_status_refresh: Instant::now() - GIT_REMOTE_STATUS_REFRESH_INTERVAL,
+            last_git_remote_status_refresh: Instant::now() - crate::workspace::git_refresh_every(),
             last_git_repo_discovery_refresh: Instant::now(),
             git_refresh_in_flight: false,
             git_refresh_due_after_in_flight: false,
@@ -890,7 +880,7 @@ impl App {
                 true
             }
             Err(err) => {
-                tracing::error!(err = %err, "failed to create default workspace");
+                tracing::error!("cannot make a workspace: {}", crate::logging::known(&err));
                 self.state.mode = Mode::Navigate;
                 false
             }
@@ -938,12 +928,15 @@ impl App {
         self.config_reloaded_from_disk = true;
         let previous_toast = self.state.toast.clone();
         let report = match crate::config::load_live_config() {
-            Ok(loaded) => self.apply_live_config(
-                &loaded.config,
-                &loaded.diagnostics,
-                &loaded.invalid_sections,
-                notify_success,
-            ),
+            Ok(loaded) => {
+                crate::logging::follow(Some(&loaded.config.log));
+                self.apply_live_config(
+                    &loaded.config,
+                    &loaded.diagnostics,
+                    &loaded.invalid_sections,
+                    notify_success,
+                )
+            }
             Err(diagnostics) => {
                 self.state.toast = None;
                 self.state.config_diagnostic = with_recovery_diagnostic(

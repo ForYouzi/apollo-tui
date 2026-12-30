@@ -1,5 +1,8 @@
 use super::*;
 
+/// In the log, for as long as the terminal takes nothing.
+const DRAWING: &str = "drawing";
+
 #[cfg(unix)]
 const MAX_RETIRED_DIRECT_GRAPHICS: usize = 64;
 
@@ -788,7 +791,7 @@ impl ClientState {
             if let Some(shell) = self.shell.as_mut() {
                 shell.invalidate_navigator_presentation();
             }
-            tracing::warn!(%error, "failed to present client frame");
+            crate::logging::failing!(DRAWING, "cannot draw: {}", crate::logging::known(&error));
             self.repaint_pending = true;
             return false;
         }
@@ -796,7 +799,9 @@ impl ClientState {
         if let Some(shell) = self.shell.as_mut() {
             shell.commit_navigator_frame(navigator_frame);
         }
-        self.repaint_pending = false;
+        if std::mem::take(&mut self.repaint_pending) && crate::logging::over(DRAWING) {
+            tracing::info!("this window can draw again");
+        }
         self.report_host_cwd(writer);
         true
     }

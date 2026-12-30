@@ -444,7 +444,7 @@ fn machine_add_discovers_sessions_once_and_prepares_the_selected_session() {
         assert_eq!(result.actions, "start\n", "{}", result.output);
         if expected == "default" {
             assert!(
-                !result.start_command.contains("--session"),
+                result.start_command.contains("--session default"),
                 "{}",
                 result.start_command
             );
@@ -538,7 +538,7 @@ fn machine_add_skips_discovery_for_scripts_and_explicit_sessions() {
             );
         } else {
             assert!(
-                !result.start_command.contains("--session"),
+                result.start_command.contains("--session default"),
                 "{}",
                 result.start_command
             );

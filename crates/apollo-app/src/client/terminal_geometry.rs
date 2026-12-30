@@ -261,7 +261,7 @@ pub(super) fn store_reported_cell_size(
 ) {
     let packed = pack_cell_size(width_px, height_px);
     if reported_cell_size.swap(packed, Ordering::AcqRel) != packed {
-        debug!(width_px, height_px, "host terminal reported cell size");
+        debug!("a cell of the terminal has {width_px}x{height_px} pixels");
     }
 }
 

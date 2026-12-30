@@ -5,7 +5,7 @@ use super::{
     App, Mode,
 };
 use crate::api::schema::{EventData, EventEnvelope, EventKind};
-use crate::{config::NewTerminalCwdConfig, workspace::Workspace};
+use crate::{config::NewTerminalCwdConfig, place::place, workspace::Workspace};
 
 pub(crate) fn resolve_new_terminal_cwd(
     policy: &NewTerminalCwdConfig,
@@ -13,17 +13,11 @@ pub(crate) fn resolve_new_terminal_cwd(
 ) -> PathBuf {
     match policy {
         NewTerminalCwdConfig::Follow => follow_cwd
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("/")),
-        NewTerminalCwdConfig::Home => std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("/")),
-        NewTerminalCwdConfig::Current => {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
-        }
-        NewTerminalCwdConfig::Path(path) => crate::worktree::expand_tilde_path(path),
+            .or_else(|| place().home())
+            .unwrap_or_else(|| place().start_folder()),
+        NewTerminalCwdConfig::Home => place().home().unwrap_or_else(|| place().start_folder()),
+        NewTerminalCwdConfig::Current => place().start_folder(),
+        NewTerminalCwdConfig::Path(path) => place().expand_home(path),
     }
 }
 
@@ -47,7 +41,8 @@ pub(super) fn launch_cwd_for_terminal(
 
 /// Nobody asked for just this folder, so when it is gone the home folder will do.
 pub(super) fn there_or_home(folder: PathBuf) -> PathBuf {
-    if folder.is_dir() {
+    // On another machine core says it when the folder is gone.
+    if !place().is_here() || folder.is_dir() {
         return folder;
     }
     std::env::home_dir()
@@ -162,12 +157,13 @@ impl App {
         let idx = self.state.workspaces.len() - 1;
         self.state
             .remove_alias_shadowed_by_new_pane(self.state.workspaces[idx].tabs[0].root_pane);
-        let workspace_id = self.state.workspaces[idx].id.clone();
-        let root_pane = self.state.workspaces[idx].tabs[0].root_pane.raw();
-        crate::logging::workspace_created(&workspace_id, root_pane);
         if focus || self.state.active.is_none() {
             self.state.switch_workspace(idx);
             self.state.mode = Mode::Terminal;
+        }
+        let folder = &self.state.workspaces[idx].identity_cwd;
+        if crate::workspace::is_git_unknown(folder) {
+            self.request_git_identity_refresh(std::time::Instant::now());
         }
         self.schedule_session_save();
         Ok(idx)

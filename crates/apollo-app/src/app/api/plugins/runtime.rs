@@ -73,10 +73,10 @@ impl App {
     /// Removes the files of plugins that nothing uses any more.
     pub(crate) fn clean_up_plugin_files(&self) {
         if self.policy.persist_plugin_registry && !self.plugin_installation_cleanup_allowed {
-            tracing::warn!("plugin cleanup skipped: some installations could not be pinned");
+            tracing::debug!("files of old plugins stay: not all plugins in use are known");
         } else if self.policy.persist_plugin_registry {
             if let Err(err) = crate::plugin_installations::cleanup() {
-                tracing::warn!(%err, "plugin cleanup deferred");
+                tracing::debug!("files of old plugins stay: {}", crate::logging::known(&err));
             }
         }
     }
@@ -122,8 +122,7 @@ impl App {
         if !crate::api::schema::PLUGIN_HOOK_EVENT_KINDS.contains(&event) {
             return false;
         }
-        if let Err(err) = self.refresh_installed_plugins() {
-            tracing::warn!(err = %err, "failed to refresh plugin registry before event hooks");
+        if self.refresh_installed_plugins().is_err() {
             return false;
         }
         self.state.installed_plugins.values().any(|plugin| {
@@ -136,8 +135,7 @@ impl App {
         if !crate::api::schema::PLUGIN_HOOK_EVENT_KINDS.contains(&event.event) {
             return;
         }
-        if let Err(err) = self.refresh_installed_plugins() {
-            tracing::warn!(err = %err, "failed to refresh plugin registry before event hooks");
+        if self.refresh_installed_plugins().is_err() {
             return;
         }
         let plugins = self

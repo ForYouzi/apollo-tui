@@ -66,7 +66,6 @@ pub(super) fn store(path: &Path, preferences: ClientChromePreferences) -> Result
 
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub(super) struct PaletteHistory {
-    boot: String,
     entries: Vec<(String, Option<String>)>,
 }
 
@@ -84,13 +83,11 @@ impl PaletteRecents {
     pub fn position(
         &self,
         endpoint: &str,
-        boot: &str,
         command: &str,
         target: Option<&str>,
     ) -> Option<usize> {
         self.0
-            .get(endpoint)
-            .filter(|h| h.boot == boot)?
+            .get(endpoint)?
             .entries
             .iter()
             .take(8)
@@ -100,16 +97,11 @@ impl PaletteRecents {
     pub fn record(
         &mut self,
         endpoint: String,
-        boot: &str,
         command: &str,
         target: Option<&str>,
         preferences: Option<&Path>,
     ) -> Result<(), String> {
         let history = self.0.entry(endpoint).or_default();
-        if history.boot != boot {
-            history.entries.clear();
-            history.boot = boot.into();
-        }
         history
             .entries
             .retain(|(id, t)| id != command || t.as_deref() != target);

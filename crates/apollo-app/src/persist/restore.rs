@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use ratatui::layout::Direction;
 use tokio::sync::{mpsc, Notify};
-use tracing::{error, warn};
 
 use crate::detect::AgentState;
 use crate::events::AppEvent;
@@ -346,7 +345,7 @@ fn restore_with_imports_and_failures(
         let matches = history.layout_fingerprint.is_some()
             && history.layout_fingerprint == super::snapshot::layout_fingerprint(snapshot);
         if !matches {
-            tracing::warn!("Ignoring pane history without a matching session layout");
+            tracing::debug!("the saved history is of another layout and is not used");
         }
         matches
     });
@@ -732,10 +731,9 @@ fn restore_detached_agent(
             if let Some(key) = startup.reserved_agent_session.as_deref() {
                 resumed_agent_sessions.remove(key);
             }
-            error!(
-                pane_id = pane_id.raw(),
-                err = %e,
-                "failed to restore detached agent pane"
+            tracing::error!(
+                "an agent without a pane did not come back: {}",
+                crate::logging::known(&e)
             );
             if was_imported {
                 return (None, 1);
@@ -919,7 +917,6 @@ fn unavailable_restored_terminal(
     reason: String,
     duplicate: bool,
 ) -> TerminalState {
-    warn!(cwd = %cwd.display(), reason = %reason, "preserving unavailable restored pane");
     let mut terminal = TerminalState::new(TerminalId::alloc(), cwd);
     terminal.restore_error = Some(reason);
     if let Some(pane) = pane {
@@ -1243,19 +1240,8 @@ fn restore_tab(
                 }
                 if was_imported {
                     failed_imports += 1;
-                    error!(
-                        tab = ?snap.custom_name,
-                        pane_id = id.raw(),
-                        err = %e,
-                        "failed to restore imported pane"
-                    );
                 }
-                error!(
-                    tab = ?snap.custom_name,
-                    pane_id = id.raw(),
-                    err = %e,
-                    "failed to restore pane"
-                );
+                tracing::error!("a pane did not come back: {}", crate::logging::known(&e));
                 if !was_imported {
                     let terminal = unavailable_restored_terminal(
                         saved_pane, cwd,
@@ -1270,19 +1256,13 @@ fn restore_tab(
     }
 
     if panes.is_empty() {
-        warn!(
-            tab = ?snap.custom_name,
-            "no panes could be restored for tab, dropping it"
-        );
+        tracing::error!("a tab without panes did not come back");
         return (None, failed_imports);
     }
 
     let surviving: HashSet<PaneId> = panes.keys().copied().collect();
     let Some(node) = prune_restored_node(node, &surviving) else {
-        warn!(
-            tab = ?snap.custom_name,
-            "restored tab lost all panes after pruning missing layout nodes"
-        );
+        tracing::error!("a tab without panes did not come back");
         return (None, failed_imports);
     };
     let pane_ids = collect_pane_ids(&node);

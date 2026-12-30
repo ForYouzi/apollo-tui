@@ -13,8 +13,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(any(windows, target_os = "macos")))]
 use std::time::{Duration, Instant};
 
-use tracing::warn;
-
 const DISABLE_SOUND_ENV: &str = "APOLLO_DISABLE_SOUND";
 #[cfg(any(windows, test))]
 const WINDOWS_SOUND_PATH_ENV: &str = "APOLLO_SOUND_PATH";
@@ -47,10 +45,15 @@ pub fn play(sound: Sound, config: &crate::config::SoundConfig) {
     std::thread::spawn(move || {
         if let Some(path) = custom_path {
             match play_file(&path) {
-                Ok(()) => return,
-                Err(err) => {
-                    warn!(path = %path.display(), sound = ?sound, err = %err, "custom sound playback failed, falling back to built-in sound")
+                Ok(()) => {
+                    crate::logging::over("own sound");
+                    return;
                 }
+                Err(_) => crate::logging::failing!(
+                    "own sound",
+                    "cannot play {}: the built-in sound is played",
+                    path.display()
+                ),
             }
         }
 
@@ -59,8 +62,10 @@ pub fn play(sound: Sound, config: &crate::config::SoundConfig) {
             Sound::Request => SOUND_REQUEST,
         };
 
-        if let Err(err) = play_bytes(data) {
-            warn!(sound = ?sound, err = %err, "sound playback failed");
+        if play_bytes(data).is_err() {
+            crate::logging::failing!("sounds", "cannot play sounds");
+        } else if crate::logging::over("sounds") {
+            tracing::info!("sounds can be played again");
         }
     });
 }

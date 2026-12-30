@@ -23,8 +23,8 @@ const AGENT_PROMPT_SUBMIT_DELAY: Duration = Duration::from_millis(300);
 fn append_codex_paste_boundary(runtime: &crate::terminal::TerminalRuntime, text: &mut Vec<u8>) {
     let keys = match crate::app::api_helpers::encode_api_keys(runtime, &["right".to_string()]) {
         Ok(keys) => keys,
-        Err(key) => {
-            tracing::warn!(key = %key, "failed to encode Codex paste boundary key");
+        Err(_) => {
+            tracing::debug!("a key could not be encoded");
             return;
         }
     };
@@ -204,7 +204,7 @@ impl App {
             let _ = waiter_respond_to.send(response);
         });
         if let Err(err) = spawned {
-            tracing::warn!(err = %err, "failed to spawn agent prompt thread");
+            tracing::error!("cannot start a thread for a prompt: {}", crate::logging::known(&err));
             let _ = respond_to.send(encode_error(
                 validated.id,
                 "agent_prompt_failed",
@@ -264,7 +264,7 @@ impl App {
                 "agent is no longer running in the target pane",
             ));
         }
-        if terminal.state == crate::detect::AgentState::Blocked {
+        if terminal.state == crate::detect::AgentState::Blocked && !self.has_failed(&terminal_id) {
             return Err(encode_error(
                 id,
                 "agent_blocked",
@@ -826,7 +826,7 @@ impl App {
                             .get(&detached.terminal_id)
                             .map(|terminal| terminal.cwd.clone())
                     })
-                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+                    .unwrap_or_else(|| crate::place::place().start_folder());
                 let label = params.tab_label.or_else(|| detached.origin_tab_label.clone());
                 let workspace = crate::workspace::Workspace::from_existing_pane(
                     None,

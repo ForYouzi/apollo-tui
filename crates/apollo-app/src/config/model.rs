@@ -312,6 +312,9 @@ pub fn validated_sidebar_bounds(min: u16, max: u16) -> Option<(u16, u16)> {
 #[serde(default)]
 pub struct Config {
     pub onboarding: Option<bool>,
+    /// What goes into the log: `error`, `info` or `debug`.
+    #[serde(deserialize_with = "text_or_nothing")]
+    pub log: String,
     pub theme: ThemeConfig,
     pub terminal: TerminalConfig,
     pub session: SessionConfig,
@@ -334,6 +337,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             onboarding: Some(false),
+            log: "info".to_owned(),
             theme: ThemeConfig::default(),
             terminal: TerminalConfig::default(),
             session: SessionConfig::default(),
@@ -348,6 +352,12 @@ impl Default for Config {
             apollo: ApolloConfig::default(),
         }
     }
+}
+
+/// A value that is no text must not make the rest of the file count for nothing.
+fn text_or_nothing<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(value.as_str().unwrap_or_default().to_owned())
 }
 
 #[derive(Debug)]
@@ -2115,7 +2125,9 @@ pane_history = true
         let config: Config = toml::from_str(toml).unwrap();
 
         let diagnostics = config.collect_diagnostics();
-        assert!(diagnostics.iter().any(|told| told.contains("restore_screen = true")));
+        assert!(diagnostics
+            .iter()
+            .any(|told| told.contains("restore_screen = true")));
     }
 
     #[test]
