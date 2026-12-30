@@ -281,6 +281,10 @@ impl Record {
         }))))
     }
 
+    fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     fn hear(&self) -> Option<Value> {
         let mut known = lock(&self.0);
         if let Known::Asked(core, asked) = &*known {
@@ -1140,6 +1144,7 @@ fn read_frame(reader: &mut impl Read) -> std::io::Result<(u32, u8, Vec<u8>)> {
 /// Hands the items of a stream to its viewer and gives the credit back.
 fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) {
     let mut snapshot = Vec::new();
+    let mut last: Option<Record> = None;
     for item in received {
         // Something of the screen before the end of a snapshot: it was cut short.
         if !matches!(item, Item::Snapshot(_) | Item::Reattached(..)) {
@@ -1156,6 +1161,12 @@ fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) 
                 stream.used(bytes.len());
             }
             Item::Snapshot(piece) => {
+                let record = stream.record();
+                if snapshot.is_empty() && last.is_some_and(|last| last.is(&record)) {
+                    // This viewer fell behind, and what it missed can have changed the terminal.
+                    stream.ask_record();
+                }
+                last = Some(stream.record());
                 snapshot.extend_from_slice(&piece);
                 stream.used(piece.len());
                 if let Some((length, rest)) = snapshot.split_first_chunk::<4>() {
@@ -1170,8 +1181,7 @@ fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) 
             Item::Reattached(told, received, turn) => {
                 // Core takes nothing until it hears this.
                 let _ = stream.write(REATTACHED, &told);
-                let terminal = lock(&stream.params)["terminal"].clone();
-                *lock(&stream.record) = Record::ask(&stream.core, &terminal);
+                stream.ask_record();
                 stream.go_on_typing(turn, received);
             }
             Item::Close(reason) => {
@@ -1195,6 +1205,11 @@ pub(crate) struct Stream {
 impl Stream {
     fn record(&self) -> Record {
         lock(&self.record).clone()
+    }
+
+    fn ask_record(&self) {
+        let terminal = lock(&self.params)["terminal"].clone();
+        *lock(&self.record) = Record::ask(&self.core, &terminal);
     }
 
     fn write(&self, kind: u8, payload: &[u8]) -> Result<(), CoreError> {
@@ -1451,6 +1466,47 @@ mod tests {
             assert!(matches!(second, Ok(Item::Data(data)) if data == [round]));
             assert_eq!(stream.record().hear().unwrap()["title"], round);
         }
+    }
+
+    /// The viewer fell behind and gets a new picture. What core said about the terminal when the
+    /// stream began is old then.
+    #[cfg(unix)]
+    #[test]
+    fn each_snapshot_comes_with_the_record_of_its_time() {
+        struct Titles(mpsc::Sender<Value>);
+        impl Viewer for Titles {
+            fn data(&mut self, _bytes: &[u8]) -> Vec<bytes::Bytes> {
+                Vec::new()
+            }
+            fn snapshot(&mut self, _snapshot: &[u8], record: &dyn Fn() -> Option<Value>) {
+                self.0.send(record().unwrap()["title"].take()).unwrap();
+            }
+        }
+        let core = greeting_core();
+        let stream = stream_on(&core, 5);
+        *lock(&stream.params) = json!({"terminal": "t1"});
+        let (items, received) = mpsc::channel();
+        let (tell, titles) = mpsc::channel();
+        let first = core.next_id.load(Ordering::Relaxed);
+        stream.ask_record();
+        std::thread::scope(|scope| {
+            // So that the view ends when this fails.
+            let items = items;
+            scope.spawn(|| view(received, Box::new(Titles(tell)), &stream));
+            for at in 0..2 {
+                while !lock(&core.shared).waiting.contains_key(&(first + at)) {
+                    items.send(Item::Snapshot(0_u32.to_le_bytes().to_vec())).unwrap();
+                    std::thread::sleep(Duration::from_millis(5));
+                    assert!(at == 0 || titles.try_recv().is_err(), "the old record");
+                }
+                core.answer(json!({"id": first + at, "result": {"title": at}}));
+                if at == 0 {
+                    items.send(Item::Snapshot(0_u32.to_le_bytes().to_vec())).unwrap();
+                }
+                assert_eq!(titles.recv().unwrap(), at);
+            }
+            items.send(Item::Close(Value::Null)).unwrap();
+        });
     }
 
     #[cfg(unix)]

@@ -832,16 +832,14 @@ impl crate::core::Viewer for PaneViewer {
         snapshot: &[u8],
         record: &dyn Fn() -> Option<serde_json::Value>,
     ) {
-        let title = record()
-            .and_then(|record| record["title"].as_str().map(str::to_owned))
-            .unwrap_or_default();
+        let told = record().as_ref().map(terminal::Told::of);
         {
             let _guard = self
                 .content_write_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.content_seq.fetch_add(1, Ordering::AcqRel);
-            match self.terminal.ghostty.load_snapshot(snapshot, &title) {
+            match self.terminal.ghostty.load_snapshot(snapshot, told) {
                 Ok(Some(cwd)) => {
                     publish_reported_cwd(self.pane_id, cwd, &self.reported_cwd, &self.events);
                 }
@@ -866,6 +864,7 @@ impl crate::core::Viewer for PaneViewer {
         // The paint that follows has the history too.
         const RESET: &[u8] = b"\x1bc\x1b[3J";
         let _ = self.read(RESET);
+        self.terminal.ghostty.take_colors_again();
     }
 
     fn closed(&mut self, reason: serde_json::Value) {
@@ -1565,8 +1564,9 @@ impl PaneRuntime {
             }
         };
 
-        if let Some(title) = record["title"].as_str().filter(|title| !title.is_empty()) {
-            terminal.ghostty.show_title(title);
+        let told = terminal::Told::of(&record);
+        terminal.ghostty.show(&told);
+        if !told.title.is_empty() {
             render_dirty.request_terminal_title(pane_id);
         }
 

@@ -133,6 +133,28 @@ fn document(world: &World, terminal: &str) -> Value {
     world.call("doc.get", json!({"name": format!("tui.agent.{terminal}")}))["value"].take()
 }
 
+/// It said it before anybody followed its terminal, and says it only once.
+#[test]
+fn the_progress_that_an_agent_told_before_counts() {
+    let Some(world) = world("progress") else {
+        return;
+    };
+    let text = "#!/bin/sh\nprintf '\\033]9;4;1;-1\\007'\nwhile read -r word; do :; done\n";
+    program(&world, "grok", text);
+    let (pane, terminal) = pane(&world);
+    run(&world, &pane, "grok");
+    wait_until("core knows it", || {
+        world.terminal(&terminal)["progress"]["raw"] == "4;1;-1"
+    });
+    let output = world.run(&["agent", "explain", &pane, "--json"]);
+    let said = String::from_utf8(output.stdout).unwrap();
+    let why: Value = serde_json::from_str(&said).unwrap();
+    let rule = why["matched_rule"].to_string();
+    assert!(rule.contains("osc_progress_working"), "{why:#}");
+    // The helper reads it too.
+    wait_for_status(&world, &pane, "working");
+}
+
 #[test]
 fn a_command_waits_for_an_agent_that_only_shows_how_it_is() {
     let Some(world) = world("quiet") else { return };
