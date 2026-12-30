@@ -19,7 +19,7 @@ use crate::shared::events::LayoutEvent;
 use crate::shared::layout::{Layout, DOCUMENT};
 use crate::shared::names;
 use crate::shared::repair::{label_changes, LiveTerminal};
-use crate::shared::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, SystemClock};
+use crate::shared::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, SystemClock, Written};
 use crate::terminal::TerminalId;
 
 /// The topic with an event for the subscribers of every process: `{from, event}`.
@@ -56,22 +56,35 @@ impl Store for Documents {
     }
 
     fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError> {
-        let emit: Vec<_> = emit
-            .iter()
-            .map(|emit| json!({"topic": emit.topic, "data": emit.data}))
-            .collect();
-        let params = json!({
-            "name": name,
-            "value": value,
-            "version": version,
-            "emit": emit,
-            "ephemeral": names::is_ephemeral(name),
-        });
-        match self.0.call("doc.set", params) {
-            Ok(answer) => Ok(answer["version"].as_u64().unwrap_or(version + 1)),
-            Err(error) if error.kind == "conflict" => Err(SetError::Conflict),
-            Err(error) => Err(SetError::Failed(error.to_string())),
-        }
+        let answer = self.0.call("doc.set", write(name, value, version, emit));
+        written(answer, version)
+    }
+
+    fn set_soon<'a>(&'a self, name: &str, value: Value, version: u64) -> Written<'a> {
+        let answer = self.0.call_soon("doc.set", write(name, value, version, &[]));
+        Box::new(move || written(answer(), version))
+    }
+}
+
+fn write(name: &str, value: Value, version: u64, emit: &[Emit]) -> Value {
+    let emit: Vec<_> = emit
+        .iter()
+        .map(|emit| json!({"topic": emit.topic, "data": emit.data}))
+        .collect();
+    json!({
+        "name": name,
+        "value": value,
+        "version": version,
+        "emit": emit,
+        "ephemeral": names::is_ephemeral(name),
+    })
+}
+
+fn written(answer: Result<Value, crate::core::CoreError>, version: u64) -> Result<u64, SetError> {
+    match answer {
+        Ok(answer) => Ok(answer["version"].as_u64().unwrap_or(version + 1)),
+        Err(error) if error.kind == "conflict" => Err(SetError::Conflict),
+        Err(error) => Err(SetError::Failed(error.to_string())),
     }
 }
 
@@ -269,7 +282,9 @@ impl App {
             return Ok(intent(self));
         }
         self.send_events();
+        let begun = std::time::Instant::now();
         let result = shared.change(self, intent);
+        tracing::debug!(ms = begun.elapsed().as_millis() as u64, "changed the shared layout");
         self.settle(result)
     }
 

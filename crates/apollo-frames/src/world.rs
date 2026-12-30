@@ -351,6 +351,11 @@ impl World {
 
     /// Runs `apollo <args>` as a script would, and gives its JSON answer, or null without one.
     pub fn cli(&self, args: &[&str]) -> Result<Value, String> {
+        Ok(serde_json::from_str(&self.output(args)?).unwrap_or(Value::Null))
+    }
+
+    /// What a command of apollo prints.
+    pub fn output(&self, args: &[&str]) -> Result<String, String> {
         let output = self
             .command(&self.apollo)
             .args(args)
@@ -365,7 +370,7 @@ impl World {
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
-        Ok(serde_json::from_str(&stdout).unwrap_or(Value::Null))
+        Ok(stdout.into_owned())
     }
 
     /// A method of the JSON API that has no command.

@@ -44,7 +44,14 @@ pub(crate) enum SetError {
 pub(crate) trait Store: Send + Sync {
     fn get(&self, name: &str) -> Result<(Value, u64), String>;
     fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError>;
+    /// The same as `set`, but the answer is only waited for when it is asked for.
+    fn set_soon<'a>(&'a self, name: &str, value: Value, version: u64) -> Written<'a> {
+        let written = self.set(name, value, version, &[]);
+        Box::new(move || written)
+    }
 }
+
+pub(crate) type Written<'a> = Box<dyn FnOnce() -> Result<u64, SetError> + 'a>;
 
 pub(crate) trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
@@ -299,7 +306,7 @@ impl Shared {
         what: &str,
         run: impl FnOnce(&str) -> io::Result<TerminalId>,
     ) -> io::Result<TerminalId> {
-        let op = {
+        let (op, next, store) = {
             let mut core = self.core();
             if !core.changing {
                 return Err(io::Error::other("no change of the layout is going on"));
@@ -327,21 +334,39 @@ impl Shared {
                     extra: Default::default(),
                 },
             );
-            if let Err(trouble) = core.write(next, &[]) {
+            if let Err(trouble) = core.keep_lease() {
                 core.trouble = Some(trouble);
                 return Err(io::Error::other("the layout changed meanwhile"));
             }
             core.ops.insert(op.clone());
-            op
+            (op, next, core.store.clone())
         };
-        let terminal = run(&op)?;
-        self.core().started.push(Started {
-            what: what.to_owned(),
-            first_pane: pane.to_owned(),
-            pane: Some(pane.to_owned()),
-            terminal: terminal.clone(),
-        });
-        Ok(terminal)
+        let value = serde_json::to_value(&next)?;
+        let version = self.core().version;
+        // The lease keeps the id free until this is written, so the program can start meanwhile.
+        let written = store.set_soon(DOCUMENT, value, version);
+        let terminal = run(&op);
+        let written = written();
+        let mut core = self.core();
+        if let Ok(terminal) = &terminal {
+            core.started.push(Started {
+                what: what.to_owned(),
+                first_pane: pane.to_owned(),
+                pane: Some(pane.to_owned()),
+                terminal: terminal.clone(),
+            });
+        }
+        match written {
+            Ok(version) => {
+                core.version = version;
+                core.layout = next;
+                terminal
+            }
+            Err(why) => {
+                core.trouble = Some(why.into());
+                Err(io::Error::other("the layout changed meanwhile"))
+            }
+        }
     }
 
     fn cycle<H: Host, R>(

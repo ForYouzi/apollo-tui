@@ -339,6 +339,25 @@ impl Core {
         self.call_for(method, params, CALL_TIMEOUT)
     }
 
+    /// Calls a method and gives what waits for its answer.
+    pub(crate) fn call_soon(&self, method: &'static str, params: Value) -> impl FnOnce() -> Reply + '_ {
+        let sent = self.send_call(method, params, None);
+        move || {
+            let (id, answer) = sent?;
+            self.wait(method, id, &answer, CALL_TIMEOUT)
+        }
+    }
+
+    fn wait(&self, method: &str, id: u64, answer: &Receiver<Reply>, timeout: Duration) -> Reply {
+        answer.recv_timeout(timeout).unwrap_or_else(|_| {
+            lock(&self.shared).waiting.remove(&id);
+            Err(CoreError::new(
+                "timeout",
+                format!("apollo-core did not answer {method}"),
+            ))
+        })
+    }
+
     /// Calls a method whose answer nobody needs.
     pub(crate) fn post(&self, method: &str, params: Value) {
         if let Err(error) = self.send_call(method, params, None) {
@@ -349,13 +368,7 @@ impl Core {
     /// The same as `call` for one that takes its time.
     pub(crate) fn call_for(&self, method: &str, params: Value, timeout: Duration) -> Reply {
         let (id, answer) = self.send_call(method, params, None)?;
-        answer.recv_timeout(timeout).unwrap_or_else(|_| {
-            lock(&self.shared).waiting.remove(&id);
-            Err(CoreError::new(
-                "timeout",
-                format!("apollo-core did not answer {method}"),
-            ))
-        })
+        self.wait(method, id, &answer, timeout)
     }
 
     /// Calls a method whose answer opens a stream, and gives that to `viewer`.
