@@ -366,6 +366,10 @@ fn a_person_closes_one_client_and_goes_on_in_the_other() {
     window.types(&format!("{CONTROL}c"));
     leave_control_mode(&window);
     world::wait_until("the tab of the TUI", || programs(&world).len() == 6);
+    // Before the tab is in front, keys are for the pane of the old one.
+    world::wait_until("the new tab is in front", || {
+        !window.screen().contains("typed-42")
+    });
     window.types("echo here-$((40+2))\r");
     window.wait_for("here-42");
     let after = programs(&world);

@@ -13,24 +13,7 @@ const INVALID_AGENT_TIMEOUT_MESSAGE: &str =
     "agent start timeout must be greater than 3000ms and at most 300000ms";
 
 /// Labels round-trip without normalization; canonical pane IDs belong to the target resolver.
-pub(crate) fn validate_agent_name(name: &str) -> Result<(), &'static str> {
-    if name.len() > 1024 {
-        return Err("Name exceeds 1024 UTF-8 bytes");
-    }
-    if name
-        .chars()
-        .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
-    {
-        return Err("Use a single line without control characters");
-    }
-    if name.trim().is_empty() {
-        return Err("Name must contain non-whitespace text");
-    }
-    if crate::workspace::public_pane_workspace(name).is_some() {
-        return Err("Name cannot be a pane ID (e.g. w1:p2)");
-    }
-    Ok(())
-}
+pub(crate) use apollo_agents::names::valid_name as validate_agent_name;
 
 impl App {
     pub(super) fn collect_agent_infos(&self) -> Vec<crate::api::schema::AgentInfo> {
@@ -536,7 +519,7 @@ impl App {
             return runtime_hosts_agent(runtime, expected);
         };
         super::agent_watch::processes(&core, id.as_str()).is_some_and(|processes| {
-            matches!(processes.look_for(None), Sight::InFront(agent, _) if agent == expected)
+            matches!(processes.look_for(None, &crate::detect::Here), Sight::InFront(agent, _) if agent == expected)
         })
     }
 
@@ -915,49 +898,4 @@ pub(super) enum AgentRenameError {
         name: String,
         candidates: Vec<crate::api::schema::AgentInfo>,
     },
-}
-
-#[cfg(test)]
-mod tests {
-    use super::validate_agent_name;
-
-    #[test]
-    fn agent_names_accept_exact_single_line_labels() {
-        for name in [
-            "Agent Hello",
-            "  研发 / Q&A  ",
-            "🚀 v2.1",
-            "--clear",
-            "Review #1",
-            "a:b",
-            "w:p",
-            "w1:p",
-            "w:p1",
-            "term_ab",
-            "w1:p2 notes",
-            &"é".repeat(512),
-        ] {
-            assert!(
-                validate_agent_name(name).is_ok(),
-                "expected {name:?} to be valid"
-            );
-        }
-        for name in [
-            "",
-            "   ",
-            "\t",
-            "a\nb",
-            "a\u{85}b",
-            "a\u{2028}b",
-            "a\u{2029}b",
-            "w1:p2",
-            "wA:pZ",
-            &format!("{}x", "é".repeat(512)),
-        ] {
-            assert!(
-                validate_agent_name(name).is_err(),
-                "expected {name:?} to be invalid"
-            );
-        }
-    }
 }

@@ -80,7 +80,11 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 
 一台机器的工作区、标签页和名称保存在它自己的 core 中。无论窗口在哪里运行，同一台机器的每个窗口都显示相同的内容。那里的 shell、起始目录、回滚、工作树目录和按键命令遵循那台机器的 Apollo 配置：`[terminal]`、`[session]`、`[worktrees]`、`[advanced]` 和 `[keys]`。没有配置时使用默认值，例如那里的登录 shell。颜色、声音和侧栏以你的电脑为准。
 
-连接中断后，已保存的机器会自动重新连接，那里的程序在此期间继续运行。用 `--remote` 启动的窗口会结束，并显示重新打开它的命令。
+连接中断或那里的 core 重启时，窗口会保留，并自动重新连接。那里的程序在此期间继续运行。
+
+- 如果连接在 10 秒内恢复，你输入的内容会送到这些程序。之后输入的内容会被丢弃，直到该行结束。
+- 超过这 10 秒后，机器会显示为 `reconnecting`。
+- 用 `--remote` 启动的窗口会一直保留，不管要等多久。只有在连接中断后那台机器要求登录，或有人已停止你电脑上的会话时，它才会结束。
 
 如果缺少什么，Apollo 会说明原因和处理方法：
 
@@ -97,7 +101,6 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 - 机器名称遵循上述 core 的规则。每个会话有一份列表，与 Apollo 应用共用。
 - 那里窗格中的程序没有 `APOLLO_*` 变量；除非你自行安装，否则也没有 `apollo` 命令。
 - 自身不报告状态的智能体，只有在某台电脑的窗口或辅助程序连接到那台机器时才会更新状态。辅助程序没有窗口。它随那台机器的第一个窗口或命令启动，在你电脑上的 core 中运行，并在你停用或移除那台机器时结束。
-- 如果某个窗格的程序在无人连接时结束，该窗格会在下一个窗口打开时关闭。
+- 如果某个窗格的程序在没有窗口也没有辅助程序连接时结束，该窗格会在下一次有窗口或辅助程序连接时关闭。
 - `apollo --machine <name> server stop` 会结束那里属于 Apollo 的终端。那里的 core 继续运行。
 - `[remote]` 下的 `manage_ssh_config` 不再起作用。由 core 运行 `ssh`，所有连接共用一次登录。
-- 不指定会话名称时，`apollo --remote` 和 `apollo machine add` 使用那里的默认会话，不再询问是哪一个。

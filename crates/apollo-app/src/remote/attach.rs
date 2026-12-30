@@ -45,7 +45,7 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     let reattach_command =
         reattach_command(&program, &remote.target, &session_name, remote.keybindings);
     let _bridge = super::engine_bridge(
-        vec!["--on".into(), machine.id],
+        vec!["--only".into(), machine.id],
         local_socket.clone(),
         Arc::new(AtomicBool::new(false)),
     )?;

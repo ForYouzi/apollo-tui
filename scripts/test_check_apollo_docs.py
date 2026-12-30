@@ -170,7 +170,7 @@ class GuidanceTest(unittest.TestCase):
                      ".github/MAINTAINERS", "assets/sponsors"):
             self.assertFalse((PROJECT_ROOT / name).exists(), name)
         for name in ("CLAUDE.md", "AGENTS.md", "LICENSE", "NOTICE", "install.sh", "install.ps1",
-                     "crates/apollo-app/src/integration/assets/pi/apollo-agent-state.ts", "skills/apollo/SKILL.md"):
+                     "skills/apollo/SKILL.md"):
             self.assertTrue((PROJECT_ROOT / name).is_file(), name)
 
     def test_readmes_document_the_download_core_and_named_sessions(self) -> None:

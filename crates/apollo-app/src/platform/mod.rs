@@ -59,20 +59,7 @@ fn monitor_host_power(
     None
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForegroundProcess {
-    pub pid: u32,
-    pub name: String,
-    pub argv0: Option<String>,
-    pub argv: Option<Vec<String>>,
-    pub cmdline: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForegroundJob {
-    pub process_group_id: u32,
-    pub processes: Vec<ForegroundProcess>,
-}
+pub use apollo_agents::{ForegroundJob, ForegroundProcess};
 
 /// Kernel peer credentials plus process creation time, never a PID from a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -439,6 +426,7 @@ pub(crate) fn available_pane_shell_from_job(child_pid: u32, job: ForegroundJob) 
         .filter(|name| is_pane_shell_process_name(name))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn normalized_process_name(name: &str) -> String {
     name.rsplit(['/', '\\'])
         .next()
@@ -489,26 +477,7 @@ pub(crate) fn quote_powershell_arg(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-pub(crate) fn is_pane_shell_process_name(name: &str) -> bool {
-    let normalized = normalized_process_name(name);
-    matches!(
-        normalized.as_str(),
-        "sh" | "bash"
-            | "dash"
-            | "zsh"
-            | "fish"
-            | "ksh"
-            | "mksh"
-            | "csh"
-            | "tcsh"
-            | "elvish"
-            | "xonsh"
-            | "nu"
-            | "pwsh"
-            | "powershell"
-            | "cmd"
-    )
-}
+pub(crate) use apollo_agents::is_shell as is_pane_shell_process_name;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn process_agent_hint(_pid: u32) -> Option<crate::detect::Agent> {

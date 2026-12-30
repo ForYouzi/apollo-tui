@@ -330,9 +330,8 @@ struct Shared {
     leaving: bool,
 }
 
-/// The process that carries one connection.
+/// One connection.
 struct Line {
-    child: Child,
     writer: ChildStdin,
     /// Which connection of this process it is.
     number: u64,
@@ -341,6 +340,9 @@ struct Line {
 pub(crate) struct Core {
     command: Mutex<Command>,
     line: Mutex<Line>,
+    /// The process that carries the connection. It is beside the line, as a write can hold that
+    /// for as long as this lives.
+    child: Mutex<Child>,
     shared: Mutex<Shared>,
     next_id: AtomicU64,
     hello: Value,
@@ -356,7 +358,9 @@ fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Starts `command` and greets core.
-fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), CoreError> {
+type Dialed = (Child, Line, BufReader<ChildStdout>, Value);
+
+fn dial(command: &mut Command) -> Result<Dialed, CoreError> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -394,12 +398,8 @@ fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), 
     }
     // Core says there what it thinks of itself. A full pipe would stop it.
     std::thread::spawn(move || std::io::copy(&mut errors, &mut std::io::sink()));
-    let line = Line {
-        child,
-        writer,
-        number: 0,
-    };
-    Ok((line, reader, reply["result"].clone()))
+    let line = Line { writer, number: 0 };
+    Ok((child, line, reader, reply["result"].clone()))
 }
 
 fn too_new(version: &str) -> CoreError {
@@ -437,10 +437,11 @@ fn check(hello: &Value) -> Result<(), CoreError> {
 
 impl Core {
     pub(crate) fn connect(mut command: Command) -> Result<Arc<Self>, CoreError> {
-        let (line, reader, hello) = dial(&mut command)?;
+        let (child, line, reader, hello) = dial(&mut command)?;
         let core = Arc::new(Self {
             command: Mutex::new(command),
             line: Mutex::new(line),
+            child: Mutex::new(child),
             shared: Mutex::default(),
             next_id: AtomicU64::new(1),
             hello,
@@ -486,9 +487,14 @@ impl Core {
     /// Closes this connection for good. Core ends the commands that still run on it.
     pub(crate) fn close(&self) {
         self.leave();
-        let mut line = lock(&self.line);
-        let _ = line.child.kill();
-        let _ = line.child.wait();
+        self.hang_up();
+    }
+
+    /// Ends the line, as one that nothing comes over any more. It is dialed again.
+    pub(super) fn hang_up(&self) {
+        let mut child = lock(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     /// Sends calls that will be needed soon, all at once: over a long line each one takes a trip.
@@ -937,7 +943,7 @@ impl Core {
     }
 
     /// Whether this is the connection of this process, and not one more to the same core.
-    fn is_main(&self) -> bool {
+    pub(super) fn is_main(&self) -> bool {
         super::active().is_some_and(|main| std::ptr::eq(&**main, self))
     }
 
@@ -946,6 +952,10 @@ impl Core {
         self.drop_ahead();
         let mut shared = lock(&self.shared);
         shared.lost = true;
+        if let Some(kept) = &self.kept {
+            // Nobody tells what changes from here on.
+            *lock(kept) = Kept::default();
+        }
         if !shared.leaving && self.is_main() {
             crate::logging::rare(format_args!("lost apollo-core, tries to connect again"));
         }
@@ -1044,10 +1054,9 @@ impl Core {
     }
 }
 
-/// Dials until core answers again, then opens the streams that were open. A process that works on
-/// another machine ends instead: its window shows that, and starts the next one.
+/// Dials until core answers again, then opens the streams that were open.
 fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
-    super::machines::end_lost();
+    super::machines::lost(core);
     for pause in RETRY
         .iter()
         .chain(std::iter::repeat(&RETRY[RETRY.len() - 1]))
@@ -1057,24 +1066,28 @@ fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
         if lock(&core.shared).leaving {
             return;
         }
+        if !super::machines::may_dial() {
+            continue;
+        }
         let dialed = dial(&mut lock(&core.command));
-        let (mut line, reader, _) = match dialed {
+        let (child, mut line, reader, _) = match dialed {
             Ok(dialed) => dialed,
             Err(error) => {
                 tracing::debug!(
                     "apollo-core is not back yet: {}",
                     crate::logging::known(&error)
                 );
+                super::machines::end_if_stuck();
                 continue;
             }
         };
-        let mut old = {
+        core.hang_up();
+        *lock(&core.child) = child;
+        {
             let mut current = lock(&core.line);
             line.number = current.number + 1;
-            std::mem::replace(&mut *current, line)
-        };
-        let _ = old.child.kill();
-        let _ = old.child.wait();
+            *current = line;
+        }
         let homeless = {
             let mut shared = lock(&core.shared);
             shared.lost = false;
@@ -1099,9 +1112,7 @@ fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
 
 impl Drop for Core {
     fn drop(&mut self) {
-        let mut line = lock(&self.line);
-        let _ = line.child.kill();
-        let _ = line.child.wait();
+        self.hang_up();
     }
 }
 

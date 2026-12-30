@@ -496,6 +496,6 @@ mod tests {
         );
         let silent = of_write(DOCUMENT, 8, &[]);
         assert_eq!(silent[0]["data"], json!({"layout": 8}));
-        assert!(of_write("tui.names", 8, &[]).is_empty());
+        assert!(of_write("apollo.names", 8, &[]).is_empty());
     }
 }

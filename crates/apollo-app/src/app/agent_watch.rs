@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use super::way_back::WaysBack;
 use super::App;
 use crate::api::schema::Method;
 use crate::core::Core;
@@ -42,6 +43,9 @@ pub(super) struct AgentWatch {
     holds: bool,
     looks: HashMap<TerminalId, Look>,
     order: u64,
+    ways_back: WaysBack,
+    /// Whether agents go on with their conversation when their terminal comes back.
+    pub(super) returns: bool,
     /// Before this it leaves the agents of another machine to the helper, and draws first.
     from: Instant,
 }
@@ -86,12 +90,14 @@ impl Look {
 }
 
 impl AgentWatch {
-    pub(super) fn new(me: &str) -> Self {
+    pub(super) fn new(me: &str, returns: bool) -> Self {
         Self {
             lease: Holder::new(LEASE, me),
             holds: false,
             looks: HashMap::new(),
             order: 0,
+            ways_back: WaysBack::default(),
+            returns,
             from: match crate::core::machines::elsewhere() {
                 Some(_) if crate::engine::has_window() => Instant::now() + HELPER_FIRST,
                 _ => Instant::now(),
@@ -173,6 +179,7 @@ impl App {
         if turned {
             tracing::debug!("{} the agents", if holds { "watches" } else { "no longer watches" });
             watch.looks.clear();
+            watch.ways_back = WaysBack::default();
             if holds {
                 let document = watch.lease.document().to_owned();
                 crate::engine::at_exit(move || lease::give_back(store.as_ref(), &document, &me));
@@ -186,7 +193,6 @@ impl App {
         }
         if holds {
             self.look_at_processes(&core);
-            self.forget_ended_conversations();
         }
     }
 
@@ -319,7 +325,7 @@ impl App {
             look.next = Some(now);
             return;
         }
-        let mut sight = list.look_for(known);
+        let mut sight = list.look_for(known, &crate::detect::Here);
         if sight == Sight::Unclear {
             look.misses += 1;
             // Its hook told a conversation: it is the agent for as long as it lives.
@@ -334,6 +340,7 @@ impl App {
             Sight::Gone => look.next_for_new(now),
             _ => now + KNOWN_AGAIN,
         });
+        let runs = sight != Sight::Gone;
         match sight {
             Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
                 let same = known
@@ -350,7 +357,25 @@ impl App {
             }
             _ => {}
         }
+        if runs {
+            self.write_way_back(id);
+        }
         self.aim_screen(id);
+    }
+
+    /// Says on the terminal how its agent starts again, if that is the task of this process.
+    pub(super) fn write_way_back(&self, id: &TerminalId) {
+        let (Some(core), Some(on)) = (self.core(), &self.on_core) else {
+            return;
+        };
+        let known = on
+            .agents
+            .owner(id.as_str())
+            .zip(on.agents.record(id.as_str()));
+        if let Some((runs, record)) = known.filter(|_| on.watch.holds) {
+            let (ways, returns) = (&on.watch.ways_back, on.watch.returns);
+            ways.write(&core, id.as_str(), runs, &record.labels, returns);
+        }
     }
 
     /// Notes which agent runs.

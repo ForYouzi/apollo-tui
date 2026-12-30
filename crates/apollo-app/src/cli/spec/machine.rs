@@ -23,7 +23,7 @@ pub(super) fn command() -> Command {
         )
         .subcommand(
             Command::new("add")
-                .about("Prepare the remote Apollo server and save an SSH machine")
+                .about("Check apollo-core on an SSH machine and save the machine")
                 .arg(
                     Arg::new("ssh-target")
                         .value_name("SSH_TARGET")
