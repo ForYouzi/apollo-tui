@@ -34,7 +34,6 @@ impl App {
         entries: &[TabBarRightEntryConfig],
         separator: &str,
     ) {
-        self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
         self.tab_bar_datetimes.clear();
         self.tab_bar_commands.clear();
         self.stop_tab_bar_commands();
@@ -200,8 +199,9 @@ impl App {
         Ok(self.tab_bar_core.clone())
     }
 
-    /// Ends the commands that still run.
+    /// Ends the commands that still run. What they say after this counts no more.
     pub(super) fn stop_tab_bar_commands(&mut self) {
+        self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
         if let Some(core) = self.tab_bar_core.take() {
             core.close();
         }

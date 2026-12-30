@@ -908,8 +908,9 @@ impl App {
             }
             // They ask for a new picture themselves when there is something to see.
             CoreNews::Document(name) if name.starts_with(WINDOW) => {
-                return self.hear_window(&name);
+                return self.ask_about_window(name);
             }
+            CoreNews::Window(name, doc) => return self.hear_window(&name, *doc),
             CoreNews::Document(name) if name.starts_with(super::held_terminal::LEASE) => {
                 if let Some(leases) = self.on_core.as_mut().and_then(|on| on.leases.as_mut()) {
                     leases.insert(name);

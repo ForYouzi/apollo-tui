@@ -626,6 +626,14 @@ impl Core {
         self.wait(asked.method, asked.id, &asked.answer, CALL_TIMEOUT)
     }
 
+    /// The answer if it is there already.
+    pub(crate) fn heard(&self, asked: &Asked) -> Option<Reply> {
+        match asked.answer.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            answer => Some(answer.unwrap_or_else(|_| Err(CoreError::unanswered(asked.method)))),
+        }
+    }
+
     fn wait(&self, method: &str, id: u64, answer: &Receiver<Reply>, timeout: Duration) -> Reply {
         answer.recv_timeout(timeout).unwrap_or_else(|_| {
             lock(&self.shared).waiting.remove(&id);

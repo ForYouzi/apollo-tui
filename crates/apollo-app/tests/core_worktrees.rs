@@ -1087,10 +1087,17 @@ fn what_a_hook_leaves_in_the_background_goes_on() {
     };
     let repo = repository(&world);
     let file = repo.with_file_name("pid");
-    let left = format!("nohup sleep 300 > /dev/null 2>&1 &\necho $! > '{}'", file.display());
+    let left = format!(
+        "nohup sleep 300 > /dev/null 2>&1 &\necho $! > '{}'",
+        file.display()
+    );
     at_checkout(&repo, &left);
     create(&world, &repo, "one");
-    let pid = std::fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+    let pid = std::fs::read_to_string(&file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     // Core ends what it ends within this time.
     std::thread::sleep(Duration::from_secs(3));
     let goes_on = is_running(pid);

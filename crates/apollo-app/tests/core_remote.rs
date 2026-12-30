@@ -886,15 +886,30 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
         ("w1:p1", "--permission-mode plan --verbose", ID),
         ("w1:p2", "--model opus", OTHER),
     ];
-    assert!(office(&["pane", "split", "w1:p1", "--direction", "right"]).status.success());
+    assert!(office(&["pane", "split", "w1:p1", "--direction", "right"])
+        .status
+        .success());
     for (pane, options, id) in agents {
         let line = format!("PATH='{bin}':$PATH claude {options}");
         assert!(office(&["pane", "run", pane, &line]).status.success());
         wait("the agent is known there", || {
-            office(&["agent", "get", pane]).status.success().then_some(())
+            office(&["agent", "get", pane])
+                .status
+                .success()
+                .then_some(())
         });
-        let session = ["pane", "report-agent-session", pane, "--source", "apollo:claude"];
-        let session = [&session[..], &["--agent", "claude", "--agent-session-id", id]].concat();
+        let session = [
+            "pane",
+            "report-agent-session",
+            pane,
+            "--source",
+            "apollo:claude",
+        ];
+        let session = [
+            &session[..],
+            &["--agent", "claude", "--agent-session-id", id],
+        ]
+        .concat();
         let output = office(&session);
         assert!(output.status.success(), "{output:?}");
     }
@@ -902,12 +917,17 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
     // A plain client of the core there.
     let there = |method: &str, params: Value| -> Value {
         let mut client = world.command("there", "apollo-core");
-        client.arg("connect").stdin(Stdio::piped()).stdout(Stdio::piped());
+        client
+            .arg("connect")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
         let mut client = client.spawn().unwrap();
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         writeln!(client.stdin.as_mut().unwrap(), "{call}").unwrap();
         let mut answer = String::new();
-        BufReader::new(client.stdout.take().unwrap()).read_line(&mut answer).unwrap();
+        BufReader::new(client.stdout.take().unwrap())
+            .read_line(&mut answer)
+            .unwrap();
         drop(client.stdin.take());
         client.wait().unwrap();
         serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
@@ -928,7 +948,9 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
         // SAFETY: core and its holders on the other computer of this test.
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
-    wait("both agents run again", || (starts().len() >= 4).then_some(()));
+    wait("both agents run again", || {
+        (starts().len() >= 4).then_some(())
+    });
     let mut again = starts()[2..].to_vec();
     again.sort();
     let expected = [
