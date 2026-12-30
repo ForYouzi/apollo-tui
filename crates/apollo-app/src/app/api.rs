@@ -539,9 +539,6 @@ impl App {
 
         self.sync_toast_deadline(previous_toast);
         self.shutdown_detached_terminal_runtimes();
-        if !self.mailbox.is_empty() {
-            self.sweep_mailbox(Instant::now());
-        }
         pane_updates.extend(worktree_restore_updates);
         pane_updates
     }

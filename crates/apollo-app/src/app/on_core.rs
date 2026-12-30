@@ -390,6 +390,10 @@ impl App {
         result
     }
 
+    pub(super) fn documents(&self) -> Option<Documents> {
+        self.core().map(Documents::new)
+    }
+
     pub(super) fn my_name(&self) -> Option<String> {
         self.on_core.as_ref().map(|on| on.me.clone())
     }

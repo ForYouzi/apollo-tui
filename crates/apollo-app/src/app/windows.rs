@@ -105,7 +105,7 @@ fn needs_window(method: &Method) -> bool {
             | "plugin.pane.focus"
             | "plugin.pane.close"
             | "agent.focus"
-    ) || name.starts_with("team.")
+    )
 }
 
 fn view_file() -> std::path::PathBuf {
