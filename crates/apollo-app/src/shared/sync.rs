@@ -19,7 +19,7 @@ use crate::layout::PaneId;
 use crate::terminal::TerminalId;
 
 pub(crate) const LEASE: &str = "tui.lease.layout";
-const LEASE_MS: u64 = 15_000;
+pub(super) const LEASE_MS: u64 = 15_000;
 /// Renew a lease that has less than this left.
 const RENEW_BELOW_MS: u64 = 10_000;
 /// Give up when others hold the lease one after the other for so long.
@@ -111,13 +111,13 @@ impl fmt::Display for ChangeError {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Lease {
+pub(super) struct Lease {
     #[serde(default)]
-    holder: String,
+    pub(super) holder: String,
     #[serde(default)]
-    epoch: u64,
+    pub(super) epoch: u64,
     #[serde(default)]
-    expires_ms: u64,
+    pub(super) expires_ms: u64,
     #[serde(flatten)]
     extra: super::layout::Extra,
 }
@@ -287,6 +287,39 @@ impl Shared {
         })
     }
 
+    /// From inside `change`: the programs of `panes` end, but the panes stay. `start` gives them
+    /// new ones, or they are closed.
+    pub(crate) fn hold(&self, panes: &[String]) {
+        let mut core = self.core();
+        if !core.changing || core.trouble.is_some() {
+            return;
+        }
+        let mut next = core.layout.clone();
+        let since_ms = core.clock.now_ms();
+        for pane in panes {
+            if core.layout.pane_ids().contains(pane.as_str()) {
+                next.pending.insert(
+                    operation(pane),
+                    Pending {
+                        pane: pane.clone(),
+                        since_ms,
+                        extra: Default::default(),
+                    },
+                );
+            }
+        }
+        if let Err(trouble) = core.write(next, &[]) {
+            core.trouble = Some(trouble);
+        }
+    }
+
+    /// Whether a pane stays without its program, because somebody gives it another one.
+    pub(crate) fn is_held(&self, pane: &str) -> bool {
+        let core = self.core();
+        let mut pending = core.layout.pending.iter();
+        pending.any(|(op, entry)| entry.pane == pane && !core.ops.contains(op))
+    }
+
     /// Start the program of a new pane, from inside `change`: note `pane` in
     /// `pending`, call `run` with the value for the label `tui.op`, and give
     /// back the terminal. `what` tells the programs of one change apart, such
@@ -315,8 +348,7 @@ impl Shared {
                 started.pane = Some(pane.to_owned());
                 return Ok(started.terminal.clone());
             }
-            // Pane ids are never used twice, so neither is this.
-            let op = format!("op-{}", names::part(pane));
+            let op = operation(pane);
             let mut next = core.layout.clone();
             next.reserve(pane);
             next.pending.insert(
@@ -410,7 +442,13 @@ impl Shared {
             if let Some(trouble) = core.trouble.take() {
                 return Err(trouble);
             }
-            next.pending.retain(|op, _| !core.ops.contains(op));
+            let before = core.layout.pane_ids();
+            let after: BTreeSet<String> = next.pane_ids().into_iter().map(str::to_owned).collect();
+            // A pane that was closed gets no program any more.
+            next.pending.retain(|op, entry| {
+                let pane = entry.pane.as_str();
+                !core.ops.contains(op) && (after.contains(pane) || !before.contains(pane))
+            });
             core.settle_started(&next)
         };
         for terminal in &unused {
@@ -537,6 +575,11 @@ impl Shared {
             }
         }
     }
+}
+
+/// Pane ids are never used twice, so neither is this.
+fn operation(pane: &str) -> String {
+    format!("op-{}", names::part(pane))
 }
 
 fn bring<H: Host>(host: &mut H, base: Option<&Layout>, layout: &Layout) -> Applied {

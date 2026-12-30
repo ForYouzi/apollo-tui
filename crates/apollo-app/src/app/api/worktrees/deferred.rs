@@ -1,15 +1,19 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::api::schema::{
-    EventData, EventEnvelope, EventKind, Request, ResponseResult, WorktreeCreateParams,
+    EventData, EventEnvelope, EventKind, Method, Request, ResponseResult, WorktreeCreateParams,
     WorktreeRemoveParams,
 };
+use crate::app::actions::PaneStateUpdate;
 use crate::app::App;
-use crate::events::{ApiWorktreeAddRequest, ApiWorktreeRemoveRequest, AppEvent};
+use crate::events::{ApiWorktreeAddRequest, ApiWorktreeRemoveRequest, AppEvent, WorktreeTurn};
+use crate::shared::sync::SystemClock;
 
 use super::super::responses::{encode_error, encode_success};
-use super::{absolute_user_path, WorktreeSource};
+use super::lease::{NotTaken, RepositoryLease};
+use super::{absolute_user_path, ApiFailure, WorktreeSource};
 
 impl App {
     pub(crate) fn handle_deferred_worktree_api_request(
@@ -19,20 +23,104 @@ impl App {
         client_local: bool,
     ) -> bool {
         match request.method {
-            crate::api::schema::Method::WorktreeList(_)
-            | crate::api::schema::Method::WorktreeOpen(_) => {
+            Method::WorktreeList(_) | Method::WorktreeOpen(_) => {
                 self.start_api_worktree_read(request, respond_to, client_local);
                 true
             }
-            crate::api::schema::Method::WorktreeCreate(params) => {
-                self.start_api_worktree_create(request.id, params, respond_to);
-                true
-            }
-            crate::api::schema::Method::WorktreeRemove(params) => {
-                self.start_api_worktree_remove(request.id, params, respond_to);
+            Method::WorktreeCreate(_) | Method::WorktreeRemove(_) => {
+                self.wait_for_worktree_turn(request, respond_to);
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Lets one process after the other work on a repository.
+    fn wait_for_worktree_turn(
+        &mut self,
+        mut request: Request,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) {
+        if let Method::WorktreeCreate(params) = &mut request.method {
+            params.branch.get_or_insert_with(|| {
+                let seed = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_micros().min(u128::from(u64::MAX)) as u64)
+                    .unwrap_or(0);
+                crate::worktree::generated_branch_slug(seed)
+            });
+        }
+        let (Some(store), Some(me)) = (self.store(), self.my_name()) else {
+            return self.start_api_worktree_change(request, respond_to, None);
+        };
+        let place = match &request.method {
+            Method::WorktreeCreate(params) => self
+                .worktree_create_target(params)
+                .map(|target| (target.source.repo_key, target.checkout_key)),
+            Method::WorktreeRemove(params) => {
+                self.worktree_remove_target(params).map(|(_, space)| {
+                    let checkout = crate::worktree::canonical_or_original(&space.checkout_path);
+                    (space.key, checkout)
+                })
+            }
+            _ => return,
+        };
+        let (repo_key, checkout) = match place {
+            Ok(place) => place,
+            Err(err) => return Self::send_api_response(respond_to, err.answer(request.id)),
+        };
+        let me = format!("{me}-{}", self.next_api_worktree_operation_id());
+        let event_tx = self.event_tx.clone();
+        let spawned = crate::thread_spawn::spawn_named_with(
+            "apollo-worktree-turn",
+            (request, respond_to),
+            move |(request, respond_to)| {
+                let clock = Arc::new(SystemClock);
+                let failure = match RepositoryLease::take(store, clock, &repo_key, &me, &checkout) {
+                    Ok(lease) => {
+                        let _ = event_tx.blocking_send(AppEvent::WorktreeTurn(Box::new(
+                            WorktreeTurn {
+                                request,
+                                respond_to,
+                                lease,
+                            },
+                        )));
+                        return;
+                    }
+                    Err(NotTaken::InProgress) => operation_in_progress(),
+                    Err(NotTaken::Failed(why)) => worktree_failure(&request.method, why),
+                };
+                Self::send_api_response(respond_to, failure.answer(request.id));
+            },
+        );
+        if let Err(((request, respond_to), err)) = spawned {
+            let failure = worktree_failure(&request.method, err.to_string());
+            Self::send_api_response(respond_to, failure.answer(request.id));
+        }
+    }
+
+    pub(crate) fn handle_worktree_turn(&mut self, turn: WorktreeTurn) {
+        // The one before may have changed what this one is about.
+        if let Err(error) = self.follow_layout() {
+            tracing::warn!(%error, "could not follow the shared layout");
+        }
+        self.start_api_worktree_change(turn.request, turn.respond_to, Some(turn.lease));
+    }
+
+    fn start_api_worktree_change(
+        &mut self,
+        request: Request,
+        respond_to: std::sync::mpsc::Sender<String>,
+        lease: Option<RepositoryLease>,
+    ) {
+        match request.method {
+            Method::WorktreeCreate(params) => {
+                self.start_api_worktree_create(request.id, params, respond_to, lease);
+            }
+            Method::WorktreeRemove(params) => {
+                self.start_api_worktree_remove(request.id, params, respond_to, lease);
+            }
+            _ => {}
         }
     }
 
@@ -97,46 +185,18 @@ impl App {
         }
     }
 
-    fn start_api_worktree_create(
+    /// What a request to create a worktree is about, or why it can't be done.
+    fn worktree_create_target(
         &mut self,
-        id: String,
-        params: WorktreeCreateParams,
-        respond_to: std::sync::mpsc::Sender<String>,
-    ) {
-        let branch = params
-            .branch
-            .unwrap_or_else(|| {
-                let seed = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|duration| duration.as_micros().min(u128::from(u64::MAX)) as u64)
-                    .unwrap_or(0);
-                crate::worktree::generated_branch_slug(seed)
-            })
-            .trim()
-            .to_string();
+        params: &WorktreeCreateParams,
+    ) -> Result<CreateTarget, ApiFailure> {
+        let branch = params.branch.as_deref().unwrap_or_default().trim().to_string();
         if branch.is_empty() {
-            Self::send_api_response(
-                respond_to,
-                encode_error(id, "invalid_request", "branch is required"),
-            );
-            return;
+            return Err(ApiFailure::new("invalid_request", "branch is required"));
         }
-        let base = params.base.unwrap_or_else(|| "HEAD".into());
-        let source = match self.resolve_worktree_source(params.workspace_id, params.cwd) {
-            Ok(source) => source,
-            Err(err) => {
-                Self::send_api_response(respond_to, encode_error(id, err.code, err.message));
-                return;
-            }
-        };
-        let checkout_path = match params.path {
-            Some(path) => match absolute_user_path(&path) {
-                Ok(path) => path,
-                Err(err) => {
-                    Self::send_api_response(respond_to, encode_error(id, err.code, err.message));
-                    return;
-                }
-            },
+        let source = self.resolve_worktree_source(params.workspace_id.clone(), params.cwd.clone())?;
+        let checkout_path = match &params.path {
+            Some(path) => absolute_user_path(path)?,
             None => crate::worktree::default_checkout_path(
                 &self.state.worktree_directory,
                 &source.repo_name,
@@ -151,16 +211,34 @@ impl App {
                 .pending_api_worktree_remove_paths
                 .contains_key(&checkout_key)
         {
-            Self::send_api_response(
-                respond_to,
-                encode_error(
-                    id,
-                    "worktree_operation_in_progress",
-                    "worktree operation is already in progress for this checkout",
-                ),
-            );
-            return;
+            return Err(operation_in_progress());
         }
+        Ok(CreateTarget {
+            source,
+            branch,
+            checkout_path,
+            checkout_key,
+        })
+    }
+
+    fn start_api_worktree_create(
+        &mut self,
+        id: String,
+        params: WorktreeCreateParams,
+        respond_to: std::sync::mpsc::Sender<String>,
+        lease: Option<RepositoryLease>,
+    ) {
+        let target = match self.worktree_create_target(&params) {
+            Ok(target) => target,
+            Err(err) => return Self::send_api_response(respond_to, err.answer(id)),
+        };
+        let CreateTarget {
+            source,
+            branch,
+            checkout_path,
+            checkout_key,
+        } = target;
+        let base = params.base.unwrap_or_else(|| "HEAD".into());
         let operation_id = self.next_api_worktree_operation_id();
         self.pending_api_worktree_creates
             .insert(checkout_key.clone(), operation_id);
@@ -189,6 +267,7 @@ impl App {
             label: params.label,
             focus: params.focus,
             respond_to,
+            lease,
         };
         let source_checkout_path = api_request.source_checkout_path.clone();
         let event_tx = self.event_tx.clone();
@@ -242,60 +321,40 @@ impl App {
         }
     }
 
-    fn start_api_worktree_remove(
-        &mut self,
-        id: String,
-        params: WorktreeRemoveParams,
-        respond_to: std::sync::mpsc::Sender<String>,
-    ) {
-        let Some(ws_idx) = self.parse_workspace_id(&params.workspace_id) else {
-            Self::send_api_response(
-                respond_to,
-                encode_error(
-                    id,
-                    "workspace_not_found",
-                    format!("workspace {} not found", params.workspace_id),
-                ),
-            );
-            return;
-        };
-        if let Err(err) = self.require_restored_worktree_ready(ws_idx) {
-            Self::send_api_response(respond_to, encode_error(id, err.code, err.message));
-            return;
-        }
+    /// The workspace and the checkout that a request to remove a worktree is about, or why it
+    /// can't be done.
+    fn worktree_remove_target(
+        &self,
+        params: &WorktreeRemoveParams,
+    ) -> Result<(usize, crate::workspace::WorktreeSpaceMembership), ApiFailure> {
+        let ws_idx = self.parse_workspace_id(&params.workspace_id).ok_or_else(|| {
+            ApiFailure::new(
+                "workspace_not_found",
+                format!("workspace {} not found", params.workspace_id),
+            )
+        })?;
+        self.require_restored_worktree_ready(ws_idx)?;
         let Some(space) = self
             .state
             .workspaces
             .get(ws_idx)
             .and_then(|ws| ws.worktree_space().cloned())
         else {
-            Self::send_api_response(
-                respond_to,
-                encode_error(
-                    id,
-                    "not_linked_worktree",
-                    "workspace is not a Apollo-managed worktree checkout",
-                ),
-            );
-            return;
+            return Err(ApiFailure::new(
+                "not_linked_worktree",
+                "workspace is not a Apollo-managed worktree checkout",
+            ));
         };
         if !space.is_linked_worktree {
-            Self::send_api_response(
-                respond_to,
-                encode_error(
-                    id,
-                    "not_linked_worktree",
-                    "workspace is not a linked worktree checkout",
-                ),
-            );
-            return;
+            return Err(ApiFailure::new(
+                "not_linked_worktree",
+                "workspace is not a linked worktree checkout",
+            ));
         }
-
-        let workspace_internal_id = self.state.workspaces[ws_idx].id.clone();
         let checkout_key = crate::worktree::canonical_or_original(&space.checkout_path);
         if self
             .pending_api_worktree_removes
-            .contains_key(&workspace_internal_id)
+            .contains_key(&self.state.workspaces[ws_idx].id)
             || self
                 .pending_api_worktree_remove_paths
                 .contains_key(&checkout_key)
@@ -311,16 +370,22 @@ impl App {
                         .contains_key(pane_id)
                 })
         {
-            Self::send_api_response(
-                respond_to,
-                encode_error(
-                    id,
-                    "worktree_operation_in_progress",
-                    "worktree operation is already in progress for this checkout",
-                ),
-            );
-            return;
+            return Err(operation_in_progress());
         }
+        Ok((ws_idx, space))
+    }
+
+    fn start_api_worktree_remove(
+        &mut self,
+        id: String,
+        params: WorktreeRemoveParams,
+        respond_to: std::sync::mpsc::Sender<String>,
+        lease: Option<RepositoryLease>,
+    ) {
+        let (ws_idx, space) = match self.worktree_remove_target(&params) {
+            Ok(target) => target,
+            Err(err) => return Self::send_api_response(respond_to, err.answer(id)),
+        };
 
         // After the in-flight check: a running removal makes the checkout look dirty.
         #[cfg(windows)]
@@ -344,12 +409,31 @@ impl App {
             }
         }
 
-        let shutdown_panes =
-            if Self::should_shutdown_workspace_terminal_runtimes_for_worktree_remove(params.force) {
-                self.shutdown_workspace_terminal_runtimes_for_worktree_remove(ws_idx)
-            } else {
-                Vec::new()
+        let (ended, all_ended) = std::sync::mpsc::channel();
+        let mut shutdown_panes = Vec::new();
+        let mut target = (ws_idx, space);
+        if Self::should_shutdown_workspace_terminal_runtimes_for_worktree_remove(params.force) {
+            // Another process may have moved a pane out meanwhile. What the layout says in this
+            // change is what ends.
+            let claimed = self
+                .change_layout(|app| {
+                    let target = app.worktree_remove_target(&params)?;
+                    Ok((app.claim_panes_for_worktree_remove(target.0), target))
+                })
+                .unwrap_or_else(|error| Err(ApiFailure::from(error)));
+            let programs = match claimed {
+                Ok((programs, newest)) => {
+                    target = newest;
+                    programs
+                }
+                Err(err) => return Self::send_api_response(respond_to, err.answer(id)),
             };
+            shutdown_panes = self.end_programs_for_worktree_remove(programs, &ended);
+        }
+        drop(ended);
+        let (ws_idx, space) = target;
+        let workspace_internal_id = self.state.workspaces[ws_idx].id.clone();
+        let checkout_key = crate::worktree::canonical_or_original(&space.checkout_path);
 
         let operation_id = self.next_api_worktree_operation_id();
         self.pending_api_worktree_removes
@@ -370,6 +454,7 @@ impl App {
             checkout_key,
             shutdown_panes,
             respond_to,
+            lease,
         };
         let repo_root = space.repo_root;
         let trust_repository = params.trust_repository;
@@ -387,6 +472,8 @@ impl App {
             "apollo-worktree-remove",
             finished,
             move |mut finished| {
+                // Nobody sends anything here; it closes when the last program is gone.
+                let _ = all_ended.recv();
                 finished.result = crate::worktree::run_worktree_remove_command_with_recovery(
                     &command,
                     &repo_root,
@@ -429,46 +516,51 @@ impl App {
         }
         self.pending_api_worktree_creates.remove(&checkout_key);
 
-        if let Err(err) = result.result {
-            Self::send_api_response(
-                api.respond_to,
-                encode_error(api.id, "worktree_create_failed", err),
-            );
-            return;
-        }
-
-        let source_workspace_idx = self.api_create_source_workspace_idx(&api);
-        let mut source = WorktreeSource {
-            workspace_idx: source_workspace_idx,
-            source_checkout_path: api.source_checkout_path,
-            source_repo_root: api.source_repo_root,
-            repo_key: api.repo_key,
-            repo_name: api.repo_name,
+        let response = match &result.result {
+            Err(err) => encode_error(api.id, "worktree_create_failed", err),
+            Ok(()) => self
+                .change_layout(|app| app.open_created_worktree(&api, &result.path))
+                .unwrap_or_else(|error| {
+                    encode_error(
+                        api.id.clone(),
+                        "worktree_open_failed",
+                        format!("created worktree but failed to open workspace: {error}"),
+                    )
+                }),
         };
+        drop(api.lease);
+        Self::send_api_response(api.respond_to, response);
+    }
+
+    /// Opens a new checkout as a workspace. It can run again on a newer layout.
+    fn open_created_worktree(&mut self, api: &ApiWorktreeAddRequest, path: &Path) -> String {
+        let mut source = WorktreeSource {
+            workspace_idx: self.api_create_source_workspace_idx(api),
+            source_checkout_path: api.source_checkout_path.clone(),
+            source_repo_root: api.source_repo_root.clone(),
+            repo_key: api.repo_key.clone(),
+            repo_name: api.repo_name.clone(),
+        };
+        let id = api.id.clone();
         if let Err(err) = self.ensure_source_parent_membership(&mut source, true) {
-            Self::send_api_response(api.respond_to, encode_error(api.id, err.code, err.message));
-            return;
+            return err.answer(id);
         }
 
         let (ws_idx, created_workspace) =
-            if let Some(ws_idx) = self.open_workspace_idx_for_checkout(&result.path) {
+            if let Some(ws_idx) = self.open_workspace_idx_for_checkout(path) {
                 if api.focus {
                     self.state.switch_workspace(ws_idx);
                 }
                 (ws_idx, false)
             } else {
-                match self.create_workspace_with_options(result.path.clone(), api.focus) {
+                match self.create_workspace_with_options(path.to_path_buf(), api.focus) {
                     Ok(ws_idx) => (ws_idx, true),
                     Err(err) => {
-                        Self::send_api_response(
-                            api.respond_to,
-                            encode_error(
-                                api.id,
-                                "worktree_open_failed",
-                                format!("created worktree but failed to open workspace: {err}"),
-                            ),
+                        return encode_error(
+                            id,
+                            "worktree_open_failed",
+                            format!("created worktree but failed to open workspace: {err}"),
                         );
-                        return;
                     }
                 }
             };
@@ -476,13 +568,13 @@ impl App {
         self.mark_worktree_membership(
             &source,
             ws_idx,
-            result.path.clone(),
+            path.to_path_buf(),
             true,
             !created_workspace,
         );
-        if let Some(label) = api.label {
+        if let Some(label) = &api.label {
             if let Some(ws) = self.state.workspaces.get_mut(ws_idx) {
-                ws.set_custom_name(label);
+                ws.set_custom_name(label.clone());
             }
         }
         self.state.mark_session_dirty();
@@ -490,20 +582,16 @@ impl App {
             self.emit_workspace_open_events(ws_idx);
         }
         let Some(worktree) = self.worktree_info_for_workspace(ws_idx) else {
-            Self::send_api_response(
-                api.respond_to,
-                encode_error(
-                    api.id,
-                    "worktree_open_failed",
-                    "created worktree but failed to record workspace membership",
-                ),
+            return encode_error(
+                id,
+                "worktree_open_failed",
+                "created worktree but failed to record workspace membership",
             );
-            return;
         };
         self.emit_worktree_created_event(ws_idx, worktree.clone());
         let tab_idx = self.state.workspaces[ws_idx].active_tab;
-        let response = encode_success(
-            api.id,
+        encode_success(
+            id,
             ResponseResult::WorktreeCreated {
                 workspace: self.workspace_info(ws_idx),
                 tab: self
@@ -514,14 +602,13 @@ impl App {
                     .expect("created worktree workspace should have an active root pane"),
                 worktree,
             },
-        );
-        Self::send_api_response(api.respond_to, response);
+        )
     }
 
     pub(crate) fn handle_api_worktree_remove_finished(
         &mut self,
         mut result: crate::events::WorktreeRemoveResult,
-    ) -> Vec<crate::app::actions::PaneStateUpdate> {
+    ) -> Vec<PaneStateUpdate> {
         let Some(api) = result.api_request.take() else {
             return Vec::new();
         };
@@ -549,20 +636,34 @@ impl App {
         self.pending_api_worktree_remove_paths
             .remove(&api.checkout_key);
 
-        if let Err(message) = result.result {
-            let pane_updates = self.restore_shutdown_worktree_panes(
-                &api.shutdown_panes,
-                api.operation_id,
-                &result.path,
-            );
-            let code =
-                if !result.forced && crate::worktree::is_dirty_worktree_remove_error(&message) {
-                    "dirty_worktree_requires_force"
-                } else {
-                    "worktree_remove_failed"
-                };
-            Self::send_api_response(api.respond_to, encode_error(api.id, code, message));
-            return pane_updates;
+        let mut released = Vec::new();
+        let response = self
+            .change_layout(|app| {
+                app.finish_worktree_remove(&result, &api, &mut released)
+            })
+            .unwrap_or_else(|error| ApiFailure::from(error).answer(api.id.clone()));
+        drop(api.lease);
+        Self::send_api_response(api.respond_to, response);
+        released
+    }
+
+    /// Closes the workspace of a removed checkout, or brings its panes back. It can run again on
+    /// a newer layout.
+    fn finish_worktree_remove(
+        &mut self,
+        result: &crate::events::WorktreeRemoveResult,
+        api: &ApiWorktreeRemoveRequest,
+        released: &mut Vec<PaneStateUpdate>,
+    ) -> String {
+        if let Err(message) = &result.result {
+            self.restore_shutdown_worktree_panes(api, &result.path, released);
+            let code = if !result.forced && crate::worktree::is_dirty_worktree_remove_error(message)
+            {
+                "dirty_worktree_requires_force"
+            } else {
+                "worktree_remove_failed"
+            };
+            return encode_error(api.id.clone(), code, message);
         }
 
         let mut workspace_id = result.workspace_id.clone();
@@ -604,22 +705,14 @@ impl App {
         } else if let Some(snapshot) = workspace_snapshot.as_ref() {
             workspace_id = snapshot.workspace_id.clone();
         }
-        let pane_updates = self.restore_shutdown_worktree_panes(
-            &api.shutdown_panes,
-            api.operation_id,
-            &result.path,
-        );
+        self.restore_shutdown_worktree_panes(api, &result.path, released);
 
         let Some(worktree) = worktree else {
-            Self::send_api_response(
-                api.respond_to,
-                encode_error(
-                    api.id,
-                    "worktree_remove_failed",
-                    "removed worktree but lost worktree snapshot",
-                ),
+            return encode_error(
+                api.id.clone(),
+                "worktree_remove_failed",
+                "removed worktree but lost worktree snapshot",
             );
-            return pane_updates;
         };
         self.emit_worktree_removed_event(
             workspace_id.clone(),
@@ -627,27 +720,25 @@ impl App {
             worktree,
             result.forced,
         );
-        let response = encode_success(
-            api.id,
+        encode_success(
+            api.id.clone(),
             ResponseResult::WorktreeRemoved {
                 workspace_id,
                 path: result.path.display().to_string(),
                 forced: result.forced,
             },
-        );
-        Self::send_api_response(api.respond_to, response);
-        pane_updates
+        )
     }
 
     fn restore_shutdown_worktree_panes(
         &mut self,
-        shutdown_panes: &[crate::layout::PaneId],
-        operation_id: u64,
-        removed_checkout: &std::path::Path,
-    ) -> Vec<crate::app::actions::PaneStateUpdate> {
-        let mut pane_updates = Vec::new();
+        api: &ApiWorktreeRemoveRequest,
+        removed_checkout: &Path,
+        released: &mut Vec<PaneStateUpdate>,
+    ) {
+        let operation_id = api.operation_id;
         let removed_checkout = crate::worktree::canonical_or_original(removed_checkout);
-        for &pane_id in shutdown_panes {
+        for &pane_id in &api.shutdown_panes {
             let Some((ws_idx, terminal_id)) = self
                 .find_pane(pane_id)
                 .map(|(ws_idx, pane)| (ws_idx, pane.attached_terminal_id.clone()))
@@ -690,7 +781,7 @@ impl App {
                         });
                     }
                 } else {
-                    pane_updates.extend(self.publish_worktree_runtime_agent_release(pane_id));
+                    self.publish_worktree_runtime_agent_release(pane_id, released);
                     if !self.respawn_shell_for_launch_pane(pane_id, false) {
                         self.pending_worktree_remove_runtime_restores
                             .insert(pane_id, operation_id);
@@ -699,6 +790,27 @@ impl App {
                 }
             }
         }
-        pane_updates
     }
+}
+
+struct CreateTarget {
+    source: WorktreeSource,
+    branch: String,
+    checkout_path: PathBuf,
+    checkout_key: PathBuf,
+}
+
+fn operation_in_progress() -> ApiFailure {
+    ApiFailure::new(
+        "worktree_operation_in_progress",
+        "worktree operation is already in progress for this checkout",
+    )
+}
+
+fn worktree_failure(method: &Method, why: String) -> ApiFailure {
+    let code = match method {
+        Method::WorktreeCreate(_) => "worktree_create_failed",
+        _ => "worktree_remove_failed",
+    };
+    ApiFailure::new(code, why)
 }

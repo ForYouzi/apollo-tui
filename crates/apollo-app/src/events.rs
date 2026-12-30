@@ -5,6 +5,7 @@
 
 use std::time::Instant;
 
+use crate::app::RepositoryLease;
 use crate::detect::{Agent, AgentState, ProgramStatus};
 use crate::layout::PaneId;
 use crate::workspace::{GitStatusCacheEntry, WorkspaceGitStatus};
@@ -23,6 +24,7 @@ pub struct ApiWorktreeAddRequest {
     pub label: Option<String>,
     pub focus: bool,
     pub respond_to: std::sync::mpsc::Sender<String>,
+    pub(crate) lease: Option<RepositoryLease>,
 }
 
 #[derive(Debug)]
@@ -39,6 +41,15 @@ pub struct ApiWorktreeRemoveRequest {
     pub checkout_key: std::path::PathBuf,
     pub shutdown_panes: Vec<crate::layout::PaneId>,
     pub respond_to: std::sync::mpsc::Sender<String>,
+    pub(crate) lease: Option<RepositoryLease>,
+}
+
+/// A request to add or remove a worktree, whose turn it is.
+#[derive(Debug)]
+pub struct WorktreeTurn {
+    pub request: crate::api::schema::Request,
+    pub respond_to: std::sync::mpsc::Sender<String>,
+    pub(crate) lease: RepositoryLease,
 }
 
 #[derive(Debug)]
@@ -88,6 +99,8 @@ pub enum CoreNews {
     Reply(Box<serde_json::Value>),
     /// Another process tells all others something: the topic, and its data.
     Told(String, Box<serde_json::Value>),
+    /// The program of this terminal ended.
+    Ended(crate::terminal::TerminalId),
     /// The program of this terminal was lost; the terminal waits.
     Lost(crate::terminal::TerminalId),
 }
@@ -246,6 +259,8 @@ pub enum AppEvent {
         stderr: String,
         error: Option<String>,
     },
+    /// No other process works on the repository now.
+    WorktreeTurn(Box<WorktreeTurn>),
     /// Background `git worktree add` completed.
     WorktreeAddFinished(Box<WorktreeAddResult>),
     /// Background `git worktree remove` completed.

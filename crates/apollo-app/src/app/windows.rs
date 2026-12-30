@@ -92,7 +92,6 @@ fn needs_window(method: &Method) -> bool {
             | "pane.selection.read"
             | "pane.copy_motion"
             | "pane.copy_search"
-            | "pane.input.set"
             | "pane.link.activate"
             | "pane.link.resolve"
             | "pane.report_agent"
@@ -141,24 +140,22 @@ fn save_view(view: &View) {
 
 impl App {
     /// Goes to where a person looks: the open window for a command, else where the last one was.
-    pub(super) fn find_place(&mut self) {
+    pub(crate) fn find_place(&mut self) {
         let window = (crate::engine::role() == Some(Role::Command))
             .then(|| self.window_to_ask())
             .flatten();
-        let place = match window {
+        let (asks, place) = match window {
             Some((name, window)) => {
                 let [x, y, width, height] = window.area;
                 self.state.view.terminal_area = ratatui::layout::Rect::new(x, y, width, height);
-                if let Some(windows) = self.windows() {
-                    windows.asks = Some(name);
-                }
-                window.view
+                (Some(name), window.view)
             }
-            None => saved_view(),
+            None => (None, saved_view()),
         };
         restore_view(&mut self.state, &place);
         self.accept_current_focus_without_events();
         if let Some(windows) = self.windows() {
+            windows.asks = asks;
             windows.told.view = place;
         }
     }

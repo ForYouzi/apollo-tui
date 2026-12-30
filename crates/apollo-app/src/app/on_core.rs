@@ -41,6 +41,7 @@ pub(crate) struct OnCore {
     /// Events of the change that is going on. They count once it is written.
     staged: Vec<EventEnvelope>,
     windows: Windows,
+    store: Arc<dyn Store>,
 }
 
 struct Documents(Arc<Core>);
@@ -152,6 +153,7 @@ fn changes_layout(method: &Method) -> bool {
             | "pane.resize"
             | "pane.edit_scrollback"
             | "pane.rename"
+            | "pane.input.set"
             | "pane.close"
             | "plugin.action.invoke"
             | "plugin.pane.open"
@@ -182,8 +184,8 @@ impl App {
         }
 
         let me = format!("{}-{:x}", std::process::id(), SystemClock.random());
-        let store = Arc::new(Documents(core.clone()));
-        let shared = Shared::new(store, Arc::new(SystemClock), me.clone());
+        let store: Arc<dyn Store> = Arc::new(Documents(core.clone()));
+        let shared = Shared::new(store.clone(), Arc::new(SystemClock), me.clone());
         crate::engine::share(shared.clone());
         self.on_core = Some(OnCore {
             core: core.clone(),
@@ -193,6 +195,7 @@ impl App {
             outbox: Vec::new(),
             staged: Vec::new(),
             windows: Windows::default(),
+            store,
         });
         // Listen first: what changes after the first read is told.
         let news = News(self.event_tx.clone());
@@ -214,6 +217,10 @@ impl App {
         self.on_core.as_ref().map(|on| on.core.clone())
     }
 
+    pub(super) fn store(&self) -> Option<Arc<dyn Store>> {
+        self.on_core.as_ref().map(|on| on.store.clone())
+    }
+
     pub(super) fn my_name(&self) -> Option<String> {
         self.on_core.as_ref().map(|on| on.me.clone())
     }
@@ -226,7 +233,7 @@ impl App {
         self.on_core.as_mut().map(|on| &mut on.windows)
     }
 
-    fn follow_layout(&mut self) -> Result<Vec<LayoutEvent>, ChangeError> {
+    pub(super) fn follow_layout(&mut self) -> Result<Vec<LayoutEvent>, ChangeError> {
         let Some(shared) = self.on_core.as_ref().map(|on| on.shared.clone()) else {
             return Ok(Vec::new());
         };
@@ -375,7 +382,7 @@ impl App {
                 Ok(())
             }
             // The window around this state answers it.
-            CoreNews::Ask(_) | CoreNews::Told(..) => return,
+            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) => return,
             CoreNews::Reply(message) => {
                 self.hear_reply(*message);
                 return;
@@ -466,14 +473,41 @@ impl App {
         self.show_terminal(terminal, pane_id);
     }
 
-    /// Ends the program of a pane that stays in the layout.
+    /// Tells the other processes that the programs of these panes end and the panes stay.
+    pub(super) fn hold_panes(&self, panes: &[String]) {
+        if let Some(on) = &self.on_core {
+            on.shared.hold(panes);
+        }
+    }
+
+    /// Whether a process gives this pane another program.
+    pub(crate) fn is_pane_held(&self, pane_id: PaneId) -> bool {
+        let Some(on) = &self.on_core else {
+            return false;
+        };
+        self.find_pane(pane_id)
+            .and_then(|(ws_idx, _)| self.public_pane_id(ws_idx, pane_id))
+            .is_some_and(|pane| on.shared.is_held(&pane))
+    }
+
+    pub(crate) fn pane_of_terminal(&self, terminal: &TerminalId) -> Option<PaneId> {
+        crate::shared::apply::pane_of_terminal(&self.state, terminal)
+    }
+
+    /// Ends the program of a pane that stays in the layout. `ended` goes when it is gone.
     pub(super) fn end_terminal_for_worktree_remove(
         &mut self,
         terminal: TerminalId,
         pane_id: PaneId,
+        ended: std::sync::mpsc::Sender<()>,
     ) {
+        // Look away first, so that its end is told once.
+        let runtime = self.terminal_runtimes.remove(&terminal);
         let Some(on) = &self.on_core else {
-            return self.shutdown_terminal_runtime(terminal);
+            if let Some(runtime) = runtime {
+                runtime.shutdown();
+            }
+            return;
         };
         let events = self.event_tx.clone();
         crate::core::kill(&on.core, terminal.as_str(), move || {
@@ -481,8 +515,8 @@ impl App {
                 pane_id,
                 exit_reason: crate::platform::ChildExitReason::Exited,
             });
+            drop(ended);
         });
-        self.terminal_runtimes.remove(&terminal);
     }
 
     /// Shows a terminal of core in a pane.

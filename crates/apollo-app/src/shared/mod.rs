@@ -8,6 +8,7 @@ pub(crate) mod apply;
 pub(crate) mod capture;
 pub(crate) mod events;
 pub(crate) mod layout;
+pub(crate) mod lease;
 pub(crate) mod names;
 pub(crate) mod repair;
 pub(crate) mod sync;

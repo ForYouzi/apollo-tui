@@ -14,12 +14,25 @@ mod tabs;
 mod workspaces;
 mod worktrees;
 
+pub(crate) use worktrees::RepositoryLease;
+
 use super::{api_helpers::pane_agent_status, App, Mode, OverlayPaneState, ToastKind};
 use crate::events::AppEvent;
 
 const API_NOTIFICATION_RATE_LIMIT: Duration = Duration::from_secs(1);
 #[cfg(windows)]
 const WINDOWS_POWERSHELL_AGENT_EXIT_RESPAWN_GRACE: Duration = Duration::from_secs(2);
+
+/// The end of a program that the removal of its worktree caused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorktreeRuntimeExit {
+    /// `git` still works, or the pane is taken care of.
+    Expected,
+    /// The checkout stays, so the pane gets a shell.
+    Restore,
+    /// The pane should have got a shell and didn't.
+    NotRestored,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RuntimeExitAction {
@@ -91,52 +104,18 @@ impl App {
         &mut self,
         ev: AppEvent,
     ) -> Vec<crate::app::actions::PaneStateUpdate> {
-        let changes_layout = matches!(
-            ev,
-            AppEvent::PaneDied { .. }
-                | AppEvent::WorktreeRuntimeRestoreFailed { .. }
-                | AppEvent::RestoredWorktreeSpaceChecked { .. }
-                | AppEvent::WorktreeReadFinished(_)
-                | AppEvent::WorktreeAddFinished(_)
-                | AppEvent::WorktreeRemoveFinished(_)
-        );
-        if let AppEvent::Core(news) = ev {
-            self.handle_core_news(news);
-            return Vec::new();
-        }
-        if !changes_layout {
-            return self.handle_internal_event_now(ev);
-        }
-        if let AppEvent::PaneDied {
-            pane_id,
-            exit_reason,
-        } = ev
-        {
-            return self
-                .change_layout(|app| {
-                    app.handle_internal_event_now(AppEvent::PaneDied {
-                        pane_id,
-                        exit_reason,
-                    })
-                })
-                .unwrap_or_default();
-        }
-        // These answer a request themselves, so they can't run again.
-        let mut ev = Some(ev);
-        self.change_layout(|app| {
-            ev.take()
-                .map(|ev| app.handle_internal_event_now(ev))
-                .unwrap_or_default()
-        })
-        .unwrap_or_default()
-    }
-
-    fn handle_internal_event_now(
-        &mut self,
-        ev: AppEvent,
-    ) -> Vec<crate::app::actions::PaneStateUpdate> {
-        let mut worktree_restore_failed = false;
-        let ev = match ev {
+        match ev {
+            AppEvent::Core(news) => {
+                self.handle_core_news(news);
+                Vec::new()
+            }
+            AppEvent::PaneDied {
+                pane_id,
+                exit_reason,
+            } => {
+                let exit = self.note_worktree_runtime_exit(pane_id);
+                self.handle_pane_died(pane_id, exit_reason, exit)
+            }
             AppEvent::WorktreeRuntimeRestoreFailed {
                 pane_id,
                 operation_id,
@@ -144,14 +123,115 @@ impl App {
                 if !self.claim_worktree_runtime_restore_failure(pane_id, operation_id) {
                     return Vec::new();
                 }
-                worktree_restore_failed = true;
-                AppEvent::PaneDied {
-                    pane_id,
-                    exit_reason: crate::platform::ChildExitReason::Exited,
-                }
+                let exit = Some(WorktreeRuntimeExit::NotRestored);
+                self.handle_pane_died(pane_id, crate::platform::ChildExitReason::Exited, exit)
             }
-            ev => ev,
+            AppEvent::RestoredWorktreeSpaceChecked {
+                workspace_id,
+                expected,
+                valid,
+            } => self
+                .change_layout(|app| {
+                    app.handle_internal_event_now(AppEvent::RestoredWorktreeSpaceChecked {
+                        workspace_id: workspace_id.clone(),
+                        expected: expected.clone(),
+                        valid,
+                    })
+                })
+                .unwrap_or_default(),
+            // These change the layout and answer a request, each once.
+            AppEvent::WorktreeReadFinished(result) => {
+                self.handle_api_worktree_read_finished(*result);
+                Vec::new()
+            }
+            AppEvent::WorktreeAddFinished(result) => {
+                self.handle_api_worktree_add_finished(*result);
+                Vec::new()
+            }
+            AppEvent::WorktreeRemoveFinished(result) => {
+                self.handle_api_worktree_remove_finished(*result)
+            }
+            AppEvent::WorktreeTurn(turn) => {
+                self.handle_worktree_turn(*turn);
+                Vec::new()
+            }
+            ev => self.handle_internal_event_now(ev),
+        }
+    }
+
+    /// A program ended. What this does to the layout can run again on a newer one.
+    fn handle_pane_died(
+        &mut self,
+        pane_id: crate::layout::PaneId,
+        exit_reason: crate::platform::ChildExitReason,
+        exit: Option<WorktreeRuntimeExit>,
+    ) -> Vec<crate::app::actions::PaneStateUpdate> {
+        if exit == Some(WorktreeRuntimeExit::Expected) {
+            return Vec::new();
+        }
+        let terminal = |app: &Self| {
+            app.find_pane(pane_id)
+                .map(|(_, pane)| pane.attached_terminal_id.clone())
         };
+        let ended = terminal(self);
+        let mut released = Vec::new();
+        let updates = self
+            .change_layout(|app| {
+                match exit {
+                    Some(exit) => {
+                        app.publish_worktree_runtime_agent_release(pane_id, &mut released);
+                        if exit == WorktreeRuntimeExit::Restore
+                            && app.respawn_shell_for_launch_pane(pane_id, false)
+                        {
+                            return Vec::new();
+                        }
+                    }
+                    // Another process gives the pane a new program, or did so already.
+                    None if app.is_pane_held(pane_id) || terminal(app) != ended => {
+                        if let Some(ended) = &ended {
+                            app.terminal_runtimes.remove(ended);
+                        }
+                        return Vec::new();
+                    }
+                    None => {}
+                }
+                app.handle_internal_event_now(AppEvent::PaneDied {
+                    pane_id,
+                    exit_reason,
+                })
+            })
+            .unwrap_or_default();
+        updates.into_iter().chain(released).collect()
+    }
+
+    /// Whether a removal of a worktree ended this program. A program counts once.
+    fn note_worktree_runtime_exit(
+        &mut self,
+        pane_id: crate::layout::PaneId,
+    ) -> Option<WorktreeRuntimeExit> {
+        let left = self
+            .pending_worktree_remove_runtime_exits
+            .get_mut(&pane_id)?;
+        *left -= 1;
+        if *left > 0 {
+            return Some(WorktreeRuntimeExit::Expected);
+        }
+        self.pending_worktree_remove_runtime_exits.remove(&pane_id);
+        let restore = self
+            .pending_worktree_remove_runtime_restores
+            .remove(&pane_id)
+            .is_some();
+        Some(if restore {
+            WorktreeRuntimeExit::Restore
+        } else {
+            WorktreeRuntimeExit::Expected
+        })
+    }
+
+    fn handle_internal_event_now(
+        &mut self,
+        ev: AppEvent,
+    ) -> Vec<crate::app::actions::PaneStateUpdate> {
         if matches!(
             &ev,
             AppEvent::TerminalBell { .. } | AppEvent::ClipboardWrite { .. }
@@ -237,20 +317,6 @@ impl App {
             return Vec::new();
         }
 
-        if let AppEvent::WorktreeReadFinished(result) = ev {
-            self.handle_api_worktree_read_finished(*result);
-            return Vec::new();
-        }
-
-        if let AppEvent::WorktreeAddFinished(result) = ev {
-            self.handle_api_worktree_add_finished(*result);
-            return Vec::new();
-        }
-
-        if let AppEvent::WorktreeRemoveFinished(result) = ev {
-            return self.handle_api_worktree_remove_finished(*result);
-        }
-
         if let AppEvent::ReportedAgentShellReturned {
             pane_id,
             observed_at,
@@ -276,7 +342,6 @@ impl App {
             }
         }
 
-        let mut worktree_restore_updates = Vec::new();
         if let AppEvent::PaneDied { pane_id, .. } = &ev {
             if self
                 .state
@@ -287,53 +352,22 @@ impl App {
                 self.close_popup_pane();
                 return Vec::new();
             }
-            if worktree_restore_failed {
-                worktree_restore_updates
-                    .extend(self.publish_worktree_runtime_agent_release(*pane_id));
-            } else {
-                let expected_exit = self
-                    .pending_worktree_remove_runtime_exits
-                    .get_mut(pane_id)
-                    .map(|remaining| {
-                        *remaining -= 1;
-                        *remaining == 0
-                    });
-                if let Some(remove_entry) = expected_exit {
-                    let restore_failed = if remove_entry {
-                        self.pending_worktree_remove_runtime_exits.remove(pane_id);
-                        let restore_requested = self
-                            .pending_worktree_remove_runtime_restores
-                            .remove(pane_id)
-                            .is_some();
-                        if restore_requested {
-                            worktree_restore_updates
-                                .extend(self.publish_worktree_runtime_agent_release(*pane_id));
-                        }
-                        restore_requested && !self.respawn_shell_for_launch_pane(*pane_id, false)
-                    } else {
-                        false
-                    };
-                    if !restore_failed {
-                        return worktree_restore_updates;
-                    }
-                }
-                let previous_toast = self.state.toast.clone();
-                if let Some(update) = self
-                    .state
-                    .publish_pane_process_exit_if_agent(*pane_id, false)
-                {
-                    self.sync_pane_detection_authority(*pane_id);
-                    self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
-                    self.emit_pane_state_update(&update);
-                }
-                if self.runtime_exit_action(*pane_id) == RuntimeExitAction::RespawnShell
-                    && self.respawn_shell_for_launch_pane(*pane_id, true)
-                {
-                    self.overlay_panes.remove(pane_id);
-                    self.render_dirty.request_generic();
-                    self.render_notify.notify_one();
-                    return worktree_restore_updates;
-                }
+            let previous_toast = self.state.toast.clone();
+            if let Some(update) = self
+                .state
+                .publish_pane_process_exit_if_agent(*pane_id, false)
+            {
+                self.sync_pane_detection_authority(*pane_id);
+                self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
+                self.emit_pane_state_update(&update);
+            }
+            if self.runtime_exit_action(*pane_id) == RuntimeExitAction::RespawnShell
+                && self.respawn_shell_for_launch_pane(*pane_id, true)
+            {
+                self.overlay_panes.remove(pane_id);
+                self.render_dirty.request_generic();
+                self.render_notify.notify_one();
+                return Vec::new();
             }
         }
 
@@ -447,7 +481,7 @@ impl App {
         let terminal_command_reported = matches!(ev, AppEvent::TerminalCommandObserved { .. });
         let terminal_cwd_reported = matches!(ev, AppEvent::TerminalCwdReported { .. });
         let previous_toast = self.state.toast.clone();
-        let mut pane_updates = self.handle_terminal_alias_event(ev);
+        let pane_updates = self.handle_terminal_alias_event(ev);
         if update_ready.is_some() {
             self.state.latest_release_notes = crate::release_notes::load_latest();
         }
@@ -519,7 +553,6 @@ impl App {
         if !self.mailbox.is_empty() {
             self.sweep_mailbox(Instant::now());
         }
-        pane_updates.extend(worktree_restore_updates);
         pane_updates
     }
 
@@ -778,19 +811,27 @@ impl App {
         true
     }
 
+    /// The agent of a pane ended with its worktree. The change of the layout around this can run
+    /// again, so `released` keeps what was found out the first time.
     pub(crate) fn publish_worktree_runtime_agent_release(
         &mut self,
         pane_id: crate::layout::PaneId,
-    ) -> Option<crate::app::actions::PaneStateUpdate> {
+        released: &mut Vec<crate::app::actions::PaneStateUpdate>,
+    ) {
         self.state.pending_agent_notifications.remove(&pane_id);
         let previous_toast = self.state.toast.clone();
-        let update = self
-            .state
-            .publish_pane_process_exit_if_agent(pane_id, true)?;
-        self.sync_pane_detection_authority(pane_id);
-        self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
-        self.emit_pane_state_update(&update);
-        Some(update)
+        if let Some(update) = self.state.publish_pane_process_exit_if_agent(pane_id, true) {
+            self.sync_pane_detection_authority(pane_id);
+            self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
+            released.push(update);
+        }
+        let ws_idx = self.find_pane(pane_id).map(|(ws_idx, _)| ws_idx);
+        let update = released.iter_mut().find(|update| update.pane_id == pane_id);
+        if let (Some(ws_idx), Some(update)) = (ws_idx, update) {
+            update.ws_idx = ws_idx;
+            let update = update.clone();
+            self.emit_pane_state_update(&update);
+        }
     }
 
     fn queue_worktree_runtime_restore_failed(

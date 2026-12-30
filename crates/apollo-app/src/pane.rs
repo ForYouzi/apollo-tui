@@ -2312,8 +2312,13 @@ impl crate::core::Viewer for PaneViewer {
 
     fn closed(&mut self, reason: serde_json::Value) {
         let ended = matches!(reason["reason"].as_str(), Some("exited" | "killed" | "removed"));
-        if !ended && !self.temporary && crate::engine::shared().is_some() {
-            let _ = self.events.blocking_send(AppEvent::Core(CoreNews::Lost(self.id.clone())));
+        if !self.temporary && crate::engine::shared().is_some() {
+            let news = if ended {
+                CoreNews::Ended(self.id.clone())
+            } else {
+                CoreNews::Lost(self.id.clone())
+            };
+            let _ = self.events.blocking_send(AppEvent::Core(news));
             return;
         }
         let exit_reason = if ended {

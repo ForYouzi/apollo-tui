@@ -298,13 +298,17 @@ impl HeadlessServer {
     /// in the headless server — use this method instead.
     ///
     /// Returns true if the event changed visual state (requiring a re-render).
-    pub(super) fn handle_internal_event_with_forwarding(&mut self, mut ev: AppEvent) -> bool {
+    pub(super) fn handle_internal_event_with_forwarding(&mut self, ev: AppEvent) -> bool {
         if self.host_shutdown_requested() {
             return false;
         }
         if let AppEvent::Core(news) = ev {
             return self.handle_core_news(news);
         }
+        let mut ev = match self.finish_worktree_command(ev) {
+            Ok(changed) => return changed,
+            Err(ev) => ev,
+        };
         let focus_response = match &mut ev {
             AppEvent::WorktreeAddFinished(result) => result
                 .api_request
@@ -675,6 +679,7 @@ impl HeadlessServer {
                         .app
                         .pending_worktree_remove_runtime_exits
                         .contains_key(&pane_id_val)
+                    && !self.app.is_pane_held(pane_id_val)
                 {
                     if let Some(update) = self
                         .app
