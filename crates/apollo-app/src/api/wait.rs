@@ -215,6 +215,10 @@ pub(super) fn prompt_agent(
         prompt_wait.submission_deadline = wait
             .timeout_ms
             .map(|timeout_ms| wait_started + std::time::Duration::from_millis(timeout_ms));
+        prompt_wait.only_for = Some(crate::api::schema::PromptReceiver {
+            terminal_id: before_prompt.terminal_id.clone(),
+            agent: before_prompt.agent.clone(),
+        });
     }
     let last_event_sequence = event_hub.current_sequence();
     let prompt_request = Request {
@@ -232,14 +236,6 @@ pub(super) fn prompt_agent(
     let Ok(prompted) = agent_from_response(&request_id, &prompt_response) else {
         return Ok(Some(prompt_response));
     };
-    if !agent_wait_identity_matches(
-        &prompted,
-        &before_prompt.terminal_id,
-        before_prompt.name.as_deref().filter(|name| *name == target),
-        before_prompt.agent.as_deref(),
-    ) {
-        return agent_wait_not_running(request_id).map(Some);
-    }
 
     let prompt_activity_observed = prompt_started_working
         || matches!(
@@ -850,5 +846,89 @@ mod tests {
         let unavailable: ErrorResponse = serde_json::from_str(&unavailable).unwrap();
         assert_eq!(unavailable.id, "wait");
         assert_eq!(unavailable.error.code, "server_unavailable");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_prompt_that_waits_never_goes_to_another_agent_that_took_the_name() {
+        use crate::api::schema::{AgentPromptParams, AgentPromptWaitOptions};
+        use crate::detect::{Agent, AgentState};
+
+        let (_, app_requests) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            app_requests,
+            EventHub::default(),
+        );
+        app.state.workspaces = ["one", "two"].map(crate::workspace::Workspace::test_new).into();
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        let mut agents = Vec::new();
+        for workspace in 0..2 {
+            let pane = app.state.workspaces[workspace].tabs[0].root_pane;
+            let terminal = app.state.workspaces[workspace].terminal_id(pane).unwrap().clone();
+            let (runtime, typed) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+            app.state.insert_test_runtime(pane, runtime);
+            app.state
+                .terminals
+                .get_mut(&terminal)
+                .unwrap()
+                .set_detected_state(Some(Agent::Claude), AgentState::Idle);
+            agents.push((terminal, typed));
+        }
+        let (first, second) = (agents[0].0.clone(), agents[1].0.clone());
+        let name = "reviewer".to_string();
+        app.state.terminals.get_mut(&first).unwrap().set_agent_name(name.clone());
+
+        let path = std::env::temp_dir().join(format!("apollo-prompt-{}", std::process::id()));
+        let listener = crate::ipc::bind_local_listener(&path).unwrap();
+        let _client = crate::ipc::connect_local_stream(&path).unwrap();
+        let mut stream = interprocess::local_socket::traits::Listener::accept(&listener).unwrap();
+        let (api_tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let prompt = std::thread::spawn(move || {
+            prompt_agent(
+                "prompt".into(),
+                AgentPromptParams {
+                    target: name,
+                    text: "only for the first one".into(),
+                    wait: Some(AgentPromptWaitOptions {
+                        until: Vec::new(),
+                        timeout_ms: Some(1_000),
+                        submission_deadline: None,
+                        only_for: None,
+                    }),
+                },
+                &mut stream,
+                &api_tx,
+                &EventHub::default(),
+                &Arc::new(AtomicBool::new(true)),
+            )
+        });
+        while let Some(message) = requests.recv().await {
+            if matches!(message.request.method, Method::AgentPrompt(_)) {
+                assert!(app
+                    .handle_deferred_agent_api_request(message.request, message.respond_to));
+                continue;
+            }
+            let answer = app.handle_api_request(message.request);
+            let _ = message.respond_to.send(answer);
+            // The name goes to the other one right after it was looked up.
+            app.state.terminals.get_mut(&first).unwrap().clear_agent_name();
+            app.state
+                .terminals
+                .get_mut(&second)
+                .unwrap()
+                .set_agent_name("reviewer".into());
+        }
+        let _ = std::fs::remove_file(&path);
+
+        let answer = prompt.join().unwrap().unwrap().unwrap();
+        let refused: ErrorResponse = serde_json::from_str(&answer).unwrap();
+        assert_eq!(refused.error.code, "agent_not_running");
+        for (terminal, typed) in &mut agents {
+            assert!(typed.try_recv().is_err(), "typed into {terminal}");
+        }
     }
 }
