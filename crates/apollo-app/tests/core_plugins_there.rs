@@ -348,7 +348,7 @@ fn a_plugin_from_github_is_installed_updated_and_removed_there() {
         assert!(said.contains("is not in the repository"), "{said}");
     }
     let said = world.fails(&office(&["install", "example/far", "--ref", "-x", "--yes"]));
-    assert!(said.contains("no name of a branch"), "{said}");
+    assert!(said.contains("invalid ref: -x"), "{said}");
     assert_eq!((installed().len(), left().len()), (0, 0));
     world.says(&office(&["install", "example/far/same", "--yes"]));
     world.says(&office(&["uninstall", "example.far"]));

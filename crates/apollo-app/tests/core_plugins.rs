@@ -654,7 +654,7 @@ command = ["/bin/sh", "-c", "echo built > built.txt; env > env.txt"]
     let (_, said) = fails(&world, &plugin);
     assert!(said.contains("is not in the repository"), "{said}");
     let (_, said) = fails(&world, &[&plugin[..], &["--ref", "-x"]].concat());
-    assert!(said.contains("no name of a branch"), "{said}");
+    assert!(said.contains("invalid ref: -x"), "{said}");
     assert_eq!(plugins(&world, "two"), Vec::<Value>::new());
 
     // Without a running core.
