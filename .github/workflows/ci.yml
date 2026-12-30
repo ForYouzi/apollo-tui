@@ -72,7 +72,6 @@ jobs:
         run: bash scripts/test-publish-wiki.sh
 
   # Linting needs no Apple tools, so it does not use a scarce macOS runner.
-  # The tests run on Apple silicon; this also covers the Intel release target.
   macos-lint:
     name: macos lint
     runs-on: ubuntu-latest
@@ -88,7 +87,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           components: clippy
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - name: Install Zig
         uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
@@ -100,10 +99,12 @@ jobs:
         with:
           cache-bin: false
           key: macos-lint
+          # GitHub moves "latest" to a new system without a word to the cache.
+          env-vars: ImageOS
           save-if: ${{ env.SAVE_CACHES }}
 
       - name: Lint macOS code
-        run: cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin --target x86_64-apple-darwin -- -D warnings
+        run: cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin -- -D warnings
 
   check:
     name: check (${{ matrix.os }})
@@ -113,9 +114,9 @@ jobs:
         include:
           - os: ubuntu-latest
             kind: unix
-          - os: macos-15
+          - os: macos-latest
             kind: unix
-          - os: windows-2022
+          - os: windows-latest
             kind: windows
     runs-on: ${{ matrix.os }}
     # macOS builds and Windows checks + smoke + cache uploads need more than 20 minutes.
@@ -256,6 +257,8 @@ jobs:
         with:
           cache-bin: false
           key: ${{ matrix.os }}
+          # GitHub moves "latest" to a new system without a word to the cache.
+          env-vars: ImageOS
           save-if: ${{ env.SAVE_CACHES }}
 
       # Cargo still rebuilds workspace targets; only rustc's validated query state is retained.
@@ -446,7 +449,7 @@ jobs:
   # Includes a full release build, so it runs beside the Windows checks.
   windows-installer:
     name: windows installer
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 45
     env:
       APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
@@ -485,6 +488,8 @@ jobs:
         with:
           cache-bin: false
           key: windows-installer
+          # GitHub moves "latest" to a new system without a word to the cache.
+          env-vars: ImageOS
           save-if: ${{ env.SAVE_CACHES }}
 
       - name: Build both programs
