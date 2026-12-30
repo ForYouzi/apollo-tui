@@ -168,7 +168,7 @@ pub(crate) fn machine_in_this_terminal(arguments: &[&str]) -> io::Result<bool> {
         .arg("machine")
         .args(arguments)
         .stdout(io::stderr())
-        .status()?;
+        .start_and_wait()?;
     Ok(status.success())
 }
 

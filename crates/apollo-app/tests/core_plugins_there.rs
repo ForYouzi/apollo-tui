@@ -82,6 +82,13 @@ impl World {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
+    /// Whether core here may connect to the other machine. Without it, this computer is away.
+    fn connected(&self, yes: bool) {
+        let machines = self.json(&["machine", "list", "--json"]);
+        let id = machines[0]["id"].as_str().unwrap();
+        self.says(&["machine", if yes { "enable" } else { "disable" }, id]);
+    }
+
     /// The terminals there in which the hooks run without a window.
     fn followers(&self) -> Vec<Value> {
         let mut terminals = self.panes("there");
@@ -331,13 +338,13 @@ fn hooks_run_there_once_with_and_without_a_window() {
     world.link_there("example.hook", AGENT_HOOKS);
     let follower = world.followers();
     assert_eq!(follower.len(), 1);
+    // Nobody looks at the second workspace: the first one is in front.
+    world.there(&["workspace", "create", "--label", "front"]);
     let made = world.there(&["workspace", "create", "--label", "far"]);
-    let pane = made["result"]["root_pane"]["pane_id"].as_str().unwrap();
-    let terminal = wait("the pane there", || {
-        let mut terminals = world.panes("there");
-        terminals.retain(|one| one["name"] != "tui-plugin-hooks");
-        Some(terminals.first()?["address"].as_str()?.to_owned())
-    });
+    let root = &made["result"]["root_pane"];
+    let pane = root["pane_id"].as_str().unwrap();
+    let terminal = root["terminal_id"].as_str().unwrap();
+    let terminal = terminal.rsplit('/').next().unwrap().to_owned();
     let report = |state: &str| {
         let args = ["report", state, "--terminal", &terminal, "--app", "claude"];
         world.core_there(&args);
@@ -370,7 +377,7 @@ fn hooks_run_there_once_with_and_without_a_window() {
         programs.contains("bin/claude").then_some(())
     });
 
-    // No process of Apollo runs now, on neither computer but this one's helper.
+    // No window is open. The helper here runs them.
     std::thread::sleep(QUIET);
     for state in ["working", "blocked", "working", "idle"] {
         report(state);
@@ -400,14 +407,17 @@ fn hooks_run_there_once_with_and_without_a_window() {
     ]);
 
     // This computer is away: the script goes on where the helper was.
-    let machines = world.json(&["machine", "list", "--json"]);
-    let id = machines[0]["id"].as_str().unwrap();
-    world.says(&["machine", "disable", id]);
-    report("blocked");
+    world.connected(false);
+    // The script waits as long as the helper could come back.
+    std::thread::sleep(Duration::from_secs(25));
+    for state in ["blocked", "working", "idle", "working"] {
+        report(state);
+    }
     std::thread::sleep(QUIET);
-    world.says(&["machine", "enable", id]);
+    world.connected(true);
     heard(&[
         "working", "blocked", "working", "done", "working", "blocked", "working", "blocked",
+        "working", "done", "working",
     ]);
     assert_eq!(of(&world.logs_there(), "pane.agent_detected").len(), 1);
     assert_eq!(world.followers()[0]["address"], follower[0]["address"]);
@@ -450,6 +460,7 @@ command = ["sh", "-c", "printf %s \"$APOLLO_PLUGIN_EVENT_JSON\"; echo $APOLLO_TA
     let follower = world.followers();
     assert_eq!(follower.len(), 1);
 
+    world.connected(false);
     // The computer goes down: core comes back with the terminals it keeps.
     let sessions = world.core_there(&["server", "ls"]);
     let mut ended: Vec<i32> = Vec::new();
@@ -521,6 +532,7 @@ command = ["sh", "-c", "printf %s \"$APOLLO_PLUGIN_EVENT_JSON\"; echo $APOLLO_TA
         let hooks = world.ask_there("doc.get", json!({"name": "tui.hooks"}));
         (hooks["result"]["value"]["waiting"] == json!({})).then_some(())
     });
+    world.connected(true);
     world.there(&["workspace", "list"]);
     std::thread::sleep(QUIET);
     assert_eq!(world.logs_there().len(), 3);

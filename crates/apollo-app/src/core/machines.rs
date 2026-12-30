@@ -1,7 +1,6 @@
 //! The other machines. The core of this computer knows them, dials them and keeps the list, which
 //! the Apollo app shows too. A process that works on one talks to the core there.
 
-use crate::start_program::StartProgram as _;
 use std::io::IsTerminal as _;
 use std::process::Command;
 use std::sync::{Arc, OnceLock, Weak};

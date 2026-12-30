@@ -243,7 +243,7 @@ fn help_there(id: &str, tell: Sender<News>) -> std::io::Result<Option<ChildStdin
     let mut helper = Command::new(std::env::current_exe()?)
         .args([COMMAND, ON, id, NOW])
         .stdin(Stdio::piped())
-        .spawn()?;
+        .start()?;
     let input = helper.stdin.take();
     crate::thread_spawn::spawn_named("apollo-helper-there", move || {
         let left = helper.wait().is_ok_and(|status| status.success());
