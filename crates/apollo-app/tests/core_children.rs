@@ -111,6 +111,16 @@ fn an_agent_that_an_agent_started_is_listed_below_it_and_ends_with_it() {
         rows[below].contains("codex") && rows[below].contains("idle"),
         "{rows:#?}"
     );
+    // A command over the tabs of one window of the app belongs to that window.
+    starts(&world, &window, &terminal, "--label apollo.popup=1 codex");
+    let other = starts(&world, &window, &terminal, "codex");
+    wait_until("the other one is listed too", || {
+        window.screen().matches('↳').count() == 2
+    });
+    assert!(world.run(&["agent", "stop", &other]).status.success());
+    wait_until("only the first is left", || {
+        window.screen().matches('↳').count() == 1
+    });
     assert_eq!(
         agents_listed(&world).len(),
         1,
