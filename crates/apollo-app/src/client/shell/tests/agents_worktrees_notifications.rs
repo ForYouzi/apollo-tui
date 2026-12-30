@@ -206,9 +206,7 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
         );
         state.set_pane_surface(surface());
         for collapsed in [false, true] {
-            if collapsed {
-                state.collapsed_groups.insert("repo".into());
-            }
+            state.set_collapsed_group(&ClientEndpointId::Local, "repo".into(), collapsed);
             let frame = compose_tree(&mut state, 106, 24);
             for workspace_id in ["ws_1", "ws_duplicate"] {
                 let hit = state
@@ -539,10 +537,12 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
     state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(projected));
     state.set_pane_surface(surface());
     compose_tree(&mut state, 106, 24);
+    let first = state.hits.workspaces[0].rect;
     let duplicate = state.hits.workspaces[1].rect;
     let other = state.hits.workspaces[3].rect;
     for (source, target_row, moving_duplicate) in [
-        (other, duplicate.y.saturating_sub(1), false),
+        // Below the first row of the block is not between its parents.
+        (other, first.bottom(), false),
         (duplicate, other.bottom(), true),
     ] {
         state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
@@ -1221,7 +1221,7 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(text.contains("second"));
-    assert!(text.contains("NAVIGATE"));
+    assert!(text.contains(" TREE "));
 
     let focus = state.handle_input_bytes(b"\r");
     let [ClientShellAction::Endpoint { request, .. }] = &focus.actions[..] else {
