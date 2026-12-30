@@ -20,7 +20,7 @@ import tempfile
 import zipfile
 
 parser = argparse.ArgumentParser(prog='install.sh', description='Install the matching Apollo client and server for this user.')
-parser.add_argument('--version', help='stable version, e.g. 0.1.3 (default: latest published stable)')
+parser.add_argument('--version', help='stable version, e.g. 0.5.8 (default: latest published stable)')
 parser.add_argument('--from-dir', type=Path, help='use a trusted local release zip and SHA256SUMS instead of downloading; requires --version')
 parser.add_argument('--install-root', type=Path, default=Path.home() / '.local' / 'opt', help='parent of the versioned installation directory')
 parser.add_argument('--no-link', action='store_true', help='install the pair without linking it into ~/.local/bin')
@@ -68,8 +68,6 @@ def link_pair(root, dest, roles):
         os.close(lock)
 
 
-# Only these two stable releases were published with the old prefix.
-LEGACY_VERSIONS = {'0.1.1', '0.1.3'}
 VERSION = re.compile(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}')
 
 
@@ -105,15 +103,16 @@ def install():
             download(f'https://api.github.com/repos/{repo}/releases/latest', metadata)
             release = json.loads(metadata.read_bytes())
             tag = release['tag_name']
-            match = re.fullmatch(r'(apollo-v|v)(' + VERSION.pattern + ')', tag)
-            if (release['draft'] or release['prerelease'] or not match
-                    or (match[1] == 'apollo-v' and match[2] not in LEGACY_VERSIONS)):
+            match = re.fullmatch('v(' + VERSION.pattern + ')', tag)
+            if release['draft'] or release['prerelease'] or not match:
                 sys.exit('No supported stable Apollo release found.')
-            version = match[2]
+            version = match[1]
         else:
             if not VERSION.fullmatch(version):
-                parser.error('--version must be a stable numeric triplet, e.g. 0.1.3')
-            tag = ('apollo-v' if version in LEGACY_VERSIONS else 'v') + version
+                parser.error('--version must be a stable numeric triplet, e.g. 0.5.8')
+            if version.startswith('0.1.'):
+                parser.error('0.1.x is no longer supported; choose 0.2.0 or newer')
+            tag = 'v' + version
         if system == 'linux':
             require_glibc(version)
         archive = f'apollo-{version}-{system}-{arch}.zip'
@@ -151,8 +150,7 @@ def install():
                 sys.exit(f'{role} {version} does not start on this computer: {reason}')
             return run.stdout.rstrip('\n')
         client = identity('apollo')
-        base = r'herdr 0\.9\.5 ' if version.startswith('0.1.') else ''
-        match = re.fullmatch(r'apollo ' + re.escape(version) + r' \(' + base + r'([0-9a-f]{7,12})\)', client)
+        match = re.fullmatch(r'apollo ' + re.escape(version) + r' \(([0-9a-f]{7,12})\)', client)
         if not match or identity('apollo-server') != client.replace('apollo ', 'apollo-server ', 1):
             sys.exit('Client and companion do not match the requested version and build.')
         dest = root / f'apollo-{version}-{match[1]}'

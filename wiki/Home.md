@@ -6,7 +6,7 @@
 
 Apollo is a tmux-style terminal workspace for coding agents: the `apollo` client and its `apollo-server` runtime, installed together. `apollo` attaches to a compatible listener, or starts the matching `apollo-server` beside it; a missing companion is an error. Existing compatible listeners are never replaced. `apollo --remote` attaches to Apollo installed on another machine. See [Install](Install).
 
-apollo reads `~/.config/apollo/config.toml` by default on macOS and Linux (`APOLLO_CONFIG_PATH` overrides it). Client looks go in its `[apollo.ui]` table. Apollo uses its own folders, sockets and environment variables, so a herdr install on the same machine keeps working.
+apollo reads `~/.config/apollo/config.toml` by default on macOS and Linux and `%APPDATA%\apollo\config.toml` on Windows. `XDG_CONFIG_HOME` changes the folder; `APOLLO_CONFIG_PATH` names another file. Client looks go in its `[apollo.ui]` table.
 
 ## Pages
 

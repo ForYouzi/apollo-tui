@@ -111,8 +111,10 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
     // when the remote side lacks matching terminfo entries.
     cmd.env("TERM", PANE_TERM);
     cmd.env("COLORTERM", PANE_COLORTERM);
-    cmd.env("TERM_PROGRAM", "apollo");
-    cmd.env("TERM_PROGRAM_VERSION", crate::build_info::version());
+    let images = crate::kitty_graphics::is_enabled();
+    let (program, version) = crate::kitty_graphics::pane_identity(images);
+    cmd.env("TERM_PROGRAM", program);
+    cmd.env("TERM_PROGRAM_VERSION", version);
     // fish only skips its own resize repaint for terminals it recognizes as
     // reflowing. Apollo reflows too, and the competing repaint glues prompt copies.
     // Match the exact casing: Windows env keys are case-insensitive here, but
@@ -123,7 +125,7 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
     {
         cmd.env(FISH_HANDLE_REFLOW_ENV_VAR, "0");
     }
-    apply_pane_image_env(cmd, crate::kitty_graphics::is_enabled());
+    apply_pane_image_env(cmd, images);
     // Host handles refer to the outer terminal, never to this pane.
     for key in HOST_TERMINAL_VARIABLES {
         cmd.env_remove(key);
@@ -154,10 +156,9 @@ const PARENT_AGENT_VARIABLES: [&str; 6] = [
     "CLAUDE_CODE_MESSAGING_TOKEN",
 ];
 
-/// pi decides image support from environment variables only and does not
-/// recognize `TERM_PROGRAM=apollo`; its own `PI_IMAGE_PROTOCOL` override turns
-/// on Kitty graphics. A value the user set wins. `get_env` matches keys the way
-/// the platform does (case-insensitive on Windows, like pi's lookup there).
+/// pi decides image support from environment variables only; its own
+/// `PI_IMAGE_PROTOCOL` override turns on Kitty graphics. A value the user set
+/// wins. `get_env` matches keys the way the platform does (case-insensitive on Windows, like pi's lookup there).
 fn apply_pane_image_env(cmd: &mut CommandBuilder, kitty_graphics_enabled: bool) {
     if kitty_graphics_enabled && cmd.get_env(PI_IMAGE_PROTOCOL_ENV_VAR).is_none() {
         cmd.env(PI_IMAGE_PROTOCOL_ENV_VAR, "kitty");
@@ -210,25 +211,12 @@ impl PaneLaunchEnv {
     }
 }
 
-/// Prefix of the stock herdr pane environment; see [`apply_pane_launch_env`].
-const STOCK_ENV_PREFIX: &str = "HERDR_";
-
 fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     #[cfg(unix)]
     crate::platform::ssh_agent::apply_pane_env(cmd);
     // A new pane is not a child agent of the process that started the server.
     // Explicit launch env below can opt back into an intentional child session.
     for key in PARENT_AGENT_VARIABLES {
-        cmd.env_remove(key);
-    }
-    // A stock herdr running next to Apollo exports its own pane identity. Its
-    // hooks must stay silent inside Apollo panes, so none of it is inherited.
-    let stock_keys: Vec<_> = cmd
-        .iter_full_env_as_str()
-        .filter(|(key, _)| key.starts_with(STOCK_ENV_PREFIX))
-        .map(|(key, _)| key.to_owned())
-        .collect();
-    for key in stock_keys {
         cmd.env_remove(key);
     }
     for (key, value) in &launch_env.extra {
@@ -5256,27 +5244,6 @@ mod tests {
             Some(OsStr::new("fake-api-key"))
         );
         assert_eq!(cmd.get_env("DISPLAY"), Some(OsStr::new(":42")));
-    }
-
-    #[test]
-    fn pane_launch_env_drops_inherited_stock_herdr_identity() {
-        let mut cmd = CommandBuilder::new("shell");
-        for key in ["HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH"] {
-            cmd.env(key, "stock");
-        }
-
-        apply_pane_launch_env(&mut cmd, &PaneLaunchEnv::default());
-
-        let leaked: Vec<_> = cmd
-            .iter_full_env_as_str()
-            .filter(|(key, _)| key.starts_with(STOCK_ENV_PREFIX))
-            .map(|(key, _)| key.to_owned())
-            .collect();
-        assert!(leaked.is_empty(), "stock env leaked into a pane: {leaked:?}");
-        assert_eq!(
-            cmd.get_env(crate::APOLLO_ENV_VAR),
-            Some(OsStr::new(crate::APOLLO_ENV_VALUE))
-        );
     }
 
     #[test]

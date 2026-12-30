@@ -6,7 +6,7 @@
 
 Apollo is a client, `apollo`, and its runtime, `apollo-server`. Both come from the same release and live in the same directory. `apollo` attaches to a compatible listener first, even if its build is older than the installed pair. If no listener runs, it starts the `apollo-server` next to its own executable. A missing sibling is an error that shows the install command; an invalid or mismatched sibling is an error too. Installing a new pair does not migrate a running session, and an incompatible listener is not taken over.
 
-Apollo keeps its config, sockets and sessions in `~/.config/apollo` and its state in `~/.local/state/apollo`. A herdr install on the same machine keeps working: Apollo uses its own folders, socket names, `APOLLO_*` environment variables and agent hook files. [Remote](Remote) uses the Apollo that is installed on the other machine. Apollo never uploads itself, and [installs itself there](Remote#add-a-machine) only after you confirm the command it shows.
+Apollo keeps its config, sockets and sessions in `~/.config/apollo` and its state in `~/.local/state/apollo`. [Remote](Remote) uses the Apollo that is installed on the other machine. Apollo never uploads itself, and [installs itself there](Remote#add-a-machine) only after you confirm the command it shows.
 
 ## One-line install
 
@@ -58,12 +58,6 @@ If the build fails with `STL1000: Unexpected compiler version, expected Clang 22
 $env:LIBGHOSTTY_VT_SIMD = 'false'
 .\install.ps1
 ```
-
-## Upgrade from 0.1.x
-
-Apollo 0.2.0 no longer shares herdr's folder. On the first `apollo` start, it copies `~/.config/herdr/config.toml` (or `$XDG_CONFIG_HOME/herdr/config.toml`) to `~/.config/apollo/config.toml` once, as a regular file, and leaves the herdr file untouched. If that file is a link, Apollo copies what it points to; update tools that generate it to write the Apollo path instead. Sessions start fresh, and nothing under `~/.config/herdr` is moved or deleted. When `APOLLO_CONFIG_PATH` is set, Apollo skips migration. On Windows without `XDG_CONFIG_HOME`, Apollo looks under `%APPDATA%`, or `%USERPROFILE%\AppData\Roaming` if `APPDATA` is unset, for both the old and new config directories.
-
-Agent hooks installed by 0.1.x report to herdr names Apollo no longer reads. Run `apollo integration install <agent>` for each agent you use. This adds Apollo's own hook files next to any herdr hooks and never edits or removes herdr's.
 
 Agent hooks run the `apollo` command to report to Apollo. After any upgrade, `apollo integration status` lists the hooks that are out of date. Run `apollo integration install <agent>` again for each of them.
 
@@ -139,4 +133,4 @@ A missing `session.json` does not trigger backup recovery, so an intentionally c
 - Save work inside every pane. From a separate terminal, use `apollo session list --json` to check the exact name, `running` flag and `session_dir`. Back up `session.json` and `session-history.json` if present from that directory to a private directory outside the session. Keep a copy of the active config and the previous release. Do not copy sockets. A snapshot is not a backup of live processes or conversations.
 - When everyone using that session is ready, run `apollo --session NAME server stop`. This ends the named session’s panes and live processes, including agents. Wait for `running: false` in the session list; don’t remove sockets or overwrite running executables. Back up the final snapshot and history separately before another server opens them.
 - Switch `PATH` to the pristine, verified pair and start `apollo-server --session NAME server`. In another terminal, attach with `apollo --session NAME`. Other sessions need not be stopped.
-- To roll back, save work, stop the same named listener again and keep its final files. Start the previous matching pair. Apollo 0.1.x used herdr's folder, so a 0.1.x pair does not see 0.2.0 sessions. Both read the v3 snapshot format. If you need the earlier state, restore the matching backed-up snapshot and history while the listener is stopped; doing so replaces changes made since the backup.
+- To roll back, save work, stop the same named listener again and keep its final files. Start the previous matching pair. Both pairs read the v3 snapshot format. If you need the earlier state, restore the matching backed-up snapshot and history while the listener is stopped; doing so replaces changes made since the backup.

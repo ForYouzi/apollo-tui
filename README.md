@@ -46,11 +46,9 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 
 It verifies the download the same way, installs the pair under `%LOCALAPPDATA%\Apollo\releases`, and prints the commands to run it and add it to `PATH`.
 
-Apollo starts its own `apollo-server` the first time. For a separate session, run `apollo-server --session NAME server`, then `apollo --session NAME` in another terminal. See [Install](https://github.com/ForYouzi/apollo-tui/wiki/Install) for a manual install, building on Windows, upgrading from 0.1.x, and agent hooks.
+Apollo starts its own `apollo-server` the first time. For a separate session, run `apollo-server --session NAME server`, then `apollo --session NAME` in another terminal. See [Install](https://github.com/ForYouzi/apollo-tui/wiki/Install) for a manual install, building on Windows, and agent hooks.
 
 For a manual install, place the zip and `SHA256SUMS` from the same release in a new directory. Run `shasum -a 256 -c SHA256SUMS --ignore-missing` there and check that your zip is listed as `OK` before extracting it.
-
-**Upgrading from 0.1.x:** Apollo now keeps its config, sockets and sessions in `~/.config/apollo`, apart from herdr. The first start copies `~/.config/herdr/config.toml` there once and leaves herdr untouched. Sessions start fresh. Run `apollo integration install <agent>` again for each agent you use, so its hooks report to Apollo.
 
 ## Why Apollo TUI
 
@@ -118,13 +116,12 @@ The screenshots start from [crates/apollo-app/tests/fixtures/dot_configs_apollo.
 - **Check your config** with `apollo config check`.
 - **Path links** open only on Cmd/Ctrl+click, and only for files that exist on this machine. Remote endpoints (`apollo --remote`) link URLs only. An untitled `ssh` session inside a local plain pane can still link a printed path to a same-named local file.
 - **`host_cwd = "osc7"`** (macOS and Linux) sends the folder of the focused pane's program as the OS reports it. It sends nothing while `ssh`, `mosh` or `et` runs in the pane, inside an SSH login, or for remote endpoints. On Windows it sends nothing.
-- **Side by side with herdr.** Apollo uses its own folder, sockets, environment variables (`APOLLO_*`) and hook files, so a herdr install keeps working next to it.
 - **Stopping a session ends its panes.** `apollo --session NAME server stop` **ends that session’s panes and live processes**. Save your work first.
 - **Agent names aren’t conversations.** After a cold restart, the server recovers an unmanaged alias only once a live agent of the same kind reports in the same restored pane, with a matching native session reference if one was saved. Recovering a name does not resume a conversation.
 
 ## Thanks, herdr
 
-Apollo is a fork of [herdr](https://github.com/herdrdev/herdr). Read the [herdr docs](https://herdr.dev/docs/) for everything apollo does not change. It keeps herdr's [LICENSE](LICENSE); see [NOTICE](NOTICE) for what changed.
+Apollo is a fork of [herdr](https://github.com/herdrdev/herdr). It keeps herdr's [LICENSE](LICENSE); see [NOTICE](NOTICE) for what changed.
 
 ## License
 

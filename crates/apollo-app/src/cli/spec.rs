@@ -506,6 +506,53 @@ mod tests {
     }
 
     #[test]
+    fn method_checklist_names_every_method_and_only_commands_that_exist() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../schema/apollo-api.schema.json"
+        ))
+        .unwrap();
+        let methods: Vec<_> = schema["schemas"]["request"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|request| {
+                request["properties"]["method"]["const"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        let mut commands = Vec::new();
+        collect_subcommand_paths(&super::command(), &mut Vec::new(), &mut commands);
+        let commands: Vec<_> = commands.iter().map(|path| path.join(" ")).collect();
+
+        let mut listed = Vec::new();
+        for line in include_str!("../../../../schema/apollo-methods.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .skip(1)
+        {
+            let [method, command, fate, _test] = line.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("not four columns: {line}");
+            };
+            assert!(methods.iter().any(|m| m == method), "no method: {line}");
+            assert!(
+                command == "-" || commands.iter().any(|c| c == command),
+                "no command: {line}"
+            );
+            assert!(
+                fate == "stays" || fate.starts_with("gone: "),
+                "neither stays nor gone: {line}"
+            );
+            assert!(!listed.contains(&method), "listed twice: {line}");
+            listed.push(method);
+        }
+        for method in &methods {
+            assert!(listed.contains(&method.as_str()), "not listed: {method}");
+        }
+    }
+
+    #[test]
     fn spec_marks_runtime_required_options_as_required() {
         for (path, options) in [
             (&["workspace", "report-metadata"][..], &["source"][..]),

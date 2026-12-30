@@ -353,6 +353,65 @@ fn spawned_server_ignores_inherited_pane_env() {
     cleanup_spawned_apollo(child, base);
 }
 
+/// Appends who asks, the terminal's variables and its XTVERSION answer to a file, then does the
+/// same as the helper that an agent would start.
+const IDENTITY: &str = r#"#!/bin/sh
+who=${2:-program}
+stty raw -echo
+printf '\033[>q'
+answer=$(dd bs=64 count=1 2>/dev/null | tr -d '\033\\')
+stty sane
+echo "$who|$TERM|$COLORTERM|$TERM_PROGRAM|$TERM_PROGRAM_VERSION|$answer" >> "$1"
+[ "$who" = helper ] || sh "$0" "$1" helper
+"#;
+
+#[test]
+fn a_program_and_its_helper_see_a_terminal_that_draws_images_unless_they_are_off() {
+    let _lock = test_lock();
+    let version = env!("CARGO_PKG_VERSION");
+    let on = format!("xterm-256color|truecolor|kitty|apollo {version}|P>|kitty apollo {version}");
+    let off = format!("xterm-256color|truecolor|apollo|{version}|P>|libghostty");
+    for (config, expected) in [
+        ("onboarding = false\n", on),
+        (
+            "onboarding = false\n[terminal]\nkitty_graphics = false\n",
+            off,
+        ),
+    ] {
+        let base = unique_test_dir();
+        let config_home = base.join("config");
+        let runtime_dir = base.join("runtime");
+        let socket_path = runtime_dir.join("apollo.sock");
+        fs::create_dir_all(config_home.join("apollo-dev")).unwrap();
+        fs::write(config_home.join("apollo-dev/config.toml"), config).unwrap();
+        let (script, seen) = (base.join("identity.sh"), base.join("seen"));
+        fs::write(&script, IDENTITY).unwrap();
+
+        let child = spawn_apollo(&config_home, &runtime_dir, &socket_path);
+        wait_for_socket(&socket_path, Duration::from_secs(5));
+        let created = send_request(
+            &socket_path,
+            &serde_json::json!({"id": "create", "method": "workspace.create", "params": {"cwd": base}})
+                .to_string(),
+        );
+        send_request(
+            &socket_path,
+            &serde_json::json!({"id": "run", "method": "pane.send_input", "params": {
+                "pane_id": created["result"]["root_pane"]["pane_id"],
+                "text": format!("sh {} {}", script.display(), seen.display()),
+                "keys": ["Enter"],
+            }})
+            .to_string(),
+        );
+        let lines = || fs::read_to_string(&seen).unwrap_or_default();
+        support::wait_until(Duration::from_secs(10), Duration::from_millis(20), || {
+            lines().lines().count() == 2
+        });
+        assert_eq!(lines(), format!("program|{expected}\nhelper|{expected}\n"));
+        cleanup_spawned_apollo(child, base);
+    }
+}
+
 #[test]
 fn server_reload_agent_manifests_reports_runtime_override() {
     let _lock = test_lock();

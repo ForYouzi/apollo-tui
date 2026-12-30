@@ -46,11 +46,9 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 
 它以同样的方式校验下载内容，把两个程序安装到 `%LOCALAPPDATA%\Apollo\releases`，并打印运行命令和加入 `PATH` 的命令。
 
-首次运行时，Apollo 会自动启动自己的 `apollo-server`。要使用单独的会话，先运行 `apollo-server --session NAME server`，再在另一终端运行 `apollo --session NAME`。手动安装、在 Windows 上编译、从 0.1.x 升级和智能体钩子请见[安装指南](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN)。
+首次运行时，Apollo 会自动启动自己的 `apollo-server`。要使用单独的会话，先运行 `apollo-server --session NAME server`，再在另一终端运行 `apollo --session NAME`。手动安装、在 Windows 上编译和智能体钩子请见[安装指南](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN)。
 
 手动安装时，请把同一发行版的 zip 和 `SHA256SUMS` 放在新的目录中。在该目录运行 `shasum -a 256 -c SHA256SUMS --ignore-missing`，确认所选 zip 显示 `OK` 后再解压。
-
-**从 0.1.x 升级：** Apollo 现在把配置、套接字和会话放在 `~/.config/apollo`，与 herdr 分开。首次启动时，会把 `~/.config/herdr/config.toml` 复制过去一次，不改动 herdr。会话重新开始。请对你使用的每个智能体重新运行 `apollo integration install <agent>`，让它的钩子向 Apollo 报告。
 
 ## 为什么选择 Apollo TUI
 
@@ -118,13 +116,12 @@ bold = true
 - **检查配置：** 运行 `apollo config check`。
 - **路径链接**只在 Cmd/Ctrl+点击时打开，而且只针对本机上存在的文件。远程端点（`apollo --remote`）只链接 URL。本地普通窗格里没有标题的 `ssh` 会话，仍可能把打印出的路径链接到本机的同名文件。
 - **`host_cwd = "osc7"`**（macOS 和 Linux）发送系统报告的聚焦窗格程序所在目录。窗格里运行 `ssh`、`mosh` 或 `et` 时、在 SSH 登录里或远程端点上都不发送。Windows 上不发送。
-- **与 herdr 并存。** Apollo 使用自己的目录、套接字、环境变量（`APOLLO_*`）和钩子文件，同一台机器上的 herdr 可照常使用。
 - **停止会话会结束其窗格。** `apollo --session NAME server stop` **会终止该会话的窗格和正在运行的进程**。请先保存工作。
 - **名称不等于对话。** 冷重启后，只有同一恢复窗格中有同类型智能体重新报告活动，服务器才会恢复非托管智能体的别名；若保存过原生会话引用，还须与之匹配。恢复名称不等于恢复对话。
 
 ## 感谢 herdr
 
-Apollo 是 [herdr](https://github.com/herdrdev/herdr) 的分支。apollo 没有改动的部分，请阅读 [herdr 文档](https://herdr.dev/zh-cn/docs/)。它保留了 herdr 的 [LICENSE](LICENSE)；改动见 [NOTICE](NOTICE)。
+Apollo 是 [herdr](https://github.com/herdrdev/herdr) 的分支。它保留了 herdr 的 [LICENSE](LICENSE)；改动见 [NOTICE](NOTICE)。
 
 ## 许可证
 

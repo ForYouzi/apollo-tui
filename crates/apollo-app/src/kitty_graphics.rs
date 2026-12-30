@@ -120,6 +120,17 @@ pub(crate) fn is_enabled() -> bool {
     KITTY_GRAPHICS_ENABLED.load(Ordering::Acquire)
 }
 
+/// `TERM_PROGRAM` and `TERM_PROGRAM_VERSION` of a pane. Many programs draw images
+/// only in a terminal they know by this name, so a pane that draws them is `kitty`.
+pub(crate) fn pane_identity(images: bool) -> (&'static str, String) {
+    let version = crate::build_info::version();
+    if images {
+        ("kitty", format!("apollo {version}"))
+    } else {
+        ("apollo", version)
+    }
+}
+
 /// Turns on Kitty graphics for a pane terminal. The pane then answers
 /// XTVERSION with a Kitty-family name: some agents (Claude Code) draw images
 /// only when that name starts with `ghostty` or `kitty`, even after a Kitty
@@ -128,7 +139,8 @@ pub(crate) fn enable_for_pane(
     terminal: &mut crate::ghostty::Terminal,
 ) -> Result<(), crate::ghostty::Error> {
     terminal.enable_kitty_graphics()?;
-    terminal.set_xtversion(&format!("kitty apollo {}", crate::build_info::version()))
+    let (program, version) = pane_identity(true);
+    terminal.set_xtversion(&format!("{program} {version}"))
 }
 
 pub(crate) fn image_transfer_estimated_size(data_len: usize) -> usize {
