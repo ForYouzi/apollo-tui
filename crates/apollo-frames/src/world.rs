@@ -373,8 +373,12 @@ impl World {
         Ok(stdout.into_owned())
     }
 
-    /// A method of the JSON API that has no command.
+    /// A method of the JSON API that has no command. apollo-server takes it at its socket.
     pub fn api(&self, method: &str, params: Value) -> Result<Value, String> {
+        if core_folder().is_some() {
+            let mut answer = self.cli(&["api", "call", method, &params.to_string()])?;
+            return Ok(answer["result"].take());
+        }
         let mut socket =
             UnixStream::connect(self.path("run/apollo.sock")).map_err(io("apollo.sock"))?;
         socket
