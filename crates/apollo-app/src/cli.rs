@@ -31,6 +31,8 @@ pub(crate) mod pane;
 pub(crate) mod plugin;
 pub(crate) mod projection;
 mod protocol_guard;
+#[cfg(all(test, unix))]
+mod request_tests;
 mod server;
 mod server_not_running;
 mod spec;

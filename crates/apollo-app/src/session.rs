@@ -308,6 +308,9 @@ pub(crate) fn delete_core_session(
     check_name(name)?;
     let delete = || {
         let deleted = crate::core::sessions::delete(name)?;
+        if let Err(error) = crate::plugin_runs::Runs::of(Some(name)).delete() {
+            tracing::warn!(%error, "the logs of plugins stay");
+        }
         let session = crate::core::sessions::look_up(Some(name))?;
         Ok((core_session_info(name, session), deleted))
     };

@@ -33,7 +33,7 @@ Use `--json` on any of these lists for the full response. Piping or redirecting 
 
 ## Sessions
 
-A session is a core of its own, with its own terminals and workspaces. Two sessions share nothing. A name has 1 to 32 of `a-z 0-9 - _ .`; any other name is refused. Apollo uses the session in `APC_SESSION` when you name none.
+A session is a core of its own, with its own terminals and workspaces. Two sessions share only the installed [plugins](#plugins). A name has 1 to 32 of `a-z 0-9 - _ .`; any other name is refused. Apollo uses the session in `APC_SESSION` when you name none.
 
 - `apollo --session NAME` or `apollo session attach NAME` opens a window on a session. `--session NAME` also works with other commands.
 - `apollo session list` shows every session of core as `running`, `stopped` or `unknown`. With `unknown`, the next line says why core can't tell. Add `--json` for scripts.
@@ -53,7 +53,36 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 `apollo api subscribe [json]` prints one line for each event. The first line says that the subscription began. Without parameters you get every kind of event that needs no pane. It runs until its output closes, or until the session stops.
 
+It doesn't matter which window or command made a change: every subscriber hears it once. If a subscriber loses its connection to core, it compares the layout with the one it knew, and prints what changed. A pane that was opened and closed in between is not reported. `workspace.focused`, `tab.focused` and `pane.focused` come from each window for itself. `pane.scroll_changed` needs an open window that shows the pane.
+
 No window has to be open. Methods about what a person sees, such as `pane.focus`, go to an open window. Without a window, `pane.scroll` and `pane.edit_scrollback` answer `no_window`. `pane.list` leaves out `scroll` for a pane whose history it did not read; `pane.get` always has it. The methods `ping`, `server.live_handoff`, `server.ssh_agent.register` and `client_shell.surface.set` are gone; `api call` answers `unknown_method`.
+
+## Plugins
+
+A plugin is a folder with an `apollo-plugin.toml`. `apollo plugin install OWNER/REPO` gets one from GitHub, and `apollo plugin link FOLDER` uses a folder of yours. All sessions share the installed plugins. `plugin link`, `list`, `install`, `update` and `uninstall` also work while no core runs, and start none. Apollo keeps the list in `plugins/registry.json` in its settings folder; core has a copy.
+
+- **Actions** run at once, in the background. An action goes on when its window closes.
+- **Event hooks** run once for each event, also when no window is open: `apollo workspace create` runs the `workspace.created` hooks. When Apollo loses the connection to core, hooks for what happens meanwhile may not run.
+- **Start hooks** run once each time core starts, with the first window or command that uses it.
+
+`apollo plugin log list` shows the last runs with their output and exit code. A run is a file, `plugin-logs/<plugin>/<number>.json` in the state folder, or in `sessions/<name>/plugin-logs/` there for a named session. Apollo keeps the last 200 runs of each plugin, and 64 KiB each of output and errors. At most 32 commands of plugins run at the same time.
+
+A command of a plugin runs in the plugin's folder and gets these variables:
+
+| Variable | What it holds |
+| --- | --- |
+| `APOLLO_BIN_PATH` | The path of `apollo`. Use it to call Apollo: `"$APOLLO_BIN_PATH" workspace list` |
+| `APOLLO_ENV` | `1` |
+| `APOLLO_PLUGIN_ID`, `APOLLO_PLUGIN_ROOT` | The plugin and its folder |
+| `APOLLO_PLUGIN_CONFIG_DIR`, `APOLLO_PLUGIN_STATE_DIR` | Folders for its settings and data |
+| `APOLLO_PLUGIN_CONTEXT_JSON` | Where it was started: workspace, tab, pane, folder, selected text |
+| `APOLLO_WORKSPACE_ID`, `APOLLO_TAB_ID`, `APOLLO_PANE_ID` | The place it is about, if there is one |
+| `APOLLO_PLUGIN_ACTION_ID` | For an action |
+| `APOLLO_PLUGIN_EVENT`, `APOLLO_PLUGIN_EVENT_JSON` | For a hook: the name of the event, and the event as `apollo api subscribe` prints it |
+| `APOLLO_PLUGIN_CLICKED_URL`, `APOLLO_PLUGIN_LINK_HANDLER_ID` | For a link |
+| `APC_SESSION`, `APC_TERMINAL_ID` | The session of core, and the terminal of the pane |
+
+`APOLLO_SOCKET_PATH` is gone. A script that wrote to the socket itself uses `apollo api call` instead.
 
 ## Workspace tree
 

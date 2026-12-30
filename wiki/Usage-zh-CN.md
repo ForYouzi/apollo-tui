@@ -33,7 +33,7 @@
 
 ## 会话
 
-每个会话是一个独立的 core，有自己的终端和工作区。两个会话不共享任何内容。名称由 1 到 32 个 `a-z 0-9 - _ .` 字符组成；其他名称会被拒绝。没有指定名称时，Apollo 使用 `APC_SESSION` 中的会话。
+每个会话是一个独立的 core，有自己的终端和工作区。两个会话只共享已安装的[插件](#插件)。名称由 1 到 32 个 `a-z 0-9 - _ .` 字符组成；其他名称会被拒绝。没有指定名称时，Apollo 使用 `APC_SESSION` 中的会话。
 
 - `apollo --session NAME` 或 `apollo session attach NAME` 在某个会话上打开窗口。`--session NAME` 也可以用于其他命令。
 - `apollo session list` 显示 core 的所有会话，状态为 `running`、`stopped` 或 `unknown`。状态为 `unknown` 时，下一行说明 core 无法判断的原因。脚本可加 `--json`。
@@ -53,7 +53,36 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 `apollo api subscribe [json]` 为每个事件输出一行。第一行表示订阅已开始。不带参数时，会收到所有不需要指定窗格的事件。它会一直运行，直到输出关闭或会话停止。
 
+无论哪个窗口或命令做了更改，每个订阅者都会收到一次事件。如果订阅者与 core 的连接中断，它会把当前布局与自己所知的布局比较，然后输出变化。在此期间打开又关闭的窗格不会报告。`workspace.focused`、`tab.focused` 和 `pane.focused` 由每个窗口各自发出。`pane.scroll_changed` 需要有打开的窗口正在显示该窗格。
+
 不需要打开窗口。涉及界面显示的方法（例如 `pane.focus`）会交给打开的窗口处理。没有窗口时，`pane.scroll` 和 `pane.edit_scrollback` 返回 `no_window`。`pane.list` 不读取历史，因此会省略该窗格的 `scroll`；`pane.get` 总是包含它。方法 `ping`、`server.live_handoff`、`server.ssh_agent.register` 和 `client_shell.surface.set` 已移除；`api call` 会返回 `unknown_method`。
+
+## 插件
+
+插件是包含 `apollo-plugin.toml` 的文件夹。`apollo plugin install OWNER/REPO` 从 GitHub 获取插件，`apollo plugin link FOLDER` 使用你自己的文件夹。所有会话共享已安装的插件。`plugin link`、`list`、`install`、`update` 和 `uninstall` 在 core 未运行时也能使用，并且不会启动 core。Apollo 把列表保存在设置文件夹的 `plugins/registry.json` 中；core 中有一份副本。
+
+- **操作**立即在后台运行。窗口关闭后，操作会继续运行。
+- **事件钩子**对每个事件运行一次，没有打开窗口时也会运行：`apollo workspace create` 会运行 `workspace.created` 钩子。Apollo 与 core 的连接中断期间发生的事件，其钩子可能不会运行。
+- **启动钩子**在 core 每次启动后运行一次，由第一个使用它的窗口或命令触发。
+
+`apollo plugin log list` 显示最近的运行及其输出和退出码。每次运行是一个文件，即状态文件夹中的 `plugin-logs/<plugin>/<number>.json`；具名会话则位于其中的 `sessions/<name>/plugin-logs/`。Apollo 为每个插件保留最近 200 次运行，输出和错误各保留 64 KiB。最多同时运行 32 个插件命令。
+
+插件命令在插件的文件夹中运行，并获得以下变量：
+
+| 变量 | 内容 |
+| --- | --- |
+| `APOLLO_BIN_PATH` | `apollo` 的路径。用它调用 Apollo：`"$APOLLO_BIN_PATH" workspace list` |
+| `APOLLO_ENV` | `1` |
+| `APOLLO_PLUGIN_ID`, `APOLLO_PLUGIN_ROOT` | 插件及其文件夹 |
+| `APOLLO_PLUGIN_CONFIG_DIR`, `APOLLO_PLUGIN_STATE_DIR` | 用于其设置和数据的文件夹 |
+| `APOLLO_PLUGIN_CONTEXT_JSON` | 启动位置：工作区、标签页、窗格、文件夹、选中的文本 |
+| `APOLLO_WORKSPACE_ID`, `APOLLO_TAB_ID`, `APOLLO_PANE_ID` | 相关的位置（如果有） |
+| `APOLLO_PLUGIN_ACTION_ID` | 用于操作 |
+| `APOLLO_PLUGIN_EVENT`, `APOLLO_PLUGIN_EVENT_JSON` | 用于钩子：事件名称，以及 `apollo api subscribe` 输出的事件内容 |
+| `APOLLO_PLUGIN_CLICKED_URL`, `APOLLO_PLUGIN_LINK_HANDLER_ID` | 用于链接 |
+| `APC_SESSION`, `APC_TERMINAL_ID` | core 的会话，以及窗格的终端 |
+
+`APOLLO_SOCKET_PATH` 已移除。自行写入该套接字的脚本请改用 `apollo api call`。
 
 ## 工作区树
 

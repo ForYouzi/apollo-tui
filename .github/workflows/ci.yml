@@ -24,12 +24,12 @@ env:
   # restore from. Only branch pushes save.
   SAVE_CACHES: ${{ github.event_name == 'push' }}
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
   conventional-commits:
+    # A job that has begun ends, and only the newest push waits behind it.
+    concurrency:
+      group: ci-conventional-commits-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: false
     if: github.event_name != 'push' || github.ref_name == 'master'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -51,6 +51,9 @@ jobs:
         run: python3 scripts/conventional_commits.py "$PR_TITLE"
 
   contracts:
+    concurrency:
+      group: ci-contracts-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: false
     name: apollo contracts
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -73,6 +76,9 @@ jobs:
   # Linting needs no Apple tools, so it does not use a scarce macOS runner.
   # The tests run on Apple silicon; this also covers the Intel release target.
   macos-lint:
+    concurrency:
+      group: ci-macos-lint-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: false
     name: macos lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -105,6 +111,9 @@ jobs:
         run: cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin --target x86_64-apple-darwin -- -D warnings
 
   check:
+    concurrency:
+      group: ci-check-${{ matrix.os }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: false
     name: check (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -444,6 +453,9 @@ jobs:
 
   # Includes a full release build, so it runs beside the Windows checks.
   windows-installer:
+    concurrency:
+      group: ci-windows-installer-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: false
     name: windows installer
     runs-on: windows-2022
     timeout-minutes: 45

@@ -72,6 +72,9 @@ impl World {
             ("APC_SESSION", self.session.clone()),
             ("SHELL", "/bin/sh".into()),
             ("TERM", "xterm-256color".into()),
+            // As in a login from elsewhere: then core doesn't start through the launchd of the
+            // person who runs the tests.
+            ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22".into()),
         ]
     }
 
@@ -126,6 +129,14 @@ impl World {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
+    /// The terminals of a session, without that of Apollo's own helper.
+    pub fn programs(&self, session: &str) -> Vec<Value> {
+        let mut list = self.core_in(session, &["ls", "--all"]);
+        let mut found: Vec<Value> = serde_json::from_value(list["terminals"].take()).unwrap();
+        found.retain(|one| one["name"] != "tui-helper");
+        found
+    }
+
     /// Calls a method of core.
     pub fn call(&self, method: &str, params: Value) -> Value {
         let mut connection = self
@@ -144,6 +155,11 @@ impl World {
         let mut answer: Value = serde_json::from_str(&line).unwrap();
         assert!(answer["error"].is_null(), "{method}: {answer}");
         answer["result"].take()
+    }
+
+    /// Calls a method of Apollo's API, and gives its result.
+    pub fn api(&self, method: &str, params: Value) -> Value {
+        self.result(&["api", "call", method, &params.to_string()])
     }
 
     /// What core says about a session: `running`, `stopped`, or null when there is none.
@@ -273,6 +289,22 @@ impl Window {
             input: std::sync::Mutex::new(pair.master.take_writer().unwrap()),
             _master: pair.master,
         }
+    }
+
+    /// Opens a window and waits until the others know where it looks.
+    pub fn open_known(world: &World) -> Self {
+        let window = Self::open(world, &[]);
+        let start = format!("tui.window.{}-", window.child.process_id().unwrap());
+        wait_until("the window tells about itself", || {
+            let known = world.call("doc.list", json!({"prefix": start}));
+            known["docs"].as_array().into_iter().flatten().any(|doc| {
+                let window = world.call("doc.get", json!({"name": doc["name"]}));
+                window["value"]["shows"]
+                    .as_array()
+                    .is_some_and(|shows| !shows.is_empty())
+            })
+        });
+        window
     }
 
     pub fn types(&self, text: &str) {

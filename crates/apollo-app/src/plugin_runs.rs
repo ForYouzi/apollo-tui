@@ -1,0 +1,593 @@
+//! Runs of plugin commands. Each has a process of its own around it, so that it goes on when the
+//! window or command that started it ends, and a file that says what became of it.
+//!
+//! `plugin-logs/<plugin>/<n>.json` is a finished run, `<n>.run` one that goes on. `n` counts the
+//! runs of all plugins.
+
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::schema::{InstalledPluginInfo, PluginCommandLogInfo, PluginCommandStatus};
+use crate::app::current_unix_ms;
+
+/// The hidden command of the process around a run.
+pub(crate) const COMMAND: &str = "plugin-run";
+pub(crate) const MAX_IN_FLIGHT: usize = 32;
+const OUTPUT_MAX_BYTES: usize = 64 * 1024;
+const KEPT: usize = 200;
+/// Time for the process around a run to start.
+const START_TIME: Duration = Duration::from_secs(10);
+
+/// The runs of one session.
+#[derive(Clone)]
+pub(crate) struct Runs {
+    folder: PathBuf,
+}
+
+/// A command to run.
+pub(crate) struct Command<'a> {
+    pub plugin: &'a InstalledPluginInfo,
+    pub action_id: Option<String>,
+    pub event: Option<String>,
+    pub argv: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// What the process around a run has to know.
+#[derive(Serialize, Deserialize)]
+struct Run {
+    /// The file that says that it goes on.
+    file: PathBuf,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+    /// Keeps the files of the plugin while the command runs.
+    installation: Option<PathBuf>,
+    log: PluginCommandLogInfo,
+}
+
+impl Runs {
+    /// The runs of the session of this process.
+    pub(crate) fn of_session() -> Self {
+        Self::of(crate::session::active_name().as_deref())
+    }
+
+    /// The runs of a session; `None` is the default one.
+    pub(crate) fn of(session: Option<&str>) -> Self {
+        let state = crate::config::state_dir();
+        let state = match session {
+            Some(name) => state.join("sessions").join(name),
+            None => state,
+        };
+        Self::in_folder(state.join("plugin-logs"))
+    }
+
+    fn in_folder(folder: PathBuf) -> Self {
+        Self { folder }
+    }
+
+    /// Runs that nobody else sees.
+    pub(crate) fn private() -> Self {
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self::in_folder(std::env::temp_dir().join(format!(
+            "apollo-plugin-logs-{}-{count}-{}",
+            std::process::id(),
+            current_unix_ms()
+        )))
+    }
+
+    /// As many runs that go on as there can be.
+    #[cfg(test)]
+    pub(crate) fn fill_for_test(&self) {
+        let folder = self.folder.join("busy");
+        std::fs::create_dir_all(&folder).unwrap();
+        for number in 0..MAX_IN_FLIGHT {
+            std::fs::write(folder.join(format!("{number}.run")), "{}").unwrap();
+        }
+    }
+
+    /// Forgets all runs.
+    pub(crate) fn delete(&self) -> io::Result<()> {
+        match std::fs::remove_dir_all(&self.folder) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Starts a command and gives the log that says that it runs, or why it can't.
+    pub(crate) fn start(
+        &self,
+        command: Command,
+    ) -> Result<PluginCommandLogInfo, (&'static str, String)> {
+        let unwritable = |error: io::Error| ("plugin_log_unwritable", error.to_string());
+        let plugin = command.plugin;
+        let folder = self.folder.join(crate::plugin_paths::plugin_path_component(
+            &plugin.plugin_id,
+        ));
+        std::fs::create_dir_all(&folder).map_err(unwritable)?;
+        // One at a time, so that a number is used once and the limit holds.
+        let mut counter = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.folder.join(".next"))
+            .map_err(unwritable)?;
+        counter.lock().map_err(unwritable)?;
+        let number = self.take_number(&mut counter).map_err(unwritable)?;
+        let mut log = PluginCommandLogInfo {
+            log_id: format!("plugin-log-{number}"),
+            plugin_id: plugin.plugin_id.clone(),
+            action_id: command.action_id,
+            event: command.event,
+            command: command.argv,
+            status: PluginCommandStatus::Running,
+            started_unix_ms: current_unix_ms(),
+            finished_unix_ms: None,
+            exit_code: None,
+            stdout: None,
+            stderr: None,
+            error: None,
+        };
+        prune(&folder).map_err(unwritable)?;
+        let finished = folder.join(format!("{number}.json"));
+        if self.in_flight() >= MAX_IN_FLIGHT {
+            let message = format!("maximum concurrent plugin commands reached ({MAX_IN_FLIGHT})");
+            fail(&mut log, message.clone());
+            write(&finished, &log).map_err(unwritable)?;
+            return Err(("plugin_command_limit_reached", message));
+        }
+        let file = folder.join(format!("{number}.run"));
+        write(&file, &log).map_err(unwritable)?;
+        let run = Run {
+            file: file.clone(),
+            cwd: PathBuf::from(&plugin.plugin_root),
+            env: command.env,
+            installation: crate::plugin_installations::lease_file(plugin),
+            log: log.clone(),
+        };
+        if let Err(error) = launch(run) {
+            tracing::warn!(%error, "a plugin command did not start");
+            fail(&mut log, format!("could not start plugin command: {error}"));
+            write(&finished, &log).map_err(unwritable)?;
+            let _ = std::fs::remove_file(&file);
+        }
+        Ok(log)
+    }
+
+    fn take_number(&self, counter: &mut File) -> io::Result<u64> {
+        let mut text = String::new();
+        counter.read_to_string(&mut text)?;
+        let after_files = || self.files().iter().map(|file| file.number + 1).max();
+        let number = text.trim().parse().ok().or_else(after_files).unwrap_or(1);
+        counter.set_len(0)?;
+        io::Seek::rewind(counter)?;
+        write!(counter, "{}", number + 1)?;
+        Ok(number)
+    }
+
+    /// The last runs, or those of one plugin, the oldest first.
+    pub(crate) fn list(&self, plugin_id: Option<&str>, limit: usize) -> Vec<PluginCommandLogInfo> {
+        let mut files = match plugin_id {
+            Some(id) => files_in(
+                &self
+                    .folder
+                    .join(crate::plugin_paths::plugin_path_component(id)),
+            ),
+            None => self.files(),
+        };
+        files.sort_by_key(|file| std::cmp::Reverse(file.number));
+        let mut logs: Vec<_> = files
+            .into_iter()
+            .filter_map(|file| file.read())
+            .take(limit)
+            .collect();
+        logs.reverse();
+        logs
+    }
+
+    fn in_flight(&self) -> usize {
+        self.files()
+            .iter()
+            .filter(|file| !file.finished && is_running(&file.path))
+            .count()
+    }
+
+    fn files(&self) -> Vec<RunFile> {
+        let folders = std::fs::read_dir(&self.folder);
+        folders
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|folder| files_in(&folder.path()))
+            .collect()
+    }
+}
+
+struct RunFile {
+    number: u64,
+    finished: bool,
+    path: PathBuf,
+}
+
+fn files_in(folder: &Path) -> Vec<RunFile> {
+    let files = std::fs::read_dir(folder);
+    files
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|file| {
+            let path = file.path();
+            let finished = match path.extension()?.to_str()? {
+                "json" => true,
+                "run" => false,
+                _ => return None,
+            };
+            Some(RunFile {
+                number: path.file_stem()?.to_str()?.parse().ok()?,
+                finished,
+                path,
+            })
+        })
+        .collect()
+}
+
+impl RunFile {
+    fn read(&self) -> Option<PluginCommandLogInfo> {
+        let read = |path: &Path| serde_json::from_slice(&std::fs::read(path).ok()?).ok();
+        if self.finished {
+            return read(&self.path);
+        }
+        let running = is_running(&self.path);
+        // It can end at any time.
+        read(&self.path.with_extension("json")).or_else(|| {
+            let mut log: PluginCommandLogInfo = read(&self.path)?;
+            if !running {
+                fail(&mut log, "the plugin command was interrupted".to_owned());
+            }
+            Some(log)
+        })
+    }
+}
+
+/// Whether the process around a run is there: it holds a lock on the file.
+fn is_running(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let young = file
+        .metadata()
+        .and_then(|data| data.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < START_TIME));
+    young || matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+}
+
+fn fail(log: &mut PluginCommandLogInfo, why: String) {
+    log.status = PluginCommandStatus::Failed;
+    log.finished_unix_ms = Some(log.finished_unix_ms.unwrap_or_else(current_unix_ms));
+    log.stdout.get_or_insert_default();
+    log.stderr.get_or_insert_default();
+    log.error = Some(why);
+}
+
+/// Leaves the last runs of a plugin, one of them still to come.
+fn prune(folder: &Path) -> io::Result<()> {
+    let mut files = files_in(folder);
+    files.retain(|file| file.finished || !is_running(&file.path));
+    files.sort_by_key(|file| std::cmp::Reverse(file.number));
+    for file in files.iter().skip(KEPT - 1) {
+        std::fs::remove_file(&file.path)?;
+    }
+    Ok(())
+}
+
+/// Readers see the whole file or none.
+fn write(path: &Path, log: &PluginCommandLogInfo) -> io::Result<()> {
+    let new = path.with_extension("new");
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    // What a command prints is for its person only.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&new)?.write_all(&serde_json::to_vec(log)?)?;
+    crate::platform::replace_file(&new, path)
+}
+
+/// Starts the process around a run.
+#[cfg(not(test))]
+fn launch(run: Run) -> io::Result<()> {
+    let mut command = std::process::Command::new(crate::platform::launch_executable()?);
+    command
+        .arg(COMMAND)
+        .current_dir(&run.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    crate::platform::detach_server_daemon_command(&mut command);
+    let mut child = command.spawn()?;
+    if let Some(mut input) = child.stdin.take() {
+        input.write_all(&serde_json::to_vec(&run)?)?;
+    }
+    // Collects the process when it ends while this one still runs.
+    let _ = crate::thread_spawn::spawn_named("apollo-plugin-run", move || child.wait());
+    Ok(())
+}
+
+#[cfg(test)]
+fn launch(run: Run) -> io::Result<()> {
+    crate::thread_spawn::spawn_named("apollo-plugin-run", move || carry_out(run)).map(drop)
+}
+
+/// The process around one run, which it reads from its input.
+pub(crate) fn run_from_input() -> io::Result<()> {
+    let mut run = Vec::new();
+    io::stdin().read_to_end(&mut run)?;
+    carry_out(serde_json::from_slice(&run)?)
+}
+
+fn carry_out(run: Run) -> io::Result<()> {
+    let Run {
+        file,
+        cwd,
+        env,
+        installation,
+        mut log,
+    } = run;
+    let going_on = File::open(&file)?;
+    going_on.lock_shared()?;
+    let _installation = installation.and_then(|path| {
+        let lease = File::open(path).ok()?;
+        lease.lock_shared().ok()?;
+        Some(lease)
+    });
+    match spawn(&log.command, &cwd, env) {
+        Ok(child) => finish(&mut log, child),
+        Err(error) => fail(&mut log, error.to_string()),
+    }
+    let written = write(&file.with_extension("json"), &log);
+    drop(going_on);
+    if written.is_ok() {
+        std::fs::remove_file(&file)?;
+    }
+    written
+}
+
+fn spawn(argv: &[String], cwd: &Path, env: Vec<(String, String)>) -> io::Result<Child> {
+    let (program, args) = argv
+        .split_first()
+        .ok_or_else(|| io::Error::other("command must not be empty"))?;
+    crate::plugin_command::command_for_argv_in_dir(program, args, cwd)
+        .env_remove(crate::api::SOCKET_PATH_ENV_VAR)
+        .env_remove(TERMINAL_VARIABLE)
+        .envs(env)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+}
+
+/// Core tells a program with it in which terminal it runs.
+pub(crate) const TERMINAL_VARIABLE: &str = "APC_TERMINAL_ID";
+
+type OutputReader = std::thread::JoinHandle<String>;
+
+fn finish(log: &mut PluginCommandLogInfo, mut child: Child) {
+    let (stdout, stderr) = match read_output(&mut child) {
+        Ok(readers) => readers,
+        Err(error) => {
+            // A missing reader would leave the plugin writing into a closed pipe, so stop it
+            // rather than report a misleading result.
+            let _ = child.kill();
+            let _ = child.wait();
+            fail(log, format!("could not start output reader: {error}"));
+            return;
+        }
+    };
+    let ended = child.wait();
+    // Descendants can hold the pipes open after the command exits; the run ends when the command
+    // does, not when its output closes.
+    log.finished_unix_ms = Some(current_unix_ms());
+    let text = |reader: Option<OutputReader>| {
+        reader
+            .and_then(|reader| reader.join().ok())
+            .unwrap_or_default()
+    };
+    log.stdout = Some(text(stdout));
+    log.stderr = Some(text(stderr));
+    match ended {
+        Ok(status) => {
+            log.exit_code = status.code();
+            log.status = if status.success() {
+                PluginCommandStatus::Succeeded
+            } else {
+                PluginCommandStatus::Failed
+            };
+        }
+        Err(error) => fail(log, error.to_string()),
+    }
+}
+
+fn read_output(child: &mut Child) -> io::Result<(Option<OutputReader>, Option<OutputReader>)> {
+    let read = |name, output: Option<Box<dyn Read + Send>>| {
+        output
+            .map(|output| {
+                crate::thread_spawn::spawn_named(name, move || {
+                    read_capped(output, OUTPUT_MAX_BYTES)
+                })
+            })
+            .transpose()
+    };
+    let stdout = child.stdout.take().map(|output| Box::new(output) as _);
+    let stderr = child.stderr.take().map(|output| Box::new(output) as _);
+    Ok((
+        read("apollo-plugin-stdout", stdout)?,
+        read("apollo-plugin-stderr", stderr)?,
+    ))
+}
+
+fn read_capped(mut reader: impl Read, cap: usize) -> String {
+    let mut kept = Vec::with_capacity(cap.min(8192));
+    let mut buf = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = cap.saturating_sub(kept.len());
+                if remaining > 0 {
+                    kept.extend_from_slice(&buf[..n.min(remaining)]);
+                }
+                if n > remaining {
+                    truncated = true;
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    let mut output = String::from_utf8_lossy(&kept).into_owned();
+    if truncated {
+        output.push_str(&format!(
+            "\n[apollo truncated plugin output after {cap} bytes]"
+        ));
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn log() -> PluginCommandLogInfo {
+        PluginCommandLogInfo {
+            log_id: "plugin-log-1".into(),
+            plugin_id: "example.run".into(),
+            action_id: None,
+            event: None,
+            command: vec!["sh".into()],
+            status: PluginCommandStatus::Running,
+            started_unix_ms: 1,
+            finished_unix_ms: None,
+            exit_code: None,
+            stdout: None,
+            stderr: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn output_is_capped_and_says_so() {
+        assert_eq!(
+            read_capped("abcdef".as_bytes(), 3),
+            "abc\n[apollo truncated plugin output after 3 bytes]"
+        );
+    }
+
+    #[test]
+    fn a_run_whose_process_is_gone_was_interrupted_and_the_last_ones_are_kept() {
+        let runs = Runs::private();
+        let folder = runs.folder.join("example.run");
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = std::time::SystemTime::now() - START_TIME;
+        for number in 1..=KEPT as u64 {
+            let path = folder.join(format!("{number}.run"));
+            let log = PluginCommandLogInfo {
+                log_id: format!("plugin-log-{number}"),
+                ..log()
+            };
+            write(&path, &log).unwrap();
+            let file = OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(old).unwrap();
+        }
+        let newest = folder.join(format!("{KEPT}.run"));
+        let alive = File::open(&newest).unwrap();
+        alive.lock_shared().unwrap();
+
+        assert_eq!(runs.in_flight(), 1);
+        let logs = runs.list(Some("example.run"), 2);
+        assert_eq!(logs[0].status, PluginCommandStatus::Failed);
+        assert_eq!(
+            logs[0].error.as_deref(),
+            Some("the plugin command was interrupted")
+        );
+        assert_eq!(logs[1].status, PluginCommandStatus::Running);
+        assert_eq!(runs.list(Some("example.other"), 2), []);
+
+        std::fs::write(folder.join(format!("{}.json", KEPT + 1)), "{}").unwrap();
+        prune(&folder).unwrap();
+        let mut left: Vec<_> = files_in(&folder).iter().map(|file| file.number).collect();
+        left.sort_unstable();
+        // The one that runs, and room for the next one.
+        assert_eq!(left.len(), KEPT);
+        assert_eq!((left[0], left[KEPT - 1]), (2, KEPT as u64 + 1));
+        std::fs::remove_dir_all(&runs.folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn sh(script: &str, stdin: Stdio) -> Child {
+        std::process::Command::new("sh")
+            .args(["-c", script])
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_whose_output_nobody_can_read_is_stopped() {
+        for readers in [0, 1] {
+            let child = sh("sleep 30", Stdio::null());
+            let started = std::time::Instant::now();
+            crate::thread_spawn::test_hook::fail_spawns_after(readers, 1);
+            let mut log = log();
+            finish(&mut log, child);
+
+            assert_eq!(log.exit_code, None);
+            assert_eq!(log.status, PluginCommandStatus::Failed);
+            let why = log.error.unwrap();
+            assert!(why.starts_with("could not start output reader"), "{why}");
+            assert!(started.elapsed() < Duration::from_secs(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_ends_when_its_command_does() {
+        // The background `cat` keeps both output pipes open after `sh` exits,
+        // until the test closes its stdin.
+        let mut child = sh("cat <&0 >/dev/null &", Stdio::piped());
+        let stdin = child.stdin.take().unwrap();
+        let pid = child.id().to_string();
+        let releaser = std::thread::spawn(move || {
+            // Hold the pipes until `sh` has exited and been reaped.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline
+                && std::process::Command::new("ps")
+                    .args(["-p", &pid])
+                    .stdout(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            let released_unix_ms = current_unix_ms();
+            drop(stdin);
+            released_unix_ms
+        });
+
+        let mut log = log();
+        finish(&mut log, child);
+        let released_unix_ms = releaser.join().unwrap();
+
+        assert_eq!(log.exit_code, Some(0));
+        assert_eq!(log.status, PluginCommandStatus::Succeeded);
+        assert!(log.finished_unix_ms.unwrap() <= released_unix_ms);
+    }
+}
