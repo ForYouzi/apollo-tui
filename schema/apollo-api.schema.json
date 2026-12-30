@@ -11251,6 +11251,23 @@
             },
             {
               "properties": {
+                "outcome": {
+                  "description": "`stopped`, `exited`, `still_working`, or `unknown` when it did not work before.",
+                  "type": "string"
+                },
+                "type": {
+                  "const": "agent_interrupted",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "outcome"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "identity": {
                   "$ref": "#/schemas/success_response/$defs/AgentIdentity"
                 },

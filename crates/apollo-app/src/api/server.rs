@@ -506,7 +506,7 @@ mod windows_tests {
     }
 
     #[test]
-    fn windows_delayed_partial_initial_request_returns_pong() {
+    fn windows_delayed_partial_initial_request_is_answered() {
         let (mut client, server, path) = local_stream_pair("delayed-request");
         let (done_rx, server_thread) = spawn_connection(server);
 
@@ -517,7 +517,9 @@ mod windows_tests {
         );
 
         client
-            .write_all(br#"{"id":"delayed","method":"ping","params":{}}"#)
+            .write_all(
+                br#"{"id":"delayed","method":"client_shell.surface.set","params":{"active":true}}"#,
+            )
             .unwrap();
         client.flush().unwrap();
         std::thread::sleep(Duration::from_millis(150));

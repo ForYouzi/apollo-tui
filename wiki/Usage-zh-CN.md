@@ -178,7 +178,7 @@ core 或电脑重启后也是如此。空 shell 不是智能体；恢复的是�
 
 右键点击正在工作的智能体并选择 `Interrupt`，或按 `prefix+shift+i` 中断当前智能体。智能体会停下手中的工作并等待你，如同你按了它自己的中断键。Apollo 不会先询问。只有智能体在工作时才有这一项。
 
-在脚本中运行 `apollo agent interrupt <target>`。会报告状态的智能体收到 `Esc`，其他的收到 `Ctrl+c`。
+在脚本中运行 `apollo agent interrupt <target>`。所有智能体都收到 `Esc`。回答中的 `outcome` 说明结果：`stopped`、`exited`、`still_working`；如果之前没有看到智能体在工作，则为 `unknown`。
 
 ## 后台智能体
 
