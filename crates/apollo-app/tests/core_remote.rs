@@ -24,19 +24,19 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// Runs the command on the computer `there` and notes it. Only the addresses `box` and `crate`
 /// exist. With a file `locked` it wants a person, whose login takes that file away.
 const SSH: &str = r#"#!/bin/sh
-host= person=
+host=
 while [ $# -gt 0 ]; do
     case "$1" in
         -G) exit 0 ;;
         -O) exit 255 ;;
-        -o) [ "$2" != BatchMode=no ] || person=1; shift 2 ;;
-        -[BbcDEeFIiJLlmPpQRSWw]) shift 2 ;;
+        -[BbcDEeFIiJLlmoPpQRSWw]) shift 2 ;;
         -*) shift ;;
         *) [ -z "$host" ] || break; host=$1; shift ;;
     esac
 done
 [ "$host" = box ] || [ "$host" = crate ] || { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
-[ -z "$person" ] || rm -f 'ROOT/locked'
+# How core lets a person sign in.
+[ "$*" != 'exit 0' ] || rm -f 'ROOT/locked'
 [ ! -e 'ROOT/locked' ] || { echo "you@$host: Permission denied (publickey,password)." >&2; exit 255; }
 printf '%s\n' "$*" >>'ROOT/ssh.log'
 cd 'ROOT/there/h' || exit 255
@@ -233,6 +233,12 @@ impl World {
             !name.starts_with("tui-helper") && !address.contains('/')
         });
         terminals
+    }
+
+    /// A window of `box` alone, in the session that the test looks at.
+    fn remote_window(&self, args: &[&str]) -> Window {
+        let session = ["--remote", "box", "--session", &self.session];
+        self.window(&[&session, args].concat())
     }
 
     fn window(&self, args: &[&str]) -> Window {
@@ -598,7 +604,7 @@ fn a_window_can_use_the_keys_of_the_other_machine() {
         let config = world.path("there/c").join(folder).join("config.toml");
         std::fs::write(config, "onboarding = false\n[keys]\nprefix = \"ctrl+g\"\n").unwrap();
     }
-    let mut window = world.window(&["--remote", "box", "--remote-keybindings", "server"]);
+    let mut window = world.remote_window(&["--remote-keybindings", "server"]);
     window.see("$");
     window.press("\x07c");
     let tabs = |count: usize| {
@@ -610,7 +616,7 @@ fn a_window_can_use_the_keys_of_the_other_machine() {
 
     // Everybody reads the settings again, and the keys of there stay.
     world.add_machine();
-    let mut window = world.window(&["--remote", "box", "--remote-keybindings", "server"]);
+    let mut window = world.remote_window(&["--remote-keybindings", "server"]);
     window.see("#2");
     world.says(&["--machine", "office", "server", "reload-config"]);
     std::thread::sleep(Duration::from_millis(500));
@@ -631,7 +637,7 @@ impl World {
     fn makes(&self, pane: &str, line: &str) -> String {
         let made = self.path("there/h/made");
         let _ = std::fs::remove_file(&made);
-        let line = format!("{line} >~/part; mv ~/part ~/made");
+        let line = format!("{{ {line}; }} >~/part; mv ~/part ~/made");
         self.says(&["--machine", "office", "pane", "run", pane, &line]);
         wait("what the line made", || made.exists().then_some(()));
         std::fs::read_to_string(made).unwrap().trim().to_owned()
@@ -698,6 +704,7 @@ fn a_machine_is_known_by_all_its_addresses_and_its_default_session() {
         return;
     };
     world.says(&["machine", "add", "box", "--label", "office"]);
+    world.configure("here", "[ui]\nsidebar_start_collapsed = false\n");
     let id = world.machine_id();
     let create = [
         "--machine",
@@ -734,13 +741,13 @@ fn a_window_signs_in_again_when_the_login_is_over() {
         return;
     };
     drop({
-        let window = world.window(&["--remote", "box"]);
+        let window = world.remote_window(&[]);
         window.see("$");
         window
     });
     std::fs::write(world.path("locked"), "").unwrap();
     signal(&world.bridges(), libc::SIGKILL);
-    let window = world.window(&["--remote", "box"]);
+    let window = world.remote_window(&[]);
     window.see("$");
     assert!(!world.path("locked").exists(), "a person was asked");
 }
@@ -832,7 +839,7 @@ fn a_helper_here_stays_with_a_machine_until_that_is_off_or_somebody_stops_apollo
     let pane = made["result"]["root_pane"]["pane_id"].as_str().unwrap();
     let helps = |yes: bool| wait("the helper", || (has_helper(&world) == yes).then_some(()));
     let with_a_window = || {
-        let window = world.window(&["--remote", "box", "--session", &world.session]);
+        let window = world.remote_window(&[]);
         window.see("#1");
         helps(true);
     };
@@ -871,7 +878,7 @@ fn a_picture_dropped_on_a_window_reaches_the_program_there_whole() {
     let dropped = world.path("here/h/picture.png");
     std::fs::write(&dropped, &picture).unwrap();
 
-    let mut window = world.window(&["--remote", "box"]);
+    let mut window = world.remote_window(&[]);
     window.see("$");
     window.press("cp ");
     window.press(&format!("\x1b[200~{}\x1b[201~", dropped.display()));
@@ -937,7 +944,7 @@ fn programs_there_use_the_ssh_agent_from_here_also_after_a_reconnect() {
     let (first, socket) = SshAgent::start(&keys, "first-key");
     symlink(&socket, &agent_link).unwrap();
 
-    let mut window = world.window(&["--remote", "box"]);
+    let mut window = world.remote_window(&[]);
     window.see("$");
     // The same program looks again and again.
     window.press("while :; do ssh-add -l >k 2>&1; mv k keys; sleep 0.1; done\r");
@@ -955,7 +962,7 @@ fn programs_there_use_the_ssh_agent_from_here_also_after_a_reconnect() {
     std::fs::remove_file(&agent_link).unwrap();
     let (_second, socket) = SshAgent::start(&keys, "second-key");
     symlink(&socket, &agent_link).unwrap();
-    let window = world.window(&["--remote", "box"]);
+    let window = world.remote_window(&[]);
     has("second-key");
     window.see("ssh-add");
     assert_eq!(world.panes("there").len(), 1, "the program ran on");
