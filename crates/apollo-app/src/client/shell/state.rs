@@ -2236,10 +2236,11 @@ impl ClientShellState {
             self.show_done(message, std::time::Instant::now() + shown);
         }
         if !failed.is_empty() {
+            let title = self.title_from(endpoint, "Not copied");
             self.push_endpoint_notice(
                 ClientEndpointNoticeKind::Failed,
                 "files",
-                "Not copied",
+                title,
                 failed.join("; "),
             );
         }

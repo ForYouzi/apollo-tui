@@ -1015,24 +1015,43 @@ impl HeadlessServer {
             .map(|resolved| resolved.terminal_id)
     }
 
-    /// The terminal that gets the image, if the client may paste there.
+    /// Whether the client may paste there now.
+    fn may_paste(&self, client_id: u64, target: &protocol::ClientClipboardImageTarget) -> bool {
+        let is_active = self
+            .clients
+            .get(&client_id)
+            .is_some_and(ClientConnection::is_active_shell_client);
+        match target {
+            protocol::ClientClipboardImageTarget::DirectTerminal => true,
+            protocol::ClientClipboardImageTarget::Pane(_) => {
+                is_active && !self.shows_popup(client_id)
+            }
+            protocol::ClientClipboardImageTarget::Popup(_) => is_active,
+        }
+    }
+
+    /// Whether the popup is in front of the tab where the client is.
+    fn shows_popup(&self, client_id: u64) -> bool {
+        self.app.state.popup_pane.is_some()
+            && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id)
+    }
+
+    /// The terminal that gets the image.
     fn clipboard_image_terminal(
         &self,
         client_id: u64,
         target: &protocol::ClientClipboardImageTarget,
     ) -> Option<String> {
-        let client = self.clients.get(&client_id)?;
         match target {
-            protocol::ClientClipboardImageTarget::DirectTerminal => match &client.mode {
-                ClientConnectionMode::TerminalAttach { terminal_id } => Some(terminal_id.clone()),
-                _ => None,
-            },
-            protocol::ClientClipboardImageTarget::Pane(pane_id) => {
-                let behind_popup = self.app.state.popup_pane.is_some()
-                    && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
-                if behind_popup || !client.is_active_shell_client() {
-                    return None;
+            protocol::ClientClipboardImageTarget::DirectTerminal => {
+                match &self.clients.get(&client_id)?.mode {
+                    ClientConnectionMode::TerminalAttach { terminal_id } => {
+                        Some(terminal_id.clone())
+                    }
+                    _ => None,
                 }
+            }
+            protocol::ClientClipboardImageTarget::Pane(pane_id) => {
                 let (workspace_index, pane_id) = self.app.parse_pane_id(pane_id)?;
                 self.app
                     .state
@@ -1043,8 +1062,7 @@ impl HeadlessServer {
             }
             protocol::ClientClipboardImageTarget::Popup(terminal_id) => {
                 let popup = self.app.state.popup_pane.as_ref()?;
-                (client.is_active_shell_client() && popup.terminal_id.as_str() == terminal_id)
-                    .then(|| terminal_id.clone())
+                (popup.terminal_id.as_str() == terminal_id).then(|| terminal_id.clone())
             }
         }
     }
@@ -1874,6 +1892,16 @@ impl HeadlessServer {
             }
             ServerEvent::ClientClipboardImage {
                 client_id,
+                ref target,
+                ..
+            }
+            | ServerEvent::ClientDroppedFiles {
+                client_id,
+                ref target,
+                ..
+            } if !self.may_paste(client_id, target) => false,
+            ServerEvent::ClientClipboardImage {
+                client_id,
                 target,
                 extension,
                 data,
@@ -2104,8 +2132,7 @@ impl HeadlessServer {
                     runtime.current_size(),
                     runtime.pixel_size(),
                 );
-                let popup_blocks_input = self.app.state.popup_pane.is_some()
-                    && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
+                let popup_blocks_input = self.shows_popup(client_id);
                 if popup_blocks_input
                     || !self.shell_client_views_pane(client_id, workspace_index, runtime_pane_id)
                 {

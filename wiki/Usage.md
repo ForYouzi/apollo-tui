@@ -241,7 +241,7 @@ When several windows are open, the one with the focus rings the bell, plays soun
 
 When the connection to core or a machine was lost and is back, a window waits 2 seconds before it tells you what agents did meanwhile. You hear it once, and only if the agent is still in that state and you are not looking at it.
 
-When the program of a new pane ends with an error within two seconds, the pane is gone at once. A notice then shows its exit code and its last lines.
+When the program of a new pane ends with an error within two seconds, the pane is gone at once. A notice then shows its exit code and its last lines. It names the machine when another one is in front.
 
 `apollo agent start` types its command into a pane whose shell waits. If the shell marks its prompt (OSC 133) and something is typed there already, it refuses. When it fails, takes too long or ends in a question for you, the name is free again.
 

@@ -2029,7 +2029,7 @@ async fn run_client_loop(
                     }
                     ServerMessage::ClientShellError { message } => {
                         if let Some(shell) = state.shell.as_mut() {
-                            if shell.receive_endpoint_error(message) {
+                            if shell.receive_endpoint_error(&endpoint_id, message) {
                                 let frame =
                                     shell.compose(state.reported_size.0, state.reported_size.1);
                                 if let Some(frame) = frame {

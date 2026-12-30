@@ -1002,7 +1002,8 @@ impl Core {
         if open.channel.load(Ordering::Acquire) == CLOSED {
             return;
         }
-        let mut params = lock(&open.params).clone();
+        let known = lock(&open.params).clone();
+        let mut params = known.clone();
         params["resumed"] = json!(true);
         if open.method != "terminal.attach" {
             params
@@ -1031,7 +1032,9 @@ impl Core {
         match answer {
             Ok(answer) => {
                 let received = answer["input_received"].as_u64();
-                self.stream_of(open).go_on_typing(open.turn, received);
+                let stream = self.stream_of(open);
+                stream.go_on_typing(open.turn, received);
+                stream.catch_up(&known);
             }
             Err(error) => self.not_open(open, &error),
         }
@@ -1274,14 +1277,16 @@ impl Stream {
     /// Tells what changed since core was asked with `sent`.
     fn catch_up(&self, sent: &Value) {
         let now = lock(&self.params).clone();
-        let size = |params: &Value, name| params[name].as_u64().and_then(|n| u16::try_from(n).ok());
-        if let (Some(cols), Some(rows)) = (size(&now, "cols"), size(&now, "rows")) {
-            if (now["cols"] != sent["cols"] || now["rows"] != sent["rows"]) && now["observe"] != true {
-                self.resize(cols, rows);
-            }
-        }
+        let mut facts = json!({});
         if now["display"] != sent["display"] {
-            self.facts(&now["display"]);
+            facts = now["display"].clone();
+        }
+        if now["cols"] != sent["cols"] || now["rows"] != sent["rows"] {
+            // It counts at once if this viewer leads, and takes the lead from nobody.
+            facts["size"] = json!({"cols": now["cols"], "rows": now["rows"]});
+        }
+        if facts != json!({}) {
+            self.facts(&facts);
         }
     }
 
@@ -1390,14 +1395,21 @@ mod tests {
     /// A core that greets and then takes everything in. Its output stays open.
     #[cfg(unix)]
     fn greeting_core() -> Arc<Core> {
+        core_that_writes("/dev/null")
+    }
+
+    /// The same. All that it gets is in this file.
+    #[cfg(unix)]
+    fn core_that_writes(file: &str) -> Arc<Core> {
         let hello = json!({"jsonrpc": "2.0", "id": 0, "result": hello(GENERATION, METHODS)});
         let mut command = Command::new("/bin/sh");
         command
             .args([
                 "-c",
-                "read hello; printf '%s\\n' \"$HELLO\"; cat >/dev/null",
+                "read hello; printf '%s\\n' \"$HELLO\"; cat >\"$FILE\"",
             ])
-            .env("HELLO", hello.to_string());
+            .env("HELLO", hello.to_string())
+            .env("FILE", file);
         Core::connect(command).unwrap()
     }
 
@@ -1488,6 +1500,53 @@ mod tests {
             assert!(matches!(second, Ok(Item::Data(data)) if data == [round]));
             assert_eq!(stream.record().hear().unwrap()["title"], round);
         }
+    }
+
+    /// A person changes the window or its colors while the line is away.
+    #[cfg(unix)]
+    #[test]
+    fn what_changed_while_a_stream_was_opened_again_is_told() {
+        let name = format!("apollo-reopen-{}", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        let core = core_that_writes(file.to_str().unwrap());
+        let stream = stream_on(&core, 5);
+        *lock(&stream.params) =
+            json!({"terminal": "t1", "cols": 80, "rows": 24, "display": {"bg": "#000000"}});
+        let open = core.lose().remove(0);
+        lock(&core.shared).lost = false;
+        let id = core.next_id.load(Ordering::Relaxed);
+        std::thread::scope(|scope| {
+            scope.spawn(|| core.reopen(&open));
+            while core.next_id.load(Ordering::Relaxed) < id + 2 || lock(&core.shared).waiting.len() < 2 {
+                std::thread::yield_now();
+            }
+            stream.resize(100, 30);
+            stream.facts(&json!({"bg": "#ffffff"}));
+            core.answer(json!({"id": id, "result": {"channel": 5, "input_received": 0}}));
+        });
+        // Another viewer may lead by now, so this one doesn't claim the terminal.
+        let told = json!({"bg": "#ffffff", "size": {"cols": 100, "rows": 30}});
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let got = std::fs::read(&file).unwrap_or_default();
+            let mut frames = Vec::new();
+            let mut rest = &got[..];
+            while let Some((head, more)) = rest.split_first_chunk::<9>() {
+                let length = u32::from_le_bytes(head[5..].try_into().unwrap()) as usize;
+                let Some((payload, next)) = more.split_at_checked(length) else { break };
+                frames.push((head[..4] == 5_u32.to_le_bytes(), head[4], payload));
+                rest = next;
+            }
+            assert!(!frames.iter().any(|(_, kind, _)| *kind == RESIZE));
+            let facts = frames.iter().find(|(ours, kind, _)| *ours && *kind == FACTS);
+            if let Some((_, _, payload)) = facts {
+                assert_eq!(serde_json::from_slice::<Value>(payload).unwrap(), told);
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "nothing was told");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     /// The viewer fell behind and gets a new picture. What core said about the terminal when the

@@ -569,16 +569,31 @@ impl ClientShellState {
         true
     }
 
+    /// Names the machine when it is not the one in front.
+    pub(super) fn title_from(&self, endpoint_id: &ClientEndpointId, title: &str) -> String {
+        if self.endpoint_is_active(endpoint_id) {
+            title.to_owned()
+        } else {
+            format!("{}: {title}", self.endpoint_label(endpoint_id))
+        }
+    }
+
     /// Shows an error whatever the notifications are set to. When the message has a first line of
     /// its own, that says what failed.
-    pub(crate) fn receive_endpoint_error(&mut self, message: String) -> bool {
+    pub(crate) fn receive_endpoint_error(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        message: String,
+    ) -> bool {
         if let Some((title, body)) = message.split_once('\n') {
-            return self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, title, title, body);
+            let title = self.title_from(endpoint_id, title);
+            return self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, "failed", title, body);
         }
+        let title = self.title_from(endpoint_id, "Paste rejected");
         self.push_endpoint_notice(
             ClientEndpointNoticeKind::Rejected,
             "paste_rejected",
-            "Paste rejected",
+            title,
             message,
         )
     }
