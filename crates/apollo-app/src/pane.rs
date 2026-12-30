@@ -2126,7 +2126,14 @@ impl PaneRuntime {
         Bytes::from(payload)
     }
 
-    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent) -> bool {
+    /// `is_sure` when the terminal around the window said that it has the focus. Else nobody knows
+    /// whether another window has it, and this one must not take the size.
+    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent, is_sure: bool) -> bool {
+        let gained = event == crate::ghostty::FocusEvent::Gained;
+        if let Some(terminal) = self.io.core().filter(|_| is_sure || !gained) {
+            terminal.focus(gained);
+            return true;
+        }
         if !self.focus_reporting_enabled() {
             return false;
         }
@@ -3833,7 +3840,7 @@ mod tests {
         let (runtime, mut rx) = PaneRuntime::test_with_channel(80, 24);
         runtime.test_process_pty_bytes(b"\x1b[?1004h");
 
-        assert!(runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));
+        assert!(runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained, true));
         assert_eq!(rx.recv().await.unwrap(), Bytes::from_static(b"\x1b[I"));
     }
 
@@ -3841,7 +3848,7 @@ mod tests {
     async fn focus_events_are_suppressed_when_disabled() {
         let (runtime, mut rx) = PaneRuntime::test_with_channel(80, 24);
 
-        assert!(!runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));
+        assert!(!runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained, true));
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(10), rx.recv())
                 .await

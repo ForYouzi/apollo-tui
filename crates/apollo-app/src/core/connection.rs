@@ -70,6 +70,7 @@ const DATA: u8 = 0;
 const CREDIT: u8 = 1;
 const CLOSE: u8 = 2;
 const RESIZE: u8 = 3;
+const FOCUS: u8 = 4;
 const FACTS: u8 = 5;
 const AUTOMATIC_INPUT: u8 = 6;
 const SIZE_CONTROL: u8 = 7;
@@ -1255,6 +1256,15 @@ impl Stream {
         let later = move || Program::of(&record.hear()?);
         self.typing
             .attached(turn, received, now, later, |bytes| self.types(bytes));
+        if self.typing.has_focus() {
+            self.focus(true);
+        }
+    }
+
+    /// Whether the person is at this viewer. Core tells the program, which loses the focus only
+    /// when no viewer has it any more. To gain it takes the size too.
+    pub(crate) fn focus(&self, gained: bool) {
+        let _ = self.write(FOCUS, &[u8::from(gained)]);
     }
 
     fn types(&self, bytes: &[u8]) -> bool {
