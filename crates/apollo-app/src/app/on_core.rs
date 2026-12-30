@@ -394,6 +394,7 @@ impl App {
         let store: Arc<dyn Store> = Arc::new(Documents::new(core.clone()));
         let shared = Shared::new(store.clone(), Arc::new(SystemClock));
         crate::engine::share(shared.clone());
+        crate::core::set_pane_shell(self.clean_shell());
         self.on_core = Some(OnCore {
             core: core.clone(),
             shared: shared.clone(),
@@ -927,8 +928,9 @@ impl App {
             }
             // They ask for a new picture themselves when there is something to see.
             CoreNews::Document(name) if name.starts_with(WINDOW) => {
-                return self.hear_window(&name);
+                return self.ask_about_window(name);
             }
+            CoreNews::Window(name, doc) => return self.hear_window(&name, *doc),
             CoreNews::Document(name) if name.starts_with(super::held_terminal::LEASE) => {
                 if let Some(leases) = self.on_core.as_mut().and_then(|on| on.leases.as_mut()) {
                     leases.insert(name);
@@ -1213,6 +1215,10 @@ impl App {
             for (terminal, pane_id, record) in known {
                 self.follow_fresh(&terminal);
                 self.give_terminal(&terminal, pane_id, record);
+                let runtime = self.terminal_runtimes.get(&terminal);
+                if let Some(terminal) = runtime.and_then(|runtime| runtime.shared_terminal()) {
+                    terminal.leave_size_to_others(true);
+                }
             }
             return;
         }
@@ -1253,7 +1259,7 @@ impl App {
             self.tell_ended(terminal);
             return;
         }
-        if record["waiting"] == true {
+        if record["pid"].is_null() {
             self.terminal_lost(terminal.clone());
             return;
         }

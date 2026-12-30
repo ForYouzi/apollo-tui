@@ -891,6 +891,10 @@ fn resolved_agent_name_from_path_token(token: &str) -> Option<String> {
         return None;
     }
 
+    // A path of another machine means nothing here.
+    if !crate::place::place().is_here() {
+        return None;
+    }
     let resolved = std::fs::canonicalize(path).ok()?;
     let basename = resolved.file_name()?.to_str()?;
     agent_name_from_basename(basename)

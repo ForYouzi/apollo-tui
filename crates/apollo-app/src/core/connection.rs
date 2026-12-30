@@ -17,7 +17,7 @@ use super::typed::{Program, Typing};
 /// The protocol generation of core that Apollo speaks.
 pub(crate) const GENERATION: u32 = 2;
 /// What Apollo calls. A core without one of them is too old.
-const METHODS: [&str; 39] = [
+const METHODS: [&str; 40] = [
     "doc.get",
     "doc.list",
     "doc.set",
@@ -25,6 +25,7 @@ const METHODS: [&str; 39] = [
     "events.subscribe",
     "file.read",
     "file.stat",
+    "file.write",
     "machine.add",
     "machine.connect",
     "machine.disconnect",
@@ -636,6 +637,14 @@ impl Core {
 
     pub(crate) fn hear(&self, asked: &Asked) -> Reply {
         self.wait(asked.method, asked.id, &asked.answer, CALL_TIMEOUT)
+    }
+
+    /// The answer if it is there already.
+    pub(crate) fn heard(&self, asked: &Asked) -> Option<Reply> {
+        match asked.answer.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            answer => Some(answer.unwrap_or_else(|_| Err(CoreError::unanswered(asked.method)))),
+        }
     }
 
     fn wait(&self, method: &str, id: u64, answer: &Receiver<Reply>, timeout: Duration) -> Reply {

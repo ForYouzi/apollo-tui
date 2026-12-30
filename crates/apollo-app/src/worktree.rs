@@ -307,8 +307,7 @@ pub(crate) fn run_worktree_add_command(
 }
 
 pub(crate) fn run_worktree_command(command: &WorktreeCommand) -> Result<(), String> {
-    let output = crate::git_process::run(&command.args, crate::git_process::WORK)
-        .map_err(|err| err.to_string())?;
+    let output = crate::git_process::work(&command.args).map_err(|err| err.to_string())?;
     if output.succeeded() {
         return Ok(());
     }

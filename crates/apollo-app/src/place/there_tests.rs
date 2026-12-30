@@ -9,14 +9,17 @@ use super::*;
 /// A folder that only the git of the other machine knows.
 const ONLY_THERE: &str = "/only/there/app";
 
-struct Machine {
-    root: PathBuf,
+const PROFILE: &str =
+    "PATH=\"$HOME/bin:$PATH\"\nexport CLAUDE_CONFIG_DIR='/moved = there'\n";
+
+pub(crate) struct Machine {
+    pub(crate) root: PathBuf,
     program: PathBuf,
 }
 
 impl Machine {
     /// Makes it the place of this process. `None` without a core to test with.
-    fn work_there(name: &str) -> Option<Self> {
+    pub(crate) fn work_there(name: &str) -> Option<Self> {
         let folder = std::env::var_os("APOLLO_TEST_CORE")?;
         // The path of a socket has to be short.
         let root = PathBuf::from(format!("/var/tmp/ap-{name}-{}", std::process::id()));
@@ -53,7 +56,7 @@ impl Machine {
         std::fs::write(&git, script).unwrap();
         std::fs::set_permissions(&git, PermissionsExt::from_mode(0o755)).unwrap();
         // Core gives programs the variables of a login shell.
-        std::fs::write(self.root.join("h/.profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+        std::fs::write(self.root.join("h/.profile"), PROFILE).unwrap();
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -127,6 +130,75 @@ fn files_and_programs_of_another_machine_are_used_through_its_core() {
         ..Run::default()
     };
     assert!(place().run(&slow).unwrap().timed_out);
+}
+
+/// The same calls do the same here and there.
+#[test]
+fn files_are_found_written_and_removed_the_same_way() {
+    let Some(machine) = Machine::work_there("write") else {
+        return;
+    };
+    let here = Place::here();
+    for (name, place) in [("here", &here), ("there", place())] {
+        let root = machine.root.join(name);
+        let file = root.join("new/a file");
+        let link = root.join("link");
+        place.write(&file, "é\n".as_bytes()).unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        place.write(&link, b"two").unwrap();
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(), 0o600, "{name}");
+        place.make_executable(&file).unwrap();
+        assert_eq!(mode(), 0o755, "{name}");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+
+        let paths = [link.clone(), root.join("new"), root.join("nothing"), file.join("below")];
+        let found: Vec<_> = place.look_at(&paths).into_iter().map(Result::unwrap).collect();
+        let two = Found::File(b"two".to_vec());
+        assert_eq!(found, [two, Found::Folder, Found::Nothing, Found::Nothing], "{name}");
+
+        let folder = root.join("new");
+        place.remove_empty_folder(&folder);
+        assert!(file.exists(), "{name}");
+        place.remove_file(&folder).unwrap_err();
+        place.remove_file(&file).unwrap();
+        place.remove_file(&file).unwrap();
+        place.remove_empty_folder(&folder);
+        assert!(!folder.exists(), "{name}");
+    }
+}
+
+#[test]
+fn variables_are_those_of_programs_there() {
+    let Some(machine) = Machine::work_there("env") else {
+        return;
+    };
+    // A test has a process of its own.
+    std::env::set_var("CLAUDE_CONFIG_DIR", "/of/this/computer");
+    let profile = machine.root.join("h/.profile");
+    let told = place().variables(&["CLAUDE_CONFIG_DIR", "HOME", "NOT_SET"]).unwrap();
+    let home = machine.root.join("h").display().to_string();
+    let expected = [("CLAUDE_CONFIG_DIR", "/moved = there"), ("HOME", home.as_str())];
+    let expected = expected.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    assert_eq!(told, expected.into(), "{profile:?}");
+    let mine = std::process::id();
+    let path = std::env::var("PATH").unwrap();
+    let argv: Vec<String> = std::env::args().collect();
+    let variable = |name| place().process_variable(mine, name, &argv);
+    assert_eq!(variable("PATH"), Some(path));
+    assert_eq!(variable("NOT_SET"), Some(String::new()));
+    if cfg!(target_os = "macos") {
+        // The system hides the variables of its own programs.
+        let mut hidden = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let argv = ["/bin/sleep", "60"].map(str::to_owned);
+        let found = place().process_variable(hidden.id(), "PATH", &argv);
+        hidden.kill().unwrap();
+        hidden.wait().unwrap();
+        assert_eq!(found, None);
+    }
+    let here = Place::here().variables(&["CLAUDE_CONFIG_DIR", "NOT_SET"]).unwrap();
+    assert_eq!(here.into_values().collect::<Vec<_>>(), ["/of/this/computer"]);
 }
 
 #[test]
