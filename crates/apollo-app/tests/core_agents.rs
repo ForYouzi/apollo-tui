@@ -588,9 +588,12 @@ fn an_agent_is_interrupted_with_the_key_it_knows() {
     program(
         &world,
         "pi",
-        "#!/bin/sh\ntrap 'echo ctrl+c >> \"$HOME/pi\"' INT\nwhile :; do sleep 0.1; done\n",
+        "#!/bin/sh\ntrap 'echo ctrl+c >> \"$HOME/pi\"' INT\n: >\"$HOME/listens\"\n\
+         while :; do sleep 0.1; done\n",
     );
     run(&world, &silent, "pi");
+    // It is known by its name before it listens.
+    wait_until("it listens", || world.root.join("h/listens").exists());
     world.json(&["agent", "rename", &reports, "worker"]);
 
     works(&world, &["agent", "interrupt", "worker"]);
