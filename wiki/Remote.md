@@ -94,7 +94,7 @@ The window and the commands for a machine use the same session: the one you name
 - The layout of a machine is in the core of that machine. A layout that Apollo 0.5.8 kept there stays with Apollo 0.5.8.
 - Names of machines follow the rules of core, as above. There is one list for each session, shared with the Apollo app.
 - Programs in a pane there get no `APOLLO_*` variables, and there is no `apollo` command for them unless you install it.
-- An agent that reports nothing itself has a new status only while a window is connected to that machine.
+- An agent that reports nothing itself has a new status only while a window or the helper of some computer is connected to that machine. The helper is a program without a window. It starts with the first window or command on a machine, runs in core on your computer, and ends when you turn the machine off or remove it.
 - A pane whose program ended while nobody was connected closes when the next window comes.
 - `apollo --machine <name> server stop` ends the terminals of Apollo there. Core there runs on.
 - `manage_ssh_config` under `[remote]` has no effect. Core runs `ssh`, and connections share one login.

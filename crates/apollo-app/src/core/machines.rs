@@ -2,14 +2,14 @@
 //! the Apollo app shows too. A process that works on one talks to the core there.
 
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::find::{command as connect_here, program};
-use super::{Core, CoreError};
+use super::{Core, CoreError, Viewer};
 use crate::place::{Facts, Place};
 
 /// How long core may dial a machine before it answers.
@@ -78,7 +78,7 @@ impl Machine {
     }
 
     /// From now on, files, git and shells of this process are those of this machine.
-    pub(super) fn works_here(&self, core: &std::sync::Arc<Core>) -> Result<(), CoreError> {
+    pub(super) fn works_here(&self, core: &Arc<Core>) -> Result<(), CoreError> {
         let facts = Facts::deserialize(&core.hello()["facts"])
             .map_err(|_| CoreError::new("needs_update", self.is_too_old()))?;
         crate::place::work_at(Place::There {
@@ -283,6 +283,63 @@ fn read_all(machines: &Value) -> Vec<Machine> {
         .collect()
 }
 
+/// Calls `look` now, and each time after something about a machine changed.
+pub(crate) fn watch(
+    core: &Arc<Core>,
+    look: impl FnMut(&Core) + Send + 'static,
+) -> Result<(), CoreError> {
+    let mut watch = Watch {
+        core: Arc::downgrade(core),
+        lines: Vec::new(),
+        look,
+    };
+    // No document has this name, so only news about machines come.
+    let about = json!({"machines": true, "docs": ["apollo.none"]});
+    core.open("events.subscribe", about, move |_, _| {
+        watch.look();
+        Box::new(watch)
+    })
+    .map(drop)
+}
+
+struct Watch<L> {
+    core: Weak<Core>,
+    lines: Vec<u8>,
+    look: L,
+}
+
+impl<L: FnMut(&Core)> Watch<L> {
+    fn look(&mut self) {
+        if let Some(core) = self.core.upgrade() {
+            (self.look)(&core);
+        }
+    }
+}
+
+impl<L: FnMut(&Core) + Send> Viewer for Watch<L> {
+    fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes> {
+        self.lines.extend_from_slice(bytes);
+        let Some(end) = self.lines.iter().rposition(|byte| *byte == b'\n') else {
+            return Vec::new();
+        };
+        let lines: Vec<u8> = self.lines.drain(..=end).collect();
+        let changed = lines.split(|byte| *byte == b'\n').any(|line| {
+            serde_json::from_slice::<Value>(line).is_ok_and(|message| {
+                message["method"] == "missed" || message["params"]["type"] == "machine"
+            })
+        });
+        if changed {
+            self.look();
+        }
+        Vec::new()
+    }
+
+    fn reopened(&mut self, _answer: &Value) {
+        self.lines.clear();
+        self.look();
+    }
+}
+
 static THERE: OnceLock<Machine> = OnceLock::new();
 
 /// Lets this process work on another machine, which the core of this computer knows. Call it
@@ -336,7 +393,7 @@ pub(super) fn command() -> Result<Command, CoreError> {
 }
 
 /// The core of this computer, wherever this process works.
-pub(crate) fn home() -> Result<std::sync::Arc<Core>, CoreError> {
+pub(crate) fn home() -> Result<Arc<Core>, CoreError> {
     match super::active().filter(|_| elsewhere().is_none()) {
         Some(core) => Ok(core.clone()),
         None => Core::connect(connect_here(None)?),

@@ -225,7 +225,8 @@ impl World {
         // The helper runs beside them, and `here` also lists those of `there`.
         terminals.retain(|terminal| {
             let address = terminal["address"].as_str().unwrap();
-            terminal["name"] != "tui-helper" && !address.contains('/')
+            let name = terminal["name"].as_str().unwrap_or_default();
+            !name.starts_with("tui-helper") && !address.contains('/')
         });
         terminals
     }
@@ -626,6 +627,55 @@ fn a_window_shows_a_machine_and_comes_back_after_a_lost_connection() {
     });
     world.says(&[&create[..], &["afterwards"]].concat());
     window.see("afterwards");
+}
+
+/// Whether the helper for the machine runs here.
+fn has_helper(world: &World) -> bool {
+    let output = world
+        .command("here", "apollo-core")
+        .args(["--json", "ls"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).contains(r#""name":"tui-helper-"#)
+}
+
+#[test]
+fn a_helper_here_stays_with_a_machine_until_that_is_off_or_somebody_stops_apollo_there() {
+    let Some(world) = World::new("help") else {
+        return;
+    };
+    world.add_machine();
+    let office = ["--machine", "office"];
+    let made = world.json(&[&office[..], &["workspace", "create", "--label", "far"]].concat());
+    let pane = made["result"]["root_pane"]["pane_id"].as_str().unwrap();
+    let helps = |yes: bool| wait("the helper", || (has_helper(&world) == yes).then_some(()));
+    let with_a_window = || {
+        let window = world.window(&["--remote", "box", "--session", &world.session]);
+        window.see("#1");
+        helps(true);
+    };
+    with_a_window();
+    // Nobody looks, and still the pane of a program that ends is closed.
+    world.says(
+        &[
+            &office[..],
+            &["pane", "split", pane, "--direction", "right"],
+        ]
+        .concat(),
+    );
+    world.says(&[&office[..], &["pane", "run", pane, "exit"]].concat());
+    wait("one pane there", || {
+        let left = world.panes("there").len() == 1;
+        left.then_some(())
+    });
+
+    world.says(&["machine", "disable", "office"]);
+    helps(false);
+    world.says(&["machine", "enable", "office"]);
+    with_a_window();
+    world.says(&[&office[..], &["server", "stop"]].concat());
+    helps(false);
+    assert!(world.runs("there"));
 }
 
 #[test]
