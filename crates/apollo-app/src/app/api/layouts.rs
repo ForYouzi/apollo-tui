@@ -234,7 +234,7 @@ impl App {
         encode_success(id, ResponseResult::LayoutApply { layout })
     }
 
-    pub(super) fn handle_layout_set_split_ratio(
+    pub(in crate::app) fn handle_layout_set_split_ratio(
         &mut self,
         id: String,
         params: LayoutSetSplitRatioParams,

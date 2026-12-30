@@ -169,6 +169,9 @@ fn an_agent_that_ended_just_before_its_shell_goes_on_and_one_that_ended_before_d
         ];
         assert!(world.run(&args.concat()).status.success());
         assert_eq!(document(pane)["session"]["value"], *session);
+        world.until("its options are noted", || {
+            document(pane)["options"].is_object()
+        });
     }
     let ends = |pane: &str| {
         let pid = document(pane)["owner"]["pid"].as_u64().unwrap();

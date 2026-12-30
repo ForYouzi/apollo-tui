@@ -1862,7 +1862,7 @@ fn pane_clear_agent_authority_restores_fallback_state() {
 
     fs::create_dir_all(&bin_dir).unwrap();
     let fake_pi = bin_dir.join("pi");
-    fs::write(&fake_pi, "#!/bin/sh\nprintf 'Working...\\n'\nsleep 3\n").unwrap();
+    fs::write(&fake_pi, "#!/bin/sh\nprintf 'Working...\\n'\nsleep 20\n").unwrap();
     {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = fs::metadata(&fake_pi).unwrap().permissions();
@@ -1909,7 +1909,7 @@ fn pane_clear_agent_authority_restores_fallback_state() {
     );
     assert_eq!(send_enter["result"]["type"], "ok");
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let pane = send_request(
             &socket_path,

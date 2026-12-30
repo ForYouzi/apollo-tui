@@ -64,7 +64,7 @@ pub(crate) fn capture(
         })
         .collect();
     unseen::put_back(all, &mut layout, &state.closed_whole);
-    end_starts_in(&state.closed_whole, last, &mut layout);
+    end_starts_in(&state.closed_whole, all, &mut layout);
     let ids = state
         .workspaces
         .iter()

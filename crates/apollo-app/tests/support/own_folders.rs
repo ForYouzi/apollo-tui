@@ -51,6 +51,8 @@ const DESKTOP: [&str; 19] = [
 ];
 /// The folder with the core to test with.
 const TEST_CORE: &str = "APOLLO_TEST_CORE";
+/// The test program of the Apollo app, for `core_joint.rs`.
+const TEST_APP: &str = "APOLLO_APP_TEST_PROGRAM";
 
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 /// Where else a test put the sockets of a core.
@@ -161,7 +163,7 @@ fn move_to_own_folders() {
     let path = clean_path();
     for (name, _) in std::env::vars_os() {
         let known = name.to_str().unwrap_or_default();
-        if ![TEST_CORE, KEEP].contains(&known)
+        if ![TEST_CORE, TEST_APP, KEEP].contains(&known)
             && LEFT_OUT.iter().any(|start| known.starts_with(start))
         {
             std::env::remove_var(&name);
