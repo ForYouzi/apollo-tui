@@ -830,8 +830,15 @@ pub(crate) fn remote_private_temp_base() -> PathBuf {
     crate::config::state_dir().join("remote")
 }
 
-pub(crate) fn remote_bridge_endpoint_path(_readable_name: &str, short_name: &str) -> PathBuf {
-    remote_private_temp_base().join(short_name)
+/// Where a bridge listens. Its pipe takes nobody but this user.
+pub(crate) fn remote_bridge_endpoint_path() -> std::io::Result<PathBuf> {
+    use crate::shared::sync::{Clock as _, SystemClock};
+    let name = format!(
+        "bridge-{}-{:016x}.sock",
+        std::process::id(),
+        SystemClock.random()
+    );
+    Ok(remote_private_temp_base().join(name))
 }
 
 pub(crate) fn remote_reattach_program(program: &str) -> String {
@@ -3473,8 +3480,46 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             String::from_utf16(&utf16).unwrap(),
-            "$env:NoDefaultCurrentDirectoryInExePath='1'; & { $found = Get-Command pi -ErrorAction Stop | Select-Object -First 1; if($found.CommandType -ne 'Application'){& $found '' 'two words' '100%' 'wow!' 'a''b' '--model'}else{ $child = Start-Process -FilePath $found.Source -ArgumentList '\"\" \"two words\" 100% wow! a''b --model' -NoNewWindow -PassThru -ErrorAction Stop; try { $child.WaitForExit() } finally { $child.Dispose() } } }"
+            "$env:NoDefaultCurrentDirectoryInExePath='1'; & { $found = Get-Command pi -ErrorAction Stop | Select-Object -First 1; if($found.CommandType -ne 'Application'){& $found '' 'two words' '100%' 'wow!' 'a''b' '--model'}else{ $child = Start-Process -FilePath $found.Source -ArgumentList $(if($found.Source -match '\\.(cmd|bat)$'){'\"\" \"two words\" \"100%%cd:~,%\" \"wow!\" \"a''b\" --model'}else{'\"\" \"two words\" 100% wow! a''b --model'}) -NoNewWindow -PassThru -ErrorAction Stop; try { $child.WaitForExit() } finally { $child.Dispose() } } }"
         );
+    }
+
+    /// Many agents are a script. It starts once, whatever its argument is.
+    #[test]
+    fn an_agent_that_is_a_script_starts_with_every_argument() {
+        let base = std::env::temp_dir().join(format!("apollo-agent-args-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("pi.cmd"), "@echo started>>started.txt\r\n").unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = format!("{};{}", base.display(), path.to_string_lossy());
+        let arguments = [
+            "a&echo x>other.txt",
+            "a|echo x>other.txt",
+            "a\" & echo x>other.txt",
+            "\\\" & echo x>other.txt",
+            "a>other.txt",
+            "^&echo x>other.txt",
+            "%COMSPEC:~0,0%&echo x>other.txt",
+            "a'; echo x>other.txt; '",
+            "a\u{2019}; echo x>other.txt; \u{2019}",
+        ];
+        for shell in ["powershell.exe", "cmd.exe"] {
+            for argument in arguments {
+                let argv = ["pi".to_owned(), argument.to_owned()];
+                let line = super::interactive_shell_command(&argv, shell).unwrap();
+                let flags: &[&str] = match shell {
+                    "cmd.exe" => &["/d", "/c"],
+                    _ => &["-NoLogo", "-NoProfile", "-Command"],
+                };
+                let mut process = Command::new(shell);
+                process.args(flags).arg(line).env("PATH", &path).current_dir(&base);
+                assert!(process.status().unwrap().success(), "{shell}: {argument}");
+                assert!(!base.join("other.txt").exists(), "{shell}: {argument}");
+            }
+        }
+        let started = fs::read_to_string(base.join("started.txt")).unwrap();
+        assert_eq!(started.lines().count(), 2 * arguments.len());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

@@ -273,9 +273,10 @@ impl Drop for EndsProcess {
     }
 }
 
+/// A new folder that only this user can enter. A later process removes what a killed one left.
 /// Short, as the path of a socket has at most 104 bytes on macOS.
 #[cfg(unix)]
-fn private_folder() -> std::io::Result<PathBuf> {
+pub(crate) fn private_folder() -> std::io::Result<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
 
     remove_left_folders();

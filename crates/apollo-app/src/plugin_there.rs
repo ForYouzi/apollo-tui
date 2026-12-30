@@ -227,10 +227,21 @@ impl There {
             }
         };
         run(&["init"])?;
-        run(&["remote", "add", "origin", url])?;
-        run(&["fetch", "--depth", "1", "origin", reference])?;
+        run(&["remote", "add", "--", "origin", url])?;
+        run(&["fetch", "--depth", "1", "--", "origin", reference])?;
         run(&["checkout", "--detach", "FETCH_HEAD"])?;
         run(&["rev-parse", "HEAD"])
+    }
+
+    /// Where a path in this folder leads, if it is a link.
+    pub(crate) fn link(&self, folder: &Path, path: &str) -> io::Result<Option<String>> {
+        let path = text(&self.place().join(folder, path));
+        let found = self.core.call("file.stat", json!({"path": path}))?;
+        if found["kind"] != "link" {
+            return Ok(None);
+        }
+        let to = found["to"].as_str().ok_or_else(|| io::Error::other("a link leads nowhere"))?;
+        Ok(Some(to.to_owned()))
     }
 
     /// Moves what `get` made to where plugins stay. Gives the folder of the installation, with the
