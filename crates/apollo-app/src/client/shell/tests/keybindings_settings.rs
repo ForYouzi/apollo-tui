@@ -700,7 +700,7 @@ fn a_failure_is_shown_long_enough_and_again() {
     state.set_snapshot(Box::new(snapshot()));
     let fails: [fn(&mut ClientShellState); 2] = [
         |state| {
-            let _ = state.receive_endpoint_error("make failed\nno such port".into());
+            let _ = state.receive_endpoint_error(&ClientEndpointId::Local, "make failed\nno such port".into());
         },
         |state| {
             let failed = vec!["a.zip was not copied".to_owned()];
@@ -759,7 +759,7 @@ fn generic_endpoint_failures_and_control_errors_are_visible() {
     assert!(notice.deadline <= observed_at + std::time::Duration::from_secs(3));
     assert!(state.endpoint_error.is_none());
 
-    assert!(state.receive_endpoint_error("Paste rejected: too large".into()));
+    assert!(state.receive_endpoint_error(&ClientEndpointId::Local, "Paste rejected: too large".into()));
     let notice = state
         .visible_endpoint_notice
         .as_ref()
@@ -767,7 +767,7 @@ fn generic_endpoint_failures_and_control_errors_are_visible() {
     assert_eq!(notice.key.kind, ClientEndpointNoticeKind::Rejected);
     assert_eq!(notice.key.code, "paste_rejected");
     assert_eq!(notice.body, "Paste rejected: too large");
-    assert!(state.receive_endpoint_error("Paste rejected again".into()));
+    assert!(state.receive_endpoint_error(&ClientEndpointId::Local, "Paste rejected again".into()));
     assert_eq!(
         state
             .visible_endpoint_notice

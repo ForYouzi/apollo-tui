@@ -183,6 +183,23 @@ fn workspace_navigation_waits_for_the_target_presentation_fence() {
     }
 }
 
+#[test]
+fn a_failure_on_a_machine_that_is_not_in_front_names_it() {
+    let (mut state, remote) = state_with_remote();
+    let label = state.endpoint_label(&remote).to_owned();
+    let title = |state: &ClientShellState| {
+        state.visible_endpoint_notice.as_ref().unwrap().title.clone()
+    };
+    for (endpoint, machine) in [(&ClientEndpointId::Local, String::new()), (&remote, format!("{label}: "))] {
+        assert!(state.receive_endpoint_error(endpoint, "make failed\nno such port".into()));
+        assert_eq!(title(&state), format!("{machine}make failed"));
+        assert!(state.receive_endpoint_error(endpoint, "too large".into()));
+        assert_eq!(title(&state), format!("{machine}Paste rejected"));
+        state.show_files_copied(endpoint, &[], vec!["a.zip was not copied".into()]);
+        assert_eq!(title(&state), format!("{machine}Not copied"));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn system_notification_clicks_keep_endpoint_and_boot_identity() {
@@ -412,7 +429,7 @@ fn active_retry_failure_preserves_diagnostic_and_presentation_freeze() {
                         .shell
                         .as_mut()
                         .unwrap()
-                        .receive_endpoint_error("another notice".into());
+                        .receive_endpoint_error(&id, "another notice".into());
                 }
                 Some("other") => {
                     state
