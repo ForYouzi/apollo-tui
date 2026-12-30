@@ -513,7 +513,7 @@ fn a_window_knows_its_hidden_panes_and_shows_them_at_once() {
         size(&world, &terminal),
         size(
             &world,
-            &world.api("pane.get", json!({"pane_id": first}))["pane"]["terminal_id"]
+            world.api("pane.get", json!({"pane_id": first}))["pane"]["terminal_id"]
                 .as_str()
                 .unwrap()
         )
