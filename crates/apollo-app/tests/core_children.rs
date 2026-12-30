@@ -521,7 +521,9 @@ fn a_child_of_an_agent_in_the_background_is_below_it_there() {
         below().is_some_and(|((title, claude), child)| title < claude && claude < child)
     });
     window.types(&format!("{PREFIX}g"));
-    window.wait_for("from claude");
+    window.wait_for("└─ ↳");
+    window.types("\x1b[B");
+    window.wait_for("background / from claude");
 }
 
 #[test]

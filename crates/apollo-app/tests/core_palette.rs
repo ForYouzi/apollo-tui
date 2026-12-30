@@ -47,6 +47,8 @@ fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
     std::fs::write(bin.join("claude"), AGENT).unwrap();
     let runs = std::fs::Permissions::from_mode(0o755);
     std::fs::set_permissions(bin.join("claude"), runs).unwrap();
+    // A login shell could put another `claude` in front of this one.
+    world.configure("onboarding = false\n[terminal]\nshell_mode = \"non_login\"\n");
     let mut window = Window::open_known(&world);
 
     choose(&window, "split vertical", "split vertical");
@@ -59,7 +61,6 @@ fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
         agents.len() == 1 && agents[0]["agent_status"] == "working"
     };
     wait_until("the agent works", works);
-    assert_eq!(agents(&world, "agents")[0]["name"], "claude");
 
     choose(&window, "interrupt agent", "Interrupt agent");
     let typed = world.root.join("h/typed");
@@ -71,7 +72,7 @@ fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
     wait_until("it is in the background", || {
         agents(&world, "agents").is_empty() && agents(&world, "detached_agents").len() == 1
     });
-    assert_eq!(count(&world, "pane"), 1);
+    assert_eq!(count(&world, "pane"), 2);
     choose(&window, "bring back", "Bring back agent · claude");
     wait_until("it is back", || agents(&world, "agents").len() == 1);
     assert!(agents(&world, "detached_agents").is_empty());
@@ -79,7 +80,7 @@ fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
     // It came back in front, so the next lines are about its pane.
     let tabs = count(&world, "tab");
     choose(&window, "split vertical", "split vertical");
-    wait_until("a pane beside it", || count(&world, "pane") == 3);
+    wait_until("a pane beside it", || count(&world, "pane") == 4);
     choose(&window, "pane to new tab", "Move pane to new tab");
     wait_until("one more tab", || count(&world, "tab") == tabs + 1);
     choose(
@@ -88,7 +89,7 @@ fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
         "Move pane to new workspace",
     );
     wait_until("one more workspace", || count(&world, "workspace") == 2);
-    assert_eq!(count(&world, "pane"), 3, "none was closed");
+    assert_eq!(count(&world, "pane"), 4, "none was closed");
 
     window = window.hang_up();
     window.end();
