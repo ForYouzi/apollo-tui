@@ -47,7 +47,15 @@ pub(crate) trait Store: Send + Sync {
     }
     fn get(&self, name: &str) -> Result<(Value, u64), String>;
     fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError>;
+    /// The same as `set`, but the answer is only waited for when what comes back is called.
+    fn begin_set(&self, name: &str, value: Value, version: u64) -> Written {
+        let written = self.set(name, value, version, &[]);
+        Box::new(move || written)
+    }
 }
+
+/// Waits for the answer to a write.
+pub(crate) type Written = Box<dyn FnOnce() -> Result<u64, SetError> + Send>;
 
 pub(crate) trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
@@ -202,6 +210,9 @@ pub(crate) struct Coming {
     pub name: Option<String>,
     pub worktree: Option<super::layout::Worktree>,
     pub content: Pane,
+    /// It is only a shell: when somebody else was faster it can be ended and started again. So it
+    /// starts while core still writes the note about it.
+    pub is_shell: bool,
 }
 
 impl Coming {
@@ -492,9 +503,11 @@ impl Shared {
         cwd: Option<String>,
         run: impl FnOnce(BTreeMap<String, String>) -> io::Result<TerminalId>,
     ) -> io::Result<TerminalId> {
-        let (op, labels) = {
+        let (op, next, written, is_shell) = {
             let mut core = self.core();
-            let (to, content) = std::mem::take(&mut core.coming).pane(cwd);
+            let coming = std::mem::take(&mut core.coming);
+            let is_shell = coming.is_shell;
+            let (to, content) = coming.pane(cwd);
             if !core.changing {
                 return Err(io::Error::other("no change of the layout is going on"));
             }
@@ -536,17 +549,42 @@ impl Shared {
                     extra: Extra::new(),
                 },
             );
-            if let Err(trouble) = core.write(next, &[]) {
-                core.trouble = Some(trouble);
+            let value = serde_json::to_value(&next).map_err(io::Error::other)?;
+            let written = core.store.begin_set(DOCUMENT, value, core.version);
+            (op, next, written, is_shell)
+        };
+        let labels = start_labels(&next, &op);
+        let (ran, written) = if is_shell {
+            // Whatever happens in between, core has both, or the program says itself which pane it
+            // belongs to.
+            let ran = run(labels);
+            (Some(ran), written())
+        } else {
+            let written = written();
+            (written.is_ok().then(|| run(labels)), written)
+        };
+        let refused = {
+            let mut core = self.core();
+            match written {
+                Ok(version) => {
+                    core.version = version;
+                    core.layout = next;
+                    core.ops.insert(op.clone());
+                    false
+                }
+                Err(error) => {
+                    core.trouble = Some(error.into());
+                    true
+                }
+            }
+        };
+        let terminal = match ran {
+            Some(Ok(terminal)) => terminal,
+            None => return Err(io::Error::other("the layout changed meanwhile")),
+            Some(Err(_)) if refused => {
                 return Err(io::Error::other("the layout changed meanwhile"));
             }
-            core.ops.insert(op.clone());
-            let labels = start_labels(&core.layout, &op);
-            (op, labels)
-        };
-        let terminal = match run(labels) {
-            Ok(terminal) => terminal,
-            Err(error) => {
+            Some(Err(error)) => {
                 let mut core = self.core();
                 core.behind = true;
                 if !surely_failed(&error) {
@@ -557,11 +595,15 @@ impl Shared {
             }
         };
         self.core().started.push(Started {
-            what: what.to_owned(),
+            // It believes in a pane id that somebody else has: no try takes this one, so it ends.
+            what: if refused { format!("refused {op}") } else { what.to_owned() },
             first_pane: pane.to_owned(),
             pane: Some(pane.to_owned()),
             terminal: terminal.clone(),
         });
+        if refused {
+            return Err(io::Error::other("the layout changed meanwhile"));
+        }
         Ok(terminal)
     }
 

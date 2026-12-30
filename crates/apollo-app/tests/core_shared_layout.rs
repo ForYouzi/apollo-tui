@@ -180,7 +180,7 @@ impl Other {
             content: Box::new(Pane::default()),
             to,
             by: Writer::here("another"),
-            now_ms: 1,
+            now_ms: now_ms(),
         };
         let begun = self.does(&begin);
         let mut labels = start_labels(&begun.layout, op);
@@ -193,7 +193,7 @@ impl Other {
         let started = self.does(&Intent::Started {
             op: op.into(),
             terminal: terminal.clone(),
-            now_ms: 1,
+            now_ms: now_ms(),
         });
         (started.made.pane.unwrap(), terminal)
     }
@@ -215,6 +215,12 @@ impl Other {
             }
         }
     }
+}
+
+/// An old time would say that the one who wrote it died.
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap().as_millis() as u64
 }
 
 fn shows_after(window: &Window, begun: Instant, text: &str) -> Duration {
@@ -579,7 +585,7 @@ fn a_script_hears_what_the_app_changes() {
         what: What::Tab(tab.id),
         by: Writer::here("another"),
         layout: None,
-        now_ms: 1,
+        now_ms: now_ms(),
     });
     let mut again = 0;
     let mut said = Vec::new();
@@ -604,7 +610,7 @@ fn a_program_that_was_started_for_a_workspace_gets_its_pane_at_once() {
     let Some(world) = World::new("asked") else {
         return;
     };
-    let window = Window::open_known(&world);
+    let _window = Window::open_known(&world);
     let mut app = Other::open(&world);
     let begun = Instant::now();
     let run = json!({"argv": ["/bin/sh", "-c", "echo for-review; exec /bin/sh"],
@@ -620,8 +626,9 @@ fn a_program_that_was_started_for_a_workspace_gets_its_pane_at_once() {
     assert!(took < AT_ONCE, "{took:?}");
     let (layout, _) = app.layout();
     assert_eq!(layout.workspaces.len(), 2, "one more, for the unknown name");
+    let made = layout.workspaces.last().unwrap();
+    assert_eq!(made.asked_for.as_deref(), Some("review"));
     world::wait_until("it is kept", || world.terminal(&terminal)["keep"] == true);
-    window.wait_for("review");
 }
 
 /// A person drags the border between two panes, slowly enough to see each step.
