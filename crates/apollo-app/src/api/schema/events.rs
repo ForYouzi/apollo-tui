@@ -328,36 +328,6 @@ pub fn plugin_hook_event_names() -> Vec<&'static str> {
         .collect()
 }
 
-#[cfg(test)]
-mod known_event_name_tests {
-    use super::*;
-
-    #[test]
-    fn known_event_names_stay_in_sync_with_event_kind() {
-        let mut from_kind = KNOWN_EVENT_KINDS
-            .iter()
-            .map(|kind| kind.dot_name())
-            .collect::<Vec<_>>();
-        from_kind.sort_unstable();
-        let mut known = known_event_names();
-        known.sort_unstable();
-        assert_eq!(
-            from_kind, known,
-            "known_event_names() out of sync with EventKind"
-        );
-    }
-
-    #[test]
-    fn plugin_hook_event_names_exclude_high_volume_events() {
-        let names = plugin_hook_event_names();
-        assert!(!names.contains(&"pane.output_changed"));
-        assert!(!names.contains(&"layout.updated"));
-        assert!(!names.contains(&"workspace.metadata_updated"));
-        assert!(!names.contains(&"pane.updated"));
-        assert!(names.contains(&"pane.moved"));
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EventEnvelope {
     pub event: EventKind,
@@ -553,4 +523,34 @@ pub enum EventData {
     LayoutUpdated {
         layout: super::panes::PaneLayoutSnapshot,
     },
+}
+
+#[cfg(test)]
+mod known_event_name_tests {
+    use super::*;
+
+    #[test]
+    fn known_event_names_stay_in_sync_with_event_kind() {
+        let mut from_kind = KNOWN_EVENT_KINDS
+            .iter()
+            .map(|kind| kind.dot_name())
+            .collect::<Vec<_>>();
+        from_kind.sort_unstable();
+        let mut known = known_event_names();
+        known.sort_unstable();
+        assert_eq!(
+            from_kind, known,
+            "known_event_names() out of sync with EventKind"
+        );
+    }
+
+    #[test]
+    fn plugin_hook_event_names_exclude_high_volume_events() {
+        let names = plugin_hook_event_names();
+        assert!(!names.contains(&"pane.output_changed"));
+        assert!(!names.contains(&"layout.updated"));
+        assert!(!names.contains(&"workspace.metadata_updated"));
+        assert!(!names.contains(&"pane.updated"));
+        assert!(names.contains(&"pane.moved"));
+    }
 }
