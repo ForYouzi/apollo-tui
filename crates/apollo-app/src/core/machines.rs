@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use super::find::{command as connect_here, program};
 use super::{Core, CoreError};
+use crate::place::{Facts, Place};
 
 /// How long core may dial a machine before it answers.
 const DIAL: Duration = Duration::from_secs(70);
@@ -56,14 +57,30 @@ impl Machine {
         let what = match state.as_str() {
             "connected" => return None,
             "needs_login" => format!("{name} needs a login"),
-            "needs_update" => format!(
-                "apollo-core on {name} is too old; update it with: apollo-core machine update {name}"
-            ),
+            "needs_update" => self.is_too_old(),
             state => format!("{name} is {}", state.replace('_', " ")),
         };
         let why = self.why.as_deref().filter(|why| !why.is_empty());
         let message = why.map_or_else(|| what.clone(), |why| format!("{what}: {why}"));
         Some(CoreError::new(state, message))
+    }
+
+    fn is_too_old(&self) -> String {
+        format!(
+            "apollo-core on {} is too old; update it with: apollo-core machine update {0}",
+            self.name
+        )
+    }
+
+    /// From now on, files, git and shells of this process are those of this machine.
+    pub(super) fn works_here(&self, core: &std::sync::Arc<Core>) -> Result<(), CoreError> {
+        let facts = Facts::deserialize(&core.hello()["facts"])
+            .map_err(|_| CoreError::new("needs_update", self.is_too_old()))?;
+        crate::place::work_at(Place::There {
+            core: core.clone(),
+            facts,
+        })
+        .map_err(|error| CoreError::new("busy", error.to_string()))
     }
 
     /// A connection to the core there, as one of its own clients.

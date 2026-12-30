@@ -35,8 +35,9 @@ pub(crate) fn connect() -> Result<Arc<Core>, CoreError> {
         return Ok(core.clone());
     }
     let core = Core::connect(machines::command()?)?;
-    if machines::elsewhere().is_none() {
-        crate::engine::is_on(core.id());
+    match machines::elsewhere() {
+        Some(machine) => machine.works_here(&core)?,
+        None => crate::engine::is_on(core.id()),
     }
     crate::logging::rare(format_args!("connected to apollo-core"));
     Ok(CORE.get_or_init(|| core).clone())
