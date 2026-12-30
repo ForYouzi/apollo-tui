@@ -150,6 +150,37 @@ fn a_program_is_started_once_even_when_the_change_runs_again() {
     );
 }
 
+/// Both make a workspace, and the other one gets the id. What git said about the folder of the first
+/// try must not stay with it: a worktree would count as open there.
+#[test]
+fn a_workspace_of_another_with_the_same_id_has_nothing_of_the_one_that_was_not_written() {
+    let (fake, mut a, b) = two();
+    let mut other = Some(b);
+    fake.on_call(move |call, name| {
+        if call == "set" && name == DOCUMENT {
+            if let Some(mut b) = other.take() {
+                b.new_workspace("theirs");
+            }
+        }
+    });
+    let mut seen = Vec::new();
+    a.change(|process| {
+        let labels = process.app.state.workspaces.iter();
+        seen.push(labels.map(|ws| ws.cached_auto_label.clone()).collect::<Vec<_>>());
+        let mut workspace = Workspace::test_new("mine");
+        workspace.identity_cwd = "/src".into();
+        workspace.cached_auto_label = "of my folder".into();
+        let pane = workspace.tabs[0].root_pane;
+        process.app.state.workspaces.push(workspace);
+        let at = process.app.state.workspaces.len() - 1;
+        let _ = process.fill(at, pane, "mine");
+    })
+    .unwrap();
+    assert_eq!(seen, [vec![], vec!["src".to_owned()]]);
+    assert_eq!(fake.layout().workspaces.len(), 2);
+    a.check();
+}
+
 /// Two write between the first try, which starts a program, and the one that gets through, which
 /// finds that somebody else made what it wanted.
 #[test]
@@ -211,7 +242,7 @@ fn eight_conflicts_take_the_change_back() {
             .to_string()
     });
     assert_eq!(result, Err(ChangeError::Busy));
-    assert_eq!(runs, 8);
+    assert!(runs > 60, "it goes on for some seconds: {runs}");
     *fake.hook.lock().unwrap() = None;
     assert_eq!(fake.started.lock().unwrap().len(), 2, "started once");
     a.refresh();

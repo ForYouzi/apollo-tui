@@ -232,7 +232,17 @@ pub(crate) fn apply(
         .map(|workspace| (workspace.id.clone(), workspace))
         .collect();
     for space in &layout.workspaces {
-        let old = old_workspaces.remove(&space.id);
+        // What an earlier try of a change made can have the id that somebody else got meanwhile.
+        // It is another workspace, of which nothing may stay: not even what git said about it.
+        let there = base.and_then(|base| base.space(&space.id));
+        let mut old = old_workspaces.remove(&space.id).filter(|_| there.is_some());
+        if let (Some(old), Some(there)) = (&mut old, there) {
+            let is_there = |tab: &crate::workspace::Tab| {
+                let id = crate::workspace::public_tab_id_for_number(&there.id, tab.number);
+                there.tabs.iter().any(|tab| tab.id == id)
+            };
+            old.tabs.retain(is_there);
+        }
         state
             .workspaces
             .push(build_space(old, space, &ids, hidden, &mut known, channels));
