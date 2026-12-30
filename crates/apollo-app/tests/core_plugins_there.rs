@@ -87,6 +87,7 @@ fn a_plugin_lives_and_acts_on_the_other_machine() {
         return;
     };
     world.add_machine();
+    world.link(world.core.join("apollo-core"), "there", "apc");
     let folder = world.link_there(
         "example.far",
         r#"
@@ -134,6 +135,8 @@ command = ["sh", "-c", "echo $APOLLO_WORKSPACE_ID $APOLLO_PLUGIN_ID"]
     let root = &there["result"]["plugins"][0]["plugin_root"];
     assert_eq!(root.as_str(), folder.to_str());
 
+    // The start hooks of a new plugin run when core starts again.
+    world.core_there(&["server", "stop"]);
     let home = world.path("there/h").canonicalize().unwrap();
     let made = world.there(&["workspace", "create", "--cwd", home.to_str().unwrap()]);
     let workspace = made["result"]["workspace"]["workspace_id"]

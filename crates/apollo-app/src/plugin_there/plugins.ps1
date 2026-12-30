@@ -23,6 +23,9 @@ $bin = Join-Path $state 'plugin-bin'
 $MOST = 32
 $KEPT = 200
 $OUTPUT = 65537
+# Core puts itself there on other machines, and not every PATH has that folder.
+$env:PATH += ";$env:USERPROFILE\.local\bin"
+$core = if (Get-Command apollo-core -ErrorAction SilentlyContinue) { 'apollo-core' } else { 'apc' }
 
 function Fail($why) { [Console]::Error.WriteLine($why); exit 1 }
 function Folder($path) { [void][System.IO.Directory]::CreateDirectory($path) }
@@ -270,7 +273,7 @@ function Clean($plugins, $folders) {
     }
 }
 
-function Ask([string[]]$asks) { @($asks | & apc connect | ForEach-Object { ConvertFrom-Json $_ }) }
+function Ask([string[]]$asks) { @($asks | & $core connect | ForEach-Object { ConvertFrom-Json $_ }) }
 function Question($id, $method, $params) {
     ConvertTo-Json -Compress -Depth 20 @{ jsonrpc = '2.0'; id = $id; method = $method; params = $params }
 }
@@ -346,7 +349,7 @@ function Look($event) {
         if (-not $changed) { return }
         $write = @{ name = 'tui.hooks.agents'; ephemeral = $true; version = $heard.result.version; value = $agents }
         if (-not (Ask (Question 1 'doc.set' $write))[0].result) { continue }
-        foreach ($label in $labels) { & apc label $label[0] $label[1] | Out-Null }
+        foreach ($label in $labels) { & $core label $label[0] $label[1] | Out-Null }
         foreach ($hook in $hooks) { Tell $hook[0] $hook[1] $hook[2] $hook[3] $layout.result.value }
         return
     }
@@ -393,7 +396,7 @@ function Tell($name, $terminal, $data, $told, $layout) {
 
 function Follow {
     while ([System.IO.File]::Exists($table)) {
-        $info = New-Object System.Diagnostics.ProcessStartInfo 'apc', 'events'
+        $info = New-Object System.Diagnostics.ProcessStartInfo $core, 'events'
         $info.UseShellExecute = $false
         $info.RedirectStandardOutput = $true
         $info.StandardOutputEncoding = $utf8

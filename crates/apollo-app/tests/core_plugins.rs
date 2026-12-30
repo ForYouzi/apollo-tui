@@ -1112,8 +1112,8 @@ command = ["sh", "-c", "echo found"]
     report("working");
     wait_until("the hook runs", || heard() == ["working"]);
     wait_until("the next helper can know it", || {
-        let hooks = world.call("doc.get", json!({"name": "tui.hooks"}));
-        let agents = hooks["value"]["agents"].as_object().cloned();
+        let agents = world.call("doc.get", json!({"name": "tui.hooks.agents"}));
+        let agents = agents["value"].as_object().cloned();
         agents.is_some_and(|agents| agents.values().any(|agent| agent["status"] == "working"))
     });
     // SAFETY: the helper of this test's own core.

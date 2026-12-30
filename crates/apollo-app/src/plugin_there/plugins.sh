@@ -26,6 +26,11 @@ runs=$here/plugin-runs
 table=$here/plugin-hooks
 bin=$state/plugin-bin
 tab=$(printf '\t')
+# Core puts itself there on other machines, and not every PATH has that folder. Another program can
+# be called `apc`, so the long name is better.
+PATH=$PATH:$HOME/.local/bin
+core=apollo-core
+command -v apollo-core >/dev/null || core=apc
 # Most commands at once, and how many of each plugin stay in the log.
 MOST=32
 KEPT=200
@@ -430,18 +435,18 @@ look() {
             ask doc.get '{"name":"tui.hooks.agents"}'
             ask doc.get '{"name":"tui.lease.hooks"}'
             ask doc.get '{"name":"apollo.layout"}'
-        } | apc connect) || return
+        } | "$core" connect) || return
         found=$(printf '%s\n%s\n%s\n' "$1" "$terminals" "$answers" |
             awk -v held="$held" -v since="$since" "$JSON$LOOK") || return
         write=$(printf '%s\n' "$found" | sed -n "s/^set$tab//p")
-        if [ -n "$write" ] && ! printf '%s\n' "$write" | apc connect | grep -q '"result"'; then
+        if [ -n "$write" ] && ! printf '%s\n' "$write" | "$core" connect | grep -q '"result"'; then
             continue
         fi
         terminals=$(printf '%s\n' "$answers" | head -n 1)
         while IFS=$tab read -r what a b c d e f g; do
             case $what in
             lease) held=$a since=$b ;;
-            label) apc label "$a" "$b" >/dev/null 2>&1 ;;
+            label) "$core" label "$a" "$b" >/dev/null 2>&1 ;;
             hook) tell "$a" "$b" "$c" "$d" "$e" "$f" "$g" ;;
             esac
         done <<END
@@ -471,7 +476,7 @@ follow() {
     held='' since=0 terminals=-
     while [ -e "$table" ]; do
         {
-            apc events &
+            "$core" events &
             events=$!
             # From time to time, as nobody tells when a lease runs out.
             while kill -0 "$events" 2>/dev/null; do
@@ -485,6 +490,8 @@ follow() {
             *'"name":"tui.lease.hooks"'*) look "$event" ;;
             esac
         done
+        # The program that holds the terminal is gone, and nobody ended this.
+        kill -0 "$PPID" 2>/dev/null || exit
         sleep 1
     done
 }

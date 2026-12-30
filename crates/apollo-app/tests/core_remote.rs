@@ -4,7 +4,9 @@
 //! `here` and `there`, each with its folders.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
