@@ -721,7 +721,7 @@ fn main() -> io::Result<()> {
 
     // Started by a window or a command, in a terminal of core.
     if args.get(1).map(|s| s.as_str()) == Some(helper::COMMAND) {
-        return helper::run();
+        return helper::run(&args[2..]);
     }
 
     // Hidden client mode: connect to an existing server's client socket.

@@ -41,8 +41,12 @@ pub(super) fn launch_cwd_for_terminal(
 
 /// Nobody asked for just this folder, so when it is gone the home folder will do.
 pub(super) fn there_or_home(folder: PathBuf) -> PathBuf {
-    // On another machine core says it when the folder is gone.
-    if !place().is_here() || folder.is_dir() {
+    if !place().is_here() {
+        // Core says it when the folder is gone.
+        crate::core::home_will_do(&folder);
+        return folder;
+    }
+    if folder.is_dir() {
         return folder;
     }
     std::env::home_dir()
