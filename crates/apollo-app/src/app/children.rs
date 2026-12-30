@@ -21,6 +21,8 @@ use crate::terminal::{Facts, TerminalId, TerminalState};
 
 /// The label of a program that goes on without the one that started it. Apollo App gives it too.
 const UNTIED: &str = "apollo.untied";
+/// A command of a person's own over the tabs of one window of the app. It ends with its view.
+const POPUP_OF_APP: &str = "apollo.popup";
 /// The part of the panes that the box over them takes.
 const PEEK_SIZE: PopupSize = PopupSize::Percent(90);
 /// Whoever started whom is not followed any further.
@@ -82,6 +84,7 @@ fn children(records: &Records, state: &AppState) -> Vec<Child> {
     let mut found: Vec<Child> = records
         .iter()
         .filter(|(id, record)| record.pid.is_some() && !placed.contains(id))
+        .filter(|(_, record)| record.label(POPUP_OF_APP).is_none())
         .filter_map(|(id, _)| {
             let known = state
                 .children

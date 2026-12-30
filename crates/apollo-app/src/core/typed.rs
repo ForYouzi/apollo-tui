@@ -83,11 +83,18 @@ impl Typing {
     ) {
         let mut typed = self.lock();
         typed.received(received.unwrap_or(0));
+        // What was typed before core answered for the first time can only be for this program.
+        let first = !std::mem::replace(&mut typed.begun, true) && !self.away.load(Ordering::Acquire);
         if typed.since.is_some() || !typed.waits.is_empty() {
-            drop(typed);
-            let program = program();
-            typed = self.lock();
-            typed.settle(program, Instant::now());
+            if first {
+                typed.settle(true, Instant::now());
+            } else {
+                drop(typed);
+                let now = program();
+                typed = self.lock();
+                let before = typed.program.take().and_then(|before| before());
+                typed.settle(before.is_some() && before == now, Instant::now());
+            }
             if !typed.waits.is_empty() {
                 write(&typed.waits);
             }
@@ -129,6 +136,8 @@ struct Typed {
     since: Option<Instant>,
     away: usize,
     program: Option<Ask>,
+    /// There was a stream already.
+    begun: bool,
 }
 
 impl Typed {
@@ -154,11 +163,10 @@ impl Typed {
     }
 
     /// Drops what waits if not all of it can still go in.
-    fn settle(&mut self, now: Option<Program>, at: Instant) {
+    fn settle(&mut self, is_same: bool, at: Instant) {
         let in_time = self.since.take().is_none_or(|since| at - since <= LONGEST);
         let whole = std::mem::take(&mut self.away) <= MOST && in_time;
-        let before = self.program.take().and_then(|before| before());
-        if !whole || before.is_none() || before != now {
+        if !whole || !is_same {
             tracing::debug!("what was typed while core was away is dropped");
             self.waits.clear();
         }
@@ -180,6 +188,31 @@ mod tests {
         typing.attached(confirms.then_some(0), || panic!("asked"), |_| panic!("typed"));
         typing.is_for(|| program(7));
         typing
+    }
+
+    /// A new pane is on the screen before core answers.
+    #[test]
+    fn what_is_typed_before_the_first_stream_goes_in_when_it_opens() {
+        for lost in [false, true] {
+            let typing = Typing::default();
+            typing.add(b"ls", |_| false);
+            typing.add(b"\r", |_| false);
+            if lost {
+                // Core ended meanwhile: nobody knows what runs in this terminal now.
+                typing.lost();
+            }
+            let mut got = Vec::new();
+            typing.attached(Some(0), || program(7), |bytes| {
+                got.extend_from_slice(bytes);
+                true
+            });
+            assert_eq!(got, if lost { &b""[..] } else { b"ls\r" });
+            typing.add(b"x", |bytes| {
+                got.extend_from_slice(bytes);
+                true
+            });
+            assert!(got.ends_with(b"x"));
+        }
     }
 
     /// The connection ends at every byte of a line, and is back at every later one. Of what was
@@ -297,7 +330,7 @@ mod tests {
                 ..Typed::default()
             };
             typed.keep(b"rm x\r", now);
-            typed.settle(program(7), now + later);
+            typed.settle(true, now + later);
             assert_eq!(!typed.waits.is_empty(), whole);
         }
     }

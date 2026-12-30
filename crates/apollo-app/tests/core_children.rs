@@ -33,8 +33,10 @@ fn desk(name: &str) -> Option<(World, Window, String, String)> {
 
     let world = World::new(name)?;
     // A login shell could put another `claude` in front of the one below.
-    world.configure("onboarding = false\n[terminal]\nshell_mode = \"non_login\"\n\
-         [ui]\nsidebar_start_collapsed = false\n");
+    world.configure(
+        "onboarding = false\n[terminal]\nshell_mode = \"non_login\"\n\
+         [ui]\nsidebar_start_collapsed = false\n",
+    );
     let folder = world.root.join("h/bin");
     std::fs::create_dir_all(&folder).unwrap();
     for agent in ["claude", "codex"] {
@@ -268,6 +270,9 @@ fn an_agent_starts_from_the_list_of_the_installed_ones() {
         .find(|agent| agent["agent"] == "codex")
         .unwrap();
     assert_eq!(started["focused"], true, "{started}");
+    // As every key after the prefix, this one keeps the control mode.
+    window.types("\x1b");
+    window.wait_without("Control Mode");
     window.types("hello\r");
     window.wait_for("got: hello");
 }

@@ -217,10 +217,10 @@ pub(crate) fn works(what: &str) {
 }
 
 /// `what` failed and is tried again: one `error` when that begins, and `debug` until it
-/// [`works`] or is `over`.
+/// [`works`] or is `over`. While the connection to core is lost it is `debug`: that has a line.
 macro_rules! failing {
     ($what:expr, $($text:tt)*) => {
-        if $crate::logging::began($what) {
+        if !$crate::logging::core_is_away() && $crate::logging::began($what) {
             tracing::error!($($text)*)
         } else {
             tracing::debug!($($text)*)
@@ -241,6 +241,11 @@ macro_rules! core_failed {
     };
 }
 pub(crate) use core_failed;
+
+/// Whether this process waits for core to come back.
+pub(crate) fn core_is_away() -> bool {
+    crate::core::active().is_some_and(|core| core.is_away())
+}
 
 /// Whether only the connection to core is lost.
 pub(crate) fn is_lost(error: &(dyn std::error::Error + 'static)) -> bool {
@@ -287,6 +292,12 @@ pub(crate) fn known(error: &(dyn std::error::Error + 'static)) -> String {
             Io(error) => known(error),
             Bincode(_) => "a message is not readable".to_owned(),
             Oversized { .. } | UnexpectedEof => error.to_string(),
+        };
+    }
+    if let Some(error) = error.downcast_ref::<crate::api::client::ApiClientError>() {
+        return match error {
+            crate::api::client::ApiClientError::Io(error) => known(error),
+            _ => "an answer is not readable".to_owned(),
         };
     }
     if let Some(error) = error.downcast_ref::<serde_json::Error>() {
@@ -597,7 +608,7 @@ mod tests {
             ),
         ];
         let printing = wrong(r"\beprint(ln)?!|\bstderr\(\)");
-        let tests = wrong(r"(?m)^#\[cfg\([^\n]*\btest\b[^\n]*\]\nmod \w+ \{");
+        let tests = wrong(r"(?ms)^#\[cfg\([^\n]*\btest\b[^\n]*\]\nmod \w+ \{.*?^\}$");
         let mut found = Vec::new();
         for file in files {
             let name = file
@@ -610,8 +621,11 @@ mod tests {
                 continue;
             }
             let text = std::fs::read_to_string(&file).unwrap();
-            let end = tests.find(&text).map_or(text.len(), |tests| tests.start());
-            let text = &text[..end];
+            // Its tests can stand anywhere, and the lines keep their numbers.
+            let text = tests.replace_all(&text, |tests: &regex::Captures| {
+                "\n".repeat(tests[0].matches('\n').count())
+            });
+            let text = text.as_ref();
             if !TALKERS.iter().any(|talker| name.starts_with(talker)) && printing.is_match(text) {
                 found.push(format!("{name}: prints"));
             }

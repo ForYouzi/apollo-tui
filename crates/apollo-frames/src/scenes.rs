@@ -195,6 +195,7 @@ fn sidebar(apollo: &Path) -> Result<Stage, String> {
 /// An agent that started two others, one of them in the box over the tab.
 fn children(apollo: &Path) -> Result<Stage, String> {
     let mut stage = open(apollo, LOOK, CONFIG)?;
+    stage.command("b")?;
     let desk = desk(&mut stage)?;
     let starter = stage.cli(&["pane", "get", &desk.shop.pane])?;
     let starter = field(&starter, "result.pane.terminal_id")?;
@@ -211,23 +212,18 @@ fn children(apollo: &Path) -> Result<Stage, String> {
         stage.see(name)?;
         stage.world.apc(&["send", name, says])?;
     }
+    stage.see("Run the login tests")?;
     stage.frame("listed", "Describe the login")?;
-    stage.keys("ctrl+q")?;
-    stage.keys("f6")?;
-    stage.keys("esc")?;
+    stage.command("f6")?;
     stage.frame("by-priority", "priority")?;
-    stage.keys("ctrl+q")?;
-    stage.keys("f6")?;
-    stage.keys("esc")?;
+    stage.command("f6")?;
+    stage.gone("priority")?;
     stage.right_click_on("↳")?;
     stage.frame("menu", "Keep as a tab")?;
     stage.keys("esc")?;
     stage.keys("ctrl+q w")?;
     stage.frame("tree", "docs")?;
     stage.keys("esc")?;
-    stage.keys("ctrl+q g")?;
-    stage.frame("go-to", "from claude")?;
-    stage.keys("esc esc")?;
     stage.click_on("↳")?;
     stage.frame("peek", "Message to tests")?;
     stage.typed("also run the logout tests")?;
@@ -246,19 +242,16 @@ fn children(apollo: &Path) -> Result<Stage, String> {
     stage.frame("peek-narrow", "its screen")?;
     stage.keys("esc")?;
     stage.gone("its screen")?;
-    stage.click_on("switch")?;
-    stage.frame("switcher", "docs")?;
-    stage.keys("esc")?;
     stage.host.resize(LOOK.cols, LOOK.rows)?;
-    stage.see("docs")?;
+    stage.see("Describe the login")?;
     stage.right_click_on("↳")?;
     stage.click_on("Keep as a tab")?;
     stage.frame("kept", "#3")?;
     stage.keys("ctrl+q f9")?;
     stage.frame("kept-menu", "Send back to claude")?;
-    stage.keys("esc")?;
+    stage.keys("esc esc")?;
     stage.cli(&["pane", "close", &desk.shop.pane])?;
-    stage.gone("docs")?;
+    stage.gone("Describe the login")?;
     stage.frame("starter-closed", "tests")?;
     Ok(stage)
 }
@@ -267,12 +260,13 @@ fn children(apollo: &Path) -> Result<Stage, String> {
 fn start_agent(apollo: &Path) -> Result<Stage, String> {
     let mut stage = open(apollo, LOOK, CONFIG)?;
     let desk = desk(&mut stage)?;
+    stage.command("b")?;
     stage.cli(&["tab", "focus", &desk.shell.tab])?;
     stage.see("echo ready")?;
     stage.keys("ctrl+q f8")?;
     stage.frame("tab-menu", "Start an agent...")?;
     stage.click_on("Start an agent...")?;
-    stage.frame("list", "2 installed")?;
+    stage.frame("list", "3 installed")?;
     stage.typed("open")?;
     stage.frame("not-installed", "opencode")?;
     stage.keys("ctrl+u backspace backspace backspace backspace")?;
@@ -282,7 +276,8 @@ fn start_agent(apollo: &Path) -> Result<Stage, String> {
     stage.see("in a new workspace")?;
     stage.typed("codex")?;
     stage.keys("enter")?;
-    stage.frame("started", "#3")?;
+    stage.keys("esc")?;
+    stage.frame("started", "codex is ready")?;
     stage.right_click_on("claude")?;
     stage.frame("working-menu", "Interrupt")?;
     stage.keys("esc")?;
