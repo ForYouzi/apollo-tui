@@ -1349,6 +1349,9 @@ impl App {
             Method::AgentSendKeys(params) => {
                 return self.handle_agent_send_keys(request.id, params);
             }
+            Method::AgentInterrupt(target) => {
+                return self.handle_agent_interrupt(request.id, target)
+            }
             Method::AgentDetach(target) => return self.handle_agent_detach(request.id, target),
             Method::AgentReattach(params) => return self.handle_agent_reattach(request.id, params),
             Method::AgentStop(target) => return self.handle_agent_stop(request.id, target),

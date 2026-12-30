@@ -40,6 +40,7 @@ const METHODS: [&str; 40] = [
     "terminal.attach",
     "terminal.clear",
     "terminal.get",
+    "terminal.interrupt",
     "terminal.keep",
     "terminal.kill",
     "terminal.label",

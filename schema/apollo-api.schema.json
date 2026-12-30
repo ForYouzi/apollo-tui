@@ -5710,6 +5710,22 @@
         {
           "properties": {
             "method": {
+              "const": "agent.interrupt",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "agent.detach",
               "type": "string"
             },

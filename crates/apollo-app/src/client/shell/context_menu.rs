@@ -200,18 +200,8 @@ impl ClientShellState {
             return;
         };
         let worktree = workspace.worktree.as_ref();
-        let has_worktree_children = worktree.is_some_and(|worktree| {
-            !worktree.is_linked_worktree
-                && snapshot.workspaces.iter().any(|candidate| {
-                    candidate.worktree.as_ref().is_some_and(|candidate| {
-                        candidate.key == worktree.key && candidate.is_linked_worktree
-                    })
-                })
-        });
+        let group = self.worktree_group(snapshot, workspace);
         let close_group = super::sidebar::workspace_close_is_group(snapshot, workspace);
-        let collapsed = worktree.is_some_and(|worktree| {
-            self.group_is_collapsed(&self.active_endpoint_id, &worktree.key)
-        });
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
                 pin_target: self
@@ -223,9 +213,9 @@ impl ClientShellState {
                 workspace_id,
                 is_git: worktree.is_some() || workspace.branch.is_some(),
                 is_linked_worktree: worktree.is_some_and(|worktree| worktree.is_linked_worktree),
-                has_worktree_children,
+                has_worktree_children: group.is_some(),
                 close_group,
-                collapsed,
+                collapsed: group.is_some_and(|(_, collapsed)| collapsed),
             },
             x,
             y,
@@ -411,7 +401,7 @@ impl ClientShellState {
             ClientContextMenuTarget::Machine(id) => {
                 // It may have been removed in another window.
                 if self.saved_machines().any(|saved| saved == &id) {
-                    self.open_machine_rename(Some(id));
+                    self.ask_machine(super::machine_box::Ask::Rename, Some(id));
                 }
                 outcome.repaint = true;
             }
@@ -654,23 +644,8 @@ impl ClientShellState {
         terminal_id: String,
         outcome: &mut ClientShellInput,
     ) {
-        let workspace_id = self
-            .tree
-            .pin
-            .as_ref()
-            .filter(|pin| pin.endpoint_id == self.active_endpoint_id)
-            .map(|pin| pin.workspace_id.clone());
-        self.push_endpoint_method(
-            crate::api::schema::Method::AgentReattach(crate::api::schema::AgentReattachParams {
-                target: terminal_id,
-                workspace_id,
-                tab_id: None,
-                tab_label: None,
-                split: None,
-                focus: true,
-            }),
-            outcome,
-        );
+        let method = self.reattach_method(terminal_id);
+        self.push_endpoint_method(method, outcome);
     }
 
     pub(super) fn request_stop_detached_agent(

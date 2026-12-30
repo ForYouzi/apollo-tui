@@ -347,6 +347,7 @@ mod chrome_context;
 mod close_pane;
 mod close_tab;
 mod control_mode;
+mod command_lines;
 mod command_palette;
 mod copy;
 mod endpoint_requests;
