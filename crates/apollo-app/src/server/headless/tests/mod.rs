@@ -2938,6 +2938,34 @@ async fn client_shell_input_targets_runtime_without_server_shell_classification(
         input_rx.try_recv().expect("targeted clipboard image path"),
         Bytes::from_static(b"/tmp/client-image.png")
     );
+    // What is typed during a copy comes behind the paths. A copy that takes too long is given up.
+    for (given_up, first) in [(false, "/there/plan.txt"), (true, "echo ")] {
+        let target = crate::protocol::ClientClipboardImageTarget::Pane(pane_id.clone());
+        let id = server.expect_files(11, target);
+        for text in ["echo ", "done"] {
+            server.handle_server_event(ServerEvent::ClientShellPaneInput {
+                client_id: 11,
+                pane_id: pane_id.clone(),
+                events: vec![crate::protocol::ClientPaneInputEvent::TextCommit(
+                    text.into(),
+                )],
+            });
+        }
+        assert!(input_rx.try_recv().is_err(), "it waits");
+        if given_up {
+            server.handle_server_event(ServerEvent::ClientFilesLate { id });
+        }
+        let copied = crate::server::client_transport::FilesCopied {
+            text: "/there/plan.txt".into(),
+            names: vec!["plan.txt".into()],
+            failed: Vec::new(),
+        };
+        server.handle_server_event(ServerEvent::ClientFilesCopied { id, copied });
+        let typed: Vec<_> = std::iter::from_fn(|| input_rx.try_recv().ok()).collect();
+        assert_eq!(typed[0], first.as_bytes());
+        assert_eq!(typed.last().unwrap(), &Bytes::from_static(b"done"));
+        assert_eq!(typed.len(), if given_up { 2 } else { 3 });
+    }
     assert!(!server.paste_behind_files(
         11,
         &crate::protocol::ClientClipboardImageTarget::DirectTerminal,

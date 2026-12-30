@@ -121,8 +121,7 @@ impl HeadlessServer {
         let Some(terminal) = self.clipboard_image_terminal(client_id, &target) else {
             return false;
         };
-        self.last_copy += 1;
-        let id = self.last_copy;
+        let id = self.expect_files(client_id, target);
         let events = self.server_event_tx.clone();
         let core = crate::core::active().map(std::sync::Arc::as_ref);
         let started = crate::thread_spawn::spawn_named("apollo-file-copy", move || {
@@ -131,16 +130,26 @@ impl HeadlessServer {
         });
         if let Err(err) = started {
             error!("a file was not copied to a pane: {}", known(&err));
-            self.tell_files(client_id, Vec::new(), vec![err.to_string()]);
-            return false;
+            let failed = vec![err.to_string()];
+            let copied = FilesCopied {
+                failed,
+                ..FilesCopied::default()
+            };
+            self.finish_files(id, copied);
         }
+        false
+    }
+
+    /// From here on what a person types there waits.
+    pub(super) fn expect_files(&mut self, client_id: u64, target: Target) -> u64 {
+        self.last_copy += 1;
         self.copies.push(Copy {
-            id,
+            id: self.last_copy,
             client_id,
             target,
             held: Vec::new(),
         });
-        false
+        self.last_copy
     }
 
     pub(super) fn finish_files(&mut self, id: u64, copied: FilesCopied) -> bool {
