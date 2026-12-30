@@ -483,7 +483,7 @@ esac
     for (let i = 1; i < order.length; ++i) expect(steps.indexOf(order[i])).toBeGreaterThan(steps.indexOf(order[i-1]));
   });
 
-  test.skipIf(process.platform === "win32")("only the program, LICENSE and NOTICE are zipped", () => {
+  test.skipIf(process.platform === "win32")("only the program and the license files are zipped", () => {
     withDir((dir) => {
       const targets: Record<string, string> = {
         "linux-x86_64": "x86_64-unknown-linux-gnu", "macos-aarch64": "aarch64-apple-darwin",
@@ -494,13 +494,13 @@ esac
         mkdirSync(out, { recursive: true });
         for (const bin of ["apollo", "extra"]) writeFileSync(join(out, bin), `${target}\n`, { mode: 0o755 });
       }
-      for (const text of ["LICENSE", "NOTICE"]) writeFileSync(join(dir, text), text);
+      for (const text of ["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES"]) writeFileSync(join(dir, text), text);
       const pack = (PLATFORM: string, TARGET: string, EXT = "") => run(step("build", "package").run, dir, { VERSION: "0.1.2", PLATFORM, TARGET, EXT }, dir);
       for (const name of ["linux-x86_64", "macos-aarch64"]) {
         const result = pack(name, targets[name]);
         expect(result.status, result.stderr).toBe(0);
         const zip = join(dir, `apollo-0.1.2-${name}.zip`);
-        expect(spawnSync("unzip", ["-Z1", zip], { encoding: "utf8" }).stdout.trim().split("\n")).toEqual(["apollo", "LICENSE", "NOTICE"]);
+        expect(spawnSync("unzip", ["-Z1", zip], { encoding: "utf8" }).stdout.trim().split("\n")).toEqual(["apollo", "LICENSE", "NOTICE", "THIRD-PARTY-NOTICES"]);
         expect(spawnSync("unzip", ["-p", zip, "apollo"], { encoding: "utf8" }).stdout).toBe(`${targets[name]}\n`);
       }
       expect(pack("", "").status).not.toBe(0);
@@ -509,7 +509,7 @@ esac
       const windows = pack("windows-x86_64", targets["windows-x86_64"], ".exe");
       expect(windows.status, windows.stderr).toBe(0);
       const args = readFileSync(join(dir, "args"), "utf8").trim().split("\n");
-      expect([args[0], args[1], args[2].split("/").pop(), ...args.slice(3)]).toEqual(["a", "-tzip", "apollo-0.1.2-windows-x86_64.zip", "apollo.exe", "LICENSE", "NOTICE"]);
+      expect([args[0], args[1], args[2].split("/").pop(), ...args.slice(3)]).toEqual(["a", "-tzip", "apollo-0.1.2-windows-x86_64.zip", "apollo.exe", "LICENSE", "NOTICE", "THIRD-PARTY-NOTICES"]);
     });
     const upload = jobs.build.steps.find((s: any) => s.uses?.startsWith("actions/upload-artifact@"));
     expect(upload.with).toEqual({
@@ -554,6 +554,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
   };
   const release = (platform: string): Member[] => [
     [program(platform), 0o100755, platform, record], ["LICENSE", 0o100644, "text", ""], ["NOTICE", 0o100644, "text", ""],
+    ["THIRD-PARTY-NOTICES", 0o100644, "text", ""],
   ];
 
   test.skipIf(process.platform === "win32")("both download paths validate every member, architecture and framed identity without executing it", () => {
@@ -587,11 +588,11 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
           Object.assign(copy[0], fields);
           reject(copy, why);
         };
-        for (const i of [0, 1, 2]) {
+        for (const i of good.keys()) {
           reject(good.filter((_, other) => other !== i), `missing ${good[i][0]}`);
           reject([...good, good[i]], `duplicate ${good[i][0]}`);
         }
-        reject([good[0], ["LICENSE", 0o120777, "text", ""], good[2]], "a link as text");
+        reject([good[0], ["LICENSE", 0o120777, "text", ""], ...good.slice(2)], "a link as text");
         changed({0: `sub/${program(platform)}`}, "nested");
         if (platform.startsWith("windows-")) {
           changed({0: "apollo"}, "no .exe");

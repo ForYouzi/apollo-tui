@@ -29,7 +29,7 @@ function Get-LatestVersion {
 # What a release has beside apollo.exe. Before 1.0.0 it had a server of its own.
 function Get-OtherFiles([string]$Of) {
     if ($Of.StartsWith('0.')) { return @('apollo-server.exe') }
-    return @('LICENSE', 'NOTICE')
+    return @('LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES')
 }
 # Runs a program with --version; it must answer with one line.
 function Get-Identity([string]$Program) {

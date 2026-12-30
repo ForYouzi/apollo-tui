@@ -74,6 +74,7 @@ Wait for successful required checks on the exact reviewed head. Missing, pending
 - What is known about agents is in the crate `apollo-agents`: the list, how to find them, the rules for their screens, their hooks, and how they come back. It reads no file and calls nobody. `src/integration` writes the hooks on this computer, `src/detect` gives it processes and screens. Hooks need only `apc`, no program of Apollo. See [Agents](https://github.com/ForYouzi/apollo-core/wiki/Agents).
 - The conversation of an agent and how it starts again are only on the labels of its terminal, and core decides who keeps a conversation. The document `tui.agent.<terminal>` has only what Apollo TUI alone needs: the kind and process of the agent, how often it began another conversation, its own title, its hook and its launch.
 - Preserve vendor history, licenses and notices. Record each libghostty-vt patch, reason, base, verification and removal condition in `vendor/libghostty-vt.patches.md`. Verify retained patches still reverse-apply after a vendor update.
+- `THIRD-PARTY-NOTICES` has the license text of everything built into `apollo`. After a change of `Cargo.lock`, run `just notices` and commit the file. CI fails when it is not current. For Ghostty, Zig, Rust and cargo-zigbuild, see `packaging/notices/README.md`.
 
 ## Repository and crate layout
 
@@ -106,7 +107,7 @@ Release only a reviewed commit on `origin/master` with all required checks succe
 cargo nextest run --locked -E 'test(all_bundled_manifests_parse_and_validate)'
 ```
 
-Verify tag, version and embedded identity of the binary. Each archive contains exactly `apollo` for its platform (`apollo.exe` on Windows), `LICENSE` and `NOTICE`, and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
+Verify tag, version and embedded identity of the binary. Each archive contains exactly `apollo` for its platform (`apollo.exe` on Windows), `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
 
 ## Cleanup
 

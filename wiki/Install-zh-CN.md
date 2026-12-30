@@ -103,7 +103,7 @@ Expand-Archive .\apollo-1.0.0-windows-x86_64.zip -DestinationPath apollo-1.0.0
 .\apollo-1.0.0\apollo.exe --version
 ```
 
-zip 包含 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE` 和 `NOTICE`。应看到 `apollo 1.0.0 (<commit>)`。把校验过的目录加入 `PATH`。Apollo 不会自我更新。`apollo update` 只打印一行安装命令，不会执行。在 Intel Mac 上，0.5.8 也会打印这行命令，安装脚本随后会说明没有更新的版本。旧命令 `apollo channel set stable` 和 `apollo channel set preview` 也只打印这行命令，不修改配置，也不停止任何程序。保留旧目录以便回滚。
+zip 包含 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE`、`NOTICE` 和 `THIRD-PARTY-NOTICES`（程序内含的所有第三方代码的许可证）。应看到 `apollo 1.0.0 (<commit>)`。把校验过的目录加入 `PATH`。Apollo 不会自我更新。`apollo update` 只打印一行安装命令，不会执行。在 Intel Mac 上，0.5.8 也会打印这行命令，安装脚本随后会说明没有更新的版本。旧命令 `apollo channel set stable` 和 `apollo channel set preview` 也只打印这行命令，不修改配置，也不停止任何程序。保留旧目录以便回滚。
 
 ## 启动独立会话
 
