@@ -1684,7 +1684,7 @@ impl GhosttyPaneTerminal {
         }
 
         let mut render_state = crate::ghostty::RenderState::new().map_err(failed)?;
-        render_state.update(&mut terminal).map_err(failed)?;
+        render_state.update(&terminal).map_err(failed)?;
         let cursor = render_state.cursor().map_err(failed)?;
         core.decscusr_tracker = DecscusrTracker::default();
         if cursor.blinking || cursor.visual_style != crate::ghostty::CursorVisualStyle::Block {

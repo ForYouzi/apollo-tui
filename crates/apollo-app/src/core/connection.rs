@@ -20,7 +20,6 @@ const DATA: u8 = 0;
 const CREDIT: u8 = 1;
 const CLOSE: u8 = 2;
 const RESIZE: u8 = 3;
-const FOCUS: u8 = 4;
 const FACTS: u8 = 5;
 const AUTOMATIC_INPUT: u8 = 6;
 const SIZE_CONTROL: u8 = 7;
@@ -144,7 +143,6 @@ pub(crate) struct Core {
     line: Mutex<Line>,
     shared: Mutex<Shared>,
     next_id: AtomicU64,
-    hello: Value,
 }
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -154,7 +152,7 @@ fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Starts `command` and greets core.
-fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), CoreError> {
+fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>), CoreError> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -189,7 +187,7 @@ fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), 
     if !reply["error"].is_null() {
         return Err(CoreError::from_reply(&reply["error"]));
     }
-    let hello = reply["result"].clone();
+    let hello = &reply["result"];
     if hello["generation"] != json!(GENERATION) {
         return Err(CoreError::new(
             "needs_update",
@@ -204,18 +202,17 @@ fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), 
             tracing::warn!(line, "apollo-core connect");
         }
     });
-    Ok((Line { child, writer }, reader, hello))
+    Ok((Line { child, writer }, reader))
 }
 
 impl Core {
     pub(super) fn connect(mut command: Command) -> Result<Arc<Self>, CoreError> {
-        let (line, reader, hello) = dial(&mut command)?;
+        let (line, reader) = dial(&mut command)?;
         let core = Arc::new(Self {
             command: Mutex::new(command),
             line: Mutex::new(line),
             shared: Mutex::default(),
             next_id: AtomicU64::new(1),
-            hello,
         });
         core.read_from(reader)?;
         Ok(core)
@@ -238,37 +235,9 @@ impl Core {
         .map_err(|error| CoreError::new("unavailable", error.to_string()))
     }
 
-    /// What core said about itself.
-    pub(crate) fn hello(&self) -> &Value {
-        &self.hello
-    }
-
-    pub(crate) fn is_lost(&self) -> bool {
-        lock(&self.shared).lost
-    }
-
     /// Calls a method and waits for its answer.
     pub(crate) fn call(&self, method: &str, params: Value) -> Reply {
         self.call_for(method, params, CALL_TIMEOUT)
-    }
-
-    /// Calls a method and gives what waits for its answer.
-    pub(crate) fn call_soon(&self, method: &'static str, params: Value) -> impl FnOnce() -> Reply + '_ {
-        let sent = self.send_call(method, params, None);
-        move || {
-            let (id, answer) = sent?;
-            self.wait(method, id, &answer, CALL_TIMEOUT)
-        }
-    }
-
-    fn wait(&self, method: &str, id: u64, answer: &Receiver<Reply>, timeout: Duration) -> Reply {
-        answer.recv_timeout(timeout).unwrap_or_else(|_| {
-            lock(&self.shared).waiting.remove(&id);
-            Err(CoreError::new(
-                "timeout",
-                format!("apollo-core did not answer {method}"),
-            ))
-        })
     }
 
     /// Calls a method whose answer nobody needs.
@@ -281,7 +250,13 @@ impl Core {
     /// The same as `call` for one that takes its time.
     pub(crate) fn call_for(&self, method: &str, params: Value, timeout: Duration) -> Reply {
         let (id, answer) = self.send_call(method, params, None)?;
-        self.wait(method, id, &answer, timeout)
+        answer.recv_timeout(timeout).unwrap_or_else(|_| {
+            lock(&self.shared).waiting.remove(&id);
+            Err(CoreError::new(
+                "timeout",
+                format!("apollo-core did not answer {method}"),
+            ))
+        })
     }
 
     /// Calls a method whose answer opens a stream, and gives that to `viewer`.
@@ -468,7 +443,7 @@ fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
         std::thread::sleep(*pause);
         let Some(core) = core.upgrade() else { return };
         let dialed = dial(&mut lock(&core.command));
-        let (line, reader, _) = match dialed {
+        let (line, reader) = match dialed {
             Ok(dialed) => dialed,
             Err(error) => {
                 tracing::warn!(%error, "apollo-core is not back yet");
@@ -595,10 +570,6 @@ impl Stream {
         let [c0, c1] = cols.to_le_bytes();
         let [r0, r1] = rows.to_le_bytes();
         let _ = self.write( RESIZE, &[c0, c1, r0, r1]);
-    }
-
-    pub(crate) fn focus(&self, focused: bool) {
-        let _ = self.write( FOCUS, &[u8::from(focused)]);
     }
 
     /// Changed colors, cell size and the like: `Display` of core's schema.

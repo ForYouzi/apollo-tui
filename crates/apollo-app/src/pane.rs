@@ -2239,12 +2239,14 @@ fn is_temporary(agent_detection: AgentDetection) -> bool {
     agent_detection != AgentDetection::Enabled || crate::engine::is_private()
 }
 
+type OnRead = Box<dyn FnMut(&[u8]) -> PtyReadResult + Send>;
+
 /// Shows what core sends about a pane's terminal.
 struct PaneViewer {
     pane_id: PaneId,
     id: crate::terminal::TerminalId,
     temporary: bool,
-    on_read: Box<dyn FnMut(&[u8]) -> PtyReadResult + Send>,
+    on_read: OnRead,
     terminal: Arc<PaneTerminal>,
     content_seq: Arc<AtomicU64>,
     content_write_lock: Arc<Mutex<()>>,
