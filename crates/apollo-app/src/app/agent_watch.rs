@@ -193,7 +193,6 @@ impl App {
         }
         if holds {
             self.look_at_processes(&core);
-            self.forget_ended_conversations();
         }
     }
 
@@ -341,11 +340,7 @@ impl App {
             Sight::Gone => look.next_for_new(now),
             _ => now + KNOWN_AGAIN,
         });
-        let runs = match sight {
-            Sight::InFront(agent, owner) => Some((agent, owner)),
-            Sight::Gone => None,
-            _ => known,
-        };
+        let runs = sight != Sight::Gone;
         match sight {
             Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
                 let same = known
@@ -362,13 +357,22 @@ impl App {
             }
             _ => {}
         }
-        if let (Some(runs), Some(core), Some(on)) = (runs, self.core(), &self.on_core) {
-            if let Some(record) = on.agents.record(id.as_str()) {
-                let (ways, returns) = (&on.watch.ways_back, on.watch.returns);
-                ways.write(&core, id.as_str(), runs, &record.labels, returns);
-            }
+        if runs {
+            self.write_way_back(id);
         }
         self.aim_screen(id);
+    }
+
+    /// Says on the terminal how its agent starts again, if that is the task of this process.
+    pub(super) fn write_way_back(&self, id: &TerminalId) {
+        let (Some(core), Some(on)) = (self.core(), &self.on_core) else {
+            return;
+        };
+        let known = on.agents.owner(id.as_str()).zip(on.agents.record(id.as_str()));
+        if let Some((runs, record)) = known.filter(|_| on.watch.holds) {
+            let (ways, returns) = (&on.watch.ways_back, on.watch.returns);
+            ways.write(&core, id.as_str(), runs, &record.labels, returns);
+        }
     }
 
     /// Notes which agent runs.

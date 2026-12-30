@@ -8,11 +8,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use apollo_agents::processes::Owner;
+use apollo_agents::resume::Conversation;
 use apollo_agents::{resume, Agent, Os};
 use serde_json::{json, Value};
 
 use crate::core::{Core, CoreError};
 use crate::place::place;
+use crate::shared::conversation;
 
 /// What is written on each terminal, or is being written: the agent, and whether it comes back.
 #[derive(Clone, Default)]
@@ -51,10 +53,14 @@ impl WaysBack {
                 }
             };
             let is_wanted = all.all().get(&id) == Some(&wanted);
-            if !is_wanted || labels.get(resume::RESUME_LABEL) == Some(&label) {
+            if !is_wanted
+                || label
+                    .iter()
+                    .all(|(name, text)| labels.get(*name) == Some(text))
+            {
                 return;
             }
-            let params = json!({"terminal": id, "labels": {resume::RESUME_LABEL: label}});
+            let params = json!({"terminal": id, "labels": label});
             if core.call("terminal.label", params).is_err() {
                 all.forget(&id, wanted);
             }
@@ -76,23 +82,36 @@ impl WaysBack {
     }
 }
 
-/// The text of the label. `None`: something isn't known yet.
+/// The labels to write. `None`: something isn't known yet.
 fn label(
     core: &Core,
     terminal: &str,
     (agent, owner): (Agent, Owner),
     labels: &BTreeMap<String, String>,
     returns: bool,
-) -> Result<Option<String>, CoreError> {
+) -> Result<Option<BTreeMap<&'static str, String>>, CoreError> {
     let answer = core.call("terminal.processes", json!({"terminal": terminal}))?;
-    let Some((owner, argv)) = process_of(&answer, agent, owner) else {
+    let known = owner;
+    let Some((owner, argv)) = process_of(&answer, agent, known) else {
         return Ok(None);
     };
+    let gave = |pid| conversation::given(labels, pid).is_some();
+    if returns && (gave(owner.pid) || gave(known.pid)) {
+        // It said itself how.
+        return Ok(Some(BTreeMap::new()));
+    }
+    let lives = |pid| listed(&answer).iter().any(|(owner, _)| owner.pid == pid);
+    let goes_on = conversation::told(labels)
+        .filter(|(told, before)| !lives(*before) && opens(&argv, agent, told));
+    let folder = folder_of(agent, owner.pid, &argv, labels).or_else(|| {
+        let (_, before) = goes_on.as_ref()?;
+        resume::told_folder(labels, *before).map(str::to_owned)
+    });
     let start = if returns {
-        let Some(folder) = folder_of(agent, owner.pid, &argv, labels) else {
+        let Some(folder) = &folder else {
             return Ok(None);
         };
-        resume::start_again(agent, Os::read(&place().facts().os), &argv, &folder)
+        resume::start_again(agent, Os::read(&place().facts().os), &argv, folder)
     } else {
         None
     };
@@ -103,15 +122,28 @@ fn label(
             crate::logging::terminal(terminal)
         );
     }
-    Ok(Some(label))
+    let mut changed = BTreeMap::from([(resume::RESUME_LABEL, label)]);
+    if goes_on.is_some() {
+        // Core started it again. Its hook says the same, but it can be lost once more before that.
+        changed.insert(resume::PID_LABEL, owner.pid.to_string());
+        changed.insert(resume::FOLDER_LABEL, folder.unwrap_or_default());
+    }
+    Ok(Some(changed))
 }
 
-/// The process that is the agent itself, and how it was started. The one that is known can be a
-/// launcher such as `npx claude`: then it is the only other one that runs the agent.
-fn process_of(answer: &Value, agent: Agent, known: Owner) -> Option<(Owner, Vec<String>)> {
-    let processes: Vec<(Owner, Vec<String>)> = answer["processes"]
-        .as_array()?
-        .iter()
+/// Whether the command line of an agent names this conversation.
+fn opens(argv: &[String], agent: Agent, conversation: &Conversation) -> bool {
+    let names = |word: &String| {
+        let start = word.strip_suffix(conversation.id());
+        start.is_some_and(|start| start.is_empty() || start.ends_with('='))
+    };
+    conversation.agent() == agent && argv.iter().skip(1).any(names)
+}
+
+/// The processes that `terminal.processes` answered, and how each one was started.
+pub(super) fn listed(answer: &Value) -> Vec<(Owner, Vec<String>)> {
+    let processes = answer["processes"].as_array().into_iter().flatten();
+    processes
         .filter_map(|process| {
             let argv = serde_json::from_value(process["argv"].clone()).ok()?;
             let number = |name: &str| process[name].as_u64();
@@ -122,7 +154,17 @@ fn process_of(answer: &Value, agent: Agent, known: Owner) -> Option<(Owner, Vec<
             };
             Some((owner, argv))
         })
-        .collect();
+        .collect()
+}
+
+/// The process that is the agent itself, and how it was started. The one that is known can be a
+/// launcher such as `npx claude`: then it is the only other one that runs the agent.
+pub(super) fn process_of(
+    answer: &Value,
+    agent: Agent,
+    known: Owner,
+) -> Option<(Owner, Vec<String>)> {
+    let processes = listed(answer);
     let is_known = |owner: &Owner| (owner.pid, owner.started_ms) == (known.pid, known.started_ms);
     let first = processes.iter().find(|(owner, _)| is_known(owner))?;
     let mut others = processes
@@ -134,7 +176,7 @@ fn process_of(answer: &Value, agent: Agent, known: Owner) -> Option<(Owner, Vec<
 }
 
 /// What the variable for the folder of the agent says: its hook told it, or its process shows it.
-fn folder_of(
+pub(super) fn folder_of(
     agent: Agent,
     pid: u32,
     argv: &[String],
@@ -179,6 +221,25 @@ mod tests {
             Some(7)
         );
         assert_eq!(pid(&[(8, &["claude"])]), None);
+    }
+
+    #[test]
+    fn a_command_line_names_its_conversation() {
+        let opens = |argv: &[&str], agent, id: &str| {
+            let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
+            super::opens(&argv, agent, &Conversation::parse(id).unwrap())
+        };
+        let claude = ["claude", "--verbose", "--resume", "s1"];
+        assert!(opens(&claude, Agent::Claude, "claude/s1"));
+        assert!(opens(
+            &["copilot", "--resume=s1"],
+            Agent::GithubCopilot,
+            "copilot/s1"
+        ));
+        assert!(!opens(&claude, Agent::Claude, "claude/s2"));
+        assert!(!opens(&claude, Agent::Claude, "claude/1"));
+        assert!(!opens(&claude, Agent::Claude, "codex/s1"));
+        assert!(!opens(&["claude"], Agent::Claude, "claude/s1"));
     }
 
     #[test]

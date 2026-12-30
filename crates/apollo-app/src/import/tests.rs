@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::make::{imported, Host, Maker};
 use super::plan::{plan, NewTerminal, Plan};
-use crate::shared::conversation::{decide, Candidate};
+use crate::shared::conversation::{held, keeper, Candidate};
 use crate::shared::layout::{Layout, DOCUMENT as LAYOUT};
 use crate::shared::sync::{Clock, Emit, SetError, Store};
 
@@ -168,20 +168,21 @@ impl Process {
             if known.runs {
                 continue;
             }
-            let candidates: Vec<Candidate> = core
-                .terminals
-                .iter()
-                .map(|(id, terminal)| Candidate {
+            let own = held(&known.labels, "/work");
+            let having = core.terminals.iter().filter_map(|(id, terminal)| {
+                let held = held(&terminal.labels, "/work")?;
+                // A program that no window started is the shell of an import.
+                let counts = !terminal.runs || terminal.shown;
+                (counts && Some(&held.key) == own.as_ref().map(|own| &own.key)).then(|| Candidate {
                     terminal: id.clone(),
                     runs: terminal.runs,
-                    cwd: "/work".into(),
+                    held,
                 })
-                .collect();
-            drop(core);
-            let keeps = decide(&look, terminal, &candidates).unwrap().keeps;
-            let mut core = self.core();
-            core.resumed
-                .extend(keeps.map(|conversation| conversation.plan.argv.join(" ")));
+            });
+            let having: Vec<_> = having.collect();
+            let keeps = keeper(&having).filter(|keeper| keeper.terminal == *terminal);
+            let argv = keeps.and_then(|keeper| keeper.held.argv.clone());
+            core.resumed.extend(argv.map(|argv| argv.join(" ")));
             core.terminals.get_mut(terminal).unwrap().runs = true;
         }
     }
@@ -416,7 +417,10 @@ fn run(first: (usize, Fault), second: Option<(usize, Fault)>, resumes: bool) -> 
     }
     let detached = &core.terminals[&layout.detached[0].terminal].labels;
     assert_eq!(detached["apollo.detached"], "1");
-    let builder = layout.workspaces[0].tabs[0].panes["w1:p2"].terminal.as_deref().unwrap();
+    let builder = layout.workspaces[0].tabs[0].panes["w1:p2"]
+        .terminal
+        .as_deref()
+        .unwrap();
     let names = &core.documents["apollo.names"].0;
     assert_eq!(names["dormant"][builder]["name"], "builder");
     let left: HashSet<&str> = core

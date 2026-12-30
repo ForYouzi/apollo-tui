@@ -57,18 +57,9 @@ impl Agents {
         Some((kind, agent.owner.unwrap_or(Owner { pid: 0, started_ms: 0, group: None })))
     }
 
-    /// The conversation that the agent has open, as its label says it.
-    pub(super) fn conversation(&self, terminal: &str) -> Option<String> {
-        let (agent, _) = self.documents.get(terminal)?;
-        let session = agent.session.as_ref()?;
-        (agent.kind.as_ref() == Some(&session.agent))
-            .then(|| format!("{}/{}", session.agent, session.value))
-    }
-
     /// Whether the agent said which conversation it has open.
     pub(super) fn has_conversation(&self, terminal: &str) -> bool {
-        let known = self.documents.get(terminal);
-        known.is_some_and(|(agent, _)| agent.session.is_some())
+        self.document(terminal).session.is_some()
     }
 
     fn is_working(&self, terminal: &str) -> bool {
@@ -89,11 +80,14 @@ impl Agents {
             .unwrap_or_default()
     }
 
-    fn document(&self, terminal: &str) -> Agent {
-        self.documents
-            .get(terminal)
-            .map(|(agent, _)| agent.clone())
-            .unwrap_or_default()
+    /// What the document and the labels say.
+    pub(super) fn document(&self, terminal: &str) -> Agent {
+        let known = self.documents.get(terminal);
+        let mut agent = known.map(|(agent, _)| agent.clone()).unwrap_or_default();
+        if let Some(record) = self.record(terminal) {
+            agent.hear_labels(&record.labels, record.pid);
+        }
+        agent
     }
 }
 
@@ -139,6 +133,7 @@ impl App {
     /// Core started again or this process missed something.
     pub(super) fn hear_terminals(&mut self, terminals: &Value) {
         self.load_agents(terminals);
+        self.follow_all_conversations();
     }
 
     /// Reads a document about an agent, and says which terminal it is about.
@@ -597,12 +592,9 @@ impl App {
                 return;
             };
             let nothing = Record::default();
-            let (before, version) = on
-                .agents
-                .documents
-                .get(id.as_str())
-                .cloned()
-                .unwrap_or_default();
+            let before = on.agents.document(id.as_str());
+            let known = on.agents.documents.get(id.as_str());
+            let version = known.map_or(0, |(_, version)| *version);
             let mut terminal = terminal.clone();
             // Core looks who is in front only now and then. What it says hides an agent, but
             // only a look at the processes ends the one that the document has.
@@ -627,10 +619,14 @@ impl App {
                 None => terminal.agent_document(&before),
             };
             next.owner = owner.or(next.owner);
+            // The label can still be on its way here.
+            let same = before.about.clone().filter(|_| next.owner == before.owner);
+            next.about = next.open().or(same);
+            let program = record.pid;
             let mut metadata = terminal.metadata_document(&metadata_before);
             let mut written = Ok(());
             if before.differs(&next) {
-                written = self.write_agent(id, next, version);
+                written = self.write_agent(id, next.clone(), version);
             }
             if written.is_ok() && metadata != quiet {
                 if let Some(source) = source {
@@ -653,6 +649,7 @@ impl App {
             if let Some(report) = report {
                 self.report_hook(id, report);
             }
+            self.label_conversation(id, &before, &next, program);
             self.follow_agent(id);
             return;
         }
@@ -660,34 +657,6 @@ impl App {
             "{} was not saved as an agent: others changed it all the time",
             crate::logging::terminal(id.as_str())
         );
-    }
-
-    /// The terminals of these agents lived on, so nobody has to bring them back.
-    pub(super) fn forget_ended_conversations(&mut self) {
-        let Some(on) = &self.on_core else { return };
-        let now = SystemClock.now_ms();
-        let over: Vec<_> = on
-            .agents
-            .documents
-            .iter()
-            .filter(|(terminal, (agent, _))| {
-                let record = on.agents.record(terminal);
-                record.is_some_and(|record| record.pid.is_some())
-                    && agent.ended.as_ref().is_some_and(|ended| ended.is_over(now))
-            })
-            .map(|(terminal, (agent, version))| {
-                let mut agent = agent.clone();
-                if let Some(ended) = &mut agent.ended {
-                    (ended.session, ended.resume, ended.owner) = (None, None, None);
-                }
-                (TerminalId::of_core(terminal), agent, *version)
-            })
-            .collect();
-        for (id, agent, version) in over {
-            if self.write_agent(&id, agent, version).is_err() {
-                self.read_agent(&agents::document(id.as_str()));
-            }
-        }
     }
 
     /// Tells core how an agent is, as its hook said it.

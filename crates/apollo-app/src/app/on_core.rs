@@ -377,9 +377,6 @@ pub(crate) fn ask_ahead(core: &Arc<Core>) {
     ]);
     core.open_ahead("events.subscribe", about_documents());
     core.open_ahead("events.subscribe", about_terminals());
-    if crate::engine::role() != Some(Role::Command) {
-        core.open_ahead("events.subscribe", super::recovery::about_conversations());
-    }
 }
 
 impl App {

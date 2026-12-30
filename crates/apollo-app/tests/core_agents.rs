@@ -118,6 +118,12 @@ fn refused(world: &World, args: &[&str]) -> String {
     answer["error"]["code"].as_str().unwrap().to_owned()
 }
 
+/// The conversation on the label of a terminal.
+fn conversation(world: &World, terminal: &str) -> Value {
+    let mut record = world.call("terminal.get", json!({"terminal": terminal}));
+    record["labels"]["apollo.conversation"].take()
+}
+
 fn document(world: &World, terminal: &str) -> Value {
     world.call("doc.get", json!({"name": format!("tui.agent.{terminal}")}))["value"].take()
 }
@@ -296,7 +302,10 @@ done
     );
     std::fs::write(&body, text).unwrap();
     // A shell is no agent for its hook.
-    let start = format!("#!/bin/bash\nexec -a {name} bash '{}' \"$@\"\n", body.display());
+    let start = format!(
+        "#!/bin/bash\nexec -a {name} bash '{}' \"$@\"\n",
+        body.display()
+    );
     program(world, name, &start);
 }
 
@@ -316,7 +325,9 @@ fn a_hook_that_only_talks_to_core_is_heard_with_no_window_open() {
             });
         }
         let known = document(&world, &terminal);
-        assert_eq!(known["session"]["source"], format!("apollo:{name}"));
+        assert_eq!(conversation(&world, &terminal), format!("{name}/two"));
+        assert_eq!(known["about"], format!("{name}/two"));
+        assert!(known["session"].is_null(), "only the label has it: {known}");
         assert_eq!(known["incarnation"], 2);
         if name == "kimi" {
             for state in ["working", "blocked", "working"] {
@@ -351,11 +362,23 @@ fn a_terminal_says_how_its_agent_starts_again() {
     run(&world, &first, "claude --model opus --permission-mode plan");
     // Its hook tells the folder of its settings: not every process shows it.
     types(&world, &first, "session one");
-    wait_until("its way back is known", || !way_back(&world, &terminal).is_null());
+    wait_until("its way back is known", || {
+        !way_back(&world, &terminal).is_null()
+    });
     let label = way_back(&world, &terminal);
-    let argv = ["claude", "--model", "opus", "--permission-mode", "plan", "--resume"];
+    let argv = [
+        "claude",
+        "--model",
+        "opus",
+        "--permission-mode",
+        "plan",
+        "--resume",
+    ];
     let argv = [&argv[..], &["{conversation}"]].concat();
-    assert_eq!((&label["agent"], &label["argv"]), (&json!("claude"), &json!(argv)));
+    assert_eq!(
+        (&label["agent"], &label["argv"]),
+        (&json!("claude"), &json!(argv))
+    );
     assert_eq!(label["pid"], document(&world, &terminal)["owner"]["pid"]);
     // A later one says it again, for itself.
     types(&world, &first, "quit");
@@ -550,7 +573,7 @@ fn an_agent_in_the_background_goes_on_and_comes_back() {
         "agent", "reattach", "worker", "--tab", tab, "--split", "right",
     ]);
     assert_eq!(agent(&world, "worker")["terminal_id"], terminal.as_str());
-    assert_eq!(document(&world, &terminal)["session"]["value"], "p1");
+    assert_eq!(conversation(&world, &terminal), "pi/p1");
     world.json(&["agent", "detach", "worker"]);
     world.json(&["agent", "stop", "worker"]);
     assert!(detached().is_null());
@@ -686,7 +709,7 @@ fn a_name_goes_with_its_pane_and_through_new_conversations() {
         .enumerate()
     {
         send(&world, &first, &session(id, start), seq as u64 + 1);
-        assert_eq!(document(&world, &terminal)["session"]["value"], *id);
+        assert_eq!(conversation(&world, &terminal), format!("codex/{id}"));
         assert_eq!(agent(&world, "reviewer")["terminal_id"], terminal.as_str());
     }
     let tab = world.result(&["pane", "get", &second])["pane"]["tab_id"].take();
@@ -906,7 +929,7 @@ fn an_agent_stays_as_it_is_when_its_window_closes_and_another_opens() {
     let same = || {
         assert_eq!(status(&world, "worker"), "working");
         let now = document(&world, &terminal);
-        for field in ["kind", "incarnation", "session", "owner"] {
+        for field in ["kind", "incarnation", "about", "owner"] {
             assert_eq!(now[field], before[field], "{field} of {now}");
         }
     };
