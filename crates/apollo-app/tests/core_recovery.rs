@@ -147,6 +147,38 @@ fn an_agent_goes_on_with_its_conversation_once() {
 }
 
 #[test]
+fn a_pane_that_gave_its_conversation_up_gets_a_shell_whatever_core_still_knows() {
+    let Some(world) = Desk::new("lost") else {
+        return;
+    };
+    let old = world.workspace("one");
+    let new = world.split(&old, "two");
+    world.conversation(&old, "same", 1000);
+    world.conversation(&new, "same", 2000);
+    // Whoever took the conversation out of the older one's document died before core heard of it.
+    let loser = world.terminal(&old);
+    let name = format!("tui.agent.{loser}");
+    let mut document = world.call("doc.get", json!({"name": name}))["value"].clone();
+    document["session"] = Value::Null;
+    world.put(&name, document);
+    let resume = json!({"terminal": loser, "argv": ["claude", "--resume", "same"]});
+    world.call("terminal.resume", resume);
+    world.crash();
+
+    let _window = world.window();
+    world.all_run(2);
+    world.until("the agent runs", || !world.starts().is_empty());
+    std::thread::sleep(Duration::from_secs(1));
+    let folder = physical(&world.folder("two"));
+    assert_eq!(
+        world.starts(),
+        [format!("--resume same in {}", folder.display())]
+    );
+    let shell = world.record(&loser)["argv"].clone();
+    assert_eq!(shell, json!(["/bin/sh", "-l"]));
+}
+
+#[test]
 fn the_shell_of_the_config_runs_the_agent_and_stays() {
     let Some(world) = Desk::new("shell") else {
         return;
