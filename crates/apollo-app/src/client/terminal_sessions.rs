@@ -77,6 +77,7 @@ fn connect_terminal_session_stream(
     log_message: &'static str,
 ) -> io::Result<LocalStream> {
     init_logging();
+    super::startup::start_engine()?;
 
     let socket_path = client_socket_path();
     crate::logging::startup("client");

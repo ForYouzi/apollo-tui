@@ -283,13 +283,12 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000));
     let retryable_timeout = timeout > crate::app::AGENT_START_SETTLE_DELAY
         && timeout <= crate::app::MAX_AGENT_START_TIMEOUT;
+    let retry_deadline = Instant::now() + PANE_SHELL_READINESS_RETRY_TIMEOUT;
     let pinned_terminal_id = pane_terminal_id(&pane_id)?;
-    let mut retry_deadline = None;
     let mut previous_busy_response = None;
     let mut response = loop {
         if let Some(previous_busy_response) = previous_busy_response.as_ref() {
-            let retry_expired = retry_deadline.is_some_and(|deadline| Instant::now() >= deadline);
-            if retry_expired
+            if Instant::now() >= retry_deadline
                 || pane_terminal_id(&pane_id)? != pinned_terminal_id
                 || !pane_shell_is_initializing(&pane_id)?
             {
@@ -319,10 +318,8 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
             return super::print_response(&response);
         }
 
-        let deadline = *retry_deadline
-            .get_or_insert_with(|| Instant::now() + PANE_SHELL_READINESS_RETRY_TIMEOUT);
         previous_busy_response = Some(response);
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = retry_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             if let Some(previous_busy_response) = previous_busy_response.as_ref() {
                 return super::print_response(previous_busy_response);
@@ -517,7 +514,15 @@ fn wait_for_named_agent(
                 format!("agent {name} is blocked during startup and is not ready for prompts"),
             )))
         } else if agent["name"].as_str() != Some(name) {
-            Some(Err(agent_name_lost_error("cli:agent:start", name)))
+            // The start began a little before this wait, so its time is up a little earlier too.
+            let late = deadline.is_some_and(|deadline| {
+                Instant::now() + Duration::from_secs(1) >= deadline
+            });
+            Some(Err(if late {
+                agent_wait_timeout()
+            } else {
+                agent_name_lost_error("cli:agent:start", name)
+            }))
         } else {
             match agent["agent_status"].as_str() {
                 Some("unknown")

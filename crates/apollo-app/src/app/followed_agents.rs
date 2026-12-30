@@ -326,7 +326,7 @@ impl App {
             };
             let mut next = terminal.clone();
             next.follow(&facts);
-            if terminal.effective_agent_label().is_some() && next.effective_agent_label().is_none()
+            if terminal.effective_agent_label().is_some() && next.named_kind().is_none()
             {
                 // The end of a program that told its state itself is no work that got done.
                 let quiet = terminal.self_reported_agent_active();
@@ -711,7 +711,7 @@ impl App {
     fn running<'a>(&'a self, id: &'a TerminalId, terminal: &'a TerminalState) -> Running<'a> {
         Running {
             terminal: id.as_str(),
-            kind: terminal.effective_agent_label(),
+            kind: terminal.named_kind(),
             session: terminal.session_value(),
             label: self
                 .on_core

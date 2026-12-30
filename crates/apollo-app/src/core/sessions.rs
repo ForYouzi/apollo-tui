@@ -216,19 +216,20 @@ fn end(core: &Core, terminals: &[Value], park: bool) -> Result<(), CoreError> {
         .map(drop)
 }
 
-/// Ends everything of ours, also what starts or changes meanwhile.
-fn end_ours(core: &Core, park: bool) -> Result<(), CoreError> {
+/// Ends everything of ours for now, also what starts or changes meanwhile. It comes back with the
+/// next start.
+fn park_ours(core: &Core) -> Result<(), CoreError> {
     let mut last = None;
     for _ in 0..TRIES {
         let ours: Vec<_> = terminals(core)?
             .ours
             .into_iter()
-            .filter(|terminal| !park || terminal["waiting"] != true)
+            .filter(|terminal| terminal["waiting"] != true)
             .collect();
         if ours.is_empty() {
             return Ok(());
         }
-        match end(core, &ours, park) {
+        match end(core, &ours, true) {
             // One is just being started, or has ended by itself: core touched none.
             Err(error) if matches!(error.kind.as_str(), "refused" | "not_found") => {
                 std::thread::sleep(LOOK_AGAIN);
@@ -238,6 +239,38 @@ fn end_ours(core: &Core, park: bool) -> Result<(), CoreError> {
         }
     }
     Err(last.unwrap_or_else(|| CoreError::new("refused", "new terminals start all the time")))
+}
+
+/// Whether a program of a person runs in it.
+fn runs(terminal: &Value) -> bool {
+    terminal["waiting"] != true && !has_label(terminal, HELPER_LABEL)
+}
+
+/// Whether this one came after the core started: such a terminal doesn't live through a stop.
+fn is_new(terminal: &Value) -> bool {
+    terminal["keep"] != true
+}
+
+/// Ends the terminals of ours that wait to come back. Refuses when one runs, also one that
+/// starts meanwhile.
+fn end_waiting(core: &Core, session: &str) -> Result<(), CoreError> {
+    for _ in 0..TRIES {
+        let ours = terminals(core)?.ours;
+        if ours.iter().any(runs) {
+            return Err(CoreError::new(
+                "refused",
+                format!("session {session} is running; stop it before deleting"),
+            ));
+        }
+        if ours.is_empty() {
+            return Ok(());
+        }
+        end(core, &ours, false)?;
+    }
+    Err(CoreError::new(
+        "refused",
+        "new terminals start all the time",
+    ))
 }
 
 /// Deletes the documents of Apollo.
@@ -340,7 +373,7 @@ impl Running {
         self.core
             .call("events.emit", json!({"topic": STOP_TOPIC}))?;
         std::thread::sleep(LEAVE_TIME);
-        end_ours(&self.core, true)?;
+        park_ours(&self.core)?;
         let others = terminals(&self.core)?.others.len();
         if others > 0 && !all {
             return Ok(others);
@@ -367,19 +400,14 @@ pub(crate) fn delete(name: &str) -> Result<Deleted, CoreError> {
         return Err(unsure(&found));
     }
     // Only its core can say what is in it, so one that is stopped starts for a moment.
+    // Somebody can open it at any time, so what is there now counts, not what was found.
     let core = Core::connect(find::command(Some(name))?)?;
-    if found.state == State::Running {
-        let runs = |terminal: &Value| terminal["waiting"] != true;
-        if terminals(&core)?.ours.iter().any(runs) {
-            return Err(CoreError::new(
-                "refused",
-                format!("session {name} is running; stop it before deleting"),
-            ));
-        }
-    }
-    end_ours(&core, false)?;
+    end_waiting(&core, name)?;
     forget(&core)?;
     if found.state == State::Running {
+        return Ok(Deleted::Ours);
+    }
+    if terminals(&core)?.others.iter().any(is_new) {
         return Ok(Deleted::Ours);
     }
     let others = has_others(&core)?;
@@ -403,6 +431,15 @@ mod tests {
 
     fn addresses(terminals: &[Value]) -> Vec<&str> {
         terminals.iter().map(|one| text(one, "address")).collect()
+    }
+
+    #[test]
+    fn a_session_with_a_running_program_is_not_deleted() {
+        let mut waits = terminal("t1", None, json!({"tui.pane": "w1:p1"}));
+        waits["waiting"] = json!(true);
+        assert!(!runs(&waits));
+        assert!(runs(&terminal("t2", None, json!({"tui.pane": "w1:p2"}))));
+        assert!(!runs(&terminal("t3", None, json!({"tui.helper": "1"}))));
     }
 
     #[test]

@@ -41,7 +41,9 @@ impl App {
         terminal_id: &crate::terminal::TerminalId,
         runtime: crate::terminal::TerminalRuntime,
     ) -> crate::terminal::TerminalId {
-        let new_id = runtime.core_terminal_id().unwrap_or_else(|| terminal_id.clone());
+        let new_id = runtime
+            .core_terminal_id()
+            .unwrap_or_else(|| terminal_id.clone());
         if new_id != *terminal_id {
             self.terminal_runtimes.remove(terminal_id);
             if let Some(mut terminal) = self.state.terminals.remove(terminal_id) {
@@ -108,7 +110,12 @@ impl App {
         true
     }
 
+    /// Every process sees by itself that a time is over, and tells only its own subscribers.
     pub(crate) fn expire_metadata_at(&mut self, deadline: Instant, now: Instant) {
+        self.telling_only_here(|app| app.expire_metadata_here(deadline, now));
+    }
+
+    fn expire_metadata_here(&mut self, deadline: Instant, now: Instant) {
         let previous_toast = self.state.toast.clone();
         for update in self.state.expire_agent_metadata_at(deadline, now) {
             self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
