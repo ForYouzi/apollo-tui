@@ -92,6 +92,22 @@ fn core_folder() -> Option<String> {
         })
 }
 
+/// The programs of a desktop, whose place a script takes. Version 0.5.8 finds them in `PATH`.
+const DESKTOP: [&str; 12] = [
+    "afplay",
+    "launchctl",
+    "notify-send",
+    "open",
+    "osascript",
+    "pbcopy",
+    "pbpaste",
+    "terminal-notifier",
+    "wl-copy",
+    "xclip",
+    "xdg-open",
+    "xsel",
+];
+const STAND_IN: &str = include_str!("../../apollo-app/tests/support/stand-in.sh");
 const OLD_SERVER: &str = "APOLLO_OLD_SERVER";
 
 fn io(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
@@ -136,6 +152,9 @@ impl World {
             world.program(&format!("home/bin/{agent}"), AGENT)?;
         }
         world.program("home/bin/keys", KEYS)?;
+        for name in DESKTOP {
+            world.program(&format!("home/bin/{name}"), STAND_IN)?;
+        }
         Ok(world)
     }
 
@@ -216,6 +235,10 @@ impl World {
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
             ("APOLLO_SOCKET_PATH", path("run/apollo.sock")),
             ("APOLLO_DISABLE_SOUND", "1".into()),
+            // Nothing reaches the clipboard, the notifications or the browser of the person.
+            ("APOLLO_TEST_DESKTOP", path("home/bin")),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/no-bus".into()),
+            ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/no-bus".into()),
             // Keeps a start of the server out of the person's launchd.
             ("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 2".into()),
         ]

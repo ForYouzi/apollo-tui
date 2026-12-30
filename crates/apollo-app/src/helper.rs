@@ -1,14 +1,20 @@
 //! The helper: this program without a window, in a terminal of core. It does what has to go on
 //! while no window is open.
 
+use std::time::{Duration, Instant};
+
 use serde_json::json;
 
+use crate::brand::APOLLO_VERSION;
 use crate::core::Core;
 use crate::shared::repair::HELPER_LABEL;
 
 /// Core gives a name to one terminal only, so there is one helper.
 const NAME: &str = "tui-helper";
 pub(crate) const COMMAND: &str = "helper";
+const VERSION_LABEL: &str = "tui.helper-version";
+/// How long to wait for the end of the helper of another version.
+const REPLACE_FOR: Duration = Duration::from_secs(10);
 
 /// Where the helper finds the same files and programs as the one who starts it.
 const VARIABLES: [&str; 12] = [
@@ -40,31 +46,49 @@ fn start(core: &Core) -> std::io::Result<()> {
         .into_iter()
         .filter_map(|name| Some((name, std::env::var(name).ok()?)))
         .collect();
-    let started = core.call(
-        "terminal.run",
-        json!({
-            "argv": argv,
-            "literal": true,
-            "name": NAME,
-            "env": env,
-            "keep": true,
-            "rm": true,
-            "no_parent": true,
-            "no_notify": true,
-            "history_mb": 0.1,
-            "labels": {HELPER_LABEL: "1"},
-        }),
-    );
-    let record = match started {
-        Ok(record) => record,
-        Err(error) if error.kind == "name_taken" => return Ok(()),
-        Err(error) => return Err(error.into()),
+    let run = json!({
+        "argv": argv,
+        "literal": true,
+        "name": NAME,
+        "env": env,
+        "keep": true,
+        "rm": true,
+        "no_parent": true,
+        "no_notify": true,
+        "history_mb": 0.1,
+        "labels": {HELPER_LABEL: "1", VERSION_LABEL: APOLLO_VERSION},
+    });
+    let deadline = Instant::now() + REPLACE_FOR;
+    let record = loop {
+        match core.call("terminal.run", run.clone()) {
+            Ok(record) => break record,
+            Err(error) if error.kind == "name_taken" => {
+                if Instant::now() >= deadline || !end_other_version(core) {
+                    return Ok(());
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
     };
     core.call(
         "terminal.resume",
         json!({"terminal": record["address"], "argv": argv, "how": "direct"}),
     )?;
     Ok(())
+}
+
+/// Ends the helper of another version of Apollo. False when it is of this one.
+fn end_other_version(core: &Core) -> bool {
+    let helper = json!({"terminal": NAME});
+    let other = match core.call("terminal.get", helper.clone()) {
+        Ok(record) => record["labels"][VERSION_LABEL] != APOLLO_VERSION,
+        Err(error) => error.kind == "not_found",
+    };
+    if other {
+        let _ = core.call("terminal.kill", helper);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    other
 }
 
 /// Runs until core ends it.

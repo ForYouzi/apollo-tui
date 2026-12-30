@@ -33,7 +33,7 @@ Use `--json` on any of these lists for the full response. Piping or redirecting 
 
 ## Sessions
 
-A session is a core of its own, with its own terminals and workspaces. Two sessions share nothing. A name has 1 to 32 of `a-z 0-9 - _ .`; any other name is refused. Apollo uses the session in `APC_SESSION` when you name none.
+A session is a core of its own, with its own terminals and workspaces. Two sessions share only the installed [plugins](#plugins). A name has 1 to 32 of `a-z 0-9 - _ .`; any other name is refused. Apollo uses the session in `APC_SESSION` when you name none.
 
 - `apollo --session NAME` or `apollo session attach NAME` opens a window on a session. `--session NAME` also works with other commands.
 - `apollo session list` shows every session of core as `running`, `stopped` or `unknown`. With `unknown`, the next line says why core can't tell. Add `--json` for scripts.
@@ -53,7 +53,36 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 `apollo api subscribe [json]` prints one line for each event. The first line says that the subscription began. Without parameters you get every kind of event that needs no pane. It runs until its output closes, or until the session stops.
 
+It doesn't matter which window or command made a change: every subscriber hears it once. If a subscriber loses its connection to core, it compares the layout with the one it knew, and prints what changed. A pane that was opened and closed in between is not reported. `workspace.focused`, `tab.focused` and `pane.focused` come from each window for itself. `pane.scroll_changed` needs an open window that shows the pane.
+
 No window has to be open. Methods about what a person sees, such as `pane.focus`, go to an open window. The methods `ping`, `server.live_handoff`, `server.ssh_agent.register` and `client_shell.surface.set` are gone; `api call` answers `unknown_method`.
+
+## Plugins
+
+A plugin is a folder with an `apollo-plugin.toml`. `apollo plugin install OWNER/REPO` gets one from GitHub, and `apollo plugin link FOLDER` uses a folder of yours. All sessions share the installed plugins. `plugin link`, `list`, `install`, `update` and `uninstall` also work while no core runs, and start none. Apollo keeps the list in `plugins/registry.json` in its settings folder; core has a copy.
+
+- **Actions** run at once, in the background. An action goes on when its window closes.
+- **Event hooks** run once for each event, also when no window is open: `apollo workspace create` runs the `workspace.created` hooks. When Apollo loses the connection to core, hooks for what happens meanwhile may not run.
+- **Start hooks** run once each time core starts, with the first window or command that uses it.
+
+`apollo plugin log list` shows the last runs with their output and exit code. A run is a file, `plugin-logs/<plugin>/<number>.json` in the state folder, or in `sessions/<name>/plugin-logs/` there for a named session. Apollo keeps the last 200 runs of each plugin, and 64 KiB each of output and errors. At most 32 commands of plugins run at the same time.
+
+A command of a plugin runs in the plugin's folder and gets these variables:
+
+| Variable | What it holds |
+| --- | --- |
+| `APOLLO_BIN_PATH` | The path of `apollo`. Use it to call Apollo: `"$APOLLO_BIN_PATH" workspace list` |
+| `APOLLO_ENV` | `1` |
+| `APOLLO_PLUGIN_ID`, `APOLLO_PLUGIN_ROOT` | The plugin and its folder |
+| `APOLLO_PLUGIN_CONFIG_DIR`, `APOLLO_PLUGIN_STATE_DIR` | Folders for its settings and data |
+| `APOLLO_PLUGIN_CONTEXT_JSON` | Where it was started: workspace, tab, pane, folder, selected text |
+| `APOLLO_WORKSPACE_ID`, `APOLLO_TAB_ID`, `APOLLO_PANE_ID` | The place it is about, if there is one |
+| `APOLLO_PLUGIN_ACTION_ID` | For an action |
+| `APOLLO_PLUGIN_EVENT`, `APOLLO_PLUGIN_EVENT_JSON` | For a hook: the name of the event, and the event as `apollo api subscribe` prints it |
+| `APOLLO_PLUGIN_CLICKED_URL`, `APOLLO_PLUGIN_LINK_HANDLER_ID` | For a link |
+| `APC_SESSION`, `APC_TERMINAL_ID` | The session of core, and the terminal of the pane |
+
+`APOLLO_SOCKET_PATH` is gone. A script that wrote to the socket itself uses `apollo api call` instead.
 
 ## Workspace tree
 
@@ -89,19 +118,19 @@ apollo agent rename w1:p2 'Agent Hello'
 apollo agent get 'Agent Hello'
 ```
 
-If a target or new name looks like an option, put `--` **before the target**. For example, `apollo agent rename -- w1:p2 --clear` names the agent `--clear`; `apollo agent rename -- --clear New` renames that same agent to `New`. To remove its name instead, use `apollo agent rename w1:p2 --clear` (no separator). For a terminal command where a name overlaps a terminal ID or agent kind, use the pane ID to select the intended agent.
+If a target or new name looks like an option, put `--` **before the target**. For example, `apollo agent rename -- w1:p2 --clear` names the agent `--clear`; `apollo agent rename -- --clear New` renames that same agent to `New`. To remove its name instead, use `apollo agent rename w1:p2 --clear` (no separator). A target that looks like the ID of a pane or terminal, such as `w1:p2` or `t7`, always means that one, never an agent with such a name. For a terminal command where a name overlaps a terminal ID or agent kind, use the pane ID to select the intended agent.
 
 Use `apollo agent list --workspace <id>` to list only one workspace, or `apollo agent list --current` from an Apollo pane to use that pane's live workspace. `--current` rejects missing caller context, remote targets and explicit session overrides. It follows moved panes instead of trusting an inherited workspace ID. A valid empty workspace returns no agents. Without either flag, the list remains global. JSON and table output use the same filter. Detached agents match their recorded origin workspace.
 
-Run `apollo agent rename <pane-id> reviewer` to name an agent or `apollo agent rename <pane-id> --clear` to remove its name. Other clients connected to the same server see the change. The Apollo alias and native session name are separate; neither overwrites the other.
+Run `apollo agent rename <pane-id> reviewer` to name an agent or `apollo agent rename <pane-id> --clear` to remove its name. Every window sees the change, and so do the desktop app and `apc ls`: the name is on the terminal in core. When another client gives an agent a name that is taken here, the agent gets it with a number, such as `reviewer 2`. The Apollo alias and native session name are separate; neither overwrites the other.
 
-`apollo agent resolve 'reviewer'` returns the accepted live server, terminal, incarnation and native session identity. Missing live evidence fails instead of trusting a restored reference. Renaming an alias preserves this identity; process or native-session replacement invalidates it. Resolution is not message delivery.
+`apollo agent resolve 'reviewer'` returns the core, the terminal, incarnation and native session identity. Missing live evidence fails instead of trusting a restored reference. Renaming an alias preserves this identity; process or native-session replacement invalidates it. Resolution is not message delivery.
 
 A trusted integration can report a known native title with `apollo agent session-name reviewer 'Native title' --seq 1`, or mark it unavailable with `--unavailable --seq 2`. The sequence must increase for that identity. Empty text means an unnamed native session. This reports metadata only; it does not rename Claude Code or Copilot, read private transcripts, or make a message arrive. Without a native title, the sidebar shows a reported title as described above, or `Session name unavailable` when there is none.
 
-A name you assign to a live agent stays unchanged when you switch workspaces or that agent starts, clears, resumes or compacts a native conversation in the same terminal. Accepted session updates also update the saved name's session reference. Explicit rename or clear still works. A confirmed agent exit or replacement by another agent kind releases the name.
+A name you assign to a live agent stays unchanged when you switch workspaces or that agent starts, clears, resumes or compacts a native conversation in the same terminal. Accepted session updates also update the saved name's session reference. Explicit rename or clear still works. When the agent ends, or another kind of agent runs in its terminal, the name is hidden. It is back when the same kind of agent runs there again, with the same conversation if one is known. Meanwhile another agent can take the name; then it does not come back.
 
-After a cold restart, a saved unmanaged alias stays hidden until a live agent of the same kind reports in the same restored pane. If the saved evidence includes a native session reference, that reference must match too. An empty shell is not an agent. This restores a name, not a process or conversation.
+The same holds after core or the computer restarts. An empty shell is not an agent. This restores a name, not a process or conversation.
 
 ## Tabs
 
@@ -123,7 +152,7 @@ Closing a tab normally stops every terminal in it. To close a tab while keeping 
 apollo tab close <tab-id> --keep-agents
 ```
 
-Plain shell panes in the closed tab shut down as usual, while each agent terminal keeps running on the server. You can also detach a single agent directly:
+Plain shell panes in the closed tab shut down as usual, while each agent terminal keeps running in core. Apollo looks for agents again before it closes anything. A terminal that it can't check in time goes to the background too. You can also detach a single agent directly:
 
 ```sh
 apollo agent detach <target>
@@ -139,6 +168,18 @@ apollo agent stop <target>
 In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach` or `Stop`.
 
 Saved sessions preserve detached agents alongside open workspaces, including when every tab has been closed. Live hooks and status updates continue reaching detached agents until they are reattached or stopped.
+
+### Agents without a window
+
+Agents run on, and commands about them work, when no window is open. `apollo agent list`, `get`, `read`, `prompt`, `wait`, `start`, `rename`, `detach`, `reattach` and `stop` need no window, and neither do the reports of hooks. `apollo agent focus` needs one: without a window it says so and exits with 1.
+
+The first window or command starts a helper: `apollo helper` in a terminal of core named `tui-helper`. It finds out which agents run, and reads the screen of those that do not report their state. Only one process does that at a time. When it ends, a window takes over within 15 seconds, or the next command starts the helper again. The helper is in no list of panes, and `apc ls` shows it.
+
+An agent is `done` when it finished work that nobody saw yet, in any window. It is `idle` as soon as one window with the focus shows its tab. All windows, commands and the desktop app agree on that.
+
+When several windows are open, the one with the focus rings the bell, plays sounds, sends notifications and writes to the clipboard. When none has the focus, it is the one that was used last. Without a window nothing of that happens, and `apollo notification show` answers `no_foreground_client`.
+
+When `apollo agent start` fails, takes too long or ends in a question for you, the name is free again.
 
 ## Links
 
@@ -156,7 +197,7 @@ Remote endpoints link URLs only, and so do local panes labelled or titled like `
 
 Starting with Apollo 0.1.1, you can open a web link without the mouse in [copy mode](Keybindings#copy-mode). As with Ctrl-click, the server can handle the link through an installed plugin. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
 
-Agents that send OSC 7501 can report their status directly. A `state=clear` report or a return to the idle shell ends that status. Repeated identical reports do not wake detection. On macOS and Linux, a recognized agent that is still running or suspended in the pane's background keeps its identity and matching name until its process exits or is replaced. Matching hooks can still supply its state; the foreground screen does not describe a background job. A status report alone does not recover an agent name after a restart. Copilot CLI detection pairs selection prompts with their footer controls and checks the bottom 14 lines for background-agent working status.
+Agents that send OSC 7501 can report their status directly. A `state=clear` report or a return to the idle shell ends that status. Repeated identical reports do not wake detection. On macOS and Linux, a recognized agent that is still running or suspended in the pane's background keeps its identity and matching name until its process exits or is replaced. Matching hooks can still supply its state; the foreground screen does not describe a background job. Copilot CLI detection pairs selection prompts with their footer controls and checks the bottom 14 lines for background-agent working status.
 
 ## Images
 

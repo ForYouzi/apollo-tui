@@ -23,6 +23,8 @@ cargo build --release --locked --features apollo --bin apollo --bin apollo-serve
 
 These recipes turn on the `apollo` feature. It only adds the Apollo CLI tests, so one run covers the default build too.
 
+Tests that start `apollo` need apollo-core. Set `APOLLO_TEST_CORE` to its folder. `crates/apollo-app/tests/support/own_folders.rs` gives every program of a test its own folders and session. It also gives it stand-ins for the clipboard, sound, notifications, browser and launchd. Code that reaches the desktop asks `platform::desktop` which program to run.
+
 Each hosted CI run has these build jobs:
 
 | Job | Runner | What it does |
@@ -63,6 +65,7 @@ Wait for successful required checks on the exact reviewed head. Missing, pending
 - Keep generation-1 codecs, enum tags, fixture digests and method shapes immutable. New JSON fields must be optional or have field-specific defaults. Negotiate a new method or codec for incompatible changes. Test old readers and servers; do not rewrite fixtures to bless breakage. An optional action’s failure affects only the requesting client.
 - Keep OS-specific implementation in `crates/apollo-app/src/platform/` behind compile-time gates. Log with `error!`, `info!` or `debug!` of `tracing` and one text of your own; `src/logging.rs` has the rules, and a test fails when code goes around them. Avoid production `unwrap()`, and prefer existing dependencies, helpers and UI patterns.
 - On render, layout, detection, PTY and fanout paths, count work per event, pane and attached client. Avoid I/O and terminal locks for presentation work; preserve hidden-pane early exits. For a changed hot path, run `just bench-render-scale` at fixed geometry with one and at least 15 populated panes. `APOLLO_RENDER_PROF=<file>` writes counts and times of drawing to a file each second. Keep deterministic correctness tests alongside measurements.
+- A popup or an overlay belongs to one window. Its terminal has the labels `tui.popup` and `tui.window`, and is not in the layout. The window ends it when it closes. After a killed window, the next Apollo process on that core ends it. Never start such a program, or any other command that must run once, inside `App::change_layout`: a change runs again when somebody else changed the layout meanwhile.
 - For restore or identity changes, exercise adversarial workspace/tab/pane state and existing invariant helpers. A saved alias is not a process or resume command: restore only when the agent kind and any saved native session reference match live evidence in that pane.
 - For agent detection, capture the detection buffer, not the scrolled viewport. Test real idle, working and blocked transitions in a disposable session and synthetic engine rules. Do not overwrite manifest overrides. Apollo ships bundled manifests, not a hosted catalog.
 - Agent hooks (`crates/apollo-app/src/integration/assets/`) run the `apollo` command from `APOLLO_BIN_PATH`, or from `PATH`. They need only `APOLLO_ENV=1` and `APOLLO_PANE_ID`, open no socket, and never fail, print to, or hold up the agent when `apollo` is missing or hangs. A change to a hook raises its version in the file and in `src/integration/mod.rs`. `just integration-assets-test` runs every hook against a stand-in for `apollo`; its inputs and expected reports are in `hooks.fixture.json`.

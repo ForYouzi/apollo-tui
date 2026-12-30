@@ -21,6 +21,8 @@ pub(crate) struct Holder {
     /// The version of another holder's lease, and since when it is there.
     seen: Option<(u64, u64)>,
     look_at_ms: u64,
+    /// The document changed, so what is known here can be wrong.
+    changed: bool,
 }
 
 impl Holder {
@@ -31,6 +33,7 @@ impl Holder {
             held: None,
             seen: None,
             look_at_ms: 0,
+            changed: false,
         }
     }
 
@@ -41,6 +44,7 @@ impl Holder {
     /// The document changed: look at it now.
     pub(crate) fn look_again(&mut self) {
         self.look_at_ms = 0;
+        self.changed = true;
     }
 
     /// Whether there is enough time left to do something.
@@ -53,6 +57,13 @@ impl Holder {
     /// Takes the lease if it is free, and renews it in time. Tells whether this process has it.
     pub(crate) fn keep(&mut self, store: &dyn Store, clock: &dyn Clock) -> bool {
         let now = clock.now_ms();
+        if std::mem::take(&mut self.changed) {
+            if let (Some((_, version)), Ok((_, latest))) = (&self.held, store.get(&self.document)) {
+                if *version != latest {
+                    self.held = None;
+                }
+            }
+        }
         if let Some((lease, version)) = self.held.clone() {
             if lease.expires_ms >= now + RENEW_BELOW_MS {
                 return true;

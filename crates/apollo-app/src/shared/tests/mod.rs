@@ -23,17 +23,18 @@ use crate::workspace::{public_pane_id_for_number, Workspace};
 mod change;
 mod crash;
 mod document;
+mod hold;
+mod lease;
 mod repair;
 
 type Hook = Box<dyn FnMut(&str, &str) + Send>;
 
 /// A fault at one of the calls that follow.
 struct Plan {
-    /// How many calls come before it.
-    after: usize,
-    fault: Fault,
+    /// The faults that are still to come, each with how many calls come before it.
+    faults: Vec<(usize, Fault)>,
     /// What another process does while this one sleeps.
-    meanwhile: Box<dyn FnMut() + Send>,
+    meanwhile: Box<dyn FnMut(Fault) + Send>,
 }
 
 /// Core as far as the layout needs it: documents and terminals.
@@ -52,11 +53,15 @@ struct Fake {
     /// Runs before each call, and stands for what others do meanwhile.
     hook: Mutex<Option<Hook>>,
     connection: AtomicU64,
+    /// The layout before its last write, which core takes when its file broke.
+    backup: Mutex<Option<(Value, u64)>>,
     /// The next write of the layout gets in, but its answer is lost.
     lose_answer: AtomicBool,
     plan: Mutex<Option<Plan>>,
     /// Terminals that were ended while the layout gave them a place.
     wrong_kills: Mutex<Vec<String>>,
+    /// Terminals that were being closed when core lost that write. They still have to end.
+    closed_before_restart: Mutex<HashSet<String>>,
     /// Terminals of which nobody told that they are gone.
     unsure: Mutex<HashSet<String>>,
     /// Terminals that a person closed.
@@ -71,35 +76,58 @@ impl Fake {
         Arc::new(fake)
     }
 
-    fn fail_at(&self, after: usize, fault: Fault, meanwhile: impl FnMut() + Send + 'static) {
+    fn fail_at(&self, faults: &[(usize, Fault)], meanwhile: impl FnMut(Fault) + Send + 'static) {
         *self.plan.lock().unwrap() = Some(Plan {
-            after,
-            fault,
+            faults: faults.to_vec(),
             meanwhile: Box::new(meanwhile),
         });
     }
 
-    /// Whether the fault came.
-    fn clear_fault(&self) -> bool {
-        self.plan.lock().unwrap().take().is_none()
+    /// How many of the faults didn't come.
+    fn clear_faults(&self) -> usize {
+        let plan = self.plan.lock().unwrap().take();
+        plan.map_or(0, |plan| plan.faults.len())
+    }
+
+    /// Core starts again, from the layout before the last write. The terminals live on.
+    fn restart(&self) {
+        let closing = self.layout().closing.into_keys();
+        self.closed_before_restart.lock().unwrap().extend(closing);
+        let mut docs = self.docs.lock().unwrap();
+        docs.remove(super::sync::LEASE);
+        if let Some(backup) = self.backup.lock().unwrap().take() {
+            docs.insert(DOCUMENT.into(), backup);
+        }
+        self.connection.fetch_add(1, Ordering::Relaxed);
     }
 
     /// One call to core starts. Gives the fault that the call has to show.
     fn step(&self) -> Option<Fault> {
         let mut plan = self.plan.lock().unwrap().take()?;
-        if plan.after > 0 {
-            plan.after -= 1;
+        let Some((after, fault)) = plan.faults.first_mut() else {
+            *self.plan.lock().unwrap() = Some(plan);
+            return None;
+        };
+        if *after > 0 {
+            *after -= 1;
             *self.plan.lock().unwrap() = Some(plan);
             return None;
         }
-        match plan.fault {
-            Fault::DiesBefore => std::panic::panic_any(Dead),
-            Fault::DiesAfter | Fault::LosesAnswer | Fault::Fails => Some(plan.fault),
+        let fault = *fault;
+        plan.faults.remove(0);
+        let result = match fault {
+            Fault::DiesBefore => {
+                *self.plan.lock().unwrap() = Some(plan);
+                std::panic::panic_any(Dead)
+            }
+            Fault::DiesAfter | Fault::LosesAnswer | Fault::Restarts | Fault::Fails => Some(fault),
             Fault::Sleeps | Fault::SleepsWhileNewestCloses | Fault::SleepsWhileOldestCloses => {
-                (plan.meanwhile)();
+                (plan.meanwhile)(fault);
                 None
             }
-        }
+        };
+        *self.plan.lock().unwrap() = Some(plan);
+        result
     }
 
     fn wrong_kills(&self) -> Vec<String> {
@@ -128,7 +156,11 @@ impl Fake {
     }
 
     fn put(&self, name: &str, value: Value) {
-        let version = self.doc(name).1 + 1;
+        let before = self.doc(name);
+        let version = before.1 + 1;
+        if name == DOCUMENT {
+            *self.backup.lock().unwrap() = Some(before);
+        }
         let mut docs = self.docs.lock().unwrap();
         docs.insert(name.into(), (value, version));
     }
@@ -183,7 +215,12 @@ impl Store for Fake {
         match self.step() {
             None => Ok(self.doc(name)),
             Some(Fault::DiesAfter) => std::panic::panic_any(Dead),
-            Some(_) => Err("no answer".into()),
+            Some(fault) => {
+                if fault == Fault::Restarts {
+                    self.restart();
+                }
+                Err("no answer".into())
+            }
         }
     }
 
@@ -217,8 +254,40 @@ impl Store for Fake {
         match fault {
             None => Ok(version + 1),
             Some(Fault::DiesAfter) => std::panic::panic_any(Dead),
-            Some(_) => Err(SetError::Failed("no answer".into())),
+            Some(fault) => {
+                if fault == Fault::Restarts {
+                    self.restart();
+                }
+                Err(SetError::Failed("no answer".into()))
+            }
         }
+    }
+}
+
+/// The documents as one process sees them: like the real one, it writes nothing with a version
+/// that it read on another connection.
+struct Client {
+    fake: Arc<Fake>,
+    read: Mutex<HashMap<String, u64>>,
+}
+
+impl Store for Client {
+    fn read(&self, name: &str) -> Result<(Value, u64, u64), String> {
+        let answer = self.fake.read(name)?;
+        self.read.lock().unwrap().insert(name.into(), answer.2);
+        Ok(answer)
+    }
+
+    fn get(&self, name: &str) -> Result<(Value, u64), String> {
+        self.read(name).map(|(value, version, _)| (value, version))
+    }
+
+    fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError> {
+        let read = self.read.lock().unwrap().get(name).copied();
+        if read.is_some_and(|read| read != self.fake.connection.load(Ordering::Relaxed)) {
+            return Err(SetError::Conflict);
+        }
+        self.fake.set(name, value, version, emit)
     }
 }
 
@@ -312,10 +381,13 @@ impl Host for Process {
             .lock()
             .unwrap()
             .push(format!("kill {terminal}"));
-        if self.fake.layout().terminals().contains(terminal.as_str()) {
+        let closed = self.fake.closed_before_restart.lock().unwrap();
+        let has_place = self.fake.layout().terminals().contains(terminal.as_str());
+        if has_place && !closed.contains(terminal.as_str()) {
             let wrong = &self.fake.wrong_kills;
             wrong.lock().unwrap().push(terminal.to_string());
         }
+        drop(closed);
         let fault = self.fake.step();
         if fault.is_some() {
             let unsure = &self.fake.unsure;
@@ -329,8 +401,10 @@ impl Host for Process {
             .lock()
             .unwrap()
             .remove(terminal.as_str());
-        if fault == Some(Fault::DiesAfter) {
-            std::panic::panic_any(Dead);
+        match fault {
+            Some(Fault::DiesAfter) => std::panic::panic_any(Dead),
+            Some(Fault::Restarts) => self.fake.restart(),
+            _ => {}
         }
     }
 
@@ -353,9 +427,13 @@ impl Process {
             api_rx,
             crate::api::EventHub::default(),
         );
+        let store = Client {
+            fake: fake.clone(),
+            read: Mutex::default(),
+        };
         let mut process = Self {
             fake: fake.clone(),
-            shared: Shared::new(fake.clone(), fake.clone(), holder.into()),
+            shared: Shared::new(Arc::new(store), fake.clone(), holder.into()),
             app,
             counter: 1,
             events_seen: 0,
@@ -412,8 +490,10 @@ impl Process {
             Some(Fault::Fails) => Err(io::Error::other("no such program")),
             Some(fault) => {
                 fake.run(pane, op);
-                if fault == Fault::DiesAfter {
-                    std::panic::panic_any(Dead);
+                match fault {
+                    Fault::DiesAfter => std::panic::panic_any(Dead),
+                    Fault::Restarts => fake.restart(),
+                    _ => {}
                 }
                 Err(crate::core::CoreError::unanswered("terminal.run").into())
             }

@@ -8,15 +8,15 @@ use crate::shared::sync::SystemClock;
 
 impl App {
     pub(super) fn handle_team_request(&mut self, id: String, method: Method) -> String {
-        let (Some(core), Some(store)) = (self.core(), self.documents()) else {
+        let (Some(core), Some(store)) = (self.core(), self.store()) else {
             return encode(id, Err(MailboxError::Unavailable));
         };
         let teams = Teams {
-            store: &store,
+            store: &*store,
             clock: &SystemClock,
             lookup: &Agents {
                 core: &core,
-                store: &store,
+                store: &*store,
             },
         };
         answer(&teams, id, method)

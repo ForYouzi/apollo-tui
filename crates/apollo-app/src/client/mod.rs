@@ -286,6 +286,7 @@ fn run_client_with_mode(
     {
         debug!("images off: the terminal doesn't draw them");
         loop_config.kitty_graphics_enabled = false;
+        crate::kitty_graphics::host_draws_nothing();
     } else if loop_config.kitty_graphics_enabled {
         debug!("images on, a cell has {cell_width_px}x{cell_height_px} pixels");
     } else if !kitty_graphics_configured {

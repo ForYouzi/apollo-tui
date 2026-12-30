@@ -127,6 +127,11 @@ fn read_settings() -> (&'static str, Value) {
     )
 }
 
+/// Before the folders of the test go: a window that ends writes into them.
+fn close(window: Window) {
+    window.hang_up().end();
+}
+
 fn open(world: &World) -> Window {
     let window = Window::open(world, &[]);
     enter(&window, "echo re''ady", "ready");
@@ -221,6 +226,7 @@ fn what_nobody_may_read_is_in_no_log_even_at_debug() {
     wait_until("the machine", || mistake("machine \"office\""));
     std::thread::sleep(Duration::from_millis(500));
 
+    close(window);
     let log = log(&world);
     assert!(!said(&world, "cmd", "debug").is_empty(), "{log}");
     for secret in [SECRET, copied.as_str(), "exit 3"] {
@@ -235,7 +241,7 @@ fn a_hundred_failures_in_a_row_are_one_error_and_one_line_when_they_are_over() {
         return;
     };
     set_level(&mut world, Some("debug"));
-    let _window = open(&world);
+    let window = open(&world);
     let count = |level: &str, text: &str| {
         let mut said = said(&world, "tui", level);
         said.retain(|said| said == text);
@@ -255,6 +261,7 @@ fn a_hundred_failures_in_a_row_are_one_error_and_one_line_when_they_are_over() {
     wait_until("it is over", || count("info", over) > 0);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(count("info", over), 1);
+    close(window);
 }
 
 #[test]
@@ -293,6 +300,7 @@ fn the_level_changes_while_a_window_runs_and_the_variable_is_for_one_start() {
     enter(&window, "echo level=${APOLLO_LOG-none}", "level=none");
     configure(&world, "log = \"error\"\n");
     assert!(says_more(&world), "the variable wins");
+    close(window);
 }
 
 #[test]

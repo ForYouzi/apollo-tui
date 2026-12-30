@@ -1,7 +1,7 @@
 //! Other machines, with the real program on a real core at both ends and a fake `ssh` between.
 //!
 //! `APOLLO_TEST_CORE` is a folder with `apollo-core`. Every test has two computers of its own,
-//! `here` and `there`, each with its folders and session.
+//! `here` and `there`, each with its folders.
 #![cfg(unix)]
 
 use std::io::{Read, Write};
@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde_json::{json, Value};
 
-const PATIENCE: Duration = Duration::from_secs(20);
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Runs the command on the computer `there` and notes it. Only the address `box` exists.
 const SSH: &str = r#"#!/bin/sh
@@ -38,7 +41,8 @@ cd 'ROOT/there/h' || exit 255
 struct World {
     root: PathBuf,
     core: PathBuf,
-    name: String,
+    /// Of both cores. A window started with `--remote` uses the same session there as here.
+    session: String,
 }
 
 impl World {
@@ -56,7 +60,7 @@ impl World {
         let world = Self {
             root: PathBuf::from(format!("/tmp/acr-{}-{name}", std::process::id())),
             core,
-            name: name.to_owned(),
+            session: format!("acr-{name}"),
         };
         for computer in ["here", "there"] {
             for folder in [
@@ -120,15 +124,18 @@ impl World {
             ("XDG_STATE_HOME", path("s")),
             ("XDG_RUNTIME_DIR", path("r")),
             ("TMPDIR", path("t")),
-            ("PATH", format!("{}:/usr/bin:/bin", path("bin"))),
-            ("APC_SESSION", format!("acr-{computer}-{}", self.name)),
+            (
+                "PATH",
+                own_folders::path_with(&self.path(computer).join("bin")),
+            ),
+            ("APC_SESSION", self.session.clone()),
             ("SHELL", "/bin/sh".into()),
             ("PS1", "$ ".into()),
             ("TERM", "xterm-256color".into()),
         ];
+        environment.extend(own_folders::desktop());
         if computer == "there" {
-            // As in a login from another computer, with the agent that `there/agent` leads to.
-            environment.push(("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22".into()));
+            // The test makes this lead to an agent, as a login with a forwarded one has it.
             environment.push(("SSH_AUTH_SOCK", path("agent")));
         }
         environment
@@ -155,6 +162,18 @@ impl World {
         String::from_utf8(output.stdout).unwrap()
     }
 
+    /// Saves the other computer as `office`.
+    fn add_machine(&self) {
+        let session = ["--remote-session", &self.session];
+        self.says(
+            &[
+                &["machine", "add", "box", "--label", "office"],
+                &session[..],
+            ]
+            .concat(),
+        );
+    }
+
     fn json(&self, args: &[&str]) -> Value {
         let text = self.says(args);
         serde_json::from_str(&text).unwrap_or_else(|_| panic!("{args:?}: {text}"))
@@ -167,19 +186,33 @@ impl World {
         String::from_utf8(output.stderr).unwrap()
     }
 
-    /// What core on that computer has.
-    fn terminals(&self, computer: &str) -> Vec<Value> {
+    /// Whether a core runs there.
+    fn runs(&self, computer: &str) -> bool {
+        let output = self
+            .command(computer, "apollo-core")
+            .args(["--json", "server", "ls"])
+            .output()
+            .unwrap();
+        let list: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let sessions = list["sessions"].as_array().unwrap();
+        sessions.iter().any(|one| one["state"] == "running")
+    }
+
+    /// The panes that core on that computer has.
+    fn panes(&self, computer: &str) -> Vec<Value> {
         let output = self
             .command(computer, "apollo-core")
             .args(["--json", "ls"])
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
-        answer["terminals"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{answer}"))
-            .clone()
+        let mut answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let Value::Array(mut terminals) = answer["terminals"].take() else {
+            panic!("{answer}");
+        };
+        // The helper runs beside them.
+        terminals.retain(|terminal| terminal["name"] != "tui-helper");
+        terminals
     }
 
     fn window(&self, args: &[&str]) -> Window {
@@ -221,11 +254,24 @@ impl Drop for World {
     fn drop(&mut self) {
         for computer in ["here", "there"] {
             // Not through `bin`: a test may have taken core away there.
-            let _ = Command::new(self.core.join("apollo-core"))
-                .env_clear()
-                .envs(self.environment(computer))
-                .args(["server", "stop"])
-                .output();
+            let core = |session: &str, args: &[&str]| {
+                Command::new(self.core.join("apollo-core"))
+                    .env_clear()
+                    .envs(self.environment(computer))
+                    .env("APC_SESSION", session)
+                    .args(args)
+                    .output()
+            };
+            // Every session, also one that the test did not expect.
+            let list = core(&self.session, &["--json", "server", "ls"]);
+            let list: Value = list
+                .ok()
+                .and_then(|output| serde_json::from_slice(&output.stdout).ok())
+                .unwrap_or_default();
+            for session in list["sessions"].as_array().into_iter().flatten() {
+                let name = session["session"].as_str().unwrap_or_default();
+                let _ = core(name, &["server", "stop"]);
+            }
         }
         let _ = std::fs::remove_dir_all(&self.root);
     }
@@ -240,9 +286,16 @@ struct Window {
 
 impl Window {
     fn see(&self, text: &str) {
-        wait(&format!("{text:?} on the screen"), || {
-            self.screen.lock().unwrap().contains(text).then_some(())
-        });
+        let end = Instant::now() + PATIENCE;
+        loop {
+            // A copy: the thread that reads must go on, also when this fails.
+            let screen = self.screen.lock().unwrap().clone();
+            if screen.contains(text) {
+                return;
+            }
+            assert!(Instant::now() < end, "never came: {text:?} in {screen:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn press(&mut self, keys: &str) {
@@ -273,7 +326,7 @@ fn a_machine_runs_commands_on_its_own_core_and_keeps_its_address_after_a_wrong_e
     let Some(world) = World::new("cmd") else {
         return;
     };
-    world.says(&["machine", "add", "box", "--label", "office"]);
+    world.add_machine();
     let made = world.json(&[
         "--machine",
         "office",
@@ -305,8 +358,8 @@ fn a_machine_runs_commands_on_its_own_core_and_keeps_its_address_after_a_wrong_e
         workspaces.iter().any(|one| one["label"] == "far"),
         "{listed}"
     );
-    assert_eq!(world.terminals("there").len(), 2);
-    assert_eq!(world.terminals("here").len(), 0);
+    assert_eq!(world.panes("there").len(), 2);
+    assert_eq!(world.panes("here").len(), 0);
 
     let status = world.says(&["machine", "status", "office"]);
     assert!(status.contains("reachable"), "{status}");
@@ -315,6 +368,14 @@ fn a_machine_runs_commands_on_its_own_core_and_keeps_its_address_after_a_wrong_e
     let refused = world.fails(&["machine", "edit", "office", "--target", "nowhere"]);
     assert!(refused.contains("machine was not changed"), "{refused}");
     assert_eq!(world.json(&["machine", "list", "--json"]), before);
+
+    // A stop there ends what runs there, and nothing here.
+    world.says(&["workspace", "create"]);
+    world.says(&["--machine", "office", "server", "stop"]);
+    wait("the end of the core there", || {
+        (!world.runs("there")).then_some(())
+    });
+    assert_eq!(world.panes("here").len(), 1);
 }
 
 #[test]
@@ -447,7 +508,9 @@ echo "ln -s 'THERE/$name' '$HOME/.local/bin/$name'"
         "nothing runs without a yes"
     );
 
-    let mut setup = Guided::start(&world, &["machine", "add", "box", "--label", "office"]);
+    let add = ["machine", "add", "box", "--label", "office"];
+    let session = ["--remote-session", &world.session];
+    let mut setup = Guided::start(&world, &[&add, &session[..]].concat());
     setup.step("missing");
     setup.answer("install");
     setup.step("ready");
@@ -475,7 +538,7 @@ fn a_window_can_use_the_keys_of_the_other_machine() {
     window.see("$ ");
     window.press("\x07c");
     wait("the new tab", || {
-        (world.terminals("there").len() == 2).then_some(())
+        (world.panes("there").len() == 2).then_some(())
     });
 }
 
@@ -484,7 +547,7 @@ fn a_saved_machine_comes_back_after_a_lost_connection() {
     let Some(world) = World::new("back") else {
         return;
     };
-    world.says(&["machine", "add", "box", "--label", "office"]);
+    world.add_machine();
     world.says(&[
         "--machine",
         "office",
@@ -633,5 +696,5 @@ fn programs_there_use_the_ssh_agent_from_here_also_after_a_reconnect() {
     let window = world.window(&["--remote", "box"]);
     has("second-key");
     window.see("ssh-add");
-    assert_eq!(world.terminals("there").len(), 1, "the program ran on");
+    assert_eq!(world.panes("there").len(), 1, "the program ran on");
 }

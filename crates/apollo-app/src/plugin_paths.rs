@@ -19,10 +19,13 @@ pub(crate) fn managed_checkout_lock_path(plugin_id: &str) -> PathBuf {
     ))
 }
 
+/// Where plugins from GitHub are. Not where v0.5.8 has its own, which may still be used.
+pub(crate) fn installations_dir() -> PathBuf {
+    managed_plugins_dir().join("installations")
+}
+
 pub(crate) fn managed_installations_dir(plugin_id: &str) -> PathBuf {
-    managed_plugins_dir()
-        .join("github-installations")
-        .join(crate::api::schema::plugin_managed_path_component(plugin_id))
+    installations_dir().join(crate::api::schema::plugin_managed_path_component(plugin_id))
 }
 
 pub(crate) fn create_managed_installation(plugin_id: &str) -> std::io::Result<PathBuf> {
@@ -44,13 +47,13 @@ pub(crate) fn create_managed_installation(plugin_id: &str) -> std::io::Result<Pa
 pub(crate) fn plugin_config_dir(plugin_id: &str) -> PathBuf {
     managed_plugins_dir()
         .join("config")
-        .join(plugin_config_path_component(plugin_id))
+        .join(plugin_path_component(plugin_id))
 }
 
 pub(crate) fn plugin_state_dir(plugin_id: &str) -> PathBuf {
     crate::config::state_dir()
         .join("plugins")
-        .join(plugin_config_path_component(plugin_id))
+        .join(plugin_path_component(plugin_id))
 }
 
 pub(crate) fn ensure_plugin_user_dirs(plugin_id: &str) -> std::io::Result<()> {
@@ -78,7 +81,7 @@ fn legacy_plugin_config_dirs(plugin_id: &str) -> Vec<PathBuf> {
     let plugins_dir = managed_plugins_dir();
     let old_unhashed = (!matches!(
         plugin_id,
-        "config" | "github" | "github-installations" | ".locks"
+        "config" | "github" | "github-installations" | "installations" | ".locks"
     ))
     .then(|| plugins_dir.join(plugin_id));
     let current_hashed =
@@ -93,7 +96,7 @@ fn legacy_plugin_config_dirs(plugin_id: &str) -> Vec<PathBuf> {
     candidates
 }
 
-fn plugin_config_path_component(value: &str) -> String {
+pub(crate) fn plugin_path_component(value: &str) -> String {
     let mut component = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
@@ -185,25 +188,25 @@ mod tests {
     #[test]
     fn plugin_config_path_component_is_readable_and_collision_free() {
         assert_eq!(
-            plugin_config_path_component("examples.agent-telegram-notify"),
+            plugin_path_component("examples.agent-telegram-notify"),
             "examples.agent-telegram-notify"
         );
-        assert_eq!(plugin_config_path_component("example:a"), "example%3Aa");
-        assert_eq!(plugin_config_path_component("Example"), "%45xample");
+        assert_eq!(plugin_path_component("example:a"), "example%3Aa");
+        assert_eq!(plugin_path_component("Example"), "%45xample");
         assert_ne!(
-            plugin_config_path_component("example:a"),
-            plugin_config_path_component("example-a")
+            plugin_path_component("example:a"),
+            plugin_path_component("example-a")
         );
         assert_ne!(
-            plugin_config_path_component("Example"),
-            plugin_config_path_component("example")
+            plugin_path_component("Example"),
+            plugin_path_component("example")
         );
         assert_ne!(
-            plugin_config_path_component(&"A".repeat(120)),
-            plugin_config_path_component(&"B".repeat(120))
+            plugin_path_component(&"A".repeat(120)),
+            plugin_path_component(&"B".repeat(120))
         );
-        assert!(plugin_config_path_component(&"A".repeat(120)).len() <= 120);
-        assert_eq!(plugin_config_path_component("con"), "%con");
-        assert_eq!(plugin_config_path_component("example."), "example%2E");
+        assert!(plugin_path_component(&"A".repeat(120)).len() <= 120);
+        assert_eq!(plugin_path_component("con"), "%con");
+        assert_eq!(plugin_path_component("example."), "example%2E");
     }
 }

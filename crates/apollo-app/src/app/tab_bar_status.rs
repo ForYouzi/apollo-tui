@@ -1,19 +1,18 @@
-use std::{
-    process::Stdio,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
-    time::Duration,
-};
+use std::time::Duration;
 
-use tokio::io::AsyncReadExt;
+use base64::Engine as _;
+use serde_json::{json, Value};
 
 use super::{state::TabBarStatusSegment, App};
 use crate::config::TabBarRightEntryConfig;
+use crate::core::Core;
+use crate::engine::Role;
 
 const DATETIME_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const MAX_COMMAND_LINE_BYTES: usize = 4096;
+/// The longest that core lets a command run.
+const MAX_COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
+/// For core's answer after the time of a command is over.
+const COMMAND_ANSWER: Duration = Duration::from_secs(20);
 const MAX_STATUS_TEXT_CHARS: usize = 80;
 
 pub(super) struct TabBarDatetimeRuntime {
@@ -27,18 +26,7 @@ pub(super) struct TabBarCommandRuntime {
     interval: Duration,
     timeout: Duration,
     next_run_at: std::time::Instant,
-    task: Option<StatusCommandTask>,
-}
-
-impl Drop for TabBarCommandRuntime {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort_handle.abort();
-            // Kill the process group on the reconfiguring thread instead of waiting
-            // for Tokio to schedule cancellation of the command task.
-            task.control.terminate();
-        }
-    }
+    running: bool,
 }
 
 impl App {
@@ -93,7 +81,9 @@ impl App {
                     interval_seconds,
                     timeout_seconds,
                 } => {
-                    if !crate::platform::status_commands_supported()
+                    // Only a window shows what it says.
+                    if !matches!(crate::engine::role(), None | Some(Role::Window))
+                        || !crate::platform::status_commands_supported()
                         || command.trim().is_empty()
                         || *interval_seconds == 0
                         || *interval_seconds > crate::config::MAX_TAB_BAR_COMMAND_INTERVAL_SECONDS
@@ -112,7 +102,7 @@ impl App {
                         interval: Duration::from_secs(*interval_seconds),
                         timeout: Duration::from_secs(*timeout_seconds),
                         next_run_at: now,
-                        task: None,
+                        running: false,
                     });
                 }
             }
@@ -144,27 +134,48 @@ impl App {
         let command_due = self
             .tab_bar_commands
             .iter()
-            .any(|runtime| runtime.task.is_none() && now >= runtime.next_run_at);
+            .any(|runtime| !runtime.running && now >= runtime.next_run_at);
         if !command_due {
             return changed;
         }
 
         let generation = self.tab_bar_status_generation;
         let (environment, cwd) = self.custom_command_env();
+        let core = self.core();
         for runtime in &mut self.tab_bar_commands {
-            if runtime.task.is_some() || now < runtime.next_run_at {
+            if runtime.running || now < runtime.next_run_at {
                 continue;
             }
             runtime.next_run_at = now.checked_add(runtime.interval).unwrap_or(now);
-            runtime.task = Some(spawn_status_command(
-                self.event_tx.clone(),
-                generation,
-                runtime.segment_index,
-                runtime.command.clone(),
-                runtime.timeout,
-                environment.clone(),
-                cwd.clone(),
-            ));
+            let Some(core) = core.clone() else {
+                continue;
+            };
+            let segment_index = runtime.segment_index;
+            let timeout = runtime.timeout.min(MAX_COMMAND_TIMEOUT);
+            let mut params = command_params(&runtime.command);
+            params["env"] = environment.iter().cloned().collect();
+            params["cwd"] = json!(cwd);
+            params["timeout"] = json!(timeout.as_secs());
+            let events = self.event_tx.clone();
+            let started = crate::thread_spawn::spawn_named("apollo-status-command", move || {
+                let result = run_status_command(&core, params, timeout);
+                let _ = events.blocking_send(crate::events::AppEvent::TabBarCommandFinished {
+                    generation,
+                    segment_index,
+                    result,
+                });
+            });
+            match started {
+                Ok(_) => {
+                    crate::logging::over("status commands");
+                    runtime.running = true;
+                }
+                Err(error) => crate::logging::failing!(
+                    "status commands",
+                    "cannot run a command of the tab bar: {}",
+                    crate::logging::known(&error)
+                ),
+            }
         }
 
         changed
@@ -173,7 +184,7 @@ impl App {
     pub(crate) fn next_tab_bar_status_deadline(&self) -> Option<std::time::Instant> {
         self.tab_bar_commands
             .iter()
-            .filter(|runtime| runtime.task.is_none())
+            .filter(|runtime| !runtime.running)
             .map(|runtime| runtime.next_run_at)
             .chain(self.next_tab_bar_datetime_refresh)
             .min()
@@ -195,7 +206,7 @@ impl App {
         else {
             return false;
         };
-        runtime.task = None;
+        runtime.running = false;
 
         let what = format!("tab bar {segment_index}");
         let output = match result {
@@ -354,179 +365,53 @@ fn strip_terminal_control_sequences(value: &[u8]) -> Vec<u8> {
     output
 }
 
-async fn read_last_output_line(
-    mut stdout: tokio::process::ChildStdout,
-) -> std::io::Result<Vec<u8>> {
-    let mut current_line = Vec::new();
-    let mut last_line = Vec::new();
-    let mut ended_with_newline = false;
-    let mut buffer = [0_u8; 1024];
-
-    loop {
-        let count = stdout.read(&mut buffer).await?;
-        if count == 0 {
-            break;
-        }
-        for &byte in &buffer[..count] {
-            if byte == b'\n' {
-                last_line = std::mem::take(&mut current_line);
-                ended_with_newline = true;
-            } else {
-                if current_line.len() < MAX_COMMAND_LINE_BYTES {
-                    current_line.push(byte);
-                }
-                ended_with_newline = false;
-            }
-        }
+/// `argv` or `line` of core's `machine.exec`, for the shell that runs every custom command.
+fn command_params(command: &str) -> Value {
+    if cfg!(windows) {
+        return json!({"line": command});
     }
-
-    Ok(if ended_with_newline {
-        last_line
-    } else {
-        current_line
-    })
+    let process = crate::platform::detached_custom_command_process(command);
+    let argv: Vec<_> = std::iter::once(process.get_program())
+        .chain(process.get_args())
+        .map(|word| word.to_string_lossy())
+        .collect();
+    json!({"argv": argv})
 }
 
-struct StatusCommandTask {
-    abort_handle: tokio::task::AbortHandle,
-    control: Arc<StatusCommandControl>,
-}
-
-struct StatusCommandControl {
-    terminated: AtomicBool,
-    process_group: Mutex<Option<crate::platform::StatusCommandGuard>>,
-}
-
-impl StatusCommandControl {
-    fn is_terminated(&self) -> bool {
-        self.terminated.load(Ordering::Acquire)
-    }
-
-    fn terminate(&self) {
-        self.terminated.store(true, Ordering::Release);
-        if let Some(mut process_group) = self
-            .process_group
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take()
-        {
-            process_group.terminate();
-        }
-    }
-
-    fn register(&self, mut process_group: crate::platform::StatusCommandGuard) {
-        let mut registered = self
-            .process_group
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if self.is_terminated() {
-            process_group.terminate();
-        } else {
-            *registered = Some(process_group);
-        }
-    }
-}
-
-fn spawn_status_command(
-    event_tx: tokio::sync::mpsc::Sender<crate::events::AppEvent>,
-    generation: u64,
-    segment_index: usize,
-    command: String,
+fn run_status_command(
+    core: &Core,
+    params: Value,
     timeout: Duration,
-    environment: Vec<(String, String)>,
-    cwd: Option<std::path::PathBuf>,
-) -> StatusCommandTask {
-    let control = Arc::new(StatusCommandControl {
-        terminated: AtomicBool::new(false),
-        process_group: Mutex::new(None),
-    });
-    let task_control = Arc::clone(&control);
-    let deadline = tokio::time::Instant::now() + timeout;
-    let task = tokio::spawn(async move {
-        let result = run_status_command(
-            task_control.as_ref(),
-            command,
-            timeout,
-            deadline,
-            environment,
-            cwd,
-        )
-        .await;
-        task_control.terminate();
-        let _ = event_tx
-            .send(crate::events::AppEvent::TabBarCommandFinished {
-                generation,
-                segment_index,
-                result,
-            })
-            .await;
-    });
-    StatusCommandTask {
-        abort_handle: task.abort_handle(),
-        control,
-    }
-}
-
-async fn run_status_command(
-    control: &StatusCommandControl,
-    command: String,
-    timeout: Duration,
-    deadline: tokio::time::Instant,
-    environment: Vec<(String, String)>,
-    cwd: Option<std::path::PathBuf>,
 ) -> Result<Option<String>, String> {
-    if control.is_terminated() || tokio::time::Instant::now() >= deadline {
+    let ended = core
+        .call_for("machine.exec", params, timeout + COMMAND_ANSWER)
+        .map_err(|error| error.to_string())?;
+    command_result(&ended, timeout)
+}
+
+/// What a command that ended says: its last line.
+fn command_result(ended: &Value, timeout: Duration) -> Result<Option<String>, String> {
+    if ended["timed_out"] == true {
         return Err(format!("timed out after {}s", timeout.as_secs()));
     }
-
-    let mut process = crate::platform::detached_custom_command_process(&command);
-    process
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .envs(environment);
-    if let Some(cwd) = cwd {
-        process.current_dir(cwd);
+    match (&ended["code"], &ended["signal"]) {
+        (code, _) if *code == 0 => {}
+        (Value::Null, signal) => return Err(format!("ended by signal {signal}")),
+        (code, _) => return Err(format!("exited with {code}")),
     }
-    crate::platform::configure_status_command(&mut process);
-
-    let mut process = tokio::process::Command::from(process);
-    process.kill_on_drop(true);
-    let mut child = process.spawn().map_err(|error| error.to_string())?;
-    let process_group =
-        crate::platform::StatusCommandGuard::new(&child).map_err(|error| error.to_string())?;
-    control.register(process_group);
-    if control.is_terminated() {
-        return Err("status command was cancelled".into());
+    if ended["truncated"] == true {
+        return Err("wrote too much".into());
     }
-
-    let operation = async {
-        let stdout = child.stdout.take();
-        let read_output = async {
-            let Some(stdout) = stdout else {
-                return std::io::Result::Ok(Vec::new());
-            };
-            read_last_output_line(stdout).await
-        };
-        let (status, output) = tokio::join!(child.wait(), read_output);
-        let status = status.map_err(|error| error.to_string())?;
-        let output = output.map_err(|error| error.to_string())?;
-        if status.success() {
-            Ok(command_output_text(&output))
-        } else {
-            Err(format!("exited with {status}"))
-        }
-    };
-    match tokio::time::timeout_at(deadline, operation).await {
-        Ok(result) => result,
-        Err(_) => Err(format!("timed out after {}s", timeout.as_secs())),
-    }
+    let output = base64::engine::general_purpose::STANDARD
+        .decode(ended["stdout"].as_str().unwrap_or_default())
+        .map_err(|error| error.to_string())?;
+    Ok(command_output_text(&output))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Config, events::AppEvent};
+    use crate::config::Config;
 
     fn test_app() -> App {
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -539,111 +424,22 @@ mod tests {
         )
     }
 
-    #[cfg(unix)]
-    const MULTILINE_COMMAND: &str = "printf 'old\\nfinal\\n'";
-    #[cfg(windows)]
-    const MULTILINE_COMMAND: &str = "echo old & echo final";
-
-    #[cfg(unix)]
-    const OVER_CAP_COMMAND: &str = "head -c 5000 /dev/zero | tr '\\0' x; printf '\\nREADY\\n'";
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn unique_temp_path(name: &str) -> std::path::PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock after epoch")
-            .as_nanos();
-        std::path::PathBuf::from("/var/tmp").join(format!(
-            "apollo-tab-status-{name}-{}-{stamp}",
-            std::process::id()
-        ))
-    }
-
-    #[tokio::test]
-    async fn status_command_reports_its_sanitized_last_line() {
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(1);
-        spawn_status_command(
-            event_tx,
-            7,
-            3,
-            MULTILINE_COMMAND.into(),
-            Duration::from_secs(2),
-            Vec::new(),
-            None,
-        );
-
-        let event = tokio::time::timeout(Duration::from_secs(3), event_rx.recv())
-            .await
-            .expect("status command timed out")
-            .expect("status command event channel closed");
-        assert!(matches!(
-            event,
-            AppEvent::TabBarCommandFinished {
-                generation: 7,
-                segment_index: 3,
-                result: Ok(Some(ref output)),
-            } if output == "final"
-        ));
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test(flavor = "current_thread")]
-    async fn status_command_timeout_starts_before_task_is_polled() {
-        let ran = unique_temp_path("ran-after-timeout");
-        let command = format!("printf ran > {}", ran.display());
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(1);
-        spawn_status_command(
-            event_tx,
-            7,
-            3,
-            command,
-            Duration::from_secs(1),
-            Vec::new(),
-            None,
-        );
-
-        std::thread::sleep(Duration::from_millis(1100));
-        let event = tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
-            .await
-            .expect("status command timed out")
-            .expect("status command event channel closed");
-        let command_ran = ran.exists();
-        let _ = std::fs::remove_file(ran);
-        assert!(matches!(
-            event,
-            AppEvent::TabBarCommandFinished {
-                result: Err(ref error),
-                ..
-            } if error == "timed out after 1s"
-        ));
-        assert!(!command_ran, "status command ran after its deadline");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn status_command_drains_large_output_and_keeps_the_last_line() {
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(1);
-        spawn_status_command(
-            event_tx,
-            7,
-            3,
-            OVER_CAP_COMMAND.into(),
-            Duration::from_secs(2),
-            Vec::new(),
-            None,
-        );
-
-        let event = tokio::time::timeout(Duration::from_secs(3), event_rx.recv())
-            .await
-            .expect("status command timed out")
-            .expect("status command event channel closed");
-        assert!(matches!(
-            event,
-            AppEvent::TabBarCommandFinished {
-                result: Ok(Some(ref output)),
-                ..
-            } if output == "READY"
-        ));
+    #[test]
+    fn a_command_says_its_last_line_or_why_not() {
+        let result = |ended: Value| command_result(&ended, Duration::from_secs(3));
+        let stdout = base64::engine::general_purpose::STANDARD.encode("old\nfinal\n");
+        let said = json!({"code": 0, "stdout": stdout, "timed_out": false, "truncated": false});
+        assert_eq!(result(said.clone()), Ok(Some("final".into())));
+        let but = |name: &str, value: Value| {
+            let mut ended = said.clone();
+            ended[name] = value;
+            result(ended).unwrap_err()
+        };
+        assert_eq!(but("code", json!(3)), "exited with 3");
+        assert_eq!(but("timed_out", json!(true)), "timed out after 3s");
+        assert_eq!(but("truncated", json!(true)), "wrote too much");
+        let killed = json!({"code": null, "signal": 9, "stdout": ""});
+        assert_eq!(result(killed).unwrap_err(), "ended by signal 9");
     }
 
     #[test]
@@ -651,7 +447,7 @@ mod tests {
         let mut app = test_app();
         app.configure_tab_bar_status(
             &[TabBarRightEntryConfig::Command {
-                command: MULTILINE_COMMAND.into(),
+                command: "status".into(),
                 interval_seconds: 5,
                 timeout_seconds: 2,
             }],
@@ -673,78 +469,23 @@ mod tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test(flavor = "current_thread")]
-    async fn reload_aborts_an_in_flight_command_task_and_its_descendants() {
-        let descendant_started = unique_temp_path("descendant-started");
-        let survived = unique_temp_path("survived");
-        let command = format!(
-            "(printf descendant-started > {}; sleep 0.3; printf survived > {}) & wait",
-            descendant_started.display(),
-            survived.display()
-        );
+    #[test]
+    fn a_running_command_has_no_second_deadline() {
         let mut app = test_app();
         app.configure_tab_bar_status(
             &[TabBarRightEntryConfig::Command {
-                command,
-                interval_seconds: 5,
-                timeout_seconds: 20,
-            }],
-            " ",
-        );
-        app.handle_tab_bar_status_tasks(std::time::Instant::now());
-        for _ in 0..50 {
-            if descendant_started.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            descendant_started.exists(),
-            "status command descendant did not start"
-        );
-
-        app.configure_tab_bar_status(
-            &[TabBarRightEntryConfig::Text {
-                text: "reloaded".into(),
-            }],
-            " ",
-        );
-
-        // Task cancellation is delivered when Tokio next polls the task. Block
-        // this current-thread test runtime long enough for the descendant to
-        // run, proving config reload kills its process group synchronously.
-        std::thread::sleep(Duration::from_millis(400));
-        let descendant_survived = survived.exists();
-        let _ = std::fs::remove_file(&descendant_started);
-        let _ = std::fs::remove_file(&survived);
-        assert!(!descendant_survived, "status command descendant survived");
-
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), app.event_rx.recv())
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn in_flight_command_has_no_second_deadline() {
-        let mut app = test_app();
-        app.configure_tab_bar_status(
-            &[TabBarRightEntryConfig::Command {
-                command: MULTILINE_COMMAND.into(),
+                command: "status".into(),
                 interval_seconds: 5,
                 timeout_seconds: 2,
             }],
             " ",
         );
-
-        let now = std::time::Instant::now();
         assert!(app.next_tab_bar_status_deadline().is_some());
-        app.handle_tab_bar_status_tasks(now);
-
-        assert!(app.tab_bar_commands[0].task.is_some());
+        app.tab_bar_commands[0].running = true;
         assert_eq!(app.next_tab_bar_status_deadline(), None);
+        let generation = app.tab_bar_status_generation;
+        app.handle_tab_bar_command_finished(generation, 0, Ok(None));
+        assert!(app.next_tab_bar_status_deadline().is_some());
     }
 
     #[test]

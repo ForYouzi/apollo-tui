@@ -8,10 +8,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-#[path = "support/core_world.rs"]
-mod core_world;
-
-use core_world::World;
+#[path = "support/desk.rs"]
+mod desk;
+use desk::Desk;
 
 fn physical(path: &str) -> PathBuf {
     std::fs::canonicalize(Path::new(path)).unwrap()
@@ -20,7 +19,7 @@ fn physical(path: &str) -> PathBuf {
 #[test]
 fn layout_names_and_folders_stay_after_a_crash_and_a_stop() {
     for clean in [false, true] {
-        let Some(world) = World::new(if clean { "stop" } else { "crash" }) else {
+        let Some(world) = Desk::new(if clean { "stop" } else { "crash" }) else {
             return;
         };
         let first = world.workspace("one");
@@ -66,13 +65,13 @@ fn layout_names_and_folders_stay_after_a_crash_and_a_stop() {
 
 #[test]
 fn a_pane_comes_back_in_the_folder_where_its_shell_was() {
-    let Some(world) = World::new("cd") else {
+    let Some(world) = Desk::new("cd") else {
         return;
     };
     let pane = world.workspace("one");
     let terminal = world.terminal(&pane);
     let window = world.window();
-    world.json(&["pane", "run", &pane, &format!("cd {}", world.folder("two"))]);
+    world.types(&pane, &format!("cd {}", world.folder("two")));
     world.until("the new folder is known", || {
         let cwd = world.pane(&pane)["cwd"].clone();
         cwd.as_str()
@@ -88,7 +87,7 @@ fn a_pane_comes_back_in_the_folder_where_its_shell_was() {
 
 #[test]
 fn a_pane_whose_folder_is_gone_waits_and_says_so() {
-    let Some(world) = World::new("gone") else {
+    let Some(world) = Desk::new("gone") else {
         return;
     };
     let gone = world.workspace("two");
@@ -102,19 +101,19 @@ fn a_pane_whose_folder_is_gone_waits_and_says_so() {
         world.record(&other)["pid"].is_u64()
     });
     world.json(&["workspace", "focus", "w1"]);
-    window.shows("Saved directory is unavailable");
+    window.wait_for("Saved directory is unavailable");
     assert_eq!(world.record(&gone)["waiting"], true);
 
     std::fs::create_dir(world.folder("two")).unwrap();
     let _second = world.window();
     world.all_run(2);
     assert_eq!(world.record(&gone)["cwd"], world.folder("two"));
-    window.shows_no("Saved directory is unavailable");
+    window.wait_without("Saved directory is unavailable");
 }
 
 #[test]
 fn an_agent_goes_on_with_its_conversation_once() {
-    let Some(world) = World::new("agent") else {
+    let Some(world) = Desk::new("agent") else {
         return;
     };
     let old = world.workspace("one");
@@ -149,10 +148,10 @@ fn an_agent_goes_on_with_its_conversation_once() {
 
 #[test]
 fn the_shell_of_the_config_runs_the_agent_and_stays() {
-    let Some(world) = World::new("shell") else {
+    let Some(world) = Desk::new("shell") else {
         return;
     };
-    world.configure("[terminal]\ndefault_shell = \"/bin/bash\"\nshell_mode = \"non_login\"\n");
+    world.configure("onboarding = false\n[terminal]\ndefault_shell = \"/bin/bash\"\nshell_mode = \"non_login\"\n");
     let agent = world.workspace("one");
     let plain = world.split(&agent, "two");
     world.conversation(&agent, "mine", 1000);
@@ -174,7 +173,7 @@ fn the_shell_of_the_config_runs_the_agent_and_stays() {
 
 #[test]
 fn agents_stay_away_when_the_setting_is_off() {
-    let Some(world) = World::new("off") else {
+    let Some(world) = Desk::new("off") else {
         return;
     };
     let pane = world.workspace("one");
@@ -183,7 +182,7 @@ fn agents_stay_away_when_the_setting_is_off() {
     let terminal = world.terminal(&pane);
     let resume = json!({"terminal": terminal, "argv": ["claude", "--resume", "mine"]});
     world.call("terminal.resume", resume);
-    world.configure("[session]\nresume_agents_on_restore = false\n");
+    world.configure("onboarding = false\n[session]\nresume_agents_on_restore = false\n");
     world.crash();
     let _window = world.window();
     world.all_run(1);
@@ -193,15 +192,15 @@ fn agents_stay_away_when_the_setting_is_off() {
 
 #[test]
 fn an_open_window_brings_its_panes_back() {
-    let Some(world) = World::new("open") else {
+    let Some(world) = Desk::new("open") else {
         return;
     };
     let first = world.workspace("one");
     world.split(&first, "two");
     let window = world.window();
     let before = world.layout();
-    world.json(&["pane", "run", &first, "echo be''fore"]);
-    window.shows("before");
+    world.types(&first, "echo be''fore");
+    window.wait_for("before");
     for clean in [false, true, false] {
         if clean {
             world.stop();
@@ -212,25 +211,48 @@ fn an_open_window_brings_its_panes_back() {
         assert_eq!(world.layout()["workspaces"], before["workspaces"]);
         let terminal = world.terminal(&first);
         world.until("the shell reads", || world.text(&terminal).contains('$'));
-        world.json(&["pane", "run", &first, "echo af''ter"]);
+        world.types(&first, "echo af''ter");
         world.until("the shell runs it", || {
             world.text(&terminal).contains("after")
         });
-        window.shows("after");
-        world.json(&["pane", "run", &first, "clear"]);
-        window.shows_no("after");
+        window.wait_for("after");
+        world.types(&first, "clear");
+        window.wait_without("after");
+    }
+}
+
+#[test]
+fn two_windows_show_the_terminal_that_one_of_them_brought_back() {
+    let Some(world) = Desk::new("both") else {
+        return;
+    };
+    let pane = world.workspace("one");
+    let terminal = world.terminal(&pane);
+    let windows = [world.window(), world.window()];
+    world.types(&pane, "echo be''fore");
+    windows.iter().for_each(|window| window.wait_for("before"));
+    for round in 0..3 {
+        // Both lose it at the same time, and core lets only one of them start it.
+        world.crash();
+        world.all_run(1);
+        world.until("the shell reads", || world.text(&terminal).contains('$'));
+        world.types(&pane, &format!("echo round''{round}"));
+        for window in &windows {
+            window.wait_for(&format!("round{round}"));
+            window.wait_without("before");
+        }
     }
 }
 
 #[test]
 fn a_command_brings_the_pane_back_that_it_uses() {
-    let Some(world) = World::new("command") else {
+    let Some(world) = Desk::new("command") else {
         return;
     };
     let first = world.workspace("one");
     let second = world.split(&first, "two");
     world.crash();
-    world.json(&["pane", "run", &second, "echo he''re"]);
+    world.types(&second, "echo he''re");
     let (first, second) = (world.terminal(&first), world.terminal(&second));
     world.until("the command ran", || world.text(&second).contains("here"));
     assert_eq!(world.record(&first)["waiting"], true);
@@ -238,7 +260,7 @@ fn a_command_brings_the_pane_back_that_it_uses() {
 
 #[test]
 fn twenty_panes_come_back_and_the_window_can_be_used_meanwhile() {
-    let Some(world) = World::new("many") else {
+    let Some(world) = Desk::new("many") else {
         return;
     };
     let mut panes = Vec::new();
@@ -257,15 +279,15 @@ fn twenty_panes_come_back_and_the_window_can_be_used_meanwhile() {
         world.record(&shown)["pid"].is_u64()
     });
     let started = Instant::now();
-    world.json(&["pane", "run", panes.last().unwrap(), "echo us''able"]);
-    window.shows("usable");
+    world.types(panes.last().unwrap(), "echo us''able");
+    window.wait_for("usable");
     eprintln!("used after {:?}", started.elapsed());
     world.all_run(20);
 }
 
 #[test]
 fn the_layout_follows_what_happened_behind_its_back() {
-    let Some(world) = World::new("repair") else {
+    let Some(world) = Desk::new("repair") else {
         return;
     };
     let kept = world.workspace("one");

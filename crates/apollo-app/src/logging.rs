@@ -749,7 +749,7 @@ mod tests {
         "update.rs",
     ];
     /// Not gone through yet.
-    const LATER: [&str; 22] = [
+    const LATER: [&str; 25] = [
         "api/",
         "app/agent_resume.rs",
         "app/agent_watch.rs",
@@ -757,8 +757,10 @@ mod tests {
         "app/api/",
         "app/followed_",
         "app/on_core.rs",
+        "app/plugins_on_core.rs",
         "app/recovery.rs",
         "app/session.rs",
+        "app/shared_events.rs",
         "app/windows.rs",
         "app/worktrees.rs",
         "core/",
@@ -768,6 +770,7 @@ mod tests {
         "pane",
         "persist/",
         "platform/macos/launchd_spawn.rs",
+        "plugin_runs.rs",
         "pty/",
         "remote/",
         "server/",

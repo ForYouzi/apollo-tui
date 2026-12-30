@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,15 +38,9 @@ struct StoredProductAnnouncement {
 struct AnnouncementStore {
     #[serde(default)]
     latest: Option<StoredProductAnnouncement>,
-    #[serde(default)]
-    seen: BTreeSet<String>,
 }
 
 impl StoredProductAnnouncement {
-    fn seen_key(&self) -> String {
-        seen_key(&self.version, &self.id)
-    }
-
     fn into_product_announcement(self) -> ProductAnnouncement {
         ProductAnnouncement {
             version: self.version,
@@ -68,10 +61,6 @@ impl From<&ProductAnnouncement> for StoredProductAnnouncement {
             body: announcement.body.clone(),
         }
     }
-}
-
-fn seen_key(version: &str, id: &str) -> String {
-    format!("{version}/{id}")
 }
 
 pub fn store_path() -> PathBuf {
@@ -97,13 +86,9 @@ pub fn save_manifest_announcement(
     Ok(Some(product_announcement))
 }
 
-pub fn load_unseen_for_current_version() -> Option<ProductAnnouncement> {
+pub fn load_for_current_version() -> Option<ProductAnnouncement> {
     load_fake_for_current_version()
-        .or_else(|| load_unseen_from_path(&store_path(), &crate::build_info::version()))
-}
-
-pub fn mark_seen(version: &str, id: &str) -> io::Result<()> {
-    mark_seen_at(&store_path(), version, id)
+        .or_else(|| load_from_path(&store_path(), &crate::build_info::version()))
 }
 
 fn announcement_from_manifest(
@@ -182,19 +167,9 @@ fn clear_latest_for_version(path: &Path, version: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn mark_seen_at(path: &Path, version: &str, id: &str) -> io::Result<()> {
-    let mut store = load_store_from_path(path).unwrap_or_default();
-    store.seen.insert(seen_key(version, id));
-    write_store_to_path(path, &store)
-}
-
-fn load_unseen_from_path(path: &Path, current_version: &str) -> Option<ProductAnnouncement> {
-    let store = load_store_from_path(path)?;
-    let announcement = store.latest?;
-    if announcement.version != current_version || store.seen.contains(&announcement.seen_key()) {
-        return None;
-    }
-    Some(announcement.into_product_announcement())
+fn load_from_path(path: &Path, current_version: &str) -> Option<ProductAnnouncement> {
+    let announcement = load_store_from_path(path)?.latest?;
+    (announcement.version == current_version).then(|| announcement.into_product_announcement())
 }
 
 fn load_store_from_path(path: &Path) -> Option<AnnouncementStore> {
@@ -247,8 +222,8 @@ mod tests {
     }
 
     #[test]
-    fn load_unseen_returns_current_unseen_announcement() {
-        let path = temp_path("unseen");
+    fn load_returns_the_announcement_of_this_version() {
+        let path = temp_path("current");
         save_latest_to_path(
             &path,
             ProductAnnouncement {
@@ -261,28 +236,9 @@ mod tests {
         )
         .unwrap();
 
-        let loaded = load_unseen_from_path(&path, "1.2.3").expect("announcement");
+        let loaded = load_from_path(&path, "1.2.3").expect("announcement");
         assert_eq!(loaded.id, "keymap-v2");
-        let _ = fs::remove_file(path);
-    }
-
-    #[test]
-    fn load_unseen_ignores_seen_announcement() {
-        let path = temp_path("seen");
-        save_latest_to_path(
-            &path,
-            ProductAnnouncement {
-                version: "1.2.3".into(),
-                id: "keymap-v2".into(),
-                title: "Keymap changed".into(),
-                body: "### Changed\n- One".into(),
-                preview: false,
-            },
-        )
-        .unwrap();
-        mark_seen_at(&path, "1.2.3", "keymap-v2").unwrap();
-
-        assert_eq!(load_unseen_from_path(&path, "1.2.3"), None);
+        assert_eq!(load_from_path(&path, "1.2.4"), None);
         let _ = fs::remove_file(path);
     }
 
@@ -302,7 +258,7 @@ mod tests {
         .unwrap();
         clear_latest_for_version(&path, "1.2.3").unwrap();
 
-        assert_eq!(load_unseen_from_path(&path, "1.2.3"), None);
+        assert_eq!(load_from_path(&path, "1.2.3"), None);
         let _ = fs::remove_file(path);
     }
 

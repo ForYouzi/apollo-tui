@@ -149,18 +149,6 @@ pub(crate) fn status_commands_supported() -> bool {
     false
 }
 
-pub(crate) fn configure_status_command(_process: &mut std::process::Command) {}
-
-pub(crate) struct StatusCommandGuard;
-
-impl StatusCommandGuard {
-    pub(crate) fn new(_child: &tokio::process::Child) -> std::io::Result<Self> {
-        Ok(Self)
-    }
-
-    pub(crate) fn terminate(&mut self) {}
-}
-
 fn raw_command_argv(command: &str, flag: &str) -> Vec<std::ffi::OsString> {
     vec!["/bin/sh".into(), flag.into(), command.into()]
 }

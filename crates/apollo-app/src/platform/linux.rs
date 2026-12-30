@@ -9,17 +9,19 @@ use std::{
 
 pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
 
-use super::{ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess, Signal};
+use super::{
+    desktop, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess, Signal,
+};
 
 mod clipboard;
 
 pub(crate) use super::unix_common::{
-    configure_status_command, create_remote_ssh_config_dir,
+    create_remote_ssh_config_dir,
     create_remote_ssh_config_file, hostname, local_datetime, remote_bridge_endpoint_path,
     remote_reattach_argument, remote_reattach_program,
     remote_ssh_config_paths, set_default_plugin_pane_pwd, shutdown_client_stream,
     status_commands_supported, wait_client_stream_readable, write_client_stream,
-    ClientStreamReader, PinnedSshControlSocket, StatusCommandGuard,
+    ClientStreamReader, PinnedSshControlSocket,
 };
 
 #[cfg(test)]
@@ -315,7 +317,7 @@ pub(crate) fn pane_custom_command_pty_builder_platform(
 pub(crate) fn scrollback_editor_argv(path: &std::path::Path) -> std::io::Result<Vec<String>> {
     let quoted_path = shell_quote(&path.display().to_string());
     let command = format!(
-        r#"scrollback_file={quoted_path}; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
+        r#"scrollback_file={quoted_path}; trap 'rm -f "$scrollback_file"; exit 129' HUP TERM; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
     );
     Ok(vec!["/bin/sh".to_string(), "-c".to_string(), command])
 }
@@ -908,7 +910,7 @@ pub fn clipboard_text_matches(_bytes: &[u8]) -> Option<bool> {
 }
 
 pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
-    Command::new("xdg-open")
+    Command::new(desktop::program("xdg-open"))
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -921,7 +923,10 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
     let deadline = std::time::Instant::now() + clipboard::TIMEOUT;
     if running_inside_wsl() {
         if let Some(image) =
-            read_wsl_clipboard_image_with_command_until(|program| Command::new(program), deadline)
+            read_wsl_clipboard_image_with_command_until(
+                |program| Command::new(desktop::program(program)),
+                deadline,
+            )
         {
             return Some(image);
         }
@@ -990,7 +995,7 @@ fn read_validated_clipboard_image_until(
     extension: &'static str,
     deadline: std::time::Instant,
 ) -> Option<ClipboardImage> {
-    let mut command = Command::new(program);
+    let mut command = Command::new(desktop::program(program));
     command.args(args);
     let bytes = read_clipboard_image_until(
         command,
@@ -1022,7 +1027,9 @@ fn bytes_match_image_signature(extension: &str, bytes: &[u8]) -> bool {
 
 /// Show a native desktop notification through libnotify's command-line helper.
 pub fn show_desktop_notification(title: &str, body: Option<&str>) -> std::io::Result<bool> {
-    show_desktop_notification_with_command(title, body, |program| Command::new(program))
+    show_desktop_notification_with_command(title, body, |program| {
+        Command::new(desktop::program(program))
+    })
 }
 
 fn show_desktop_notification_with_command(
@@ -1135,7 +1142,7 @@ fn read_clipboard_text_with_command_until(
     deadline: std::time::Instant,
 ) -> Option<String> {
     const MAX_CLIPBOARD_TEXT_BYTES: usize = 1024 * 1024;
-    let mut process = Command::new(command.program);
+    let mut process = Command::new(desktop::program(command.program));
     process.args(command.args);
     let bytes = clipboard::run(process, None, MAX_CLIPBOARD_TEXT_BYTES, deadline).ok()?;
     if bytes.is_empty() {
@@ -1149,7 +1156,7 @@ fn run_clipboard_command_until(
     bytes: &[u8],
     deadline: std::time::Instant,
 ) -> bool {
-    let mut process = Command::new(command.program);
+    let mut process = Command::new(desktop::program(command.program));
     process.args(command.args);
     clipboard::run(process, Some(bytes), 0, deadline).is_ok()
 }

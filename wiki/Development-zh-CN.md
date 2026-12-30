@@ -23,6 +23,8 @@ cargo build --release --locked --features apollo --bin apollo --bin apollo-serve
 
 这些命令会启用 `apollo` 特性。它只增加 Apollo CLI 测试，因此运行一次也覆盖默认构建。
 
+启动 `apollo` 的测试需要 apollo-core。请将 `APOLLO_TEST_CORE` 设为它所在的文件夹。`crates/apollo-app/tests/support/own_folders.rs` 为测试启动的每个程序提供独立的文件夹和会话，并为剪贴板、声音、通知、浏览器和 launchd 提供替身程序。访问桌面的代码先向 `platform::desktop` 询问要运行哪个程序。
+
 每次托管 CI 运行包含以下构建任务：
 
 | 任务 | 运行器 | 内容 |
@@ -63,6 +65,7 @@ PR 应包含范围、议题、实际命令、结果和剩余限制，并设置�
 - generation-1 编解码、枚举标签、测试样本摘要和方法结构不可变。新增 JSON 字段必须可选或具有字段专用默认值。不兼容改动要协商新方法或编解码。测试旧读取器和服务器，不得改写样本来掩盖不兼容。可选操作失败只能影响发起请求的客户端。
 - 操作系统专属实现放在 `crates/apollo-app/src/platform/`，使用编译期条件。日志使用 `tracing` 的 `error!`、`info!` 或 `debug!`，并只写一段自己的文字；规则在 `src/logging.rs` 中，绕过它们的代码会让一个测试失败。生产代码避免 `unwrap()`，优先复用已有依赖、辅助函数和 UI 模式。
 - 在渲染、布局、检测、PTY 和广播路径中，按事件、窗格和连接客户端计算工作量。展示操作避免 I/O 和终端锁，并保留隐藏窗格的提前返回。修改热点路径时，固定几何尺寸，用一个和至少 15 个有内容的窗格运行 `just bench-render-scale`，同时保留确定性正确性测试。`APOLLO_RENDER_PROF=<文件>` 每秒把绘制的次数和用时写入一个文件。
+- 弹出窗口和覆盖窗格只属于一个窗口。它的终端带有标签 `tui.popup` 和 `tui.window`，不在布局中。窗口关闭时会结束它。窗口被强制终止后，由该 core 上的下一个 Apollo 进程结束它。绝不要在 `App::change_layout` 中启动这类程序，或其他只能运行一次的命令：如果其他进程同时修改了布局，这次修改会再运行一遍。
 - 修改恢复或身份逻辑时，测试对抗性的工作区、标签和窗格状态，并使用已有不变量辅助函数。保存的别名不是进程或恢复命令：仅当智能体类型及已有原生会话引用与窗格中的实时证据匹配时才恢复。
 - 检测智能体时捕获检测缓冲区，而不是滚动后的视口。在临时会话中测试真实的空闲、工作和阻塞转换，并测试合成引擎规则。不要覆盖已有清单自定义文件。Apollo 内置清单，不使用托管目录。
 - 智能体钩子（`crates/apollo-app/src/integration/assets/`）运行 `APOLLO_BIN_PATH` 指定的 `apollo` 命令，未设置时从 `PATH` 查找。它们只需要 `APOLLO_ENV=1` 和 `APOLLO_PANE_ID`，不打开套接字；`apollo` 缺失或卡住时，也绝不让智能体出错、向其输出内容或拖慢它。修改钩子时，要提高该文件和 `src/integration/mod.rs` 中的版本号。`just integration-assets-test` 用 `apollo` 的替身运行每个钩子；输入和预期报告在 `hooks.fixture.json` 中。

@@ -8,24 +8,28 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::agent_watch::AgentWatch;
+use super::dismissed::DISMISSED;
 use super::followed_agents::Agents;
 use super::followed_seen::Seen;
 use super::recovery::Recovery;
+use super::shared_events::{of_write, SharedEvents, TOPIC as EVENT_TOPIC};
+use super::window_title::TITLE;
 use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC};
 use super::App;
-use crate::api::schema::{EventEnvelope, Method};
+use crate::api::schema::Method;
 use crate::app::state::AppState;
 use crate::core::sessions::STOP_TOPIC;
 use crate::core::{Core, Viewer};
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
+use crate::persist::plugin_registry;
 use crate::shared::agents;
 use crate::shared::apply::{Applied, Channels};
 use crate::shared::events::LayoutEvent;
 use crate::shared::given_names;
 use crate::shared::layout::{Layout, DOCUMENT};
-use crate::shared::lease;
+use crate::shared::lease::{self, Holder};
 use crate::shared::metadata;
 use crate::shared::names;
 use crate::shared::records;
@@ -33,10 +37,10 @@ use crate::shared::repair::{label_changes, LiveTerminal};
 use crate::shared::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, SystemClock};
 use crate::terminal::TerminalId;
 
-/// The topic with an event for the subscribers of every process: `{from, event}`.
-const EVENT_TOPIC: &str = "tui.event";
 /// The settings file changed.
 pub(crate) const CONFIG_TOPIC: &str = "tui.config";
+/// A message that somebody wants on every screen.
+pub(crate) const NOTIFY_TOPIC: &str = "tui.notify";
 /// The rules that find agents on a screen changed.
 pub(crate) const MANIFESTS_TOPIC: &str = "tui.manifests";
 
@@ -50,14 +54,13 @@ pub(crate) struct OnCore {
     me: String,
     /// The state changed since it was last compared with the layout.
     changed: bool,
-    /// Events that nobody has heard yet.
-    outbox: Vec<EventEnvelope>,
-    /// Events of the change that is going on. They count once it is written.
-    staged: Vec<EventEnvelope>,
+    events: SharedEvents,
     windows: Windows,
     pub(super) agents: Agents,
     pub(super) watch: AgentWatch,
     pub(super) seen: Seen,
+    /// Whether this process runs the hooks of plugins for all.
+    pub(super) hooks: Holder,
     store: Arc<dyn Store>,
     /// What happens now is told by every process itself.
     only_here: bool,
@@ -109,15 +112,11 @@ impl Store for Documents {
     }
 
     fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError> {
-        let emit: Vec<_> = emit
-            .iter()
-            .map(|emit| json!({"topic": emit.topic, "data": emit.data}))
-            .collect();
         let params = json!({
             "name": name,
             "value": value,
             "version": version,
-            "emit": emit,
+            "emit": of_write(name, version + 1, emit),
             "ephemeral": names::is_ephemeral(name),
         });
         let now = self.core.connection();
@@ -145,11 +144,11 @@ struct News {
 }
 
 /// Core's news come as lines of JSON. Several can come at once, and one in several pieces.
-#[derive(Default)]
-struct Lines(Vec<u8>);
+#[derive(Default, Clone)]
+pub(super) struct Lines(Vec<u8>);
 
 impl Lines {
-    fn feed(&mut self, bytes: &[u8]) -> Vec<Value> {
+    pub(super) fn feed(&mut self, bytes: &[u8]) -> Vec<Value> {
         self.0.extend_from_slice(bytes);
         let Some(end) = self.0.iter().rposition(|byte| *byte == b'\n') else {
             return Vec::new();
@@ -241,12 +240,13 @@ impl Viewer for TerminalNews {
     }
 }
 
-/// Requests that change workspaces, tabs, panes or detached agents.
+/// Requests that change workspaces, tabs, panes or detached agents. The answer to one can run
+/// again, so none of them starts a program that isn't in the layout: `plugin.pane.open` decides
+/// itself, and the commands of keys and plugins run once.
 fn changes_layout(method: &Method) -> bool {
     matches!(
         method.operation().name,
-        "command.invoke"
-            | "workspace.create"
+        "workspace.create"
             | "workspace.rename"
             | "workspace.move"
             | "workspace.move_block"
@@ -267,11 +267,9 @@ fn changes_layout(method: &Method) -> bool {
             | "pane.swap"
             | "pane.move"
             | "pane.resize"
-            | "pane.edit_scrollback"
             | "pane.rename"
+            | "pane.input.set"
             | "pane.close"
-            | "plugin.action.invoke"
-            | "plugin.pane.open"
             | "plugin.pane.close"
     )
 }
@@ -283,10 +281,7 @@ impl App {
         core: &Arc<Core>,
         resumes_agents: bool,
     ) -> std::io::Result<()> {
-        let status = self.check_documents(core)?;
-        if let Some(id) = status["core"]["id"].as_str() {
-            self.agent_server_id = id.to_owned();
-        }
+        self.check_documents(core)?;
         let me = format!("{}-{:x}", std::process::id(), SystemClock.random());
         let store: Arc<dyn Store> = Arc::new(Documents::new(core.clone()));
         let shared = Shared::new(store.clone(), Arc::new(SystemClock), me.clone());
@@ -296,8 +291,7 @@ impl App {
             shared: shared.clone(),
             me: me.clone(),
             changed: false,
-            outbox: Vec::new(),
-            staged: Vec::new(),
+            events: SharedEvents::default(),
             windows: Windows::default(),
             repaired: None,
             ended: None,
@@ -306,6 +300,7 @@ impl App {
             agents: Agents::default(),
             watch: AgentWatch::new(&me),
             seen: Seen::default(),
+            hooks: Holder::new(super::plugins_on_core::HOOKS_LEASE, &me),
             store,
             only_here: false,
             repair_at: Instant::now() + REPAIR_EVERY,
@@ -320,14 +315,18 @@ impl App {
             json!({
                 "docs": [
                     DOCUMENT,
+                    plugin_registry::DOCUMENT,
                     given_names::DOCUMENT,
                     super::api::AGENT_VIEW,
+                    DISMISSED,
                     format!("{}*", agents::PREFIX),
                     format!("{}*", metadata::PREFIX),
                     lease::document(super::agent_watch::LEASE),
                 ],
                 "topics": [
                     EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
+                    NOTIFY_TOPIC,
+                    TITLE,
                 ],
             }),
             |_, _| Box::new(news),
@@ -336,19 +335,30 @@ impl App {
             events: self.event_tx.clone(),
             lines: Lines::default(),
         });
-        let (terminals, _) = core.open("events.subscribe", json!({}), |_, _| Box::new(news))?;
+        let (terminals, _) = core.open(
+            "events.subscribe",
+            json!({"effects": crate::engine::has_window()}),
+            |_, _| Box::new(news),
+        )?;
         self.load_agents(&terminals["terminals"]);
         self.follow_layout().map_err(other)?;
+        self.all_heard();
         self.repair_layout().map_err(other)?;
-        self.follow_terminals(core)?;
+        self.follow_dismissed();
+        self.follow_folders();
+        self.follow_conversations(core)?;
         self.find_place();
+        self.start_plugins();
         self.request_git_identity_refresh(std::time::Instant::now());
         Ok(())
     }
 
     /// Says it when core could not keep the saved layout.
-    fn check_documents(&mut self, core: &Core) -> std::io::Result<Value> {
+    fn check_documents(&mut self, core: &Core) -> std::io::Result<()> {
         let status = core.call("server.status", json!({}))?;
+        if let Some(id) = status["core"]["id"].as_str() {
+            self.agent_server_id = id.to_owned();
+        }
         let why = status["documents_why"].as_str().unwrap_or_default();
         let told = match status["documents"].as_str() {
             Some("unreadable") => {
@@ -360,11 +370,11 @@ impl App {
                 "the saved layout was damaged; the one before the last change is back: {why}"
             ),
             Some("lost") => format!("the saved layout was damaged and is lost: {why}"),
-            _ => return Ok(status),
+            _ => return Ok(()),
         };
         self.state.config_diagnostic =
             super::with_recovery_diagnostic(self.state.config_diagnostic.take(), Some(&told));
-        Ok(status)
+        Ok(())
     }
 
     pub(super) fn core(&self) -> Option<Arc<Core>> {
@@ -390,8 +400,8 @@ impl App {
         result
     }
 
-    pub(super) fn documents(&self) -> Option<Documents> {
-        self.core().map(Documents::new)
+    pub(super) fn tells_only_here(&self) -> bool {
+        self.on_core.as_ref().is_some_and(|on| on.only_here)
     }
 
     pub(super) fn my_name(&self) -> Option<String> {
@@ -406,18 +416,26 @@ impl App {
         self.on_core.as_mut().map(|on| &mut on.windows)
     }
 
+    pub(super) fn shared_events(&mut self) -> Option<&mut SharedEvents> {
+        self.on_core.as_mut().map(|on| &mut on.events)
+    }
+
+    /// The layout that this process has, and its version.
+    pub(super) fn shared_layout(&self) -> Option<(Layout, u64)> {
+        self.on_core.as_ref().map(|on| on.shared.layout())
+    }
+
     pub(super) fn recovery(&mut self) -> Option<&mut Recovery> {
         self.on_core.as_mut().map(|on| &mut on.recovery)
     }
 
-    fn follow_layout(&mut self) -> Result<Vec<LayoutEvent>, ChangeError> {
+    pub(super) fn follow_layout(&mut self) -> Result<(), ChangeError> {
         let Some(shared) = self.on_core.as_ref().map(|on| on.shared.clone()) else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let applied = shared.refresh(self)?;
-        let events = applied.events.clone();
         self.applied(applied);
-        Ok(events)
+        Ok(())
     }
 
     pub(super) fn repair_layout(&mut self) -> Result<(), ChangeError> {
@@ -425,36 +443,65 @@ impl App {
             return Ok(());
         };
         let (shared, core) = (on.shared.clone(), on.core.clone());
-        let result = shared.repair(self, |_| {
-            let answer = core
-                .call("terminal.list", json!({}))
-                .map_err(|error| error.to_string())?;
-            Ok(answer["terminals"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(live_terminal)
-                .collect())
-        });
+        let live = live_terminals(&core).map_err(ChangeError::Store)?;
+        self.close_ended_panes(&live);
+        let (layout, _) = shared.layout();
+        if crate::shared::repair::fits(&layout, &live, SystemClock.now_ms()) {
+            return Ok(());
+        }
+        let result = shared.repair(self, |_| live_terminals(&core));
         self.settle(result)
+    }
+
+    /// Programs that ended while nobody looked close their panes as others do, and subscribers
+    /// hear the same.
+    fn close_ended_panes(&mut self, live: &[LiveTerminal]) {
+        let Some((layout, _)) = self.shared_layout() else {
+            return;
+        };
+        let ended: Vec<_> = layout
+            .panes()
+            .filter(|(_, _, id, pane)| {
+                live.iter().all(|terminal| terminal.id != pane.terminal)
+                    && layout.pending.values().all(|entry| entry.pane != *id)
+            })
+            .map(|(_, _, _, pane)| TerminalId::from(pane.terminal.as_str()))
+            .collect();
+        for terminal in ended {
+            if let Some(pane_id) = crate::shared::apply::pane_of_terminal(&self.state, &terminal) {
+                self.handle_internal_event(AppEvent::PaneDied {
+                    pane_id,
+                    exit_reason: crate::platform::ChildExitReason::Exited,
+                });
+            }
+        }
     }
 
     /// Runs `intent` as one change of the shared layout. It can run again when somebody else
     /// changed the layout meanwhile, and then only its last answer counts.
     pub(crate) fn change_layout<R>(
         &mut self,
-        mut intent: impl FnMut(&mut Self) -> R,
+        intent: impl FnMut(&mut Self) -> R,
     ) -> Result<R, ChangeError> {
-        let Some(on) = &self.on_core else {
-            return Ok(intent(self));
+        self.change_layout_then(intent, |_, _| {})
+    }
+
+    /// The same, and `then` runs once after the last write, before anybody else can change the
+    /// layout.
+    pub(super) fn change_layout_then<R>(
+        &mut self,
+        mut intent: impl FnMut(&mut Self) -> R,
+        then: impl FnOnce(&mut Self, &R),
+    ) -> Result<R, ChangeError> {
+        let shared = self.on_core.as_ref().map(|on| on.shared.clone());
+        let Some(shared) = shared.filter(|shared| !shared.is_changing()) else {
+            let result = intent(self);
+            then(self, &result);
+            return Ok(result);
         };
-        let shared = on.shared.clone();
-        if shared.is_changing() {
-            return Ok(intent(self));
-        }
         self.send_events();
         let begun = std::time::Instant::now();
-        let result = shared.change(self, intent);
+        let result = shared.change_then(self, intent, then);
         tracing::debug!(
             ms = begun.elapsed().as_millis() as u64,
             "changed the shared layout"
@@ -464,44 +511,11 @@ impl App {
 
     /// The end of a change: its events count, or never happened.
     fn settle<R>(&mut self, result: Result<R, ChangeError>) -> Result<R, ChangeError> {
-        let staged = self
-            .on_core
-            .as_mut()
-            .map(|on| std::mem::take(&mut on.staged))
-            .unwrap_or_default();
-        match &result {
-            // The other processes got them with the layout.
-            Ok(_) => staged
-                .into_iter()
-                .for_each(|event| self.deliver_event(event)),
-            Err(error) => tracing::warn!(%error, "the shared layout was not changed"),
+        self.settle_events(result.is_ok());
+        if let Err(error) = &result {
+            tracing::warn!(%error, "the shared layout was not changed");
         }
         result
-    }
-
-    /// Whether `emit_event` has to wait for its change.
-    pub(super) fn hold_event(&mut self, event: EventEnvelope) -> Option<EventEnvelope> {
-        match &mut self.on_core {
-            Some(on) if !on.only_here => {
-                on.outbox.push(event);
-                None
-            }
-            _ => Some(event),
-        }
-    }
-
-    /// Tells everybody the events that came without a change of the layout.
-    fn send_events(&mut self) {
-        let Some(on) = &mut self.on_core else {
-            return;
-        };
-        let events = std::mem::take(&mut on.outbox);
-        for event in &events {
-            on.core.post("events.emit", json!(on.emit(event)));
-        }
-        for event in events {
-            self.deliver_event(event);
-        }
     }
 
     pub(super) fn note_state_change(&mut self) {
@@ -555,6 +569,7 @@ impl App {
         if crate::engine::role() != Some(Role::Helper) {
             return;
         }
+        self.take_hooks();
         let now = Instant::now();
         match &mut self.on_core {
             Some(on) if now >= on.repair_at => on.repair_at = now + REPAIR_EVERY,
@@ -580,6 +595,50 @@ impl App {
         true
     }
 
+    /// `1` is another workspace after somebody closed the first one, and a change can run
+    /// again after that. So what a request closes is settled before it runs.
+    fn with_lasting_ids(
+        &self,
+        mut request: crate::api::schema::Request,
+    ) -> crate::api::schema::Request {
+        let tab = |id: &str| {
+            let (workspace, tab) = self.parse_tab_id(id)?;
+            self.public_tab_id(workspace, tab)
+        };
+        let pane = |id: &str| {
+            let (workspace, pane) = self.parse_pane_id(id)?;
+            self.public_pane_id(workspace, pane)
+        };
+        let (id, lasting) = match &mut request.method {
+            Method::WorkspaceClose(params) => {
+                let at = self.parse_workspace_id(&params.workspace_id);
+                let lasting = at.map(|at| self.public_workspace_id(at));
+                (&mut params.workspace_id, lasting)
+            }
+            Method::TabClose(params) => {
+                let lasting = tab(&params.tab_id);
+                (&mut params.tab_id, lasting)
+            }
+            Method::TabDetachClose(params) => {
+                let lasting = tab(&params.tab_id);
+                (&mut params.tab_id, lasting)
+            }
+            Method::PaneClose(params) => {
+                let lasting = pane(&params.pane_id);
+                (&mut params.pane_id, lasting)
+            }
+            Method::PluginPaneClose(params) => {
+                let lasting = pane(&params.pane_id);
+                (&mut params.pane_id, lasting)
+            }
+            _ => return request,
+        };
+        if let Some(lasting) = lasting {
+            *id = lasting;
+        }
+        request
+    }
+
     pub(crate) fn answer_changing_layout(
         &mut self,
         request: crate::api::schema::Request,
@@ -588,8 +647,22 @@ impl App {
         if self.on_core.is_none() || !changes_layout(&request.method) {
             return answer(self, request);
         }
+        let request = match self.bind_target(request) {
+            Ok(request) => request,
+            Err(answer) => return answer,
+        };
         let id = request.id.clone();
-        self.change_layout(|app| answer(app, request.clone()))
+        let request = self.with_lasting_ids(request);
+        self.answer_as_change(id, |app, _| answer(app, request.clone()))
+    }
+
+    /// The answer to a request, as one change of the layout.
+    pub(crate) fn answer_as_change(
+        &mut self,
+        id: String,
+        mut answer: impl FnMut(&mut Self, String) -> String,
+    ) -> String {
+        self.change_layout(|app| answer(app, id.clone()))
             .unwrap_or_else(|error| {
                 super::api::responses::encode_error(id, "layout_not_changed", error.to_string())
             })
@@ -597,8 +670,9 @@ impl App {
 
     pub(crate) fn handle_core_news(&mut self, news: CoreNews) {
         let result = match news {
-            CoreNews::Layout => self.follow_layout().map(drop),
+            CoreNews::Layout => self.follow_layout(),
             CoreNews::Reconnected => {
+                self.tell_window_again();
                 if let Some(core) = self.core() {
                     if let Err(error) = self.check_documents(&core) {
                         self.state.config_diagnostic = Some(error.to_string());
@@ -613,11 +687,14 @@ impl App {
             }
             CoreNews::Processes(terminal, list) => return self.hear_processes(&terminal, list),
             CoreNews::Terminals(terminals) => return self.hear_terminals(&terminals),
-            CoreNews::Missed => self
-                .follow_layout()
-                .map(|events| self.emit_layout_events(&events))
-                .and_then(|()| self.repair_layout())
-                .map(|()| self.show_missing_terminals()),
+            CoreNews::Missed => {
+                self.follow_dismissed();
+                self.follow_layout()
+                    .map(|()| self.catch_up())
+                    .map(|()| self.hear_plugins())
+                    .and_then(|()| self.repair_layout())
+                    .map(|()| self.show_missing_terminals())
+            }
             CoreNews::Event(message) => {
                 self.hear_event(*message);
                 Ok(())
@@ -640,14 +717,6 @@ impl App {
                 self.terminal_recovered(&terminal, outcome);
                 Ok(())
             }
-            CoreNews::Restarted(terminal) => {
-                self.terminal_restarted(&terminal);
-                Ok(())
-            }
-            CoreNews::Folder(terminal, cwd) => {
-                self.terminal_moved(&terminal, cwd);
-                return;
-            }
         };
         if let Err(error) = result {
             tracing::warn!(%error, "could not follow the shared layout");
@@ -657,11 +726,11 @@ impl App {
     }
 
     /// Tells all other processes that something which has no document changed.
-    pub(crate) fn tell_others(&self, topic: &str) {
+    pub(crate) fn tell_others(&self, topic: &str, about: Value) {
         let Some(on) = &self.on_core else {
             return;
         };
-        let message = json!({"topic": topic, "data": {"from": on.me}});
+        let message = json!({"topic": topic, "data": {"from": on.me, "about": about}});
         // A command ends right after its answer, so this has to be out before.
         if let Err(error) = on.core.call("events.emit", message) {
             tracing::warn!(%error, topic, "could not tell the other windows");
@@ -677,16 +746,6 @@ impl App {
     pub(crate) fn leave_core(&self) {
         if let Some(on) = &self.on_core {
             on.core.leave();
-        }
-    }
-
-    fn hear_event(&mut self, mut message: Value) {
-        if self.is_from_me(&message) {
-            return;
-        }
-        match serde_json::from_value(message["event"].take()) {
-            Ok(event) => self.deliver_event(event),
-            Err(error) => tracing::warn!(%error, "an event of another apollo is not readable"),
         }
     }
 
@@ -707,14 +766,47 @@ impl App {
         }
     }
 
-    /// Ends the program of a pane that stays in the layout.
+    /// Tells the other processes that the programs of these panes end and the panes stay.
+    pub(super) fn hold_panes(&self, panes: &[String]) {
+        if let Some(on) = &self.on_core {
+            on.shared.hold(panes);
+        }
+    }
+
+    /// Whether a process gives this pane another program.
+    pub(crate) fn is_pane_held(&self, pane_id: PaneId) -> bool {
+        let Some(on) = &self.on_core else {
+            return false;
+        };
+        self.find_pane(pane_id)
+            .and_then(|(ws_idx, _)| self.public_pane_id(ws_idx, pane_id))
+            .is_some_and(|pane| on.shared.is_held(&pane))
+    }
+
+    /// Stops showing the program of a pane that stays.
+    pub(super) fn look_away(&mut self, pane_id: PaneId) {
+        let terminal = self
+            .find_pane(pane_id)
+            .map(|(_, pane)| pane.attached_terminal_id.clone());
+        if let Some(terminal) = terminal {
+            self.terminal_runtimes.remove(&terminal);
+        }
+    }
+
+    /// Ends the program of a pane that stays in the layout. `ended` goes when it is gone.
     pub(super) fn end_terminal_for_worktree_remove(
         &mut self,
         terminal: TerminalId,
         pane_id: PaneId,
+        ended: std::sync::mpsc::Sender<()>,
     ) {
+        // Look away first, so that its end is told once.
+        let runtime = self.terminal_runtimes.remove(&terminal);
         let Some(on) = &self.on_core else {
-            return self.shutdown_terminal_runtime(terminal);
+            if let Some(runtime) = runtime {
+                runtime.shutdown();
+            }
+            return;
         };
         let events = self.event_tx.clone();
         crate::core::kill(&on.core, terminal.as_str(), move |_| {
@@ -722,8 +814,8 @@ impl App {
                 pane_id,
                 exit_reason: crate::platform::ChildExitReason::Exited,
             });
+            drop(ended);
         });
-        self.terminal_runtimes.remove(&terminal);
     }
 
     fn tell_ended(&self, terminal: &TerminalId) {
@@ -785,6 +877,11 @@ impl App {
             self.terminal_lost(terminal.clone());
             return;
         }
+        // What it says already is no news.
+        if let Some(shown) = self.state.terminals.get_mut(terminal) {
+            let title = record["title"].as_str().filter(|title| !title.is_empty());
+            shown.set_terminal_title(title.map(str::to_owned));
+        }
         let size = |name: &str, or: u16| {
             record[name]
                 .as_u64()
@@ -820,6 +917,14 @@ fn other(error: ChangeError) -> std::io::Error {
     std::io::Error::other(error.to_string())
 }
 
+fn live_terminals(core: &Core) -> Result<Vec<LiveTerminal>, String> {
+    let answer = core
+        .call("terminal.list", json!({}))
+        .map_err(|error| error.to_string())?;
+    let terminals = answer["terminals"].as_array().into_iter().flatten();
+    Ok(terminals.filter_map(live_terminal).collect())
+}
+
 fn live_terminal(record: &Value) -> Option<LiveTerminal> {
     let id = record["address"].as_str()?;
     // The terminals of other machines are in the list too. Their own layout names them.
@@ -836,12 +941,6 @@ fn live_terminal(record: &Value) -> Option<LiveTerminal> {
             .to_owned(),
         labels: serde_json::from_value(record["labels"].clone()).unwrap_or_default(),
     })
-}
-
-impl OnCore {
-    fn emit(&self, event: &EventEnvelope) -> Value {
-        json!({"topic": EVENT_TOPIC, "data": {"from": self.me, "event": event}})
-    }
 }
 
 impl Host for App {
@@ -862,10 +961,11 @@ impl Host for App {
     }
 
     fn applied(&mut self, applied: Applied) {
-        for terminal in &applied.ended {
-            // Dropping it only looks away.
-            self.terminal_runtimes.remove(terminal);
+        for terminal in applied.ended {
+            // One of the layout only looks away. An overlay in a tab that somebody closed ends.
+            self.shutdown_terminal_runtime(terminal);
         }
+        self.forget_closed_overlays();
         let added: Vec<_> = applied
             .added
             .iter()
@@ -886,17 +986,7 @@ impl Host for App {
     }
 
     fn take_emits(&mut self) -> Vec<Emit> {
-        let Some(on) = &mut self.on_core else {
-            return Vec::new();
-        };
-        on.staged = std::mem::take(&mut on.outbox);
-        on.staged
-            .iter()
-            .map(|event| Emit {
-                topic: EVENT_TOPIC.to_owned(),
-                data: json!({"from": on.me, "event": event}),
-            })
-            .collect()
+        self.stage_events()
     }
 
     fn written(&mut self, before: &Layout, after: &Layout) {

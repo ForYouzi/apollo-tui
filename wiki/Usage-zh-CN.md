@@ -33,7 +33,7 @@
 
 ## 会话
 
-每个会话是一个独立的 core，有自己的终端和工作区。两个会话不共享任何内容。名称由 1 到 32 个 `a-z 0-9 - _ .` 字符组成；其他名称会被拒绝。没有指定名称时，Apollo 使用 `APC_SESSION` 中的会话。
+每个会话是一个独立的 core，有自己的终端和工作区。两个会话只共享已安装的[插件](#插件)。名称由 1 到 32 个 `a-z 0-9 - _ .` 字符组成；其他名称会被拒绝。没有指定名称时，Apollo 使用 `APC_SESSION` 中的会话。
 
 - `apollo --session NAME` 或 `apollo session attach NAME` 在某个会话上打开窗口。`--session NAME` 也可以用于其他命令。
 - `apollo session list` 显示 core 的所有会话，状态为 `running`、`stopped` 或 `unknown`。状态为 `unknown` 时，下一行说明 core 无法判断的原因。脚本可加 `--json`。
@@ -53,7 +53,36 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 `apollo api subscribe [json]` 为每个事件输出一行。第一行表示订阅已开始。不带参数时，会收到所有不需要指定窗格的事件。它会一直运行，直到输出关闭或会话停止。
 
+无论哪个窗口或命令做了更改，每个订阅者都会收到一次事件。如果订阅者与 core 的连接中断，它会把当前布局与自己所知的布局比较，然后输出变化。在此期间打开又关闭的窗格不会报告。`workspace.focused`、`tab.focused` 和 `pane.focused` 由每个窗口各自发出。`pane.scroll_changed` 需要有打开的窗口正在显示该窗格。
+
 不需要打开窗口。涉及界面显示的方法（例如 `pane.focus`）会交给打开的窗口处理。方法 `ping`、`server.live_handoff`、`server.ssh_agent.register` 和 `client_shell.surface.set` 已移除；`api call` 会返回 `unknown_method`。
+
+## 插件
+
+插件是包含 `apollo-plugin.toml` 的文件夹。`apollo plugin install OWNER/REPO` 从 GitHub 获取插件，`apollo plugin link FOLDER` 使用你自己的文件夹。所有会话共享已安装的插件。`plugin link`、`list`、`install`、`update` 和 `uninstall` 在 core 未运行时也能使用，并且不会启动 core。Apollo 把列表保存在设置文件夹的 `plugins/registry.json` 中；core 中有一份副本。
+
+- **操作**立即在后台运行。窗口关闭后，操作会继续运行。
+- **事件钩子**对每个事件运行一次，没有打开窗口时也会运行：`apollo workspace create` 会运行 `workspace.created` 钩子。Apollo 与 core 的连接中断期间发生的事件，其钩子可能不会运行。
+- **启动钩子**在 core 每次启动后运行一次，由第一个使用它的窗口或命令触发。
+
+`apollo plugin log list` 显示最近的运行及其输出和退出码。每次运行是一个文件，即状态文件夹中的 `plugin-logs/<plugin>/<number>.json`；具名会话则位于其中的 `sessions/<name>/plugin-logs/`。Apollo 为每个插件保留最近 200 次运行，输出和错误各保留 64 KiB。最多同时运行 32 个插件命令。
+
+插件命令在插件的文件夹中运行，并获得以下变量：
+
+| 变量 | 内容 |
+| --- | --- |
+| `APOLLO_BIN_PATH` | `apollo` 的路径。用它调用 Apollo：`"$APOLLO_BIN_PATH" workspace list` |
+| `APOLLO_ENV` | `1` |
+| `APOLLO_PLUGIN_ID`, `APOLLO_PLUGIN_ROOT` | 插件及其文件夹 |
+| `APOLLO_PLUGIN_CONFIG_DIR`, `APOLLO_PLUGIN_STATE_DIR` | 用于其设置和数据的文件夹 |
+| `APOLLO_PLUGIN_CONTEXT_JSON` | 启动位置：工作区、标签页、窗格、文件夹、选中的文本 |
+| `APOLLO_WORKSPACE_ID`, `APOLLO_TAB_ID`, `APOLLO_PANE_ID` | 相关的位置（如果有） |
+| `APOLLO_PLUGIN_ACTION_ID` | 用于操作 |
+| `APOLLO_PLUGIN_EVENT`, `APOLLO_PLUGIN_EVENT_JSON` | 用于钩子：事件名称，以及 `apollo api subscribe` 输出的事件内容 |
+| `APOLLO_PLUGIN_CLICKED_URL`, `APOLLO_PLUGIN_LINK_HANDLER_ID` | 用于链接 |
+| `APC_SESSION`, `APC_TERMINAL_ID` | core 的会话，以及窗格的终端 |
+
+`APOLLO_SOCKET_PATH` 已移除。自行写入该套接字的脚本请改用 `apollo api call`。
 
 ## 工作区树
 
@@ -89,19 +118,19 @@ apollo agent rename w1:p2 'Agent Hello'
 apollo agent get 'Agent Hello'
 ```
 
-如果目标名称或新名称形似选项，请在**目标之前**加 `--`。例如，`apollo agent rename -- w1:p2 --clear` 将智能体命名为 `--clear`；`apollo agent rename -- --clear New` 再将同一智能体改名为 `New`。若要清除名称，请使用不带分隔符的 `apollo agent rename w1:p2 --clear`。如果名称与终端 ID 或智能体类型重合，在终端命令中请使用窗格 ID 选择目标智能体。
+如果目标名称或新名称形似选项，请在**目标之前**加 `--`。例如，`apollo agent rename -- w1:p2 --clear` 将智能体命名为 `--clear`；`apollo agent rename -- --clear New` 再将同一智能体改名为 `New`。若要清除名称，请使用不带分隔符的 `apollo agent rename w1:p2 --clear`。形如窗格或终端 ID 的目标，例如 `w1:p2` 或 `t7`，始终指该窗格或终端，不会指同名的智能体。如果名称与终端 ID 或智能体类型重合，在终端命令中请使用窗格 ID 选择目标智能体。
 
 用 `apollo agent list --workspace <id>` 只列出一个工作区，或在 Apollo 窗格内运行 `apollo agent list --current`，使用该窗格当前所属的工作区。`--current` 会拒绝缺失的调用方上下文、远程目标和显式会话覆盖。窗格移动后，它会使用实时位置，而不是继承的旧工作区 ID。有效但空的工作区返回空列表。不带这两个选项时仍列出全部智能体。JSON 和表格使用相同筛选规则。后台智能体按记录的原工作区匹配。
 
-运行 `apollo agent rename <pane-id> reviewer` 可命名智能体，运行 `apollo agent rename <pane-id> --clear` 可清除名称。连接同一服务器的其他客户端也能看到更改。Apollo 别名和原生会话名称相互独立，不会覆盖对方。
+运行 `apollo agent rename <pane-id> reviewer` 可命名智能体，运行 `apollo agent rename <pane-id> --clear` 可清除名称。所有窗口都会看到更改，桌面应用和 `apc ls` 也一样：名称记录在 core 的终端上。如果其他客户端给出的名称在这里已被占用，智能体会得到带编号的名称，例如 `reviewer 2`。Apollo 别名和原生会话名称相互独立，不会覆盖对方。
 
-`apollo agent resolve 'reviewer'` 返回已接受的实时服务器、终端、实例和原生会话身份。缺少实时证据时会失败，不会仅信任恢复的引用。别名重命名保留此身份；进程或原生会话被替换后，旧身份失效。解析身份不代表消息已送达。
+`apollo agent resolve 'reviewer'` 返回 core、终端、实例和原生会话身份。缺少实时证据时会失败，不会仅信任恢复的引用。别名重命名保留此身份；进程或原生会话被替换后，旧身份失效。解析身份不代表消息已送达。
 
 可信集成可用 `apollo agent session-name reviewer 'Native title' --seq 1` 报告已知原生标题，或用 `--unavailable --seq 2` 标记不可用。同一身份的序号必须递增。空文本表示原生会话未命名。这只报告元数据，不会重命名 Claude Code 或 Copilot、读取私有对话文件，也不代表消息已送达。没有原生标题时，侧栏按上述顺序显示报告的标题；都没有时显示 `Session name unavailable`。
 
-为运行中的智能体设置名称后，切换工作区，或该智能体在同一终端中创建、清空、恢复或压缩原生对话，都不会改变名称。已接受的会话更新也会更新保存名称的会话引用。仍可显式重命名或清除名称。确认智能体退出或被另一类型的智能体替换时，名称才会释放。
+为运行中的智能体设置名称后，切换工作区，或该智能体在同一终端中创建、清空、恢复或压缩原生对话，都不会改变名称。已接受的会话更新也会更新保存名称的会话引用。仍可显式重命名或清除名称。智能体结束，或其终端中运行了另一类型的智能体时，名称会隐藏。同类型的智能体再次在该终端运行时，名称会恢复；如果知道对话，还必须是同一对话。在此期间，其他智能体可以占用该名称，这时它不再恢复。
 
-服务器冷重启后，已保存的非托管智能体别名不会立即显示：只有同一恢复窗格中有同类型智能体重新报告活动才会恢复。如果保存过原生会话引用，还必须匹配该引用。空 shell 不是智能体；恢复的是名称，而不是进程或对话。
+core 或电脑重启后也是如此。空 shell 不是智能体；恢复的是名称，而不是进程或对话。
 
 ## 标签页
 
@@ -123,7 +152,7 @@ apollo agent get 'Agent Hello'
 apollo tab close <tab-id> --keep-agents
 ```
 
-该标签页中的普通 shell 窗格会照常关闭，智能体终端则在服务器后台继续运行。也可以直接分离单个智能体：
+该标签页中的普通 shell 窗格会照常关闭，智能体终端则在 core 中继续运行。关闭之前，Apollo 会再次查找智能体。来不及检查的终端也会转入后台。也可以直接分离单个智能体：
 
 ```sh
 apollo agent detach <target>
@@ -139,6 +168,18 @@ apollo agent stop <target>
 在界面中，右键点击包含智能体的标签页并选择 `Close tab (keep agents)`，或在命令面板中运行 `Close tab (keep agents)`。后台智能体会显示在侧栏底部的 `BACKGROUND` 区域；点击或按 `Enter` 可将其重新附着到标签页，右键可选择 `Reattach` 或 `Stop`。
 
 保存会话时会一并保留后台智能体，即使所有标签页都已关闭也是如此。分离期间，钩子和状态报告会继续送达后台智能体，直到重新附着或停止为止。
+
+### 没有窗口时的智能体
+
+没有窗口打开时，智能体继续运行，相关命令也能使用。`apollo agent list`、`get`、`read`、`prompt`、`wait`、`start`、`rename`、`detach`、`reattach` 和 `stop` 不需要窗口，钩子的报告也不需要。`apollo agent focus` 需要窗口：没有窗口时，它会说明这一点并以 1 退出。
+
+第一个窗口或命令会启动辅助进程：在 core 中名为 `tui-helper` 的终端里运行 `apollo helper`。它找出正在运行的智能体，并读取不报告状态的智能体的屏幕。同一时间只有一个进程这样做。它结束后，会有一个窗口在 15 秒内接手，或由下一条命令重新启动它。辅助进程不会出现在任何窗格列表中，`apc ls` 会显示它。
+
+智能体完成了工作，但还没有人在任何窗口中看过时，状态是 `done`。只要有一个拥有焦点的窗口显示了它的标签页，状态就变为 `idle`。所有窗口、命令和桌面应用的结论都一致。
+
+打开多个窗口时，由拥有焦点的窗口响铃、播放声音、发送通知和写入剪贴板。没有窗口拥有焦点时，由最近使用的窗口负责。没有窗口时，这些都不会发生，`apollo notification show` 会返回 `no_foreground_client`。
+
+如果 `apollo agent start` 失败、用时过长，或停在需要你回答的问题上，名称会重新可用。
 
 ## 链接
 
@@ -156,7 +197,7 @@ apollo agent stop <target>
 
 从 Apollo 0.1.1 起，无需鼠标即可在[复制模式](Keybindings-zh-CN#复制模式)中打开网页链接。与 Ctrl 点击相同，服务器可以通过已安装的插件处理链接；否则 Apollo 只将 HTTP 或 HTTPS 链接交给本机浏览器，不会用这种方式打开文件路径。
 
-支持 OSC 7501 的智能体可直接报告状态。收到 `state=clear` 报告或返回空闲 shell 后，该状态结束。重复的相同报告不会唤醒检测。在 macOS 和 Linux 上，已识别的智能体在窗格后台继续运行或暂停时，会保留身份和匹配的名称，直到进程退出或被替换。匹配的钩子仍可提供状态；前台屏幕不能代表后台任务。单靠状态报告不会恢复重启前的智能体名称。Copilot CLI 检测会将选择提示与底部控制提示配对，并检查底部 14 行中的后台智能体工作状态。
+支持 OSC 7501 的智能体可直接报告状态。收到 `state=clear` 报告或返回空闲 shell 后，该状态结束。重复的相同报告不会唤醒检测。在 macOS 和 Linux 上，已识别的智能体在窗格后台继续运行或暂停时，会保留身份和匹配的名称，直到进程退出或被替换。匹配的钩子仍可提供状态；前台屏幕不能代表后台任务。Copilot CLI 检测会将选择提示与底部控制提示配对，并检查底部 14 行中的后台智能体工作状态。
 
 ## 图像
 

@@ -1633,11 +1633,11 @@ impl AppState {
                 }
                 Vec::new()
             }
+            AppEvent::WorktreeTurn(_) => Vec::new(),
             AppEvent::WorktreeAddFinished(_) => Vec::new(),
             AppEvent::WorktreeRemoveFinished(_) => Vec::new(),
             AppEvent::WorktreeReadFinished(_) => Vec::new(),
             AppEvent::TabBarCommandFinished { .. } => Vec::new(),
-            AppEvent::PluginCommandFinished { .. } => Vec::new(),
         }
     }
 
@@ -1647,6 +1647,9 @@ impl AppState {
         pane_id: PaneId,
         facts: &crate::terminal::Facts<'_>,
     ) -> Option<PaneStateUpdate> {
+        // So the order of changes is about the same in every process.
+        let before = facts.record.status_ms.saturating_sub(1);
+        self.next_agent_state_change_seq = self.next_agent_state_change_seq.max(before);
         self.update_terminal_state(pane_id, |terminal| Some(terminal.follow(facts)))
     }
 

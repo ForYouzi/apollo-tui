@@ -74,6 +74,23 @@ impl App {
         for terminal_id in terminal_ids {
             self.shutdown_terminal_runtime(terminal_id);
         }
+        self.forget_closed_overlays();
+    }
+
+    /// Forgets overlays that a person or somebody else closed, and removes their files.
+    pub(crate) fn forget_closed_overlays(&mut self) {
+        let workspaces = &self.state.workspaces;
+        self.overlay_panes.retain(|pane_id, overlay| {
+            let open = workspaces
+                .iter()
+                .any(|workspace| workspace.pane_state(*pane_id).is_some());
+            if !open {
+                for file in &overlay.temp_files {
+                    let _ = std::fs::remove_file(file);
+                }
+            }
+            open
+        });
     }
 
     pub(crate) fn sync_agent_metadata_deadline(&mut self) {
@@ -108,6 +125,9 @@ impl App {
     }
 
     pub(crate) fn reconcile_due_managed_agents(&mut self, now: Instant) -> bool {
+        if self.on_core.is_some() {
+            return self.settle_due_launches();
+        }
         if self
             .state
             .next_managed_agent_deadline()

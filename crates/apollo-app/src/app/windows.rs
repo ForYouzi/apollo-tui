@@ -35,6 +35,9 @@ struct OpenWindow {
     /// The terminals on its screen.
     #[serde(default)]
     shows: Vec<String>,
+    /// The ids of panes that only this window has, such as an overlay.
+    #[serde(default)]
+    private: Vec<String>,
     #[serde(default)]
     view: View,
     /// The part of its screen that has panes: x, y, width, height.
@@ -50,6 +53,12 @@ struct OpenWindow {
     expires_ms: u64,
 }
 
+impl OpenWindow {
+    fn shows(&self, terminal: &str) -> bool {
+        self.shows.iter().any(|shown| shown == terminal)
+    }
+}
+
 /// This process's window, or the one that this command asks.
 #[derive(Default)]
 pub(super) struct Windows {
@@ -60,6 +69,8 @@ pub(super) struct Windows {
     used_at: Option<Instant>,
     /// The window that a command found open.
     asks: Option<String>,
+    /// The panes that only that window has.
+    asks_about: Vec<String>,
     waiting: Vec<Waiting>,
     next_id: u64,
 }
@@ -75,19 +86,15 @@ struct Waiting {
 
 /// Requests about what a person sees, or that a window keeps for now.
 fn needs_window(method: &Method) -> bool {
-    let name = method.operation().name;
     matches!(
-        name,
+        method.operation().name,
         "notification.show"
-            | "product_announcement.dismiss"
-            | "release_notes.dismiss"
             | "command.invoke"
             | "client.window_title.set"
             | "client.window_title.clear"
             | "server.reload_config"
             | "workspace.focus"
             | "tab.focus"
-            | "tab.detach_close"
             | "pane.zoom"
             | "pane.focus"
             | "pane.focus_direction"
@@ -96,16 +103,20 @@ fn needs_window(method: &Method) -> bool {
             | "pane.selection.read"
             | "pane.copy_motion"
             | "pane.copy_search"
-            | "pane.input.set"
             | "pane.link.activate"
             | "pane.link.resolve"
             | "popup.close"
-            | "plugin.action.invoke"
             | "plugin.pane.open"
             | "plugin.pane.focus"
             | "plugin.pane.close"
             | "agent.focus"
     )
+}
+
+/// The pane that a request is about.
+fn pane_of(method: &Method) -> Option<String> {
+    let request = serde_json::to_value(method).ok()?;
+    request["params"]["pane_id"].as_str().map(str::to_owned)
 }
 
 fn view_file() -> std::path::PathBuf {
@@ -140,34 +151,34 @@ pub(crate) fn save_view(view: &View) {
 
 impl App {
     /// Goes to where a person looks: the open window for a command, else where the last one was.
-    pub(super) fn find_place(&mut self) {
+    pub(crate) fn find_place(&mut self) {
         let window = (crate::engine::role() == Some(Role::Command))
-            .then(|| self.window_to_ask())
+            .then(|| self.window_to_ask(&std::env::var("APC_TERMINAL_ID").unwrap_or_default()))
             .flatten();
-        let place = match window {
+        let (asks, place) = match window {
             Some((name, window)) => {
                 let [x, y, width, height] = window.area;
                 self.state.view.terminal_area = ratatui::layout::Rect::new(x, y, width, height);
                 if let Some(windows) = self.windows() {
-                    windows.asks = Some(name);
+                    windows.asks_about = window.private;
                 }
-                window.view
+                (Some(name), window.view)
             }
-            None => saved_view(),
+            None => (None, saved_view()),
         };
         restore_view(&mut self.state, &place);
         self.accept_current_focus_without_events();
         if let Some(windows) = self.windows() {
+            windows.asks = asks;
             windows.told.view = place;
         }
     }
 
-    /// The window that shows the pane of this command, else the one used last.
-    fn window_to_ask(&self) -> Option<(String, OpenWindow)> {
-        let own = std::env::var("APC_TERMINAL_ID").unwrap_or_default();
+    /// The window that shows this terminal, such as that of a command, else the one used last.
+    fn window_to_ask(&self, terminal: &str) -> Option<(String, OpenWindow)> {
         self.open_windows()
             .into_iter()
-            .max_by_key(|(_, window)| (window.shows.contains(&own), window.used_ms))
+            .max_by_key(|(_, window)| (window.shows(terminal), window.used_ms))
     }
 
     /// The windows that are open now, by the name of their document.
@@ -176,7 +187,9 @@ impl App {
             return Vec::new();
         };
         let now = SystemClock.now_ms();
-        let names = core.call("doc.list", json!({"prefix": WINDOW})).unwrap_or_default();
+        let names = core
+            .call("doc.list", json!({"prefix": WINDOW}))
+            .unwrap_or_default();
         names["docs"]
             .as_array()
             .into_iter()
@@ -226,8 +239,13 @@ impl App {
         let area = self.state.view.terminal_area;
         let mut window = OpenWindow {
             pid: std::process::id(),
-            shows: self.terminals_in_front().iter().map(ToString::to_string).collect(),
+            shows: self
+                .terminals_in_front()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             focused,
+            private: self.private_panes(),
             view: view(&self.state),
             area: [area.x, area.y, area.width, area.height],
             ..OpenWindow::default()
@@ -257,7 +275,7 @@ impl App {
         if moved {
             save_view(&window.view);
         }
-        let Some(core) = self.core() else {
+        let Some(core) = self.core().filter(|_| crate::engine::tells_window(&name)) else {
             return;
         };
         let written = core.call(
@@ -266,15 +284,37 @@ impl App {
         );
         let version = match written {
             Ok(answer) => answer["version"].as_u64(),
-            // Core started again and forgot it.
-            Err(_) => core
-                .call("doc.get", json!({"name": name}))
-                .ok()
-                .and_then(|doc| doc["version"].as_u64()),
+            // It has another version than this window thinks: the next turn writes it.
+            Err(_) => {
+                if let Some(windows) = self.windows() {
+                    windows.renew_at = None;
+                }
+                core.call("doc.get", json!({"name": name}))
+                    .ok()
+                    .and_then(|doc| doc["version"].as_u64())
+            }
         };
         if let (Some(version), Some(windows)) = (version, self.windows()) {
             windows.version = version;
         }
+    }
+
+    /// Core may have started again, which ends the document about this window.
+    pub(super) fn tell_window_again(&mut self) {
+        if let Some(windows) = self.windows() {
+            windows.renew_at = None;
+            windows.version = 0;
+        }
+    }
+
+    fn private_panes(&self) -> Vec<String> {
+        let mut panes: Vec<_> = self
+            .overlay_panes
+            .keys()
+            .filter_map(|pane_id| self.public_pane_id(self.find_pane(*pane_id)?.0, *pane_id))
+            .collect();
+        panes.sort();
+        panes
     }
 
     /// The terminals of the tab in front.
@@ -299,8 +339,47 @@ impl App {
     pub(super) fn is_looked_at(&self, id: &TerminalId) -> bool {
         self.looks_at(id)
             || self.open_windows().iter().any(|(_, window)| {
-                window.focused != Some(false) && window.shows.iter().any(|shown| shown == id.as_str())
+                window.focused != Some(false)
+                    && window.shows.iter().any(|shown| shown == id.as_str())
             })
+    }
+
+    /// Whether this is the window that acts for all: the one with the focus, else the one used
+    /// last, of those that show `terminal` if any does.
+    pub(crate) fn acts_for_all(&self, terminal: Option<&str>) -> bool {
+        let shows = |window: &OpenWindow| {
+            terminal.is_some_and(|terminal| window.shows.iter().any(|shown| shown == terminal))
+        };
+        let first = self
+            .open_windows()
+            .into_iter()
+            .max_by_key(|(name, window)| {
+                let place = (window.focused == Some(true), shows(window), window.used_ms);
+                (place, name.clone())
+            });
+        let me = self.my_name().map(|me| format!("{WINDOW}{me}"));
+        first.is_none_or(|(name, _)| Some(name) == me)
+    }
+
+    /// Whether this window does what a program asks of the terminal around it. A popup is only in
+    /// its own window.
+    pub(crate) fn shows_effects_of(&self, id: &TerminalId) -> bool {
+        let shared = crate::engine::shared().is_some_and(|shared| {
+            let (layout, _) = shared.layout();
+            let in_layout = layout
+                .panes()
+                .any(|(_, _, _, pane)| pane.terminal == id.as_str());
+            in_layout
+                || layout
+                    .detached
+                    .iter()
+                    .any(|entry| entry.terminal == id.as_str())
+        });
+        if shared {
+            self.acts_for_all(Some(id.as_str()))
+        } else {
+            self.terminal_runtimes.get(id).is_some()
+        }
     }
 
     /// Hands a request that needs a window to the open one. Without a window it comes back.
@@ -308,15 +387,29 @@ impl App {
         &mut self,
         message: crate::api::ApiRequestMessage,
     ) -> Option<crate::api::ApiRequestMessage> {
-        if !needs_window(&message.request.method) {
-            return Some(message);
-        }
-        let asks = self.windows().and_then(|windows| windows.asks.clone());
+        let about = self.windows_seen().is_some_and(|windows| {
+            pane_of(&message.request.method).is_some_and(|pane| windows.asks_about.contains(&pane))
+        });
+        let asks = if about || needs_window(&message.request.method) {
+            self.windows().and_then(|windows| windows.asks.clone())
+        } else if let Some(pane) = crate::api::asks_for_scroll(&message.request) {
+            // A subscriber goes on while windows open and close.
+            self.window_that_shows(pane)
+        } else {
+            None
+        };
         let Some(window) = asks else {
             return Some(message);
         };
         self.ask(&window, message);
         None
+    }
+
+    fn window_that_shows(&self, pane: &str) -> Option<String> {
+        let (ws_idx, pane_id) = self.parse_pane_id(pane)?;
+        let terminal = self.state.terminal_id_for_pane(ws_idx, pane_id)?;
+        let (name, window) = self.window_to_ask(terminal.as_str())?;
+        window.shows(terminal.as_str()).then_some(name)
     }
 
     fn ask(&mut self, window: &str, message: crate::api::ApiRequestMessage) {

@@ -141,9 +141,11 @@ pub(crate) fn run_engine(ready: std::sync::mpsc::Sender<io::Result<()>>) -> io::
             server_stop,
         )?;
         let core = crate::core::connect()?;
-        server
-            .app
-            .join_core(&core, loaded_config.config.session.resume_agents_on_restore)?;
+        server.app.join_core(
+            &core,
+            loaded_config.config.session.resume_agents_on_restore,
+        )?;
+        server.take_told_title();
         let _ = ready.send(Ok(()));
         if crate::engine::has_window() {
             crate::thread_spawn::spawn_named("apollo-start-helper", move || {

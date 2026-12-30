@@ -171,6 +171,10 @@ struct Core {
     started: Vec<Started>,
     ops: BTreeSet<String>,
     trouble: Option<Trouble>,
+    /// An id is used up that the state doesn't know about.
+    behind: bool,
+    /// The connection on which the change that is going on started programs.
+    started_on: Option<u64>,
 }
 
 /// The shared layout as this process sees it. Clones are the same thing.
@@ -202,6 +206,8 @@ impl Shared {
                 started: Vec::new(),
                 ops: BTreeSet::new(),
                 trouble: None,
+                behind: false,
+                started_on: None,
             })),
         }
     }
@@ -244,13 +250,27 @@ impl Shared {
     /// the newest layout; when somebody else wrote in between, it runs again
     /// on theirs. Only its last answer counts. Inside another change it just
     /// runs.
+    #[cfg(test)]
     pub(crate) fn change<H: Host, R>(
         &self,
         host: &mut H,
+        intent: impl FnMut(&mut H) -> R,
+    ) -> Result<R, ChangeError> {
+        self.change_then(host, intent, |_, _| {})
+    }
+
+    /// The same, and `then` runs once after the last write, while nobody else can change the
+    /// layout yet.
+    pub(crate) fn change_then<H: Host, R>(
+        &self,
+        host: &mut H,
         mut intent: impl FnMut(&mut H) -> R,
+        then: impl FnOnce(&mut H, &R),
     ) -> Result<R, ChangeError> {
         if self.core().changing {
-            return Ok(intent(host));
+            let result = intent(host);
+            then(host, &result);
+            return Ok(result);
         }
         self.cycle(host, |shared, host| {
             let result = intent(host);
@@ -267,7 +287,7 @@ impl Shared {
                 .map(|terminal| TerminalId::from(terminal.as_str()))
                 .collect();
             Ok(Step { result, next, kill })
-        })
+        }, then)
     }
 
     /// Bring the layout and the terminals together: on connect, after
@@ -297,7 +317,38 @@ impl Shared {
                 next: repaired.layout,
                 kill: repaired.kill,
             })
-        })
+        }, |_, _| {})
+    }
+
+    /// From inside `change`: the programs of `panes` end, but the panes stay. `start` gives them
+    /// new ones, or they are closed.
+    pub(crate) fn hold(&self, panes: &[String]) {
+        let mut core = self.core();
+        if !core.changing || core.trouble.is_some() {
+            return;
+        }
+        let mut next = core.layout.clone();
+        let since_ms = core.clock.now_ms();
+        for pane in panes {
+            if core.layout.pane_ids().contains(pane.as_str()) {
+                next.pending.insert(
+                    hold_entry(pane),
+                    Pending {
+                        pane: pane.clone(),
+                        since_ms,
+                        extra: Default::default(),
+                    },
+                );
+            }
+        }
+        if let Err(trouble) = core.write(next, &[]) {
+            core.trouble = Some(trouble);
+        }
+    }
+
+    /// Whether a pane stays without its program, because somebody gives it another one.
+    pub(crate) fn is_held(&self, pane: &str) -> bool {
+        self.core().layout.pending.contains_key(&hold_entry(pane))
     }
 
     /// Killed terminals are gone: nobody has to look after them any more.
@@ -319,7 +370,7 @@ impl Shared {
                 next,
                 kill: Vec::new(),
             })
-        })
+        }, |_, _| {})
     }
 
     /// Start the program of a new pane, from inside `change`: note `pane` in
@@ -352,6 +403,12 @@ impl Shared {
             }
             // Pane ids are never used twice, so neither is this.
             let op = format!("op-{}", names::part(pane));
+            if core.layout.pending.contains_key(&op) && !core.ops.contains(&op) {
+                // Its first program may run and know this id.
+                return Err(io::Error::other(format!("the pane id {pane} is used up")));
+            }
+            let connection = core.connection;
+            core.started_on.get_or_insert(connection);
             let mut next = core.layout.clone();
             next.reserve(pane);
             next.pending.insert(
@@ -372,9 +429,11 @@ impl Shared {
         let terminal = match run(&op) {
             Ok(terminal) => terminal,
             Err(error) => {
+                let mut core = self.core();
+                core.behind = true;
                 if !surely_failed(&error) {
                     // It may run. Its entry stays, and a repair finds it by its label.
-                    self.core().ops.remove(&op);
+                    core.ops.remove(&op);
                 }
                 return Err(error);
             }
@@ -392,17 +451,20 @@ impl Shared {
         &self,
         host: &mut H,
         mut step: impl FnMut(&Self, &mut H) -> Result<Step<R>, ChangeError>,
+        then: impl FnOnce(&mut H, &R),
     ) -> Result<R, ChangeError> {
         self.core().changing = true;
         let result = self.rounds(host, &mut step);
-        if result.is_err() {
-            self.undo(host);
+        match &result {
+            Ok(result) => then(host, result),
+            Err(_) => self.undo(host),
         }
         let mut core = self.core();
         core.release_lease();
         core.changing = false;
         core.started.clear();
         core.ops.clear();
+        core.started_on = None;
         core.trouble = None;
         result
     }
@@ -464,7 +526,19 @@ impl Shared {
             if let Some(trouble) = core.trouble.take() {
                 return Err(trouble);
             }
-            next.pending.retain(|op, _| !core.ops.contains(op));
+            {
+                let before = core.layout.pane_ids();
+                let after = next.pane_ids();
+                let new = core.started.iter().filter_map(|started| started.pane.as_ref());
+                // A held pane has a new program, or it was closed.
+                let settled: BTreeSet<String> = new
+                    .cloned()
+                    .chain(before.difference(&after).map(|pane| (*pane).to_owned()))
+                    .map(|pane| hold_entry(&pane))
+                    .collect();
+                next.pending
+                    .retain(|op, _| !core.ops.contains(op) && !settled.contains(op));
+            }
             let (used, unused) = core.settle_started(&next);
             let now_ms = core.clock.now_ms();
             for terminal in &unused {
@@ -514,7 +588,7 @@ impl Shared {
             if !core.has(version, connection) {
                 core.take_over(value, version, connection)
                     .map_err(Trouble::Error)?
-            } else if again {
+            } else if again || std::mem::take(&mut core.behind) {
                 (Some(core.layout.clone()), core.layout.clone())
             } else {
                 return Ok(());
@@ -574,6 +648,11 @@ impl Shared {
             }
             let (written, left) = {
                 let mut core = self.core();
+                if core.started_on != Some(core.connection) {
+                    // Core started again, perhaps from an older layout: somebody may have seen
+                    // these programs in their panes. A repair gives them places.
+                    return;
+                }
                 let named = core.layout.terminals();
                 let left: Vec<TerminalId> = started
                     .iter()
@@ -620,6 +699,11 @@ fn surely_failed(error: &io::Error) -> bool {
         !matches!(error.kind.as_str(), "timeout" | "lost" | "unavailable")
             && error.data["started"].is_null()
     })
+}
+
+/// The entry of `pending` for a pane whose program ends while the pane stays.
+fn hold_entry(pane: &str) -> String {
+    format!("hold-{}", names::part(pane))
 }
 
 fn bring<H: Host>(host: &mut H, base: Option<&Layout>, layout: &Layout) -> Applied {

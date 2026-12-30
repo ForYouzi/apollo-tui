@@ -6,6 +6,8 @@ use super::layout::{split_pane_id, Detached, Extra, Layout, Pane, Space, Tab, Tr
 use crate::terminal::TerminalId;
 use crate::workspace::encode_public_number;
 
+/// Every label of this client begins so.
+const OURS: &str = "tui.";
 /// The label with the id of the pane that a terminal belongs to.
 pub(crate) const PANE_LABEL: &str = "tui.pane";
 /// The label with the entry of `pending` that a terminal was started for.
@@ -13,7 +15,10 @@ pub(crate) const OP_LABEL: &str = "tui.op";
 const PANE_NAME_LABEL: &str = "apollo.pane-name";
 const SPACE_NAME_LABEL: &str = "apollo.space-name";
 pub(crate) const DETACHED_LABEL: &str = "tui.detached";
+/// A popup or overlay: only the window that opened it knows it.
 pub(crate) const POPUP_LABEL: &str = "tui.popup";
+/// That window, by `engine::mark`.
+pub(crate) const WINDOW_LABEL: &str = "tui.window";
 pub(crate) const HELPER_LABEL: &str = "tui.helper";
 
 /// An operation that is younger may still be going on in another process.
@@ -154,7 +159,17 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
     layout.drop_moved_to(&gone);
 
     let named: HashSet<String> = layout.terminals().into_iter().map(str::to_owned).collect();
-    let mut kill = Vec::new();
+    // Their window was killed, so nobody can see or close them.
+    let mut kill: Vec<TerminalId> = live
+        .iter()
+        .filter(|terminal| terminal.label(POPUP_LABEL).is_some())
+        .filter(|terminal| {
+            terminal
+                .label(WINDOW_LABEL)
+                .is_some_and(|window| !crate::engine::runs(window))
+        })
+        .map(|terminal| TerminalId::from(terminal.id.as_str()))
+        .collect();
     layout.closing.retain(|terminal, since_ms| {
         if !is_old(*since_ms, now_ms) {
             return true;
@@ -163,11 +178,14 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         if named.contains(terminal) {
             return false;
         }
-        let lives = alive.contains_key(terminal.as_str());
-        if lives {
+        // Only what is ours is ended, whatever a layout says.
+        let ours = alive
+            .get(terminal.as_str())
+            .is_some_and(|terminal| terminal.labels.keys().any(|label| label.starts_with(OURS)));
+        if ours {
             kill.push(TerminalId::from(terminal.as_str()));
         }
-        lives
+        ours
     });
 
     let mut lost: Vec<&LiveTerminal> = live
@@ -192,6 +210,12 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         }
     }
     Repaired { layout, kill }
+}
+
+/// Whether there is nothing to repair.
+pub(crate) fn fits(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> bool {
+    let repaired = repair(layout, live, now_ms);
+    repaired.layout == *layout && repaired.kill.is_empty()
 }
 
 fn is_named(layout: &Layout, terminal: &str) -> bool {

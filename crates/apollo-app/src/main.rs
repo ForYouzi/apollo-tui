@@ -46,6 +46,7 @@ mod platform;
 mod plugin_command;
 mod plugin_installations;
 mod plugin_paths;
+mod plugin_runs;
 mod popup_size;
 mod product_announcements;
 mod protocol;
@@ -637,6 +638,10 @@ fn main() -> io::Result<()> {
                 eprintln!("apollo-server: {err}\n{SERVER_USAGE}");
             } else {
                 eprintln!("error: {err}");
+                if let Some(hint) = import::rename_hint(&raw_args) {
+                    eprintln!("{hint}");
+                    std::process::exit(2);
+                }
                 eprintln!("run 'apollo --help' for usage");
             }
             std::process::exit(2);
@@ -705,6 +710,11 @@ fn main() -> io::Result<()> {
     }
 
     finish_cli(cli::maybe_run(&args))?;
+
+    // Started for each command of a plugin.
+    if args.get(1).map(String::as_str) == Some(plugin_runs::COMMAND) {
+        return plugin_runs::run_from_input();
+    }
 
     if args.get(1).map(String::as_str) == Some("remote-api-bridge") {
         if let Err(err) = remote::run_remote_api_bridge(&args[2..]) {

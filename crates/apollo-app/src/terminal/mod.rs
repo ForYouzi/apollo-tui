@@ -14,5 +14,5 @@ pub use state::{
     AgentMetadata, EffectivePresentation, EffectiveStateChange, TerminalState,
     TerminalStateMutation,
 };
-pub(crate) use state::{Facts, HookMemory, MetadataLimit};
+pub(crate) use state::{Facts, HookMemory, Launch, MetadataLimit};
 pub(crate) use title::stripped_terminal_title;

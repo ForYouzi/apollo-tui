@@ -123,7 +123,7 @@ fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
 }
 
 fn launchctl(args: &[&str]) -> io::Result<String> {
-    let output = Command::new(LAUNCHCTL)
+    let output = Command::new(crate::platform::desktop::program(LAUNCHCTL))
         .args(args)
         .stdin(Stdio::null())
         .output()?;

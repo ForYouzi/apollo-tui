@@ -64,10 +64,7 @@ impl App {
             Ok(result) => result,
             Err(err) => return encode_error(id, "plugin_pane_open_failed", err.to_string()),
         };
-        let layout_tab_idx = self
-            .overlay_panes
-            .get(&new_pane.pane_id)
-            .map(|overlay| overlay.tab_idx);
+        let layout_tab_idx = self.state.workspaces[ws_idx].find_tab_index_for_pane(new_pane.pane_id);
         self.finish_plugin_pane_open(
             id,
             ws_idx,
@@ -261,10 +258,7 @@ impl App {
             .map_err(|err| ("plugin_user_dir_create_failed".to_string(), err.to_string()))?;
         env.retain(|(key, _)| !plugin_pane_protected_env_key(key));
         env.extend(super::env::plugin_path_env(plugin));
-        env.push((
-            crate::api::SOCKET_PATH_ENV_VAR.to_string(),
-            crate::api::socket_path().display().to_string(),
-        ));
+        env.extend(crate::api::socket_env());
         env.push(("APOLLO_ENV".to_string(), "1".to_string()));
         env.push(("APOLLO_PLUGIN_ID".to_string(), plugin.plugin_id.clone()));
         env.push((

@@ -1,4 +1,6 @@
 use super::App;
+use crate::layout::PaneId;
+use crate::terminal::TerminalId;
 
 impl App {
     pub(crate) fn should_shutdown_workspace_terminal_runtimes_for_worktree_remove(
@@ -36,29 +38,52 @@ impl App {
         self.state.switch_workspace(parent_idx);
     }
 
-    pub(crate) fn shutdown_workspace_terminal_runtimes_for_worktree_remove(
+    /// The panes of a workspace whose checkout goes, with their programs. Only these go with it;
+    /// what comes later stays. `ends` tells the other processes that the programs end now and the
+    /// panes stay until `git` is done.
+    pub(crate) fn claim_panes_for_worktree_remove(
         &mut self,
         ws_idx: usize,
-    ) -> Vec<crate::layout::PaneId> {
+        ends: bool,
+    ) -> Vec<(PaneId, TerminalId)> {
+        let programs: Vec<_> = self
+            .state
+            .pane_ids_for_workspace(ws_idx)
+            .into_iter()
+            .filter_map(|pane_id| Some((pane_id, self.state.terminal_id_for_pane(ws_idx, pane_id)?)))
+            .collect();
+        if ends {
+            let panes: Vec<_> = programs
+                .iter()
+                .filter_map(|(pane_id, _)| self.public_pane_id(ws_idx, *pane_id))
+                .collect();
+            self.hold_panes(&panes);
+        }
+        programs
+    }
+
+    /// Ends programs before `git` removes their folder. Each sender of `ended` goes with one.
+    pub(crate) fn end_programs_for_worktree_remove(
+        &mut self,
+        programs: &[(PaneId, TerminalId)],
+        ended: &std::sync::mpsc::Sender<()>,
+    ) -> Vec<PaneId> {
         let mut shutdown_panes = Vec::new();
-        for pane_id in self.state.pane_ids_for_workspace(ws_idx) {
-            let Some(terminal_id) = self.state.terminal_id_for_pane(ws_idx, pane_id) else {
-                continue;
-            };
-            if self.terminal_runtimes.get(&terminal_id).is_none() {
+        for (pane_id, terminal_id) in programs {
+            // On core a program runs whether this process shows it or not.
+            if self.on_core.is_none() && self.terminal_runtimes.get(terminal_id).is_none() {
                 continue;
             }
             tracing::debug!(
-                workspace_index = ws_idx,
                 terminal_id = %terminal_id,
                 "shutting down terminal runtime before worktree removal"
             );
             *self
                 .pending_worktree_remove_runtime_exits
-                .entry(pane_id)
+                .entry(*pane_id)
                 .or_default() += 1;
-            shutdown_panes.push(pane_id);
-            self.end_terminal_for_worktree_remove(terminal_id, pane_id);
+            shutdown_panes.push(*pane_id);
+            self.end_terminal_for_worktree_remove(terminal_id.clone(), *pane_id, ended.clone());
         }
         shutdown_panes
     }

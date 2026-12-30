@@ -523,6 +523,20 @@ fn handle_request(
     }
 
     if matches!(&request.method, Method::ServerStop(_)) {
+        // A command on another machine asks for this. It ends the session, not only this process.
+        if crate::core::active().is_some() {
+            let stopped = crate::core::sessions::Running::open(None).and_then(|own| own.stop(false));
+            return match stopped {
+                Ok(_) => serde_json::to_string(&SuccessResponse {
+                    id: request.id,
+                    result: ResponseResult::Ok {},
+                })
+                .unwrap_or_else(|_| "{}".to_string()),
+                Err(error) => {
+                    error_response_json(request.id, "server_stop_failed", error.to_string())
+                }
+            };
+        }
         if let Some(server_stop) = server_stop {
             server_stop.request(ShutdownReason::ApiStop {
                 caller: stop_caller,
