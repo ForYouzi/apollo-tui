@@ -8,7 +8,9 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::time::Duration;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,9 @@ const OUTPUT_MAX_BYTES: usize = 64 * 1024;
 const KEPT: usize = 200;
 /// Time for the process around a run to start.
 const START_TIME: Duration = Duration::from_secs(10);
+/// How long the output of a command that ended is read. A program that it left behind can keep it
+/// open for ever.
+const LAST_OUTPUT: Duration = Duration::from_secs(1);
 
 /// The runs of one session.
 #[derive(Clone)]
@@ -345,14 +350,19 @@ fn carry_out(run: Run) -> io::Result<()> {
         lease.lock_shared().ok()?;
         Some(lease)
     });
-    match spawn(&log.command, &cwd, env) {
+    let outputs = match spawn(&log.command, &cwd, env) {
         Ok(child) => finish(&mut log, child),
-        Err(error) => fail(&mut log, error.to_string()),
-    }
+        Err(error) => {
+            fail(&mut log, error.to_string());
+            Vec::new()
+        }
+    };
     let written = write(&file.with_extension("json"), &log);
     drop(going_on);
-    if written.is_ok() {
-        std::fs::remove_file(&file)?;
+    let written = written.and_then(|()| std::fs::remove_file(&file));
+    // What the command left behind can still write, and uses the files of the plugin.
+    for output in outputs {
+        let _ = output.reader.join();
     }
     written
 }
@@ -373,31 +383,90 @@ fn spawn(argv: &[String], cwd: &Path, env: Vec<(String, String)>) -> io::Result<
 /// Core tells a program with it in which terminal it runs.
 pub(crate) const TERMINAL_VARIABLE: &str = "APC_TERMINAL_ID";
 
-type OutputReader = std::thread::JoinHandle<String>;
+/// What a command prints, as far as it is read.
+struct Output {
+    kept: Arc<Mutex<Kept>>,
+    reader: std::thread::JoinHandle<()>,
+    /// Closes when all is read.
+    open: Receiver<()>,
+}
 
-fn finish(log: &mut PluginCommandLogInfo, mut child: Child) {
-    let (stdout, stderr) = match read_output(&mut child) {
-        Ok(readers) => readers,
+#[derive(Default)]
+struct Kept {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl Kept {
+    fn add(&mut self, bytes: &[u8], cap: usize) {
+        let room = cap.saturating_sub(self.bytes.len()).min(bytes.len());
+        self.bytes.extend_from_slice(&bytes[..room]);
+        self.truncated |= room < bytes.len();
+    }
+
+    fn text(&self, cap: usize) -> String {
+        let mut text = String::from_utf8_lossy(&self.bytes).into_owned();
+        if self.truncated {
+            text.push_str(&format!(
+                "\n[apollo truncated plugin output after {cap} bytes]"
+            ));
+        }
+        text
+    }
+}
+
+impl Output {
+    fn read(name: &str, mut from: impl Read + Send + 'static) -> io::Result<Self> {
+        let kept = Arc::<Mutex<Kept>>::default();
+        let (reading, open) = channel();
+        let into = kept.clone();
+        let reader = crate::thread_spawn::spawn_named(name, move || {
+            let _reading = reading;
+            let mut buffer = [0u8; 8192];
+            loop {
+                match from.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => into
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .add(&buffer[..read], OUTPUT_MAX_BYTES),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        })?;
+        Ok(Self { kept, reader, open })
+    }
+
+    /// What was printed until all is read, or until then.
+    fn text(&self, until: Instant) -> String {
+        let _ = self
+            .open
+            .recv_timeout(until.saturating_duration_since(Instant::now()));
+        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.text(OUTPUT_MAX_BYTES)
+    }
+}
+
+/// Waits for the command. Gives its outputs, which can still be open.
+fn finish(log: &mut PluginCommandLogInfo, mut child: Child) -> Vec<Output> {
+    let outputs = match read_output(&mut child) {
+        Ok(outputs) => outputs,
         Err(error) => {
             // A missing reader would leave the plugin writing into a closed pipe, so stop it
             // rather than report a misleading result.
             let _ = child.kill();
             let _ = child.wait();
             fail(log, format!("could not start output reader: {error}"));
-            return;
+            return Vec::new();
         }
     };
     let ended = child.wait();
-    // Descendants can hold the pipes open after the command exits; the run ends when the command
-    // does, not when its output closes.
     log.finished_unix_ms = Some(current_unix_ms());
-    let text = |reader: Option<OutputReader>| {
-        reader
-            .and_then(|reader| reader.join().ok())
-            .unwrap_or_default()
-    };
-    log.stdout = Some(text(stdout));
-    log.stderr = Some(text(stderr));
+    let until = Instant::now() + LAST_OUTPUT;
+    let mut texts = outputs.iter().map(|output| output.text(until));
+    log.stdout = Some(texts.next().unwrap_or_default());
+    log.stderr = Some(texts.next().unwrap_or_default());
     match ended {
         Ok(status) => {
             log.exit_code = status.code();
@@ -409,53 +478,18 @@ fn finish(log: &mut PluginCommandLogInfo, mut child: Child) {
         }
         Err(error) => fail(log, error.to_string()),
     }
+    outputs
 }
 
-fn read_output(child: &mut Child) -> io::Result<(Option<OutputReader>, Option<OutputReader>)> {
-    let read = |name, output: Option<Box<dyn Read + Send>>| {
-        output
-            .map(|output| {
-                crate::thread_spawn::spawn_named(name, move || {
-                    read_capped(output, OUTPUT_MAX_BYTES)
-                })
-            })
-            .transpose()
-    };
-    let stdout = child.stdout.take().map(|output| Box::new(output) as _);
-    let stderr = child.stderr.take().map(|output| Box::new(output) as _);
-    Ok((
-        read("apollo-plugin-stdout", stdout)?,
-        read("apollo-plugin-stderr", stderr)?,
-    ))
-}
-
-fn read_capped(mut reader: impl Read, cap: usize) -> String {
-    let mut kept = Vec::with_capacity(cap.min(8192));
-    let mut buf = [0u8; 8192];
-    let mut truncated = false;
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                let remaining = cap.saturating_sub(kept.len());
-                if remaining > 0 {
-                    kept.extend_from_slice(&buf[..n.min(remaining)]);
-                }
-                if n > remaining {
-                    truncated = true;
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
-    }
-    let mut output = String::from_utf8_lossy(&kept).into_owned();
-    if truncated {
-        output.push_str(&format!(
-            "\n[apollo truncated plugin output after {cap} bytes]"
-        ));
-    }
-    output
+/// What the command prints to stdout and to stderr.
+fn read_output(child: &mut Child) -> io::Result<Vec<Output>> {
+    let closed = || io::Error::other("the command has no output");
+    let stdout = child.stdout.take().ok_or_else(closed)?;
+    let stderr = child.stderr.take().ok_or_else(closed)?;
+    Ok(vec![
+        Output::read("apollo-plugin-stdout", stdout)?,
+        Output::read("apollo-plugin-stderr", stderr)?,
+    ])
 }
 
 #[cfg(test)]
@@ -481,8 +515,12 @@ mod tests {
 
     #[test]
     fn output_is_capped_and_says_so() {
+        let mut kept = Kept::default();
+        kept.add(b"ab", 3);
+        assert_eq!(kept.text(3), "ab");
+        kept.add(b"cdef", 3);
         assert_eq!(
-            read_capped("abcdef".as_bytes(), 3),
+            kept.text(3),
             "abc\n[apollo truncated plugin output after 3 bytes]"
         );
     }
@@ -553,6 +591,26 @@ mod tests {
             let why = log.error.unwrap();
             assert!(why.starts_with("could not start output reader"), "{why}");
             assert!(started.elapsed() < Duration::from_secs(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_leaves_a_program_behind_keeps_no_place() {
+        // The program keeps the output open for ever.
+        let mut child = sh("echo said; cat <&0 >&2 &", Stdio::piped());
+        let stdin = child.stdin.take().unwrap();
+        let mut log = log();
+        let outputs = finish(&mut log, child);
+        assert_eq!(log.status, PluginCommandStatus::Succeeded);
+        assert_eq!(log.stdout.as_deref(), Some("said\n"));
+
+        // It can still write, and somebody reads that.
+        let mut stdin = stdin;
+        stdin.write_all(&[b'.'; 200_000]).unwrap();
+        drop(stdin);
+        for output in outputs {
+            output.reader.join().unwrap();
         }
     }
 
