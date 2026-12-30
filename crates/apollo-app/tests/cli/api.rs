@@ -2,7 +2,7 @@
 
 use super::harness::*;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn wait_for_path(path: &Path, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -526,7 +526,7 @@ fn tab_methods_round_trip_over_socket() {
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn pane_info_reports_foreground_cwd_without_changing_pane_cwd() {
     let base = unique_test_dir();
@@ -689,7 +689,7 @@ fn pane_info_reports_foreground_cwd_without_changing_pane_cwd() {
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn new_terminal_cwd_follow_ignores_nonleader_group_member_cwd() {
     let base = unique_test_dir();
