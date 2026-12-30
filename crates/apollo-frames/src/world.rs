@@ -274,6 +274,8 @@ impl World {
         )?;
         self.remote = true;
         self.core_server("start", self.remote_environment());
+        // A core that nobody starts by name looks for `ssh` where a login does.
+        self.core_server("start", self.environment());
         Ok(())
     }
 

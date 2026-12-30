@@ -360,8 +360,7 @@ pub(crate) fn elsewhere() -> Option<&'static Machine> {
 /// next one.
 pub(super) fn end_lost() {
     if let Some(machine) = elsewhere() {
-        eprintln!("the connection to {} is lost", machine.name);
-        std::process::exit(1);
+        crate::remote::end_lost(&machine.name);
     }
 }
 

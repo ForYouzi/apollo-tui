@@ -720,9 +720,10 @@ hcli workspace rename "$WS" apollo-demo >/dev/null || die "could not restore wor
 hcli agent rename "$P1" builder >/dev/null || die "could not restore builder name"
 
 hcli machine add offline-host --label build-host --remote-session lab >/dev/null </dev/null || die "could not add the machine"
-hcli machine disable build-host >/dev/null || die "could not turn the machine off"
+build_host=$(hcli machine list --json | jget 0.id) || die "could not find the machine"
+hcli machine disable "$build_host" >/dev/null || die "could not turn the machine off"
 : >"$T/offline"
-hcli machine enable build-host >/dev/null || true
+hcli machine enable "$build_host" >/dev/null || true
 wait_for ui 'build-host ◐ reconnecting' 16 || scene_failed ui "fixture did not enter reconnecting state"
 shoot ui ledger-reconnecting
 

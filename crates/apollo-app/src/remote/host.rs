@@ -56,3 +56,9 @@ fn work_on(id: &str) -> io::Result<()> {
     let machine = machines::reached(&home, id)?;
     Ok(machines::work_on(&home, machine)?)
 }
+
+/// Ends this process, and says why to the one that started it.
+pub(crate) fn end_lost(machine: &str) {
+    eprintln!("the connection to {machine} is lost");
+    std::process::exit(1);
+}

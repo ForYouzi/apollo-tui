@@ -669,9 +669,10 @@ fn a_helper_here_stays_with_a_machine_until_that_is_off_or_somebody_stops_apollo
         left.then_some(())
     });
 
-    world.says(&["machine", "disable", "office"]);
+    let id = world.machine_id();
+    world.says(&["machine", "disable", &id]);
     helps(false);
-    world.says(&["machine", "enable", "office"]);
+    world.says(&["machine", "enable", &id]);
     with_a_window();
     world.says(&[&office[..], &["server", "stop"]].concat());
     helps(false);
