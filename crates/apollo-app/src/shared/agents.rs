@@ -93,6 +93,10 @@ pub(crate) struct Agent {
     pub ended: Option<Ended>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<Launch>,
+    /// The agent that a hook told about and then took back, though nothing says that it ended:
+    /// it keeps its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unclear: Option<String>,
     /// Its first prompt is on the screen, though its state is not clear yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ready: bool,

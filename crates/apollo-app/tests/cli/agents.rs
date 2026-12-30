@@ -29,6 +29,13 @@ fn agent_explain_missing_file_reports_json_error() {
         .contains(missing.to_str().unwrap()));
 }
 
+/// A copy of `sleep`: macOS shows nobody the environment of its own programs.
+fn own_sleep(folder: &Path) -> String {
+    let copy = folder.join("sleeper");
+    fs::copy("/bin/sleep", &copy).unwrap();
+    copy.display().to_string()
+}
+
 fn write_delayed_shell_and_fake_pi(
     base: &Path,
     shell_delay_seconds: &str,
@@ -640,9 +647,10 @@ fn agent_start_reports_detected_kind_mismatch_before_released_name() {
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let fake_pi = bin.join("pi");
+    let sleeper = own_sleep(&bin);
     fs::write(
         &fake_pi,
-        "#!/bin/sh\nAPOLLO_AGENT=codex exec /bin/sleep 10\n",
+        format!("#!/bin/sh\nAPOLLO_AGENT=codex exec '{sleeper}' 10\n"),
     )
     .unwrap();
     fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
@@ -717,7 +725,12 @@ fn agent_start_follows_its_named_terminal_when_the_pane_moves() {
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let fake_pi = bin.join("pi");
-    fs::write(&fake_pi, "#!/bin/sh\nAPOLLO_AGENT=pi exec /bin/sleep 10\n").unwrap();
+    let sleeper = own_sleep(&bin);
+    fs::write(
+        &fake_pi,
+        format!("#!/bin/sh\nAPOLLO_AGENT=pi exec '{sleeper}' 10\n"),
+    )
+    .unwrap();
     fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
 
     let apollo = spawn_apollo_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));

@@ -845,7 +845,7 @@ fn identity(apollo: &Path) -> Result<Stage, String> {
     stage.run(
         &shop.pane,
         &format!(
-            "env | grep -E '^(TERM|COLORTERM|TERM_|PI_|APOLLO|FISH|fish)' | LC_ALL=C sort > {}; echo written",
+            "env | grep -E '^(TERM|COLORTERM|TERM_|PI_|APOLLO|FISH|fish)' | grep -v ^APOLLO_TEST_ | LC_ALL=C sort > {}; echo written",
             file.display()
         ),
         "written",

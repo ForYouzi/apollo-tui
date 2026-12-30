@@ -209,6 +209,7 @@ pub(crate) fn wait_presence() -> Input<Option<crate::api::schema::AgentPromptWai
             until: Vec::new(),
             timeout_ms: None,
             submission_deadline: None,
+            only_for: None,
         });
         Ok(())
     })

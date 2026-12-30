@@ -236,6 +236,16 @@ pub(crate) struct GhosttyPaneCore {
     windows_powershell_prompt_cwd_reporting: bool,
 }
 
+impl GhosttyPaneCore {
+    fn show_title(&mut self, title: &str) {
+        let title: String = title.chars().filter(|c| !c.is_control()).collect();
+        if self.agent_osc_state.terminal_title().unwrap_or_default() != title {
+            self.agent_osc_state
+                .observe(format!("\x1b]2;{title}\x07").as_bytes());
+        }
+    }
+}
+
 pub(crate) type ProgramStatusReport = (Instant, Option<ProgramStatus>);
 
 #[derive(Default)]
@@ -337,6 +347,13 @@ impl PaneTerminal {
     ) -> Vec<Bytes> {
         self.ghostty
             .resize(rows, cols, cell_width_px, cell_height_px)
+    }
+
+    /// The same grid with cells of another size.
+    pub(crate) fn resize_cells(&self, width: u32, height: u32) {
+        if let Some((cols, rows)) = self.dimensions() {
+            let _ = self.resize(rows, cols, width, height);
+        }
     }
 
     /// Another grid with the cells as large as now.
@@ -1634,16 +1651,65 @@ impl GhosttyPaneTerminal {
         })
     }
 
+    /// Takes over the title that core knows.
+    pub(super) fn show_title(&self, title: &str) {
+        if let Ok(mut core) = self.core.lock() {
+            core.show_title(title);
+        }
+    }
+
     /// Shows a snapshot of core in place of everything before, with the settings of this pane.
-    pub(super) fn load_snapshot(&self, snapshot: &[u8], title: &str) -> std::io::Result<()> {
+    /// Gives the folder that the program told.
+    pub(super) fn load_snapshot(
+        &self,
+        snapshot: &[u8],
+        title: &str,
+    ) -> std::io::Result<Option<std::path::PathBuf>> {
         let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
-        let mut core = self
-            .core
+        let terminal = {
+            let core = self.lock()?;
+            crate::ghostty::Terminal::from_snapshot(snapshot, core.terminal.max_scrollback())
+                .map_err(failed)?
+        };
+        let cwd = terminal
+            .pwd()
+            .ok()
+            .and_then(|pwd| parse_reported_cwd(&pwd));
+        self.replace_terminal(terminal, title)?;
+        Ok(cwd)
+    }
+
+    /// Lets go of the screen and its history.
+    pub(super) fn forget(&self) -> std::io::Result<()> {
+        let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
+        let (terminal, title) = {
+            let core = self.lock()?;
+            let old = &core.terminal;
+            let terminal = crate::ghostty::Terminal::new(
+                old.cols().map_err(failed)?,
+                old.rows().map_err(failed)?,
+                old.max_scrollback(),
+            );
+            let title = core.agent_osc_state.terminal_title().map(str::to_owned);
+            (terminal.map_err(failed)?, title)
+        };
+        self.replace_terminal(terminal, &title.unwrap_or_default())
+    }
+
+    fn lock(&self) -> std::io::Result<std::sync::MutexGuard<'_, GhosttyPaneCore>> {
+        self.core
             .lock()
-            .map_err(|_| std::io::Error::other("the pane's terminal is unusable"))?;
+            .map_err(|_| std::io::Error::other("the pane's terminal is unusable"))
+    }
+
+    fn replace_terminal(
+        &self,
+        mut terminal: crate::ghostty::Terminal,
+        title: &str,
+    ) -> std::io::Result<()> {
+        let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
+        let mut core = self.lock()?;
         let old = &mut core.terminal;
-        let mut terminal =
-            crate::ghostty::Terminal::from_snapshot(snapshot, old.max_scrollback()).map_err(failed)?;
         let responses = self.pending_pty_responses.clone();
         terminal
             .set_write_pty_callback(move |bytes| {
@@ -1677,11 +1743,7 @@ impl GhosttyPaneTerminal {
         core.kitty_keyboard = KittyKeyboardTracker::default();
         core.cursor_settle_state = CursorPositionSettleState::default();
         core.agent_osc_state = AgentOscStateTracker::default();
-        let title: String = title.chars().filter(|c| !c.is_control()).collect();
-        if !title.is_empty() {
-            core.agent_osc_state
-                .observe(format!("\x1b]2;{title}\x07").as_bytes());
-        }
+        core.show_title(title);
 
         let mut render_state = crate::ghostty::RenderState::new().map_err(failed)?;
         render_state.update(&terminal).map_err(failed)?;

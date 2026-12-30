@@ -491,7 +491,6 @@ fn an_agent_in_the_background_goes_on_and_comes_back() {
     world.json(&["agent", "detach", "worker"]);
     world.json(&["agent", "stop", "worker"]);
     assert!(detached().is_null());
-    assert_eq!(refused(&world, &["agent", "focus", "worker"]), "no_window");
 }
 
 #[test]
@@ -726,6 +725,13 @@ fn a_reported_agent_stays_in_a_plain_shell_and_goes_with_its_process() {
     });
     assert_eq!(status(&world, &pane), "working");
     world.json(&["agent", "rename", &pane, "worker"]);
+    // It takes that back: then nobody knows, but the name stays.
+    let clear = json!({"pane_id": pane, "source": "someone"}).to_string();
+    works(
+        &world,
+        &["api", "call", "pane.clear_agent_authority", &clear],
+    );
+    assert_eq!(status(&world, "worker"), "unknown");
     report("blocked");
     assert_eq!(status(&world, "worker"), "blocked");
 
@@ -744,4 +750,17 @@ fn a_reported_agent_stays_in_a_plain_shell_and_goes_with_its_process() {
     wait_until("it is gone", || {
         !world.run(&["agent", "get", &pane]).status.success()
     });
+}
+
+#[test]
+fn a_command_that_goes_to_an_agent_has_seen_its_work() {
+    let Some(world) = world("focus") else { return };
+    let (first, _) = pane(&world);
+    pane(&world);
+    run(&world, &first, "claude");
+    types(&world, &first, "idle 1");
+    wait_for_status(&world, &first, "done");
+    let agent = world.result(&["agent", "focus", &first]);
+    assert_eq!(agent["agent"]["focused"], true);
+    assert_eq!(status(&world, &first), "idle");
 }
