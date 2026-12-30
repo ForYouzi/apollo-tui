@@ -23,6 +23,8 @@ cargo build --release --locked --features apollo --bin apollo --bin apollo-serve
 
 These recipes turn on the `apollo` feature. It only adds the Apollo CLI tests, so one run covers the default build too.
 
+Tests that start `apollo` need apollo-core. Set `APOLLO_TEST_CORE` to its folder. `crates/apollo-app/tests/support/own_folders.rs` gives every program of a test its own folders and session. It also gives it stand-ins for the clipboard, sound, notifications, browser and launchd. Code that reaches the desktop asks `platform::desktop` which program to run.
+
 Each hosted CI run has these build jobs:
 
 | Job | Runner | What it does |

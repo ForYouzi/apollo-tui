@@ -23,6 +23,8 @@ cargo build --release --locked --features apollo --bin apollo --bin apollo-serve
 
 这些命令会启用 `apollo` 特性。它只增加 Apollo CLI 测试，因此运行一次也覆盖默认构建。
 
+启动 `apollo` 的测试需要 apollo-core。请将 `APOLLO_TEST_CORE` 设为它所在的文件夹。`crates/apollo-app/tests/support/own_folders.rs` 为测试启动的每个程序提供独立的文件夹和会话，并为剪贴板、声音、通知、浏览器和 launchd 提供替身程序。访问桌面的代码先向 `platform::desktop` 询问要运行哪个程序。
+
 每次托管 CI 运行包含以下构建任务：
 
 | 任务 | 运行器 | 内容 |

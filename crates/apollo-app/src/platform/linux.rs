@@ -9,7 +9,9 @@ use std::{
 
 pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
 
-use super::{ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess, Signal};
+use super::{
+    desktop, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess, Signal,
+};
 
 mod clipboard;
 
@@ -912,7 +914,7 @@ pub fn clipboard_text_matches(_bytes: &[u8]) -> Option<bool> {
 }
 
 pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
-    Command::new("xdg-open")
+    Command::new(desktop::program("xdg-open"))
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -925,7 +927,10 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
     let deadline = std::time::Instant::now() + clipboard::TIMEOUT;
     if running_inside_wsl() {
         if let Some(image) =
-            read_wsl_clipboard_image_with_command_until(|program| Command::new(program), deadline)
+            read_wsl_clipboard_image_with_command_until(
+                |program| Command::new(desktop::program(program)),
+                deadline,
+            )
         {
             return Some(image);
         }
@@ -994,7 +999,7 @@ fn read_validated_clipboard_image_until(
     extension: &'static str,
     deadline: std::time::Instant,
 ) -> Option<ClipboardImage> {
-    let mut command = Command::new(program);
+    let mut command = Command::new(desktop::program(program));
     command.args(args);
     let bytes = read_clipboard_image_until(
         command,
@@ -1026,7 +1031,9 @@ fn bytes_match_image_signature(extension: &str, bytes: &[u8]) -> bool {
 
 /// Show a native desktop notification through libnotify's command-line helper.
 pub fn show_desktop_notification(title: &str, body: Option<&str>) -> std::io::Result<bool> {
-    show_desktop_notification_with_command(title, body, |program| Command::new(program))
+    show_desktop_notification_with_command(title, body, |program| {
+        Command::new(desktop::program(program))
+    })
 }
 
 fn show_desktop_notification_with_command(
@@ -1139,7 +1146,7 @@ fn read_clipboard_text_with_command_until(
     deadline: std::time::Instant,
 ) -> Option<String> {
     const MAX_CLIPBOARD_TEXT_BYTES: usize = 1024 * 1024;
-    let mut process = Command::new(command.program);
+    let mut process = Command::new(desktop::program(command.program));
     process.args(command.args);
     let bytes = clipboard::run(process, None, MAX_CLIPBOARD_TEXT_BYTES, deadline).ok()?;
     if bytes.is_empty() {
@@ -1153,7 +1160,7 @@ fn run_clipboard_command_until(
     bytes: &[u8],
     deadline: std::time::Instant,
 ) -> bool {
-    let mut process = Command::new(command.program);
+    let mut process = Command::new(desktop::program(command.program));
     process.args(command.args);
     clipboard::run(process, Some(bytes), 0, deadline).is_ok()
 }
