@@ -68,3 +68,17 @@ pub(crate) fn not_kept<'a>(layout: &Layout, all: &'a Value) -> Vec<&'a str> {
         .filter(|terminal| named.contains(terminal))
         .collect()
 }
+
+/// Whether somebody starts a program right now. A repair counts the same way: what is old, or of a
+/// process that is gone, is no start any more.
+pub(crate) fn is_starting(layout: &Layout, now_ms: u64) -> bool {
+    let starts = layout.pending.values().filter(|entry| entry.content.is_some());
+    let mut young = starts.filter(|entry| !is_old(entry.since_ms, now_ms)).peekable();
+    if young.peek().is_none() {
+        return false;
+    }
+    let gone = crate::engine::computer()
+        .map(|computer| apollo_layout::gone(layout, computer))
+        .unwrap_or_default();
+    young.any(|entry| entry.by.as_ref().is_none_or(|by| !gone.contains(by)))
+}

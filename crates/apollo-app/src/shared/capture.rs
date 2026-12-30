@@ -36,6 +36,7 @@ pub(crate) fn capture(
         .iter()
         .filter_map(|workspace| capture_space(state, workspace, last, hidden))
         .collect();
+    keep_leaves(last, &mut layout.workspaces);
     layout.detached = state
         .detached_terminals
         .iter()
@@ -177,7 +178,7 @@ fn capture_space(
             let mut layout = tree(tab.layout.root(), &names)?;
             let old = old.and_then(|old| old.tabs.iter().find(|old| old.id == id));
             if let Some(old) = old {
-                keep_tree_extra(&old.layout, &mut layout);
+                keep_split_extra(&old.layout, &mut layout);
             }
             let panes = tab
                 .panes
@@ -361,43 +362,71 @@ fn tree(node: &Node, names: &HashMap<PaneId, String>) -> Option<Tree> {
     }
 }
 
-/// Copy the unknown fields of a tree. A leaf is found by its pane, and a split
-/// as the one that still parts a pane of its first side from one of its second.
-fn keep_tree_extra(old: &Tree, new: &mut Tree) {
-    match old {
+/// Copies what clients wrote on the leaves of panes. Each is found by its program, also in another
+/// tab or workspace and under another id; one with a new program is found by its id.
+fn keep_leaves(last: &Layout, spaces: &mut [Space]) {
+    let mut known: HashMap<&str, &Extra> = HashMap::new();
+    for tab in last.workspaces.iter().flat_map(|space| &space.tabs) {
+        add_leaves(tab, &tab.layout, &mut known);
+    }
+    if known.is_empty() {
+        return;
+    }
+    for tab in spaces.iter_mut().flat_map(|space| &mut space.tabs) {
+        for (id, pane) in &tab.panes {
+            let by_program = pane.terminal.as_deref().and_then(|program| known.get(program));
+            let extra = by_program.or_else(|| known.get(id.as_str()));
+            if let (Some(extra), Some(leaf)) = (extra, leaf_extra(&mut tab.layout, id)) {
+                *leaf = (*extra).clone();
+            }
+        }
+    }
+}
+
+fn add_leaves<'a>(tab: &'a Tab, tree: &'a Tree, known: &mut HashMap<&'a str, &'a Extra>) {
+    match tree {
+        Tree::Pane { extra, .. } if extra.is_empty() => {}
         Tree::Pane { pane, extra } => {
-            if !extra.is_empty() {
-                if let Some(target) = leaf_extra(new, pane) {
+            let program = tab.panes.get(pane).and_then(|pane| pane.terminal.as_deref());
+            known.extend(program.into_iter().chain([pane.as_str()]).map(|name| (name, extra)));
+        }
+        Tree::Split { first, second, .. } => {
+            add_leaves(tab, first, known);
+            add_leaves(tab, second, known);
+        }
+    }
+}
+
+/// Copies the unknown fields of the splits of a tree. Each is found as the one that still parts a
+/// pane of its first side from one of its second.
+fn keep_split_extra(old: &Tree, new: &mut Tree) {
+    let Tree::Split {
+        first,
+        second,
+        extra,
+        ..
+    } = old
+    else {
+        return;
+    };
+    if !extra.is_empty() {
+        let present = new.panes();
+        let left = |side: &Tree| {
+            side.panes()
+                .into_iter()
+                .find(|pane| present.contains(pane))
+                .map(str::to_owned)
+        };
+        if let (Some(a), Some(b)) = (left(first), left(second)) {
+            if let Some(target) = split_extra(new, &a, &b) {
+                if target.is_empty() {
                     *target = extra.clone();
                 }
             }
         }
-        Tree::Split {
-            first,
-            second,
-            extra,
-            ..
-        } => {
-            if !extra.is_empty() {
-                let present = new.panes();
-                let left = |side: &Tree| {
-                    side.panes()
-                        .into_iter()
-                        .find(|pane| present.contains(pane))
-                        .map(str::to_owned)
-                };
-                if let (Some(a), Some(b)) = (left(first), left(second)) {
-                    if let Some(target) = split_extra(new, &a, &b) {
-                        if target.is_empty() {
-                            *target = extra.clone();
-                        }
-                    }
-                }
-            }
-            keep_tree_extra(first, new);
-            keep_tree_extra(second, new);
-        }
     }
+    keep_split_extra(first, new);
+    keep_split_extra(second, new);
 }
 
 fn leaf_extra<'a>(tree: &'a mut Tree, name: &str) -> Option<&'a mut Extra> {

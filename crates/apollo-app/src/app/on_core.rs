@@ -749,9 +749,16 @@ impl App {
             return;
         };
         let now = Instant::now();
-        if on.write_at.is_some_and(|at| now < at) || !std::mem::take(&mut on.changed) {
+        if on.write_at.is_some_and(|at| now < at) || !on.changed {
             return;
         }
+        // In between, this write would refuse the one that ends the start. A person waits for that.
+        let can_wait = on.write_at.is_some() && on.dragged.is_none();
+        if can_wait && crate::shared::repair::is_starting(&on.shared.layout().0, SystemClock.now_ms()) {
+            on.write_at = Some(now + WRITE_LATER);
+            return;
+        }
+        on.changed = false;
         // The next step of a border waits for a pause too.
         let step = on.dragged.take();
         on.write_at = step.is_some().then(|| now + DRAG_EVERY);
