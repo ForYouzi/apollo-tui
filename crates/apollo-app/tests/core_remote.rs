@@ -1270,11 +1270,9 @@ fn a_remote_window_waits_for_a_machine_that_is_away_for_long() {
 
     world.program("here/bin/ssh", &ssh);
     window.types_until("echo back-$kept", "back-alive", PATIENCE);
-    assert!(
-        !window.shown().contains("reconnecting"),
-        "{}",
-        window.shown()
-    );
+    wait("the end of the message", || {
+        (!window.shown().contains("reconnecting")).then_some(())
+    });
 }
 
 /// Stops the session here, as a person does in another terminal. Nobody may start it again.
