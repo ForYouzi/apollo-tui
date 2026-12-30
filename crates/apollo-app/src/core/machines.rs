@@ -139,6 +139,8 @@ pub(crate) struct New<'a> {
     pub(crate) session: Option<&'a str>,
     /// Stays out of the lists.
     pub(crate) temporary: bool,
+    /// The name of a machine whose place it takes in one step. An error leaves that one as it was.
+    pub(crate) replace: Option<&'a str>,
 }
 
 impl New<'_> {
@@ -169,6 +171,7 @@ pub(crate) fn reach(
         name: None,
         session,
         temporary: true,
+        replace: None,
     };
     let machine = match known(core, new, is_same)? {
         Some(machine) => machine,
@@ -194,7 +197,7 @@ pub(crate) fn reach(
 /// Adds a machine, and asks in this terminal if `ssh` needs a person or core is missing there.
 pub(crate) fn add_here(core: &Core, new: New<'_>, is_same: Same) -> std::io::Result<Machine> {
     let params = json!({"target": new.target, "name": new.name, "session": new.session(),
-                        "temporary": new.temporary});
+                        "temporary": new.temporary, "replace": new.replace});
     let add = || core.call_for("machine.add", params.clone(), DIAL);
     let explain = |error| explain(core, new.target, error);
     let mut added = add().map_err(explain);
@@ -213,7 +216,12 @@ pub(crate) fn add_here(core: &Core, new: New<'_>, is_same: Same) -> std::io::Res
     if new.temporary {
         arguments.push("--hidden");
     }
-    for (option, value) in [("--name", new.name), ("--session", Some(new.session()))] {
+    let options = [
+        ("--name", new.name),
+        ("--session", Some(new.session())),
+        ("--replace", new.replace),
+    ];
+    for (option, value) in options {
         if let Some(value) = value {
             arguments.extend([option, value]);
         }
@@ -248,7 +256,7 @@ pub(crate) fn explain(core: &Core, target: &str, error: CoreError) -> CoreError 
 }
 
 /// The machine that [`explain`] found.
-pub(crate) fn listed(error: &std::io::Error) -> Option<&str> {
+fn listed(error: &std::io::Error) -> Option<&str> {
     CoreError::inside(error)?.data["machine"].as_str()
 }
 
@@ -388,47 +396,6 @@ pub(crate) fn turn(core: &Core, name: &str, on: bool) -> Result<Machine, CoreErr
     };
     let answer = core.call_for(method, json!({"machine": name}), DIAL)?;
     Machine::read(&answer).map_err(|error| CoreError::new("unavailable", error.to_string()))
-}
-
-/// Gives a machine another address. Core can't change one, so the new one is added beside the old
-/// one, which stays until the new one works. `add` gets the name and the session to add it with.
-pub(crate) fn move_to(
-    core: &Core,
-    old: &Machine,
-    name: Option<&str>,
-    mut add: impl FnMut(&str, Option<&str>) -> std::io::Result<Machine>,
-) -> std::io::Result<Machine> {
-    let name = name.unwrap_or(&old.name);
-    let session = old.session.as_deref();
-    let new = match add(&format!("{name:.28}-new"), session) {
-        Ok(new) => {
-            // Another machine can have the name, so the old one stays until the new one has it.
-            if name == old.name {
-                remove(core, &old.name).inspect_err(|_| forget(core, &new.name))?;
-                rename(core, &new.name, name)?;
-            } else {
-                rename(core, &new.name, name).inspect_err(|_| forget(core, &new.name))?;
-                remove(core, &old.name).inspect_err(|_| forget(core, name))?;
-            }
-            new
-        }
-        // The new address leads to the same core, which can be in the list only once.
-        Err(error) if listed(&error) == Some(&old.id) => {
-            remove(core, &old.name)?;
-            add(name, session).inspect_err(|_| {
-                let how = if old.via { "via" } else { "target" };
-                let back = json!({"name": old.name, "session": session, how: old.target});
-                if let Err(error) = core.call_for("machine.add", back, DIAL) {
-                    tracing::error!(
-                        "a machine is gone from the list, as its old address did not go back: {}",
-                        crate::logging::known(&error)
-                    );
-                }
-            })?
-        }
-        Err(error) => return Err(error),
-    };
-    Ok(find(core, &new.id)?)
 }
 
 /// Takes a machine away that nobody wanted in the end.

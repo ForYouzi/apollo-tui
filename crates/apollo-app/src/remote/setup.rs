@@ -120,12 +120,12 @@ pub(crate) fn guided_add(target: &str, label: Option<&str>, session: Option<&str
     })
 }
 
-/// Moves a machine to another address, and keeps the old one until that works.
+/// Moves a machine to another address. Core does it in one step once that answers, so the list
+/// always has the machine: with the old address or with the new one.
 pub(crate) fn guided_move(machine: &Machine, target: &str, label: Option<&str>) -> i32 {
     run(target, |setup| {
-        let moved = machines::move_to(&*machines::home()?, machine, label, |name, session| {
-            setup.add_and_ask(target, Some(name), session)
-        })?;
+        let session = machine.session.as_deref();
+        let moved = setup.add(target, label, session, Some(&machine.name))?;
         Ok((moved.id, moved.name))
     })
 }
@@ -242,7 +242,7 @@ impl Setup {
         label: Option<&str>,
         session: Option<&str>,
     ) -> io::Result<Machine> {
-        let machine = self.add(target, label, session)?;
+        let machine = self.add(target, label, session, None)?;
         self.emit(&SetupStep::Ready)
             .and_then(|()| self.wait_for(|input| matches!(input, SetupInput::Save)))
             .inspect_err(|_| match machines::home() {
@@ -269,12 +269,20 @@ impl Setup {
         }
     }
 
-    /// Adds the machine, and installs core there after a yes.
-    fn add(&self, target: &str, name: Option<&str>, session: Option<&str>) -> io::Result<Machine> {
+    /// Adds the machine, and installs core there after a yes. It can take the place of the one
+    /// called `replace`.
+    fn add(
+        &self,
+        target: &str,
+        name: Option<&str>,
+        session: Option<&str>,
+        replace: Option<&str>,
+    ) -> io::Result<Machine> {
         self.emit(&SetupStep::SigningIn)?;
         let mut arguments = vec!["add".to_owned()];
         let session = Some(session.unwrap_or(crate::session::DEFAULT_SESSION_NAME));
-        for (option, value) in [("--name", name), ("--session", session)] {
+        let options = [("--name", name), ("--session", session), ("--replace", replace)];
+        for (option, value) in options {
             if let Some(value) = value {
                 arguments.extend([option.to_owned(), value.to_owned()]);
             }
@@ -292,6 +300,7 @@ impl Setup {
             name,
             session,
             temporary: false,
+            replace,
         };
         let explain = |error| machines::explain(&core, target, error);
         let mut added = self.ask_core(&with(&[]), SIGN_IN_TIMEOUT)?.map_err(explain);
