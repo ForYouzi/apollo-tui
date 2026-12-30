@@ -32,6 +32,16 @@ const LAST_OUTPUT: Duration = Duration::from_secs(1);
 #[derive(Clone)]
 pub(crate) struct Runs {
     folder: PathBuf,
+    _private: Option<Arc<Private>>,
+}
+
+/// A folder that goes with the last one who uses it.
+struct Private(PathBuf);
+
+impl Drop for Private {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// A command to run.
@@ -72,18 +82,25 @@ impl Runs {
     }
 
     fn in_folder(folder: PathBuf) -> Self {
-        Self { folder }
+        Self {
+            folder,
+            _private: None,
+        }
     }
 
     /// Runs that nobody else sees.
     pub(crate) fn private() -> Self {
         static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self::in_folder(std::env::temp_dir().join(format!(
+        let folder = std::env::temp_dir().join(format!(
             "apollo-plugin-logs-{}-{count}-{}",
             std::process::id(),
             current_unix_ms()
-        )))
+        ));
+        Self {
+            _private: Some(Arc::new(Private(folder.clone()))),
+            folder,
+        }
     }
 
     /// As many runs that go on as there can be.
@@ -562,7 +579,8 @@ mod tests {
         // The one that runs, and room for the next one.
         assert_eq!(left.len(), KEPT);
         assert_eq!((left[0], left[KEPT - 1]), (2, KEPT as u64 + 1));
-        std::fs::remove_dir_all(&runs.folder).unwrap();
+        drop(runs);
+        assert!(!folder.exists());
     }
 
     #[cfg(unix)]
