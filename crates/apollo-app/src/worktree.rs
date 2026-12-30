@@ -156,7 +156,7 @@ fn ask_git(
     trust_repository: bool,
     question: &[&str],
 ) -> Result<crate::git_process::Output, String> {
-    ask_git_for(crate::git_process::QUESTION, repo_root, trust_repository, question)
+    ask_git_for(crate::git_process::PATIENCE, repo_root, trust_repository, question)
 }
 
 fn ask_git_for(

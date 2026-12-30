@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-/// For what git only looks up.
+/// For what holds up a window or a start.
 pub(crate) const QUESTION: Duration = Duration::from_secs(5);
+/// For a question of somebody who waits for the answer.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
 /// For what goes through all commits or files.
 pub(crate) const COUNT: Duration = Duration::from_secs(60);
 /// For adding or removing a worktree, which can be large and can run hooks.

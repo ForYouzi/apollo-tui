@@ -1119,7 +1119,7 @@ fn a_silent_repository_ends_no_program_and_leaves_no_git() {
     assert_eq!(error_of(&output), "worktree_remove_failed", "{output:?}");
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("the repository does not answer"), "{said}");
-    assert!(begun.elapsed() < Duration::from_secs(20));
+    assert!(begun.elapsed() < Duration::from_secs(60));
     assert_eq!(running(&world), before);
     wait_until("no git is left", || !gits().into_iter().any(is_running));
 
