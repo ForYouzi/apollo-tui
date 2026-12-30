@@ -275,8 +275,9 @@ mod tests {
         let path = std::env::var("PATH").unwrap();
         let path = format!("{};{path}", folder.display());
         let line = question(&["claude", "apollo-no-such-agent"], true);
+        let shell = ["cmd.exe".to_owned()];
         let run = Run {
-            argv: &words(&["cmd.exe".to_owned()], &line, true),
+            argv: &words(&shell, &line, true),
             env: &[("PATH", &path)],
             limit: Duration::from_secs(60),
             ..Run::default()
