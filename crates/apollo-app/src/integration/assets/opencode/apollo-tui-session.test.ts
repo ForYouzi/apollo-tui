@@ -1,47 +1,36 @@
 import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
 import { setImmediate as flushEvents } from "node:timers/promises";
+import { parseReport, type Report } from "../fake-apollo";
 
-const requests: unknown[] = [];
+const requests: Report[] = [];
 const activeDisposers: Array<() => void> = [];
 const requestWaiters: Array<() => void> = [];
 const stateWaiters: Array<() => void> = [];
 let importCounter = 0;
-let holdConnections = false;
-let failConnections = false;
-const connections: Array<() => void> = [];
+let holdReports = false;
+let failReports = false;
+/** Ends the reports that are held. */
+const held: Array<(code?: number) => void> = [];
 
-mock.module("node:net", () => ({
-  default: {
-    createConnection(_path: string, onConnect: () => void) {
-      const handlers = new Map<string, () => void>();
-      const client = {
-        destroyed: false,
-        write(input: string) {
-          if (client.destroyed) return;
-          const request = JSON.parse(input.trim());
-          requests.push(request);
-          if (isRecord(request) && isRecord(request.params) && request.params.state !== undefined) {
-            stateWaiters.shift()?.();
-          }
-          requestWaiters.shift()?.();
-          queueMicrotask(() => client.emit("data"));
-        },
-        setTimeout() {},
-        on(event: string, handler: () => void) {
-          handlers.set(event, handler);
-        },
-        destroy() {
-          client.destroyed = true;
-        },
-        emit(event: string) {
-          handlers.get(event)?.();
-        },
-      };
-      if (holdConnections) connections.push(onConnect);
-      else if (failConnections) queueMicrotask(() => client.emit("error"));
-      else queueMicrotask(onConnect);
-      return client;
-    },
+mock.module("node:child_process", () => ({
+  spawn(_program: string, args: string[]) {
+    const report = parseReport(args);
+    const handlers = new Map<string, (code: number) => void>();
+    if (!failReports) {
+      requests.push(report);
+      if (report.options.state !== undefined) stateWaiters.shift()?.();
+      requestWaiters.shift()?.();
+    }
+    const exit = (code: number) => handlers.get("exit")?.(code);
+    if (holdReports) held.push((code = 0) => exit(code));
+    else queueMicrotask(() => exit(failReports ? 1 : 0));
+    return {
+      on(event: string, handler: (code: number) => void) {
+        handlers.set(event, handler);
+      },
+      kill() {},
+      unref() {},
+    };
   },
 }));
 
@@ -49,11 +38,10 @@ beforeEach(() => {
   requests.length = 0;
   requestWaiters.length = 0;
   stateWaiters.length = 0;
-  holdConnections = false;
-  failConnections = false;
-  connections.length = 0;
+  holdReports = false;
+  failReports = false;
+  held.length = 0;
   process.env.APOLLO_ENV = "1";
-  process.env.APOLLO_SOCKET_PATH = "test.sock";
   process.env.APOLLO_PANE_ID = "test:p1";
 });
 
@@ -165,8 +153,8 @@ test("reports a root session when only the local route changes", async () => {
   await dispatched;
 
   expect(requests).toHaveLength(1);
-  expect(requestParam(requests[0], "agent_session_id")).toBe("session-a");
-  expect(requestParam(requests[0], "session_start_source")).toBe("select");
+  expect(requestParam(requests[0], "agent-session-id")).toBe("session-a");
+  expect(requestParam(requests[0], "session-start-source")).toBe("select");
   expect(requestParam(requests[0], "seq")).toBeUndefined();
 });
 
@@ -181,7 +169,7 @@ test("retries an initial selection while Apollo detects the process", async () =
 
   const selections = requests.filter((request) => requestParam(request, "state") === undefined);
   expect(selections.length).toBeGreaterThanOrEqual(2);
-  expect(selections.every((request) => requestParam(request, "agent_session_id") === "session-a")).toBe(true);
+  expect(selections.every((request) => requestParam(request, "agent-session-id") === "session-a")).toBe(true);
 });
 
 test("does not report root sessions not selected by this TUI", async () => {
@@ -195,7 +183,7 @@ test("does not report root sessions not selected by this TUI", async () => {
   await new Promise((resolve) => setTimeout(resolve, 125));
 
   expect(requests.length).toBeGreaterThan(0);
-  expect(requests.every((request) => requestParam(request, "agent_session_id") === "session-a")).toBe(
+  expect(requests.every((request) => requestParam(request, "agent-session-id") === "session-a")).toBe(
     true,
   );
 });
@@ -213,7 +201,7 @@ test("does not replace the root session with a selected child session", async ()
   await new Promise((resolve) => setTimeout(resolve, 125));
 
   expect(requests.length).toBeGreaterThan(0);
-  expect(requests.every((r) => requestParam(r, "agent_session_id") === "root-session")).toBe(true);
+  expect(requests.every((r) => requestParam(r, "agent-session-id") === "root-session")).toBe(true);
 });
 
 test("stops route polling when the TUI plugin is disposed", async () => {
@@ -229,15 +217,8 @@ test("stops route polling when the TUI plugin is disposed", async () => {
   expect(requests).toHaveLength(0);
 });
 
-function requestParam(request: unknown, name: string): unknown {
-  if (!isRecord(request) || !isRecord(request.params)) {
-    return undefined;
-  }
-  return request.params[name];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+function requestParam(request: Report | undefined, name: string): string | undefined {
+  return request?.options[name];
 }
 
 function v2Api() {
@@ -308,7 +289,7 @@ test("V1 hydrates active descendants and keeps working until the whole family se
   tui.emit("session.status", { sessionID: "grandchild", status: { type: "idle" } });
   await flushReports();
   expect(states().at(-1)).toBe("idle");
-  expect(requests.every((r) => requestParam(r, "agent_session_id") === "root")).toBe(true);
+  expect(requests.every((r) => requestParam(r, "agent-session-id") === "root")).toBe(true);
 });
 
 test("V1 retains sibling blockers and cancellation does not finish an active parent", async () => {
@@ -446,7 +427,7 @@ test("V1 a directly attached child owns its descendants, not its parent or sibli
   tui.select("grandchild");
   tui.emit("session.updated", { info: { id: "grandchild", parentID: "child" } });
   await flushReports();
-  expect(requests.every((r) => requestParam(r, "agent_session_id") === "child")).toBe(true);
+  expect(requests.every((r) => requestParam(r, "agent-session-id") === "child")).toBe(true);
 });
 
 test("V1 a terminal tool event during hydration cannot revive a cancelled blocker", async () => {
@@ -517,13 +498,13 @@ test("V1 home and selected-session deletion settle authority and retry a dropped
     await (await loadPlugin()).tui(tui.api);
     await flushReports();
     expect(states().at(-1)).toBe("working");
-    failConnections = true;
+    failReports = true;
     if (action === "home") {
       tui.home();
       tui.emit("session.updated", { info: { id: "root" } });
     } else tui.emit("session.deleted", { info: { id: "root" } });
     await flushReports();
-    failConnections = false;
+    failReports = false;
     await new Promise((resolve) => setTimeout(resolve, 650));
     expect(states().at(-1)).toBe("idle");
     tui.dispose();
@@ -536,23 +517,25 @@ test("V1 a delayed home settlement cannot overwrite the next selected session", 
   await (await loadPlugin()).tui(tui.api);
   await flushReports();
   requests.length = 0;
-  holdConnections = true;
+  holdReports = true;
   tui.home();
   tui.emit("session.updated", { info: { id: "root" } });
   await flushReports();
-  expect(connections.length).toBeGreaterThan(0);
+  expect(held).toHaveLength(1);
   tui.select("other");
   tui.emit("session.updated", { info: { id: "other" } });
-  holdConnections = false;
-  for (const connect of connections.splice(0)) connect();
+  holdReports = false;
+  for (const release of held.splice(0)) release();
   await flushReports();
-  expect(requests.length).toBeGreaterThan(0);
-  expect(requests.every((r) => requestParam(r, "agent_session_id") === "other")).toBe(true);
+  // The report that already ran comes first. Everything after it is about the new session.
+  expect(requests.slice(0, 1).map((r) => requestParam(r, "agent-session-id"))).toEqual(["root"]);
+  expect(requests.length).toBeGreaterThan(1);
+  expect(requests.slice(1).every((r) => requestParam(r, "agent-session-id") === "other")).toBe(true);
   expect(states().at(-1)).toBe("idle");
 });
 
 // Isolate event order from the route poll and selection retries. The mocked
-// socket uses microtasks, so one event-loop turn drains it without advancing time.
+// command uses microtasks, so one event-loop turn drains it without advancing time.
 test("V2 ignores events without data", async () => {
   jest.useFakeTimers();
   const plugin = await loadPlugin();
@@ -601,7 +584,7 @@ test("V2 aggregates root and child blockers and ignores other roots and child co
   tui.emit("permission.asked", { sessionID: "b", id: "other" });
   await flushEvents();
   expect(states().at(-1)).toBe("blocked");
-  expect(requests.every((r) => requestParam(r, "agent_session_id") === "a")).toBe(true);
+  expect(requests.every((r) => requestParam(r, "agent-session-id") === "a")).toBe(true);
   tui.emit("form.cancelled", { sessionID: "child", id: "form-child" });
   tui.emit("session.execution.succeeded", { sessionID: "a" });
   await flushEvents();
@@ -619,7 +602,7 @@ test("V2 discards queued reports after selection changes and stops on disposal",
   tui.select("b");
   tui.emit("session.execution.started", { sessionID: "b" });
   await flushReports();
-  expect(requests.every((r) => requestParam(r, "agent_session_id") === "b")).toBe(true);
+  expect(requests.every((r) => requestParam(r, "agent-session-id") === "b")).toBe(true);
   requests.length = 0;
   tui.emit("session.execution.succeeded", { sessionID: "b" });
   tui.home();
@@ -654,38 +637,68 @@ test("V2 reconciles late blocker hydration without reviving an already-replied r
   expect(states().at(-1)).toBe("idle");
 });
 
-test("V2 never writes a delayed connection after disposal or a session switch", async () => {
+test("V2 never sends a waiting report after disposal or a session switch", async () => {
   jest.useFakeTimers();
   for (const action of ["dispose", "switch"]) {
     const plugin = await loadPlugin();
     const tui = v2Api();
-    holdConnections = true;
+    holdReports = true;
     requests.length = 0;
     const dispose = await plugin.setup(tui.api);
     activeDisposers.push(dispose);
     await flushEvents();
-    expect(connections.length).toBeGreaterThan(0);
+    // The selection runs, and the state waits behind it.
+    expect(requests).toHaveLength(1);
     if (action === "dispose") dispose();
     else tui.select("b");
-    holdConnections = false;
-    for (const connect of connections.splice(0)) connect();
+    holdReports = false;
+    for (const release of held.splice(0)) release();
     await flushEvents();
-    expect(requests).toHaveLength(0);
+    expect(requests).toHaveLength(1);
     dispose();
   }
 });
 
-test("V2 settles a connection that never completes", async () => {
+test("V2 goes on after a report that never ends", async () => {
   const plugin = await loadPlugin();
   const tui = v2Api();
-  holdConnections = true;
+  holdReports = true;
   const dispose = await plugin.setup(tui.api);
   activeDisposers.push(dispose);
   const started = Date.now();
-  while (connections.length <= 1 && Date.now() - started < 2_000) {
+  while (held.length <= 1 && Date.now() - started < 4_000) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  expect(connections.length).toBeGreaterThan(1);
+  expect(held.length).toBeGreaterThan(1);
+  dispose();
+});
+
+test("V2 tries a report that keeps failing less and less often", async () => {
+  jest.useFakeTimers();
+  const plugin = await loadPlugin();
+  const tui = v2Api();
+  const dispose = await plugin.setup(tui.api);
+  activeDisposers.push(dispose);
+  let tries = 0;
+  const pass = async (ms: number) => {
+    for (let passed = 0; passed < ms; passed += 100) {
+      for (const release of held.splice(0)) {
+        tries += 1;
+        release(1);
+      }
+      await flushEvents();
+      jest.advanceTimersByTime(100);
+      await flushEvents();
+    }
+  };
+  // Exhaust the selection retry schedule.
+  await pass(2_000);
+  holdReports = true;
+  tui.emit("session.execution.started", { sessionID: "a" });
+  await flushEvents();
+  await pass(8_000);
+  // At once, then after 0.5, 1, 2 and 4 seconds.
+  expect(tries).toBe(5);
   dispose();
 });
 
@@ -700,11 +713,11 @@ test("V2 resends the latest state after a failed delivery", async () => {
   requests.length = 0;
   tui.emit("session.execution.started", { sessionID: "a" });
   await flushReports();
-  failConnections = true;
+  failReports = true;
   tui.emit("session.execution.succeeded", { sessionID: "a" });
   const resend = waitForStateReport();
   await new Promise((resolve) => setTimeout(resolve, 700));
-  failConnections = false;
+  failReports = false;
   await resend;
   expect(states().at(-1)).toBe("idle");
   dispose();

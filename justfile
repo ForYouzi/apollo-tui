@@ -118,6 +118,7 @@ bench-api-fairness:
 
 # Test bundled agent integration assets
 integration-assets-test:
+    bun test crates/apollo-app/src/integration/assets/hooks.test.ts
     bun test crates/apollo-app/src/integration/assets/apollo-agent-state.test.ts
     bun test crates/apollo-app/src/integration/assets/opencode/apollo-agent-state.test.ts
     bun test crates/apollo-app/src/integration/assets/opencode/apollo-tui-session.test.ts

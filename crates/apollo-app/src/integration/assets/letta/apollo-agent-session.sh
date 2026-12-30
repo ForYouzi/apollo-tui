@@ -1,12 +1,11 @@
 #!/bin/sh
 # managed by apollo; reinstalling the integration replaces this file.
 # APOLLO_INTEGRATION_ID=letta
-# APOLLO_INTEGRATION_VERSION=2
+# APOLLO_INTEGRATION_VERSION=3
 
 [ "${1:-}" = "session" ] || exit 0
 [ "${APOLLO_ENV:-}" = "1" ] || exit 0
 [ -n "${APOLLO_PANE_ID:-}" ] || exit 0
-[ -n "${APOLLO_SOCKET_PATH:-}" ] || exit 0
 if [ -n "${APOLLO_BIN_PATH:-}" ]; then
     [ -x "$APOLLO_BIN_PATH" ] || exit 0
 else
@@ -22,6 +21,17 @@ import os
 import subprocess
 import sys
 import time
+
+
+def detach():
+    # The rest runs on its own, so a slow apollo never holds up the agent.
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+
 
 try:
     payload = json.load(sys.stdin)
@@ -43,14 +53,8 @@ try:
         "--agent-session-id", session_id, "--seq", str(time.time_ns()),
         "--session-start-source", "new" if payload.get("is_new_session") else "resume",
     ]
-    subprocess.run(
-        args,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=1,
-        check=False,
-    )
+    detach()
+    subprocess.run(args, timeout=5, check=False)
 except Exception:
     pass
 ' 2>/dev/null || true

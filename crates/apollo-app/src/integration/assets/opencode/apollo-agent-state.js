@@ -2,14 +2,15 @@
 // managed by apollo; reinstalling or updating the integration overwrites this file.
 // add custom hooks/plugins beside this file instead of editing it.
 // APOLLO_INTEGRATION_ID=opencode
-// APOLLO_INTEGRATION_VERSION=13
+// APOLLO_INTEGRATION_VERSION=14
 
-import net from "node:net";
+import { spawn } from "node:child_process";
 
 const SOURCE = "apollo:opencode";
 const AGENT = "opencode";
 let reportSeq = Date.now() * 1000;
-let requestChain = Promise.resolve();
+let waitingReports = [];
+let sending = false;
 let reportedRootSessionID;
 
 // Track child sessions so their events cannot replace the pane's root session.
@@ -22,11 +23,6 @@ const CHILD_EVENT_STATES = new Map([
   ["question.replied", "working"],
   ["question.rejected", "working"],
 ]);
-
-function nextReportSeq() {
-  reportSeq += 1;
-  return reportSeq;
-}
 
 function sessionIDFromProperties(properties) {
   return typeof properties?.sessionID === "string" && properties.sessionID
@@ -52,70 +48,74 @@ function stateFromSessionStatus(status) {
     : undefined;
 }
 
-function request(method, params) {
-  const pending = requestChain.then(() => requestOnce(method, params));
-  requestChain = pending.catch(() => {});
-  return pending;
-}
-
-function requestOnce(method, params) {
-  const paneId = process.env.APOLLO_PANE_ID;
-  const socketPath = process.env.APOLLO_SOCKET_PATH;
-
-  if (!paneId || !socketPath) {
-    return Promise.resolve();
-  }
-
-  const socketEndpoint =
-    process.platform === "win32" ? `\\\\.\\pipe\\${socketPath}` : socketPath;
-
-  const requestId = `${SOURCE}:${Date.now()}:${Math.floor(Math.random() * 1_000_000)
-    .toString()
-    .padStart(6, "0")}`;
-  const request = {
-    id: requestId,
-    method,
-    params: {
-      pane_id: paneId,
-      source: SOURCE,
-      agent: AGENT,
-      seq: nextReportSeq(),
-      ...params,
-    },
-  };
-
+// Runs apollo silently and on its own, so the agent never waits for it. False
+// when it did not start, failed, or did not finish in time.
+function runApollo(args, timeoutMs) {
   return new Promise((resolve) => {
-    const client = net.createConnection(socketEndpoint, () => {
-      client.write(`${JSON.stringify(request)}\n`);
-    });
-
-    const finish = () => {
-      client.destroy();
-      resolve();
+    let timer;
+    const finish = (delivered) => {
+      clearTimeout(timer);
+      resolve(delivered);
     };
-
-    client.setTimeout(500, finish);
-    client.on("data", finish);
-    client.on("error", finish);
-    client.on("end", finish);
-    client.on("close", resolve);
+    try {
+      const child = spawn(process.env.APOLLO_BIN_PATH || "apollo", args, {
+        detached: process.platform !== "win32",
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.on("error", () => finish(false));
+      child.on("exit", (code) => finish(code === 0));
+      timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        finish(false);
+      }, timeoutMs);
+      timer.unref?.();
+      child.unref();
+    } catch {
+      finish(false);
+    }
   });
 }
 
-function reportSession(sessionID) {
-  if (!sessionID) {
-    return Promise.resolve();
+// One report runs at a time, in order. A waiting state gives way to a newer one,
+// and a session that already waits is not added again.
+function report(command, args) {
+  if (command === "report-agent") {
+    waitingReports = waitingReports.filter((waiting) => waiting.command !== command);
+  } else {
+    const waiting = waitingReports.filter((waiting) => waiting.command === command).at(-1);
+    if (waiting?.args.join("\n") === args.join("\n")) return;
   }
-  return request("pane.report_agent_session", { agent_session_id: sessionID });
+  waitingReports.push({ command, args });
+  if (!sending) void sendReports();
+}
+
+async function sendReports() {
+  sending = true;
+  for (let next = waitingReports.shift(); next; next = waitingReports.shift()) {
+    reportSeq += 1;
+    await runApollo([
+      "pane", next.command, process.env.APOLLO_PANE_ID,
+      "--source", SOURCE, "--agent", AGENT, "--seq", String(reportSeq),
+      ...next.args,
+    ], 5_000);
+  }
+  sending = false;
+}
+
+function reportSession(sessionID) {
+  if (sessionID) {
+    report("report-agent-session", ["--agent-session-id", sessionID]);
+  }
 }
 
 function reportState(state, sessionID) {
-  const params = { state };
+  const args = ["--state", state];
   if (sessionID) {
     reportedRootSessionID = sessionID;
-    params.agent_session_id = sessionID;
+    args.push("--agent-session-id", sessionID);
   }
-  return request("pane.report_agent", params);
+  report("report-agent", args);
 }
 
 function ownsLocalLifecycle() {
@@ -136,7 +136,6 @@ export const ApolloAgentStatePlugin = async () => {
   if (
     !ownsLocalLifecycle() ||
     process.env.APOLLO_ENV !== "1" ||
-    !process.env.APOLLO_SOCKET_PATH ||
     !process.env.APOLLO_PANE_ID
   ) {
     return {};
@@ -147,7 +146,7 @@ export const ApolloAgentStatePlugin = async () => {
       if (sessionID && childSessions.has(sessionID)) {
         return;
       }
-      await reportState("working", sessionID);
+      reportState("working", sessionID);
     },
     event: async ({ event }) => {
       const type = event?.type;
@@ -165,7 +164,7 @@ export const ApolloAgentStatePlugin = async () => {
           while (childSessions.has(rootSessionID)) {
             rootSessionID = childSessions.get(rootSessionID);
           }
-          await reportState(state, rootSessionID);
+          reportState(state, rootSessionID);
         }
         return;
       }
@@ -178,15 +177,15 @@ export const ApolloAgentStatePlugin = async () => {
           break;
         case "session.updated":
           if (sessionID && sessionID !== reportedRootSessionID) {
-            await reportSession(sessionID);
+            reportSession(sessionID);
           }
           break;
         case "session.status": {
           const state = stateFromSessionStatus(properties.status);
           if (state) {
-            await reportState(state, sessionID);
+            reportState(state, sessionID);
           } else {
-            await reportSession(sessionID);
+            reportSession(sessionID);
           }
           break;
         }
@@ -196,15 +195,15 @@ export const ApolloAgentStatePlugin = async () => {
         case "question.replied":
         case "question.rejected":
         case "session.compacted":
-          await reportState("working", sessionID);
+          reportState("working", sessionID);
           break;
         case "permission.asked":
         case "question.asked":
         case "session.error":
-          await reportState("blocked", sessionID);
+          reportState("blocked", sessionID);
           break;
         case "session.idle":
-          await reportState("idle", sessionID);
+          reportState("idle", sessionID);
           break;
         case "session.deleted":
           break;

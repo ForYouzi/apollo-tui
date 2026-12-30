@@ -3,7 +3,7 @@
 # managed by apollo; reinstalling or updating the integration overwrites this file.
 # add custom hooks beside this file instead of editing it.
 # APOLLO_INTEGRATION_ID=antigravity_cli
-# APOLLO_INTEGRATION_VERSION=4
+# APOLLO_INTEGRATION_VERSION=5
 
 # Session-only: this hook reports the Antigravity conversation so Apollo can
 # resume the pane. Lifecycle state comes from Apollo's screen detection.
@@ -19,16 +19,26 @@ emit_and_exit() {
 
 [ "${1:-}" = "session" ] || emit_and_exit
 [ "${APOLLO_ENV:-}" = "1" ] || emit_and_exit
-[ -n "${APOLLO_SOCKET_PATH:-}" ] || emit_and_exit
 [ -n "${APOLLO_PANE_ID:-}" ] || emit_and_exit
 command -v python3 >/dev/null 2>&1 || emit_and_exit
 
 python3 -c '
 import json
 import os
-import socket
+import subprocess
 import sys
 import time
+
+
+def detach():
+    # The rest runs on its own, so a slow apollo never holds up the agent.
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+
 
 try:
     payload = json.load(sys.stdin)
@@ -46,32 +56,19 @@ session_id = text("conversationId")
 if session_id is None:
     raise SystemExit(0)
 
-seq = time.time_ns()
-params = {
-    "pane_id": os.environ["APOLLO_PANE_ID"],
-    "source": "apollo:antigravity_cli",
-    "agent": "agy",
-    "seq": seq,
-    "agent_session_id": session_id,
-}
+command = [
+    os.environ.get("APOLLO_BIN_PATH") or "apollo",
+    "pane", "report-agent-session", os.environ["APOLLO_PANE_ID"],
+    "--source", "apollo:antigravity_cli", "--agent", "agy",
+    "--agent-session-id", session_id, "--seq", str(time.time_ns()),
+]
 
 transcript_path = text("transcriptPath")
 if transcript_path is not None:
-    params["agent_session_path"] = transcript_path
+    command += ["--agent-session-path", transcript_path]
 
-request = json.dumps({
-    "id": f"apollo:antigravity_cli:{seq}",
-    "method": "pane.report_agent_session",
-    "params": params,
-})
-try:
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(0.5)
-        client.connect(os.environ["APOLLO_SOCKET_PATH"])
-        client.sendall((request + "\n").encode())
-        client.recv(4096)
-except Exception:
-    pass
+detach()
+subprocess.run(command, timeout=5, check=False)
 ' 2>/dev/null || true
 
 emit_and_exit

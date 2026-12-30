@@ -1,11 +1,10 @@
 #!/bin/sh
 # managed by apollo; reinstalling the integration replaces this file.
 # APOLLO_INTEGRATION_ID=qodercli
-# APOLLO_INTEGRATION_VERSION=4
+# APOLLO_INTEGRATION_VERSION=5
 
 [ "${1:-}" = "session" ] || exit 0
 [ "${APOLLO_ENV:-}" = "1" ] || exit 0
-[ -n "${APOLLO_SOCKET_PATH:-}" ] || exit 0
 [ -n "${APOLLO_PANE_ID:-}" ] || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
@@ -16,11 +15,23 @@ import subprocess
 import sys
 import time
 
+
+def detach():
+    # The rest runs on its own, so a slow apollo never holds up the agent.
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+
+
 try:
     payload = json.load(sys.stdin)
     session_id = payload.get("session_id")
     if not isinstance(session_id, str) or not session_id:
         raise ValueError
+    detach()
     subprocess.run(
         [
             os.environ.get("APOLLO_BIN_PATH") or "apollo",
@@ -28,10 +39,7 @@ try:
             "--source", "apollo:qodercli", "--agent", "qodercli",
             "--agent-session-id", session_id, "--seq", str(time.time_ns()),
         ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=1,
+        timeout=5,
         check=False,
     )
 except Exception:

@@ -1,20 +1,30 @@
 #!/bin/sh
 # managed by apollo; reinstalling the integration replaces this file.
 # APOLLO_INTEGRATION_ID=cursor
-# APOLLO_INTEGRATION_VERSION=2
+# APOLLO_INTEGRATION_VERSION=3
 
 [ "${1:-}" = "session" ] || exit 0
 [ "${APOLLO_ENV:-}" = "1" ] || exit 0
-[ -n "${APOLLO_SOCKET_PATH:-}" ] || exit 0
 [ -n "${APOLLO_PANE_ID:-}" ] || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
 python3 -c '
 import json
 import os
-import socket
+import subprocess
 import sys
 import time
+
+
+def detach():
+    # The rest runs on its own, so a slow apollo never holds up the agent.
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+
 
 try:
     payload = json.load(sys.stdin)
@@ -36,24 +46,12 @@ session_id = first_text("session_id", "sessionId", "conversation_id", "conversat
 if session_id is None:
     raise SystemExit(0)
 
-seq = time.time_ns()
-request = json.dumps({
-    "id": f"apollo:cursor:{seq}",
-    "method": "pane.report_agent_session",
-    "params": {
-        "pane_id": os.environ["APOLLO_PANE_ID"],
-        "source": "apollo:cursor",
-        "agent": "cursor",
-        "seq": seq,
-        "agent_session_id": session_id,
-    },
-})
-try:
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(0.5)
-        client.connect(os.environ["APOLLO_SOCKET_PATH"])
-        client.sendall((request + "\n").encode())
-        client.recv(4096)
-except Exception:
-    pass
+command = [
+    os.environ.get("APOLLO_BIN_PATH") or "apollo",
+    "pane", "report-agent-session", os.environ["APOLLO_PANE_ID"],
+    "--source", "apollo:cursor", "--agent", "cursor",
+    "--agent-session-id", session_id, "--seq", str(time.time_ns()),
+]
+detach()
+subprocess.run(command, timeout=5, check=False)
 ' 2>/dev/null || true

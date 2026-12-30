@@ -758,3 +758,42 @@ mod choice_tests {
         assert_choices_cover_api_enum(super::STATES);
     }
 }
+
+#[cfg(test)]
+mod hook_tests {
+    use serde_json::{json, Value};
+
+    /// The hooks run the command, so it must accept every report they are tested with.
+    #[test]
+    fn hook_reports_are_valid_requests() {
+        let fixtures: Vec<Value> = serde_json::from_str(include_str!(
+            "../../integration/assets/hooks.fixture.json"
+        ))
+        .unwrap();
+        for report in fixtures
+            .iter()
+            .flat_map(|fixture| fixture["reports"].as_array().unwrap())
+        {
+            let command = report["command"].as_str().unwrap();
+            let mut args = vec!["w1:p2".to_owned(), "--seq".into(), "7".into()];
+            let mut params = json!({"pane_id": "w1:p2", "seq": 7});
+            for (name, value) in report["options"].as_object().unwrap() {
+                args.extend([format!("--{name}"), value.as_str().unwrap().into()]);
+                params[name.replace('-', "_")] = value.clone();
+            }
+            let leaf = super::LEAVES
+                .iter()
+                .find(|leaf| leaf.name == command)
+                .unwrap();
+            let Ok((request, _)) = leaf.request(&args) else {
+                panic!("apollo pane {command} rejects {args:?}");
+            };
+            let request = serde_json::to_value(request).unwrap();
+            assert_eq!(
+                request["method"],
+                format!("pane.{}", command.replace('-', "_"))
+            );
+            assert_eq!(request["params"], params);
+        }
+    }
+}
