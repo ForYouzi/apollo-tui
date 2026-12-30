@@ -2758,6 +2758,7 @@ mod tests {
                 origin_tab_label: Some("bg".into()),
                 seen: true,
                 detached_at_unix_ms: 1_700_000_000_000,
+                was: Default::default(),
             });
         assert!(crate::persist::load().is_none());
 
@@ -2833,6 +2834,7 @@ mod tests {
                 origin_tab_label: Some("bg".into()),
                 seen: true,
                 detached_at_unix_ms: 1_700_000_000_000,
+                was: Default::default(),
             });
         let (detached_runtime, _detached_rx) =
             crate::terminal::TerminalRuntime::test_with_channel(80, 24);

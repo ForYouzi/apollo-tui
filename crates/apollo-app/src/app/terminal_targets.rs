@@ -273,6 +273,7 @@ mod tests {
                     origin_tab_label: None,
                     seen: true,
                     detached_at_unix_ms: 0,
+                    was: Default::default(),
                 });
         }
         let stop = |target: &str| Request {

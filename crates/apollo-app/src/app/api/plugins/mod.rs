@@ -136,6 +136,9 @@ impl App {
             self.state
                 .plugin_panes
                 .retain(|_, record| record.plugin_id != plugin_id);
+            for detached in &mut self.state.detached_terminals {
+                detached.was.plugin.take_if(|record| record.plugin_id == plugin_id);
+            }
             self.clear_agent_view_for_source(&format!("plugin:{plugin_id}"));
         }
         encode_success(id, ResponseResult::PluginUnlinked { plugin_id, removed })

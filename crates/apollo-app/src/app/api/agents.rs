@@ -563,14 +563,15 @@ impl App {
             .get(ws_idx)
             .and_then(|ws| ws.tabs.get(tab_idx))
             .and_then(|tab| tab.custom_name.clone());
-        let Some((terminal_id, seen, pane_count_in_tab)) = self
+        let Some((terminal_id, seen, was, pane_count_in_tab)) = self
             .state
             .workspaces
             .get(ws_idx)
             .and_then(|ws| {
                 let pane = ws.pane_state(pane_id)?;
                 let pane_count = ws.tabs.get(tab_idx)?.layout.pane_count();
-                Some((pane.attached_terminal_id.clone(), pane.seen, pane_count))
+                let was = self.state.kind_of_pane(pane_id, pane);
+                Some((pane.attached_terminal_id.clone(), pane.seen, was, pane_count))
             })
         else {
             return agent_not_found(id, &target.target);
@@ -615,6 +616,7 @@ impl App {
             origin_tab_label: tab_label,
             seen,
             detached_at_unix_ms: crate::app::agents::current_unix_ms(),
+            was,
         };
         self.state.detached_terminals.push(detached.clone());
         let Some(agent) = self.detached_agent_info(&detached) else {
@@ -769,6 +771,7 @@ impl App {
         let detached = self.state.detached_terminals.remove(detached_idx);
         let mut pane_state = crate::pane::PaneState::new(detached.terminal_id.clone());
         pane_state.seen = detached.seen;
+        pane_state.right_click_passthrough = detached.was.right_click_passthrough;
         let moved = crate::workspace::MovedPane {
             pane_id: detached.pane_id,
             pane_state,
@@ -844,6 +847,9 @@ impl App {
             }
         };
 
+        if let Some(plugin) = detached.was.plugin {
+            self.state.plugin_panes.insert(detached.pane_id, plugin);
+        }
         let current_public_id = self.public_pane_id(target_ws_idx, detached.pane_id);
         for alias in detached
             .origin_public_pane_id
@@ -1241,7 +1247,7 @@ mod tests {
             app.state.detached_terminals.push(crate::app::state::DetachedTerminalState {
                 terminal_id: terminal_id.clone(), pane_id: crate::layout::PaneId::alloc(),
                 origin_public_pane_id: None, origin_public_pane_id_aliases: Vec::new(),
-                origin_workspace_id: origin, origin_tab_label: None, seen: true, detached_at_unix_ms: 0,
+                origin_workspace_id: origin, origin_tab_label: None, seen: true, detached_at_unix_ms: 0, was: Default::default(),
             });
             detached_ids.push(terminal_id.to_string());
         }

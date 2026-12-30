@@ -492,6 +492,7 @@ fn restore_detached_agent(
             origin_tab_label: snap.origin_tab_label.clone(),
             seen: snap.seen,
             detached_at_unix_ms: snap.detached_at_unix_ms,
+            was: Default::default(),
         };
         return (Some((detached, terminal, None)), 0);
     }
@@ -599,6 +600,7 @@ fn restore_detached_agent(
             origin_tab_label: snap.origin_tab_label.clone(),
             seen: snap.seen,
             detached_at_unix_ms: snap.detached_at_unix_ms,
+            was: Default::default(),
         };
         return (Some((detached, terminal, None)), 0);
     }
@@ -724,6 +726,7 @@ fn restore_detached_agent(
                 origin_tab_label: snap.origin_tab_label.clone(),
                 seen: snap.seen,
                 detached_at_unix_ms: snap.detached_at_unix_ms,
+                was: Default::default(),
             };
             (Some((detached, terminal, Some(runtime))), 0)
         }
@@ -753,6 +756,7 @@ fn restore_detached_agent(
                 origin_tab_label: snap.origin_tab_label.clone(),
                 seen: snap.seen,
                 detached_at_unix_ms: snap.detached_at_unix_ms,
+                was: Default::default(),
             };
             (Some((detached, terminal, None)), 0)
         }
@@ -3665,6 +3669,7 @@ mod tests {
             origin_tab_label: Some("review".into()),
             seen: false,
             detached_at_unix_ms: 1_700_000_000_000,
+            was: Default::default(),
         }];
         let terminals = HashMap::from([(term_id, terminal)]);
         let runtimes = crate::terminal::TerminalRuntimeRegistry::new();
@@ -3865,6 +3870,7 @@ mod tests {
             origin_tab_label: Some("bg".into()),
             seen: true,
             detached_at_unix_ms: 1_700_000_000_000,
+            was: Default::default(),
         }];
         let terminals = HashMap::from([(term_id.clone(), terminal)]);
         let mut runtimes = crate::terminal::TerminalRuntimeRegistry::new();

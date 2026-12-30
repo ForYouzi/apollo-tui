@@ -687,6 +687,67 @@ fn an_agent_is_detached_and_reattached_for_everybody() {
 }
 
 #[test]
+fn an_agent_that_loses_its_pane_keeps_every_field_and_gives_it_back() {
+    let (fake, mut a, mut b) = two();
+    let workspace = a.new_workspace("one");
+    a.split(&workspace, Direction::Horizontal, "right");
+    let mut layout = fake.doc(DOCUMENT).0;
+    let pane = &mut layout["workspaces"][0]["tabs"][0]["panes"]["w1:p2"];
+    let mut full = json!({
+        "terminal": pane["terminal"], "number": 2, "label": "bot", "right_click": "pane",
+        "plugin": {"plugin_id": "review", "entrypoint": "main", "of_tomorrow": 3},
+        "app": {"mod": "chat"}, "cwd": "/there", "argv": ["claude"],
+        "resume": {"argv": ["claude", "--resume"]}, "of_tomorrow": [1]
+    });
+    *pane = full.clone();
+    fake.put(DOCUMENT, layout);
+    a.refresh();
+    b.refresh();
+    let written = |id: &str| {
+        let mut layout = fake.doc(DOCUMENT).0;
+        layout["workspaces"][0]["tabs"][0]["panes"][id].take()
+    };
+    name_agent(&mut a, "w1:p2", "bot");
+    a.call("agent.detach", json!({"target": "bot"}));
+    let has = |entry: &Value, full: &Value| {
+        for (name, value) in full.as_object().unwrap() {
+            assert_eq!(&entry[name], value, "{name}: {entry:#}");
+        }
+    };
+    // Its number is free now.
+    full.as_object_mut().unwrap().remove("number");
+    has(&fake.doc(DOCUMENT).0["detached"][0], &full);
+
+    // The other process gives it a pane, and says the same when it writes again.
+    b.refresh();
+    name_agent_without_pane(&mut b, "bot");
+    let to = json!({"target": "bot", "tab_id": "w1:t1", "split": "down", "focus": true});
+    b.call("agent.reattach", to);
+    has(&written("w1:p3"), &full);
+    a.refresh();
+    for process in [&mut a, &mut b] {
+        process.call("tab.rename", json!({"tab_id": "w1:t1", "label": "again"}));
+        has(&written("w1:p3"), &full);
+        process.refresh();
+        process.check();
+    }
+    b.refresh();
+    for process in [&a, &b] {
+        let pane = process.pane("w1:p3");
+        let state = &process.app.state;
+        assert!(state.workspaces[0].pane_state(pane).unwrap().right_click_passthrough);
+        assert_eq!(state.plugin_panes[&pane].plugin_id, "review");
+    }
+}
+
+fn name_agent_without_pane(process: &mut Process, name: &str) {
+    let terminal = process.app.state.detached_terminals[0].terminal_id.clone();
+    let agent = process.app.state.terminals.get_mut(&terminal).unwrap();
+    agent.set_detected_state(Some(Agent::OpenCode), AgentState::Working);
+    agent.set_agent_name(name.into());
+}
+
+#[test]
 fn focus_and_zoom_belong_to_each_window() {
     let (fake, mut a, mut b) = two();
     let (one, two) = (a.new_workspace("one"), a.new_workspace("two"));

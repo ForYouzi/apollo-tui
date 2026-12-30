@@ -383,6 +383,7 @@ impl App {
             };
             let terminal_id = pane_state.attached_terminal_id.clone();
             let seen = pane_state.seen;
+            let was = self.state.kind_of_pane(pane_id, pane_state);
             let should_detach = params.all_panes || self.has_to_go_on(&terminal_id, until);
             if should_detach {
                 let origin_public_pane_id = self.public_pane_id(target_ws_idx, pane_id);
@@ -408,6 +409,7 @@ impl App {
                     origin_tab_label,
                     seen,
                     detached_at_unix_ms,
+                    was,
                 };
                 newly_detached.push(detached);
             }
