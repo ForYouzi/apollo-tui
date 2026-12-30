@@ -57,6 +57,12 @@ impl Agents {
         Some((kind, agent.owner.unwrap_or(Owner { pid: 0, started_ms: 0, group: None })))
     }
 
+    /// Whether the agent said which conversation it has open.
+    pub(super) fn has_conversation(&self, terminal: &str) -> bool {
+        let known = self.documents.get(terminal);
+        known.is_some_and(|(agent, _)| agent.session.is_some())
+    }
+
     fn is_working(&self, terminal: &str) -> bool {
         self.record(terminal)
             .and_then(|record| record.status.as_ref())
