@@ -1792,6 +1792,48 @@ fn an_agent_there_that_asked_while_the_line_was_down_is_told_once_by_one_window(
     }
 }
 
+/// The window connects to the other machine and starts with this one in front.
+#[test]
+fn an_agent_that_is_done_on_another_machine_stays_so_when_a_window_opens() {
+    let Some(far) = Faraway::new("unr") else {
+        return;
+    };
+    let world = &far.world;
+    world.workspace(&[], "nearby");
+    let agent = || {
+        let terminals = far.there("terminal.list", json!({}))["terminals"].take();
+        let mut terminals = terminals.as_array().unwrap().iter();
+        let agent = terminals.find(|one| one["labels"]["apollo.pane"] == "w1:p1");
+        agent.unwrap().clone()
+    };
+    let mut before = world.window(&[]);
+    before.sees("claude --verbose");
+    std::thread::sleep(Duration::from_secs(1));
+    before.goes_to("nearby", PATIENCE);
+    std::thread::sleep(Duration::from_secs(2));
+    for state in ["working", "idle"] {
+        let terminal = agent()["address"].take();
+        let report = json!({"terminal": terminal, "state": state, "source": "test"});
+        assert!(!far.there("terminal.report", report).is_null());
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    before.sees("done");
+    drop(before);
+    let is_done = || {
+        let output = far.office(&["agent", "get", "w1:p1"]);
+        let agent: Value = serde_json::from_slice(&output.stdout).unwrap();
+        agent["result"]["agent"]["agent_status"] == "done"
+    };
+    assert!(is_done(), "{}", agent()["labels"]);
+
+    let window = world.window(&[]);
+    window.sees("nearby> ");
+    window.sees("claude");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(is_done(), "{}\\n{}", agent()["labels"], window.shown());
+    assert!(window.shown().contains("done"), "{}", window.shown());
+}
+
 /// The window has the other machine open too, but shows this one. Nobody looks at the tab there.
 #[test]
 fn an_agent_on_a_machine_that_is_not_in_front_is_done_and_rings() {

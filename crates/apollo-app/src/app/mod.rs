@@ -498,7 +498,7 @@ impl App {
             config_diagnostic,
             toast: None,
             pending_agent_notifications: std::collections::HashMap::new(),
-            outer_terminal_focus: None,
+            outer_terminal_focus: crate::engine::has_window().then_some(false),
             prefix_keys,
             headless_size: config.headless_size(),
             agent_panel_sort,
@@ -601,7 +601,8 @@ impl App {
             state,
             pixel_mouse_available: false,
             terminal_runtimes: crate::terminal::TerminalRuntimeRegistry::new(),
-            has_viewer: true,
+            // Its window tells which machine it shows as soon as this runs.
+            has_viewer: !crate::engine::has_window(),
             held: None,
             followed: followed_panes::Followed::default(),
             event_tx,
