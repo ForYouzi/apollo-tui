@@ -373,6 +373,7 @@ pub(crate) fn run_worktree_remove_command_with_recovery(
     }
 }
 
+/// Whether a folder is what is left of a worktree that git has forgotten.
 fn leftover_worktree_checkout_matches_repo(
     repo_root: &Path,
     path: &Path,
@@ -394,7 +395,13 @@ fn leftover_worktree_checkout_matches_repo(
     let Some(worktrees_dir) = git_common_worktrees_dir(repo_root, trust_repository) else {
         return false;
     };
-    canonical_or_original(&gitdir).starts_with(canonical_or_original(&worktrees_dir))
+    // While git still has its folder there, this is a copy of a worktree that lives elsewhere.
+    let gone = std::fs::symlink_metadata(&gitdir)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    gone && gitdir.file_name().is_some()
+        && gitdir.parent().is_some_and(|parent| {
+            canonical_or_original(parent) == canonical_or_original(&worktrees_dir)
+        })
 }
 
 fn git_common_worktrees_dir(repo_root: &Path, trust_repository: bool) -> Option<PathBuf> {
@@ -1040,6 +1047,30 @@ prunable stale
 
         assert!(!checkout.exists());
         let _ = std::fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn forced_worktree_remove_recovery_keeps_a_copy_of_a_moved_checkout() {
+        let repo = create_committed_repo("worktree-recovery-moved-repo");
+        let checkout = unique_temp_path("worktree-recovery-moved-checkout");
+        let moved = unique_temp_path("worktree-recovery-moved-target");
+        let add = build_worktree_add_new_branch_command(&repo, &checkout, "moved", "HEAD", false);
+        run_worktree_command(&add).unwrap();
+        let place = |path: &Path| path.to_str().unwrap().to_owned();
+        run_git(&repo, &["worktree", "move", &place(&checkout), &place(&moved)]);
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::copy(moved.join(".git"), checkout.join(".git")).unwrap();
+        std::fs::write(checkout.join("work"), "do not delete\n").unwrap();
+
+        let remove = build_worktree_remove_command(&repo, &checkout, true, false);
+        let err = run_worktree_remove_command_with_recovery(&remove, &repo, &checkout, true, false)
+            .expect_err("a copy of a living worktree should not be removed");
+
+        assert!(is_not_working_tree_remove_error(&err));
+        assert!(checkout.join("work").exists());
+        for folder in [checkout, moved, repo] {
+            let _ = std::fs::remove_dir_all(folder);
+        }
     }
 
     #[test]

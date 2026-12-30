@@ -767,9 +767,9 @@ impl App {
     }
 
     /// Tells the other processes that the programs of these panes end and the panes stay.
-    pub(super) fn hold_panes(&self, panes: &[String]) {
+    pub(super) fn hold_panes(&self, panes: &[String], owner: &crate::shared::lease::Owner) {
         if let Some(on) = &self.on_core {
-            on.shared.hold(panes);
+            on.shared.hold(panes, owner);
         }
     }
 

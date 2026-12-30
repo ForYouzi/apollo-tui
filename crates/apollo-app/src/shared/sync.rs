@@ -11,9 +11,10 @@ use serde_json::Value;
 use super::apply::{apply, pane_of_terminal, Applied, Channels};
 use super::capture::capture;
 use super::events::LayoutEvent;
-use super::layout::{Layout, Pending, DOCUMENT};
+use super::layout::{Extra, Layout, Pending, DOCUMENT};
 use super::names;
-use super::repair::{repair, LiveTerminal};
+use super::lease::Owner;
+use super::repair::{is_old, repair, LiveTerminal};
 use crate::app::state::AppState;
 use crate::layout::PaneId;
 use crate::terminal::TerminalId;
@@ -303,11 +304,11 @@ impl Shared {
         }
         self.cycle(host, |shared, host| {
             let live = live(host).map_err(ChangeError::Store)?;
-            let (last, now_ms) = {
+            let (last, current, now_ms) = {
                 let core = shared.core();
-                (core.layout.clone(), core.clock.now_ms())
+                (core.layout.clone(), core.renewed_holds(), core.clock.now_ms())
             };
-            let repaired = repair(&last, &live, now_ms);
+            let repaired = repair(&current, &live, now_ms);
             let applied = bring(host, Some(&last), &repaired.layout);
             let events = applied.events.clone();
             host.applied(applied);
@@ -321,14 +322,15 @@ impl Shared {
     }
 
     /// From inside `change`: the programs of `panes` end, but the panes stay. `start` gives them
-    /// new ones, or they are closed.
-    pub(crate) fn hold(&self, panes: &[String]) {
+    /// new ones, or they are closed. They wait as long as `owner` lives.
+    pub(crate) fn hold(&self, panes: &[String], owner: &Owner) {
         let mut core = self.core();
         if !core.changing || core.trouble.is_some() {
             return;
         }
         let mut next = core.layout.clone();
         let since_ms = core.clock.now_ms();
+        let owner = serde_json::to_value(owner).unwrap_or_default();
         for pane in panes {
             if core.layout.pane_ids().contains(pane.as_str()) {
                 next.pending.insert(
@@ -336,7 +338,7 @@ impl Shared {
                     Pending {
                         pane: pane.clone(),
                         since_ms,
-                        extra: Default::default(),
+                        extra: Extra::from_iter([(OWNER.to_owned(), owner.clone())]),
                     },
                 );
             }
@@ -701,6 +703,9 @@ fn surely_failed(error: &io::Error) -> bool {
     })
 }
 
+/// The field of a held pane with the `Owner`.
+const OWNER: &str = "owner";
+
 /// The entry of `pending` for a pane whose program ends while the pane stays.
 fn hold_entry(pane: &str) -> String {
     format!("hold-{}", names::part(pane))
@@ -713,6 +718,22 @@ fn bring<H: Host>(host: &mut H, base: Option<&Layout>, layout: &Layout) -> Appli
 }
 
 impl Core {
+    /// The layout, in which panes are held from now on if their owner still works.
+    fn renewed_holds(&self) -> Layout {
+        let mut layout = self.layout.clone();
+        let now_ms = self.clock.now_ms();
+        for entry in layout.pending.values_mut() {
+            let owner = entry.extra.get(OWNER).cloned();
+            let owner = owner.and_then(|owner| serde_json::from_value::<Owner>(owner).ok());
+            if is_old(entry.since_ms, now_ms)
+                && owner.is_some_and(|owner| owner.lives(&*self.store, &*self.clock))
+            {
+                entry.since_ms = now_ms;
+            }
+        }
+        layout
+    }
+
     /// Whether the state has this version already.
     fn has(&self, version: u64, connection: u64) -> bool {
         self.loaded && version == self.version && connection == self.connection
