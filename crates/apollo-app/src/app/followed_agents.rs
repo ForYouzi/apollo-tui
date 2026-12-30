@@ -156,6 +156,8 @@ impl App {
             self.follow_all_agents();
         } else if name.starts_with(metadata::PREFIX) {
             self.hear_metadata_document(name);
+        } else if name == crate::persist::plugin_registry::DOCUMENT {
+            self.hear_plugins();
         } else if name == super::api::AGENT_VIEW {
             self.follow_agent_view();
         } else if name == lease::document(super::agent_watch::LEASE) {

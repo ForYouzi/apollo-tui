@@ -160,13 +160,20 @@ fn split(all: Vec<Value>) -> Terminals {
     found
 }
 
+/// The list of a core has the terminals of its machines too. They belong to the sessions there.
+fn only_here(all: Vec<Value>) -> Vec<Value> {
+    all.into_iter()
+        .filter(|terminal| !text(terminal, "address").contains('/'))
+        .collect()
+}
+
 fn terminals(core: &Core) -> Result<Terminals, CoreError> {
     let mut answer = core.call("terminal.list", json!({"all": true}))?;
     let all = match answer["terminals"].take() {
         Value::Array(all) => all,
         _ => Vec::new(),
     };
-    Ok(split(all))
+    Ok(split(only_here(all)))
 }
 
 /// One terminal in words: `t3 (claude) in /src/app`.
@@ -396,6 +403,18 @@ mod tests {
 
     fn addresses(terminals: &[Value]) -> Vec<&str> {
         terminals.iter().map(|one| text(one, "address")).collect()
+    }
+
+    #[test]
+    fn terminals_of_machines_are_not_touched() {
+        let ours = json!({"tui.pane": "w1:p1"});
+        let here = only_here(vec![
+            terminal("t1", None, ours.clone()),
+            terminal("box/t1", None, ours.clone()),
+            terminal("box/t2", Some("t1"), json!({})),
+            terminal("box/far/t3", None, ours),
+        ]);
+        assert_eq!(addresses(&here), ["t1"]);
     }
 
     #[test]

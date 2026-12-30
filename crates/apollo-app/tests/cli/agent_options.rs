@@ -81,3 +81,69 @@ fn agent_wait_accepts_repeated_until_and_exits_when_one_status_matches() {
 
     cleanup_spawned_apollo(apollo, base);
 }
+
+#[test]
+fn current_agent_list_rejects_missing_or_overridden_caller_context_without_rpc() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = unique_test_dir();
+    let (config_home, runtime_dir) = (base.join("config"), base.join("runtime"));
+    let catalog_dir = base.join("state").join(app_dir_name()).join("client");
+    fs::create_dir_all(&catalog_dir).unwrap();
+    fs::create_dir_all(&runtime_dir).unwrap();
+    fs::write(
+        catalog_dir.join("endpoints.json"),
+        serde_json::json!({
+            "version": 1,
+            "ssh": [{"id": "0123456789abcdef0123456789abcdef", "label": "fixture",
+                "target": "fixture.invalid", "session": "main", "enabled": true}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // A regression must not reach a real machine.
+    let bin = base.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(
+        bin.join("ssh"),
+        format!(
+            "#!/bin/sh\n: >'{}'\nexit 99\n",
+            base.join("ssh-invoked").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+
+    for (prefix, env, pane) in [
+        (vec![], None, Some("w1:p1")),
+        (vec![], Some("1"), None),
+        (vec!["--session", "other"], Some("1"), Some("w1:p1")),
+        (vec!["--machine", "fixture"], Some("1"), Some("w1:p1")),
+    ] {
+        let mut command = apollo_in(&config_home, &runtime_dir);
+        command
+            .args(&prefix)
+            .args(["agent", "list", "--current", "--json"])
+            .env("PATH", &bin);
+        if let Some(value) = env {
+            command.env("APOLLO_ENV", value);
+        }
+        if let Some(value) = pane {
+            command.env("APOLLO_PANE_ID", value);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "caller_context_unavailable");
+        assert!(
+            !runtime_dir.join("apollo-core").exists(),
+            "rejected caller context must not even start core"
+        );
+        assert!(
+            !base.join("ssh-invoked").exists(),
+            "remote caller rejection must not start SSH"
+        );
+    }
+    cleanup_test_base(&base);
+}

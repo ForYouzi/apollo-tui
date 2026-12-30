@@ -13,7 +13,7 @@ impl App {
         }
     }
 
-    fn layout_event(&self, event: &LayoutEvent) -> Option<EventEnvelope> {
+    pub(super) fn layout_event(&self, event: &LayoutEvent) -> Option<EventEnvelope> {
         let workspace = |id: &str| Some(self.workspace_info(self.parse_workspace_id(id)?));
         let tab = |id: &str| {
             let (ws_idx, tab_idx) = self.parse_tab_id(id)?;

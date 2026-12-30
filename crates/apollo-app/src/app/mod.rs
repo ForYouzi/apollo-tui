@@ -30,10 +30,12 @@ mod ids;
 mod layout_events;
 pub(crate) mod mailbox;
 pub(crate) mod on_core;
+mod plugins_on_core;
 mod popup;
 pub(crate) mod recovery;
 mod runtime;
 mod session;
+mod shared_events;
 pub mod state;
 mod tab_bar_status;
 mod terminal_targets;
@@ -143,8 +145,6 @@ pub struct App {
     pub(crate) last_focus: Option<(usize, crate::layout::PaneId)>,
     pub(crate) policy: AppPolicy,
     pub(crate) agent_server_id: String,
-    pub(crate) mailbox: mailbox::MailboxState,
-    pub(crate) mailbox_deadline: Option<Instant>,
     pub(crate) config_diagnostic_deadline: Option<Instant>,
     /// Startup recovery provenance survives later configuration reloads.
     pub(crate) session_recovery_diagnostic: Option<String>,
@@ -203,8 +203,10 @@ pub struct App {
     pub(crate) config_reloaded_from_disk: bool,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
-    // Drop after terminal runtimes have shut down their processes. Command
-    // workers retain their own references until completion.
+    /// The commands of plugins, of all processes of this session.
+    pub(crate) plugin_runs: crate::plugin_runs::Runs,
+    // Drop after terminal runtimes have shut down their processes. Commands
+    // of plugins hold their own until they end.
     // ponytail: server-lifetime pins defer reclamation until restart; use
     // per-pane leases only if reclamation during long-running sessions matters.
     pub(crate) plugin_installation_leases: crate::plugin_installations::Leases,
@@ -634,9 +636,6 @@ impl App {
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
             detached_terminals: restored_detached,
-            plugin_command_logs: Vec::new(),
-            next_plugin_command_log_id: 1,
-            plugin_commands_in_flight: 0,
             host_terminal_theme: crate::terminal_theme::TerminalTheme::default(),
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
@@ -682,6 +681,11 @@ impl App {
             custom_commands::EndpointCommandRegistry::new(&state.keybinds.custom_commands);
 
         let mut app = Self {
+            plugin_runs: if policy.persist_plugin_registry {
+                crate::plugin_runs::Runs::of_session()
+            } else {
+                crate::plugin_runs::Runs::private()
+            },
             plugin_installation_leases,
             plugin_installation_cleanup_allowed,
             config_diagnostic_deadline: None,
@@ -753,8 +757,6 @@ impl App {
             overlay_panes: HashMap::new(),
             config_reloaded_from_disk: false,
             agent_server_id: crate::terminal::TerminalId::alloc().to_string(),
-            mailbox: mailbox::MailboxState::default(),
-            mailbox_deadline: None,
             client_shell_keybindings_profile,
             endpoint_commands,
         };

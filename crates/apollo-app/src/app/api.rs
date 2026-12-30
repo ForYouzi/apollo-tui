@@ -300,37 +300,6 @@ impl App {
             return Vec::new();
         }
 
-        if let AppEvent::PluginCommandFinished {
-            log_id,
-            finished_unix_ms,
-            exit_code,
-            stdout,
-            stderr,
-            error,
-        } = ev
-        {
-            self.state.plugin_commands_in_flight =
-                self.state.plugin_commands_in_flight.saturating_sub(1);
-            if let Some(log) = self
-                .state
-                .plugin_command_logs
-                .iter_mut()
-                .find(|log| log.log_id == log_id)
-            {
-                log.finished_unix_ms = Some(finished_unix_ms);
-                log.exit_code = exit_code;
-                log.stdout = Some(stdout);
-                log.stderr = Some(stderr);
-                log.error = error;
-                log.status = if log.error.is_none() && log.exit_code == Some(0) {
-                    crate::api::schema::PluginCommandStatus::Succeeded
-                } else {
-                    crate::api::schema::PluginCommandStatus::Failed
-                };
-            }
-            return Vec::new();
-        }
-
         if let AppEvent::ReportedAgentShellReturned {
             pane_id,
             observed_at,
@@ -564,9 +533,6 @@ impl App {
 
         self.sync_toast_deadline(previous_toast);
         self.shutdown_detached_terminal_runtimes();
-        if !self.mailbox.is_empty() {
-            self.sweep_mailbox(Instant::now());
-        }
         pane_updates
     }
 
@@ -972,18 +938,12 @@ impl App {
 
     pub(super) fn emit_event(&mut self, event: crate::api::schema::EventEnvelope) {
         if let Some(event) = self.hold_event(event) {
-            self.deliver_event(event);
+            // Every process finds out these events by itself; one runs the hooks for all.
+            if self.runs_own_hooks(&event) {
+                self.run_plugin_event_hooks(&event);
+            }
+            self.event_hub.push(event);
         }
-    }
-
-    pub(super) fn deliver_event(&mut self, event: crate::api::schema::EventEnvelope) {
-        // On core every process hears all events, and the helper runs the hooks. Token updates
-        // bypass them so that a hook cannot refresh its own token and trigger itself.
-        let runs_hooks = crate::engine::role().is_none_or(|role| role == crate::engine::Role::Helper);
-        if runs_hooks && event.event != crate::api::schema::EventKind::WorkspaceMetadataUpdated {
-            self.run_plugin_event_hooks(&event);
-        }
-        self.event_hub.push(event);
     }
 
     pub(crate) fn emit_pane_updated(&mut self, ws_idx: usize, pane_id: crate::layout::PaneId) {
@@ -1005,6 +965,16 @@ impl App {
     }
 
     pub(crate) fn sync_focus_events(&mut self) {
+        if crate::engine::role().is_some_and(|role| role != crate::engine::Role::Window) {
+            // Nobody looks at this process.
+            self.accept_current_focus_without_events();
+            return;
+        }
+        self.sync_focus_events_with_outer_event(None);
+    }
+
+    /// Tells where a command went.
+    pub(crate) fn tell_focus_of_command(&mut self) {
         if self.points_window() {
             // The window that goes there tells it.
             self.accept_current_focus_without_events();

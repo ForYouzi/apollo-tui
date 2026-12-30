@@ -693,7 +693,9 @@ impl App {
                     .state
                     .pane_ids_for_workspace(ws_idx)
                     .into_iter()
-                    .partition(|pane_id| api.panes.contains(pane_id));
+                    .partition(|pane_id| {
+                        api.panes.contains(pane_id) || self.overlay_panes.contains_key(pane_id)
+                    });
                 if came_later.is_empty() {
                     self.close_removed_linked_worktree_workspace(ws_idx);
                     self.shutdown_detached_terminal_runtimes();

@@ -106,6 +106,7 @@ impl HeadlessServer {
         answer: std::sync::mpsc::Receiver<String>,
         respond_to: std::sync::mpsc::Sender<String>,
     ) {
+        self.app.tell_focus_of_command();
         self.app.sync_core();
         let (there, followed) = std::sync::mpsc::channel();
         let follows = self.app.follow_in_window(there);

@@ -274,15 +274,6 @@ pub enum AppEvent {
         segment_index: usize,
         result: Result<Option<String>, String>,
     },
-    /// A plugin action or event command finished.
-    PluginCommandFinished {
-        log_id: String,
-        finished_unix_ms: u64,
-        exit_code: Option<i32>,
-        stdout: String,
-        stderr: String,
-        error: Option<String>,
-    },
     /// No other process works on the repository now.
     WorktreeTurn(Box<WorktreeTurn>),
     /// Background `git worktree add` completed.

@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// The variables that name a folder of a person, and what is there in a test.
 const FOLDERS: [(&str, &str); 9] = [
@@ -27,6 +27,8 @@ const LEFT_OUT: [&str; 3] = ["APC_", "HC_", "APOLLO_"];
 const TEST_CORE: &str = "APOLLO_TEST_CORE";
 
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
+/// Where else a test put the sockets of a core.
+static MORE_SOCKETS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 #[used]
 #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
@@ -50,7 +52,8 @@ fn move_to_own_folders() {
     let base = if cfg!(windows) {
         std::env::temp_dir()
     } else {
-        PathBuf::from("/tmp")
+        // Where it really is on macOS, as the programs say it.
+        std::fs::canonicalize("/tmp").expect("a folder for tests")
     };
     let process = std::process::id();
     let root = base.join(format!("apt-{process}"));
@@ -95,8 +98,16 @@ pub fn session() -> String {
 extern "C" fn move_out() {
     if let Some(root) = ROOT.get() {
         stop_cores(&root.join("r"));
+        for sockets in MORE_SOCKETS.lock().iter().flat_map(|more| more.iter()) {
+            stop_cores(sockets);
+        }
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+/// Stops the cores in another `XDG_RUNTIME_DIR` at the end too, also when the test fails.
+pub fn stop_at_the_end(sockets: &Path) {
+    MORE_SOCKETS.lock().unwrap().push(sockets.to_path_buf());
 }
 
 /// The folder with `apollo-core`: the one for tests, else the first in `PATH`.

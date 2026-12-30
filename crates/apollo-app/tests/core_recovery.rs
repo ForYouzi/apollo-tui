@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 
 #[path = "support/core_world.rs"]
 mod core_world;
+#[path = "support/own_folders.rs"]
+mod own_folders;
 
 use core_world::World;
 
