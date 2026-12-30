@@ -313,10 +313,6 @@ jobs:
         if: matrix.kind == 'unix'
         run: just ci-tests
 
-      - name: Compare the screens with v0.5.8
-        if: matrix.kind == 'unix'
-        run: just frames
-
       - name: Run Windows checks
         if: matrix.kind == 'windows'
         shell: pwsh

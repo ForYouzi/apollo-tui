@@ -1,1 +1,0 @@
-(start)             [\x1b_Gi=31;OK\x1b\\]

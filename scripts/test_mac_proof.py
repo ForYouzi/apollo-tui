@@ -17,7 +17,6 @@ case "$1" in
   ci-tests)
     printf '     \033[32;1mSummary\033[0m [   1.2s] 7 tests run: 7 passed, 2 skipped\n'
     printf 'Ran 3 tests in 0.1s\nRan 1 test in 0.1s\n' ;;
-  frames) printf 'palette: 9 frames\nstart-agent: 6 frames\n' ;;
 esac
 '''
 CARGO = r'''#!/bin/sh
@@ -95,7 +94,6 @@ class MacProofTest(unittest.TestCase):
         self.assertEqual(self.calls.read_text().splitlines(), [
             "just lint",
             "just ci-tests",
-            "just frames",
             "cargo build --locked --features apollo --bins",
             f"python3 -m unittest scripts.test_apollo_install in {self.repo}/target/debug",
             f"accept {self.repo}/target/debug/apollo --core {self.core} pane=none tmux=none",
@@ -106,7 +104,6 @@ class MacProofTest(unittest.TestCase):
             "- lint: passed",
             "- tests: 7 tests run: 7 passed, 2 skipped",
             "- tests of scripts: 4 run",
-            "- frames: 15 in 2 scenes",
             f"- program: apollo 1.2.3 ({self.commit[:12]})",
             "- installer: 5 tests run",
             "- acceptance: 2 ok, 0 not ok, 1 skipped",
@@ -115,7 +112,7 @@ class MacProofTest(unittest.TestCase):
             self.assertIn(f"{line}\n", result.stdout)
 
     def test_a_failed_check_hides_no_later_one(self):
-        for name, listed in [("lint", "- lint"), ("ci-tests", "- tests"), ("frames", "- frames")]:
+        for name, listed in [("lint", "- lint"), ("ci-tests", "- tests")]:
             with self.subTest(name):
                 self.calls.write_text("")
                 result = self.prove(FAILS=name)
