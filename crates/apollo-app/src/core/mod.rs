@@ -19,7 +19,7 @@ pub(crate) use find::{
     SOCKET_VARIABLE,
 };
 pub(crate) use terminal::{
-    end_own, kill, put, run, run_own, type_steps, Attach, CoreTerminal, Launch, Part,
+    end_own, kill, put, run, run_own, set_pane_shell, type_steps, Attach, CoreTerminal, Launch, Part,
 };
 
 /// The program of core, for a command that has no call.

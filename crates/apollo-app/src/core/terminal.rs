@@ -151,6 +151,17 @@ pub(crate) fn end_own(core: &Arc<Core>, (name, value): (&str, &str)) {
     }
 }
 
+static PANE_SHELL: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn pane_shell() -> MutexGuard<'static, Vec<String>> {
+    PANE_SHELL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What core starts in every terminal from here on that loses its program, by the config.
+pub(crate) fn set_pane_shell(argv: Vec<String>) {
+    *pane_shell() = argv;
+}
+
 /// Starts a program in a new terminal and gives its record.
 pub(crate) fn run(
     core: &Arc<Core>,
@@ -201,9 +212,8 @@ pub(crate) fn run(
         params["rm"] = json!(true);
     } else {
         params["keep"] = json!(true);
-        params["recovery"] = json!("manual");
     }
-    core.call("terminal.run", params).inspect_err(|error| {
+    let started = core.call("terminal.run", params).inspect_err(|error| {
         // A kept terminal stays although its program never ran.
         if let (Some(id), true) = (
             error.data["terminal"].as_str(),
@@ -211,7 +221,16 @@ pub(crate) fn run(
         ) {
             kill(core, id, |_| {});
         }
-    })
+    })?;
+    let shell = pane_shell().clone();
+    if !launch.temporary && !shell.is_empty() {
+        // What the program says itself comes later, and counts then.
+        core.post(
+            "terminal.resume",
+            json!({"terminal": started["address"], "argv": shell, "how": "direct"}),
+        );
+    }
+    Ok(started)
 }
 
 /// Puts a file beside a terminal, where it stays as long as the terminal, and gives its path.

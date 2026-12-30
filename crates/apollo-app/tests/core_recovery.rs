@@ -35,7 +35,7 @@ fn layout_names_and_folders_stay_after_a_crash_and_a_stop() {
             world.crash();
         }
 
-        // Commands find everything, and leave the terminals to a window.
+        // Commands find everything, and core brings the programs back without a window.
         for _ in 0..2 {
             let now = world.json(&["pane", "list"]);
             let names = |list: &Value| -> Vec<Value> {
@@ -46,15 +46,8 @@ fn layout_names_and_folders_stay_after_a_crash_and_a_stop() {
             assert_eq!(names(&now), names(&list));
         }
         assert_eq!(world.layout(), before);
-        let records = world.records();
-        assert_eq!(records.len(), 3);
-        assert!(
-            records.iter().all(|record| record["waiting"] == true),
-            "{records:#?}"
-        );
-
-        let _window = world.window();
         world.all_run(3);
+        let _window = world.window();
         assert_eq!(world.layout(), before);
         for (pane, folder) in [(&first, "one"), (&second, "two"), (&third, "two")] {
             let record = world.record(&world.terminal(pane));
@@ -78,6 +71,8 @@ fn a_pane_comes_back_in_the_folder_where_its_shell_was() {
             .is_some_and(|cwd| physical(cwd) == physical(&world.folder("two")))
     });
     drop(window);
+    // Core looks at the folder once a second.
+    std::thread::sleep(Duration::from_secs(2));
     world.crash();
     let _window = world.window();
     world.all_run(1);
@@ -104,8 +99,8 @@ fn a_pane_whose_folder_is_gone_waits_and_says_so() {
     window.wait_for("Saved directory is unavailable");
     assert_eq!(world.record(&gone)["waiting"], true);
 
+    // Core starts it by itself now.
     std::fs::create_dir(world.folder("two")).unwrap();
-    let _second = world.window();
     world.all_run(2);
     assert_eq!(world.record(&gone)["cwd"], world.folder("two"));
     window.wait_without("Saved directory is unavailable");
@@ -211,11 +206,14 @@ fn a_pane_that_gave_its_conversation_up_gets_a_shell_whatever_core_still_knows()
     let mut document = world.call("doc.get", json!({"name": name}))["value"].clone();
     document["session"] = Value::Null;
     world.put(&name, document);
-    let resume = json!({"terminal": loser, "argv": ["claude", "--resume", "same"]});
+    let resume = json!({"terminal": loser, "argv": ["claude", "--resume", "same"],
+        "key": "claude/same"});
     world.call("terminal.resume", resume);
-    world.crash();
-
     let _window = world.window();
+    world.all_run(2);
+    // The window gives the conversation to the newer one.
+    std::thread::sleep(Duration::from_secs(1));
+    world.crash();
     world.all_run(2);
     world.until("the agent runs", || !world.starts().is_empty());
     std::thread::sleep(Duration::from_secs(1));
@@ -298,15 +296,13 @@ fn the_shell_of_the_config_runs_the_agent_and_stays() {
     let _window = world.window();
     world.all_run(2);
     world.until("the agent runs", || !world.starts().is_empty());
-    assert_eq!(
-        world.record(&world.terminal(&plain))["argv"],
-        json!(["/bin/bash"])
-    );
+    let front = |terminal: &str| world.record(terminal)["foreground"]["argv"].clone();
+    let plain = world.terminal(&plain);
+    world.until("the shell runs", || front(&plain) == json!(["/bin/bash"]));
     let terminal = world.terminal(&agent);
     world.call("terminal.interrupt", json!({"terminal": terminal}));
     world.until("the shell is there after the agent", || {
-        let foreground = world.record(&terminal)["foreground"].clone();
-        foreground["argv"] == json!(["/bin/bash"])
+        front(&terminal) == json!(["/bin/bash"])
     });
 }
 
@@ -322,8 +318,11 @@ fn agents_stay_away_when_the_setting_is_off() {
     let resume = json!({"terminal": terminal, "argv": ["claude", "--resume", "mine"]});
     world.call("terminal.resume", resume);
     world.configure("onboarding = false\n[session]\nresume_agents_on_restore = false\n");
+    // A window reads the setting, and core learns of it.
+    let window = world.window();
+    window.wait_for("$");
+    std::thread::sleep(Duration::from_secs(1));
     world.crash();
-    let _window = world.window();
     world.all_run(1);
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(world.starts(), Vec::<String>::new());
@@ -394,7 +393,9 @@ fn a_command_brings_the_pane_back_that_it_uses() {
     world.types(&second, "echo he''re");
     let (first, second) = (world.terminal(&first), world.terminal(&second));
     world.until("the command ran", || world.text(&second).contains("here"));
-    assert_eq!(world.record(&first)["waiting"], true);
+    world.until("the other one runs too", || {
+        world.record(&first)["pid"].is_u64()
+    });
 }
 
 #[test]

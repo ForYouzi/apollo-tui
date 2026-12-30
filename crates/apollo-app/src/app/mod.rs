@@ -184,8 +184,6 @@ pub struct App {
     pub(crate) pending_agent_resume_deadline: Option<Instant>,
     pub(crate) pending_host_appearance_deadline: Option<Instant>,
     pane_host_appearance: Option<crate::terminal_theme::HostAppearance>,
-    startup_per_agent_delay: Duration,
-    next_agent_resume_at: Option<Instant>,
     pub(crate) session_save_deadline: Option<Instant>,
     pub(crate) session_save_thread: Option<std::thread::JoinHandle<()>>,
     session_writer: Arc<std::sync::Mutex<crate::persist::SessionWriter>>,
@@ -732,10 +730,6 @@ impl App {
             pending_agent_resume_deadline: None,
             pending_host_appearance_deadline: None,
             pane_host_appearance: None,
-            startup_per_agent_delay: Duration::from_millis(
-                config.session.startup_per_agent_delay_ms.into(),
-            ),
-            next_agent_resume_at: None,
             session_save_deadline: None,
             session_save_thread: None,
             session_writer,
@@ -1028,15 +1022,6 @@ impl App {
             }
         }
 
-        if !invalid_section("session")
-            && Duration::from_millis(config.session.startup_per_agent_delay_ms.into())
-                != self.startup_per_agent_delay
-        {
-            diagnostics.push(
-                "session.startup_per_agent_delay_ms changes require restarting Apollo; kept current setting"
-                    .into(),
-            );
-        }
         if !invalid_section("session") {
             self.set_resumes_agents(config.session.resume_agents_on_restore);
         }
@@ -1114,6 +1099,7 @@ impl App {
         if !invalid_section("terminal") {
             self.state.default_shell = config.terminal.default_shell.clone();
             self.state.shell_mode = config.terminal.shell_mode;
+            crate::core::set_pane_shell(self.clean_shell());
             self.state.new_terminal_cwd = config.terminal.new_cwd.clone();
         }
 
@@ -2008,26 +1994,6 @@ mod tests {
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn reload_config_reports_startup_delay_requires_restart() {
-        let mut app = test_app();
-        let mut config = Config::default();
-        let report = app.apply_live_config(&config, &[], &[], false);
-        assert_eq!(report.status, crate::config::ConfigReloadStatus::Applied);
-
-        config.session.startup_per_agent_delay_ms = 250;
-        let report = app.apply_live_config(&config, &[], &[], false);
-        assert_eq!(report.status, crate::config::ConfigReloadStatus::Partial);
-        assert_eq!(app.startup_per_agent_delay, Duration::from_millis(100));
-        assert_eq!(report.diagnostics, vec![
-            "session.startup_per_agent_delay_ms changes require restarting Apollo; kept current setting"
-        ]);
-
-        let report = app.apply_live_config(&config, &[], &["session".into()], false);
-        assert!(report.diagnostics.is_empty());
-        assert_eq!(app.startup_per_agent_delay, Duration::from_millis(100));
     }
 
     #[test]

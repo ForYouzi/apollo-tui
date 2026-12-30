@@ -339,6 +339,7 @@ impl App {
         let store: Arc<dyn Store> = Arc::new(Documents::new(core.clone()));
         let shared = Shared::new(store.clone(), Arc::new(SystemClock), me.clone());
         crate::engine::share(shared.clone());
+        crate::core::set_pane_shell(self.clean_shell());
         self.on_core = Some(OnCore {
             core: core.clone(),
             shared: shared.clone(),
@@ -1004,7 +1005,7 @@ impl App {
             self.tell_ended(terminal);
             return;
         }
-        if record["waiting"] == true {
+        if record["pid"].is_null() {
             self.terminal_lost(terminal.clone());
             return;
         }

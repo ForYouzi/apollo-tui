@@ -1,5 +1,6 @@
-//! Brings back terminals whose program was lost: with the shell of this config or with the
-//! conversation of its agent, in the pane's folder, and one after the other.
+//! Core brings back a terminal whose program was lost, in its last folder. Here it learns with
+//! what: the shell of this config, or the conversation of the agent that runs there. A window
+//! shows what comes back, and starts what core leaves to it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,24 +27,28 @@ const START: Duration = Duration::from_secs(40);
 /// How long to try again when core is busy, or another process brings the terminal back.
 const PATIENCE: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_millis(100);
+const LONGEST_KEY: usize = 256;
 
 pub(super) struct Recovery {
-    /// Terminals that wait, and whether it is their agent's turn.
-    queue: Vec<(TerminalId, bool)>,
-    /// One is being brought back.
+    /// Terminals to look at.
+    queue: Vec<TerminalId>,
+    /// One is being looked at.
     busy: Option<TerminalId>,
+    /// Terminals that lost their program, until they have one again.
+    lost: HashSet<TerminalId>,
+    agents: Option<Agents>,
     /// Whether agents go on with their conversation. The thread that gives core their commands
     /// reads it too.
     resumes: Arc<AtomicBool>,
 }
 
-/// What came of a terminal that waited.
+/// What came of a terminal that lost its program.
 #[derive(Debug)]
 pub(crate) enum Outcome {
     /// It has a program, from this process or another one.
     Runs,
-    /// Its agent can go on. It waits for its turn.
-    Agent(Box<Conversation>),
+    /// Core starts one in a moment, and tells it.
+    Later,
     /// It waits on, and this is why.
     Waits(String),
     /// Core doesn't have it any more.
@@ -61,7 +66,7 @@ struct Start {
     clean_shell: Vec<String>,
     env: HashMap<String, String>,
     resumes: bool,
-    /// Its agent's turn came.
+    /// A command waits for the program.
     now: bool,
 }
 
@@ -70,6 +75,8 @@ impl Recovery {
         Self {
             queue: Vec::new(),
             busy: None,
+            lost: HashSet::new(),
+            agents: None,
             resumes: Arc::new(AtomicBool::new(resumes)),
         }
     }
@@ -87,12 +94,16 @@ impl App {
         let shell = self.pane_shell();
         let agents = Agents {
             core: core.clone(),
+            clean_shell: self.clean_shell(),
             shell,
             resumes,
             given: Arc::default(),
             lines: Lines::default(),
         };
         let first = agents.clone();
+        if let Some(recovery) = self.recovery() {
+            recovery.agents = Some(agents.clone());
+        }
         let (answer, _) = core.open(
             "events.subscribe",
             json!({"docs": [format!("{PREFIX}*")]}),
@@ -105,9 +116,32 @@ impl App {
     }
 
     pub(super) fn set_resumes_agents(&mut self, resumes: bool) {
-        if let Some(recovery) = self.recovery() {
-            recovery.resumes.store(resumes, Ordering::Relaxed);
+        let Some(recovery) = self.recovery() else {
+            return;
+        };
+        if recovery.resumes.swap(resumes, Ordering::Relaxed) == resumes {
+            return;
         }
+        // Core has to know it for the agents that run.
+        let Some(agents) = recovery.agents.clone() else {
+            return;
+        };
+        let started = crate::thread_spawn::spawn_named("apollo-agent-commands", move || {
+            let known = agents.core.call("doc.list", json!({"prefix": PREFIX}));
+            agents.give_all(&known.unwrap_or_default()["docs"]);
+        });
+        if let Err(error) = started {
+            tracing::error!(
+                "cannot start a thread to tell core about agents: {}",
+                crate::logging::known(&error)
+            );
+        }
+    }
+
+    /// The shell of a pane with every word, for core.
+    pub(super) fn clean_shell(&self) -> Vec<String> {
+        self.pane_shell()
+            .unwrap_or_else(|| crate::pane::login_shell_argv(&self.state.default_shell))
     }
 
     /// What a pane runs without a command; `None` for the login shell, and when there is none.
@@ -124,34 +158,21 @@ impl App {
         })
     }
 
-    /// Core says that this terminal waits.
+    /// This terminal has no program, or got another one.
     pub(super) fn terminal_lost(&mut self, terminal: TerminalId) {
         // A command leaves this to a window, which stays to see the end of it.
         if crate::engine::role() != Some(Role::Window) {
             return;
         }
-        self.queue_recovery(terminal, false);
-    }
-
-    fn queue_recovery(&mut self, terminal: TerminalId, now: bool) {
         let Some(recovery) = self.recovery() else {
             return;
         };
-        if recovery.busy.as_ref() != Some(&terminal)
-            && !recovery.queue.iter().any(|(queued, _)| *queued == terminal)
-        {
-            recovery.queue.push((terminal, now));
+        recovery.lost.insert(terminal.clone());
+        // Also when it is being looked at: that can have been too early.
+        if !recovery.queue.contains(&terminal) {
+            recovery.queue.push(terminal);
         }
         self.recover_next();
-    }
-
-    /// The turn of an agent came: core starts it where its shell was.
-    pub(super) fn recover_agent(&mut self, terminal: &TerminalId) {
-        if let Some(state) = self.state.terminals.get_mut(terminal) {
-            state.pending_agent_resume_plan = None;
-            state.respawn_shell_on_exit = false;
-        }
-        self.queue_recovery(terminal.clone(), true);
     }
 
     fn recover_next(&mut self) {
@@ -163,13 +184,13 @@ impl App {
         let at = recovery
             .queue
             .iter()
-            .position(|(terminal, _)| shown.contains(terminal))
+            .position(|terminal| shown.contains(terminal))
             .unwrap_or(0);
         if at >= recovery.queue.len() {
             return;
         }
-        let (terminal, now) = recovery.queue.remove(at);
-        let Some(start) = self.start_of(&terminal, now) else {
+        let terminal = recovery.queue.remove(at);
+        let Some(start) = self.start_of(&terminal, false) else {
             return self.recover_next();
         };
         let (Some(core), Some(recovery)) = (self.core(), self.recovery()) else {
@@ -205,15 +226,11 @@ impl App {
             .launch_env_of(pane_id)
             .map(|env| env.identity_variables())
             .unwrap_or_default();
-        let shell = self.pane_shell();
-        let clean_shell = shell
-            .clone()
-            .unwrap_or_else(|| crate::pane::login_shell_argv(&self.state.default_shell));
         Some(Start {
             terminal: terminal.to_string(),
             cwd,
-            shell,
-            clean_shell,
+            shell: self.pane_shell(),
+            clean_shell: self.clean_shell(),
             env: env
                 .into_iter()
                 .map(|(name, value)| (name.to_owned(), value))
@@ -233,6 +250,9 @@ impl App {
     }
 
     fn take_outcome(&mut self, terminal: &TerminalId, outcome: Outcome) {
+        if let (Some(recovery), Outcome::Runs | Outcome::Gone) = (self.recovery(), &outcome) {
+            recovery.lost.remove(terminal);
+        }
         let Some(pane_id) = crate::shared::apply::pane_of_terminal(&self.state, terminal) else {
             return;
         };
@@ -240,21 +260,14 @@ impl App {
             return;
         };
         match outcome {
+            Outcome::Later => {}
             Outcome::Runs => {
-                state.pending_agent_resume_plan = None;
                 if state.restore_error.take().is_some() {
                     state.revision = state.revision.saturating_add(1);
                 }
                 self.terminal_runtimes.remove(terminal);
                 self.follow_at_once(terminal);
                 self.show_terminal(terminal, pane_id);
-            }
-            Outcome::Agent(conversation) => {
-                if let Some(session) = conversation.session {
-                    state.set_persisted_agent_session(session);
-                }
-                state.pending_agent_resume_plan = Some(conversation.plan);
-                self.terminal_runtimes.remove(terminal);
             }
             Outcome::Waits(reason) => {
                 state.restore_error = Some(reason);
@@ -278,8 +291,14 @@ impl App {
         if matches!(kind, "created" | "restarted" | "foreground") {
             self.follow_folder(terminal);
         }
-        // Another process brought it back, maybe after this one gave up on it.
-        if kind == "restarted" && self.terminal_runtimes.get(terminal).is_none() {
+        // It has a program again, or core says what it waits for.
+        let lost = self
+            .recovery()
+            .is_some_and(|recovery| recovery.lost.contains(terminal));
+        let shown = self.terminal_runtimes.get(terminal).is_some();
+        if lost && matches!(kind, "restarted" | "waiting" | "foreground")
+            || !shown && kind == "restarted"
+        {
             self.terminal_lost(terminal.clone());
         }
     }
@@ -343,19 +362,47 @@ impl App {
     }
 }
 
-/// Starts the program of a waiting terminal, unless an agent has to wait for its turn.
+/// Looks at a terminal without a program. Core starts most of them by itself, but not one that
+/// `terminal.park` made wait.
 fn bring_back(core: &Arc<Core>, start: &Start) -> Outcome {
-    if has_program(core, &start.terminal) {
-        return Outcome::Runs;
+    let until = Instant::now() + PATIENCE;
+    loop {
+        let record = match core.call("terminal.get", json!({"terminal": start.terminal})) {
+            Ok(record) => record,
+            Err(error) if error.kind == "not_found" => return Outcome::Gone,
+            Err(_) if Instant::now() < until => {
+                std::thread::sleep(PAUSE);
+                continue;
+            }
+            Err(_) => return Outcome::Later,
+        };
+        if record["pid"].is_u64() {
+            return Outcome::Runs;
+        }
+        if record["state"] == "finished" {
+            return Outcome::Gone;
+        }
+        if record["missing_folder"].is_string() {
+            return Outcome::Waits(NO_FOLDER.to_owned());
+        }
+        if record["waiting"] == true {
+            return recover_parked(core, start);
+        }
+        if !start.now || Instant::now() >= until {
+            return Outcome::Later;
+        }
+        std::thread::sleep(PAUSE);
     }
+}
+
+fn recover_parked(core: &Arc<Core>, start: &Start) -> Outcome {
     let conversation = if start.resumes {
-        agree_patiently(core, &start.terminal)
+        agree_patiently(core, &start.terminal, &start.clean_shell)
     } else {
         None
     };
     let mut params = json!({"terminal": start.terminal, "cwd": start.cwd, "env": start.env});
     match conversation {
-        Some(conversation) if !start.now => return Outcome::Agent(Box::new(conversation)),
         Some(conversation) => {
             let given = core.call(
                 "terminal.resume",
@@ -375,7 +422,7 @@ fn bring_back(core: &Arc<Core>, start: &Start) -> Outcome {
         }
         None => {
             // Core may still know the command of a conversation that another terminal has now.
-            forget(core, &start.terminal);
+            give_shell(core, &start.terminal, &start.clean_shell);
             params["argv"] = json!(start.clean_shell);
         }
     }
@@ -417,7 +464,12 @@ fn recover(core: &Core, params: &Value) -> Result<(), CoreError> {
 }
 
 /// The conversation that this terminal goes on with, if no other one has it.
-fn agree(core: &Arc<Core>, terminal: &str) -> Result<Option<Conversation>, String> {
+/// `shell` is what the others get.
+fn agree(
+    core: &Arc<Core>,
+    terminal: &str,
+    shell: &[String],
+) -> Result<Option<Conversation>, String> {
     let list = core
         .call("terminal.list", json!({}))
         .map_err(|error| error.to_string())?;
@@ -438,7 +490,7 @@ fn agree(core: &Arc<Core>, terminal: &str) -> Result<Option<Conversation>, Strin
         .filter_map(|record| {
             Some(Candidate {
                 terminal: record["address"].as_str()?.to_owned(),
-                runs: record["waiting"] != true,
+                runs: record["pid"].is_u64(),
                 cwd: record["cwd"].as_str().unwrap_or_default().to_owned(),
             })
         })
@@ -449,7 +501,7 @@ fn agree(core: &Arc<Core>, terminal: &str) -> Result<Option<Conversation>, Strin
         .collect();
     let decision = decide(&Documents::new(core.clone()), terminal, &candidates)?;
     for lost in &decision.lost {
-        forget(core, lost);
+        give_shell(core, lost, shell);
     }
     let mut keeps = decision.keeps;
     // Its files are read only on this computer.
@@ -508,10 +560,10 @@ fn note_options(core: &Arc<Core>, terminal: &str, document: &str) -> Result<(), 
 }
 
 /// The same, also when core goes away meanwhile: without an answer the conversation would be lost.
-fn agree_patiently(core: &Arc<Core>, terminal: &str) -> Option<Conversation> {
+fn agree_patiently(core: &Arc<Core>, terminal: &str, shell: &[String]) -> Option<Conversation> {
     let until = Instant::now() + PATIENCE;
     loop {
-        match agree(core, terminal) {
+        match agree(core, terminal, shell) {
             Ok(conversation) => return conversation,
             Err(_) if Instant::now() >= until => {
                 tracing::debug!(
@@ -525,11 +577,10 @@ fn agree_patiently(core: &Arc<Core>, terminal: &str) -> Option<Conversation> {
     }
 }
 
-fn forget(core: &Core, terminal: &str) {
-    if let Err(error) = core.call(
-        "terminal.resume",
-        json!({"terminal": terminal, "argv": null}),
-    ) {
+/// Tells core to start this shell when the terminal is lost.
+fn give_shell(core: &Core, terminal: &str, shell: &[String]) {
+    let params = json!({"terminal": terminal, "argv": shell, "how": "direct"});
+    if let Err(error) = core.call("terminal.resume", params) {
         tracing::debug!(
             "core keeps the old command to resume {}: {}",
             crate::logging::terminal(terminal),
@@ -542,6 +593,12 @@ fn forget(core: &Core, terminal: &str) {
 /// runs the agent and stays when it ends; else the login shell does.
 fn resume_params(terminal: &str, conversation: &Conversation, shell: Option<&[String]>) -> Value {
     let argv = &conversation.plan.argv;
+    // Core gives one terminal at most a command with this key, whoever asks.
+    let key = conversation
+        .session
+        .as_ref()
+        .map(|session| format!("{}/{}", session.agent, session.session_ref.value))
+        .filter(|key| key.len() <= LONGEST_KEY);
     match shell.filter(|_| !place().facts().is_windows()) {
         Some(shell) => {
             let quoted = super::agent_resume::shell_command_from_argv;
@@ -557,9 +614,9 @@ fn resume_params(terminal: &str, conversation: &Conversation, shell: Option<&[St
                 .map(String::as_str)
                 .chain(["-i", "-c", line.as_str()])
                 .collect();
-            json!({"terminal": terminal, "argv": argv, "how": "direct"})
+            json!({"terminal": terminal, "argv": argv, "how": "direct", "key": key})
         }
-        None => json!({"terminal": terminal, "argv": argv, "how": "shell"}),
+        None => json!({"terminal": terminal, "argv": argv, "how": "shell", "key": key}),
     }
 }
 
@@ -569,6 +626,7 @@ fn resume_params(terminal: &str, conversation: &Conversation, shell: Option<&[St
 struct Agents {
     core: Arc<Core>,
     shell: Option<Vec<String>>,
+    clean_shell: Vec<String>,
     resumes: Arc<AtomicBool>,
     /// The terminals that got a command from here. Another command is the program's own.
     given: Arc<Mutex<HashSet<String>>>,
@@ -591,15 +649,17 @@ impl Agents {
             if let Err(error) = note_options(&self.core, terminal, document) {
                 tracing::info!(%error, terminal, "how an agent was started is not known");
             }
-            agree(&self.core, terminal)
+            agree(&self.core, terminal, &self.clean_shell)
         } else {
+            // Whoever ran here before may have given the command of an agent.
+            self.given().insert(terminal.to_owned());
             Ok(None)
         };
         let mut params = match conversation {
             Ok(Some(conversation)) => resume_params(terminal, &conversation, self.shell.as_deref()),
             Ok(None) => {
                 if self.given().remove(terminal) {
-                    forget(&self.core, terminal);
+                    give_shell(&self.core, terminal, &self.clean_shell);
                 }
                 return;
             }
@@ -637,7 +697,7 @@ impl Agents {
                     crate::logging::known(&error)
                 );
                 // An earlier one must not come instead.
-                forget(&self.core, terminal);
+                give_shell(&self.core, terminal, &self.clean_shell);
             }
         }
     }
