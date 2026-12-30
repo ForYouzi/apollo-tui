@@ -97,7 +97,7 @@ These captures come from an isolated Apollo demo session. Demo programs report t
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/remote.png"><img src="assets/screenshots/remote.png" alt="apollo --remote attached to a remote host, with a web-api tab" width="100%"/></a><br/><sub><b>Remote</b> — <code>apollo --remote demo-host</code> shows the tabs of the other machine in the same tab row.</sub></td>
-    <td width="50%"><a href="assets/screenshots/links-plain.png"><img src="assets/screenshots/links-plain.png" alt="The links tab as the terminal draws it, with no underlines" width="100%"/></a><br/><sub><b>As drawn</b> — the links tab as your terminal draws it; Cmd+click or Ctrl+click opens a link.</sub></td>
+    <td width="50%"><a href="assets/screenshots/links-plain.png"><img src="assets/screenshots/links-plain.png" alt="The links tab as the terminal draws it, with no underlines" width="100%"/></a><br/><sub><b>As drawn</b> — the links tab as your terminal draws it; Ctrl+click opens a link.</sub></td>
   </tr>
 </table>
 
@@ -124,9 +124,9 @@ The screenshots start from [crates/apollo-app/tests/fixtures/dot_configs_apollo.
 
 ## Good to know
 
-- **Open a link:** Cmd+click on macOS, Ctrl+click elsewhere (for example in SonicTerm).
+- **Open a link:** Ctrl+click opens it in Apollo. Your terminal can also open the links it gets with its own gesture, such as Cmd+click on macOS.
 - **Check your config** with `apollo config check`.
-- **Path links** open only on Cmd/Ctrl+click, and only for files that exist on this machine. Remote endpoints (`apollo --remote`) link URLs only. An untitled `ssh` session inside a local plain pane can still link a printed path to a same-named local file.
+- **Path links** open only on such a click, and only for files that exist on this machine. Remote endpoints (`apollo --remote`) link URLs only. An untitled `ssh` session inside a local plain pane can still link a printed path to a same-named local file.
 - **`host_cwd = "osc7"`** (macOS and Linux) sends the folder of the focused pane's program as the OS reports it. It sends nothing while `ssh`, `mosh` or `et` runs in the pane, inside an SSH login, or for remote endpoints. On Windows it sends nothing.
 - **Stopping a session ends its panes.** `apollo --session NAME server stop` **ends that session’s panes and live processes**. Save your work first.
 - **Agent names aren’t conversations.** After a restart, the name of an agent stays hidden until the same kind of agent runs in that pane again, with the same conversation if it is known. A name that is back does not mean that the conversation goes on.

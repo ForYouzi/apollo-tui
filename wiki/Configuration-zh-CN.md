@@ -4,7 +4,7 @@
 
 ## 文件
 
-apollo 读取 `~/.config/apollo/config.toml` 里的 `[apollo.ui]` 表。每个键都是可选的。Apollo 的桌面侧边栏默认在右侧；设置 `sidebar_side = "left"` 可改到左侧。例如：
+apollo 读取 `~/.config/apollo/config.toml`（Windows 上为 `%APPDATA%\apollo\config.toml`）里的 `[apollo.ui]` 表。每个键都是可选的。`apollo --default-config` 列出此表之外的设置。Apollo 的桌面侧边栏默认在右侧；设置 `sidebar_side = "left"` 可改到左侧。例如：
 
 ```toml
 [apollo.ui]
@@ -54,7 +54,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 | `sidebar_icons` | 侧栏图标覆盖表：`folder_open`、`folder_closed`、`terminal`、`local` 和 `remote`。后两个分别标记本机和其他机器。省略的键使用内置图标。设为 `"[-]"` 和 `"[+]"` 可使用纯文本文件夹。空字符串隐藏该图标；空文件夹图标还会移除鼠标折叠目标，键盘折叠仍可用 | 内置 Nerd Font 文件夹、笔记本电脑和服务器图标，以及 `>_` |
 | `tab_style` | `active`、`inactive`、`activity` 和 `bell` 四个表；见标签页样式 | 下表中的颜色 |
 | `tab_bar_left` | 画在标签页左侧的胶囊标签；见胶囊标签 | 一个带样式的 `session` 胶囊标签 |
-| `tab_bar_right` | 画在标签页右侧的胶囊标签，取代服务器右侧的状态段 | 一个带样式的 `datetime` 胶囊标签 |
+| `tab_bar_right` | 画在标签页右侧的胶囊标签，取代 `[ui].tab_bar_right` | 一个带样式的 `datetime` 胶囊标签 |
 
 标签模板的占位符见[用法](Usage-zh-CN#标签页)，链接见[用法](Usage-zh-CN#链接)。默认端帽和图标需要字体包含对应字形。设置 `tab_caps = ["", ""]` 可移除标签页和侧栏的端帽。侧栏的活动条目只有在使用默认端帽时两端才倾斜。提供 `tab_icons` 表时，只改变其中列出的键；省略的键保留内置图标。将图标设为空字符串可隐藏该图标。
 
@@ -73,7 +73,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 
 ## 胶囊标签
 
-`tab_bar_left` 和 `tab_bar_right` 是胶囊标签的列表。提供列表时，会替换该侧的默认值；`[]` 移除该侧的胶囊标签。两个右侧列表都未设置时，Apollo 显示下表中的默认客户端胶囊标签。如果显式设置了 `[ui].tab_bar_right`，但省略 `[apollo.ui].tab_bar_right`，则显示服务器的状态段，空列表也会生效。两个列表都显式设置时，Apollo 列表优先；`[]` 会隐藏右侧内容，而不是恢复服务器的状态段。这些规则适用于启动和重载。
+`tab_bar_left` 和 `tab_bar_right` 是胶囊标签的列表。提供列表时，会替换该侧的默认值；`[]` 移除该侧的胶囊标签。两个右侧列表都未设置时，Apollo 显示下表中的默认客户端胶囊标签。如果显式设置了 `[ui].tab_bar_right`，但省略 `[apollo.ui].tab_bar_right`，则显示它自己的状态段，空列表也会生效。两个列表都显式设置时，Apollo 列表优先；`[]` 会隐藏右侧内容，而不是恢复 `[ui].tab_bar_right` 的状态段。这些规则适用于启动和重载。
 
 | 位置 | 类型 | 文字或格式 | `fg` | `bg` | `bold` | `pad` |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -94,7 +94,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 
 各类型显示的内容：
 
-- `session`：所连服务器的短主机名，不是会话名，最多 19 个单元格。在[控制模式](Keybindings-zh-CN#控制模式)中，它会显示 `Control Mode`；该标签的宽度随文字变化，标签页也随之移动。旧本机服务器使用本机名，已保存的机器在未连接时，或其服务器不提供主机名时，显示它在侧栏中的名称；使用 `--remote` 时，未知主机显示 `Remote`；
+- `session`：屏幕上那台机器的短主机名，不是会话名，最多 19 个单元格。在[控制模式](Keybindings-zh-CN#控制模式)中，它会显示 `Control Mode`；该标签的宽度随文字变化，标签页也随之移动。已保存的机器在未连接或主机名未知时，显示它在侧栏中的名称；使用 `--remote` 时，未知主机显示 `Remote`；
 - `prefix`：旧的模式标签。现有配置仍可加载，但它不再显示任何内容；
 - `datetime`：按 `format` 显示的当前时间；
 - `text`：它的 `text`；
