@@ -12,6 +12,7 @@ mod deferred;
 mod lease;
 mod reads;
 
+pub(crate) use deferred::WorktreeSubject;
 pub(crate) use lease::RepositoryLease;
 
 struct ApiFailure {
@@ -2581,7 +2582,7 @@ mod tests {
         let (runtime, _input_rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
         app.terminal_runtimes.insert(terminal_id.clone(), runtime);
 
-        let programs = app.claim_panes_for_worktree_remove(0, true);
+        let programs = app.claim_panes_for_worktree_remove(0, None);
         let (ended, _) = std::sync::mpsc::channel();
         let shutdown_panes = app.end_programs_for_worktree_remove(&programs, &ended);
         assert_eq!(shutdown_panes, vec![pane_id]);

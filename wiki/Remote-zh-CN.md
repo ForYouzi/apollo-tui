@@ -80,6 +80,7 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 - 没有匹配的 Apollo：`no matching Apollo <version> on <host> (looked for ...); install it there with: ...`
 - 那里是自带服务器的旧版 Apollo：`Apollo <old version> on <host> is too old for Apollo <version>; update it there with: ...`
 - 没有 core：`apollo-core is not installed on <host>; install it there with: ...`
+- 没有匹配 Apollo 的 Intel Mac：`<host> is an Intel Mac. Apollo 0.5.8 is the last version for Intel Macs; there is no newer build for them.` 这种情况没有可用的命令，命令面板也不会提供安装。
 
 某台机器的窗口和命令使用同一个会话：你指定的会话，或者默认会话；即使那里的登录设置了 `APC_SESSION` 也是如此。不会向旧版 Apollo 发送任何命令。
 

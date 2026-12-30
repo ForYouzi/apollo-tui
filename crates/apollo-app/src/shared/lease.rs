@@ -1,6 +1,8 @@
 //! A lease for what one process does for all others. It ends when it isn't renewed, so what a
 //! late holder can still do must be harmless.
 
+use serde::{Deserialize, Serialize};
+
 use super::names::part;
 use super::sync::{Clock, Lease, SetError, Store, LEASE_MS};
 
@@ -108,6 +110,33 @@ impl Holder {
             Err(SetError::Failed(_)) => self.look_at_ms = now + 1_000,
         }
         self.held.is_some()
+    }
+}
+
+/// Who does something that takes its time, and the lease that it keeps meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Owner {
+    pub(crate) lease: String,
+    pub(crate) holder: String,
+    /// `engine::mark` of its process.
+    pub(crate) process: String,
+}
+
+impl Owner {
+    /// Whether it still works: it has not given its lease back, and has renewed it or still
+    /// runs here. Core forgets all leases when it starts again.
+    pub(crate) fn lives(&self, store: &dyn Store, clock: &dyn Clock) -> bool {
+        let Ok((value, _)) = store.get(&self.lease) else {
+            return true;
+        };
+        let runs = || crate::engine::runs(&self.process);
+        if value.is_null() {
+            return runs();
+        }
+        let lease: Lease = serde_json::from_value(value).unwrap_or_default();
+        lease.holder == self.holder
+            && lease.expires_ms > 0
+            && (lease.expires_ms > clock.now_ms() || runs())
     }
 }
 

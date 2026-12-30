@@ -111,6 +111,38 @@ fn started(world: &World) -> String {
     started.into_iter().collect()
 }
 
+/// Puts a gate into the way of core's answers, for every process of `world`. A closed gate holds
+/// them back, while core still gets the calls.
+fn gate_answers(world: &mut World) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = world.root.join("gate");
+    std::fs::create_dir(&folder).unwrap();
+    let program = folder.join("apollo-core");
+    let script = format!(
+        r#"#!/bin/sh
+CORE='{0}/apollo-core'
+[ "$1" = connect ] || exec "$CORE" "$@"
+export CORE AT='{1}'/$PPID
+sh -c 'echo $$ >"$AT.line"; exec "$CORE" connect' | sh -c 'echo $$ >"$AT.gate"; exec cat'
+"#,
+        world.core.display(),
+        folder.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    world.core = folder;
+}
+
+/// Sends a signal to a part of the gate of this window: `gate`, or `line` behind it.
+fn signal_gate(world: &World, window: &Window, part: &str, signal: i32) {
+    let window = window.child.process_id().unwrap();
+    let pid = std::fs::read_to_string(world.core.join(format!("{window}.{part}"))).unwrap();
+    // SAFETY: a process of the script above.
+    let sent = unsafe { libc::kill(pid.trim().parse().unwrap(), signal) };
+    assert_eq!(sent, 0, "no {part} of the window");
+}
+
 /// One connection to core.
 struct Line {
     child: Child,
@@ -435,6 +467,54 @@ impl Rogue {
     }
 }
 
+/// Opens a popup whose program starts while core's answer to that stays behind the gate.
+fn popup_without_an_answer(world: &World, window: &Window) {
+    window.types("\x11");
+    // The window told core that a person uses it, so it has nothing else to ask now.
+    std::thread::sleep(Duration::from_millis(1500));
+    signal_gate(world, window, "gate", libc::SIGSTOP);
+    window.types("\x1bg");
+    wait_until("the program runs", || started(world) == "g");
+}
+
+#[test]
+fn a_popup_whose_answer_is_lost_with_the_connection_opens() {
+    let Some(mut world) = new_world("answer") else {
+        return;
+    };
+    gate_answers(&mut world);
+    let window = Window::open(&world, false);
+    popup_without_an_answer(&world, &window);
+    signal_gate(&world, &window, "gate", libc::SIGKILL);
+    signal_gate(&world, &window, "line", libc::SIGKILL);
+    window.waits_for("in the popup");
+    window.echoes("typed after that");
+    assert_eq!((private(&world).len(), started(&world).as_str()), (1, "g"));
+    window.types("\x04");
+    window.loses("in the popup");
+    wait_until("nothing is left", || private(&world).is_empty());
+}
+
+#[test]
+fn a_popup_whose_answer_comes_much_too_late_ends_unseen() {
+    let Some(mut world) = new_world("late") else {
+        return;
+    };
+    gate_answers(&mut world);
+    let window = Window::open(&world, false);
+    popup_without_an_answer(&world, &window);
+    // Longer than a window waits for core, and then for the popup.
+    std::thread::sleep(Duration::from_secs(26));
+    assert_eq!(private(&world).len(), 1);
+    signal_gate(&world, &window, "gate", libc::SIGCONT);
+    wait_until("nobody sees it, so it ends", || private(&world).is_empty());
+    assert!(!window.text().contains("in the popup"));
+    window.types("\x1b");
+    std::thread::sleep(Duration::from_millis(300));
+    window.popup();
+    assert_eq!((private(&world).len(), started(&world).as_str()), (1, "gg"));
+}
+
 #[test]
 fn a_command_of_a_key_runs_once_when_the_layout_changes_meanwhile() {
     let Some(world) = new_world("once") else {
@@ -699,6 +779,137 @@ fn only_a_window_runs_the_commands_of_its_tab_bar() {
     world.json(&["pane", "list"]);
     let ran = std::fs::read_to_string(world.root.join("ran")).unwrap();
     assert_eq!(ran, "x\n");
+}
+
+#[test]
+fn new_settings_end_a_running_command_of_the_tab_bar() {
+    let Some(world) = new_world("stopbar") else {
+        return;
+    };
+    // The longest time that the setting allows.
+    world.configure(&format!(
+        "{CONFIG}[ui]\ntab_bar_right = [{{ type = \"command\", interval_seconds = 1, \
+         timeout_seconds = 3600, command = \"(while :; do echo . >>~/runs; sleep 0.1; done) & wait\" }}]\n"
+    ));
+    let runs = || std::fs::read_to_string(world.root.join("h/runs")).map_or(0, |text| text.len());
+    let window = Window::open(&world, false);
+    wait_until("the command runs", || runs() > 10);
+    world.configure(&format!(
+        "{CONFIG}[ui]\ntab_bar_right = [{{ type = \"command\", command = \"echo the new one\" }}]\n"
+    ));
+    world.json(&["server", "reload-config"]);
+    window.waits_for("the new one");
+    let last = runs();
+    std::thread::sleep(Duration::from_secs(1));
+    // One could be on its way.
+    assert!(runs() <= last + 2, "it runs on: {last}, then {}", runs());
+}
+
+/// `count` commands of the right end of the tab bar.
+fn tab_bar(count: usize, command: &str, interval: u32) -> String {
+    let command = format!(
+        "{{ type = \"command\", command = \"{command}\", interval_seconds = {interval}, \
+         timeout_seconds = 3600 }}"
+    );
+    let commands = vec![command; count].join(", ");
+    format!("{CONFIG}[ui]\ntab_bar_right = [{commands}]\n")
+}
+
+#[test]
+fn long_commands_of_tab_bars_leave_places_in_core() {
+    let Some(world) = new_world("places") else {
+        return;
+    };
+    let runs = || {
+        std::fs::read_to_string(world.root.join("h/runs")).map_or(0, |text| text.lines().count())
+    };
+    world.configure(&tab_bar(5, "echo x >>~/runs; sleep 300", 1));
+    let mut windows = [(); 3].map(|()| Window::open(&world, false));
+    wait_until("they run", || runs() == 8);
+    // The others gave up by now, and tried again.
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(runs(), 8, "a command runs once in a window, and 8 in all");
+    let free = connect(&world).call("machine.exec", json!({"argv": ["/bin/echo", "free"]}));
+    assert_eq!(free["result"]["code"], 0, "{free}");
+
+    // A window that is killed gives its places back.
+    windows[0].signal(libc::SIGKILL);
+    windows[0].ends();
+    wait_until("others take its places", || runs() > 8);
+}
+
+#[test]
+fn a_command_that_core_refuses_is_tried_again_at_its_next_time() {
+    let Some(world) = new_world("refused") else {
+        return;
+    };
+    world.create_workspace();
+    // Somebody else uses all places of core.
+    let mut others: Vec<_> = (0..16).map(|_| connect(&world)).collect();
+    for other in &mut others {
+        let sleep = json!({"argv": ["/bin/sleep", "300"], "timeout": 300});
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "machine.exec", "params": sleep});
+        writeln!(other.input, "{call}").unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    world.configure(&tab_bar(1, "echo x >>~/runs; echo at last", 8));
+    let window = Window::open(&world, false);
+    std::thread::sleep(Duration::from_secs(2));
+    drop(others);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!world.root.join("h/runs").exists(), "not at once");
+    assert!(!window.text().contains("at last"));
+    window.waits_for("at last");
+}
+
+/// What a program in the pane hears when it asks whether images are shown.
+fn asks_about_images(world: &World, window: &Window) -> String {
+    let said = world.root.join("h/said");
+    let _ = std::fs::remove_file(&said);
+    window.types("sh ~/ask\r");
+    wait_until("the program was answered", || said.exists());
+    String::from_utf8_lossy(&std::fs::read(said).unwrap()).into_owned()
+}
+
+#[test]
+fn a_program_hears_about_images_only_when_the_setting_is_on() {
+    let Some(world) = new_world("ask") else {
+        return;
+    };
+    std::fs::write(
+        world.root.join("h/ask"),
+        r"stty raw -echo min 0 time 15
+printf '\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\033\\\033[c'
+dd bs=1 count=200 of=$HOME/new 2>/dev/null
+stty sane
+mv $HOME/new $HOME/said
+",
+    )
+    .unwrap();
+    let off = CONFIG.replace("[terminal]\n", "[terminal]\nkitty_graphics = false\n");
+    // The setting, whether the terminal around Apollo shows images, and whether a program may
+    // send them. Only the setting counts, as before core. The pane is the same each time.
+    for (config, terminal, images) in [
+        (CONFIG, true, true),
+        (off.as_str(), true, false),
+        (CONFIG, true, true),
+        (CONFIG, false, true),
+        (CONFIG, true, true),
+    ] {
+        world.configure(config);
+        let mut window = Window::open(&world, terminal);
+        let said = asks_about_images(&world, &window);
+        assert_eq!(said.contains("\x1b_Gi=31;OK"), images, "{said:?}");
+        assert!(said.contains("\x1b[?62;"), "{said:?}");
+        if !images {
+            lose_core(&world);
+            wait_until("the window is back too", || windows_told(&world) == 1);
+            let said = asks_about_images(&world, &window);
+            assert!(!said.contains("\x1b_G"), "after a lost core: {said:?}");
+        }
+        window.command("d");
+        window.ends();
+    }
 }
 
 #[test]

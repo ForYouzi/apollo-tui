@@ -763,7 +763,8 @@ impl App {
     }
 
     /// Core is about to end: don't dial it again, which would start it.
-    pub(crate) fn leave_core(&self) {
+    pub(crate) fn leave_core(&mut self) {
+        self.stop_tab_bar_commands();
         if let Some(on) = &self.on_core {
             on.core.leave();
         }
@@ -771,6 +772,10 @@ impl App {
 
     /// Shows the panes that have nothing to show, after news were missed.
     fn show_missing_terminals(&mut self) {
+        // The helper looks only at the panes that it has to read.
+        if crate::engine::role() == Some(Role::Helper) {
+            return;
+        }
         let missing: Vec<_> = self
             .state
             .terminals
@@ -787,9 +792,9 @@ impl App {
     }
 
     /// Tells the other processes that the programs of these panes end and the panes stay.
-    pub(super) fn hold_panes(&self, panes: &[String]) {
+    pub(super) fn hold_panes(&self, panes: &[String], owner: &crate::shared::lease::Owner) {
         if let Some(on) = &self.on_core {
-            on.shared.hold(panes);
+            on.shared.hold(panes, owner);
         }
     }
 

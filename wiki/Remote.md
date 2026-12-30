@@ -80,6 +80,7 @@ If something is missing, Apollo stops and shows the command to run there:
 - Without a matching Apollo: `no matching Apollo <version> on <host> (looked for ...); install it there with: ...`
 - With an older Apollo that has a server of its own: `Apollo <old version> on <host> is too old for Apollo <version>; update it there with: ...`
 - Without core: `apollo-core is not installed on <host>; install it there with: ...`
+- On an Intel Mac without a matching Apollo: `<host> is an Intel Mac. Apollo 0.5.8 is the last version for Intel Macs; there is no newer build for them.` There is no command for it, and the command palette offers none.
 
 The window and the commands for a machine use the same session: the one you name, or the default one, also when a login there sets `APC_SESSION`. No command is sent to an older Apollo.
 

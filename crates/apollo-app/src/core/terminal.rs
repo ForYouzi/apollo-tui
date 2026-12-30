@@ -39,7 +39,7 @@ impl Attach {
         if let Some(appearance) = self.appearance {
             display["appearance"] = json!(appearance_fact(appearance));
         }
-        display["graphics"] = json!(crate::kitty_graphics::are_shown());
+        display["graphics"] = json!(crate::kitty_graphics::is_enabled());
         if self.cell.0 > 0 && self.cell.1 > 0 {
             display["cell"] = json!([self.cell.0, self.cell.1]);
         }
@@ -86,6 +86,66 @@ pub(crate) struct Launch<'a> {
 /// What a person set in the shell that this window started from, for the programs that only this
 /// window has. Core starts programs with a clean login environment.
 const OWN_VARIABLES: [&str; 3] = ["PATH", "EDITOR", "VISUAL"];
+
+/// How long a window looks for a program whose start core did not confirm.
+const START_SEEN: Duration = Duration::from_secs(3);
+/// How long it is looked for after that, to end it.
+const LATE_START: Duration = Duration::from_secs(60);
+const LOOK: Duration = Duration::from_secs(1);
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
+/// The same as `run`, for a program that only this window has. `label` is only for this start. If
+/// the answer is lost, it finds the program: nobody else would see it or end it.
+pub(crate) fn run_own(
+    core: &Arc<Core>,
+    launch: &Launch<'_>,
+    view: &Attach,
+    label: (&str, &str),
+) -> Result<Value, CoreError> {
+    run(core, launch, view).or_else(|error| {
+        if !error.may_have_started() {
+            return Err(error);
+        }
+        find_own(core, label, START_SEEN).ok_or_else(|| {
+            end_own(core, label);
+            error
+        })
+    })
+}
+
+/// The terminal with this label, once core shows it.
+fn find_own(core: &Core, (name, value): (&str, &str), patience: Duration) -> Option<Value> {
+    let end = Instant::now() + patience;
+    loop {
+        let labels = json!({"labels": {name: value}});
+        let mut found = core
+            .call_for("terminal.list", labels, LOOK)
+            .unwrap_or_default();
+        if let Some(terminal) = found["terminals"].get_mut(0) {
+            return Some(terminal.take());
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(LOOK_AGAIN);
+    }
+}
+
+/// Ends a program that this window has but could not show, also when core shows it late.
+pub(crate) fn end_own(core: &Arc<Core>, (name, value): (&str, &str)) {
+    let (core, name, value) = (core.clone(), name.to_owned(), value.to_owned());
+    let ending = crate::thread_spawn::spawn_named("apollo-core-end-own", move || {
+        let mut patience = LATE_START;
+        while let Some(terminal) = find_own(&core, (&name, &value), patience) {
+            let _ = core.call("terminal.kill", json!({"terminal": terminal["address"]}));
+            // Once more, as the connection can be lost again.
+            patience = START_SEEN;
+        }
+    });
+    if let Err(error) = ending {
+        tracing::warn!(%error, "could not start the end of a program that nobody sees");
+    }
+}
 
 /// Starts a program in a new terminal and gives its record.
 pub(crate) fn run(
@@ -538,10 +598,6 @@ impl CoreTerminal {
             .core
             .call("terminal.clear", json!({"terminal": self.id}))?;
         Ok(answer["cleared"] == true)
-    }
-
-    pub(crate) fn graphics(&self, shown: bool) {
-        self.tell(&json!({"graphics": shown}));
     }
 
     /// Types text, a pause and Enter as one input, with nothing in between. The answer comes when
