@@ -42,6 +42,7 @@ if [ "$last" = exit ]; then
     echo 'test reused transport failed' >&2
     exit 255
 fi
+[ "$TEST_MODE" != hang ] || exec sleep 60
 printf '%s' "$control" > "$TEST_ROOT/control-path"
 if [ -n "$TEST_CONTROL" ] && [ -S "$TEST_CONTROL" ]; then
     if [ "$TEST_MODE" = frozen ] && [ "$last" != '/bin/sh -s' ]; then
@@ -727,6 +728,24 @@ fn a_machine_with_only_the_old_apollo_gets_no_request() {
 }
 
 #[test]
+fn a_path_that_leads_to_an_old_apollo_now_is_looked_up_again() {
+    let harness = Harness::new();
+    harness.warm_metadata();
+    harness.install_in_home();
+    harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
+    success(
+        harness
+            .command(&["--machine", "mac", "pane", "close", "w4:p1"])
+            .env("TEST_MODE", "old")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(harness.request()["method"], "pane.close");
+    assert!(!harness.root.join("old-calls").exists());
+    harness.assert_local_untouched();
+}
+
+#[test]
 fn a_machine_that_does_not_answer_says_so() {
     let harness = Harness::new();
     let output = harness
@@ -738,6 +757,37 @@ fn a_machine_that_does_not_answer_says_so() {
     let said = String::from_utf8(output.stderr).unwrap();
     assert!(said.contains("test remote connection failed"), "{said}");
     harness.assert_local_untouched();
+}
+
+#[test]
+fn a_command_for_a_machine_that_hangs_ends_and_sends_nothing() {
+    std::thread::scope(|scope| {
+        for warm in [false, true] {
+            scope.spawn(move || {
+                let harness = Harness::new();
+                if warm {
+                    harness.warm_metadata();
+                }
+                let before = harness.ssh_calls();
+                let started = std::time::Instant::now();
+                let output = harness
+                    .command(&["--machine", "mac", "server", "stop"])
+                    .env("TEST_MODE", "hang")
+                    .output()
+                    .unwrap();
+                assert!(!output.status.success());
+                let said = String::from_utf8(output.stderr).unwrap();
+                assert!(said.contains("machine 'mac'"), "{said}");
+                assert!(said.contains("timed out"), "{said}");
+                // Two tries of 15 seconds.
+                assert!(started.elapsed().as_secs() < 50, "{warm}: {said}");
+                assert!(harness.ssh_calls() - before <= 3);
+                let requests = fs::read_to_string(harness.root.join("requests"));
+                assert!(!requests.unwrap_or_default().contains("server.stop"));
+                harness.assert_local_untouched();
+            });
+        }
+    });
 }
 
 #[test]

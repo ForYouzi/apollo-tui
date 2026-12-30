@@ -548,7 +548,13 @@ fn a_window_and_a_command_use_the_session_of_a_machine_whatever_its_login_says()
     let Some(world) = World::new("sess") else {
         return;
     };
-    // The login there names the session of the test; the machine is saved with the default one.
+    // The login there names other sessions; the machine is saved with the default one.
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    let login = format!(
+        "APOLLO_SESSION=other APC_SOCKET='{}' /bin/sh -c",
+        world.path("there/r/other.sock").display()
+    );
+    world.program("here/bin/ssh", &ssh.replace("/bin/sh -c", &login));
     world.says(&["machine", "add", "box", "--label", "office"]);
     world.says(&[
         "--machine",
@@ -562,6 +568,47 @@ fn a_window_and_a_command_use_the_session_of_a_machine_whatever_its_login_says()
     window.see("$");
     window.press("\x11b");
     window.see("bycommand");
+}
+
+#[test]
+fn a_machine_with_an_old_and_a_new_apollo_uses_the_new_one() {
+    let Some(world) = World::new("two") else {
+        return;
+    };
+    // What v0.5.8 answers. It notes what would have reached its server.
+    let old = r#"#!/bin/sh
+case "$*" in
+    'status client --json') echo '{"version":"0.5.8","protocol":22,"endpoint_protocol_generation":1,"endpoint_capabilities":["surface_interest","presentation_effects_fence","health_check"],"remote_host_bridge":true,"remote_bridge_idle_timeout":true}' ;;
+    *'remote-api-bridge --check') echo apollo-api-bridge-v1 ;;
+    *) echo "$*" >>'NOTES'; sleep 60 ;;
+esac
+"#;
+    let notes = world.path("there/old");
+    let old = old.replace("NOTES", &notes.display().to_string());
+    world.add_machine();
+    let workspace = ["--machine", "office", "workspace", "create", "--label"];
+    world.says(&[&workspace[..], &["first"]].concat());
+
+    // The path that this computer knows leads to the old one now, which is also first in PATH.
+    symlink(
+        env!("CARGO_BIN_EXE_apollo"),
+        world.path("there/h/.local/bin/apollo"),
+    )
+    .unwrap();
+    world.program("there/bin/apollo", &old);
+    world.says(&[&workspace[..], &["second"]].concat());
+    let mut window = world.window(&[]);
+    window.see("$");
+    window.press("\x11b");
+    window.see("first");
+    window.see("second");
+    drop(window);
+    world.says(&["machine", "status", "office"]);
+    world.says(&["--machine", "office", "server", "stop"]);
+    wait("the end of the core there", || {
+        (!world.runs("there")).then_some(())
+    });
+    assert!(!notes.exists(), "{:?}", std::fs::read_to_string(notes));
 }
 
 #[test]

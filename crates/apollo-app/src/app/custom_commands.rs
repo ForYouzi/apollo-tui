@@ -1,22 +1,27 @@
 use std::fs;
 use std::io::{self, Write};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::layout::Direction;
 
 use super::{App, Mode};
 
-static NEXT_COMMAND_NAMESPACE: AtomicU64 = AtomicU64::new(1);
+/// Names a command by what it does, so that the next window knows it again: each has a registry
+/// of its own. A command with another definition never gets the same id.
+fn command_id(binding: &crate::config::CustomCommandKeybind) -> String {
+    use sha2::{Digest as _, Sha256};
 
-pub(super) fn new_command_namespace() -> String {
-    let counter = NEXT_COMMAND_NAMESPACE.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    format!("{}-{nanos}-{counter}", std::process::id())
+    let does = (
+        binding.action,
+        &binding.command,
+        binding.width,
+        binding.height,
+    );
+    let hash = Sha256::digest(format!("{does:?}"));
+    hash.iter()
+        .take(16)
+        .fold("cmd_".to_owned(), |id, byte| format!("{id}{byte:02x}"))
 }
 
 #[derive(Debug)]
@@ -33,16 +38,19 @@ struct EndpointCommand {
 
 impl EndpointCommandRegistry {
     pub(super) fn new(bindings: &[crate::config::CustomCommandKeybind]) -> Self {
-        let namespace = new_command_namespace();
-        let entries = bindings
-            .iter()
-            .enumerate()
-            .map(|(index, binding)| EndpointCommand {
+        let mut entries = Vec::<EndpointCommand>::with_capacity(bindings.len());
+        for binding in bindings {
+            let mut id = command_id(binding);
+            // The same command can have two entries.
+            while entries.iter().any(|entry| entry.id == id) {
+                id.push('+');
+            }
+            entries.push(EndpointCommand {
                 action: binding.action.into(),
-                id: format!("cmd_{namespace}_{index}"),
+                id,
                 binding: binding.clone(),
-            })
-            .collect();
+            });
+        }
         Self { entries }
     }
 }
@@ -710,6 +718,26 @@ mod tests {
         );
         let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(error.error.code, "command_not_found");
+    }
+
+    #[test]
+    fn the_command_palette_of_the_next_window_finds_the_same_custom_commands() {
+        let shell = binding(crate::config::CustomCommandAction::Shell);
+        let popup = binding(crate::config::CustomCommandAction::Popup);
+        let ids = |bindings: &[crate::config::CustomCommandKeybind]| {
+            let mut app = test_app();
+            app.endpoint_commands = super::EndpointCommandRegistry::new(bindings);
+            app.client_shell_command_manifest()
+                .into_iter()
+                .map(|command| command.command_id)
+                .collect::<Vec<_>>()
+        };
+        let first = ids(&[shell.clone(), popup.clone(), shell.clone()]);
+        assert_eq!(ids(&[shell.clone(), popup.clone(), shell.clone()]), first);
+        let different: std::collections::HashSet<_> = first.iter().collect();
+        assert_eq!(different.len(), 3, "{first:?}");
+        // Another place in the config changes nothing.
+        assert_eq!(ids(&[popup, shell]), [first[1].clone(), first[0].clone()]);
     }
 
     #[tokio::test]
