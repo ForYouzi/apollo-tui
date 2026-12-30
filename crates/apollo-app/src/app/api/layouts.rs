@@ -109,6 +109,11 @@ impl App {
             Err(message) => return encode_error(id, "invalid_layout", message),
         };
 
+        crate::engine::comes(|coming| {
+            let label = root_leaf.label.as_deref().map(str::trim);
+            coming.content.label = label.filter(|label| !label.is_empty()).map(str::to_owned);
+            coming.name.clone_from(&replacement_label);
+        });
         let created = {
             let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
                 return encode_error(id, "workspace_not_found", "workspace not found");
@@ -430,6 +435,10 @@ impl App {
         let extra_env = super::env::normalize_launch_env(pane.env.clone())
             .map_err(|(_, message)| message.to_string())?;
         let command = layout_command(pane)?;
+        crate::engine::comes(|coming| {
+            let label = pane.label.as_deref().map(str::trim);
+            coming.content.label = label.filter(|label| !label.is_empty()).map(str::to_owned);
+        });
         let result = {
             let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
                 return Err("workspace not found".into());

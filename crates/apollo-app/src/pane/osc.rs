@@ -349,7 +349,7 @@ pub(super) fn parse_reported_cwd(value: &[u8]) -> Option<PathBuf> {
 pub(super) fn find_byte(bytes: &[u8], wanted: impl Fn(u8) -> bool) -> Option<usize> {
     const BLOCK: usize = 32;
     let plain = bytes
-        .chunks_exact(BLOCK)
+        .as_chunks::<BLOCK>().0.iter()
         .take_while(|block| !block.iter().fold(false, |any, &byte| any | wanted(byte)))
         .count()
         * BLOCK;

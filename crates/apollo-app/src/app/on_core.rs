@@ -1,7 +1,7 @@
 //! This process as one of several on the same core: it follows the shared layout, and changes it
 //! only as `shared::sync` allows.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,8 @@ pub(crate) struct OnCore {
     me: String,
     /// The state changed since it was last compared with the layout.
     changed: bool,
+    /// When a border that a person drags was last written, and is written again.
+    dragged: Option<Instant>,
     events: SharedEvents,
     windows: Windows,
     pub(super) agents: Agents,
@@ -69,6 +71,11 @@ pub(crate) struct OnCore {
     repair_at: Instant,
     /// No other repair before this.
     repaired: Option<std::time::Instant>,
+    /// What core said of new terminals that have no pane here yet, so nobody asks again.
+    created: HashMap<String, Value>,
+    /// The documents that say who shows a terminal alone, as far as this process heard of them.
+    /// `None` when it hears nothing.
+    leases: Option<HashSet<String>>,
     /// A pane whose program is over, and that program.
     ended: Option<(PaneId, TerminalId)>,
     recovery: Recovery,
@@ -85,10 +92,13 @@ impl OnCore {
 /// How often the helper looks for what others left unfinished.
 const REPAIR_EVERY: Duration = Duration::from_secs(30);
 
+/// How often a border that a person drags is written.
+const DRAG_EVERY: Duration = Duration::from_millis(100);
+
 pub(crate) struct Documents {
     core: Arc<Core>,
     /// The connection on which each document was read. Its version means nothing on another one.
-    read: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    read: std::sync::Mutex<HashMap<String, u64>>,
 }
 
 impl Documents {
@@ -326,6 +336,7 @@ pub(crate) fn ask_ahead(core: &Core) {
         get(DOCUMENT),
         get(DISMISSED),
         list(WINDOW),
+        list(super::held_terminal::LEASE),
         get(TITLE),
         get(&lease::document(super::agent_watch::LEASE)),
     ]);
@@ -350,9 +361,12 @@ impl App {
             shared: shared.clone(),
             me: me.clone(),
             changed: false,
+            dragged: None,
             events: SharedEvents::default(),
             windows: Windows::default(),
             repaired: None,
+            created: HashMap::new(),
+            leases: None,
             ended: None,
             recovery: Recovery::new(resumes_agents),
             ending: Vec::new(),
@@ -401,6 +415,7 @@ impl App {
         self.find_place();
         if window {
             self.find_other_windows();
+            self.find_leases();
         }
         self.start_plugins();
         self.request_git_identity_refresh(std::time::Instant::now());
@@ -669,13 +684,17 @@ impl App {
         let Some(on) = &mut self.on_core else {
             return false;
         };
-        if !std::mem::take(&mut on.changed) {
+        if on.dragged.is_some_and(|at| Instant::now() < at) || !std::mem::take(&mut on.changed) {
             return false;
         }
+        on.dragged = None;
         let (last, _) = on.shared.layout();
         let hidden = self.hidden_panes();
         if crate::shared::capture::capture(&self.state, &last, &hidden, 0) != last {
-            let _ = self.change_layout(|_| ());
+            if let Err(ChangeError::Store(_) | ChangeError::Busy) = self.change_layout(|_| ()) {
+                // Core is away, or others wrote all the time: the next turn tries again.
+                self.note_state_change();
+            }
         }
         true
     }
@@ -736,9 +755,61 @@ impl App {
             Ok(request) => request,
             Err(answer) => return answer,
         };
+        if matches!(request.method, Method::LayoutSetSplitRatio(_)) && self.is_dragged_on() {
+            self.note_state_change();
+            return answer(self, request);
+        }
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
         self.answer_as_change(id, |app, _| answer(app, request.clone()))
+    }
+
+    /// Whether a border moved a moment ago. A window draws every step of it, and writes it with a
+    /// pause in between.
+    fn is_dragged_on(&mut self) -> bool {
+        let Some(on) = self.on_core.as_mut().filter(|_| crate::engine::has_window()) else {
+            return false;
+        };
+        let now = Instant::now();
+        if on.dragged.is_some_and(|at| now < at) {
+            return true;
+        }
+        on.dragged = Some(now + DRAG_EVERY);
+        false
+    }
+
+    /// When a border that moved on is written.
+    pub(super) fn drag_deadline(&self) -> Option<Instant> {
+        self.on_core.as_ref().filter(|on| on.changed)?.dragged
+    }
+
+    /// Somebody started a program for a workspace or a tab. It gets its pane at once, and keeps it
+    /// when core starts again.
+    pub(super) fn give_place(&mut self, terminal: &str, labels: &Value) {
+        use crate::shared::repair::{FOR_SPACE_LABEL, PANE_LABEL};
+        if labels[FOR_SPACE_LABEL].is_null()
+            || !labels[PANE_LABEL].is_null()
+            || crate::engine::role() == Some(Role::Command)
+        {
+            return;
+        }
+        let Some(core) = self.core() else { return };
+        let Ok(record) = core.call("terminal.get", json!({"terminal": terminal})) else {
+            return;
+        };
+        if record["state"] != "live" || !record["labels"][PANE_LABEL].is_null() {
+            return;
+        }
+        if record["keep"] != true {
+            core.post("terminal.keep", json!({"terminal": terminal, "keep": true}));
+        }
+        if let Err(error) = self.repair_layout() {
+            crate::logging::failing!(
+                "layout",
+                "cannot give a program its pane: {}",
+                crate::logging::known(&error)
+            );
+        }
     }
 
     /// The answer to a request, as one change of the layout.
@@ -770,10 +841,14 @@ impl App {
                 return self.hear_window(&name);
             }
             CoreNews::Document(name) if name.starts_with(super::held_terminal::LEASE) => {
+                if let Some(leases) = self.on_core.as_mut().and_then(|on| on.leases.as_mut()) {
+                    leases.insert(name);
+                }
                 return self.lead_left_panes();
             }
             CoreNews::Document(name) => return self.hear_document(&name),
             CoreNews::Terminal(terminal, kind, data) => {
+                self.note_created(&terminal, &kind, &data);
                 self.hear_hidden_pane(&terminal, &kind, &data);
                 return self.hear_terminal(&terminal, &kind, &data);
             }
@@ -788,6 +863,7 @@ impl App {
             }
             CoreNews::Missed => {
                 self.follow_dismissed();
+                self.forget_heard();
                 self.follow_layout()
                     .map(|()| self.catch_up())
                     .map(|()| self.hear_plugins())
@@ -988,6 +1064,51 @@ impl App {
         }
     }
 
+    /// Keeps what core says of a new terminal until that has its pane.
+    fn note_created(&mut self, terminal: &str, kind: &str, data: &Value) {
+        let Some(on) = self.on_core.as_mut().filter(|_| crate::engine::has_window()) else {
+            return;
+        };
+        match kind {
+            "created" if data["pid"].is_number() && data["cols"].is_number() => {
+                on.created.insert(terminal.to_owned(), data.clone());
+            }
+            "finished" | "removed" | "lost" | "size" | "restarted" => {
+                on.created.remove(terminal);
+            }
+            _ => {}
+        }
+    }
+
+    /// Some news were lost.
+    fn forget_heard(&mut self) {
+        if let Some(on) = &mut self.on_core {
+            on.created.clear();
+        }
+        self.find_leases();
+    }
+
+    /// Finds who shows a terminal alone. A window hears of every later change.
+    fn find_leases(&mut self) {
+        let Some(core) = self.core().filter(|_| crate::engine::has_window()) else {
+            return;
+        };
+        let listed = core.call("doc.list", json!({"prefix": super::held_terminal::LEASE}));
+        let leases = listed.ok().map(|answer| {
+            let docs = answer["docs"].as_array().into_iter().flatten();
+            docs.filter_map(|doc| doc["name"].as_str().map(str::to_owned)).collect()
+        });
+        if let Some(on) = &mut self.on_core {
+            on.leases = leases;
+        }
+    }
+
+    /// Whether there is, or can be, a document that says who shows this terminal alone.
+    pub(super) fn may_have_lease(&self, document: &str) -> bool {
+        let leases = self.on_core.as_ref().and_then(|on| on.leases.as_ref());
+        leases.is_none_or(|leases| leases.contains(document))
+    }
+
     fn show_terminals(&mut self, added: &[(TerminalId, PaneId)]) {
         let new =
             |(terminal, _): &&(TerminalId, PaneId)| self.terminal_runtimes.get(terminal).is_none();
@@ -995,6 +1116,16 @@ impl App {
         let Some(core) = self.core().filter(|_| !added.is_empty()) else {
             return;
         };
+        let known = added.iter().map(|(terminal, pane_id)| {
+            let created = &mut self.on_core.as_mut()?.created;
+            Some((terminal.clone(), *pane_id, created.remove(terminal.as_str())?))
+        });
+        if let Some(known) = known.collect::<Option<Vec<_>>>() {
+            for (terminal, pane_id, record) in known {
+                self.give_terminal(&terminal, pane_id, record);
+            }
+            return;
+        }
         let mut records = match core.call("terminal.list", json!({})) {
             Ok(mut answer) => match answer["terminals"].take() {
                 Value::Array(records) => records,

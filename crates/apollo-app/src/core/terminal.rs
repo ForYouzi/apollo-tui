@@ -438,6 +438,15 @@ impl CoreTerminal {
     /// Follows the terminal from now on. False when it did already. A `passive` viewer leaves the
     /// size to others until it is used.
     pub(crate) fn attach(&self, passive: bool) -> Result<bool, CoreError> {
+        self.open(passive, true)
+    }
+
+    /// The same without waiting for core: when that fails, the viewer hears that it is closed.
+    pub(crate) fn attach_later(&self) -> Result<bool, CoreError> {
+        self.open(false, false)
+    }
+
+    fn open(&self, passive: bool, waits: bool) -> Result<bool, CoreError> {
         let mut attached = lock(&self.attached);
         if attached.as_ref().is_some_and(Attached::goes_on) {
             return Ok(false);
@@ -473,9 +482,12 @@ impl CoreTerminal {
                 whole: answer["paint"] == "snapshot",
             })
         };
-        let (_, stream) = self
-            .core
-            .open_to_type("terminal.attach", params, typing, show)?;
+        const METHOD: &str = "terminal.attach";
+        let stream = if waits {
+            self.core.open_to_type(METHOD, params, typing, show)?.1
+        } else {
+            self.core.open_later(METHOD, params, typing, show)?
+        };
         *attached = Some(Attached { stream, picture });
         Ok(true)
     }

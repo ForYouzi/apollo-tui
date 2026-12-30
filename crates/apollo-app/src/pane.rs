@@ -3740,7 +3740,10 @@ impl PaneRuntime {
                         Box::new(move || Box::new(viewer.clone())),
                     );
                     // A pane that was there already is shown when it comes on the screen.
-                    if shows && (started || temporary) {
+                    if shows && started && !temporary {
+                        // At once with what follows, such as the layout that has the new pane.
+                        shown.attach_later()?;
+                    } else if shows && temporary {
                         shown.attach(false).inspect_err(|_| {
                             const OP: &str = crate::shared::repair::OP_LABEL;
                             if let (true, Some(op)) = (temporary, record["labels"][OP].as_str()) {

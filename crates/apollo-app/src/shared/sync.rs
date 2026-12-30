@@ -194,6 +194,31 @@ struct Started {
     terminal: TerminalId,
 }
 
+/// What is known of a pane before its program starts.
+#[derive(Debug, Default)]
+pub(crate) struct Coming {
+    pub to: Option<Spot>,
+    /// The name of the tab or workspace that is made for it.
+    pub name: Option<String>,
+    pub worktree: Option<super::layout::Worktree>,
+    pub content: Pane,
+}
+
+impl Coming {
+    fn pane(self, cwd: Option<String>) -> (Option<Spot>, Pane) {
+        let mut to = self.to;
+        match &mut to {
+            Some(Spot::NewTab { name, .. }) => *name = self.name,
+            Some(Spot::NewWorkspace { name, worktree, .. }) => {
+                *name = self.name;
+                *worktree = self.worktree;
+            }
+            _ => {}
+        }
+        (to, Pane { cwd, ..self.content })
+    }
+}
+
 struct Core {
     store: Arc<dyn Store>,
     clock: Arc<dyn Clock>,
@@ -203,8 +228,8 @@ struct Core {
     connection: u64,
     loaded: bool,
     changing: bool,
-    /// Where the next pane goes whose program starts, if not to a tab of its own.
-    spot: Option<Spot>,
+    /// The next pane whose program starts.
+    coming: Coming,
     /// What this process had before the change that is going on, until that is written.
     before: Option<Before>,
     started: Vec<Started>,
@@ -241,7 +266,7 @@ impl Shared {
                 connection: 0,
                 loaded: false,
                 changing: false,
-                spot: None,
+                coming: Coming::default(),
                 before: None,
                 started: Vec::new(),
                 ops: BTreeSet::new(),
@@ -450,10 +475,10 @@ impl Shared {
         )
     }
 
-    /// The place of the pane whose program starts next. When this process dies in between, the
-    /// next one puts it there.
-    pub(crate) fn goes_to(&self, spot: Spot) {
-        self.core().spot = Some(spot);
+    /// Tells what is known of the pane whose program starts next. When this process dies in
+    /// between, the next one makes the pane from it.
+    pub(crate) fn comes(&self, tell: impl FnOnce(&mut Coming)) {
+        tell(&mut self.core().coming);
     }
 
     /// Start the program of a new pane, from inside `change`: note `pane` in `pending`, call `run`
@@ -469,7 +494,7 @@ impl Shared {
     ) -> io::Result<TerminalId> {
         let (op, labels) = {
             let mut core = self.core();
-            let to = core.spot.take();
+            let (to, content) = std::mem::take(&mut core.coming).pane(cwd);
             if !core.changing {
                 return Err(io::Error::other("no change of the layout is going on"));
             }
@@ -487,6 +512,11 @@ impl Shared {
             // Pane ids are never used twice, so neither is this.
             let op = format!("op-{}", names::part(pane));
             if core.layout.pending.contains_key(&op) && !core.ops.contains(&op) {
+                if core.layout.pane_ids().contains(pane) {
+                    // Another process gives this pane its next program: wait until it is there.
+                    core.trouble = Some(Trouble::Conflict);
+                    return Err(io::Error::other("the layout changed meanwhile"));
+                }
                 // Its first program may run and know this id.
                 return Err(io::Error::other(format!("the pane id {pane} is used up")));
             }
@@ -499,10 +529,7 @@ impl Shared {
                 Pending {
                     pane: pane.to_owned(),
                     since_ms: core.clock.now_ms(),
-                    content: Some(Box::new(Pane {
-                        cwd,
-                        ..Pane::default()
-                    })),
+                    content: Some(Box::new(content)),
                     to,
                     by: crate::engine::writer(),
                     closed: false,
@@ -557,7 +584,7 @@ impl Shared {
         core.ops.clear();
         core.started_on = None;
         core.trouble = None;
-        core.spot = None;
+        core.coming = Coming::default();
         result
     }
 

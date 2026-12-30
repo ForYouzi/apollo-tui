@@ -77,6 +77,7 @@ impl App {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
+        crate::engine::comes(|coming| coming.name.clone_from(&label));
         let result = self
             .state
             .workspaces

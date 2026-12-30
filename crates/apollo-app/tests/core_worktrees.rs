@@ -37,6 +37,9 @@ fn repository(world: &World) -> PathBuf {
     std::fs::write(repo.join("README.md"), "test\n").unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "--quiet", "-m", "initial"]);
+    // Core starts here and not from several threads at once, where it could inherit a pipe of
+    // another program, whose output would then never end.
+    workspaces(world);
     repo
 }
 

@@ -365,6 +365,18 @@ impl Workspace {
         extra_env: Vec<(String, String)>,
     ) -> std::io::Result<(Self, TerminalState, TerminalRuntime)> {
         let id = generate_workspace_id();
+        crate::engine::comes(|coming| {
+            coming.to = Some(crate::shared::layout::Spot::NewWorkspace {
+                cwd: initial_cwd.to_string_lossy().into_owned(),
+                name: None,
+                tab_name: None,
+                worktree: None,
+                asked_for: None,
+                tab_asked_for: None,
+                at: None,
+            });
+            coming.content.argv = argv.map(<[String]>::to_vec);
+        });
         let launch_env = PaneLaunchEnv::from_extra(extra_env).with_identity(
             id.clone(),
             public_tab_id_for_number(&id, 1),
@@ -528,6 +540,16 @@ impl Workspace {
         self.next_public_tab_number += 1;
         let pane_number = self.next_public_pane_number;
         let launch_env = self.launch_env_for_new_pane(number, pane_number, extra_env);
+        crate::engine::comes(|coming| {
+            coming.to = Some(crate::shared::layout::Spot::NewTab {
+                workspace: self.id.clone(),
+                name: None,
+                automatic: false,
+                asked_for: None,
+                at: None,
+            });
+            coming.content.argv = argv.map(<[String]>::to_vec);
+        });
         let events = self
             .active_tab()
             .map(|tab| tab.events.clone())
@@ -797,10 +819,11 @@ impl Workspace {
     /// Tells the shared layout where the pane goes that is made now.
     fn new_pane_goes_beside(&self, pane: PaneId, direction: Direction, ratio: Option<f32>) {
         use crate::shared::layout::{Split, Spot};
-        if let (Some(shared), Some(number)) =
-            (crate::engine::shared(), self.public_pane_number(pane))
-        {
-            shared.goes_to(Spot::Beside {
+        let Some(number) = self.public_pane_number(pane) else {
+            return;
+        };
+        crate::engine::comes(|coming| {
+            coming.to = Some(Spot::Beside {
                 pane: public_pane_id_for_number(&self.id, number),
                 split: match direction {
                     Direction::Horizontal => Split::Right,
@@ -809,7 +832,7 @@ impl Workspace {
                 ratio: ratio.unwrap_or(0.5),
                 before: false,
             });
-        }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -158,6 +158,13 @@ pub(crate) fn computer() -> Option<&'static str> {
     COMPUTER.get().map(String::as_str)
 }
 
+/// Tells what is known of the pane whose program starts next.
+pub(crate) fn comes(tell: impl FnOnce(&mut crate::shared::sync::Coming)) {
+    if let Some(shared) = shared() {
+        shared.comes(tell);
+    }
+}
+
 /// This process, for what it does to the shared layout in several steps.
 pub(crate) fn writer() -> Option<crate::shared::layout::Writer> {
     computer().map(crate::shared::layout::Writer::here)
