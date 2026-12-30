@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::conversation::{self, Labels};
-use super::layout::Extra;
 use super::names::part;
 use crate::agent_resume::AgentSessionRefKind;
 use crate::detect::AgentState;
@@ -101,8 +100,6 @@ pub(crate) struct Agent {
     /// What decides whether a report of a hook counts.
     #[serde(default)]
     pub reports: HookMemory,
-    #[serde(flatten)]
-    pub extra: Extra,
 }
 
 impl Agent {

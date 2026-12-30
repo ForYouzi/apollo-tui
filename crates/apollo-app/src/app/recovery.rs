@@ -25,8 +25,8 @@ const START: Duration = Duration::from_secs(40);
 /// How long to try again when core is busy, or another process brings the terminal back.
 const PATIENCE: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_millis(100);
-/// When everything about a change is there: the first message of a conversation is in its file, the
-/// hook gave core its command, and core has forgotten the one of an agent that ended.
+/// When everything about a change is there: the hook gave core its command, and core has forgotten
+/// the one of an agent that ended.
 const SETTLED: Duration = Duration::from_secs(3);
 
 pub(super) struct Recovery {
@@ -47,8 +47,6 @@ enum News {
     All,
     /// The labels of a terminal changed.
     Labels(TerminalId),
-    /// Its agent works, or its turn ended.
-    Works(TerminalId),
     /// Another program is in front.
     Front(TerminalId),
     /// The setting changed.
@@ -112,7 +110,6 @@ impl App {
             clean_shell: self.clean_shell(),
             resumes,
             given: HashSet::new(),
-            empty: HashSet::new(),
             looks: BTreeSet::new(),
         };
         crate::thread_spawn::spawn_named("apollo-agent-commands", move || agents.follow(&news))?;
@@ -302,7 +299,6 @@ impl App {
         }
         match kind {
             "labels" => self.tell_agents(News::Labels(terminal.clone())),
-            "status" | "turn" => self.tell_agents(News::Works(terminal.clone())),
             "foreground" => self.tell_agents(News::Front(terminal.clone())),
             _ => {}
         }
@@ -549,51 +545,10 @@ fn agree(core: &Core, terminal: &str) -> Result<GoesOn, CoreError> {
     let having = who_has(core, &all, &held.key)?;
     let keeps = conversation::keeper(&having).is_some_and(|keeper| keeper.terminal == terminal);
     Ok(if keeps && held.argv.is_some() {
-        GoesOn::With(begin_anew_when_empty(held.clone()).0)
+        GoesOn::With(held.clone())
     } else {
         GoesOn::WithShell
     })
-}
-
-/// Takes the conversation out of the command when it has no message yet, and says whether it did.
-fn begin_anew_when_empty(mut held: Held) -> (Held, bool) {
-    let empty = if !place().is_here() {
-        conversation::leave_out_empty(&mut held, &place().facts().home, has_message_there)
-    } else if let Some(home) = std::env::home_dir() {
-        conversation::leave_out_empty(&mut held, &home, conversation::has_message)
-    } else {
-        false
-    };
-    (held, empty)
-}
-
-/// Whether a conversation of Claude Code has a message of the person, on another machine. `None`:
-/// it can't be read.
-fn has_message_there(folder: &std::path::Path, id: &str) -> Option<bool> {
-    // Whatever can't be looked into ends it: the message can be there.
-    const LOOK: &str = r#"
-        ls "$1/projects" >/dev/null 2>&1 || exit 1
-        for project in "$1"/projects/*/; do
-            [ -d "$project" ] || continue
-            [ -x "$project" ] || exit 1
-            file=$project$2.jsonl
-            [ -e "$file" ] || continue
-            [ -f "$file" ] || exit 1
-            grep -Eq '"type": ?"user"' "$file" 2>/dev/null
-            case $? in 0) echo yes; exit;; 1) ;; *) exit 1;; esac
-        done
-        echo no"#;
-    if place().facts().is_windows() {
-        return None;
-    }
-    let folder = folder.to_string_lossy();
-    let ended = place().run(&crate::place::Run {
-        argv: &["/bin/sh", "-c", LOOK, "sh", &folder, id],
-        limit: Duration::from_secs(20),
-        ..Default::default()
-    });
-    let ended = ended.ok().filter(crate::place::Ended::succeeded)?;
-    Some(ended.text() == "yes")
 }
 
 /// The same, also when core goes away meanwhile: without an answer the conversation would be lost.
@@ -662,8 +617,6 @@ struct Agents {
     resumes: bool,
     /// The terminals that got the command of an agent from here.
     given: HashSet<String>,
-    /// The terminals whose command begins another conversation: theirs had no message yet.
-    empty: HashSet<String>,
     /// When to look at which terminal. The flag says that everything has settled by then.
     looks: BTreeSet<(Instant, String, bool)>,
 }
@@ -700,16 +653,11 @@ impl Agents {
                 self.look_now(terminal.as_str());
                 self.look_later(terminal.as_str());
             }
-            // The first message changes no label. But its agent works.
-            News::Works(terminal) if self.empty.contains(terminal.as_str()) => {
-                self.look_now(terminal.as_str());
-                self.look_later(terminal.as_str());
-            }
             // Its agent may be over.
             News::Front(terminal) if self.given.contains(terminal.as_str()) => {
                 self.look_later(terminal.as_str());
             }
-            News::Works(_) | News::Front(_) => {}
+            News::Front(_) => {}
         }
     }
 
@@ -750,7 +698,6 @@ impl Agents {
         let all = conversations(&self.core)?;
         let Some((_, record, held)) = all.iter().find(|(one, ..)| one == terminal) else {
             self.given.remove(terminal);
-            self.empty.remove(terminal);
             return Ok(());
         };
         if !record["pid"].is_u64() {
@@ -795,21 +742,15 @@ impl Agents {
 
     fn give_command(&mut self, keeper: &Candidate) -> Result<(), CoreError> {
         let terminal = keeper.terminal.as_str();
-        let (held, empty) = begin_anew_when_empty(keeper.held.clone());
-        let Some(mut params) = resume_params(terminal, &held, self.shell.as_deref()) else {
+        let Some(mut params) = resume_params(terminal, &keeper.held, self.shell.as_deref()) else {
             self.give_shell(terminal);
             return Ok(());
         };
         // Core forgets the command when this process ends.
-        params["pid"] = json!(held.pid);
+        params["pid"] = json!(keeper.held.pid);
         match self.core.call("terminal.resume", params) {
             Ok(_) => {
                 self.given.insert(terminal.to_owned());
-                if empty {
-                    self.empty.insert(terminal.to_owned());
-                } else {
-                    self.empty.remove(terminal);
-                }
             }
             Err(error) if error.kind == "invalid_params" && has_program(&self.core, terminal) => {
                 // It ended meanwhile.
@@ -826,48 +767,6 @@ impl Agents {
 
     fn give_shell(&mut self, terminal: &str) {
         self.given.remove(terminal);
-        self.empty.remove(terminal);
         give_shell(&self.core, terminal, &self.clean_shell);
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
-    use super::*;
-    use crate::place::there_tests::Machine;
-
-    #[test]
-    fn a_conversation_there_is_empty_only_when_all_can_be_read() {
-        let Some(machine) = Machine::work_there("empty") else {
-            return;
-        };
-        let folder = machine.root.join("h/it's .claude");
-        let has_message = |id: &str| has_message_there(&folder, id);
-        assert_eq!(has_message("one"), None, "there is no such folder");
-        let projects = folder.join("projects");
-        std::fs::create_dir_all(&projects).unwrap();
-        assert_eq!(has_message("one"), Some(false));
-        for (project, id, kind) in [("a", "one", "summary"), ("b", "two", "user")] {
-            std::fs::create_dir(projects.join(project)).unwrap();
-            let file = projects.join(project).join(format!("{id}.jsonl"));
-            std::fs::write(file, format!("{{\"type\":\"{kind}\"}}\n")).unwrap();
-        }
-        assert_eq!(
-            (has_message("one"), has_message("two")),
-            (Some(false), Some(true))
-        );
-
-        let allow = |path: &std::path::Path, mode| {
-            std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
-        };
-        for path in [projects.join("a/one.jsonl"), projects.join("b"), projects] {
-            let before = std::fs::metadata(&path).unwrap().permissions().mode();
-            allow(&path, 0);
-            let seen = has_message("one");
-            allow(&path, before);
-            assert_eq!(seen, None, "{path:?}");
-        }
     }
 }

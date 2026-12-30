@@ -115,7 +115,7 @@ impl HeadlessServer {
             pane_id: Some(public_pane_id),
             position: None,
         };
-        if self.app.acts_for_all(None) {
+        if self.app.rings_for_all(message.agent.as_deref()) {
             self.send_to_client_shells(ServerMessage::SemanticNotification(message))
         } else {
             self.show_without_alert(message)
@@ -166,10 +166,9 @@ impl HeadlessServer {
         if messages.is_empty() {
             return false;
         }
-        let first = self.app.acts_for_all(None);
         let mut told = false;
         for message in messages {
-            told |= if first {
+            told |= if self.app.rings_for_all(message.agent.as_deref()) {
                 self.send_to_client_shells(ServerMessage::SemanticNotification(message))
             } else {
                 self.show_without_alert(message)

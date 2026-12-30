@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use apollo_agents::processes::{Owner, Processes};
 use apollo_agents::resume::{
-    Conversation, CONVERSATION_LABEL, FOLDER_LABEL, PID_LABEL, RESUME_LABEL,
+    Conversation, CONVERSATION_LABEL, FOLDER_LABEL, NEW_LABEL, PID_LABEL, RESUME_LABEL,
 };
 use apollo_agents::Agent;
 use serde_json::json;
@@ -177,7 +177,7 @@ fn told_labels(
     session: &Session,
     (owner, program): (Option<Owner>, Option<u32>),
     labels: &conversation::Labels,
-) -> Option<[(&'static str, String); 3]> {
+) -> Option<[(&'static str, String); 4]> {
     let agent = Agent::from_label(&session.agent)?;
     let conversation = Conversation::new(agent, &session.value)?;
     let answer = core
@@ -193,5 +193,7 @@ fn told_labels(
         (CONVERSATION_LABEL, conversation.to_string()),
         (PID_LABEL, pid.to_string()),
         (FOLDER_LABEL, folder),
+        // Nobody says whether this one has a message.
+        (NEW_LABEL, String::new()),
     ])
 }

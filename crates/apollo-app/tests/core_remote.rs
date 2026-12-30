@@ -1448,10 +1448,12 @@ fn on_the_other_machine(world: &World) -> Window {
 }
 
 /// Looks like Claude Code in the list of processes, and notes how it was started.
-const AGENT: &str = r#"#!/usr/bin/env node
-echo "$*" >>"$HOME/starts"
-while :; do sleep 1; done
-"#;
+fn agent(world: &World) -> String {
+    // By its path: the shell of a pane can have a real Node before it in `PATH`.
+    let node = world.path("there/bin/node");
+    let script = "echo \"$*\" >>\"$HOME/starts\"\nwhile :; do sleep 1; done\n";
+    format!("#!{}\n{script}", node.display())
+}
 
 /// The agent runs there, core there ends as when the power goes, and the window is open here.
 #[test]
@@ -1462,7 +1464,7 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
         return;
     };
     symlink("/bin/bash", world.path("there/bin/node")).unwrap();
-    world.program("there/bin/claude", AGENT);
+    world.program("there/bin/claude", &agent(&world));
     let window = on_the_other_machine(&world);
     let office = |args: &[&str]| world.run(&[&["--machine", "office"], args].concat());
     let starts = || -> Vec<String> {
@@ -1729,7 +1731,7 @@ impl Faraway {
     fn new(name: &str) -> Option<Self> {
         let world = World::new(name)?;
         symlink("/bin/bash", world.path("there/bin/node")).unwrap();
-        world.program("there/bin/claude", AGENT);
+        world.program("there/bin/claude", &agent(&world));
         world.add_machine();
         world.workspace(&["--machine", "office"], "faraway");
         world.select_machine();

@@ -53,6 +53,10 @@
 
 在 shell 中可使用 `apollo machine add <ssh-target>`、`apollo machine edit <machine> --target <ssh-target>`、`apollo machine list` 和 `apollo machine --help`。用 `--remote` 启动的窗口不能添加或更改机器。
 
+### 对一台机器运行命令
+
+`apollo --machine <machine> <command>` 对已保存的机器运行命令，例如 `apollo --machine office agent list`。它可用于 `workspace`、`worktree`、`tab`、`pane`、`agent`（`agent attach` 除外）、`notification`、`api call`、`api subscribe`、`api snapshot`、`status server` 和 `server`。它不能与 `--session` 或 `--remote` 一起使用。
+
 ### 密码和密钥
 
 - Apollo 不保存密码。框中的每个回答都会被遮盖，发送给 `ssh` 后立即清除。
@@ -108,11 +112,22 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 
 ## 自 0.5.8 以来的变化
 
-- 另一台机器上只需要 `apollo-core`。不会在那里查找、启动或安装 Apollo。
+### 在另一台机器上
+
+- 那里只需要 `apollo-core`。不会在那里查找、启动或安装 Apollo。
 - 一台机器的布局保存在那台机器的 core 中。Apollo 0.5.8 在那里保存的布局仍归 Apollo 0.5.8 所有。
 - 机器名称遵循上述 core 的规则。每个会话有一份列表，与 Apollo 应用共用。
-- 那里窗格中的程序没有 `APOLLO_*` 变量；除非你自行安装，否则也没有 `apollo` 命令。
-- 自身不报告状态的智能体，只有在某台电脑的窗口或辅助程序连接到那台机器时才会更新状态。辅助程序没有窗口。它随那台机器的第一个窗口或命令启动，在你电脑上的 core 中运行，并在你停用或移除那台机器时结束。
-- 如果某个窗格的程序在没有窗口也没有辅助程序连接时结束，该窗格会在下一次有窗口或辅助程序连接时关闭。
+- 那里窗格中的程序没有 `APOLLO_*` 变量；除非你自行安装，否则也没有 `apollo` 命令。它们可以使用 `apc`。
+- 自身不报告状态的智能体，只有在某台电脑的窗口或辅助进程连接到那台机器时才会更新状态。辅助进程没有窗口。它随那台机器的第一个窗口或命令启动，在你电脑上的 core 中运行，并在你停用或移除那台机器时结束。
+- 如果某个窗格的程序在没有窗口也没有辅助进程连接时结束，该窗格会在下一次有窗口或辅助进程连接时关闭。没有窗口时，插件的钩子也会运行。
+- 在没有窗口也没有辅助进程连接时启动的智能体，恢复后是 shell。在此期间更换了对话的智能体，会带着之前的对话回来。如果它的钩子已把新对话告诉 core，则带着新对话回来。
 - `apollo --machine <name> server stop` 会结束那里属于 Apollo 的终端。那里的 core 继续运行。
 - `[remote]` 下的 `manage_ssh_config` 不再起作用。由 core 运行 `ssh`，所有连接共用一次登录。
+
+### 在所有机器上
+
+- 关闭窗格会结束其中的程序。用 `nohup` 放到后台的程序会继续运行。
+- core 会自行恢复窗格和智能体，不需要打开窗口。窗格恢复时使用建立它时设置中的 shell。
+- 智能体只会带着启动时的选项回来。如果其中有 Apollo 不认识的选项，窗格会得到 shell。
+- 只有 Claude Code 和 Codex 会带着选项回来。其他智能体只有在启动时没有带选项，或自己报告了命令时才会回来。否则窗格会得到 shell。
+- 设置 `startup_per_agent_delay_ms` 已移除。`resume_agents_on_restore` 的改动从窗口下次读取设置时起生效。

@@ -129,7 +129,7 @@ def install():
         # Releases before 1.0.0, such as the last one for Intel Macs, had a server of their own.
         old = version.startswith('0.')
         roles = ('apollo', 'apollo-server') if old else ('apollo',)
-        members = roles if old else ('LICENSE', 'NOTICE', 'apollo')
+        members = roles if old else ('LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES', 'apollo')
         archive = f'apollo-{version}-{system}-{arch}.zip'
         source = args.from_dir or tmp
         if not args.from_dir:

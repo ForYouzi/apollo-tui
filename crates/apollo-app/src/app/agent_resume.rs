@@ -456,6 +456,8 @@ mod tests {
             app.state.ensure_test_terminals();
             if missing_shell {
                 app.state.default_shell = "__apollo_missing_resume_shell__".into();
+                // Looked for before core starts it. Otherwise core says that it is missing.
+                app.state.shell_mode = crate::config::ShellModeConfig::Login;
             }
             let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
             if !missing_shell {

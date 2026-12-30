@@ -29,7 +29,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   RUST_TOOLCHAIN_VERSION: 1.101.0
   # The apollo-core that the tests run on, until it has a release with everything they need.
-  APOLLO_CORE_COMMIT: 7d216f02f955d191b1283552332dfeb1e6d9ad4e
+  APOLLO_CORE_COMMIT: 813742dbd5f73c2ac8bf02f70fc36a20273e8b0b
   # The oldest glibc the Linux files run with, whatever the build machine has.
   # install.sh names the same version.
   LINUX_GLIBC: "2.28"
@@ -183,6 +183,10 @@ jobs:
         id: docs-gate
         run: sh scripts/check-apollo-docs.sh
 
+      - name: Check the license texts
+        id: notices
+        run: python3 -I scripts/third_party_notices.py --check
+
       - name: Install Zig
         uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
         with:
@@ -293,12 +297,12 @@ jobs:
         id: package
         run: |
           zip="$PWD/apollo-$VERSION-$PLATFORM.zip"
-          cp LICENSE NOTICE "target/$TARGET/release"
+          cp LICENSE NOTICE THIRD-PARTY-NOTICES "target/$TARGET/release"
           cd "target/$TARGET/release"
           if [ "$EXT" = .exe ]; then  # The Windows runner has 7z, not zip.
-            7z a -tzip "$zip" apollo.exe LICENSE NOTICE
+            7z a -tzip "$zip" apollo.exe LICENSE NOTICE THIRD-PARTY-NOTICES
           else
-            zip "$zip" apollo LICENSE NOTICE
+            zip "$zip" apollo LICENSE NOTICE THIRD-PARTY-NOTICES
           fi
 
       # This exact verifier also runs after artifact transport. Never extract
@@ -327,8 +331,8 @@ jobs:
               ext = ".exe" if windows else ""
               with zipfile.ZipFile(path) as archive:
                   program = f"apollo{ext}"
-                  if sorted(m.orig_filename for m in archive.infolist()) != ["LICENSE", "NOTICE", program]:
-                      sys.exit(f"error: {path.name} must contain exactly {program}, LICENSE and NOTICE")
+                  if sorted(m.orig_filename for m in archive.infolist()) != ["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES", program]:
+                      sys.exit(f"error: {path.name} must contain exactly {program}, LICENSE, NOTICE and THIRD-PARTY-NOTICES")
                   for member in archive.infolist():
                       mode = member.external_attr >> 16
                       where = f"{path.name}/{member.filename}"

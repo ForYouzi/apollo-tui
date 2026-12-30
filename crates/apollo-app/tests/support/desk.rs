@@ -77,7 +77,8 @@ impl Desk {
         if !node.exists() {
             symlink("/bin/bash", node).unwrap();
         }
-        let script = format!("#!/usr/bin/env node\n{script}");
+        // By its path: the shell of a pane can have a real Node before it in `PATH`.
+        let script = format!("#!{}\n{script}", self.core.join("node").display());
         std::fs::write(self.core.join("claude"), script).unwrap();
     }
 
@@ -251,12 +252,10 @@ impl Desk {
         while !done() {
             if Instant::now() >= end {
                 let records = self.records();
-                let short = records.iter().map(|record| {
-                    let keys = ["address", "pid", "waiting", "cwd", "argv", "labels"];
-                    let short: Vec<_> = keys.iter().map(|key| record[key].to_string()).collect();
-                    short.join(" ")
-                });
-                panic!("{what}:\n{}", short.collect::<Vec<_>>().join("\n"));
+                let known = records
+                    .iter()
+                    .map(|record| self.about_terminal(record["address"].as_str().unwrap()));
+                panic!("{what}:\n{}", known.collect::<Vec<_>>().join("\n\n"));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
