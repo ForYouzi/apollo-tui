@@ -156,7 +156,12 @@ fn an_agent_that_an_agent_started_is_listed_below_it_and_ends_with_it() {
         return;
     };
     let child = starts(&world, &window, &terminal, "codex");
-    window.wait_for("↳");
+    // Its status can come a moment after its row.
+    wait_until("its row says how it is", || {
+        let rows = list(&window);
+        rows.iter()
+            .any(|row| row.contains('↳') && row.contains("idle"))
+    });
     let rows = list(&window);
     let at = |text: &str| rows.iter().position(|row| row.contains(text));
     let (starter, below) = (at("claude").unwrap(), at("↳").unwrap());

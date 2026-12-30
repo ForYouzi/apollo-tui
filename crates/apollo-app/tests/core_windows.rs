@@ -153,6 +153,65 @@ fn a_command_moves_the_window_used_last_and_no_other() {
     second.wait_for("home-42");
 }
 
+/// A command knows where the window was when it began. A person can go on meanwhile, so only a
+/// command that goes somewhere itself may move the window.
+#[test]
+fn a_command_that_goes_nowhere_asks_nothing_of_the_window() {
+    let Some(world) = World::new("stay") else {
+        return;
+    };
+    let window = Window::open_known(&world);
+    let folder = world.root.to_str().unwrap();
+    // It can't answer, and what it tells about itself gets old.
+    let pid = window.child.process_id().unwrap() as i32;
+    // SAFETY: the window that this test started.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    let asked = world.root.join("asked");
+    let mut events = world
+        .command(
+            world.core.join("apollo-core"),
+            &["events", "--doc", "apollo.layout", "--topic", "tui.ask"],
+        )
+        .stdout(std::fs::File::create(&asked).unwrap())
+        .spawn()
+        .unwrap();
+    let heard = || std::fs::read_to_string(&asked).unwrap();
+    let follows = || heard().matches("\"follow\"").count();
+    // Until core tells this one something.
+    wait_until("somebody listens", || {
+        world.json(&["workspace", "rename", "w1", "here"]);
+        heard().contains("apollo.layout")
+    });
+
+    world.json(&["tab", "create", "--no-focus"]);
+    world.json(&["workspace", "create", "--cwd", folder, "--no-focus"]);
+    world.json(&[
+        "pane",
+        "split",
+        "w1:p1",
+        "--direction",
+        "right",
+        "--no-focus",
+    ]);
+    world.json(&["agent", "list"]);
+    world.json(&["tab", "list"]);
+    // Where the focus falls then, the window finds out itself.
+    world.json(&["pane", "close", "w1:p1"]);
+    let created = world.json(&["tab", "create", "--focus"]);
+    wait_until("the window is asked to go there", || follows() > 0);
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+    assert_eq!(follows(), 1, "{}", heard());
+    let _ = events.kill();
+    let _ = events.wait();
+    let tab = &created["result"]["tab"]["tab_id"];
+    wait_until("the window goes there", || {
+        let tabs = world.json(&["tab", "list"]);
+        let mut tabs = tabs["result"]["tabs"].as_array().unwrap().iter();
+        tabs.any(|one| one["tab_id"] == *tab && one["focused"] == true)
+    });
+}
+
 #[test]
 fn closing_and_ending_a_pane_reaches_every_window() {
     let Some(world) = World::new("close") else {

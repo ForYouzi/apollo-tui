@@ -1,3 +1,15 @@
 # A test that hangs is ended after three minutes and named, instead of using up the time of its job.
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# These say how long a person waits. Other tests beside them would be measured too.
+[[profile.default.overrides]]
+filter = '''
+binary(core_shared_layout) & (
+    test(a_long_line_adds_only_its_own_time)
+    | test(a_change_is_in_the_other_client_within_half_a_second)
+    | test(a_script_hears_what_the_app_changes)
+    | test(a_program_that_was_started_for_a_workspace_gets_its_pane_at_once)
+)
+'''
+threads-required = "num-test-threads"

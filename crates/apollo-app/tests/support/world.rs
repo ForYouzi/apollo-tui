@@ -314,6 +314,9 @@ pub struct Window {
 impl Drop for Window {
     /// It ends before its input closes: that sends ctrl+d, which would end the shell in front.
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("A window at that moment:\n{}", self.screen());
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

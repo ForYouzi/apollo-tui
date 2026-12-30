@@ -84,6 +84,7 @@ fn an_agent_gets_a_name_stops_its_work_leaves_and_comes_back_from_the_palette() 
     choose(&window, "rename agent", "Rename agent");
     window.wait_for("Empty name clears the label");
     window.types("\x03night shift\r");
+    window.wait_without("Empty name clears the label");
     wait_until("the agent has its name", || {
         agents(&world, "agents")[0]["name"] == "night shift"
     });
