@@ -1194,6 +1194,10 @@ impl App {
             for (terminal, pane_id, record) in known {
                 self.follow_fresh(&terminal);
                 self.give_terminal(&terminal, pane_id, record);
+                let runtime = self.terminal_runtimes.get(&terminal);
+                if let Some(terminal) = runtime.and_then(|runtime| runtime.shared_terminal()) {
+                    terminal.leave_size_to_others(true);
+                }
             }
             return;
         }
