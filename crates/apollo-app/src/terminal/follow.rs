@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use super::{
-    AgentMetadataReport, AgentNameOwner, HookAuthority, RecentAgentProcessExit, StaleFullLifecycleHookSession, SuppressedFullLifecycleHookReport,
+    AgentMetadataReport, AgentNameOwner, HookAuthority, ManagedAgent, ManagedAgentPhase,
+    RecentAgentProcessExit, StaleFullLifecycleHookSession, SuppressedFullLifecycleHookReport,
     TerminalState, TerminalStateMutation,
 };
 use crate::agent_resume::{AgentSessionRef, PersistedAgentSession, ReportedAgentResume};
@@ -35,6 +36,23 @@ pub(crate) struct HookMemory {
 impl HookMemory {
     pub(crate) fn take_order(&mut self, other: &Self) {
         self.order.clone_from(&other.order);
+    }
+}
+
+/// An agent that Apollo started, until its first prompt is there and after.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Launch {
+    kind: String,
+    phase: ManagedAgentPhase,
+    /// The conversation that its command names. It isn't open before the agent says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<Session>,
+}
+
+impl Launch {
+    /// Whether it is not known yet how the start ends.
+    pub(crate) fn is_pending(&self) -> bool {
+        self.phase != ManagedAgentPhase::Active
     }
 }
 
@@ -107,6 +125,14 @@ fn session_ref(session: &Session) -> AgentSessionRef {
     AgentSessionRef {
         kind: session.kind,
         value: session.value.clone(),
+    }
+}
+
+fn persisted(session: &Session) -> PersistedAgentSession {
+    PersistedAgentSession {
+        source: session.source.clone(),
+        agent: session.agent.clone(),
+        session_ref: session_ref(session),
     }
 }
 
@@ -279,17 +305,25 @@ impl TerminalState {
                     .as_ref()
                     .is_none_or(|hook| hook.session_ref.is_none())
             })
-            .map(|session| PersistedAgentSession {
-                source: session.source.clone(),
-                agent: session.agent.clone(),
-                session_ref: session_ref(session),
-            });
+            .map(persisted);
+        let launch = doc.launch.as_ref().and_then(|launch| {
+            let kind = parse_agent_label(&launch.kind)?;
+            Some((launch, ManagedAgent { kind, phase: launch.phase }))
+        });
+        self.managed_agent = launch.map(|(_, managed)| managed);
+        self.managed_agent_launch_session = launch
+            .and_then(|(launch, _)| launch.session.as_ref())
+            .map(persisted);
         self.codex_prompt_ready = doc.ready && self.detected_agent.is_some();
         self.agent_incarnation = doc.incarnation;
-        self.live_name_owner = session.map(|session| AgentNameOwner {
-            agent_label: session.agent.clone(),
-            session_ref: Some(session_ref(session)),
-        });
+        self.live_name_owner = session
+            .filter(|session| {
+                self.managed_agent_launch_session.as_ref() != Some(&persisted(session))
+            })
+            .map(|session| AgentNameOwner {
+                agent_label: session.agent.clone(),
+                session_ref: Some(session_ref(session)),
+            });
         if self.native_session_name != doc.name {
             self.revision = self.revision.wrapping_add(1);
         }
@@ -373,6 +407,21 @@ impl TerminalState {
         };
         exit(self, agent, AgentState::Idle, true);
         exit(self, None, AgentState::Unknown, false);
+        self.managed_agent = None;
+        self.managed_agent_launch_session = None;
+    }
+
+    /// Looks how far the start of an agent is. True when it failed, or a person has to answer
+    /// first: then the agent loses the name it got for the start.
+    pub(crate) fn settle_launch(&mut self) -> bool {
+        self.reconcile_managed_agent_at(Instant::now(), false);
+        if self
+            .managed_agent
+            .is_some_and(|managed| managed.phase == ManagedAgentPhase::Blocked)
+        {
+            self.clear_agent_name();
+        }
+        self.managed_agent.is_none()
     }
 
     pub(crate) fn prompt_ready(&mut self, ready: bool) {
@@ -436,6 +485,16 @@ impl TerminalState {
                 agent,
             },
         );
+        next.launch = self.managed_agent.map(|managed| Launch {
+            kind: agent_label(managed.kind).to_owned(),
+            phase: managed.phase,
+            session: self.managed_agent_launch_session.as_ref().map(|session| Session {
+                kind: session.session_ref.kind,
+                value: session.session_ref.value.clone(),
+                source: session.source.clone(),
+                agent: session.agent.clone(),
+            }),
+        });
         next.name.clone_from(&self.native_session_name);
         next.name_seq = self.native_session_name_seq;
         next.hook = self.hook_authority.as_ref().map(|hook| Hook {

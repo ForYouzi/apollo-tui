@@ -37,6 +37,8 @@ use crate::terminal::TerminalId;
 
 /// The settings file changed.
 pub(crate) const CONFIG_TOPIC: &str = "tui.config";
+/// A message that somebody wants on every screen.
+pub(crate) const NOTIFY_TOPIC: &str = "tui.notify";
 /// The rules that find agents on a screen changed.
 pub(crate) const MANIFESTS_TOPIC: &str = "tui.manifests";
 
@@ -140,11 +142,11 @@ struct News {
 }
 
 /// Core's news come as lines of JSON. Several can come at once, and one in several pieces.
-#[derive(Default)]
-struct Lines(Vec<u8>);
+#[derive(Default, Clone)]
+pub(super) struct Lines(Vec<u8>);
 
 impl Lines {
-    fn feed(&mut self, bytes: &[u8]) -> Vec<Value> {
+    pub(super) fn feed(&mut self, bytes: &[u8]) -> Vec<Value> {
         self.0.extend_from_slice(bytes);
         let Some(end) = self.0.iter().rposition(|byte| *byte == b'\n') else {
             return Vec::new();
@@ -277,10 +279,7 @@ impl App {
         core: &Arc<Core>,
         resumes_agents: bool,
     ) -> std::io::Result<()> {
-        let status = self.check_documents(core)?;
-        if let Some(id) = status["core"]["id"].as_str() {
-            self.agent_server_id = id.to_owned();
-        }
+        self.check_documents(core)?;
         let me = format!("{}-{:x}", std::process::id(), SystemClock.random());
         let store: Arc<dyn Store> = Arc::new(Documents::new(core.clone()));
         let shared = Shared::new(store.clone(), Arc::new(SystemClock), me.clone());
@@ -323,6 +322,7 @@ impl App {
                 ],
                 "topics": [
                     EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
+                    NOTIFY_TOPIC,
                 ],
             }),
             |_, _| Box::new(news),
@@ -331,12 +331,17 @@ impl App {
             events: self.event_tx.clone(),
             lines: Lines::default(),
         });
-        let (terminals, _) = core.open("events.subscribe", json!({}), |_, _| Box::new(news))?;
+        let (terminals, _) = core.open(
+            "events.subscribe",
+            json!({"effects": crate::engine::has_window()}),
+            |_, _| Box::new(news),
+        )?;
         self.load_agents(&terminals["terminals"]);
         self.follow_layout().map_err(other)?;
         self.all_heard();
         self.repair_layout().map_err(other)?;
-        self.follow_terminals(core)?;
+        self.follow_folders();
+        self.follow_conversations(core)?;
         self.find_place();
         self.start_plugins();
         self.request_git_identity_refresh(std::time::Instant::now());
@@ -344,8 +349,11 @@ impl App {
     }
 
     /// Says it when core could not keep the saved layout.
-    fn check_documents(&mut self, core: &Core) -> std::io::Result<Value> {
+    fn check_documents(&mut self, core: &Core) -> std::io::Result<()> {
         let status = core.call("server.status", json!({}))?;
+        if let Some(id) = status["core"]["id"].as_str() {
+            self.agent_server_id = id.to_owned();
+        }
         let why = status["documents_why"].as_str().unwrap_or_default();
         let told = match status["documents"].as_str() {
             Some("unreadable") => {
@@ -357,11 +365,11 @@ impl App {
                 "the saved layout was damaged; the one before the last change is back: {why}"
             ),
             Some("lost") => format!("the saved layout was damaged and is lost: {why}"),
-            _ => return Ok(status),
+            _ => return Ok(()),
         };
         self.state.config_diagnostic =
             super::with_recovery_diagnostic(self.state.config_diagnostic.take(), Some(&told));
-        Ok(status)
+        Ok(())
     }
 
     pub(super) fn core(&self) -> Option<Arc<Core>> {
@@ -385,10 +393,6 @@ impl App {
             on.only_here = before;
         }
         result
-    }
-
-    pub(super) fn documents(&self) -> Option<Documents> {
-        self.core().map(Documents::new)
     }
 
     pub(super) fn tells_only_here(&self) -> bool {
@@ -629,6 +633,10 @@ impl App {
         if self.on_core.is_none() || !changes_layout(&request.method) {
             return answer(self, request);
         }
+        let request = match self.bind_target(request) {
+            Ok(request) => request,
+            Err(answer) => return answer,
+        };
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
         self.change_layout(|app| answer(app, request.clone()))
@@ -683,14 +691,6 @@ impl App {
                 self.terminal_recovered(&terminal, outcome);
                 Ok(())
             }
-            CoreNews::Restarted(terminal) => {
-                self.terminal_restarted(&terminal);
-                Ok(())
-            }
-            CoreNews::Folder(terminal, cwd) => {
-                self.terminal_moved(&terminal, cwd);
-                return;
-            }
         };
         if let Err(error) = result {
             tracing::warn!(%error, "could not follow the shared layout");
@@ -700,11 +700,11 @@ impl App {
     }
 
     /// Tells all other processes that something which has no document changed.
-    pub(crate) fn tell_others(&self, topic: &str) {
+    pub(crate) fn tell_others(&self, topic: &str, about: Value) {
         let Some(on) = &self.on_core else {
             return;
         };
-        let message = json!({"topic": topic, "data": {"from": on.me}});
+        let message = json!({"topic": topic, "data": {"from": on.me, "about": about}});
         // A command ends right after its answer, so this has to be out before.
         if let Err(error) = on.core.call("events.emit", message) {
             tracing::warn!(%error, topic, "could not tell the other windows");

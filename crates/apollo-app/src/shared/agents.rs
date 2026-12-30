@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::layout::Extra;
 use super::names::part;
 use crate::agent_resume::AgentSessionRefKind;
-use crate::terminal::HookMemory;
+use crate::terminal::{HookMemory, Launch};
 
 pub(crate) const PREFIX: &str = "tui.agent.";
 
@@ -86,6 +86,8 @@ pub(crate) struct Agent {
     pub resume: Option<Resume>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<Ended>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<Launch>,
     /// Its first prompt is on the screen, though its state is not clear yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ready: bool,

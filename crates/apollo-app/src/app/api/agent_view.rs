@@ -116,6 +116,8 @@ impl App {
 
     fn show_agent_view(&mut self, view: Option<AgentViewSetParams>) {
         self.state.agent_view_override = view;
+        self.render_dirty.request_generic();
+        self.render_notify.notify_one();
     }
 }
 

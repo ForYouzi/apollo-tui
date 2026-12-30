@@ -11,15 +11,12 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-#[path = "support/core_world.rs"]
-mod core_world;
-#[path = "support/own_folders.rs"]
-mod own_folders;
+#[path = "support/desk.rs"]
+mod desk;
+use desk::Desk;
 
-use core_world::World;
-
-/// The folder of the old server's files for a session; the tests run in the session `acy`.
-fn old_folder(world: &World, session: &str) -> PathBuf {
+/// The folder of the old server's files for a session; a test runs in the one of its world.
+fn old_folder(world: &Desk, session: &str) -> PathBuf {
     let config = if cfg!(debug_assertions) {
         "c/apollo-dev"
     } else {
@@ -30,7 +27,7 @@ fn old_folder(world: &World, session: &str) -> PathBuf {
 
 /// Saves what the old server wrote: a workspace with a split and an agent, one whose folder is
 /// gone, and an agent in the background.
-fn save(world: &World, session: &str) {
+fn save(world: &Desk, session: &str) {
     let claude =
         |id: &str| json!({"source": "apollo:claude", "agent": "claude", "kind": "id", "value": id});
     let (one, two) = (world.folder("one"), world.folder("two"));
@@ -76,15 +73,15 @@ fn files(folder: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
     files
 }
 
-fn import(world: &World, args: &[&str]) -> String {
+fn import(world: &Desk, args: &[&str]) -> String {
     let output = world.run(args);
     assert!(output.status.success(), "{args:?}: {output:?}");
     String::from_utf8(output.stdout).unwrap()
 }
 
 /// Answers as an old server does, as long as the test runs.
-fn old_server(world: &World) {
-    let socket = old_folder(world, "acy").join("apollo.sock");
+fn old_server(world: &Desk) {
+    let socket = old_folder(world, &world.session).join("apollo.sock");
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(socket).unwrap();
     std::thread::spawn(move || {
@@ -111,11 +108,11 @@ fn old_server(world: &World) {
 
 #[test]
 fn a_saved_session_is_made_again_once() {
-    let Some(world) = World::new("import") else {
+    let Some(world) = Desk::new("import") else {
         return;
     };
-    save(&world, "acy");
-    let before = files(&old_folder(&world, "acy"));
+    save(&world, &world.session);
+    let before = files(&old_folder(&world, &world.session));
 
     let told = import(&world, &["import", "--check"]);
     assert!(
@@ -153,12 +150,15 @@ fn a_saved_session_is_made_again_once() {
     // Again: nothing is doubled, also when the import before was cut short.
     let again = import(&world, &["import"]);
     assert!(
-        again.contains("Everything of session acy is here already."),
+        again.contains(&format!(
+            "Everything of session {} is here already.",
+            world.session
+        )),
         "{again}"
     );
     world.put("tui.import", Value::Null);
     let left = json!({"argv": ["/bin/sh"], "keep": true, "recovery": "manual", "no_parent": true,
-        "labels": {"tui.import": "acy/w2"}});
+        "labels": {"tui.import": format!("{}/w2", world.session)}});
     let left = world.call("terminal.run", left)["address"].clone();
     import(&world, &["import"]);
     assert_eq!(world.layout(), layout);
@@ -178,15 +178,15 @@ fn a_saved_session_is_made_again_once() {
     let started =
         |session: &str, folder: &str| format!("--resume {session} in {}", world.folder(folder));
     assert_eq!(starts, [started("back", "one"), started("front", "two")]);
-    window.shows("agent --resume front");
+    window.wait_for("agent --resume front");
     world.json(&["workspace", "focus", "w5"]);
-    window.shows("Saved directory is unavailable");
-    assert_eq!(files(&old_folder(&world, "acy")), before);
+    window.wait_for("Saved directory is unavailable");
+    assert_eq!(files(&old_folder(&world, &world.session)), before);
 }
 
 #[test]
 fn a_named_session_can_get_another_name() {
-    let Some(world) = World::new("named") else {
+    let Some(world) = Desk::new("named") else {
         return;
     };
     save(&world, "Old_Work");
@@ -195,6 +195,10 @@ fn a_named_session_can_get_another_name() {
     let told = String::from_utf8(output.stderr).unwrap();
     let command = "apollo --session <new-name> import --from Old_Work";
     assert!(told.contains(command), "{told}");
+    let (code, told) = world.fails(&["--session", "Old_Work", "import"]);
+    assert_eq!(code, 2);
+    assert!(told.contains(command), "{told}");
+    assert!(told.contains("1 to 32 of a-z 0-9 - _ ."), "{told}");
     let told = import(&world, &["import", "--from", "Old_Work"]);
     assert!(told.contains("Import of session Old_Work"), "{told}");
     assert_eq!(world.records().len(), 4);
@@ -202,10 +206,10 @@ fn a_named_session_can_get_another_name() {
 
 #[test]
 fn agents_of_a_running_server_are_not_started_a_second_time() {
-    let Some(world) = World::new("runs") else {
+    let Some(world) = Desk::new("runs") else {
         return;
     };
-    save(&world, "acy");
+    save(&world, &world.session);
     old_server(&world);
     let told = import(&world, &["import"]);
     assert!(
@@ -216,32 +220,32 @@ fn agents_of_a_running_server_are_not_started_a_second_time() {
     let waiting = |record: &&Value| record["waiting"] == true;
     assert_eq!(world.records().iter().filter(waiting).count(), 1);
     let window = world.window();
-    window.shows("code");
+    window.wait_for("code");
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(world.starts(), Vec::<String>::new());
 }
 
 #[test]
 fn a_window_says_once_what_runs_in_the_old_server() {
-    let Some(world) = World::new("notice") else {
+    let Some(world) = Desk::new("notice") else {
         return;
     };
     old_server(&world);
-    let mut window = world.window();
-    window.shows("Press Enter to open Apollo.");
+    let window = world.window();
+    window.wait_for("Press Enter to open Apollo.");
     let screen = window.screen();
     for line in [
         "The old Apollo server 0.5.8 still runs, with 2 workspaces and 1 agent:",
         "  shop: 2 panes, claude (builder)",
         "  there: 1 pane",
-        "  apollo --session acy import",
+        &format!("  apollo --session {} import", world.session),
     ] {
         assert!(screen.contains(line), "{line}:\n{screen}");
     }
-    window.typed("\r");
-    window.shows_no("Press Enter");
-    window.shows("#1");
+    window.types("\r");
+    window.wait_without("Press Enter");
+    window.wait_for("#1");
     let second = world.window();
-    second.shows("#1");
+    second.wait_for("#1");
     assert!(!second.screen().contains("Press Enter"));
 }

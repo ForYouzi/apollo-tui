@@ -108,6 +108,9 @@ impl App {
     }
 
     pub(crate) fn reconcile_due_managed_agents(&mut self, now: Instant) -> bool {
+        if self.on_core.is_some() {
+            return self.settle_due_launches();
+        }
         if self
             .state
             .next_managed_agent_deadline()

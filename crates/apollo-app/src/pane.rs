@@ -3636,7 +3636,10 @@ impl PaneRuntime {
                 content_seq.fetch_add(1, Ordering::Release);
                 drop(_content_write_guard);
                 compression_wake.wake();
-                publish_terminal_bells(pane_id, result.terminal_bells, &events);
+                // Core tells about bells and the clipboard once, and not again after a paint.
+                if !shown_by_core {
+                    publish_terminal_bells(pane_id, result.terminal_bells, &events);
+                }
                 if agent_detection == AgentDetection::Enabled {
                     if !shown_by_core {
                         terminal.queue_program_status_reports(result.program_status_reports);
@@ -3662,7 +3665,7 @@ impl PaneRuntime {
                 if let Some(cwd) = result.reported_cwd.clone() {
                     publish_reported_cwd(pane_id, cwd, &reported_cwd, &events);
                 }
-                for content in result.clipboard_writes {
+                for content in result.clipboard_writes.into_iter().filter(|_| !shown_by_core) {
                     if let Err(err) = events.try_send(AppEvent::ClipboardWrite { content }) {
                         warn!(
                             pane = pane_id.raw(),

@@ -8,6 +8,9 @@ use crate::app::{App, Mode};
 
 use super::responses::{encode_error, encode_success};
 
+/// How long closing a tab looks for agents in it. Terminals that core can't list by then go on.
+const LOOK_FOR_AGENTS: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl App {
     pub(super) fn handle_tab_list(&mut self, id: String, params: TabListParams) -> String {
         let tabs = if let Some(workspace_id) = params.workspace_id {
@@ -373,6 +376,7 @@ impl App {
                     .collect()
             };
 
+        let until = std::time::Instant::now() + LOOK_FOR_AGENTS;
         let detached_at_unix_ms = crate::app::agents::current_unix_ms();
         let mut newly_detached = Vec::new();
         for (target_ws_idx, origin_tab_label, pane_id) in candidate_panes {
@@ -385,12 +389,8 @@ impl App {
                 continue;
             };
             let terminal_id = pane_state.attached_terminal_id.clone();
-            let should_detach = params.all_panes
-                || self
-                    .state
-                    .terminals
-                    .get(&terminal_id)
-                    .is_some_and(crate::terminal::TerminalState::is_agent_terminal);
+            let seen = pane_state.seen;
+            let should_detach = params.all_panes || self.has_to_go_on(&terminal_id, until);
             if should_detach {
                 let origin_public_pane_id = self.public_pane_id(target_ws_idx, pane_id);
                 let origin_workspace_id = self.public_workspace_id(target_ws_idx);
@@ -413,7 +413,7 @@ impl App {
                     origin_public_pane_id_aliases,
                     origin_workspace_id: Some(origin_workspace_id),
                     origin_tab_label,
-                    seen: pane_state.seen,
+                    seen,
                     detached_at_unix_ms,
                 };
                 newly_detached.push(detached);

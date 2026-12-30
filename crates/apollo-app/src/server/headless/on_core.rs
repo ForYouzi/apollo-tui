@@ -20,8 +20,12 @@ impl HeadlessServer {
                     exit_reason: crate::platform::ChildExitReason::Exited,
                 })
             }),
-            CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) | CoreNews::Folder(..) => {
+            CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) => {
                 self.app.handle_core_news(news);
+                false
+            }
+            CoreNews::Terminal(terminal, kind, effect) if kind == "effect" => {
+                self.act_on_effect(&terminal, &effect);
                 false
             }
             CoreNews::Document(_)
@@ -36,8 +40,7 @@ impl HeadlessServer {
             | CoreNews::Missed
             | CoreNews::Reconnected
             | CoreNews::Lost(_)
-            | CoreNews::Recovered(..)
-            | CoreNews::Restarted(_) => {
+            | CoreNews::Recovered(..) => {
                 let focus_before = self.shell_focus_targets();
                 let focused_tabs_before = self.focused_shell_tabs();
                 self.app.handle_core_news(news);
