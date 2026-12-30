@@ -280,6 +280,11 @@ impl App {
         ));
         env.push(("APOLLO_PLUGIN_CONTEXT_JSON".to_string(), context_json));
         env.extend(super::env::program_env());
+        env.extend(only_in_path(
+            crate::place::place().facts().is_windows(),
+            cwd,
+            std::path::Path::new(&plugin.plugin_root),
+        ));
         if let Some(there) = crate::plugin_there::there() {
             let stand_in = there
                 .stand_in()
@@ -364,6 +369,27 @@ impl App {
         let pane_id = self.state.workspaces.get(ws_idx)?.focused_pane_id()?;
         self.public_pane_id(ws_idx, pane_id)
     }
+}
+
+/// The folder of a plugin has its own programs. Another one can be a project of somebody else.
+fn only_in_path(
+    windows: bool,
+    cwd: &std::path::Path,
+    plugin_root: &std::path::Path,
+) -> Option<(String, String)> {
+    let (name, value) = crate::platform::ONLY_IN_PATH;
+    (windows && cwd != plugin_root).then(|| (name.to_owned(), value.to_owned()))
+}
+
+#[cfg(test)]
+#[test]
+fn a_plugin_pane_takes_no_program_of_a_project() {
+    let (plugin, project) = (std::path::Path::new("plugin"), std::path::Path::new("project"));
+    let name = |windows, cwd| only_in_path(windows, cwd, plugin).map(|(name, _)| name);
+    let set = Some("NoDefaultCurrentDirectoryInExePath".to_owned());
+    assert_eq!(name(true, project), set);
+    assert_eq!(name(true, plugin), None);
+    assert_eq!(name(false, project), None);
 }
 
 fn plugin_pane_protected_env_key(key: &str) -> bool {

@@ -327,9 +327,10 @@ impl App {
     /// Starts it there and leaves it alone, as here.
     fn spawn_custom_command_there(&self, core: &Arc<Core>, command: &str) -> io::Result<()> {
         let (env, cwd) = self.custom_command_env();
-        let env: std::collections::BTreeMap<_, _> = env.into_iter().collect();
         let mut params = params_there(command, place().facts());
-        params["env"] = json!(env);
+        for (name, value) in env {
+            params["env"][name] = json!(value);
+        }
         if let Some(cwd) = cwd {
             params["cwd"] = json!(cwd);
         }
@@ -605,7 +606,8 @@ pub(super) fn needs_open_window() -> io::Result<()> {
 /// What core runs on another machine for a command that nobody waits for.
 fn params_there(command: &str, facts: &Facts) -> serde_json::Value {
     if facts.is_windows() {
-        return json!({"line": command, "timeout": MOST_THERE});
+        let (name, value) = crate::platform::ONLY_IN_PATH;
+        return json!({"line": command, "timeout": MOST_THERE, "env": {name: value}});
     }
     let start = r#"/bin/sh -lc "$1" </dev/null >/dev/null 2>&1 &"#;
     json!({"argv": ["/bin/sh", "-c", start, "sh", command], "keep_background": true})
@@ -719,7 +721,9 @@ mod tests {
         };
         let command = "start \"\" notepad.exe";
         let windows = params_there(command, &on("windows"));
-        assert_eq!(windows, json!({"line": command, "timeout": 3600}));
+        let env = json!({"NoDefaultCurrentDirectoryInExePath": "1"});
+        let wanted = json!({"line": command, "timeout": 3600, "env": env});
+        assert_eq!(windows, wanted);
         let unix = params_there("say 'a b'", &on("linux"));
         assert_eq!(unix["argv"][0], "/bin/sh");
         assert_eq!(unix["argv"][4], "say 'a b'", "a word of its own");
