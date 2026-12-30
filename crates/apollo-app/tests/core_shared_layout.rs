@@ -224,7 +224,7 @@ fn shows_after(window: &Window, begun: Instant, text: &str) -> Duration {
 fn leave_control_mode(window: &Window) {
     window.types("\x1b");
     world::wait_until("the end of the control mode", || {
-        !window.shows("Control Mode")
+        !window.screen().contains("Control Mode")
     });
 }
 
