@@ -31,6 +31,10 @@ fn agent_explain_missing_file_reports_json_error() {
 
 /// A copy of `sleep`: macOS shows nobody the environment of its own programs.
 fn own_sleep(folder: &Path) -> String {
+    // On newer Linux it is one program under many names, which doesn't know this one.
+    if cfg!(target_os = "linux") {
+        return "/bin/sleep".into();
+    }
     let copy = folder.join("sleeper");
     fs::copy("/bin/sleep", &copy).unwrap();
     copy.display().to_string()

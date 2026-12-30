@@ -404,7 +404,8 @@ fn append(log: &Path, line: &str) -> io::Result<()> {
 
 fn open(log: &Path) -> io::Result<std::fs::File> {
     let mut options = OpenOptions::new();
-    options.create(true).append(true);
+    // Windows locks no file that is open only for more text at its end.
+    options.create(true).append(true).read(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(log).or_else(|error| {

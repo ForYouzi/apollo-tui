@@ -74,7 +74,7 @@ fn a_hook_is_written_updated_and_removed() {
 
     let program = home.write("bin/claude", "");
     make_executable(&program).unwrap();
-    assert_eq!(claude(NotInstalled), (cfg!(unix), cfg!(unix)));
+    assert_eq!(claude(NotInstalled), (true, true));
 
     let settings = home.write(".claude/settings.json", "{\"theme\": \"dark\"}\n");
     let told = install_target(IntegrationTarget::Claude).unwrap();

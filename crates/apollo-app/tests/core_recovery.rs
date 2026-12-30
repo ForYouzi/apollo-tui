@@ -22,6 +22,14 @@ fn signal_kill(pid: &Value) {
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
 }
 
+/// How a new pane starts its shell: only on a Mac as after a login.
+fn new_shell() -> Value {
+    match cfg!(target_os = "macos") {
+        true => json!(["/bin/sh", "-l"]),
+        false => json!(["/bin/sh"]),
+    }
+}
+
 #[test]
 fn layout_names_and_folders_stay_after_a_crash_and_a_stop() {
     for clean in [false, true] {
@@ -303,7 +311,7 @@ fn a_pane_that_gave_its_conversation_up_gets_a_shell_whatever_core_still_knows()
         [format!("--resume same in {}", folder.display())]
     );
     let shell = world.record(&loser)["argv"].clone();
-    assert_eq!(shell, json!(["/bin/sh", "-l"]));
+    assert_eq!(shell, new_shell());
 }
 
 #[test]
@@ -358,7 +366,7 @@ fn an_agent_comes_back_with_the_options_it_was_started_with() {
         [format!("{again} in {}", folder.display())]
     );
     let shell = world.record(&world.terminal(&unknown))["argv"].clone();
-    assert_eq!(shell, json!(["/bin/sh", "-l"]));
+    assert_eq!(shell, new_shell());
 }
 
 #[test]
