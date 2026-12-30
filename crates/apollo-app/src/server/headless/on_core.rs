@@ -72,18 +72,11 @@ impl HeadlessServer {
             return false;
         };
         self.app.recover_for_command(&message.request.method);
-        // Where the focus falls when something ends is not told.
-        let name = message.request.method.operation().name;
-        let ends = name.ends_with("close") || name == "worktree.remove";
+        let ends = message.request.method.operation().name.ends_with("close");
         let (proxy, answer) = std::sync::mpsc::channel();
         let respond_to = std::mem::replace(&mut message.respond_to, proxy);
         let changed = self.answer_public_request(message);
-        if ends {
-            self.app.accept_current_focus_without_events();
-        } else {
-            self.app.tell_focus_of_command();
-        }
-        self.answer_when_shown(answer, respond_to);
+        self.answer_when_shown(answer, respond_to, ends);
         changed
     }
 
@@ -103,12 +96,12 @@ impl HeadlessServer {
         };
         let (proxy, answer) = std::sync::mpsc::channel();
         let respond_to = std::mem::replace(respond_to, proxy);
+        let ends = matches!(event, Some(AppEvent::WorktreeRemoveFinished(_)));
         self.app.find_place();
         let changed = self
             .app
             .handle_internal_event_with_render_impact(event.take()?);
-        self.app.tell_focus_of_command();
-        self.answer_when_shown(answer, respond_to);
+        self.answer_when_shown(answer, respond_to, ends);
         Some(changed)
     }
 
@@ -117,7 +110,14 @@ impl HeadlessServer {
         &mut self,
         answer: std::sync::mpsc::Receiver<String>,
         respond_to: std::sync::mpsc::Sender<String>,
+        ends: bool,
     ) {
+        // Where the focus falls when something ends is not told.
+        if ends {
+            self.app.accept_current_focus_without_events();
+        } else {
+            self.app.tell_focus_of_command();
+        }
         self.app.sync_core();
         let (there, followed) = std::sync::mpsc::channel();
         let follows = self.app.follow_in_window(there);
