@@ -538,20 +538,27 @@ fn measure(world: &World, rounds: usize, line: Duration) {
         // From this program.
         let from = "apollo";
         front(&mut app);
-        let at = tui.command("-");
+        let lines = lines_between(&tui.window.screen());
+        let at = tui.command("|");
         let took = app.draws(at, "the split", |shows| panes(shows) == 3);
         times.note(from, "split", took);
         app.agrees(world);
+        // The next key is for what is on the screen when it is typed.
+        wait_until("the split here", || {
+            lines_between(&tui.window.screen()) > lines + 20
+        });
         let at = tui.command("x");
         let took = app.draws(at, "no split", |shows| panes(shows) == 2);
         times.note(from, "close a pane", took);
 
         front(&mut app);
         let count = tabs(&app.shows).len();
+        let before = bar(&tui.window.screen());
         let at = tui.command("c");
         let took = app.draws(at, "the tab", |shows| tabs(shows).len() == count + 1);
         times.note(from, "new tab", took);
         app.agrees(world);
+        wait_until("the tab here", || bar(&tui.window.screen()) != before);
         let at = tui.command("&");
         let took = app.draws(at, "no tab", |shows| tabs(shows).len() == count);
         times.note(from, "close a tab", took);
@@ -626,10 +633,13 @@ fn measure(world: &World, rounds: usize, line: Duration) {
         let took = tui.draws(at, "a tab in the bar", |screen| bar(screen) != before);
         times.note(from, "new tab", took);
         app.agrees(world);
-        // The app asks before it ends a program.
         let new = tabs(&app.shows).last().unwrap()["id"].clone();
+        let name = format!("fresh{round}");
+        app.run("tab.rename", json!({"id": new, "name": name}));
+        tui.window.wait_for(&name);
+        // The app asks before it ends a program.
         let at = app.run("tab.close", json!({"id": new, "confirmed": true}));
-        let took = tui.draws(at, "no tab in the bar", |screen| bar(screen) == before);
+        let took = tui.draws(at, "no tab in the bar", |screen| !has(&name)(screen));
         times.note(from, "close a tab", took);
 
         app.agrees(world);
