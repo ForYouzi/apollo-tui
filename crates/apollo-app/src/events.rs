@@ -97,6 +97,8 @@ pub(crate) enum CoreNews {
     Document(String),
     /// The document about a window: its name, and what core has under it.
     Window(String, Box<serde_json::Value>),
+    /// The lease of who looks at the agents, as core has it now.
+    Lease(Box<serde_json::Value>),
     /// A terminal changed: its address, what happened, and core's data about it.
     Terminal(String, String, Box<serde_json::Value>),
     /// The processes of a terminal, or none when core couldn't tell.
