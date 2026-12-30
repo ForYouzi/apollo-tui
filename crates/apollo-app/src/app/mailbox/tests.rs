@@ -1019,9 +1019,16 @@ fn a_member_is_out_when_it_is_revoked_when_its_day_is_over_and_when_its_team_end
 fn a_member_has_512_receipts_at_most_until_their_sender_or_their_day_is_over() {
     let f = Fixture::new(3);
     let live = f.send(0, 1, "waits");
-    for index in 1..512 {
-        let receipt = f.send(0, 1, &format!("receipt-{index}"));
-        f.ack(1, &receipt.message_id);
+    let acked = f.send(0, 1, "receipt-1");
+    f.ack(1, &acked.message_id);
+    let name = mail_document(&document(TEAM), &f.members[1].member_id);
+    if let Some((mail, _)) = f.fake.docs.lock().unwrap().get_mut(&name) {
+        let receipts = mail["receipts"].as_array_mut().unwrap();
+        for index in 2..512 {
+            let mut receipt = receipts[1].clone();
+            receipt["key"] = json!(format!("receipt-{index}"));
+            receipts.push(receipt);
+        }
     }
     for sender in [0, 2] {
         assert_error(
