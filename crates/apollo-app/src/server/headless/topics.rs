@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::api::schema::{EmptyParams, Method, Request};
-use crate::app::on_core::{CONFIG_TOPIC, MANIFESTS_TOPIC};
+use crate::app::on_core::{CONFIG_TOPIC, MANIFESTS_TOPIC, NOTIFY_TOPIC};
 use crate::core::sessions::STOP_TOPIC;
 
 /// The id of a request that came as a topic, so that it isn't told again.
@@ -39,7 +39,14 @@ impl HeadlessServer {
                 .request(ShutdownReason::ApiStop { caller: None });
             return false;
         }
-        let Some(request) = request(topic).filter(|_| !self.app.is_from_me(data)) else {
+        if self.app.is_from_me(data) {
+            return false;
+        }
+        if topic == NOTIFY_TOPIC {
+            return serde_json::from_value(data["about"].clone())
+                .is_ok_and(|message| self.show_without_alert(message));
+        }
+        let Some(request) = request(topic) else {
             return false;
         };
         self.answer_public_request(api::ApiRequestMessage {

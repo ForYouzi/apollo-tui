@@ -68,12 +68,12 @@ impl World {
             ("XDG_CONFIG_HOME", path("c")),
             ("XDG_STATE_HOME", path("s")),
             ("XDG_RUNTIME_DIR", path("r")),
-            ("PATH", format!("{}:/usr/bin:/bin", self.core.display())),
+            ("PATH", format!("{}:{}:/usr/bin:/bin", path("h/bin"), self.core.display())),
             ("APC_SESSION", self.session.clone()),
             ("SHELL", "/bin/sh".into()),
             ("TERM", "xterm-256color".into()),
             // As in a login from elsewhere: then core doesn't start through the launchd of the
-            // person who runs the tests.
+            // person who runs the tests, and a window doesn't write to their clipboard.
             ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22".into()),
         ]
     }

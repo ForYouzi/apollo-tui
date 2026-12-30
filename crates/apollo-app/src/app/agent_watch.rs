@@ -19,7 +19,7 @@ use crate::layout::PaneId;
 use crate::pane::Watched;
 use crate::shared::agents::Owner;
 use crate::shared::lease::{self, Holder};
-use crate::shared::records::{BY_PROGRAM, BY_SCREEN};
+use crate::shared::records::{Record, BY_PROGRAM, BY_SCREEN};
 use crate::shared::sync::{Clock, SystemClock};
 use crate::terminal::TerminalId;
 
@@ -100,7 +100,16 @@ impl AgentWatch {
 
 /// What core says about the processes of a terminal, or none when it can't tell.
 pub(super) fn processes(core: &Core, terminal: &str) -> Option<Processes> {
-    core.call("terminal.processes", json!({"terminal": terminal}))
+    processes_within(core, terminal, Duration::from_secs(20))
+}
+
+/// The same, for somebody who can't wait long.
+pub(super) fn processes_within(
+    core: &Core,
+    terminal: &str,
+    patience: Duration,
+) -> Option<Processes> {
+    core.call_for("terminal.processes", json!({"terminal": terminal}), patience)
         .map_err(|error| tracing::debug!(%error, terminal, "no list of processes"))
         .ok()
         .map(|answer| Processes::read(&answer))
@@ -195,6 +204,11 @@ impl App {
             let Some(record) = on.agents.record(id.as_str()) else {
                 continue;
             };
+            if record.pid.is_none() {
+                // Its program was lost. What is known about the agent brings it back.
+                on.watch.looks.remove(id);
+                continue;
+            }
             let front = record.front.as_ref().map(|front| front.pid);
             let look = on
                 .watch
@@ -240,6 +254,17 @@ impl App {
             return;
         };
         look.asking = false;
+        let lost = |record: &Record| record.pid.is_none();
+        if self
+            .on_core
+            .as_ref()
+            .is_none_or(|on| on.agents.record(id.as_str()).is_none_or(lost))
+        {
+            return;
+        }
+        let Some(look) = self.watch().and_then(|watch| watch.looks.get_mut(id)) else {
+            return;
+        };
         let Some(list) = list else {
             look.next = Some(look.next_for_new(now));
             return;

@@ -92,7 +92,6 @@ fn needs_window(method: &Method) -> bool {
             | "server.reload_config"
             | "workspace.focus"
             | "tab.focus"
-            | "tab.detach_close"
             | "pane.zoom"
             | "pane.focus"
             | "pane.focus_direction"
@@ -311,6 +310,35 @@ impl App {
                 window.focused != Some(false)
                     && window.shows.iter().any(|shown| shown == id.as_str())
             })
+    }
+
+    /// Whether this is the window that acts for all: the one with the focus, else the one used
+    /// last, of those that show `terminal` if any does.
+    pub(crate) fn acts_for_all(&self, terminal: Option<&str>) -> bool {
+        let shows = |window: &OpenWindow| {
+            terminal.is_some_and(|terminal| window.shows.iter().any(|shown| shown == terminal))
+        };
+        let first = self.open_windows().into_iter().max_by_key(|(name, window)| {
+            let place = (window.focused == Some(true), shows(window), window.used_ms);
+            (place, name.clone())
+        });
+        let me = self.my_name().map(|me| format!("{WINDOW}{me}"));
+        first.is_none_or(|(name, _)| Some(name) == me)
+    }
+
+    /// Whether this window does what a program asks of the terminal around it. A popup is only in
+    /// its own window.
+    pub(crate) fn shows_effects_of(&self, id: &TerminalId) -> bool {
+        let shared = crate::engine::shared().is_some_and(|shared| {
+            let (layout, _) = shared.layout();
+            let in_layout = layout.panes().any(|(_, _, _, pane)| pane.terminal == id.as_str());
+            in_layout || layout.detached.iter().any(|entry| entry.terminal == id.as_str())
+        });
+        if shared {
+            self.acts_for_all(Some(id.as_str()))
+        } else {
+            self.terminal_runtimes.get(id).is_some()
+        }
     }
 
     /// Hands a request that needs a window to the open one. Without a window it comes back.
