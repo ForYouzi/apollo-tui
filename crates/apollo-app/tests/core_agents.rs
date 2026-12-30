@@ -77,9 +77,7 @@ fn run(world: &World, pane: &str, line: &str) {
         if Instant::now() > until {
             let terminal = world.result(&["pane", "get", pane])["pane"]["terminal_id"].take();
             let terminal = terminal.as_str().unwrap();
-            let screen = world.core(&["read", terminal]);
-            let processes = world.call("terminal.processes", json!({"terminal": terminal}));
-            panic!("{line} is no agent. Its screen: {screen}\nIts processes: {processes}");
+            panic!("{line} is no agent. {}", world.about_terminal(terminal));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -320,9 +318,12 @@ fn a_hook_that_only_talks_to_core_is_heard_with_no_window_open() {
         run(&world, &pane, name);
         for id in ["one", "two"] {
             types(&world, &pane, &format!("session {id}"));
-            wait_until("its conversation is known", || {
-                agent(&world, &pane)["agent_session"]["value"] == id
-            });
+            let until = Instant::now() + Duration::from_secs(20);
+            while agent(&world, &pane)["agent_session"]["value"] != id {
+                let about = || world.about_terminal(&terminal);
+                assert!(Instant::now() < until, "{name} {id}: {}", about());
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
         let known = document(&world, &terminal);
         assert_eq!(conversation(&world, &terminal), format!("{name}/two"));

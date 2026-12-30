@@ -149,6 +149,43 @@ impl World {
     }
 
     /// Calls a method of core, which may refuse.
+    /// All that is known about a terminal, for the message of a test that fails: what core says, its
+    /// screen, and its processes as the system lists them.
+    pub fn about_terminal(&self, address: &str) -> String {
+        let [record, processes] = ["terminal.get", "terminal.processes"]
+            .map(|method| self.try_call(method, json!({"terminal": address})));
+        let mut read = self.command(self.core.join("apollo-core"), &["read", address]);
+        let screen = read.output().unwrap();
+        let screen = String::from_utf8_lossy(&screen.stdout).into_owned();
+        let system = |script: &str| {
+            let output = self.command("/bin/sh", &["-c", script]).output().unwrap();
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let list = system("ps -A -o pid= -o ppid= -o pgid= -o tpgid= -o comm= -o args=");
+        let number = |line: &str, at| line.split_whitespace().nth(at)?.parse::<u64>().ok();
+        let shell = record
+            .as_ref()
+            .ok()
+            .and_then(|record| record["pid"].as_u64());
+        let mut tree: Vec<_> = shell.into_iter().collect();
+        let mut at = 0;
+        while let Some(&parent) = tree.get(at) {
+            let children = list.lines().filter(|line| number(line, 1) == Some(parent));
+            tree.extend(children.filter_map(|line| number(line, 0)));
+            at += 1;
+        }
+        let tree: Vec<_> = list
+            .lines()
+            .filter(|line| number(line, 0).is_some_and(|pid| tree.contains(&pid)))
+            .collect();
+        let env = system("readlink -f /usr/bin/env; /usr/bin/env --version 2>&1 | head -1");
+        format!(
+            "core: {record:?}\nits processes: {processes:?}\nits screen: {screen}\n\
+             pid ppid pgid tpgid comm args\n{}\nenv: {env}",
+            tree.join("\n")
+        )
+    }
+
     pub fn try_call(&self, method: &str, params: Value) -> Result<Value, Value> {
         let mut connection = self
             .command(self.core.join("apollo-core"), &["connect"])
