@@ -10,8 +10,11 @@ use std::time::{Duration, Instant};
 use crate::detect::{Agent, AgentState, ProgramStatus};
 use crate::terminal::TerminalId;
 
+#[path = "follow.rs"]
+mod follow;
 #[path = "metadata.rs"]
 mod metadata;
+pub(crate) use follow::{Facts, HookMemory};
 pub use metadata::{AgentMetadata, AgentMetadataReport, EffectivePresentation};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -33,23 +36,25 @@ pub(crate) struct HandoffAgentState {
     acquisition_pending: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct SuppressedFullLifecycleHookReport {
     agent_label: String,
     session_ref: Option<crate::agent_resume::AgentSessionRef>,
+    #[serde(with = "crate::shared::clock::serde_ms")]
     observed_at: Instant,
     reason: FullLifecycleHookSuppressionReason,
     replacement_session_ref: Option<crate::agent_resume::AgentSessionRef>,
     pending_replacement_report: Option<PendingFullLifecycleHookReport>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct PendingFullLifecycleHookReport {
     authority: HookAuthority,
     seq: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum FullLifecycleHookSuppressionReason {
     HookClear,
     ProcessExit,
@@ -61,7 +66,7 @@ enum FullLifecycleHookReportRoute {
     Ignore,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct StaleFullLifecycleHookSession {
     agent_label: String,
     session_ref: crate::agent_resume::AgentSessionRef,
@@ -161,6 +166,7 @@ struct RecentAgentProcessExit {
 /// During the migration this is still one-to-one with a pane-backed PTY, but
 /// pane/view state no longer owns terminal identity, cwd, labels, or agent
 /// metadata.
+#[derive(Clone)]
 pub struct TerminalState {
     pub id: TerminalId,
     pub cwd: PathBuf,

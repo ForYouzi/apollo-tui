@@ -16,6 +16,14 @@ impl HeadlessServer {
                 self.app.handle_core_news(news);
                 false
             }
+            CoreNews::Document(_)
+            | CoreNews::Terminal(..)
+            | CoreNews::Terminals(_)
+            | CoreNews::Processes(..) => {
+                self.sync_foreground_client_state();
+                self.app.handle_core_news(news);
+                self.tell_agent_updates()
+            }
             CoreNews::Layout | CoreNews::Missed | CoreNews::Lost(_) => {
                 let focus_before = self.shell_focus_targets();
                 let focused_tabs_before = self.focused_shell_tabs();
@@ -28,9 +36,20 @@ impl HeadlessServer {
         }
     }
 
+    /// Notifies the person at this window about changes of agents.
+    pub(super) fn tell_agent_updates(&mut self) -> bool {
+        let updates = self.app.take_agent_updates();
+        for update in &updates {
+            self.forward_semantic_agent_notification(update);
+            self.forward_pane_state_update_notifications_to_clients(update);
+        }
+        !updates.is_empty()
+    }
+
     /// Answers a request in the process of a command: here, or by the window that is open. The
     /// answer comes when the window shows what the command put in front.
     pub(super) fn answer_command(&mut self, message: api::ApiRequestMessage) -> bool {
+        self.app.prepare_command(&message.request.method);
         let Some(mut message) = self.app.ask_window(message) else {
             return false;
         };

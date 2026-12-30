@@ -94,18 +94,14 @@ fn needs_window(method: &Method) -> bool {
             | "pane.input.set"
             | "pane.link.activate"
             | "pane.link.resolve"
-            | "pane.report_agent"
-            | "pane.report_agent_session"
             | "pane.report_metadata"
-            | "pane.clear_agent_authority"
-            | "pane.release_agent"
             | "popup.close"
             | "plugin.action.invoke"
             | "plugin.pane.open"
             | "plugin.pane.focus"
             | "plugin.pane.close"
-    ) || name.starts_with("agent.")
-        || name.starts_with("team.")
+            | "agent.focus"
+    ) || name.starts_with("team.")
 }
 
 fn view_file() -> std::path::PathBuf {

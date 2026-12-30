@@ -78,6 +78,17 @@ pub(crate) struct WorktreeReadData {
 pub enum CoreNews {
     /// The shared layout has another version.
     Layout,
+    /// Another shared document has another version: its name.
+    Document(String),
+    /// A terminal changed: its address, what happened, and core's data about it.
+    Terminal(String, String, Box<serde_json::Value>),
+    /// The processes of a terminal, or none when core couldn't tell.
+    Processes(
+        crate::terminal::TerminalId,
+        Option<crate::detect::processes::Processes>,
+    ),
+    /// The records of all terminals, after some news were lost.
+    Terminals(Box<serde_json::Value>),
     /// Some news were lost, or the connection was.
     Missed,
     /// An event for the subscribers of all processes.

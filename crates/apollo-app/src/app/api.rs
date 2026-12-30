@@ -104,6 +104,25 @@ impl App {
             self.handle_core_news(news);
             return Vec::new();
         }
+        if self.on_core.is_some() {
+            // What a pane sees goes to core, and comes back to all processes from there.
+            match ev {
+                AppEvent::StateChanged {
+                    pane_id,
+                    agent,
+                    state,
+                    ..
+                } => {
+                    self.screen_changed(pane_id, agent, state);
+                    return Vec::new();
+                }
+                AppEvent::CodexPromptObserved { pane_id, ready } => {
+                    self.prompt_seen(pane_id, ready);
+                    return Vec::new();
+                }
+                _ => {}
+            }
+        }
         if !changes_layout {
             return self.handle_internal_event_now(ev);
         }
@@ -922,9 +941,10 @@ impl App {
     }
 
     pub(super) fn deliver_event(&mut self, event: crate::api::schema::EventEnvelope) {
-        // Token updates bypass plugin hooks so a hook cannot refresh its own
-        // token and recursively trigger workspace.updated.
-        if event.event != crate::api::schema::EventKind::WorkspaceMetadataUpdated {
+        // On core every process hears all events, and the helper runs the hooks. Token updates
+        // bypass them so that a hook cannot refresh its own token and trigger itself.
+        let runs_hooks = crate::engine::role().is_none_or(|role| role == crate::engine::Role::Helper);
+        if runs_hooks && event.event != crate::api::schema::EventKind::WorkspaceMetadataUpdated {
             self.run_plugin_event_hooks(&event);
         }
         self.event_hub.push(event);

@@ -19,7 +19,7 @@ use crate::layout::PaneId;
 use crate::terminal::TerminalId;
 
 pub(crate) const LEASE: &str = "tui.lease.layout";
-const LEASE_MS: u64 = 15_000;
+pub(super) const LEASE_MS: u64 = 15_000;
 /// Renew a lease that has less than this left.
 const RENEW_BELOW_MS: u64 = 10_000;
 /// Give up when others hold the lease one after the other for so long.
@@ -111,13 +111,13 @@ impl fmt::Display for ChangeError {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Lease {
+pub(super) struct Lease {
     #[serde(default)]
-    holder: String,
+    pub(super) holder: String,
     #[serde(default)]
-    epoch: u64,
+    pub(super) epoch: u64,
     #[serde(default)]
-    expires_ms: u64,
+    pub(super) expires_ms: u64,
     #[serde(flatten)]
     extra: super::layout::Extra,
 }

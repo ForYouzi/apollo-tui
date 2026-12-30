@@ -33,6 +33,7 @@ mod cursor;
 mod input;
 mod kitty_keyboard;
 mod osc;
+mod screen_watch;
 mod state;
 mod terminal;
 mod xtgettcap;
@@ -59,6 +60,7 @@ pub use self::{
     terminal::{ScrollMetrics, TerminalCursorState},
 };
 
+pub(crate) use self::screen_watch::Watched;
 #[cfg(unix)]
 pub(crate) use self::terminal::ProgramStatusReport;
 
@@ -1280,6 +1282,18 @@ fn probe_foreground_process_from_jobs(
     }
 }
 
+/// The agent in a job and its process, which need not lead the job.
+pub(crate) fn agent_in_job(job: &crate::platform::ForegroundJob) -> Option<(Agent, u32)> {
+    let result = probe_foreground_process_from_jobs(
+        job.process_group_id,
+        None,
+        None,
+        || Some(job.clone()),
+        crate::platform::process_agent_hint,
+    );
+    result.agent.zip(result.agent_pid)
+}
+
 fn probe_foreground_process(pid: u32, foreground_pgid: Option<u32>) -> ProcessProbeResult {
     probe_foreground_process_from_jobs(
         pid,
@@ -1962,6 +1976,8 @@ pub struct PaneRuntime {
     detect_reset_notify: Arc<Notify>,
     pending_release: Arc<Mutex<Option<PendingAgentRelease>>>,
     preserve_processes_on_drop: bool,
+    /// The agent whose screen this process reads.
+    watched: tokio::sync::watch::Sender<Option<Watched>>,
     // Task handles for deterministic shutdown
     compression: TerminalCompressionTask,
     detect_handle: Option<tokio::task::AbortHandle>,
@@ -3379,6 +3395,7 @@ impl PaneRuntime {
             detect_reset_notify,
             pending_release,
             preserve_processes_on_drop: true,
+            watched: tokio::sync::watch::Sender::new(None),
             compression,
             detect_handle: Some(detect_handle),
         })
@@ -3515,6 +3532,7 @@ impl PaneRuntime {
             });
         }
 
+        let shown_by_core = on_core.is_some();
         let pane_terminal = terminal.clone();
         let size_content_seq = content_seq.clone();
         let size_content_write_lock = content_write_lock.clone();
@@ -3548,7 +3566,9 @@ impl PaneRuntime {
                 compression_wake.wake();
                 publish_terminal_bells(pane_id, result.terminal_bells, &events);
                 if agent_detection == AgentDetection::Enabled {
-                    terminal.queue_program_status_reports(result.program_status_reports);
+                    if !shown_by_core {
+                        terminal.queue_program_status_reports(result.program_status_reports);
+                    }
                     observe_detection_content_change(bytes, &detection_content_seq);
                 }
                 let title_requested =
@@ -3627,9 +3647,27 @@ impl PaneRuntime {
         let preserve_processes_on_drop = matches!(io, PaneRuntimeIo::Core(_));
 
         // --- Detection task ---
-        let (detect_handle, detect_reset_notify, pending_release) = if agent_detection
-            == AgentDetection::Enabled
-        {
+        let watched = tokio::sync::watch::Sender::new(None);
+        let (detect_handle, detect_reset_notify, pending_release) = if preserve_processes_on_drop {
+            // Core tells about the processes, and one process of Apollo about the screens.
+            let watch = screen_watch::ScreenWatch {
+                pane_id,
+                shell_pid: child_pid.clone(),
+                terminal: terminal.clone(),
+                content_seq: content_seq.clone(),
+                detection_content_seq: detection_content_seq.clone(),
+                events: events.clone(),
+                render_notify: render_notify.clone(),
+                render_dirty: render_dirty.clone(),
+                watched: watched.subscribe(),
+            };
+            let handle = tokio::spawn(watch.run());
+            (
+                Some(handle.abort_handle()),
+                Arc::new(Notify::new()),
+                Arc::new(Mutex::new(None)),
+            )
+        } else if agent_detection == AgentDetection::Enabled {
             use crate::detect;
             use std::time::{Duration, Instant};
 
@@ -4117,6 +4155,7 @@ impl PaneRuntime {
             detect_reset_notify,
             pending_release,
             preserve_processes_on_drop,
+            watched,
             compression,
             detect_handle,
         })
@@ -4134,6 +4173,19 @@ impl PaneRuntime {
 
     pub fn reset_agent_detection(&self) {
         self.detect_reset_notify.notify_one();
+        self.watched.send_modify(|_| {});
+    }
+
+    /// Reads the screen for this agent from now on, or for none.
+    pub(crate) fn watch_screen(&self, watched: Option<Watched>) {
+        self.watched.send_if_modified(|now| {
+            let other = now.map(|now| now.agent) != watched.map(|watched| watched.agent)
+                || watched.is_some_and(|watched| watched.appeared.is_some() && Some(watched) != *now);
+            if other {
+                *now = watched;
+            }
+            other
+        });
     }
 
     #[cfg(test)]
@@ -5021,6 +5073,7 @@ impl PaneRuntime {
                 detect_reset_notify: Arc::new(Notify::new()),
                 pending_release: Arc::new(Mutex::new(None)),
                 preserve_processes_on_drop: true,
+                watched: tokio::sync::watch::Sender::new(None),
                 compression,
                 detect_handle: Some(tokio::spawn(async {}).abort_handle()),
             },
@@ -6433,6 +6486,7 @@ mod tests {
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
+            watched: tokio::sync::watch::Sender::new(None),
             compression,
             detect_handle: Some(tokio::spawn(async {}).abort_handle()),
         };
@@ -6474,6 +6528,7 @@ mod tests {
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
+            watched: tokio::sync::watch::Sender::new(None),
             compression,
             detect_handle: Some(tokio::spawn(async {}).abort_handle()),
         };

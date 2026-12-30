@@ -1605,13 +1605,13 @@ impl App {
             params.agent_session_id,
             params.agent_session_path,
         );
-        self.handle_internal_event(crate::events::AppEvent::HookStateReported {
+        self.hear_hook(&terminal_id, || crate::events::AppEvent::HookStateReported {
             pane_id,
             session_ref: session_ref.clone(),
             source: params.source.clone(),
             agent_label: agent_label.clone(),
             state: detect_state_from_api(params.state),
-            message: params.message,
+            message: params.message.clone(),
             seq: params.seq,
         });
         let applied = report_is_newer
@@ -1653,15 +1653,15 @@ impl App {
             params.agent_session_id,
             params.agent_session_path,
         );
-        self.handle_internal_event(crate::events::AppEvent::AgentSessionReported {
+        let session_start_source =
+            crate::agent_resume::normalize_session_start_source(params.session_start_source);
+        self.hear_hook(&terminal_id, || crate::events::AppEvent::AgentSessionReported {
             pane_id,
             session_ref: session_ref.clone(),
             source: params.source.clone(),
             agent_label: agent_label.clone(),
             seq: params.seq,
-            session_start_source: crate::agent_resume::normalize_session_start_source(
-                params.session_start_source,
-            ),
+            session_start_source: session_start_source.clone(),
         });
         let applied = report_is_newer
             && self.session_report_applied_for_terminal(&terminal_id, session_ref.as_ref());
@@ -1716,12 +1716,12 @@ impl App {
                 "resume_argv requires the reporter to hold the pane; report its state with pane.report_agent first",
             );
         }
-        self.handle_internal_event(crate::events::AppEvent::AgentResumeReported {
+        self.hear_hook(terminal_id, || crate::events::AppEvent::AgentResumeReported {
             pane_id,
-            source,
-            agent_label,
+            source: source.clone(),
+            agent_label: agent_label.clone(),
             seq,
-            argv,
+            argv: argv.clone(),
         });
         encode_success(id, ResponseResult::Ok {})
     }
@@ -1897,13 +1897,13 @@ impl App {
         id: String,
         params: PaneClearAgentAuthorityParams,
     ) -> String {
-        let Some((_ws_idx, pane_id, _terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
+        let Some((_ws_idx, pane_id, terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
         else {
             return pane_not_found(id, &params.pane_id);
         };
-        self.handle_internal_event(crate::events::AppEvent::HookAuthorityCleared {
+        self.hear_hook(&terminal_id, || crate::events::AppEvent::HookAuthorityCleared {
             pane_id,
-            source: params.source,
+            source: params.source.clone(),
             seq: params.seq,
         });
 
@@ -1915,18 +1915,18 @@ impl App {
         id: String,
         params: PaneReleaseAgentParams,
     ) -> String {
-        let Some((_ws_idx, pane_id, _terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
+        let Some((_ws_idx, pane_id, terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
         else {
             return pane_not_found(id, &params.pane_id);
         };
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
             return invalid_agent(id);
         };
-        self.handle_internal_event(crate::events::AppEvent::HookAgentReleased {
+        self.hear_hook(&terminal_id, || crate::events::AppEvent::HookAgentReleased {
             pane_id,
-            source: params.source,
+            source: params.source.clone(),
             known_agent: crate::detect::parse_agent_label(&agent_label),
-            agent_label,
+            agent_label: agent_label.clone(),
             seq: params.seq,
         });
 
