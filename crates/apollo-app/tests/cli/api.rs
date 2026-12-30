@@ -1146,7 +1146,7 @@ fn events_subscribe_streams_workspace_tab_and_agent_events() {
     let fake_pi = bin_dir.join("pi");
     fs::write(
         &fake_pi,
-        "#!/bin/sh\nprintf 'Working...\\n'\nsleep 1\nprintf '\\033[2J\\033[Hdone\\n'\n",
+        "#!/bin/sh\nprintf 'Working...\\n'\nsleep 3\nprintf '\\033[2J\\033[Hdone\\n'\n",
     )
     .unwrap();
     {
