@@ -48,7 +48,7 @@ pub use self::{
 };
 
 #[cfg(test)]
-pub(crate) use self::io::config_with_apollo_for_test;
+pub(crate) use self::io::{config_with_apollo_for_test, mistakes_for_test};
 pub(crate) use self::io::log_setting;
 #[cfg(test)]
 pub(crate) use self::io::CONFIG_READS;

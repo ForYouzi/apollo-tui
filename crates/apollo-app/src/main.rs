@@ -249,8 +249,8 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # workspaces = "" # e.g. "ctrl+shift" makes ctrl+shift+1..9 switch workspaces directly
 # agents = ""     # e.g. "alt" makes alt+1..9 focus agent rows directly
 
-# Size of the virtual terminal used when no client is attached.
-# Attached clients always use their own terminal size.
+# Size of new panes while no window is open.
+# A window always uses the size of its own terminal.
 [server]
 # headless_cols = 120
 # headless_rows = 40
@@ -259,14 +259,14 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # directory = "~/.apollo/worktrees"
 
 [ui]
-# Sidebar width (auto-scaled based on workspace names, this sets the default)
-# sidebar_width = 26
+# Sidebar width when expanded (columns). A width set with the mouse or keys counts first.
+# sidebar_width = 40
 
 # Minimum sidebar width when expanded (columns)
 # sidebar_min_width = 18
 
 # Maximum sidebar width when expanded (columns)
-# sidebar_max_width = 36
+# sidebar_max_width = 64
 
 # Start with the sidebar collapsed. Changes take effect on the next launch.
 # sidebar_start_collapsed = true
@@ -344,15 +344,14 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 
 # Ordered status entries at the right edge of the desktop tab bar.
 # Supported types: zoom, hostname, datetime, text, and command.
-# Hostname, datetime, and command entries resolve on the Apollo server.
+# On another machine, hostname, datetime and command entries are those of that machine.
 # tab_bar_right = [{ type = "zoom" }, { type = "datetime", format = "%H:%M" }]
 # tab_bar_right_separator = " "
 
 # Title Apollo writes to the terminal it runs in, which is what window managers
 # show in title, tab, and group bars. Tokens are {hostname}, {workspace}, {tab},
 # {pane}, and {terminal_title}; {{ and }} are literal braces.
-# The title renders on the Apollo server, so {hostname} names the host the panes
-# run on even when attaching from a remote client.
+# {hostname} names the machine that the panes run on, also for another machine.
 # Set to "" to leave the outer terminal title alone.
 # window_title = "{hostname}: {workspace}"
 
@@ -420,11 +419,12 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 
 [session]
 # Resume supported AI-agent panes into their native conversation sessions after
-# a restart of the computer or of apollo-core. Requires official integrations that report session refs.
+# a restart of the computer or of apollo-core. For most agents their hook has to tell the
+# conversation: apollo integration install <agent>.
 # resume_agents_on_restore = true
 
 [experimental]
-# Allow launching apollo from inside a apollo-managed pane.
+# Allow launching apollo from inside an apollo-managed pane.
 # allow_nested = false
 # While prefix mode is active, temporarily switch the host input source to
 # an ASCII-capable mode so prefix commands register even when an IME is
@@ -465,7 +465,7 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # tab_label = " {icon} {name}{zoom} "
 # tab_zoom_text = " ZOOM"
 # tab_caps = ["", ""]
-# tab_separator = " "
+# tab_separator = ""
 # tab_bar_new_tab_button = false
 # tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
 # tab_bar_right = [{ type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
@@ -490,12 +490,12 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # bold = true
 
 # [apollo.ui.tab_style.inactive]
-# fg = "#928374"
-# bg = "#141617"
+# fg = "#d5c4a1"
+# bg = "#504945"
 
 # [apollo.ui.tab_style.activity]
-# fg = "#fb4934"
-# bg = "#141617"
+# fg = "#ffa598"
+# bg = "#504945"
 # bold = true
 
 # [apollo.ui.tab_style.bell]
@@ -749,24 +749,24 @@ fn main() -> io::Result<()> {
             ),
             (
                 "apollo workspace <subcommand>",
-                "Workspace helpers over the socket API",
+                "Create, list and change workspaces",
             ),
             (
                 "apollo worktree <subcommand>",
-                "Git worktree helpers over the socket API",
+                "Create, open and remove git worktrees",
             ),
-            ("apollo tab <subcommand>", "Tab helpers over the socket API"),
+            ("apollo tab <subcommand>", "Create, list and change tabs"),
             (
                 "apollo notification <subcommand>",
-                "Notification helpers over the socket API",
+                "Show a notification",
             ),
             (
                 "apollo agent <subcommand>",
-                "Agent/terminal helpers over the socket API",
+                "Start, prompt, read and name agents",
             ),
             (
                 "apollo pane <subcommand>",
-                "Pane control helpers over the socket API",
+                "Split, read and type into panes",
             ),
             (
                 "apollo session <subcommand>",
@@ -822,23 +822,7 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--default-config") {
         platform::begin_cli_output();
-        if brand::IS_APOLLO {
-            let ui = config::Config::default().ui;
-            print!(
-                "{}",
-                DEFAULT_CONFIG
-                    .replace(
-                        "# sidebar_width = 26",
-                        &format!("# sidebar_width = {}", ui.sidebar_width)
-                    )
-                    .replace(
-                        "# sidebar_max_width = 36",
-                        &format!("# sidebar_max_width = {}", ui.sidebar_max_width)
-                    )
-            );
-        } else {
-            print!("{DEFAULT_CONFIG}");
-        }
+        print!("{DEFAULT_CONFIG}");
         return Ok(());
     }
 
@@ -988,6 +972,97 @@ mod tests {
         }
         assert!(printed.collect_diagnostics().is_empty());
         assert!(printed.apollo.ui.diagnostics().is_empty());
+    }
+
+    /// What a person sees when nothing in the text is a comment any more. Prose is left out.
+    fn shipped_settings() -> toml::Table {
+        let is_setting = |line: &str| {
+            let name = line.split(" = ").next().unwrap_or_default();
+            let is_name = !name.is_empty()
+                && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
+            let value = line.get(name.len() + 3..).unwrap_or_default();
+            let is_value = value.starts_with(['"', '[', '-']) || value.starts_with("true")
+                || value.starts_with("false") || value.starts_with(|c: char| c.is_ascii_digit());
+            // `type = "popup" opens ...` explains the keys of a command.
+            is_name && is_value && name != "type"
+        };
+        let text: String = DEFAULT_CONFIG
+            .lines()
+            .map(|line| line.trim_start_matches('#').trim_start())
+            .filter(|line| (line.starts_with('[') && line.ends_with(']')) || is_setting(line))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        toml::from_str(&text).unwrap_or_else(|error| panic!("{error}\n{text}"))
+    }
+
+    fn take(table: &mut toml::Table, path: &str) -> Option<toml::Value> {
+        match path.split_once('.') {
+            None => table.remove(path),
+            Some((first, rest)) => take(table.get_mut(first)?.as_table_mut()?, rest),
+        }
+    }
+
+    /// Every setting on its own, with its table around it.
+    fn each_setting(table: &toml::Table) -> Vec<(String, toml::Table)> {
+        let mut found = Vec::new();
+        for (name, value) in table {
+            let alone = |value| toml::Table::from_iter([(name.clone(), value)]);
+            match value.as_table() {
+                // Without its name, a theme brings its own colors.
+                Some(inner) if name != "theme" => found.extend(
+                    each_setting(inner)
+                        .into_iter()
+                        .map(|(path, one)| (format!("{name}.{path}"), alone(one.into()))),
+                ),
+                _ => found.push((name.clone(), alone(value.clone()))),
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn every_setting_in_the_default_config_shows_its_default() {
+        // These show how to write something that has no default.
+        const EXAMPLES: [&str; 10] = [
+            "theme.dark_name",
+            "theme.light_name",
+            "theme.custom.light",
+            "theme.custom.dark",
+            "keys.command",
+            "ui.sidebar.agents.rows_by_agent",
+            "ui.sound.path",
+            "ui.sound.done_path",
+            "ui.sound.request_path",
+            "apollo.ui.sidebar_icons",
+        ];
+        let mut settings = shipped_settings();
+        for example in EXAMPLES {
+            assert!(take(&mut settings, example).is_some(), "{example} is not shown any more");
+        }
+        let said = |config: &config::Config| {
+            format!(
+                "{:?}",
+                (
+                    (config.onboarding, &config.log, &config.theme, &config.terminal),
+                    (&config.session, &config.server, &config.update, &config.ui),
+                    (&config.worktrees, &config.advanced, &config.experimental, &config.remote),
+                    (config.prefix_keys(), config.keybinds(), &config.apollo),
+                )
+            )
+        };
+        let default = said(&config::Config::default());
+        let mistakes = config::mistakes_for_test(&settings.to_string());
+        assert!(mistakes.is_empty(), "{mistakes:?}");
+        let settings = each_setting(&settings);
+        assert!(settings.len() > 150, "only {} settings", settings.len());
+        let wrong: Vec<_> = settings
+            .iter()
+            .filter(|(_, one)| {
+                said(&config::config_with_apollo_for_test(&one.to_string())) != default
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(wrong, [""; 0], "the shown default is another one than the real one");
     }
 
     #[test]

@@ -1013,6 +1013,12 @@ fn apollo_live(
 
 /// Swap stock's "unknown `[apollo]`" line for apollo's own read of it. A bad
 /// `[apollo]` value falls back alone; every stock setting is kept.
+/// Test helper: what a window says about `content`.
+#[cfg(test)]
+pub(crate) fn mistakes_for_test(content: &str) -> Vec<String> {
+    apollo_startup(load_from_str(content), content).diagnostics
+}
+
 /// Test helper: `content` parsed as the apollo bin parses it (stock
 /// sections, then `[apollo]` on its own), whatever bin the test runs in.
 #[cfg(test)]
