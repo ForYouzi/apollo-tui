@@ -43,10 +43,7 @@ pub(super) fn maybe_run(args: &[String]) -> Option<io::Result<super::CommandOutc
             Ok(profile) => profile.clone(),
             Err(error) => return usage_error(error),
         };
-        let machine = machines::find(&core, profile.id.as_str())?;
-        if let Some(trouble) = machine.trouble() {
-            return Err(trouble.into());
-        }
+        let machine = machines::reached(&core, profile.id.as_str())?;
         // The rest of this command runs here, with the core there.
         machines::work_on(&core, machine)?;
         // It names a terminal of this computer.

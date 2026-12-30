@@ -53,9 +53,6 @@ pub(crate) fn run_remote_client_bridge(args: &[String]) -> io::Result<()> {
 fn work_on(id: &str) -> io::Result<()> {
     use crate::core::machines;
     let home = machines::home()?;
-    let machine = machines::find(&home, id)?;
-    if let Some(trouble) = machine.trouble() {
-        return Err(trouble.into());
-    }
+    let machine = machines::reached(&home, id)?;
     Ok(machines::work_on(&home, machine)?)
 }

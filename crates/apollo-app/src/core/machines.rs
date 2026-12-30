@@ -114,10 +114,10 @@ pub(crate) fn reach(
         })
     };
     if let Some(machine) = known(all(core)?) {
-        if machine.is_connected() {
-            return Ok(machine);
+        if machine.paused {
+            turn(core, &machine.name, true)?;
         }
-        return Ok(turn(core, &machine.name, true)?);
+        return Ok(reached(core, &machine.id)?);
     }
     let mut arguments = vec!["add", "--hidden"];
     if let Some(session) = session {
@@ -127,7 +127,19 @@ pub(crate) fn reach(
     if !in_this_terminal(&arguments)? {
         return Err(std::io::Error::other(format!("cannot use {target}")));
     }
-    known(all(core)?).ok_or_else(|| std::io::Error::other(format!("{target} was not added")))
+    let added = known(all(core)?)
+        .ok_or_else(|| std::io::Error::other(format!("{target} was not added")))?;
+    Ok(reached(core, &added.id)?)
+}
+
+/// The machine once its line is up, which takes a moment after it was added or after core started.
+/// One that is off stays off. The error says why nobody can work there.
+pub(crate) fn reached(core: &Core, id: &str) -> Result<Machine, CoreError> {
+    let mut machine = find(core, id)?;
+    if !machine.is_connected() && !machine.paused {
+        machine = turn(core, &machine.name, true)?;
+    }
+    machine.trouble().map_or(Ok(machine), Err)
 }
 
 /// Core has a machine only once, and one that `--remote` opened is in no list. Forgets that one,

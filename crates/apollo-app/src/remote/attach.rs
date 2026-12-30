@@ -37,9 +37,6 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     let core = crate::core::machines::home()?;
     let machine =
         crate::core::machines::reach(&core, &remote.target, session.as_deref(), same_target)?;
-    if let Some(trouble) = machine.trouble() {
-        return Err(trouble.into());
-    }
     drop(core);
     let session_name = session.unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned());
     let local_socket = local_forward_socket_path(&remote.target, &session_name);

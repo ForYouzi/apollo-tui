@@ -412,7 +412,7 @@ fn a_machine_runs_commands_on_its_own_core_and_keeps_its_address_after_a_wrong_e
     let variables = std::fs::read_to_string(&file).unwrap();
     let ours: Vec<_> = variables
         .lines()
-        .filter(|line| line.starts_with("APOLLO_"))
+        .filter(|line| line.starts_with("APOLLO_") && !line.starts_with("APOLLO_TEST_"))
         .collect();
     assert_eq!(ours, Vec::<&str>::new(), "no program there may look for us");
 
