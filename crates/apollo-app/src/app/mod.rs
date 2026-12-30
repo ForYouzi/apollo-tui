@@ -26,6 +26,7 @@ mod custom_commands;
 mod dismissed;
 mod followed_agents;
 mod followed_metadata;
+mod failed_start;
 mod followed_panes;
 mod followed_seen;
 pub(crate) use followed_seen::LABEL as SEEN_LABEL;

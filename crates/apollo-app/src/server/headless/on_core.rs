@@ -28,20 +28,14 @@ impl HeadlessServer {
                 self.act_on_effect(&terminal, &effect);
                 false
             }
+            CoreNews::Terminal(terminal, kind, end) if kind == "finished" => {
+                let told = self.app.tell_failed_start(&terminal, &end);
+                self.hear_core(CoreNews::Terminal(terminal, kind, end)) || told
+            }
             CoreNews::Document(_)
             | CoreNews::Terminal(..)
             | CoreNews::Terminals(_)
-            | CoreNews::Processes(..) => {
-                let told = matches!(news, CoreNews::Document(_));
-                self.sync_foreground_client_state();
-                let view = self.app.state.agent_view_override.clone();
-                self.app.handle_core_news(news);
-                if told {
-                    self.keep_control(true);
-                }
-                let another_view = self.app.state.agent_view_override != view;
-                self.tell_agent_updates() || another_view
-            }
+            | CoreNews::Processes(..) => self.hear_core(news),
             CoreNews::Layout
             | CoreNews::Missed
             | CoreNews::Reconnected
@@ -56,6 +50,18 @@ impl HeadlessServer {
                 true
             }
         }
+    }
+
+    fn hear_core(&mut self, news: CoreNews) -> bool {
+        let told = matches!(news, CoreNews::Document(_));
+        self.sync_foreground_client_state();
+        let view = self.app.state.agent_view_override.clone();
+        self.app.handle_core_news(news);
+        if told {
+            self.keep_control(true);
+        }
+        let another_view = self.app.state.agent_view_override != view;
+        self.tell_agent_updates() || another_view
     }
 
     /// Lets the one go who looked at a terminal alone, when another process took its control.
