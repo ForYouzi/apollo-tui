@@ -14,7 +14,6 @@ use std::time::Duration;
 use interprocess::local_socket::traits::Stream as _;
 use interprocess::TryClone as _;
 use tokio::sync::mpsc;
-use tracing::{debug, warn};
 
 use crate::ipc::LocalStream;
 use crate::protocol::endpoint::{
@@ -301,7 +300,6 @@ struct ClientWriterQueue {
     state: Mutex<ClientWriterQueueState>,
     ready: Condvar,
     max_bytes: usize,
-    client_id: u64,
     disconnect_stream: Option<LocalStream>,
 }
 
@@ -353,14 +351,10 @@ impl ClientWriteItem {
 impl ClientWriterQueue {
     #[cfg(test)]
     fn new() -> Arc<Self> {
-        Self::with_limit(0, MAX_CLIENT_CONTROL_BYTES, None)
+        Self::with_limit(MAX_CLIENT_CONTROL_BYTES, None)
     }
 
-    fn with_limit(
-        client_id: u64,
-        max_bytes: usize,
-        disconnect_stream: Option<LocalStream>,
-    ) -> Arc<Self> {
+    fn with_limit(max_bytes: usize, disconnect_stream: Option<LocalStream>) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(ClientWriterQueueState {
                 writer_alive: true,
@@ -368,7 +362,6 @@ impl ClientWriterQueue {
             }),
             ready: Condvar::new(),
             max_bytes,
-            client_id,
             disconnect_stream,
         })
     }
@@ -496,15 +489,14 @@ impl ClientWriterQueue {
     }
 
     fn disconnect_overflow(&self) {
-        warn!(
-            client_id = self.client_id,
-            limit = self.max_bytes,
-            "client exceeded outbound control queue byte limit"
-        );
+        tracing::error!("a window is too slow and loses its connection");
         self.close_writer();
         if let Some(stream) = &self.disconnect_stream {
             if let Err(err) = crate::platform::shutdown_client_stream(stream) {
-                debug!(err = %err, "failed to shut down overflowing client");
+                tracing::debug!(
+                    "cannot close the connection of a slow window: {}",
+                    crate::logging::known(&err)
+                );
             }
         }
     }
@@ -774,16 +766,14 @@ fn classify_input_event_size(
 }
 
 #[cfg(windows)]
-fn set_client_recv_timeout(
-    stream: &LocalStream,
-    timeout: Option<Duration>,
-    context: &'static str,
-    client_id: u64,
-) -> io::Result<()> {
+fn set_client_recv_timeout(stream: &LocalStream, timeout: Option<Duration>) -> io::Result<()> {
     match stream.set_recv_timeout(timeout) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::Unsupported => {
-            debug!(client_id, err = %err, context, "client socket receive timeout unavailable");
+            tracing::debug!(
+                "no time limit for a window: {}",
+                crate::logging::known(&err)
+            );
             Ok(())
         }
         Err(err) => Err(err),
@@ -791,12 +781,7 @@ fn set_client_recv_timeout(
 }
 
 #[cfg(not(windows))]
-fn set_client_recv_timeout(
-    stream: &LocalStream,
-    timeout: Option<Duration>,
-    _context: &'static str,
-    _client_id: u64,
-) -> io::Result<()> {
+fn set_client_recv_timeout(stream: &LocalStream, timeout: Option<Duration>) -> io::Result<()> {
     stream.set_recv_timeout(timeout)
 }
 
@@ -818,26 +803,24 @@ pub(crate) fn handle_client_handshake(
     // the handshake thread needs blocking I/O for read_message/write_message.
     stream.set_nonblocking(false)?;
 
-    set_client_recv_timeout(
-        &stream,
-        Some(HANDSHAKE_TIMEOUT),
-        "client handshake read timeout unavailable",
-        client_id,
-    )?;
+    set_client_recv_timeout(&stream, Some(HANDSHAKE_TIMEOUT))?;
 
     // Read the handshake message.
     let hello: ClientMessage = match protocol::read_message(&mut stream, MAX_FRAME_SIZE) {
         Ok(msg) => msg,
         Err(protocol::FramingError::UnexpectedEof) => {
-            debug!(client_id, "client disconnected before handshake");
+            tracing::debug!("a window left before its greeting");
             return Ok(());
         }
         Err(protocol::FramingError::Oversized { claimed, max }) => {
-            warn!(client_id, claimed, max, "oversized handshake from client");
+            tracing::debug!("a greeting of {claimed} bytes is too long, {max} are the most");
             return Ok(());
         }
         Err(err) => {
-            debug!(client_id, err = %err, "failed to read client hello");
+            tracing::debug!(
+                "the greeting of a window is not readable: {}",
+                crate::logging::known(&err)
+            );
             return Ok(());
         }
     };
@@ -940,7 +923,7 @@ pub(crate) fn handle_client_handshake(
             return Ok(());
         }
         _ => {
-            debug!(client_id, "first message was not a handshake, closing");
+            tracing::debug!("a window did not greet");
             let welcome = ServerMessage::Welcome {
                 version: PROTOCOL_VERSION,
                 encoding: RenderEncoding::SemanticFrame,
@@ -984,19 +967,11 @@ pub(crate) fn handle_client_handshake(
     };
     protocol::write_message(&mut stream, &welcome).map_err(|e| io::Error::other(e.to_string()))?;
 
-    set_client_recv_timeout(
-        &stream,
-        None,
-        "failed to clear client handshake read timeout",
-        client_id,
-    )?;
+    set_client_recv_timeout(&stream, None)?;
 
     // Create separate channels for reliable control messages and droppable renders.
-    let writer_queue = ClientWriterQueue::with_limit(
-        client_id,
-        MAX_CLIENT_CONTROL_BYTES,
-        Some(stream.try_clone()?),
-    );
+    let writer_queue =
+        ClientWriterQueue::with_limit(MAX_CLIENT_CONTROL_BYTES, Some(stream.try_clone()?));
     let writer = ClientWriter {
         control: ClientControlWriter::queue(writer_queue.clone()),
         render: ClientRenderWriter::queue(writer_queue.clone()),
@@ -1114,7 +1089,6 @@ fn client_writer_loop(
         }
     }
     writer_queue.close_writer();
-    debug!("client writer thread exiting");
 }
 
 fn write_framed_bytes(stream: &mut LocalStream, data: &[u8]) -> bool {
@@ -1123,11 +1097,17 @@ fn write_framed_bytes(stream: &mut LocalStream, data: &[u8]) -> bool {
     #[cfg(windows)]
     let result = stream.write_all(data);
     if let Err(err) = result {
-        debug!(err = %err, "client write failed, closing writer");
+        tracing::debug!(
+            "a window does not read any more: {}",
+            crate::logging::known(&err)
+        );
         return false;
     }
     if let Err(err) = stream.flush() {
-        debug!(err = %err, "client flush failed, closing writer");
+        tracing::debug!(
+            "a window does not read any more: {}",
+            crate::logging::known(&err)
+        );
         return false;
     }
     true
@@ -1168,16 +1148,16 @@ fn client_read_loop_with_endpoint_controls(
                 break;
             }
             Err(protocol::FramingError::Oversized { claimed, max }) => {
-                warn!(
-                    client_id,
-                    claimed, max, "oversized message from client, closing"
-                );
+                tracing::debug!("a message of {claimed} bytes is too long, {max} are the most; closes its connection");
                 let _ =
                     server_event_tx.blocking_send(ServerEvent::ClientDisconnected { client_id });
                 break;
             }
             Err(err) => {
-                debug!(client_id, err = %err, "client read error, closing");
+                tracing::debug!(
+                    "cannot read from a window; closes its connection: {}",
+                    crate::logging::known(&err)
+                );
                 let _ =
                     server_event_tx.blocking_send(ServerEvent::ClientDisconnected { client_id });
                 break;
@@ -1189,23 +1169,14 @@ fn client_read_loop_with_endpoint_controls(
                 // Validate input size.
                 if data.len() > MAX_INPUT_PAYLOAD {
                     if crate::raw_input::is_complete_text_bracketed_paste(&data) {
-                        warn!(
-                            client_id,
-                            size = data.len(),
-                            max = MAX_INPUT_PAYLOAD,
-                            "oversized bracketed paste from client, rejecting"
-                        );
+                        tracing::debug!("a paste is too long and is not used");
                         ServerEvent::ClientPasteRejected {
                             client_id,
                             size: data.len(),
                             max: MAX_INPUT_PAYLOAD,
                         }
                     } else {
-                        warn!(
-                            client_id,
-                            size = data.len(),
-                            "oversized input from client, closing"
-                        );
+                        tracing::debug!("a window sent too much at once; closes its connection");
                         let _ = server_event_tx
                             .blocking_send(ServerEvent::ClientDisconnected { client_id });
                         break;
@@ -1262,11 +1233,7 @@ fn client_read_loop_with_endpoint_controls(
                 data,
             } => {
                 if data.len() > MAX_CLIPBOARD_IMAGE_PAYLOAD {
-                    warn!(
-                        client_id,
-                        size = data.len(),
-                        "oversized clipboard image from client, closing"
-                    );
+                    tracing::debug!("a window sent too much at once; closes its connection");
                     let _ = server_event_tx
                         .blocking_send(ServerEvent::ClientDisconnected { client_id });
                     break;
@@ -1302,10 +1269,10 @@ fn client_read_loop_with_endpoint_controls(
                 surface_size,
                 pixel_mouse,
             } => {
-                if let Some(reason) =
-                    client_shell_geometry_error(surface_size, cell_width_px, cell_height_px)
+                if client_shell_geometry_error(surface_size, cell_width_px, cell_height_px)
+                    .is_some()
                 {
-                    warn!(client_id, %reason, "invalid client shell resize, closing");
+                    tracing::debug!("a window sent something wrong; closes its connection");
                     let _ = server_event_tx
                         .blocking_send(ServerEvent::ClientDisconnected { client_id });
                     break;
@@ -1325,7 +1292,7 @@ fn client_read_loop_with_endpoint_controls(
                     crate::protocol::ClientHostThemeUpdate::PaletteColors(colors)
                         if colors.len() > 256
                 ) {
-                    warn!(client_id, "invalid client shell host theme update, closing");
+                    tracing::debug!("a window sent something wrong; closes its connection");
                     let _ = server_event_tx
                         .blocking_send(ServerEvent::ClientDisconnected { client_id });
                     break;
@@ -1346,35 +1313,21 @@ fn client_read_loop_with_endpoint_controls(
                         events,
                     },
                     InputEventLimit::TooManyEvents => {
-                        warn!(
-                            client_id,
-                            count = events.len(),
-                            "oversized targeted pane input batch, closing"
-                        );
+                        tracing::debug!("a window sent too much at once; closes its connection");
                         let _ = server_event_tx
                             .blocking_send(ServerEvent::ClientDisconnected { client_id });
                         break;
                     }
                     InputEventLimit::PasteTooLarge { size } => {
-                        warn!(
-                            client_id,
-                            size,
-                            max = MAX_INPUT_PAYLOAD,
-                            "oversized targeted pane paste, rejecting"
-                        );
+                        tracing::debug!("a paste is too long and is not used");
                         ServerEvent::ClientPasteRejected {
                             client_id,
                             size,
                             max: MAX_INPUT_PAYLOAD,
                         }
                     }
-                    InputEventLimit::InputPayloadTooLarge { size } => {
-                        warn!(
-                            client_id,
-                            size,
-                            max = MAX_INPUT_PAYLOAD,
-                            "oversized targeted pane input, closing"
-                        );
+                    InputEventLimit::InputPayloadTooLarge { .. } => {
+                        tracing::debug!("a window sent too much at once; closes its connection");
                         let _ = server_event_tx
                             .blocking_send(ServerEvent::ClientDisconnected { client_id });
                         break;
@@ -1391,35 +1344,21 @@ fn client_read_loop_with_endpoint_controls(
                     events,
                 },
                 InputEventLimit::TooManyEvents => {
-                    warn!(
-                        client_id,
-                        count = events.len(),
-                        "oversized popup input batch, closing"
-                    );
+                    tracing::debug!("a window sent too much at once; closes its connection");
                     let _ = server_event_tx
                         .blocking_send(ServerEvent::ClientDisconnected { client_id });
                     break;
                 }
                 InputEventLimit::PasteTooLarge { size } => {
-                    warn!(
-                        client_id,
-                        size,
-                        max = MAX_INPUT_PAYLOAD,
-                        "oversized popup paste, rejecting"
-                    );
+                    tracing::debug!("a paste is too long and is not used");
                     ServerEvent::ClientPasteRejected {
                         client_id,
                         size,
                         max: MAX_INPUT_PAYLOAD,
                     }
                 }
-                InputEventLimit::InputPayloadTooLarge { size } => {
-                    warn!(
-                        client_id,
-                        size,
-                        max = MAX_INPUT_PAYLOAD,
-                        "oversized popup input, closing"
-                    );
+                InputEventLimit::InputPayloadTooLarge { .. } => {
+                    tracing::debug!("a window sent too much at once; closes its connection");
                     let _ = server_event_tx
                         .blocking_send(ServerEvent::ClientDisconnected { client_id });
                     break;
@@ -1429,20 +1368,15 @@ fn client_read_loop_with_endpoint_controls(
                 if boot_id.len() > crate::server::client_commands::MAX_ENDPOINT_BOOT_ID_BYTES
                     || request.len() > crate::server::client_commands::MAX_ENDPOINT_COMMAND_BYTES
                 {
-                    warn!(
-                        client_id,
-                        boot_id_size = boot_id.len(),
-                        request_size = request.len(),
-                        "oversized client shell endpoint command, closing"
-                    );
+                    tracing::debug!("a window sent too much at once; closes its connection");
                     let _ = server_event_tx
                         .blocking_send(ServerEvent::ClientDisconnected { client_id });
                     break;
                 }
                 let decoded = match decode_endpoint_request(&request) {
                     Ok(decoded) => decoded,
-                    Err(error) => {
-                        warn!(client_id, %error, "invalid endpoint request envelope, closing");
+                    Err(_) => {
+                        tracing::debug!("a window sent something wrong; closes its connection");
                         let _ = server_event_tx
                             .blocking_send(ServerEvent::ClientDisconnected { client_id });
                         break;
@@ -1454,10 +1388,7 @@ fn client_read_loop_with_endpoint_controls(
                 };
                 if request_id.len() > crate::server::client_commands::MAX_ENDPOINT_REQUEST_ID_BYTES
                 {
-                    warn!(
-                        client_id,
-                        "oversized client shell endpoint request id, closing"
-                    );
+                    tracing::debug!("a window sent too much at once; closes its connection");
                     let _ = server_event_tx
                         .blocking_send(ServerEvent::ClientDisconnected { client_id });
                     break;
@@ -1494,7 +1425,7 @@ fn client_read_loop_with_endpoint_controls(
             ClientMessage::EndpointControl { kind, data } => {
                 let Some(response) = crate::server::client_endpoint_control::response(&kind, data)
                 else {
-                    debug!(client_id, %kind, "ignoring unknown endpoint control message");
+                    tracing::debug!("a window asked for something unknown");
                     continue;
                 };
                 let Some(writer) = endpoint_control_writer else {
@@ -1561,7 +1492,6 @@ fn client_read_loop_with_endpoint_controls(
         }
     }
 
-    debug!(client_id, "client read thread exiting");
     Ok(())
 }
 
@@ -1710,7 +1640,7 @@ mod tests {
 
     #[test]
     fn state_coalescing_releases_replaced_bytes_and_preserves_claimed_revision() {
-        let queue = ClientWriterQueue::with_limit(0, 32 * 1024, None);
+        let queue = ClientWriterQueue::with_limit(32 * 1024, None);
         let control = ClientControlWriter::queue(queue.clone());
         let state = |revision| vec![revision; 8 * 1024];
         control.send_state(state(1)).unwrap();
@@ -1741,8 +1671,7 @@ mod tests {
         let (mut client, server, _path) = local_stream_pair("client-byte-cap");
         #[cfg(unix)]
         limit_local_stream_buffers(&server);
-        let queue =
-            ClientWriterQueue::with_limit(15, 512 * 1024, Some(server.try_clone().unwrap()));
+        let queue = ClientWriterQueue::with_limit(512 * 1024, Some(server.try_clone().unwrap()));
         let control = ClientControlWriter::queue(queue.clone());
         let write_stream = server.try_clone().unwrap();
         let (events, mut event_rx) = mpsc::channel(8);
@@ -1795,7 +1724,7 @@ mod tests {
         client
             .set_recv_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        let queue = ClientWriterQueue::with_limit(21, 1024, Some(server.try_clone().unwrap()));
+        let queue = ClientWriterQueue::with_limit(1024, Some(server.try_clone().unwrap()));
         let output = ClientWriter {
             control: ClientControlWriter::queue(queue.clone()),
             render: ClientRenderWriter::queue(queue.clone()),

@@ -2,9 +2,10 @@
 //! Each says what a repair or an intent makes of a layout. `UPDATE_EXAMPLES=1` writes what comes
 //! out now: read the difference before you commit it.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use apollo_layout::{fits, repair, Intent, Layout, Seen};
+use apollo_layout::{fits, label_changes, repair, Intent, Layout, Seen};
 use serde_json::{json, Value};
 
 fn read(value: &Value) -> Layout {
@@ -42,7 +43,12 @@ fn every_example_gives_what_it_says() {
             let intent: Intent = serde_json::from_value(example["intent"].clone()).unwrap();
             assert_eq!(json!(intent), example["intent"], "{name}");
             match before.apply(&intent) {
-                Ok(done) => json!({"layout": done.layout, "made": done.made, "kill": done.kill}),
+                Ok(done) => {
+                    let labels = label_changes(&before, &done.layout);
+                    let labels: BTreeMap<_, _> = labels.into_iter().collect();
+                    json!({"layout": done.layout, "made": done.made, "kill": done.kill,
+                           "labels": labels})
+                }
                 Err(refused) => json!({"refused": refused}),
             }
         };

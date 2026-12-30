@@ -102,7 +102,7 @@ impl ScreenWatch {
             if shell_pid > 0
                 && self
                     .terminal
-                    .maybe_restore_host_terminal_theme(self.pane_id, shell_pid)
+                    .maybe_restore_host_terminal_theme(shell_pid)
                 && self.render_dirty.request_pty(self.pane_id)
             {
                 self.render_notify.notify_one();

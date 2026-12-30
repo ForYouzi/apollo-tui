@@ -507,6 +507,21 @@ impl Layout {
             .collect()
     }
 
+    /// Whether what is known about a terminal has to stay: it has a place, or may get it back.
+    pub(crate) fn remembers(&self, terminal: &str) -> bool {
+        self.terminals().contains(terminal)
+            || self.ended.iter().any(|entry| entry.terminal == terminal)
+    }
+
+    /// The same for a workspace, which goes with its last pane.
+    pub(crate) fn remembers_workspace(&self, id: &str) -> bool {
+        let places = self.ended.iter().filter_map(|entry| entry.place.as_ref());
+        self.workspaces
+            .iter()
+            .chain(places.map(|place| &place.workspace))
+            .any(|workspace| workspace.id == id)
+    }
+
     /// The ids of the panes that exist, those of detached agents included.
     pub(crate) fn pane_ids(&self) -> HashSet<&str> {
         self.panes()

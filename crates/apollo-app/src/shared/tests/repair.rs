@@ -385,3 +385,52 @@ fn a_pane_comes_back_beside_what_changed_since() {
     assert_eq!(panes, ["w1:p1", "w1:p2", "w1:p3", "w1:p5"]);
     assert_eq!(Layout::read(serde_json::to_value(&back).unwrap()), Ok(back));
 }
+
+#[test]
+fn what_is_known_about_an_agent_waits_for_a_terminal_that_can_come_back() {
+    use super::super::conversation::{self, Candidate};
+    use super::super::given_names::{Names, Running};
+
+    let shell = |kind, session| Running {
+        terminal: "t3",
+        kind,
+        session,
+        label: Some("reviewer"),
+    };
+    let claude = shell(Some("claude"), Some("s1"));
+    let mut names = Names::default();
+    names.give("reviewer", claude, None);
+    let store = Fake::new();
+    store
+        .set(
+            &conversation::document("t3"),
+            json!({"terminal": "t3", "kind": "claude",
+                   "session": {"kind": "id", "value": "s1", "source": "apollo:claude", "agent": "claude"}}),
+            0,
+            &[],
+        )
+        .unwrap();
+
+    // The computer shuts down, and the shells end before core. Nobody runs in them now.
+    let ended = repair(&layout(), &[], NOW).layout;
+    assert!(ended.workspaces.is_empty());
+    assert!(ended.remembers("t3") && ended.remembers("t4") && ended.remembers_workspace("w1"));
+    names.tidy(&[shell(None, None)], NOW);
+    names.drop_terminals(|terminal| ended.remembers(terminal));
+
+    // Core has the terminal again, and it waits.
+    let back = repair(&ended, &all(), NOW + 86_400_000).layout;
+    assert!(back.remembers("t3"));
+    let waits = Candidate {
+        terminal: "t3".into(),
+        runs: false,
+        cwd: "/src".into(),
+    };
+    let decision = conversation::decide(store.as_ref(), "t3", &[waits]).unwrap();
+    assert_eq!(decision.keeps.unwrap().plan.argv, ["claude", "--resume", "s1"]);
+    assert_eq!(names.shown("t3", Some("claude"), Some("s1"), NOW), Some("reviewer"));
+
+    // Without core's word for it, all of that is over after a while.
+    let over = repair(&ended, &[], NOW + 10_000).layout;
+    assert!(!over.remembers("t3") && !over.remembers_workspace("w1"));
+}

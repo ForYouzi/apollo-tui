@@ -108,7 +108,7 @@ impl App {
                 })
             });
             if !written {
-                tracing::warn!("the view of the agents was not saved");
+                tracing::error!("the chosen view of the agents was not saved");
             }
         }
         self.show_agent_view(view);

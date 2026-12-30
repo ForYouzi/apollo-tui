@@ -386,7 +386,10 @@ fn windows_stdin_reader_loop(
             );
         }
         Err(err) => {
-            tracing::error!(%err, "no Windows console input available; keyboard input is disabled");
+            tracing::error!(
+                "no console to read keys from: {}",
+                crate::logging::known(&err)
+            );
         }
     }
 }

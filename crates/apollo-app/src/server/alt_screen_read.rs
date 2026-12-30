@@ -3,7 +3,6 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use crossterm::event::{KeyModifiers, MouseEventKind};
-use tracing::debug;
 
 use crate::api::schema::{PaneReadResult, ResponseResult, SuccessResponse};
 use crate::terminal::{ScreenSnapshot, TerminalId, TerminalRuntime, UpwardMerge};
@@ -242,11 +241,6 @@ impl PendingAltScreenRead {
                     self.step_observed_output = false;
                     return Some(self);
                 }
-                debug!(
-                    terminal_id = %self.terminal_id,
-                    at_bottom,
-                    "alternate-screen read bottom probe settled"
-                );
                 if at_bottom {
                     if self.valid {
                         self.start_harvest(runtime, now, snapshot_seq)
@@ -287,14 +281,6 @@ impl PendingAltScreenRead {
                     &mut self.history,
                     &self.previous,
                     &snapshot,
-                );
-                debug!(
-                    terminal_id = %self.terminal_id,
-                    ?merge,
-                    retained_rows = self.history.len(),
-                    batch_events = WHEEL_STEP_EVENTS,
-                    step_expired,
-                    "alternate-screen harvest snapshot"
                 );
                 match merge {
                     UpwardMerge::Advanced { .. } => {
@@ -400,13 +386,6 @@ impl PendingAltScreenRead {
     }
 
     fn complete_success(mut self) -> PollOutcome {
-        debug!(
-            terminal_id = %self.terminal_id,
-            retained_rows = self.history.len(),
-            requested_rows = self.lines,
-            reached_top = self.reached_top,
-            "alternate-screen read completed"
-        );
         let truncated = !self.reached_top || self.history.len() > self.lines;
         let snapshot =
             crate::terminal::snapshot_text(&self.history, self.lines, self.unwrap, truncated);
@@ -422,14 +401,6 @@ impl PendingAltScreenRead {
     }
 
     fn complete_fallback(self) -> PollOutcome {
-        debug!(
-            terminal_id = %self.terminal_id,
-            ?self.phase,
-            retained_rows = self.history.len(),
-            upward_events = self.upward_events,
-            valid = self.valid,
-            "alternate-screen read fell back to passive snapshot"
-        );
         let _ = self.respond_to.send(self.fallback_response);
         None
     }

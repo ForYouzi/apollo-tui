@@ -35,6 +35,9 @@ pub(crate) fn apply_pane_base_env(cmd: &mut CommandBuilder) {
     if let Ok(executable) = crate::platform::launch_executable() {
         cmd.env("APOLLO_BIN_PATH", executable);
     }
+    if let Some(core) = crate::core::program_in_use() {
+        cmd.env(crate::core::PROGRAM_VARIABLE, core);
+    }
 }
 
 pub(crate) fn pi_extension_dir() -> io::Result<PathBuf> {

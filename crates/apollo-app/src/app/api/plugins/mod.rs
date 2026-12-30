@@ -38,7 +38,15 @@ impl App {
         if !self.policy.persist_plugin_registry {
             return Ok(());
         }
-        let entries = crate::plugin_installations::load(&mut self.plugin_installation_leases)?;
+        let entries = crate::plugin_installations::load(&mut self.plugin_installation_leases)
+            .inspect_err(|error| {
+                crate::logging::failing!(
+                    "installed plugins",
+                    "cannot read the installed plugins: {}",
+                    crate::logging::known(error)
+                );
+            })?;
+        crate::logging::works("installed plugins");
         self.replace_installed_plugins(entries);
         Ok(())
     }
@@ -342,7 +350,7 @@ impl App {
             Some(url) => match self.invoke_plugin_link_handler_for_url(url, pane_id) {
                 Ok(handled) => handled,
                 Err(err) => {
-                    tracing::warn!(err = %err, url = %url, "failed to invoke plugin link handler");
+                    tracing::debug!("a plugin could not open a link");
                     return encode_error(id, "plugin_link_failed", err);
                 }
             },

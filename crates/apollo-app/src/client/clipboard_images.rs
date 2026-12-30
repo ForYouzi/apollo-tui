@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use tracing::{info, warn};
+use tracing::{debug, error};
 
 #[cfg(windows)]
 use crate::protocol::ClientInputEvent;
@@ -16,21 +16,14 @@ pub(super) fn write_remote_image_to_server(
     source: &'static str,
 ) -> Result<(), ClientError> {
     if image.bytes.len() > MAX_CLIPBOARD_IMAGE_PAYLOAD {
-        warn!(
-            bytes = image.bytes.len(),
-            max = MAX_CLIPBOARD_IMAGE_PAYLOAD,
-            source,
-            "local image is too large to bridge"
+        error!(
+            "an image is too large to paste: {} bytes, at most {MAX_CLIPBOARD_IMAGE_PAYLOAD}",
+            image.bytes.len()
         );
         return Ok(());
     }
 
-    info!(
-        bytes = image.bytes.len(),
-        extension = image.extension,
-        source,
-        "bridging local image to remote server"
-    );
+    debug!("{source}: sent an image of {} bytes", image.bytes.len());
     write_to_server(
         stream,
         &ClientMessage::ClipboardImage {
@@ -45,13 +38,7 @@ pub(super) fn write_remote_image_to_server(
 pub(super) fn client_remote_image_paste_key(
     config: &crate::config::Config,
 ) -> Option<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)> {
-    match config.remote_image_paste_key() {
-        Ok(key) => key,
-        Err(diagnostic) => {
-            warn!(diagnostic = %diagnostic, "local remote image paste key config diagnostic");
-            None
-        }
-    }
+    config.remote_image_paste_key().ok().flatten()
 }
 
 pub(super) fn endpoint_accepts_local_images(
@@ -157,10 +144,7 @@ fn read_image_file(
             crate::platform::LimitedRead::Complete(bytes) => bytes,
             crate::platform::LimitedRead::Empty => return None,
             crate::platform::LimitedRead::Oversized => {
-                warn!(
-                    max = MAX_CLIPBOARD_IMAGE_PAYLOAD,
-                    "local image file drop is too large to bridge"
-                );
+                error!("a dropped image is too large: at most {MAX_CLIPBOARD_IMAGE_PAYLOAD} bytes");
                 return None;
             }
         };

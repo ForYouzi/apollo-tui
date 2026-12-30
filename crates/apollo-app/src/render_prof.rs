@@ -1,12 +1,15 @@
-//! Lightweight opt-in render profiling for local performance investigations.
+//! Counts and times of drawing, for developers: `APOLLO_RENDER_PROF` names the file that gets a
+//! line of them each second.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const ENV_VAR: &str = "APOLLO_RENDER_PROF";
 
-static ENABLED: OnceLock<bool> = OnceLock::new();
+static FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
 static PROFILER: OnceLock<Mutex<RenderProfiler>> = OnceLock::new();
 
 #[derive(Default)]
@@ -73,13 +76,18 @@ impl RenderProfiler {
             .collect::<Vec<_>>()
             .join(",");
 
-        tracing::info!(
-            event = "render.prof",
-            window_ms = elapsed.as_millis() as u64,
-            counters = %counters,
-            durations = %durations,
-            "render profiler window"
+        let line = format!(
+            "window_ms={} counters={counters} durations={durations}\n",
+            elapsed.as_millis()
         );
+        if let Some(Ok(mut file)) = file().map(|file| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+        }) {
+            let _ = file.write_all(line.as_bytes());
+        }
 
         self.window_started = Instant::now();
         self.counters.clear();
@@ -87,12 +95,17 @@ impl RenderProfiler {
     }
 }
 
-pub(crate) fn enabled() -> bool {
-    *ENABLED.get_or_init(|| {
-        std::env::var(ENV_VAR)
-            .map(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"))
-            .unwrap_or(false)
+fn file() -> Option<&'static PathBuf> {
+    FILE.get_or_init(|| {
+        std::env::var_os(ENV_VAR)
+            .filter(|file| !file.is_empty())
+            .map(PathBuf::from)
     })
+    .as_ref()
+}
+
+pub(crate) fn enabled() -> bool {
+    file().is_some()
 }
 
 fn with_profiler(update: impl FnOnce(&mut RenderProfiler)) {

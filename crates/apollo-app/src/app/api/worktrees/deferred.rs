@@ -14,7 +14,7 @@ use crate::shared::sync::SystemClock;
 
 use super::super::responses::{encode_error, encode_success};
 use super::lease::{NotTaken, RepositoryLease};
-use super::{absolute_user_path, ApiFailure, WorktreeSource};
+use super::{absolute_user_path, git_space, ApiFailure, WorktreeSource};
 
 impl App {
     pub(crate) fn handle_deferred_worktree_api_request(
@@ -86,8 +86,18 @@ impl App {
             move |(request, respond_to)| {
                 let clock = Arc::new(SystemClock);
                 let checkout = crate::worktree::canonical_or_original(&about.checkout);
-                let lease = RepositoryLease::take(store, clock, &about.repo_key, &me, &checkout);
-                let failure = match lease {
+                let trust = match &request.method {
+                    Method::WorktreeCreate(params) => params.trust_repository,
+                    Method::WorktreeRemove(params) => params.trust_repository,
+                    _ => false,
+                };
+                // Nothing ends or waits for a repository that doesn't answer.
+                let turn = crate::worktree::repository_answers(&about.repo_root, trust)
+                    .map_err(NotTaken::Failed)
+                    .and_then(|()| {
+                        RepositoryLease::take(store, clock, &about.repo_key, &me, &checkout)
+                    });
+                let failure = match turn {
                     Ok(lease) => {
                         let _ = event_tx.blocking_send(AppEvent::WorktreeTurn(Box::new(
                             WorktreeTurn {
@@ -115,7 +125,11 @@ impl App {
         let (request, respond_to) = (turn.request, turn.respond_to);
         // The one before may have changed what this one is about.
         if let Err(error) = self.follow_layout() {
-            tracing::warn!(%error, "could not follow the shared layout");
+            crate::logging::failing!(
+                "layout",
+                "cannot follow the layout: {}",
+                crate::logging::known(&error)
+            );
         }
         let turn = Some((turn.about, turn.lease));
         self.start_api_worktree_change(request, respond_to, turn);
@@ -184,8 +198,7 @@ impl App {
         let git_space = workspace.git_space().cloned().or_else(|| {
             workspace
                 .resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
-                .as_deref()
-                .and_then(crate::workspace::git_space_metadata)
+                .and_then(|folder| git_space(&folder).ok().flatten())
         });
         if git_space.is_some_and(|space| {
             !space.is_linked_worktree
@@ -328,7 +341,7 @@ impl App {
     /// Reports a worker that never started through the normal completion path,
     /// so pending-operation and runtime cleanup stay in one place.
     fn queue_worktree_spawn_failure(&self, finished: AppEvent) {
-        tracing::warn!("failed to spawn worktree operation thread");
+        tracing::error!("cannot start a thread for a worktree");
         match self.event_tx.try_send(finished) {
             Ok(()) => {}
             // The event loop drains this channel, so wait for room on a task
@@ -772,8 +785,8 @@ impl App {
     fn close_panes_of_removed_worktree(&mut self, ws_idx: usize, panes: &[PaneId]) {
         for pane_id in panes {
             if let Some(pane_id) = self.public_pane_id(ws_idx, *pane_id) {
-                if let Err(error) = self.close_pane(String::new(), &PaneTarget { pane_id }) {
-                    tracing::warn!(error, "a pane of a removed worktree stays");
+                if self.close_pane(String::new(), &PaneTarget { pane_id }).is_err() {
+                    tracing::error!("a pane of a removed worktree stays");
                 }
             }
         }

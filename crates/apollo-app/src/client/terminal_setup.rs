@@ -216,7 +216,7 @@ fn query_host_capabilities(
         .write_all(&query)
         .and_then(|()| io::stdout().flush())
     {
-        tracing::debug!(%err, "host capability query unavailable");
+        tracing::debug!("cannot ask the terminal: {}", crate::logging::known(&err));
         return (HostTerminalProbe::default(), buffered_input);
     }
 
@@ -238,7 +238,10 @@ fn query_host_capabilities(
             Ok(false) => break,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => {
-                tracing::debug!(%err, "host keyboard enhancement query read unavailable");
+                tracing::debug!(
+                    "cannot wait for the terminal's answer: {}",
+                    crate::logging::known(&err)
+                );
                 break;
             }
         }
@@ -254,7 +257,10 @@ fn query_host_capabilities(
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => {
-                tracing::debug!(%err, "host keyboard enhancement query read failed");
+                tracing::debug!(
+                    "cannot read the terminal's answer: {}",
+                    crate::logging::known(&err)
+                );
                 break;
             }
         }
@@ -269,8 +275,8 @@ fn host_terminal_probe(responses: &HostKeyboardProbeResponses) -> HostTerminalPr
         // The query follows an explicit reset, so a host still reporting SET may
         // send pixels where Apollo expects cells. Wrong mouse units beat refusing
         // to start, so keep pixel mouse off and continue.
-        Some(status @ (1 | 3)) => {
-            tracing::warn!(status, "host SGR pixel mouse mode stays set after reset");
+        Some(1 | 3) => {
+            tracing::debug!("the terminal keeps its pixel mouse on: the mouse stays in cells");
             Some(false)
         }
         Some(2) => Some(true),
@@ -541,7 +547,7 @@ fn enable_windows_virtual_terminal_input(
 ) -> WindowsVirtualTerminalInputSetup {
     let setup = restore_mode.activate(restore_claimed, enable_windows_virtual_terminal_input_inner);
     if let Some(warning) = setup.warning {
-        tracing::warn!("{warning}");
+        tracing::error!("{warning}");
     }
     setup
 }
@@ -637,7 +643,7 @@ fn restore_windows_input_mode_value(mode: u32) {
         return;
     }
     if unsafe { SetConsoleMode(handle, mode) } == 0 {
-        tracing::warn!("failed to restore Windows console input mode");
+        tracing::error!("cannot restore the input mode of the console");
     }
 }
 

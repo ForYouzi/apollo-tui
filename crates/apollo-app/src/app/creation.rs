@@ -45,6 +45,16 @@ pub(super) fn launch_cwd_for_terminal(
         })
 }
 
+/// Nobody asked for just this folder, so when it is gone the home folder will do.
+pub(super) fn there_or_home(folder: PathBuf) -> PathBuf {
+    if folder.is_dir() {
+        return folder;
+    }
+    std::env::home_dir()
+        .filter(|home| home.is_dir())
+        .unwrap_or(folder)
+}
+
 impl App {
     pub(super) fn seed_cwd_from_workspace(&self, ws_idx: usize) -> Option<PathBuf> {
         self.state
@@ -75,7 +85,10 @@ impl App {
     }
 
     pub(super) fn resolve_new_terminal_cwd(&self, follow_cwd: Option<PathBuf>) -> PathBuf {
-        resolve_new_terminal_cwd(&self.state.new_terminal_cwd, follow_cwd)
+        there_or_home(resolve_new_terminal_cwd(
+            &self.state.new_terminal_cwd,
+            follow_cwd,
+        ))
     }
 
     pub(crate) fn resolved_new_workspace_cwd_from(&self, ws_idx: usize) -> PathBuf {
@@ -149,9 +162,6 @@ impl App {
         let idx = self.state.workspaces.len() - 1;
         self.state
             .remove_alias_shadowed_by_new_pane(self.state.workspaces[idx].tabs[0].root_pane);
-        let workspace_id = self.state.workspaces[idx].id.clone();
-        let root_pane = self.state.workspaces[idx].tabs[0].root_pane.raw();
-        crate::logging::workspace_created(&workspace_id, root_pane);
         if focus || self.state.active.is_none() {
             self.state.switch_workspace(idx);
             self.state.mode = Mode::Terminal;
