@@ -766,12 +766,7 @@ fn classify_input_event_size(
 }
 
 #[cfg(windows)]
-fn set_client_recv_timeout(
-    stream: &LocalStream,
-    timeout: Option<Duration>,
-    context: &'static str,
-    client_id: u64,
-) -> io::Result<()> {
+fn set_client_recv_timeout(stream: &LocalStream, timeout: Option<Duration>) -> io::Result<()> {
     match stream.set_recv_timeout(timeout) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::Unsupported => {
@@ -786,12 +781,7 @@ fn set_client_recv_timeout(
 }
 
 #[cfg(not(windows))]
-fn set_client_recv_timeout(
-    stream: &LocalStream,
-    timeout: Option<Duration>,
-    _context: &'static str,
-    _client_id: u64,
-) -> io::Result<()> {
+fn set_client_recv_timeout(stream: &LocalStream, timeout: Option<Duration>) -> io::Result<()> {
     stream.set_recv_timeout(timeout)
 }
 
@@ -813,12 +803,7 @@ pub(crate) fn handle_client_handshake(
     // the handshake thread needs blocking I/O for read_message/write_message.
     stream.set_nonblocking(false)?;
 
-    set_client_recv_timeout(
-        &stream,
-        Some(HANDSHAKE_TIMEOUT),
-        "client handshake read timeout unavailable",
-        client_id,
-    )?;
+    set_client_recv_timeout(&stream, Some(HANDSHAKE_TIMEOUT))?;
 
     // Read the handshake message.
     let hello: ClientMessage = match protocol::read_message(&mut stream, MAX_FRAME_SIZE) {
@@ -982,12 +967,7 @@ pub(crate) fn handle_client_handshake(
     };
     protocol::write_message(&mut stream, &welcome).map_err(|e| io::Error::other(e.to_string()))?;
 
-    set_client_recv_timeout(
-        &stream,
-        None,
-        "failed to clear client handshake read timeout",
-        client_id,
-    )?;
+    set_client_recv_timeout(&stream, None)?;
 
     // Create separate channels for reliable control messages and droppable renders.
     let writer_queue =
