@@ -189,6 +189,7 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         })
         .map(|terminal| TerminalId::from(terminal.id.as_str()))
         .collect();
+    let sessions = &layout.sessions;
     layout.closing.retain(|terminal, since_ms| {
         if !is_old(*since_ms, now_ms) {
             return true;
@@ -201,11 +202,17 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         let ours = alive
             .get(terminal.as_str())
             .is_some_and(|terminal| terminal.labels.keys().any(|label| label.starts_with(OURS)));
-        if ours {
+        // Its program is gone, but what was in the background can still run.
+        let left = sessions.contains_key(terminal);
+        if ours || left {
             kill.push(TerminalId::from(terminal.as_str()));
         }
-        ours
+        ours || left
     });
+    let closing = &layout.closing;
+    layout
+        .sessions
+        .retain(|terminal, _| closing.contains_key(terminal));
 
     // Core was asked: these don't come back, so it can forget them.
     let over = |entry: &Ended| now_ms.abs_diff(entry.since_ms) >= ENDED_MS;

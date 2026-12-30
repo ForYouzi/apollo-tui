@@ -18,6 +18,7 @@ use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC, WINDOW};
 use super::App;
 use crate::api::schema::Method;
 use crate::app::state::AppState;
+use crate::core::leftovers::Session;
 use crate::core::sessions::STOP_TOPIC;
 use crate::core::{Core, Viewer};
 use crate::engine::Role;
@@ -834,7 +835,8 @@ impl App {
             return;
         };
         let events = self.event_tx.clone();
-        crate::core::kill(&on.core, terminal.as_str(), move |_| {
+        let session = crate::core::session_in(&on.core, terminal.as_str());
+        crate::core::kill(&on.core, terminal.as_str(), session, move |_| {
             let _ = events.blocking_send(AppEvent::PaneDied {
                 pane_id,
                 exit_reason: crate::platform::ChildExitReason::Exited,
@@ -1066,7 +1068,11 @@ impl Host for App {
         }
     }
 
-    fn kill(&mut self, terminal: &TerminalId) {
+    fn session_in(&mut self, terminal: &TerminalId) -> Option<Session> {
+        crate::core::session_in(&self.on_core.as_ref()?.core, terminal.as_str())
+    }
+
+    fn kill(&mut self, terminal: &TerminalId, session: Option<Session>) {
         let Some(on) = &mut self.on_core else {
             return;
         };
@@ -1074,13 +1080,13 @@ impl Host for App {
         if crate::engine::role() == Some(Role::Command) {
             let (done, ended) = std::sync::mpsc::channel();
             on.ending.push((id, ended));
-            crate::core::kill(&on.core, terminal.as_str(), move |gone| {
+            crate::core::kill(&on.core, terminal.as_str(), session, move |gone| {
                 let _ = done.send(gone);
             });
             return;
         }
         let events = self.event_tx.clone();
-        crate::core::kill(&on.core, terminal.as_str(), move |gone| {
+        crate::core::kill(&on.core, terminal.as_str(), session, move |gone| {
             if gone {
                 let _ = events.blocking_send(AppEvent::Core(CoreNews::Gone(id)));
             }
