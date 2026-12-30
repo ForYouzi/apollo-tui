@@ -225,8 +225,9 @@ pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// A window in a terminal of 30 rows.
+/// A window in a terminal of 120 columns and 30 rows, if nothing else is said.
 pub struct Window {
+    size: (u16, u16),
     pub child: Box<dyn portable_pty::Child + Send + Sync>,
     pub shown: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     input: std::sync::Mutex<Box<dyn Write + Send>>,
@@ -235,10 +236,14 @@ pub struct Window {
 
 impl Window {
     pub fn open(world: &World, args: &[&str]) -> Self {
+        Self::sized(world, args, (120, 30))
+    }
+
+    pub fn sized(world: &World, args: &[&str], (cols, rows): (u16, u16)) -> Self {
         let pair = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
-                rows: 30,
-                cols: 120,
+                rows,
+                cols,
                 pixel_width: 0,
                 pixel_height: 0,
             })
@@ -260,6 +265,7 @@ impl Window {
             }
         });
         Self {
+            size: (cols, rows),
             child,
             shown,
             input: std::sync::Mutex::new(pair.master.take_writer().unwrap()),
@@ -277,7 +283,7 @@ impl Window {
 
     /// The screen as a person sees it.
     pub fn screen(&self) -> String {
-        terminal_screen::text(&self.shown.lock().unwrap(), 120, 30)
+        terminal_screen::text(&self.shown.lock().unwrap(), self.size.0, self.size.1)
     }
 
     pub fn wait_for(&self, text: &str) {

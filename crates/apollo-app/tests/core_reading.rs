@@ -2,6 +2,8 @@
 //! core. Most of it runs without a window.
 #![cfg(unix)]
 
+use std::io::{BufRead, BufReader, Write};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -290,4 +292,239 @@ fn a_pane_tells_its_processes_and_folders() {
     wait(&world, &pane, "again");
     let info = world.api("pane.get", json!({"pane_id": pane}));
     assert_eq!(info["pane"]["cwd"], "/usr/share", "{info}");
+}
+
+/// Runs `apollo terminal session` with a pipe to type into, and gives the lines it prints.
+struct Session {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<Value>,
+}
+
+impl Session {
+    fn start(world: &World, args: &[&str]) -> Self {
+        let size = ["--cols", "80", "--rows", "20"];
+        let mut child = world
+            .apollo(&[&["terminal", "session"], args, &size].concat())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (line, lines) = std::sync::mpsc::channel();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            for text in output.lines().map_while(Result::ok) {
+                let _ = line.send(serde_json::from_str(&text).unwrap());
+            }
+        });
+        Self { child, lines }
+    }
+
+    fn send(&mut self, command: &Value) {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{command}").unwrap();
+    }
+
+    /// Waits for a picture with this text.
+    fn wait_for(&self, text: &str) {
+        use base64::Engine as _;
+        let mut shown = Vec::new();
+        while !String::from_utf8_lossy(&shown).contains(text) {
+            let frame = self.lines.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(frame["type"], "terminal.frame", "{frame}");
+            assert_eq!(
+                (&frame["width"], &frame["height"]),
+                (&json!(80), &json!(20))
+            );
+            let bytes = frame["bytes"].as_str().unwrap();
+            shown.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(bytes)
+                    .unwrap(),
+            );
+        }
+    }
+
+    /// Why it ended.
+    fn end(&mut self) -> String {
+        let reason = loop {
+            let line = self.lines.recv_timeout(Duration::from_secs(20)).unwrap();
+            if line["type"] == "terminal.closed" {
+                break line["reason"].as_str().unwrap().to_owned();
+            }
+        };
+        assert!(self.child.wait().unwrap().success());
+        reason
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn size(world: &World, terminal: &str) -> (u64, u64) {
+    let record = world.terminal(terminal);
+    let number = |name: &str| record[name].as_u64().unwrap();
+    (number("cols"), number("rows"))
+}
+
+#[test]
+fn one_process_at_a_time_controls_a_terminal_and_others_look() {
+    let Some((world, pane, terminal)) = pane("held") else {
+        return;
+    };
+    let before = size(&world, &terminal);
+    run(&world, &pane, "echo to se''e");
+    let looks = Session::start(&world, &["observe", &terminal]);
+    looks.wait_for("to see");
+    assert_eq!(size(&world, &terminal), before, "looking changes nothing");
+
+    let mut first = Session::start(&world, &["control", &terminal]);
+    first.wait_for("to see");
+    assert_eq!(size(&world, &terminal), (80, 20));
+    first.send(&json!({"type": "terminal.input", "text": "echo by fi''rst\r"}));
+    first.wait_for("by first");
+    looks.wait_for("by first");
+
+    let taken = format!("terminal attach failed: terminal {terminal} already has an attached client; retry with --takeover");
+    assert_eq!(Session::start(&world, &["control", &terminal]).end(), taken);
+    let mut second = Session::start(&world, &["control", &terminal, "--takeover"]);
+    second.wait_for("by first");
+    assert_eq!(first.end(), "terminal attach taken over");
+    second.send(&json!({"type": "terminal.input", "text": "echo by sec''ond\r"}));
+    second.wait_for("by second");
+
+    // One that crashed keeps nobody out.
+    second.child.kill().unwrap();
+    second.child.wait().unwrap();
+    let mut third = Session::start(&world, &["control", &terminal]);
+    third.wait_for("by second");
+    third.send(&json!({"type": "terminal.release"}));
+    assert_eq!(third.end(), "detached");
+    let last = Session::start(&world, &["control", &terminal]);
+    last.wait_for("by second");
+}
+
+#[test]
+fn a_terminal_shown_alone_gives_its_size_back_when_it_is_left() {
+    let Some((world, _, terminal)) = pane("alone") else {
+        return;
+    };
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    let in_window = |world: &World| size(world, &terminal).0 > 80;
+    wait_until("the window gives the size", || {
+        size(&world, &terminal) != (120, 40) && in_window(&world)
+    });
+    let shown = size(&world, &terminal);
+
+    let mut alone = Window::sized(&world, &["terminal", "attach", &terminal], (60, 15));
+    alone.wait_for("$");
+    wait_until("it has the size of the small terminal", || {
+        size(&world, &terminal) == (60, 15)
+    });
+    alone.types("echo al''one\r");
+    alone.wait_for("alone");
+    window.wait_for("alone");
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(size(&world, &terminal), (60, 15), "the window waits");
+    // Ctrl+B and Q leave it.
+    alone.types("\x02");
+    alone.types("q");
+    assert!(alone.end().success());
+    wait_until("the window has its size again", || {
+        size(&world, &terminal) == shown
+    });
+}
+
+#[test]
+fn the_window_that_is_used_gives_the_size() {
+    let Some((world, _, terminal)) = pane("sizes") else {
+        return;
+    };
+    let large = Window::sized(&world, &[], (140, 40));
+    large.wait_for("$");
+    wait_until("the first window gives the size", || {
+        size(&world, &terminal).0 > 120
+    });
+    let of_large = size(&world, &terminal);
+    let mut small = Window::sized(&world, &[], (90, 20));
+    small.wait_for("$");
+    large.types("echo from lar''ge\r");
+    small.wait_for("from large");
+    assert_eq!(
+        size(&world, &terminal),
+        of_large,
+        "opening a window is no use of it"
+    );
+
+    small.types("echo from sma''ll\r");
+    large.wait_for("from small");
+    let of_small = size(&world, &terminal);
+    assert!(of_small.0 < 90 && of_small.1 < 20, "{of_small:?}");
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(size(&world, &terminal), of_small, "back and forth");
+    }
+    large.types("x");
+    wait_until("the other one is used", || {
+        size(&world, &terminal) == of_large
+    });
+
+    // Who is left has the size to himself.
+    small.types("y");
+    wait_until("the small one again", || {
+        size(&world, &terminal) == of_small
+    });
+    small.types("\x11d");
+    assert!(small.end().success());
+    wait_until("the large one is left", || {
+        size(&world, &terminal) == of_large
+    });
+}
+
+#[test]
+fn a_window_knows_its_hidden_panes_and_shows_them_at_once() {
+    let Some((world, first, _)) = pane("hidden") else {
+        return;
+    };
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    let made = world.api("tab.create", json!({"focus": false}));
+    let id = |name: &str| made["root_pane"][name].as_str().unwrap().to_owned();
+    let (second, terminal) = (id("pane_id"), id("terminal_id"));
+    run(&world, &second, "echo in sec''ond");
+    // Longer than a window goes on following what it doesn't show.
+    std::thread::sleep(Duration::from_secs(13));
+    run(
+        &world,
+        &second,
+        "printf '\\033]0;new title\\007'; echo not se''en yet",
+    );
+    wait(&world, &second, "not seen yet");
+    window.types("\x11\x1b[C");
+    window.wait_for("not seen yet");
+    window.types("\x1b[D");
+    window.wait_without("not seen yet");
+    assert_eq!(
+        size(&world, &terminal),
+        size(
+            &world,
+            &world.api("pane.get", json!({"pane_id": first}))["pane"]["terminal_id"]
+                .as_str()
+                .unwrap()
+        )
+    );
+
+    // One that ends while nobody looks goes from the layout.
+    std::thread::sleep(Duration::from_secs(12));
+    run(&world, &second, "exit");
+    wait_until("the pane is gone", || {
+        world.api("pane.list", json!({}))["panes"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    });
 }
