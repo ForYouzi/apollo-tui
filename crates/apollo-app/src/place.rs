@@ -5,6 +5,8 @@
 //!
 //! `run`, `read_text`, `stat` and `make_folder` can take a trip to the other machine, so they are
 //! never called on the thread that draws. The path verbs only look at the text of a path.
+// Until the engine of another machine calls `work_at`.
+#![allow(dead_code)]
 
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};

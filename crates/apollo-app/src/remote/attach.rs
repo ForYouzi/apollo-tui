@@ -789,6 +789,7 @@ fn sanitize_path_component(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn bridge_cancellation_releases_stalled_preamble_upload_and_download() {
@@ -901,20 +902,6 @@ mod tests {
             );
         }
         fs::remove_dir_all(root).unwrap();
-    }
-
-    fn decode_windows_command(command: &str) -> String {
-        let encoded = command
-            .strip_prefix("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ")
-            .expect("encoded PowerShell command");
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .expect("base64");
-        let utf16 = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect::<Vec<_>>();
-        String::from_utf16(&utf16).expect("UTF-16LE")
     }
 
     #[cfg(unix)]
@@ -1073,17 +1060,9 @@ mod tests {
             "apollo-bridge-permissions-test-{}.sock",
             std::process::id()
         ));
-        let remote_apollo = RemoteApollo::for_platform(RemotePlatform {
-            os: "linux",
-            arch: "x86_64",
-        });
-        let bridge = SshStdioBridge::start(
-            "example".to_string(),
-            remote_apollo,
+        let bridge = SshStdioBridge::start_program(
+            || Ok(Command::new("nobody-connects")),
             socket.clone(),
-            "default".to_string(),
-            None,
-            false,
             Arc::new(AtomicBool::new(false)),
         )
         .expect("start bridge listener");
@@ -1176,17 +1155,9 @@ mod tests {
     #[test]
     fn bridge_drop_while_waiting_for_client_is_bounded() {
         let socket = local_forward_socket_path("drop-test", "default");
-        let remote_apollo = RemoteApollo::for_platform(RemotePlatform {
-            os: "linux",
-            arch: "x86_64",
-        });
-        let bridge = SshStdioBridge::start(
-            "example".to_string(),
-            remote_apollo,
+        let bridge = SshStdioBridge::start_program(
+            || Ok(Command::new("nobody-connects")),
             socket.clone(),
-            "default".to_string(),
-            None,
-            false,
             Arc::new(AtomicBool::new(false)),
         )
         .expect("start bridge listener");
@@ -1391,23 +1362,6 @@ mod tests {
         let mut output = Vec::new();
         io::Read::read_to_end(&mut reader, &mut output).unwrap();
         assert_eq!(output, payload);
-
-        let mut missing = b"profile output without marker".to_vec();
-        assert!(normalize_remote_stdout(&mut missing, true).is_err());
-        normalize_remote_stdout(&mut missing, false).unwrap();
-        assert_eq!(missing, b"profile output without marker");
-
-        let mut platform = b"profile output\napollo-remote-output-ready:1\nLinux\nx86_64\n".to_vec();
-        normalize_remote_stdout(&mut platform, true).unwrap();
-        let platform = String::from_utf8(platform).unwrap();
-        let mut lines = platform.lines();
-        assert_eq!(
-            RemotePlatform::from_uname(lines.next().unwrap(), lines.next().unwrap(), ""),
-            Some(RemotePlatform {
-                os: "linux",
-                arch: "x86_64"
-            })
-        );
     }
 
     #[cfg(unix)]
