@@ -5,8 +5,17 @@ pub fn run_client(workspace: Option<String>) -> io::Result<()> {
     run_client_with_mode(None, None, workspace)
 }
 
+/// The state that a terminal shown alone comes from is in this process.
+pub(super) fn start_engine() -> io::Result<()> {
+    if crate::core::in_use() {
+        crate::engine::start(crate::engine::Role::Command)?;
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 pub fn run_terminal_attach(terminal_id: String, takeover: bool) -> io::Result<()> {
+    start_engine()?;
     run_client_with_mode(
         Some((terminal_id, takeover)),
         Some(AttachEscapeState::default()),

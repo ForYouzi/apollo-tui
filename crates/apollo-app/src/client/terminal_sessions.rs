@@ -64,6 +64,7 @@ pub fn run_terminal_session_control(
 }
 
 fn connect_terminal_session_stream(cols: u16, rows: u16) -> io::Result<LocalStream> {
+    super::startup::start_engine()?;
     let socket_path = client_socket_path();
 
     let mut stream = match crate::ipc::connect_local_stream(&socket_path) {

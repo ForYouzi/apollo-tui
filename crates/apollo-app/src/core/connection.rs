@@ -766,7 +766,7 @@ impl Stream {
     }
 
     /// What the terminal itself answers to the program.
-    fn answer(&self, bytes: &[u8]) {
+    pub(crate) fn answer(&self, bytes: &[u8]) {
         let _ = self.write(AUTOMATIC_INPUT, bytes);
     }
 
@@ -793,8 +793,13 @@ impl Stream {
         {
             // They count on the next connection too.
             let mut params = lock(&self.params);
-            for (name, value) in facts.as_object().into_iter().flatten() {
-                params["display"][name] = value.clone();
+            for (name, fact) in facts.as_object().into_iter().flatten() {
+                if name == "size" {
+                    params["cols"] = fact["cols"].clone();
+                    params["rows"] = fact["rows"].clone();
+                } else {
+                    params["display"][name] = fact.clone();
+                }
             }
         }
         let _ = self.write(FACTS, facts.to_string().as_bytes());

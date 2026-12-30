@@ -714,6 +714,7 @@ impl HeadlessServer {
         {
             return false;
         }
+        self.app.lead_shown_panes();
         let Some(tab_id) = self.shell_tab_id_for_client(client_id) else {
             return false;
         };

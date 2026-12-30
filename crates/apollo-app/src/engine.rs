@@ -181,10 +181,14 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
     finish_at_exit();
     let (ready, started) = std::sync::mpsc::channel();
     crate::thread_spawn::spawn_named("apollo-engine", move || {
+        let _ends_too = EndsProcess;
         let failed = ready.clone();
         if let Err(error) = crate::server::headless::run_engine(ready) {
             tracing::error!(%error, "the engine ended");
-            let _ = failed.send(Err(error));
+            if let Err(std::sync::mpsc::SendError(Err(error))) = failed.send(Err(error)) {
+                // It worked before. The panic hook of a window gives the terminal back.
+                panic!("Apollo cannot go on: {error}");
+            }
         }
         if role == Role::Helper {
             // The next window or command starts another one.
@@ -196,12 +200,24 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
         .unwrap_or_else(|_| Err(std::io::Error::other("the engine did not start")))
 }
 
+/// Without its engine a process shows nothing new and answers nobody, so a panic ends it whole.
+struct EndsProcess;
+
+impl Drop for EndsProcess {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            std::process::exit(101);
+        }
+    }
+}
+
 /// Short, as the path of a socket has at most 104 bytes on macOS.
 #[cfg(unix)]
 fn private_folder() -> std::io::Result<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
 
-    let mut template = b"/tmp/apollo-XXXXXX\0".to_vec();
+    remove_left_folders();
+    let mut template = format!("/tmp/{FOLDER_NAME}{}-XXXXXX\0", std::process::id()).into_bytes();
     // SAFETY: the template is writable and ends with NUL. The folder is for this user only.
     if unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null() {
         return Err(std::io::Error::last_os_error());
@@ -212,9 +228,35 @@ fn private_folder() -> std::io::Result<PathBuf> {
 
 #[cfg(windows)]
 fn private_folder() -> std::io::Result<PathBuf> {
-    let folder = std::env::temp_dir().join(format!("apollo-{}", std::process::id()));
+    remove_left_folders();
+    let folder = std::env::temp_dir().join(format!("{FOLDER_NAME}{}-w", std::process::id()));
     std::fs::create_dir_all(&folder)?;
     Ok(folder)
+}
+
+const FOLDER_NAME: &str = "apollo-e";
+
+/// Removes the folders of processes that were killed.
+fn remove_left_folders() {
+    let place = if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    };
+    for folder in std::fs::read_dir(place).into_iter().flatten().flatten() {
+        let name = folder.file_name();
+        let pid = name.to_str().and_then(|name| {
+            name.strip_prefix(FOLDER_NAME)?
+                .split_once('-')?
+                .0
+                .parse()
+                .ok()
+        });
+        if pid.is_some_and(|pid| !crate::platform::process_exists(pid)) {
+            // One of another person stays: it can't be removed.
+            let _ = std::fs::remove_dir_all(folder.path());
+        }
+    }
 }
 
 type LastWord = Box<dyn FnOnce() + Send>;
@@ -240,7 +282,9 @@ fn finish_at_exit() {
     extern "C" fn finish() {
         finish_change();
         end_own();
-        let words = LAST_WORDS.lock().map(|mut words| std::mem::take(&mut *words));
+        let words = LAST_WORDS
+            .lock()
+            .map(|mut words| std::mem::take(&mut *words));
         words.into_iter().flatten().for_each(|last| last());
         if let Some(folder) = FOLDER.get() {
             let _ = std::fs::remove_dir_all(folder);
@@ -256,6 +300,22 @@ fn finish_at_exit() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_of_a_killed_process_goes_and_that_of_a_living_one_stays() {
+        let place = if cfg!(windows) {
+            std::env::temp_dir()
+        } else {
+            PathBuf::from("/tmp")
+        };
+        let left = place.join(format!("{FOLDER_NAME}4000000-test"));
+        std::fs::create_dir_all(left.join("inside")).unwrap();
+        let mine = private_folder().unwrap();
+        assert!(mine.is_dir() && !left.exists());
+        remove_left_folders();
+        assert!(mine.is_dir());
+        std::fs::remove_dir_all(mine).unwrap();
+    }
 
     #[test]
     fn a_mark_is_for_one_process_only() {

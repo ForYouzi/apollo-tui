@@ -17,6 +17,7 @@ mod api;
 pub(crate) use api::RepositoryLease;
 #[cfg(test)]
 pub(crate) use api::test_support::exiting_test_command;
+pub(crate) use api::responses::encode_error;
 mod api_helpers;
 pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE};
 mod creation;
@@ -24,8 +25,10 @@ mod custom_commands;
 mod dismissed;
 mod followed_agents;
 mod followed_metadata;
+mod followed_panes;
 mod followed_seen;
 pub(crate) use followed_seen::LABEL as SEEN_LABEL;
+mod held_terminal;
 mod git_refresh;
 mod ids;
 mod layout_events;
@@ -65,6 +68,7 @@ use tokio::sync::{mpsc, Notify};
 use crate::config::Config;
 use crate::events::AppEvent;
 
+pub(crate) use held_terminal::NotHeld;
 pub use state::{AppState, Mode, ToastKind, ViewState};
 
 pub(crate) fn with_recovery_diagnostic(
@@ -135,6 +139,9 @@ pub struct App {
     pub state: AppState,
     pub(crate) pixel_mouse_available: bool,
     pub(crate) terminal_runtimes: crate::terminal::TerminalRuntimeRegistry,
+    /// The terminal that this process shows alone.
+    held: Option<held_terminal::Held>,
+    followed: followed_panes::Followed,
     pub event_tx: mpsc::Sender<AppEvent>,
     pub(crate) event_rx: mpsc::Receiver<AppEvent>,
     pub(crate) api_rx: tokio::sync::mpsc::UnboundedReceiver<crate::api::ApiRequestMessage>,
@@ -537,8 +544,15 @@ impl App {
             state::Mode::Navigate
         };
 
+        // A command seldom reads a screen. It loads them when it does, as this takes most of the
+        // time that a command needs.
         #[cfg(not(test))]
-        let agent_manifest_summaries = crate::detect::manifest::reload_manifests();
+        let agent_manifest_summaries = if crate::engine::role() == Some(crate::engine::Role::Command)
+        {
+            Vec::new()
+        } else {
+            crate::detect::manifest::reload_manifests()
+        };
         // Nextest runs each unit test in a fresh process. Manifest-sensitive tests reload
         // explicitly; unrelated App tests should not recompile every bundled regex.
         #[cfg(test)]
@@ -686,6 +700,8 @@ impl App {
             state,
             pixel_mouse_available: false,
             terminal_runtimes: restored_terminal_runtimes,
+            held: None,
+            followed: followed_panes::Followed::default(),
             event_tx,
             event_rx,
             last_git_remote_status_refresh: Instant::now() - GIT_REMOTE_STATUS_REFRESH_INTERVAL,

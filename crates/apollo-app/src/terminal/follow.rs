@@ -91,11 +91,7 @@ impl Facts<'_> {
             let hook = hook.filter(|hook| {
                 hook.program == self.record.pid && (self.agent.kind.is_none() || !self.is_over())
             })?;
-            // Core's end of a status says enough about agents that nobody knows.
-            let state = hook.state.filter(|state| {
-                *state == AgentState::Unknown || parse_agent_label(&hook.agent).is_some()
-            })?;
-            Some((hook.source.clone(), hook.agent.clone(), state))
+            Some((hook.source.clone(), hook.agent.clone(), hook.state?))
         };
         let (source, agent, state) = match (by, hook) {
             (Some(BY_PROGRAM | BY_SCREEN), _) => return None,
@@ -218,16 +214,25 @@ impl TerminalState {
                 None
             }
             AppEvent::HookAuthorityCleared { source, seq, .. } => {
-                self.clear_hook_authority_with_mutation(source.as_deref(), seq)
+                let before = self.effective_agent_label().map(str::to_owned);
+                let cleared = self.clear_hook_authority_with_mutation(source.as_deref(), seq);
+                if self.effective_agent_label().is_none() && before.is_some() {
+                    self.unclear_agent = before;
+                }
+                cleared
             }
             AppEvent::HookAgentReleased {
                 source,
                 agent_label,
                 seq,
                 ..
-            } => (!crate::agent_resume::is_official_agent_source(&source, &agent_label))
-                .then(|| self.release_agent_with_mutation(&source, &agent_label, seq))
-                .flatten(),
+            } => {
+                if crate::agent_resume::is_official_agent_source(&source, &agent_label) {
+                    return None;
+                }
+                self.unclear_agent = None;
+                self.release_agent_with_mutation(&source, &agent_label, seq)
+            }
             AppEvent::HookMetadataReported {
                 source,
                 agent_label,
@@ -348,7 +353,11 @@ impl TerminalState {
             doc.reports.suppressed.clone().into_iter().collect();
         self.stale_full_lifecycle_hook_sessions = doc.reports.over.clone().into_iter().collect();
 
-        let label = self.effective_agent_label().map(str::to_owned);
+        self.unclear_agent = doc
+            .unclear
+            .clone()
+            .filter(|_| self.effective_agent_label().is_none() && doc.ended.is_none());
+        let label = self.named_kind().map(str::to_owned);
         self.agent_name = facts
             .names
             .shown(
@@ -416,6 +425,7 @@ impl TerminalState {
         };
         exit(self, agent, AgentState::Idle, true);
         exit(self, None, AgentState::Unknown, false);
+        self.unclear_agent = None;
         self.managed_agent = None;
         self.managed_agent_launch_session = None;
     }
@@ -440,6 +450,12 @@ impl TerminalState {
     /// The order of the last report of a hook that counted.
     pub(crate) fn report_order(&self, source: &str) -> Option<u64> {
         self.hook_report_sequences.get(source).copied()
+    }
+
+    /// The kind of agent here that can have a name.
+    pub(crate) fn named_kind(&self) -> Option<&str> {
+        self.effective_agent_label()
+            .or(self.unclear_agent.as_deref())
     }
 
     /// The kind of agent that the name belongs to.
@@ -475,7 +491,9 @@ impl TerminalState {
     pub(crate) fn agent_document_after_report(&self, before: &Agent, record: &Record) -> Agent {
         let mut next = self.agent_document(before);
         if let (Some(hook), Some(said)) = (&mut next.hook, &self.hook_authority) {
-            let keep = said.state == AgentState::Unknown || record.shell_in_front();
+            // Core needs a moment to see what is in front of a new terminal.
+            let in_shell = record.front.is_none() || record.shell_in_front();
+            let keep = said.state == AgentState::Unknown || in_shell;
             hook.state = keep.then_some(said.state);
             hook.program = record.pid.filter(|_| keep);
         }
@@ -496,6 +514,10 @@ impl TerminalState {
             kind: agent_label(exit.agent).to_owned(),
             at_ms: clock::ms(exit.observed_at),
         });
+        next.unclear = self
+            .unclear_agent
+            .clone()
+            .filter(|_| self.effective_agent_label().is_none());
         next.ready = self.codex_prompt_ready;
         next.incarnation = self.agent_incarnation;
         next.session = self.current_session_identity_for_persistence().map(
@@ -741,10 +763,10 @@ mod tests {
         world.core(shell.clone());
         assert_eq!(world.shown(), (None, AgentState::Unknown));
 
-        // An agent that nobody knows is over when its shell is back.
+        // Also one that nobody knows.
         world.hook(state("someone", "my-bot", AgentState::Working, 4));
         world.core(shell);
-        assert_eq!(world.shown().0, None);
+        assert_eq!(world.shown(), (Some("my-bot"), AgentState::Working));
     }
 
     #[test]

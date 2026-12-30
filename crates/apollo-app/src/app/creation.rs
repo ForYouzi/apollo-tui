@@ -310,6 +310,8 @@ impl App {
         pane.scroll = self
             .state
             .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
+            // How long the history of a pane is, only its screen says.
+            .filter(|runtime| runtime.has_screen())
             .and_then(|runtime| runtime.scroll_metrics())
             .map(|metrics| crate::api::schema::PaneScrollInfo {
                 offset_from_bottom: metrics.offset_from_bottom as u64,

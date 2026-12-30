@@ -1,11 +1,14 @@
 //! What belongs to the desktop of a person: its clipboard, sounds, notifications, browser and
 //! launchd. In a test, stand-ins take their place. This is the only code that looks for them.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(unix, test))]
+use std::path::PathBuf;
 
 /// Names the folder of the stand-ins. Only tests set it.
 const STAND_INS: &str = "APOLLO_TEST_DESKTOP";
 
+#[cfg(any(unix, test))]
 const PROGRAMS: [&str; 20] = [
     "afplay",
     "ffplay",
@@ -30,6 +33,8 @@ const PROGRAMS: [&str; 20] = [
 ];
 
 /// What to run for `program`, a name or a path. Every program of the desktop goes through here.
+/// Windows does it with native calls, which ask [`noted`].
+#[cfg(any(unix, test))]
 pub(crate) fn program(program: &str) -> PathBuf {
     let name = Path::new(program).file_name().unwrap_or_default();
     if !PROGRAMS.iter().any(|known| name == *known) {

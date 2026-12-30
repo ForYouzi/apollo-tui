@@ -9,8 +9,9 @@ use crate::brand::APOLLO_VERSION;
 use crate::core::Core;
 use crate::shared::repair::HELPER_LABEL;
 
-/// Core gives a name to one terminal only, so there is one helper.
-const NAME: &str = "tui-helper";
+/// Core gives a name to one terminal only, so there is one helper. The others are for when a
+/// program of somebody else has the first one.
+const NAMES: [&str; 3] = ["tui-helper", "tui-helper-2", "tui-helper-3"];
 pub(crate) const COMMAND: &str = "helper";
 const VERSION_LABEL: &str = "tui.helper-version";
 /// How long to wait for the end of the helper of another version.
@@ -46,10 +47,11 @@ fn start(core: &Core) -> std::io::Result<()> {
         .into_iter()
         .filter_map(|name| Some((name, std::env::var(name).ok()?)))
         .collect();
-    let run = json!({
+    let mut names = NAMES.into_iter();
+    let mut run = json!({
         "argv": argv,
         "literal": true,
-        "name": NAME,
+        "name": names.next(),
         "env": env,
         "keep": true,
         "rm": true,
@@ -63,8 +65,21 @@ fn start(core: &Core) -> std::io::Result<()> {
         match core.call("terminal.run", run.clone()) {
             Ok(record) => break record,
             Err(error) if error.kind == "name_taken" => {
-                if Instant::now() >= deadline || !end_other_version(core) {
-                    return Ok(());
+                let name = run["name"].as_str().unwrap_or_default();
+                match holder(core, name)? {
+                    Holder::Helper => return Ok(()),
+                    Holder::OldHelper(address) => {
+                        let _ = core.call("terminal.kill", json!({"terminal": address}));
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Holder::Nobody => {}
+                    Holder::SomebodyElse => match names.next() {
+                        Some(name) => run["name"] = json!(name),
+                        None => return Err(error.into()),
+                    },
+                }
+                if Instant::now() >= deadline {
+                    return Err(error.into());
                 }
             }
             Err(error) => return Err(error.into()),
@@ -77,18 +92,37 @@ fn start(core: &Core) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Ends the helper of another version of Apollo. False when it is of this one.
-fn end_other_version(core: &Core) -> bool {
-    let helper = json!({"terminal": NAME});
-    let other = match core.call("terminal.get", helper.clone()) {
-        Ok(record) => record["labels"][VERSION_LABEL] != APOLLO_VERSION,
-        Err(error) => error.kind == "not_found",
-    };
-    if other {
-        let _ = core.call("terminal.kill", helper);
-        std::thread::sleep(Duration::from_millis(100));
+/// Who has the name of the helper.
+#[derive(Debug, PartialEq)]
+enum Holder {
+    Helper,
+    /// The helper of another version of Apollo, by its address.
+    OldHelper(String),
+    /// A program of somebody else, which is never ended.
+    SomebodyElse,
+    Nobody,
+}
+
+fn holder(core: &Core, name: &str) -> std::io::Result<Holder> {
+    match core.call("terminal.get", json!({"terminal": name})) {
+        Ok(record) => Ok(who_is(&record)),
+        Err(error) if error.kind == "not_found" => Ok(Holder::Nobody),
+        Err(error) => Err(error.into()),
     }
-    other
+}
+
+fn who_is(record: &serde_json::Value) -> Holder {
+    let labels = &record["labels"];
+    match record["address"].as_str() {
+        Some(address) if labels[HELPER_LABEL] == "1" => {
+            if labels[VERSION_LABEL] == APOLLO_VERSION {
+                Holder::Helper
+            } else {
+                Holder::OldHelper(address.to_owned())
+            }
+        }
+        _ => Holder::SomebodyElse,
+    }
 }
 
 /// Runs until core ends it.
@@ -97,5 +131,22 @@ pub(crate) fn run() -> std::io::Result<()> {
     crate::engine::start(crate::engine::Role::Helper)?;
     loop {
         std::thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_helper_of_another_version_is_ended() {
+        let record = |labels| json!({"address": "t3", "labels": labels});
+        let helper = record(json!({HELPER_LABEL: "1", VERSION_LABEL: APOLLO_VERSION}));
+        assert_eq!(who_is(&helper), Holder::Helper);
+        let old = record(json!({HELPER_LABEL: "1", VERSION_LABEL: "0.0.1"}));
+        assert_eq!(who_is(&old), Holder::OldHelper("t3".into()));
+        for labels in [json!({}), json!(null), json!({VERSION_LABEL: "0.0.1"})] {
+            assert_eq!(who_is(&record(labels)), Holder::SomebodyElse);
+        }
     }
 }

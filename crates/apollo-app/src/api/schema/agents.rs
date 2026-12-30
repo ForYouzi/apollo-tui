@@ -54,7 +54,17 @@ cli_params! {
         #[serde(skip)]
         #[schemars(skip)]
         pub(crate) submission_deadline: Option<std::time::Instant> => Field::new(None::<std::time::Instant>),
+        #[serde(skip)]
+        #[schemars(skip)]
+        pub(crate) only_for: Option<PromptReceiver> => Field::new(None::<PromptReceiver>),
     }
+}
+
+/// The agent that was looked at before a prompt. Its name can go to another one meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptReceiver {
+    pub(crate) terminal_id: String,
+    pub(crate) agent: Option<String>,
 }
 
 cli_params! {
