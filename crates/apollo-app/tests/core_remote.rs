@@ -1487,8 +1487,14 @@ fn agent(world: &World) -> String {
 }
 
 impl World {
-    /// Asks the core there as a plain client.
+    /// Asks the core there as a plain client, again while one that just ended or starts says nothing.
     fn core_there(&self, method: &str, params: Value) -> Value {
+        wait("core there answers", || {
+            self.ask_core_there(method, &params)
+        })
+    }
+
+    fn ask_core_there(&self, method: &str, params: &Value) -> Option<Value> {
         let mut client = self.command("there", "apollo-core");
         client
             .arg("connect")
@@ -1496,14 +1502,18 @@ impl World {
             .stdout(Stdio::piped());
         let mut client = client.spawn().unwrap();
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        writeln!(client.stdin.as_mut().unwrap(), "{call}").unwrap();
+        // It can have ended before it reads the call.
+        let _ = writeln!(client.stdin.as_mut().unwrap(), "{call}");
         let mut answer = String::new();
         BufReader::new(client.stdout.take().unwrap())
             .read_line(&mut answer)
             .unwrap();
         drop(client.stdin.take());
         client.wait().unwrap();
-        serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
+        if answer.is_empty() {
+            return None;
+        }
+        Some(serde_json::from_str::<Value>(&answer).unwrap()["result"].take())
     }
 
     /// Core there and its holders end at once, as when the power goes.
