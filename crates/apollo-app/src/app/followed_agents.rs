@@ -57,6 +57,12 @@ impl Agents {
         Some((kind, agent.owner.unwrap_or(Owner { pid: 0, started_ms: 0, group: None })))
     }
 
+    /// Whether the agent said which conversation it has open.
+    pub(super) fn has_conversation(&self, terminal: &str) -> bool {
+        let known = self.documents.get(terminal);
+        known.is_some_and(|(agent, _)| agent.session.is_some())
+    }
+
     fn is_working(&self, terminal: &str) -> bool {
         self.record(terminal)
             .and_then(|record| record.status.as_ref())
@@ -220,6 +226,12 @@ impl App {
         if let Some(agents) = self.agents() {
             agents.records.put(record);
         }
+    }
+
+    /// Whether the agent said that something failed.
+    pub(super) fn has_failed(&self, id: &TerminalId) -> bool {
+        let record = self.on_core.as_ref().and_then(|on| on.agents.record(id.as_str()));
+        record.is_some_and(|record| record.status.as_ref().is_some_and(|status| status.failed))
     }
 
     fn read_record(&mut self, terminal: &str) -> bool {
