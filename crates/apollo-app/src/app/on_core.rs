@@ -529,16 +529,27 @@ impl App {
             return Ok(());
         };
         let (shared, core) = (on.shared.clone(), on.core.clone());
-        let live = live_terminals(&core).map_err(ChangeError::Store)?;
+        let all = list_terminals(&core).map_err(ChangeError::Store)?;
+        let live = live_terminals(&all);
         self.close_ended_panes(&live);
         let (layout, _) = shared.layout();
         self.give_labels(missing_labels(&layout, &live));
-        if crate::shared::repair::fits(&layout, &live, SystemClock.now_ms()) {
-            return Ok(());
+        let result = if crate::shared::repair::fits(&layout, &live, SystemClock.now_ms()) {
+            Ok(())
+        } else {
+            self.send_events();
+            let list = |_: &mut Self| list_terminals(&core).map(|all| live_terminals(&all));
+            let result = shared.repair(self, list);
+            self.settle(result)
+        };
+        // Like every pane they stay when whoever started them ends.
+        for terminal in crate::shared::repair::not_kept(&shared.layout().0, &all) {
+            core.post(
+                "terminal.keep",
+                json!({"terminal": terminal, "keep": true, "outlive_parent": true}),
+            );
         }
-        self.send_events();
-        let result = shared.repair(self, |_| live_terminals(&core));
-        self.settle(result)
+        result
     }
 
     fn give_labels(&self, changes: Vec<(String, Labels)>) {
@@ -860,13 +871,6 @@ impl App {
         };
         if record["state"] != "live" || !record["labels"][PANE_LABEL].is_null() {
             return;
-        }
-        // Like every pane it stays when whoever started it ends.
-        if record["keep"] != true || record["die_with_parent"] == true {
-            core.post(
-                "terminal.keep",
-                json!({"terminal": terminal, "keep": true, "outlive_parent": true}),
-            );
         }
         if let Err(error) = self.repair_layout() {
             crate::logging::failing!(
@@ -1282,12 +1286,15 @@ fn other(error: ChangeError) -> std::io::Error {
     std::io::Error::other(error.to_string())
 }
 
-fn live_terminals(core: &Core) -> Result<Vec<LiveTerminal>, String> {
-    let answer = core
-        .call("terminal.list", json!({}))
-        .map_err(|error| error.to_string())?;
-    let terminals = answer["terminals"].as_array().into_iter().flatten();
-    Ok(terminals.filter_map(live_terminal).collect())
+fn list_terminals(core: &Core) -> Result<Value, String> {
+    let list = core.call("terminal.list", json!({}));
+    list.map(|mut list| list["terminals"].take())
+        .map_err(|error| error.to_string())
+}
+
+fn live_terminals(all: &Value) -> Vec<LiveTerminal> {
+    let all = all.as_array().into_iter().flatten();
+    all.filter_map(live_terminal).collect()
 }
 
 fn live_terminal(record: &Value) -> Option<LiveTerminal> {

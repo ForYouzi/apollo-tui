@@ -592,6 +592,56 @@ fn a_program_that_was_started_for_a_workspace_gets_its_pane_at_once() {
     world::wait_until("it is kept", || world.terminal(&terminal)["keep"] == true);
 }
 
+/// Whoever gave a program its pane died before it kept it, and before it gave it a label.
+#[test]
+fn a_program_with_a_pane_stays_when_its_starter_ends() {
+    let Some(world) = World::new("unkept") else {
+        return;
+    };
+    let core = world.core.join("apollo-core");
+    let start = format!("{} run --bg sleep 300; exec sleep 300", core.display());
+    let run = json!({"argv": ["/bin/sh", "-c", start], "no_parent": true});
+    let starter = world.call("terminal.run", run)["address"].take();
+    let mut found = None;
+    world::wait_until("the program that it started", || {
+        let list = world.call("terminal.list", json!({}));
+        let mut all = list["terminals"].as_array().unwrap().iter();
+        found = all.find(|one| one["parent"] == starter).cloned();
+        found.is_some()
+    });
+    let found = found.unwrap();
+    assert_eq!((&found["keep"], &found["die_with_parent"]), (&json!(false), &json!(true)));
+    let terminal = found["address"].as_str().unwrap();
+
+    let adopt = Intent::Adopt {
+        terminal: terminal.into(),
+        content: Box::new(Pane::default()),
+        to: Spot::NewWorkspace {
+            cwd: "/tmp".into(),
+            name: Some("given".into()),
+            tab_name: None,
+            worktree: None,
+            asked_for: None,
+            tab_asked_for: None,
+            at: None,
+        },
+    };
+    let given = Layout::default().apply(&adopt).unwrap().layout;
+    world.call("doc.set", json!({"name": DOCUMENT, "value": given, "version": 0}));
+
+    let _window = Window::open_known(&world);
+    let is = || world.terminal(terminal);
+    world::wait_until("it is kept", || {
+        let is = is();
+        is["keep"] == true && is["die_with_parent"] == false
+    });
+    world::wait_until("its label", || is()["labels"]["apollo.pane"] == "w1:p1");
+    world.call("terminal.kill", json!({"terminal": starter}));
+    std::thread::sleep(AT_ONCE);
+    assert_eq!(is()["state"], "live");
+    assert_eq!(Other::open(&world).layout().0.panes().count(), 1);
+}
+
 /// A person drags the border between two panes, slowly enough to see each step.
 #[test]
 fn a_dragged_border_is_written_with_pauses_and_ends_where_it_was_left() {
