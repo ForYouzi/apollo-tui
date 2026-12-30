@@ -172,6 +172,8 @@ The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+
 
 Type the name of an agent in a shell, or choose it from a list. The list opens with `Start an agent...` in the menu of a tab, with the same command in the palette, or with `prefix+shift+c`. It shows the agents that the shell of this machine finds, then the others in gray, which you can't choose. Type to search and select with `Up` / `Down`. `Enter` starts the agent in a new tab, and `Ctrl+w` in a new workspace with the folder of the current one. `Esc` closes the list.
 
+![The list of agents to start: three installed ones, then the others in gray](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/start-agent.png)
+
 Apollo asks the shell of your settings each time the list opens, so it knows the programs that your shell knows. On another machine it asks the shell there. On Windows it looks in the `PATH` that new panes start with, whatever the shell, and not in what a PowerShell profile adds. Apollo starts the agent as soon as the new shell waits for a command. When something else runs there for 15 seconds, it types nothing and says so.
 
 ## Interrupt an agent
@@ -205,11 +207,15 @@ apollo agent stop <target>
 
 In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. `Send agent to background`, `Bring back agent` and `Stop background agent` are [in the palette](Keybindings#command-palette) too. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach`, `Rename agent`, `Interrupt` or `Stop`.
 
+![A detached agent named benchmark in the BACKGROUND section below the terminals](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/background-agents.png)
+
 Saved sessions preserve detached agents alongside open workspaces, including when every tab has been closed. Live hooks and status updates continue reaching detached agents until they are reattached or stopped.
 
 ### Agents that agents started
 
 An agent can start another one with `apc run`. That one has no pane. The sidebar shows it directly below the agent that started it, one step to the right and with `↳` before its icon. The same goes for the `workspaces` view, the palette and the other lists of agents. It stays there in every order, and moves along with the agent above it. When it needs you, both go up in the priority order. It never says `done`. When it asks you something, Apollo tells you once, like any other agent: `<name> needs you`, with the workspace and tab where it was started.
+
+![The agents tests and docs below builder, which started them; notes is kept as a tab](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-children.png)
 
 Click it, press `Enter` on it or go to it with the keys for agents to look at it in a box over your tab. The box has a field for text:
 
@@ -217,6 +223,10 @@ Click it, press `Enter` on it or go to it with the keys for agents to look at it
 - `Tab` gives your keys and the mouse to the program in the box, and `Tab` again takes them back. When the agent asks something, the field says so and keeps your text: answer with keys first.
 - `Esc` closes the box while the field has your keys. The agent goes on, and the text in the field is still there the next time. `prefix+x` closes the box at any time. When the agent ends, the box says so and stays with your text until you close it.
 - Copy mode and resize mode are for panes. Close the box first, or keep the agent as a tab.
+
+![The box over the tab with the screen of the agent tests and an empty field for a message](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-message.png)
+
+![The agent asks something, and the program in the box has the keys to answer](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-keys.png)
 
 Right-click the entry or the title of the box for more:
 

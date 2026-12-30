@@ -201,6 +201,8 @@ remote_env_run() {
 # signals only the pids recorded at spawn time.
 # shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
 stop_servers() {
+    # A window with --remote has a line of its own, and starts the other core again too.
+    tm kill-server >/dev/null 2>&1
     # The core here first: it dials the other one again when that is gone, and so starts it.
     apollo_env_run "$CORE" server stop >/dev/null 2>&1
     remote_env_run "$CORE" server stop >/dev/null 2>&1
