@@ -86,7 +86,12 @@ pub(crate) fn run(args: &[String]) -> io::Result<i32> {
         runs: saved.ask().is_some(),
         saved,
     };
-    let _lease = import.lease()?;
+    // A look changes nothing.
+    let _lease = if only_check {
+        None
+    } else {
+        Some(import.lease()?)
+    };
     let (layout, _) = import.layout()?;
     let known = import.known(&layout)?;
     let is_folder = |path: &Path| path.is_dir();
@@ -299,8 +304,8 @@ impl Import {
         format!("{}/{from}", self.saved.title())
     }
 
-    /// What imports before this one made of this session. One that was cut short left terminals
-    /// that nothing shows: they end here.
+    /// What imports before this one made of this session. Core also lists the terminals of other
+    /// machines and of other imports, so none is ended here.
     fn known(&self, layout: &Layout) -> io::Result<HashSet<String>> {
         let (note, _) = self.store.get(NOTE).map_err(io::Error::other)?;
         let made = &note["sessions"][self.saved.title()]["made"];
@@ -317,9 +322,10 @@ impl Import {
             else {
                 continue;
             };
-            if !named.contains(terminal) {
-                self.end(terminal);
-            } else if let Some(from) = label.strip_prefix(&self.label("")) {
+            if let Some(from) = label
+                .strip_prefix(&self.label(""))
+                .filter(|_| named.contains(terminal))
+            {
                 known.insert(from.to_owned());
             }
         }
