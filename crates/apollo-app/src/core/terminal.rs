@@ -374,8 +374,14 @@ impl Viewer for Watcher {
             return Vec::new();
         }
         let answers = self.viewer.data(bytes);
-        if !self.whole && !state.complete {
-            state.last_part = Some(Instant::now());
+        if !state.complete {
+            // Core always sends the modes and the reports of agents right after a snapshot, and
+            // they belong to the picture.
+            if self.whole {
+                state.complete = state.last_part.is_some();
+            } else {
+                state.last_part = Some(Instant::now());
+            }
             self.picture.changed.notify_all();
         }
         answers
@@ -397,7 +403,7 @@ impl Viewer for Watcher {
         let mut state = self.picture.lock();
         if !state.cut_off {
             self.viewer.snapshot(snapshot, record);
-            state.complete = true;
+            state.last_part = Some(Instant::now());
             self.picture.changed.notify_all();
         }
     }

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::kept::{about, About, Kept};
+use super::kept::{About, Kept};
 use super::typed::{Program, Typing};
 
 /// The protocol generation of core that Apollo speaks.
@@ -815,7 +815,7 @@ impl Core {
             if shared.lost {
                 return Err(lost());
             }
-            let about = self.kept.as_ref().and_then(|_| about(method, &params));
+            let about = self.kept.as_ref().and_then(|kept| lock(kept).about(method, &params));
             shared.waiting.insert(
                 id,
                 Waiting {

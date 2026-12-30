@@ -54,12 +54,19 @@ impl World {
     }
 
     /// The runs of the other machine, once `count` of them are over.
+    #[track_caller]
     fn finished(&self, count: usize) -> Vec<Value> {
-        wait("the commands of plugins end", || {
+        let end = std::time::Instant::now() + PATIENCE;
+        loop {
             let logs = self.logs_there();
             let over = logs.iter().filter(|log| log["status"] != "running");
-            (over.count() >= count).then_some(logs)
-        })
+            if over.count() >= count {
+                return logs;
+            }
+            let in_time = std::time::Instant::now() < end;
+            assert!(in_time, "not {count} are over: {logs:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Runs a command of core on the other machine.
@@ -694,13 +701,22 @@ fn at_most_32_commands_of_plugins_run_there_at_once() {
     );
     // This test stands for 32 commands that go on.
     let me = std::process::id().to_string();
-    let since = std::process::Command::new("ps")
-        .args(["-o", "lstart=", "-p", &me])
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC0")
-        .output()
-        .unwrap();
-    let since = String::from_utf8(since.stdout).unwrap();
+    // When it began, as the script there notes it.
+    let since = match std::fs::read_to_string(format!("/proc/{me}/stat")) {
+        Ok(stat) => {
+            let after_name = stat.rsplit(") ").next().unwrap();
+            after_name.split(' ').nth(19).unwrap().to_owned()
+        }
+        Err(_) => {
+            let ps = std::process::Command::new("ps")
+                .args(["-o", "lstart=", "-p", &me])
+                .env("LC_ALL", "C")
+                .env("TZ", "UTC0")
+                .output()
+                .unwrap();
+            String::from_utf8(ps.stdout).unwrap()
+        }
+    };
     let runs = format!("there/s/apollo.plugins/sessions/{}/runs", world.session);
     for number in 1..=32 {
         let run = format!("{runs}/{number}");

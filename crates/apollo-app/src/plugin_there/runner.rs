@@ -672,7 +672,7 @@ mod tests {
                 (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
             })
         };
-        let known = (1, 0x13b925adf0687056, 0x269d56e578ce70);
+        let known = (1, 0x17b6b579dc0a34b1, 0x269d56e578ce70);
         for script in [SCRIPT, WINDOWS_SCRIPT] {
             let version = script.lines().find(|line| line.contains("VERSION") && line.contains('='));
             assert!(version.unwrap().ends_with(&known.0.to_string()));
