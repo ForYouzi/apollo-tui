@@ -8,7 +8,7 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 $OutputEncoding = $utf8
 try { [Console]::OutputEncoding = $utf8 } catch {}
 
-$app, $job, $rest = if ($args.Count) { $args } else { @(ConvertFrom-Json $env:APOLLO_ARGS) }
+$app, $job, $rest = if ($args.Count) { $args } else { ConvertFrom-Json $env:APOLLO_ARGS | ForEach-Object { $_ } }
 $rest = @($rest)
 $script = $env:APOLLO_SCRIPT
 Remove-Item Env:APOLLO_SCRIPT, Env:APOLLO_ARGS -ErrorAction SilentlyContinue
@@ -24,21 +24,48 @@ $table = Join-Path $here 'hooks'
 $MOST = 32
 $KEPT = 200
 $OUTPUT = 65537
+# Windows would take a program from the folder that is open before one from PATH, and that folder
+# can be a project of anybody. This is for what the programs start, and `Find` for what this starts.
+$env:NoDefaultCurrentDirectoryInExePath = '1'
+# The whole path of a program. A folder of PATH that does not begin with a drive or a computer is
+# one in the folder that is open.
+function Find($name) {
+    $ends = @("$env:PATHEXT".Split(';') | Where-Object { $_ })
+    if ($ends -contains [System.IO.Path]::GetExtension($name)) { $ends = @('') + $ends }
+    foreach ($folder in "$env:PATH".Split(';')) {
+        $folder = $folder.Trim().Trim('"')
+        if ($folder -notmatch '^([a-z]:[\\/]|\\\\)') { continue }
+        foreach ($end in $ends) {
+            $file = $folder.TrimEnd('\', '/') + '\' + $name + $end
+            if ([System.IO.File]::Exists($file)) { return $file }
+        }
+    }
+}
+$cmd = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+$powershell = Join-Path $PSHOME 'powershell.exe'
+
 # Core puts itself there on other machines, and not every PATH has that folder. Another program can
 # be called `apc`, so that name is the last, and it has to say who it is.
 $env:PATH += ";$env:LOCALAPPDATA\Programs\apollo-core"
-$core = 'apollo-core'
-if (-not (Get-Command $core -ErrorAction SilentlyContinue) -and (Get-Command apc -ErrorAction SilentlyContinue)) {
-    $said = try { & apc --version 2>$null | Select-Object -First 1 } catch {}
-    if ("$said" -like 'apollo-core *') { $core = 'apc' }
+$core = Find 'apollo-core'
+if (-not $core -and ($found = Find 'apc')) {
+    $said = try { & $found --version 2>$null | Select-Object -First 1 } catch {}
+    if ("$said" -like 'apollo-core *') { $core = $found }
 }
+# Without it, what asks core says so.
+if (-not $core) { $core = "$env:LOCALAPPDATA\Programs\apollo-core\apollo-core.exe" }
 
 function Fail($why) { [Console]::Error.WriteLine($why); exit 1 }
 function Folder($path) { [void][System.IO.Directory]::CreateDirectory($path) }
 function Put($path, $text) { [System.IO.File]::WriteAllText($path, $text, $utf8) }
+# The lines of a file that somebody else can write or remove at this moment.
+function Lines($path) {
+    try { $file = New-Object System.IO.FileStream $path, 'Open', 'Read', 'ReadWrite, Delete' } catch { return }
+    $reader = New-Object System.IO.StreamReader $file, $utf8
+    try { while ($null -ne ($line = $reader.ReadLine())) { $line } } finally { $reader.Dispose() }
+}
 function Line($path) {
-    if (-not [System.IO.File]::Exists($path)) { return '-' }
-    $line = @([System.IO.File]::ReadAllLines($path, $utf8))[0]
+    $line = @(Lines $path)[0]
     if ($line) { $line } else { '-' }
 }
 function Now { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
@@ -75,9 +102,20 @@ function Settle {
     if (-not $script -or (Newest) -ge $VERSION) { return }
     Folder $base
     $stand = "@echo apollo is not on this computer: plugins here use apc (wiki: Plugins) 1>&2`r`n@exit /b 127`r`n"
-    foreach ($file in @("plugins-$VERSION.ps1", $script), @('apollo.cmd', $stand)) {
+    foreach ($file in @('apollo.cmd', $stand), @("plugins-$VERSION.ps1", $script)) {
+        $to = Join-Path $base $file[0]
+        $lines = ($file[1] -replace "`r").TrimEnd("`n")
+        if ((@(Lines $to) -join "`n") -eq $lines) { continue }
         Put "$base\new.$PID" $file[1]
-        Move-Item -Force "$base\new.$PID" (Join-Path $base $file[0])
+        # Another process can put the same there at this moment.
+        try {
+            if ([System.IO.File]::Exists($to)) {
+                [System.IO.File]::Replace("$base\new.$PID", $to, [NullString]::Value)
+            } else { [System.IO.File]::Move("$base\new.$PID", $to) }
+        } catch {
+            Remove-Item "$base\new.$PID" -ErrorAction SilentlyContinue
+            if (-not [System.IO.File]::Exists($to)) { throw }
+        }
     }
     Get-ChildItem $base -File | Where-Object Name -Match '^plugins-(\d+)\.ps1$' |
         Where-Object { [int]($_.BaseName -replace '\D') -lt $VERSION } |
@@ -87,13 +125,14 @@ function Settle {
 function Began-At($process) { "$($process.StartTime.ToUniversalTime().Ticks)" }
 function GoesOn($run) {
     if ([System.IO.File]::Exists("$run\code")) { return $false }
-    if ([System.IO.File]::Exists("$run\pid")) {
-        $id, $since = [System.IO.File]::ReadAllLines("$run\pid")
+    $id, $since = Lines "$run\pid"
+    if ($since) {
         $process = Get-Process -Id $id -ErrorAction SilentlyContinue
         return $process -and (Began-At $process) -eq $since
     }
+    # It is just starting, which can take long when many do.
     $since = Line "$run\started"
-    $since -ne '-' -and (Now) - [long]$since -lt 10
+    $since -ne '-' -and (Now) - [long]$since -lt 60
 }
 function Numbers {
     if (-not [System.IO.Directory]::Exists($runs)) { return }
@@ -121,14 +160,14 @@ function Begin($root, [string[]]$argv) {
     } elseif ([System.IO.File]::Exists((Join-Path $root $program))) {
         $program = Join-Path $root $program
     } else {
-        $found = Get-Command $program -CommandType Application -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-        if ($found) { $program = $found.Source }
+        $found = Find $program
+        if (-not $found) { throw "there is no program $program" }
+        $program = $found
     }
     $words = @($argv | Select-Object -Skip 1)
     $info = New-Object System.Diagnostics.ProcessStartInfo
     if ($program -match '\.(cmd|bat)$') {
-        $info.FileName = $env:ComSpec
+        $info.FileName = $cmd
         $line = @($program) + $words | ForEach-Object { Quoted-For-Cmd $_ }
         $info.Arguments = '/e:ON /v:OFF /d /c "' + ($line -join ' ') + '"'
     } else {
@@ -185,17 +224,30 @@ function Run($root, [string[]]$argv, $out, $err) {
     } finally { $files | ForEach-Object Dispose }
 }
 
-# This file as a process that goes on alone, with these arguments and more variables.
+# This file as a process that goes on alone, with these arguments and more variables. Started
+# through the shell of Windows it does not hold the output of this one, whose reader waits for the
+# end of all that do. It takes the variables from this process.
 function Apart($arguments, $variables) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
-    $info.FileName = 'powershell.exe'
+    $info.FileName = $powershell
     $file = Quoted (Script-File)
     $info.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file"
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    foreach ($name in $variables.Keys) { $info.EnvironmentVariables[$name] = $variables[$name] }
-    $info.EnvironmentVariables['APOLLO_ARGS'] = ConvertTo-Json -Compress @($arguments)
-    [System.Diagnostics.Process]::Start($info)
+    $info.UseShellExecute = $true
+    $info.WindowStyle = 'Hidden'
+    $before = @{}
+    try {
+        foreach ($name in @($variables.Keys) + 'APOLLO_ARGS') {
+            $before[$name] = [Environment]::GetEnvironmentVariable($name)
+            $value = if ($name -eq 'APOLLO_ARGS') { ConvertTo-Json -Compress @($arguments) } else { "$($variables[$name])" }
+            [Environment]::SetEnvironmentVariable($name, $value)
+        }
+        [System.Diagnostics.Process]::Start($info)
+    } finally {
+        foreach ($name in $before.Keys) {
+            $value = if ($null -eq $before[$name]) { [NullString]::Value } else { $before[$name] }
+            [Environment]::SetEnvironmentVariable($name, $value)
+        }
+    }
 }
 
 function Began($once, $since) {
@@ -221,19 +273,24 @@ function Start-Run($once, $plugin, $root, $config, $about, [string[]]$argv, $mor
     $number = if ($next -match '^\d+$') { [long]$next } else { 1 }
     $last = Numbers | Select-Object -First 1
     if ($last -ge $number) { $number = $last + 1 }
-    # Who makes the folder has the number.
+    $new = Join-Path $runs ".new.$([guid]::NewGuid().ToString('N'))"
+    Folder $new
+    Put "$new\started" "$since`n"
+    Put "$new\plugin" "$plugin`n"
+    Put "$new\root" "$root`n"
+    Put "$new\about" "$about`n"
+    # Who moves the folder there has the number. Making it there would work for several.
+    $tries = 0
     while ($true) {
         $run = Join-Path $runs $number
-        try { [void](New-Item -ItemType Directory $run); break } catch {
-            if (-not [System.IO.Directory]::Exists($run)) { throw "cannot write to $runs" }
-            $number++
+        try { [System.IO.Directory]::Move($new, $run); break } catch {
+            if ([System.IO.Directory]::Exists($run)) { $number++; continue }
+            if (++$tries -ge 20) { throw "cannot write to $runs" }
+            Start-Sleep -Milliseconds 50
         }
     }
-    Put (Join-Path $runs '.next') "$($number + 1)`n"
-    Put "$run\started" "$since`n"
-    Put "$run\plugin" "$plugin`n"
-    Put "$run\root" "$root`n"
-    Put "$run\about" "$about`n"
+    # Another start can write it at this moment. That is enough.
+    try { Put (Join-Path $runs '.next') "$($number + 1)`n" } catch {}
     # Those that begin at the same moment see each other by their numbers.
     $count = 0; $same = 1
     foreach ($other in Numbers) {
@@ -305,11 +362,13 @@ function Manifests($paths) {
 
 function Git-Said([string[]]$argv) {
     $ErrorActionPreference = 'Continue'
-    $said = & git @argv 2>&1 | Out-String
+    $said = & $git @argv 2>&1 | Out-String
     if ($LASTEXITCODE) { throw $said.Trim() }
     $said.Trim()
 }
 function Get-Repository($plugins, $url, $reference) {
+    $script:git = Find 'git'
+    if (-not $git) { Fail 'there is no program git' }
     $env:GIT_TERMINAL_PROMPT = '0'
     $new = Join-Path (Join-Path $plugins '.new') ([guid]::NewGuid().ToString('N'))
     Folder $new
@@ -494,9 +553,11 @@ function Told($name, $terminal, $data, $told, $layout, $pane) {
     $data.type = $kind; $data.pane_id = $pane; $data.workspace_id = $space
     $cwd = if ($terminal.foreground.cwd) { $terminal.foreground.cwd } else { $terminal.cwd }
     $context = [ordered]@{ workspace_id = $space }
+    $its = $layout.workspaces | Where-Object { $_.id -eq $space } | Select-Object -First 1
     $label = Label $terminal 'apollo.space-name'
+    if (-not $label) { $label = $its.name }
     if ($label) { $context.workspace_label = $label }
-    $context.workspace_cwd = $cwd
+    if ($cwd) { $context.workspace_cwd = $cwd } elseif ($its) { $context.workspace_cwd = $its.cwd }
     $tab = $null
     foreach ($one in $layout.workspaces) {
         for ($at = 0; $at -lt $one.tabs.Count; $at++) {
@@ -507,7 +568,8 @@ function Told($name, $terminal, $data, $told, $layout, $pane) {
             }
         }
     }
-    $context.focused_pane_id = $pane; $context.focused_pane_cwd = $cwd
+    $context.focused_pane_id = $pane
+    if ($cwd) { $context.focused_pane_cwd = $cwd }
     if ($told) { $context.focused_pane_agent = $told.agent; $context.focused_pane_status = $told.status }
     $context.invocation_source = 'api'; $context.correlation_id = $name
     $event = [ordered]@{ event = $kind; data = $data }
