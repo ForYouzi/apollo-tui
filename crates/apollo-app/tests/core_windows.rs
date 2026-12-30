@@ -493,6 +493,7 @@ fn a_machine_that_is_down_does_not_hold_up_the_local_one() {
         std::fs::write(bin.join("ssh"), "#!/bin/sh\nexit 255\n").unwrap();
         std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o700)).unwrap();
         world.core = bin;
+        world.configure("onboarding = false\n[ui]\nsidebar_start_collapsed = false\n");
         let profile = "0123456789abcdef0123456789abcdef";
         for app in ["apollo", "apollo-dev"] {
             let folder = world.root.join("s").join(app).join("client");
@@ -508,9 +509,7 @@ fn a_machine_that_is_down_does_not_hold_up_the_local_one() {
         for _ in 0..2 {
             let window = Window::open(&world, &[]);
             window.wait_for("$");
-            window.types(&format!("{CONTROL}b"));
             window.wait_for("Local");
-            window.types("\x1b");
             window.types("echo here''with\r");
             window.wait_for("herewith");
             assert!(!window.shows("Local: connecting"), "{}", window.screen());
@@ -538,4 +537,33 @@ fn a_view_of_the_agents_reaches_an_open_window_and_goes_again() {
     let cleared = world.json(&["api", "call", "agent.view.clear", "{}"]);
     assert_eq!(cleared["result"]["active"], false);
     window.wait_without("waiting");
+}
+
+#[test]
+fn a_program_of_somebody_else_with_the_name_of_the_helper_lives_on() {
+    let Some(world) = World::new("name") else {
+        return;
+    };
+    let other = world.core(&[
+        "run",
+        "--bg",
+        "--keep",
+        "--name",
+        "tui-helper",
+        "sleep",
+        "300",
+    ]);
+    let other = other["address"].as_str().unwrap().to_owned();
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    wait_until("the helper runs under another name", || {
+        let list = world.core(&["ls"]);
+        let all = list["terminals"].as_array().unwrap();
+        assert!(
+            all.iter()
+                .any(|one| one["address"] == other && one["state"] == "live"),
+            "{list}"
+        );
+        all.iter().any(|one| one["name"] == "tui-helper-2")
+    });
 }

@@ -2872,6 +2872,9 @@ pub fn write_clipboard(bytes: &[u8]) -> bool {
     if text.contains('\0') {
         return false;
     }
+    if super::desktop::noted("clipboard", bytes) {
+        return true;
+    }
     let mut utf16: Vec<u16> = text.encode_utf16().collect();
     utf16.push(0);
     let Some(byte_len) = utf16.len().checked_mul(size_of::<u16>()) else {
@@ -2961,6 +2964,9 @@ fn plain_text_clipboard_format(format: u32) -> bool {
 fn read_clipboard_unicode_text() -> Option<String> {
     const MAX_CLIPBOARD_TEXT_BYTES: usize = 1024 * 1024;
 
+    if super::desktop::noted("read clipboard", b"text") {
+        return None;
+    }
     for attempt in 0..10 {
         if unsafe { OpenClipboard(null_mut()) } != 0 {
             let _clipboard = ClipboardGuard;
@@ -2996,6 +3002,9 @@ fn read_clipboard_unicode_text() -> Option<String> {
 }
 
 pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
+    if super::desktop::noted("open", url.as_bytes()) {
+        return Ok(None);
+    }
     let operation = wide_null("open");
     let url = wide_null(url);
     let result = unsafe {
@@ -3019,6 +3028,9 @@ pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
 }
 
 pub fn read_clipboard_image() -> Option<ClipboardImage> {
+    if super::desktop::noted("read clipboard", b"image") {
+        return None;
+    }
     for attempt in 0..10 {
         if unsafe { OpenClipboard(null_mut()) } != 0 {
             let _clipboard = ClipboardGuard;

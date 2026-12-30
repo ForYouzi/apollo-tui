@@ -124,14 +124,16 @@ impl World {
             ("XDG_STATE_HOME", path("s")),
             ("XDG_RUNTIME_DIR", path("r")),
             ("TMPDIR", path("t")),
-            ("PATH", format!("{}:/usr/bin:/bin", path("bin"))),
+            (
+                "PATH",
+                own_folders::path_with(&self.path(computer).join("bin")),
+            ),
             ("APC_SESSION", self.session.clone()),
             ("SHELL", "/bin/sh".into()),
             ("PS1", "$ ".into()),
             ("TERM", "xterm-256color".into()),
-            // Also here: in an SSH login, core stays out of the person's launchd.
-            ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22".into()),
         ];
+        environment.extend(own_folders::desktop());
         if computer == "there" {
             // The test makes this lead to an agent, as a login with a forwarded one has it.
             environment.push(("SSH_AUTH_SOCK", path("agent")));
@@ -252,11 +254,24 @@ impl Drop for World {
     fn drop(&mut self) {
         for computer in ["here", "there"] {
             // Not through `bin`: a test may have taken core away there.
-            let _ = Command::new(self.core.join("apollo-core"))
-                .env_clear()
-                .envs(self.environment(computer))
-                .args(["server", "stop"])
-                .output();
+            let core = |session: &str, args: &[&str]| {
+                Command::new(self.core.join("apollo-core"))
+                    .env_clear()
+                    .envs(self.environment(computer))
+                    .env("APC_SESSION", session)
+                    .args(args)
+                    .output()
+            };
+            // Every session, also one that the test did not expect.
+            let list = core(&self.session, &["--json", "server", "ls"]);
+            let list: Value = list
+                .ok()
+                .and_then(|output| serde_json::from_slice(&output.stdout).ok())
+                .unwrap_or_default();
+            for session in list["sessions"].as_array().into_iter().flatten() {
+                let name = session["session"].as_str().unwrap_or_default();
+                let _ = core(name, &["server", "stop"]);
+            }
         }
         let _ = std::fs::remove_dir_all(&self.root);
     }

@@ -29,7 +29,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   RUST_TOOLCHAIN_VERSION: 1.96.1
   # The apollo-core that the tests run on, until it has a release with everything they need.
-  APOLLO_CORE_COMMIT: 5ee67d2bc431bd417e94724ce1187bbd49641624
+  APOLLO_CORE_COMMIT: 6e4003e5a63d7b7130eda68f2925f2e9c2edfb55
   # The oldest glibc the Linux files run with, whatever the build machine has.
   # install.sh names the same version.
   LINUX_GLIBC: "2.28"

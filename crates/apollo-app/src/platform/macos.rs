@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
 
 use super::{
-    read_limited_reader, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess,
+    desktop, read_limited_reader, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess,
     LimitedRead, Signal,
 };
 
@@ -706,7 +706,7 @@ pub fn write_clipboard(bytes: &[u8]) -> bool {
 pub fn read_clipboard_text() -> Option<String> {
     const MAX_CLIPBOARD_TEXT_BYTES: usize = 1024 * 1024;
 
-    let mut child = Command::new("pbpaste")
+    let mut child = Command::new(desktop::program("pbpaste"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -742,7 +742,7 @@ pub fn clipboard_text_matches(_bytes: &[u8]) -> Option<bool> {
 }
 
 pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
-    Command::new("open")
+    Command::new(desktop::program("open"))
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -762,7 +762,7 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
         path.display()
     );
 
-    let status = Command::new("osascript")
+    let status = Command::new(desktop::program("osascript"))
         .arg("-e")
         .arg(script)
         .stdin(Stdio::null())
@@ -805,7 +805,9 @@ fn unique_timestamp_nanos() -> u128 {
 /// hosting terminal on click. Fall back to built-in AppleScript notifications
 /// when it is not available.
 pub fn show_desktop_notification(title: &str, body: Option<&str>) -> std::io::Result<bool> {
-    show_desktop_notification_with_command(title, body, |program| Command::new(program))
+    show_desktop_notification_with_command(title, body, |program| {
+        Command::new(desktop::program(program))
+    })
 }
 
 fn show_desktop_notification_with_command(
@@ -950,7 +952,7 @@ fn run_notification_command(mut command: Command) -> std::io::Result<bool> {
 }
 
 fn run_clipboard_command(command: &ClipboardCommand, bytes: &[u8]) -> bool {
-    let mut child = match Command::new(command.program)
+    let mut child = match Command::new(desktop::program(command.program))
         .args(command.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

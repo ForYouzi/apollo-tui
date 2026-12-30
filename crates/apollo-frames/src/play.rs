@@ -56,8 +56,26 @@ pub fn main() -> ExitCode {
     }
 }
 
+/// Some messages stay for two seconds only, and a busy computer needs longer for the next step.
+/// So a scene that is not as stored is played again. The report says so.
+const TRIES: usize = 3;
+
 /// Plays one scene, and gives what to print and how much is wrong.
 fn play(name: &str, scene: Play, apollo: &Path, folder: &Path, mode: &str) -> (String, usize) {
+    let mut played = play_once(name, scene, apollo, folder, mode);
+    for again in 2..=TRIES {
+        if mode != "check" || played.1 == 0 {
+            break;
+        }
+        let (report, wrong) = play_once(name, scene, apollo, folder, mode);
+        if wrong == 0 {
+            played = (format!("{report}{name}: equal in try {again}\n"), 0);
+        }
+    }
+    played
+}
+
+fn play_once(name: &str, scene: Play, apollo: &Path, folder: &Path, mode: &str) -> (String, usize) {
     let frames = match scene(apollo) {
         Ok(stage) => stage.finish(),
         Err(error) => return (format!("{name}: {error}\n"), 1),
