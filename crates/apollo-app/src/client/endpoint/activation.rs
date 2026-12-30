@@ -30,7 +30,7 @@ fn release_surface_best_effort(
         Ok(request) => {
             let _ = endpoints.send_to(&lease.endpoint_id, &request);
         }
-        Err(error) => tracing::warn!(%error, "could not request abandoned surface cleanup"),
+        Err(error) => tracing::debug!("cannot write a request: {}", crate::logging::known(&error)),
     }
 }
 

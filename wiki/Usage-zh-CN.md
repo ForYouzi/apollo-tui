@@ -203,7 +203,7 @@ apollo agent stop <target>
 
 ## 图像
 
-窗格里的程序可以用 Kitty 图形协议显示图像。Apollo 在你的终端里绘制它们，所以你的终端也必须支持 Kitty 图形。客户端启动时会询问你的终端是否支持 Kitty 图形；如果终端作答但不接受，Apollo 就不向它发送图像。与终端设备属性回复一起到达的回答也算数，即使排在它之后。客户端日志（Apollo 配置目录中的 `apollo-client.log`）会记录图像是否开启、终端的回答，以及图像以内联数据还是文件发送。此功能默认开启。在 `[terminal]` 下设置 `kitty_graphics = false` 可关闭；改动需要重启 Apollo 才生效。
+窗格里的程序可以用 Kitty 图形协议显示图像。Apollo 在你的终端里绘制它们，所以你的终端也必须支持 Kitty 图形。客户端启动时会询问你的终端是否支持 Kitty 图形；如果终端作答但不接受，Apollo 就不向它发送图像。与终端设备属性回复一起到达的回答也算数，即使排在它之后。在 `debug` 级别下，[日志](#日志)会记录图像是否开启，以及图像以数据还是文件发送。此功能默认开启。在 `[terminal]` 下设置 `kitty_graphics = false` 可关闭；改动需要重启 Apollo 才生效。
 
 开启时，窗格用 `kitty apollo <version>` 回答 XTVERSION 查询（`CSI > q`）。Claude Code 只在这个名称以 `ghostty` 或 `kitty` 开头时显示图像缩略图；以 `ghostty` 开头时，它还会在普通点击时打开链接。Claude Code 只在全屏渲染器（`/tui fullscreen`）中绘制缩略图。从 2.1.353 起缩略图默认开启，但使用第三方提供方或网关时除外。在这些情况下，或在 2.1.346 到 2.1.352 版中，设置 `CLAUDE_CODE_IMAGE_THUMBNAILS=1` 即可开启。Apollo 把每张缩略图按行发送为带裁剪的放置；1.6.1 之前的 SonicTerm 忽略裁剪，每一行都会把整张图压扁绘制。没有缩略图时，粘贴的图片显示为文字 `[Image #1]`。关闭图像时，窗格回答 `libghostty`。
 
@@ -236,3 +236,32 @@ Apollo 在窗格区域的左上角显示简短消息。每条消息是一个带�
 `apollo-server` 读取共享设置，并把仅供客户端使用的 `[apollo]` 表报告为未知配置段。在本地连接中，如果 Apollo 对该表的解析没有问题，Apollo 就隐藏这一条预期的提示。混合警告、不匹配的摘要和远程诊断仍会显示。`apollo config check` 会同时检查两者。
 
 `[apollo]` 里的错误值只影响 apollo 自己的设置，并给出 `invalid apollo config` 警告：启动时 apollo 使用默认值，实时重载时保留当前设置。原版的所有设置都会保留。
+
+## 日志
+
+出问题时，请查看状态目录 `~/.local/state/apollo/` 中的 `apollo.log`。`apollo --help` 会打印它的路径。所有窗口、命令和会话都写入这一个文件：
+
+```text
+2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.0, session default
+2026-12-29T17:31:40.007Z error tui[4242]: cannot show a notification: No such file or directory (os error 2)
+2026-12-29T17:32:08.310Z info  tui[4242]: machine "office" is out of reach
+2026-12-29T18:02:51.660Z info  cmd[5151]: stops session default
+2026-12-29T18:02:51.671Z info  tui[4242]: cmd[5151] stopped the session
+2026-12-29T18:02:51.734Z info  tui[4242]: ended: the session was stopped
+```
+
+每个事件占一行：UTC 时间、级别、写入者及其进程号，以及发生了什么。窗口以 `tui` 写入，命令以 `cmd` 写入，助手以 `helper` 写入。
+
+| 级别 | 用途 |
+| --- | --- |
+| `error` | 有操作失败，你丢失了内容，或可能需要处理 |
+| `info` | 少见的事件：窗口启动，或结束及其原因；Apollo-core 已连接或失去连接；谁停止了会话；机器连上或离线；更新；插件失败。这是默认级别 |
+| `debug` | 有助于查找故障的信息 |
+
+用[设置](Configuration-zh-CN#日志)中的 `log` 选择级别，或用 `APOLLO_LOG=debug apollo` 只为一次启动选择。窗格里的程序不会得到这个变量。
+
+反复失败的事情只在开始时写一行。之后的每次尝试都是 `debug`，结束时再写一行。关于终端的行会带上你熟悉的名称：`t7 (agent "Fix login", pane "server", space "storefront")`。
+
+日志从不包含你输入的内容、程序的输出、程序的参数、提示词、消息、剪贴板或令牌，也不引用你的设置、ssh 或服务器的原文，只说明是哪类错误。日志会包含终端和机器的名称，以及路径。
+
+文件超过 1 MB 时会移到 `apollo.log.1`，替换更早的那个。[Apollo-core 有自己的日志](https://github.com/ForYouzi/apollo-core/wiki/Usage#logs)，记录程序何时启动和结束。

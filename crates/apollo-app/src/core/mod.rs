@@ -29,6 +29,7 @@ pub(crate) fn connect() -> Result<Arc<Core>, CoreError> {
         return Ok(core.clone());
     }
     let core = Core::connect(find::command(None)?)?;
+    crate::logging::rare(format_args!("connected to apollo-core"));
     Ok(CORE.get_or_init(|| core).clone())
 }
 

@@ -195,8 +195,15 @@ fn save(view: &Saved) {
             std::fs::write(&new, bytes)?;
             std::fs::rename(&new, &file)
         });
+    if saved.is_ok() {
+        crate::logging::works("place of this window");
+    }
     if let Err(error) = saved {
-        tracing::warn!(%error, "could not save where this window looks");
+        crate::logging::failing!(
+            "place of this window",
+            "the place of this window was not saved: {}",
+            crate::logging::known(&error)
+        );
     }
 }
 
@@ -654,7 +661,12 @@ impl App {
             return None;
         }
         let request = serde_json::from_value(message["request"].take())
-            .map_err(|error| tracing::warn!(%error, "a request for this window is not readable"))
+            .map_err(|error| {
+                tracing::debug!(
+                    "a request for this window is not readable: {}",
+                    crate::logging::known(&error)
+                )
+            })
             .ok()?;
         let core = self.core()?;
         let (respond_to, response) = std::sync::mpsc::channel::<String>();

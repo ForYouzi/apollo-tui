@@ -269,7 +269,10 @@ fn materialize_sources(
                 true
             }
             Err(error) => {
-                tracing::debug!(%error, "native source fallback could not be read");
+                tracing::debug!(
+                    "an image could not be read: {}",
+                    crate::logging::known(&error)
+                );
                 failed = true;
                 delivery.forget_asset(&asset.key);
                 false

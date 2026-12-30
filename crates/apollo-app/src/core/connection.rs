@@ -284,11 +284,8 @@ fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), 
         Some("unsupported_generation") => return Err(too_new("")),
         _ => return Err(CoreError::from_reply(&reply["error"])),
     }
-    std::thread::spawn(move || {
-        for line in BufReader::new(errors).lines().map_while(Result::ok) {
-            tracing::warn!(line, "apollo-core connect");
-        }
-    });
+    // Core says there what it thinks of itself. A full pipe would stop it.
+    std::thread::spawn(move || std::io::copy(&mut errors, &mut std::io::sink()));
     let line = Line {
         child,
         writer,
@@ -387,7 +384,10 @@ impl Core {
     /// Calls a method whose answer nobody needs.
     pub(crate) fn post(&self, method: &str, params: Value) {
         if let Err(error) = self.send_call(method, params, None) {
-            tracing::warn!(%error, method, "a call to apollo-core was lost");
+            tracing::debug!(
+                "a call of {method} was lost: {}",
+                crate::logging::known(&error)
+            );
         }
     }
 
@@ -597,10 +597,18 @@ impl Core {
         let _ = waiting.reply.send(reply);
     }
 
+    /// Whether this is the connection of this process, and not one more to the same core.
+    fn is_main(&self) -> bool {
+        super::active().is_some_and(|main| std::ptr::eq(&**main, self))
+    }
+
     /// Fails what waits for an answer, and gives the streams that need a new connection.
     fn lose(&self) -> Vec<Open> {
         let mut shared = lock(&self.shared);
         shared.lost = true;
+        if !shared.leaving && self.is_main() {
+            crate::logging::rare(format_args!("lost apollo-core, tries to connect again"));
+        }
         for (_, waiting) in shared.waiting.drain() {
             let _ = waiting.reply.send(Err(lost()));
         }
@@ -676,7 +684,11 @@ impl Core {
                 }
             }
             Err(error) => {
-                tracing::info!(%error, method = open.method, "a stream did not come back");
+                tracing::debug!(
+                    "a stream of {} did not come back: {}",
+                    open.method,
+                    crate::logging::known(&error)
+                );
                 // Only a terminal that is gone has ended. Another one can wait for its recovery.
                 let ended = matches!(error.kind.as_str(), "not_found" | "finished");
                 let reason = if ended { "exited" } else { "unavailable" };
@@ -702,7 +714,10 @@ fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
         let (mut line, reader, _) = match dialed {
             Ok(dialed) => dialed,
             Err(error) => {
-                tracing::warn!(%error, "apollo-core is not back yet");
+                tracing::debug!(
+                    "apollo-core is not back yet: {}",
+                    crate::logging::known(&error)
+                );
                 continue;
             }
         };
@@ -718,8 +733,15 @@ fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
             shared.lost = false;
             std::mem::take(&mut shared.homeless)
         };
-        if core.read_from(reader).is_err() {
+        if let Err(error) = core.read_from(reader) {
+            tracing::error!(
+                "cannot connect to apollo-core again: {}",
+                crate::logging::known(&error)
+            );
             return;
+        }
+        if core.is_main() {
+            crate::logging::rare(format_args!("connected to apollo-core again"));
         }
         for stream in streams.iter().chain(&homeless) {
             core.reopen(stream);

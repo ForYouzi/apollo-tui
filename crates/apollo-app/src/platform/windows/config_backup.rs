@@ -46,7 +46,11 @@ impl Drop for PendingBackup {
         // recovery copy must survive errors and must never be removed here.
         if let Err(error) = fs::remove_file(&self.0) {
             if error.kind() != io::ErrorKind::NotFound {
-                tracing::warn!(path = %self.0.display(), %error, "failed to remove incomplete config backup");
+                tracing::debug!(
+                    "cannot remove the unfinished {}: {}",
+                    self.0.display(),
+                    crate::logging::known(&error)
+                );
             }
         }
     }

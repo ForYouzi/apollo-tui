@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use tracing::warn;
 
 use crate::api::schema::InstalledPluginInfo;
 
@@ -192,7 +191,10 @@ pub fn load() -> Vec<InstalledPluginInfo> {
     match try_load() {
         Ok(plugins) => plugins,
         Err(err) => {
-            warn!(path = %registry_path().display(), err = %err, "failed to load plugin registry");
+            tracing::error!(
+                "cannot read the installed plugins: {}",
+                crate::logging::known(&err)
+            );
             Vec::new()
         }
     }
@@ -254,7 +256,12 @@ fn share(registry: &Registry) {
         match written {
             Ok(()) => return SHARED.store(registry.revision, Ordering::Relaxed),
             Err(error) if is_conflict(&error) => {}
-            Err(error) => return warn!(%error, "core has no copy of the plugins"),
+            Err(error) => {
+                return crate::logging::core_failed!(
+                    error,
+                    "apollo-core has no copy of the plugins"
+                )
+            }
         }
     }
 }

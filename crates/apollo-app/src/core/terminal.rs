@@ -144,7 +144,10 @@ pub(crate) fn end_own(core: &Arc<Core>, (name, value): (&str, &str)) {
         }
     });
     if let Err(error) = ending {
-        tracing::warn!(%error, "could not start the end of a program that nobody sees");
+        tracing::error!(
+            "cannot start a thread to end a program that nobody sees: {}",
+            crate::logging::known(&error)
+        );
     }
 }
 
@@ -681,14 +684,21 @@ pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce(bool) + Send +
             Ok(_) => false,
             Err(error) if error.kind == "not_found" => true,
             Err(error) => {
-                tracing::warn!(%error, id, "could not end a terminal");
+                tracing::error!(
+                    "cannot end {}: {}",
+                    crate::logging::terminal(&id),
+                    crate::logging::known(&error)
+                );
                 false
             }
         };
         ended(gone);
     });
     if let Err(error) = ending {
-        tracing::warn!(%error, "could not start the end of a terminal");
+        tracing::error!(
+            "cannot start a thread for the end of a terminal: {}",
+            crate::logging::known(&error)
+        );
     }
 }
 

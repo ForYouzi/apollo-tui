@@ -6,6 +6,9 @@ use serde_json::Value;
 
 use crate::detect::AgentState;
 
+/// What the log says once when the computer ends all programs.
+const COMPUTER: &str = "the computer shuts down and stops the session";
+
 /// The `status_by` of a status that the program printed itself.
 pub(crate) const BY_PROGRAM: &str = "terminal";
 /// The source of a status that was read off the screen.
@@ -123,6 +126,9 @@ impl Record {
             }
             "foreground" => self.front = front(data),
             "lost" | "finished" => {
+                if data["reason"] == "host_shutdown" && crate::logging::began(COMPUTER) {
+                    crate::logging::rare(format_args!("{COMPUTER}"));
+                }
                 self.pid = None;
                 self.front = None;
             }
@@ -157,6 +163,9 @@ impl Records {
             .flatten()
             .filter_map(|value| Some((address(&value["address"])?, Record::read(value))))
             .collect();
+        for (id, record) in &self.0 {
+            crate::logging::name_terminal(id, &record.labels);
+        }
     }
 
     pub(crate) fn get(&self, terminal: &str) -> Option<&Record> {
@@ -166,7 +175,9 @@ impl Records {
     /// Takes over the whole record that an answer or an event has.
     pub(crate) fn put(&mut self, value: &Value) {
         if let Some(id) = address(&value["address"]) {
-            self.0.insert(id, Record::read(value));
+            let record = Record::read(value);
+            crate::logging::name_terminal(&id, &record.labels);
+            self.0.insert(id, record);
         }
     }
 
@@ -183,7 +194,11 @@ impl Records {
                 .get_mut(terminal)
                 .is_some_and(|record| {
                     let before = record.clone();
-                    record.apply(kind, data) && *record != before
+                    let changed = record.apply(kind, data) && *record != before;
+                    if changed && kind == "labels" {
+                        crate::logging::name_terminal(terminal, &record.labels);
+                    }
+                    changed
                 }),
         }
     }
@@ -192,4 +207,21 @@ impl Records {
 /// The address of a terminal of this core.
 pub(crate) fn address(value: &Value) -> Option<String> {
     text(value).filter(|address| !address.contains('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_ends_with_the_computer_is_said_once_for_all() {
+        let terminal = serde_json::json!({"address": "t1"});
+        let mut records = Records::default();
+        records.put(&terminal);
+        records.apply("t1", "lost", &serde_json::json!({"reason": "server_stop"}));
+        assert!(!crate::logging::over(COMPUTER));
+        records.apply("t1", "lost", &serde_json::json!({"reason": "host_shutdown"}));
+        assert!(!crate::logging::began(COMPUTER));
+        assert!(crate::logging::over(COMPUTER));
+    }
 }

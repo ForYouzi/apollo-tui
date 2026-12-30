@@ -140,7 +140,11 @@ impl Drop for Replacement {
         // After publication the temporary name is absent. Never remove the target.
         if let Err(error) = fs::remove_file(&self.temporary) {
             if error.kind() != io::ErrorKind::NotFound {
-                tracing::warn!(path = %self.temporary.display(), %error, "failed to remove integration config temporary file");
+                tracing::debug!(
+                    "cannot remove {}: {}",
+                    self.temporary.display(),
+                    crate::logging::known(&error)
+                );
             }
         }
     }

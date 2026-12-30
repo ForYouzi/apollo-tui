@@ -15,7 +15,7 @@ pub(crate) fn monitor_host_power(
                 async { watch_connection(zbus::Connection::system().await?, &sender).await }.await;
             match result {
                 Ok(()) => retry = Duration::from_secs(1),
-                Err(error) => tracing::debug!(%error, "host power notifications unavailable"),
+                Err(_) => tracing::debug!("cannot hear when the computer sleeps"),
             }
             tokio::time::sleep(retry).await;
             retry = (retry * 2).min(Duration::from_secs(60));

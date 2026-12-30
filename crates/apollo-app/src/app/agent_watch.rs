@@ -115,7 +115,13 @@ pub(super) fn processes_within(
     patience: Duration,
 ) -> Option<Processes> {
     core.call_for("terminal.processes", json!({"terminal": terminal}), patience)
-        .map_err(|error| tracing::debug!(%error, terminal, "no list of processes"))
+        .map_err(|error| {
+            tracing::debug!(
+                "no list of the processes of {}: {}",
+                crate::logging::terminal(terminal),
+                crate::logging::known(&error)
+            );
+        })
         .ok()
         .map(|answer| Processes::read(&answer))
 }
@@ -150,7 +156,7 @@ impl App {
         let holds = watch.lease.keep(store.as_ref(), &SystemClock);
         let turned = std::mem::replace(&mut watch.holds, holds) != holds;
         if turned {
-            tracing::info!(holds, "watching the agents");
+            tracing::debug!("{} the agents", if holds { "watches" } else { "no longer watches" });
             watch.looks.clear();
             if holds {
                 let document = watch.lease.document().to_owned();
@@ -252,7 +258,10 @@ impl App {
                 let _ = events.blocking_send(AppEvent::Core(CoreNews::Processes(id, list)));
             });
             if let Err(error) = asking {
-                tracing::warn!(%error, "could not look at the processes of a terminal");
+                tracing::debug!(
+                    "cannot look at the processes of a terminal: {}",
+                    crate::logging::known(&error)
+                );
             }
         }
     }
@@ -318,7 +327,7 @@ impl App {
 
     /// Notes which agent runs.
     pub(super) fn agent_appeared(&mut self, id: &TerminalId, agent: Agent, owner: Owner) {
-        tracing::info!(terminal = id.as_str(), agent = agent_label(agent), "an agent runs");
+        tracing::debug!("{} runs in {}", agent_label(agent), crate::logging::terminal(id.as_str()));
         self.change_seen_agent(id, Some(owner), |terminal, known| {
             let same = terminal.detected_agent == Some(agent)
                 && known.is_some_and(|known| is_same_agent(known, owner));
@@ -331,7 +340,7 @@ impl App {
 
     /// Notes that the agent with the process `owner` is gone.
     pub(super) fn agent_ended(&mut self, id: &TerminalId, owner: Owner) {
-        tracing::info!(terminal = id.as_str(), "an agent ended");
+        tracing::debug!("the agent of {} ended", crate::logging::terminal(id.as_str()));
         let mut ended = false;
         self.change_seen_agent(id, None, |terminal, known| {
             ended = known == Some(owner);

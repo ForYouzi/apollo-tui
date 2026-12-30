@@ -776,11 +776,10 @@ impl App {
         ) {
             Ok(runtime) => runtime,
             Err(err) => {
-                tracing::warn!(
-                    pane = pane_id.raw(),
-                    terminal = %terminal_id,
-                    err = %err,
-                    "failed to respawn shell after launch command exited"
+                tracing::error!(
+                    "cannot start a shell again in {}: {}",
+                    crate::logging::terminal(terminal_id.as_str()),
+                    crate::logging::known(&err)
                 );
                 return false;
             }

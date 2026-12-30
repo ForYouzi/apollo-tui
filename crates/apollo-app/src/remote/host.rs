@@ -19,7 +19,7 @@ pub(crate) fn run_remote_client_bridge(args: &[String]) -> io::Result<()> {
         }
     };
     // The window is on the other computer; everything behind it is here.
-    crate::logging::init_file_logging("apollo-client.log");
+    crate::logging::started();
     crate::engine::start(crate::engine::Role::Window)?;
 
     let socket_path = crate::server::socket_paths::client_socket_path();
@@ -33,5 +33,7 @@ pub(crate) fn run_remote_client_bridge(args: &[String]) -> io::Result<()> {
         )
     })?;
 
-    crate::platform::forward_remote_bridge_stdio(stream, idle_timeout)
+    let result = crate::platform::forward_remote_bridge_stdio(stream, idle_timeout);
+    crate::logging::ended("the window on the other computer left");
+    result
 }

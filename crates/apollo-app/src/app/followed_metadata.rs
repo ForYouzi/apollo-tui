@@ -115,10 +115,16 @@ impl App {
             next.seq = sequences.into_iter().collect();
             next.note_write(source, SystemClock.now_ms());
             match self.write_metadata(&name, &next, version) {
-                Ok(()) => break,
+                Ok(()) => {
+                    crate::logging::works("metadata");
+                    break;
+                }
                 Err(SetError::Conflict) => {}
-                Err(SetError::Failed(error)) => {
-                    tracing::warn!(error, name, "metadata was not saved");
+                Err(SetError::Failed(_)) => {
+                    crate::logging::failing!(
+                        "metadata",
+                        "what a script said about a space or pane was not saved"
+                    );
                     break;
                 }
             }

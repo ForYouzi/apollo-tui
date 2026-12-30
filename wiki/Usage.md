@@ -203,7 +203,7 @@ Agents that send OSC 7501 can report their status directly. A `state=clear` repo
 
 ## Images
 
-Programs in a pane can show images with the Kitty graphics protocol. Apollo draws them in your terminal, so your terminal must draw Kitty graphics too. When the client starts, it asks your terminal whether it draws Kitty graphics. If the terminal answers without accepting, Apollo sends it no images. An answer that arrives together with the terminal's device attributes reply still counts, even after it. The client log (`apollo-client.log` in the Apollo config folder) records whether images are on, the terminal's answer, and whether images go as inline data or as files. This is on by default. Set `kitty_graphics = false` under `[terminal]` to turn it off; the change needs an Apollo restart.
+Programs in a pane can show images with the Kitty graphics protocol. Apollo draws them in your terminal, so your terminal must draw Kitty graphics too. When the client starts, it asks your terminal whether it draws Kitty graphics. If the terminal answers without accepting, Apollo sends it no images. An answer that arrives together with the terminal's device attributes reply still counts, even after it. At the level `debug`, the [log](#logs) says whether images are on, and whether they go as data or as files. This is on by default. Set `kitty_graphics = false` under `[terminal]` to turn it off; the change needs an Apollo restart.
 
 While it is on, a pane answers the XTVERSION query (`CSI > q`) with `kitty apollo <version>`. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`, and with `ghostty` it also opens links on a plain click. Claude Code draws thumbnails only in its fullscreen renderer (`/tui fullscreen`). From 2.1.353 they are on by default, except with a third-party provider or a gateway. Set `CLAUDE_CODE_IMAGE_THUMBNAILS=1` to turn them on there, or in 2.1.346 to 2.1.352. Apollo sends each thumbnail as one cropped placement per row; SonicTerm before 1.6.1 ignores the crop and draws every row as the whole image, squashed. Without thumbnails a pasted image shows as the text `[Image #1]`. With images off, the pane answers `libghostty`.
 
@@ -236,3 +236,32 @@ To use another corner, set `position` under `[ui.toast.apollo]` for agent messag
 `apollo-server` reads the shared settings and reports the client-only `[apollo]` table as an unknown section. A local Apollo client hides that one expected warning when Apollo’s own parse of the table is clean. Mixed warnings, different summaries, and remote diagnostics remain visible. `apollo config check` checks both.
 
 A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo config` warning: at startup apollo uses its defaults, on a live reload it keeps its current settings. Every stock setting is kept.
+
+## Logs
+
+When something goes wrong, look into `apollo.log` in the state folder, `~/.local/state/apollo/`. `apollo --help` prints its path. All windows, commands and sessions write to this one file:
+
+```text
+2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.0, session default
+2026-12-29T17:31:40.007Z error tui[4242]: cannot show a notification: No such file or directory (os error 2)
+2026-12-29T17:32:08.310Z info  tui[4242]: machine "office" is out of reach
+2026-12-29T18:02:51.660Z info  cmd[5151]: stops session default
+2026-12-29T18:02:51.671Z info  tui[4242]: cmd[5151] stopped the session
+2026-12-29T18:02:51.734Z info  tui[4242]: ended: the session was stopped
+```
+
+Each event is one line: the time in UTC, the level, who wrote it with its process ID, and what happened. A window writes as `tui`, a command as `cmd`, and the helper as `helper`.
+
+| Level | What it is for |
+| --- | --- |
+| `error` | Something failed, and you lost something or may have to act |
+| `info` | Rare events: a window started, or ended and why; Apollo-core is connected or lost; who stopped a session; a machine is there or away; an update; a plugin that failed. This is the default |
+| `debug` | What helps to find a fault |
+
+Set the level with `log` in the [settings](Configuration#log), or for one start with `APOLLO_LOG=debug apollo`. Programs in panes don't get that variable.
+
+What fails again and again is one line when it begins. Each further try is `debug`, and one more line says when it is over. A line about a terminal has the names you know it by: `t7 (agent "Fix login", pane "server", space "storefront")`.
+
+The log never holds what you type, what programs print, their arguments, prompts, messages, the clipboard, or tokens. It also doesn't quote your settings, ssh, or a server. It says what kind of error it was. It does hold the names of terminals and machines, and paths.
+
+Over 1 MB, the file moves to `apollo.log.1`, in place of an older one. [Apollo-core has logs of its own](https://github.com/ForYouzi/apollo-core/wiki/Usage#logs), which say when a program started and ended.

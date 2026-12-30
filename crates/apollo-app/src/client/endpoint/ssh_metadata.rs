@@ -80,15 +80,18 @@ impl SshMetadataCache {
             .and_then(|bytes| {
                 super::catalog::store_private_json(&self.path, &bytes, "SSH metadata")
             });
-        if let Err(error) = result {
-            tracing::debug!(%error, "could not cache SSH machine metadata");
+        if result.is_err() {
+            tracing::debug!("cannot save what is known of a machine");
         }
     }
 
     pub(crate) fn invalidate(&self) {
         if let Err(error) = std::fs::remove_file(&self.path) {
             if error.kind() != io::ErrorKind::NotFound {
-                tracing::debug!(%error, "could not invalidate SSH machine metadata");
+                tracing::debug!(
+                    "cannot forget what is known of a machine: {}",
+                    crate::logging::known(&error)
+                );
             }
         }
     }

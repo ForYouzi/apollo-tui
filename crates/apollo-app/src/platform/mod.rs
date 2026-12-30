@@ -179,8 +179,8 @@ impl std::fmt::Display for ServerQuitSignal {
 pub(crate) fn spawn_server_signal_monitor(
     on_quit: impl Fn(ServerQuitSignal) + Send + Sync + 'static,
 ) {
-    if let Err(err) = ctrlc::set_handler(move || on_quit(ServerQuitSignal::ConsoleControl)) {
-        tracing::warn!(%err, "failed to install server stop handler");
+    if ctrlc::set_handler(move || on_quit(ServerQuitSignal::ConsoleControl)).is_err() {
+        tracing::error!("no handler for console control events");
     }
 }
 
@@ -403,7 +403,7 @@ pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std:
     match macos::spawn_launchd_job(command) {
         Ok(_label) => Ok(0),
         Err(err) => {
-            tracing::info!(%err, "starting the server directly instead of through launchd");
+            tracing::debug!("starting without launchd: {}", crate::logging::known(&err));
             command.spawn().map(|child| child.id())
         }
     }

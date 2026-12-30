@@ -491,8 +491,8 @@ pub(crate) fn tell_about_old_server(core: &Arc<Core>) {
     });
     let mut out = io::stdout().lock();
     let _ = write!(out, "{}", notice(&saved, &version, &socket));
-    if let Err(error) = told {
-        tracing::warn!(%error, "the notice about the old server will come again");
+    if told.is_err() {
+        tracing::debug!("the notice about the old server comes again: it was not noted");
         return;
     }
     // The window covers it at once.
