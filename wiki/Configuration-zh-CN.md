@@ -114,7 +114,7 @@ log = "debug"
 
 ## 重启之后
 
-计算机重启或 apollo-core 结束后，apollo-core 再次运行时会立即恢复所有窗格，每个窗格都回到原来的文件夹，不需要打开窗口。普通窗格会得到新的 shell，按建立窗格时的 `[terminal] default_shell` 和 `shell_mode` 启动。如果窗格的文件夹已不存在，窗格会说明原因并等待。文件夹重新出现后，它会自动启动。
+计算机重启或 apollo-core 结束后，apollo-core 再次运行时会立即恢复所有窗格，每个窗格都回到原来的文件夹，不需要打开窗口。普通窗格会得到新的 shell，按建立窗格时的 `[terminal] default_shell` 和 `shell_mode` 启动。如果窗格的文件夹已不存在，窗格会说明原因并等待。文件夹重新出现后，它会自动启动。apollo-core 大约每秒查看一次窗格的文件夹，因此崩溃后可能缺少最后一次 `cd`。
 
 - `[session] resume_agents_on_restore`（默认 `true`）：已知对话的智能体会继续该对话。如果两个窗格有同一个对话，只有较新的窗格会继续，另一个得到 shell。设为 `false` 时，所有窗格都得到 shell。改动从窗口下次读取设置时起生效：apollo-core 只知道 Apollo 告诉它的内容，因此如果在 Apollo 完全没有运行时改动，智能体仍可能回来。以 root 身份运行，或在 Windows 上以管理员权限运行的 core 不保存这些命令，此时每个窗格都得到 shell。
 - Claude Code 和 Codex 会带着启动时的选项回来，例如权限模式、沙盒和模型，但不带第一条消息。如果其中有 Apollo 不认识的选项，窗格会得到 shell，这样智能体不会带着更多权限回来。其他智能体回来时不带选项，除非它们自己报告命令。
