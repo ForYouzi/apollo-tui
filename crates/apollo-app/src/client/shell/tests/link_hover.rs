@@ -456,7 +456,7 @@ fn found(folder: Option<&str>) -> crate::api::schema::ResponseResult {
     let region = crate::api::schema::PaneLinkRegion {
         row: 0,
         start_col: 0,
-        end_col: 4,
+        end_col: 3,
     };
     crate::api::schema::ResponseResult::PanePathFound {
         regions: folder.map(|_| region).into_iter().collect(),

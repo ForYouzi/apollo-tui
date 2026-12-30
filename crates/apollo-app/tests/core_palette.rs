@@ -14,7 +14,7 @@ use world::{wait_until, Window, World};
 const AGENT: &str = r#"#!/bin/sh
 stty raw -echo
 printf '\033]7501;state=working:app=claude-code\007'
-exec cat > "$HOME/typed"
+cat > "$HOME/typed"
 "#;
 
 /// Finds a line and takes it.
@@ -51,6 +51,8 @@ fn an_agent_gets_a_name_stops_its_work_leaves_and_comes_back_from_the_palette() 
 
     choose(&window, "split vertical", "split vertical");
     wait_until("a second pane", || count(&world, "pane") == 2);
+    window.types("\x1b");
+    window.wait_without("Normal Mode");
     window.types("claude\r");
     let works = || {
         let agents = agents(&world, "agents");

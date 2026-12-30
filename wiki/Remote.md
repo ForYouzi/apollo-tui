@@ -66,7 +66,7 @@ In a shell, use `apollo machine add <ssh-target>`, `apollo machine edit <machine
 Drop files on a pane of another machine, or paste their full paths and nothing else. Apollo copies the files there and types their new paths. One line says what went where, such as `copied report.pdf to devbox`. `Ctrl+v` (`remote_image_paste`) does the same with a picture in the clipboard.
 
 - A file can have at most 16 MiB. A notice names each one that was not copied.
-- The copies are for the program in that pane. They are in `~/.local/state/apollo-core/<session>/files/<terminal>/` there. apollo-core deletes them with the terminal, so nothing stays for good. Copy a file elsewhere to keep it.
+- The copies are for the program in that pane. They are in `~/.local/state/apollo-core/<session>/files/<terminal>/` there. apollo-core deletes them when you close the pane, or a day after its program has ended by itself, so nothing stays for good. Copy a file elsewhere to keep it.
 - These paths stay text and copy nothing: a path that the other machine has too, a folder, a path with a hidden part such as `.ssh` or `.env`, and a path of the system such as `/etc/hosts`.
 - What you type during a copy waits behind the paths. After 10 seconds Apollo gives the paste up, says so, and types what waited.
 

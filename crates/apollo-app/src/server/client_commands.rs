@@ -263,6 +263,14 @@ mod tests {
                 "0127eb27fbaa3dc8cb29b0412116f455f3b8234ebdc869b85f1cdfb2f33ca097",
             ),
             (
+                "agent.rename",
+                "64ab3bd3539bf45342439e0ab4f20a1dcffbd3c5dc20cf8448131d998551a168",
+            ),
+            (
+                "pane.path.at",
+                "b1d03d3bb431c12b6a4d18b3e3829a961a17027d6e8833f968656629dba24429",
+            ),
+            (
                 "pane.move",
                 "eaed63cf205db2dc043ecce9e1a79cdca7f6e2521b364226bbf3121affadce7c",
             ),

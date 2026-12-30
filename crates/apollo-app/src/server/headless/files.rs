@@ -14,7 +14,7 @@ use super::{
 use crate::client::named_paths;
 use crate::core::Core;
 use crate::logging::known;
-use crate::place::place;
+use crate::place::{place, Kind};
 use crate::platform::{read_limited_reader, LimitedRead};
 use crate::protocol::{
     ClientClipboardImageTarget as Target, ClientPaneInputEvent, NotifyKind, ServerMessage,
@@ -297,7 +297,10 @@ fn put(core: Option<&Core>, terminal: &str, name: &str, data: &[u8]) -> Result<S
 /// other machine has that path too: then the person means the one there.
 fn copy_named(text: String, put: Put<'_>) -> FilesCopied {
     let paths = files_here(&text);
-    let is_there = |path: &String| !matches!(place().stat(Path::new(path)), Ok(None));
+    let is_there = |path: &String| {
+        // What is no file and no folder there, or can't be looked at, is nothing a person means.
+        !matches!(place().stat(Path::new(path)), Ok(None | Some(Kind::Other)))
+    };
     if paths.is_empty() || paths.iter().any(is_there) {
         return FilesCopied {
             text,

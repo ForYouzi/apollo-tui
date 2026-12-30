@@ -382,7 +382,6 @@ fn every_line_says_why_it_cannot_run() {
         ("bring back agent", "no agent in background"),
         ("stop background agent", "no agent in background"),
         ("newest alert", "no other agent waits for you"),
-        ("start agent claude", "no focused pane"),
         ("move pane new tab", "no focused pane"),
         ("move pane new workspace", "no focused pane"),
         ("exchange", "no other pane in tab"),

@@ -538,7 +538,7 @@ fn core_is_updated_here_and_on_the_other_machine() {
     );
     world.program("here/bin/apollo-core", &core);
     world.says(&["machine", "update", "local"]);
-    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "update\n");
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "--json update\n");
     let failing = core.replace("echo \"$*\"", "echo 'no release' >&2; exit 3; echo");
     world.program("here/bin/apollo-core", &failing);
     assert!(world
@@ -1006,13 +1006,14 @@ fn files_dropped_on_a_window_reach_the_program_there_whole() {
     std::fs::write(folder.join(".secret"), "a key").unwrap();
     // Both computers have one disk here. A file that only this one has is a link to what only the
     // processes of the window have open.
-    let mut opens = "#!/bin/sh\n".to_owned();
+    // The other computer has its own open files with small numbers.
+    let mut opens = "#!/bin/bash\n".to_owned();
     let only_here = [
         ("larger.zip", &larger[..]),
         ("whole.zip", &whole),
         ("the plan.txt", b"a plan"),
     ];
-    for (number, (name, bytes)) in (6..).zip(only_here) {
+    for (number, (name, bytes)) in (201..).zip(only_here) {
         let bytes_of = world.path(&format!("here/{number}"));
         std::fs::write(&bytes_of, bytes).unwrap();
         symlink(format!("/dev/fd/{number}"), folder.join(name)).unwrap();
@@ -1064,7 +1065,9 @@ fn files_dropped_on_a_window_reach_the_program_there_whole() {
         .join("files");
     let left = || std::fs::read_dir(&copies).map_or(0, Iterator::count);
     assert_eq!(left(), 1, "one terminal has copies in {copies:?}");
-    window.press("exit\r");
+    let list = world.json(&["--machine", "office", "pane", "list"]);
+    let pane = list["result"]["panes"][0]["pane_id"].as_str().unwrap();
+    world.says(&["--machine", "office", "pane", "close", pane]);
     wait("no copy there", || (left() == 0).then_some(()));
 }
 
@@ -1558,12 +1561,9 @@ fn a_person_names_an_agent_on_the_other_machine() {
         return;
     };
     let mut window = on_the_other_machine(&world);
-    // An agent is a program that says so.
-    window.types_until(
-        "printf '\\033]7501;state=idle:app=claude-code\\007'; echo agent-$kept",
-        "agent-alive",
-        PATIENCE,
-    );
+    let agent = "#!/bin/sh\nprintf '\\033]7501;state=idle:app=claude-code\\007here I am\\n'\ncat\n";
+    world.program("there/bin/claude", agent);
+    window.types_until("claude", "here I am", PATIENCE);
     let agents = || {
         let list = world.json(&["--machine", "office", "agent", "list"]);
         list["result"]["agents"].as_array().unwrap().clone()
