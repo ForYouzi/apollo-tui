@@ -138,13 +138,15 @@ Agents that send OSC 7501 can report their status directly. A `state=clear` repo
 
 Programs in a pane can show images with the Kitty graphics protocol. Apollo draws them in your terminal, so your terminal must draw Kitty graphics too. When the client starts, it asks your terminal whether it draws Kitty graphics. If the terminal answers without accepting, Apollo sends it no images. An answer that arrives together with the terminal's device attributes reply still counts, even after it. The client log (`apollo-client.log` in the Apollo config folder) records whether images are on, the terminal's answer, and whether images go as inline data or as files. This is on by default. Set `kitty_graphics = false` under `[terminal]` to turn it off; the change needs an Apollo restart.
 
-While it is on, a pane answers the XTVERSION query (`CSI > q`) with `kitty apollo <version>`. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`, and with `ghostty` it also opens links on a plain click. Claude Code draws thumbnails only in its fullscreen renderer (`/tui fullscreen`). From 2.1.353 they are on by default, except with a third-party provider or a gateway. Set `CLAUDE_CODE_IMAGE_THUMBNAILS=1` to turn them on there, or in 2.1.346 to 2.1.352. Apollo sends each thumbnail as one cropped placement per row; SonicTerm before 1.6.1 ignores the crop and draws every row as the whole image, squashed. Without thumbnails a pasted image shows as the text `[Image #1]`. With images off, the pane answers `libghostty`. `TERM_PROGRAM` stays `apollo`.
+While it is on, a pane answers the XTVERSION query (`CSI > q`) with `kitty apollo <version>`. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`, and with `ghostty` it also opens links on a plain click. Claude Code draws thumbnails only in its fullscreen renderer (`/tui fullscreen`). From 2.1.353 they are on by default, except with a third-party provider or a gateway. Set `CLAUDE_CODE_IMAGE_THUMBNAILS=1` to turn them on there, or in 2.1.346 to 2.1.352. Apollo sends each thumbnail as one cropped placement per row; SonicTerm before 1.6.1 ignores the crop and draws every row as the whole image, squashed. Without thumbnails a pasted image shows as the text `[Image #1]`. With images off, the pane answers `libghostty`.
 
-Some agents decide from environment variables only:
+A pane also sets `TERM_PROGRAM=kitty` and `TERM_PROGRAM_VERSION=apollo <version>`, because some programs read only these variables. With images off, they are `apollo` and `<version>`, so that no program sends images that are not drawn. To find out whether a program runs in Apollo, look for `APOLLO_PANE_ID`, not for `TERM_PROGRAM`.
+
+These agents decide from environment variables only:
 
 - pi: while images are on, Apollo sets `PI_IMAGE_PROTOCOL=kitty` in new panes, unless it is already set. Set it to `none` to turn off pi's images.
-- Copilot CLI: shows images only when `TERM_PROGRAM` names a terminal it supports, such as `WezTerm` or `ghostty`. It does not detect Apollo by itself.
-- Codex CLI: does not detect Apollo, and has no setting for this.
+- Copilot CLI: shows images, because it supports `TERM_PROGRAM=kitty`.
+- Codex CLI: shows its pets as images, because it supports `TERM_PROGRAM=kitty`.
 
 Apollo does not show iTerm2 (OSC 1337) or Sixel images from panes.
 

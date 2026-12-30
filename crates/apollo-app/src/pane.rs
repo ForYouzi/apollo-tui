@@ -111,8 +111,10 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
     // when the remote side lacks matching terminfo entries.
     cmd.env("TERM", PANE_TERM);
     cmd.env("COLORTERM", PANE_COLORTERM);
-    cmd.env("TERM_PROGRAM", "apollo");
-    cmd.env("TERM_PROGRAM_VERSION", crate::build_info::version());
+    let images = crate::kitty_graphics::is_enabled();
+    let (program, version) = crate::kitty_graphics::pane_identity(images);
+    cmd.env("TERM_PROGRAM", program);
+    cmd.env("TERM_PROGRAM_VERSION", version);
     // fish only skips its own resize repaint for terminals it recognizes as
     // reflowing. Apollo reflows too, and the competing repaint glues prompt copies.
     // Match the exact casing: Windows env keys are case-insensitive here, but
@@ -123,7 +125,7 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
     {
         cmd.env(FISH_HANDLE_REFLOW_ENV_VAR, "0");
     }
-    apply_pane_image_env(cmd, crate::kitty_graphics::is_enabled());
+    apply_pane_image_env(cmd, images);
     // Host handles refer to the outer terminal, never to this pane.
     for key in [
         "ITERM_SESSION_ID",
@@ -143,9 +145,8 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
     }
 }
 
-/// pi decides image support from environment variables only and does not
-/// recognize `TERM_PROGRAM=apollo`; its own `PI_IMAGE_PROTOCOL` override turns
-/// on Kitty graphics. A value the user set wins. `get_env` matches keys the way
+/// pi decides image support from environment variables only; its own
+/// `PI_IMAGE_PROTOCOL` override turns on Kitty graphics. A value the user set wins. `get_env` matches keys the way
 /// the platform does (case-insensitive on Windows, like pi's lookup there).
 fn apply_pane_image_env(cmd: &mut CommandBuilder, kitty_graphics_enabled: bool) {
     if kitty_graphics_enabled && cmd.get_env(PI_IMAGE_PROTOCOL_ENV_VAR).is_none() {
