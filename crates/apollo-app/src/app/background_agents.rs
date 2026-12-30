@@ -31,6 +31,8 @@ struct Pending {
     notice: BackgroundNotice,
     state: AgentState,
     since: Instant,
+    /// This window found it when its core came back.
+    found: bool,
 }
 
 /// The notices that nobody heard yet.
@@ -90,6 +92,7 @@ impl App {
                 },
                 state: now.state,
                 since: Instant::now(),
+                found: false,
             });
             let Some(on) = &mut self.on_core else { return };
             // What it did last counts.
@@ -123,10 +126,16 @@ impl App {
 
     /// The notices whose time has come, `delay` after their news.
     pub(crate) fn take_background_notices(&mut self, delay: Duration) -> Vec<BackgroundNotice> {
+        let waits = self.is_coming_back();
         let Some(on) = &mut self.on_core else {
             return Vec::new();
         };
         if on.background.agents.is_empty() {
+            return Vec::new();
+        }
+        if waits {
+            let found = on.background.agents.values_mut();
+            found.for_each(|pending| pending.found = true);
             return Vec::new();
         }
         let (due, later) = std::mem::take(&mut on.background.agents)
@@ -136,7 +145,8 @@ impl App {
         due.into_iter()
             // Meanwhile it may do something else, or be in a pane again.
             .filter(|(id, pending)| {
-                delay.is_zero() || look(&self.state, id).is_some_and(|now| now.state == pending.state)
+                (delay.is_zero() && !pending.found)
+                    || look(&self.state, id).is_some_and(|now| now.state == pending.state)
             })
             .map(|(_, pending)| pending.notice)
             .collect()
@@ -144,8 +154,7 @@ impl App {
 
     /// The program of a terminal ended. Says why, when it failed right after its pane was made.
     pub(super) fn note_failed_start(&mut self, terminal: &str, end: &Value) {
-        let failed = end["reason"] == "exited" && end["exit_code"].as_i64().is_some_and(|code| code != 0);
-        if !failed || !crate::engine::has_window() {
+        if !has_failed_to_start(end) || !crate::engine::has_window() {
             return;
         }
         let Some(core) = self.core() else { return };
@@ -173,6 +182,11 @@ impl App {
             .map(|on| std::mem::take(&mut on.background.failed))
             .unwrap_or_default()
     }
+}
+
+/// Whether the end of a program may be such a failure.
+pub(super) fn has_failed_to_start(end: &Value) -> bool {
+    end["reason"] == "exited" && end["exit_code"].as_i64().is_some_and(|code| code != 0)
 }
 
 fn ended_at_once(record: &Value) -> bool {

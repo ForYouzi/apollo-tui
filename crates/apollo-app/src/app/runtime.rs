@@ -255,6 +255,7 @@ impl App {
             self.next_tab_bar_status_deadline(),
             self.silent_writer_deadline(),
             self.write_deadline(),
+            self.back_deadline(),
             render_deadline,
         ]
         .into_iter()

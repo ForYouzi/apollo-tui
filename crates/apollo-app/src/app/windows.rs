@@ -31,6 +31,11 @@ const REPLY_PART: usize = 8 * 1024;
 /// How long a command waits for a window.
 const PATIENCE: Duration = Duration::from_secs(2);
 
+/// How long the other windows may need after this one until they are back too. The app waits as long.
+const ALL_BACK: Duration = Duration::from_secs(2);
+/// When this window counts as back although core never told that its document is there.
+const BACK_AT_LAST: Duration = Duration::from_secs(10);
+
 /// What a window tells the other processes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct OpenWindow {
@@ -95,6 +100,10 @@ pub(super) struct Windows {
     /// document.
     written: std::collections::VecDeque<crate::core::Asked>,
     renew_at: Option<Instant>,
+    /// The connection to core on which this window called a person last.
+    connection: u64,
+    /// While this window comes back to core: until when it is no more than that.
+    back_at: Option<Instant>,
     used: bool,
     used_at: Option<Instant>,
     /// The window that a command found open.
@@ -110,6 +119,15 @@ pub(super) struct Windows {
     /// Whether this process hears of every change of those.
     follows: bool,
     next_id: u64,
+}
+
+impl Windows {
+    pub(super) fn new(connection: u64) -> Self {
+        Self {
+            connection,
+            ..Self::default()
+        }
+    }
 }
 
 struct Waiting {
@@ -301,7 +319,7 @@ impl App {
     fn open_windows(&self) -> Vec<(String, OpenWindow)> {
         let known = self.windows_seen().filter(|windows| windows.follows);
         let Some(windows) = known else {
-            return self.ask_for_windows();
+            return self.ask_for_windows().0;
         };
         let own = self.window_document().map(|name| (name, &windows.told));
         let others = windows.others.iter().map(|(name, window)| (name.clone(), window));
@@ -312,22 +330,24 @@ impl App {
             .collect()
     }
 
-    fn ask_for_windows(&self) -> Vec<(String, OpenWindow)> {
+    /// Asks core for them, and for the version of the document about this window.
+    fn ask_for_windows(&self) -> (Vec<(String, OpenWindow)>, u64) {
         let Some(core) = self.core() else {
-            return Vec::new();
+            return (Vec::new(), 0);
         };
         let names = core
             .call("doc.list", json!({"prefix": WINDOW}))
             .unwrap_or_default();
-        names["docs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|doc| {
-                let name = doc["name"].as_str()?;
-                Some((name.to_owned(), self.open_window(name)?))
-            })
-            .collect()
+        let docs = || names["docs"].as_array().into_iter().flatten();
+        let open = docs().filter_map(|doc| {
+            let name = doc["name"].as_str()?;
+            Some((name.to_owned(), self.open_window(name)?))
+        });
+        let own = self.window_document();
+        let version = docs()
+            .find(|doc| doc["name"].as_str() == own.as_deref())
+            .and_then(|doc| doc["version"].as_u64());
+        (open.collect(), version.unwrap_or(0))
     }
 
     fn open_window(&self, name: &str) -> Option<OpenWindow> {
@@ -339,8 +359,12 @@ impl App {
     /// Looks for the other open windows.
     pub(super) fn find_other_windows(&mut self) {
         let own = self.window_document();
-        let others = self.ask_for_windows();
+        let (others, version) = self.ask_for_windows();
         if let Some(windows) = self.windows() {
+            if windows.written.is_empty() {
+                // It outlives a lost line.
+                windows.version = version;
+            }
             windows.follows = crate::engine::has_window();
             windows.others = others
                 .into_iter()
@@ -351,10 +375,34 @@ impl App {
     }
 
     /// Another window told something, or closed. Nothing on this screen waits for what it says.
-    pub(super) fn ask_about_window(&self, name: String) {
+    pub(super) fn ask_about_window(&mut self, name: String) {
         if self.window_document().as_ref() != Some(&name) {
-            self.read_later(name.clone(), |doc| CoreNews::Window(name, doc));
+            return self.read_later(name.clone(), |doc| CoreNews::Window(name, doc));
         }
+        // Its own is there again.
+        if let Some(at) = self.windows().and_then(|windows| windows.back_at.as_mut()) {
+            *at = (*at).min(Instant::now() + ALL_BACK);
+        }
+    }
+
+    /// Whether this window has its core back only now. The other ones lost it too, and until they
+    /// tell about themselves again nobody knows which one calls the person.
+    pub(super) fn is_coming_back(&mut self) -> bool {
+        let connection = self.core().map(|core| core.connection());
+        let (Some(windows), Some(connection)) = (self.windows(), connection) else {
+            return false;
+        };
+        let now = Instant::now();
+        // The news of a new connection come in any order.
+        if std::mem::replace(&mut windows.connection, connection) != connection {
+            windows.back_at = Some(now + BACK_AT_LAST);
+        }
+        windows.back_at = windows.back_at.filter(|at| now < *at);
+        windows.back_at.is_some()
+    }
+
+    pub(super) fn back_deadline(&self) -> Option<Instant> {
+        self.windows_seen()?.back_at
     }
 
     /// Reads a document while the main loop goes on, and tells what core has.

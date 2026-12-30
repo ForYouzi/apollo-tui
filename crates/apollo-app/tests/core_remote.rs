@@ -1439,6 +1439,67 @@ impl Faraway {
     }
 }
 
+/// The line to the other machine drops, and an agent there asks meanwhile.
+#[test]
+fn an_agent_there_that_asked_while_the_line_was_down_is_told_once_by_one_window() {
+    let Some(far) = Faraway::new("tol") else {
+        return;
+    };
+    let world = &far.world;
+    world.workspace(&["--machine", "office"], "elsewhere");
+    world.configure(
+        "here",
+        "[ui]\nsidebar_start_collapsed = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n",
+    );
+    let told = || {
+        let mut asked = own_folders::asked_of_the_desktop();
+        asked.retain(|line| {
+            line.starts_with("terminal-notifier") || line.starts_with("notify-send")
+        });
+        asked
+    };
+    let terminals = far.there("terminal.list", json!({}))["terminals"].take();
+    let mut terminals = terminals.as_array().unwrap().iter();
+    let agent = terminals.find(|one| one["labels"]["apollo.pane"] == "w1:p1");
+    let agent = agent.unwrap()["address"].clone();
+    let is = |state: &str| {
+        let report = json!({"terminal": agent, "state": state, "source": "test"});
+        assert!(!far.there("terminal.report", report).is_null());
+    };
+    let mut window = world.window(&[]);
+    window.sees("elsewhere");
+    window.goes_to("elsewhere", PATIENCE);
+    is("working");
+    std::thread::sleep(Duration::from_secs(3));
+
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    for another in [true, false] {
+        let before = told().len();
+        world.program("here/bin/ssh", "#!/bin/sh\nexit 255\n");
+        world.signal_bridges(libc::SIGKILL);
+        is("blocked");
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(told().len(), before);
+        world.program("here/bin/ssh", &ssh);
+        wait("the line is back", || {
+            (!world.bridges().is_empty()).then_some(())
+        });
+        let name = "apollo.window.another";
+        let version = far.there("doc.get", json!({"name": name}))["version"].take();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.unwrap().as_millis() as u64;
+        let value = json!({"focused": true, "used_ms": now, "expires_ms": now + 60_000});
+        let value = if another { value } else { Value::Null };
+        let write = json!({"name": name, "version": version, "value": value, "ephemeral": true});
+        assert!(!far.there("doc.set", write).is_null());
+        std::thread::sleep(Duration::from_secs(6));
+        let expected = before + usize::from(!another);
+        assert_eq!(told().len(), expected, "{:#?}\n{}", told(), window.shown());
+        is("working");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
 #[test]
 fn an_agent_there_comes_back_once_however_many_look_from_here() {
     let Some(far) = Faraway::new("onc") else {
