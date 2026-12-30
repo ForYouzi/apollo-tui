@@ -182,25 +182,6 @@ fn ping_socket(socket_path: &Path) -> String {
     response.trim().to_string()
 }
 
-fn wait_for_log_contains(path: &Path, needle: &str, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if let Ok(content) = fs::read_to_string(path) {
-            if content.contains(needle) {
-                return;
-            }
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    let content = fs::read_to_string(path).unwrap_or_default();
-    panic!(
-        "log {} did not contain {:?}. content:\n{}",
-        path.display(),
-        needle,
-        content
-    );
-}
-
 fn run_cli(socket_path: &Path, args: &[&str]) -> std::process::Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
     command.args(args);
@@ -639,49 +620,6 @@ fn auto_detect_default_socket_path_from_config_dir() {
     );
 
     cleanup_spawned_apollo(server, base);
-}
-
-#[test]
-fn auto_detect_writes_client_and_server_logs_to_separate_files() {
-    let _lock = test_lock();
-    let base = unique_test_dir();
-    let config_home = base.join("config");
-    let runtime_dir = base.join("runtime");
-    let api_socket = runtime_dir.join("apollo.sock");
-    let client_socket = runtime_dir.join("apollo-client.sock");
-
-    let spawned = spawn_apollo_auto(&config_home, &runtime_dir, &api_socket, &client_socket);
-    wait_for_socket(&api_socket, Duration::from_secs(10));
-    wait_for_socket(&client_socket, Duration::from_secs(10));
-
-    let app_dir_name = if cfg!(debug_assertions) {
-        "apollo-dev"
-    } else {
-        "apollo"
-    };
-    let log_dir = config_home.join(app_dir_name);
-    let client_log = log_dir.join("apollo-client.log");
-    let server_log = log_dir.join("apollo-server.log");
-    let monolith_log = log_dir.join("apollo.log");
-
-    wait_for_log_contains(
-        &client_log,
-        "event=\"app.startup\" subsystem=\"client\"",
-        Duration::from_secs(10),
-    );
-    wait_for_log_contains(
-        &server_log,
-        "event=\"app.startup\" subsystem=\"server\"",
-        Duration::from_secs(10),
-    );
-
-    let monolith_content = fs::read_to_string(&monolith_log).unwrap_or_default();
-    assert!(
-        !monolith_content.contains("subsystem=\"client\""),
-        "persistent client logs should not land in apollo.log: {monolith_content}"
-    );
-
-    cleanup_spawned_apollo(spawned, base);
 }
 
 #[test]

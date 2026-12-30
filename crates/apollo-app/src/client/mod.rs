@@ -50,7 +50,7 @@ use clipboard_forwarding::decode_clipboard_payload;
 use clipboard_forwarding::forward_clipboard;
 #[cfg(test)]
 use config_reload::reload_local_client_config;
-use config_reload::{apply_reload, init_logging};
+use config_reload::{apply_reload};
 use events::ClientLoopEvent;
 use loop_config::ClientLoopConfig;
 use shell_runtime::*;
@@ -182,8 +182,6 @@ fn run_client_with_mode(
     log_message: &'static str,
     workspace: Option<String>,
 ) -> io::Result<()> {
-    init_logging();
-
     let (loaded_config, apollo_banner) = crate::config::load_with_apollo_banner();
     // Windows may not have virtual terminal processing enabled until the rendered
     // client initializes the terminal, so defer the host mouse reset to
@@ -238,7 +236,6 @@ fn run_client_with_mode(
         apollo_ui: loaded_config.config.apollo.ui.clone(),
     };
 
-    crate::logging::startup("client");
     info!(path = %socket_path.display(), "{log_message}");
 
     let mut endpoint_catalog = if client_rendered_shell && !is_remote_client_process() {
@@ -410,7 +407,6 @@ fn run_client_with_mode(
     if let Err(err) = result {
         let _ = writeln!(io::stderr(), "apollo: {err}");
         rt.shutdown_timeout(Duration::from_millis(100));
-        crate::logging::shutdown("client");
 
         let detached = matches!(
             &err,
@@ -421,14 +417,16 @@ fn run_client_with_mode(
         let connection_lost_during_terminal_hangup =
             terminal_restore_failed && matches!(&err, ClientError::ConnectionLost(_));
         if detached || connection_lost_during_terminal_hangup {
+            crate::logging::ended(if detached { "detached" } else { "its terminal is gone" });
             return Ok(());
         }
 
+        tracing::error!("ended: {}", err.for_log());
         std::process::exit(1);
     }
 
     rt.shutdown_timeout(Duration::from_millis(100));
-    crate::logging::shutdown("client");
+    crate::logging::ended("a person left");
     Ok(())
 }
 

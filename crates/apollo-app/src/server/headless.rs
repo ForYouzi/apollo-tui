@@ -413,8 +413,6 @@ impl HeadlessServer {
     /// - Handles scheduled tasks (session save, metadata expiry, etc.)
     /// - Renders virtually and streams frames to clients
     pub async fn run(&mut self) -> io::Result<()> {
-        crate::logging::startup("server");
-
         // An engine ends with its window or command, which has the signals.
         let _host_shutdown = crate::engine::role().is_none().then(|| {
             let server_stop = self.server_stop.clone();

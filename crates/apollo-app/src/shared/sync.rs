@@ -13,7 +13,7 @@ use super::capture::capture;
 use super::events::LayoutEvent;
 use super::layout::{Layout, Pending, DOCUMENT};
 use super::names;
-use super::repair::{repair, LiveTerminal};
+use super::repair::{name_terminals, repair, LiveTerminal};
 use crate::app::state::AppState;
 use crate::layout::PaneId;
 use crate::terminal::TerminalId;
@@ -554,6 +554,7 @@ impl Core {
     ) -> Result<(Option<Layout>, Layout), ChangeError> {
         let layout =
             Layout::read(value).map_err(|err| ChangeError::Unreadable(err.to_string()))?;
+        name_terminals(&layout);
         let base = std::mem::replace(&mut self.layout, layout.clone());
         let base = self.loaded.then_some(base);
         self.version = version;
@@ -566,6 +567,7 @@ impl Core {
         let value = serde_json::to_value(&next)
             .map_err(|err| Trouble::Error(ChangeError::Store(err.to_string())))?;
         self.version = self.store.set(DOCUMENT, value, self.version, emit)?;
+        name_terminals(&next);
         self.layout = next;
         Ok(())
     }

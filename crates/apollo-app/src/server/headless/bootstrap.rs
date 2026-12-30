@@ -8,7 +8,6 @@ pub fn run_server() -> io::Result<()> {
     let handoff_import = !crate::brand::IS_APOLLO_SERVER
         && args.get(2).map(String::as_str) == Some("--handoff-import");
     let process_context = crate::platform::prepare_server_process(handoff_import);
-    init_logging();
     if let Some(warning) = launcher_warning {
         warn!("{warning}");
     }
@@ -101,7 +100,6 @@ pub fn run_server() -> io::Result<()> {
     });
 
     rt.shutdown_timeout(Duration::from_millis(100));
-    crate::logging::shutdown("server");
     result
 }
 
@@ -250,7 +248,6 @@ fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> 
     });
 
     rt.shutdown_timeout(Duration::from_millis(100));
-    crate::logging::shutdown("server");
     result
 }
 
@@ -268,15 +265,8 @@ fn print_ready_message(api_socket: &Path, client_socket: &Path) {
          did you mean to open the Apollo TUI? run `apollo`; you do not need `apollo server`.\n",
         api_socket.display(),
         client_socket.display(),
-        crate::session::data_dir()
-            .join("apollo-server.log")
-            .display()
+        crate::logging::path().display()
     );
     // The launching terminal may already be gone; the server keeps running.
     let _ = io::Write::write_all(&mut io::stderr(), message.as_bytes());
-}
-
-/// Initialize logging for the server process.
-fn init_logging() {
-    crate::logging::init_file_logging("apollo-server.log");
 }

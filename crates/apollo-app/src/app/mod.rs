@@ -909,12 +909,15 @@ impl App {
         self.config_reloaded_from_disk = true;
         let previous_toast = self.state.toast.clone();
         let report = match crate::config::load_live_config() {
-            Ok(loaded) => self.apply_live_config(
-                &loaded.config,
-                &loaded.diagnostics,
-                &loaded.invalid_sections,
-                notify_success,
-            ),
+            Ok(loaded) => {
+                crate::logging::follow(Some(&loaded.config.log));
+                self.apply_live_config(
+                    &loaded.config,
+                    &loaded.diagnostics,
+                    &loaded.invalid_sections,
+                    notify_success,
+                )
+            }
             Err(diagnostics) => {
                 self.state.toast = None;
                 self.state.config_diagnostic = with_recovery_diagnostic(

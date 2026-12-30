@@ -64,6 +64,14 @@ pub(crate) fn label_changes(before: &Layout, after: &Layout) -> Vec<(TerminalId,
         .collect()
 }
 
+/// Tells the log what people call the terminals of a layout.
+pub(super) fn name_terminals(layout: &Layout) {
+    for (terminal, labels) in labels(layout) {
+        let labels = labels.iter().map(|(name, value)| (*name, value.as_deref()));
+        crate::logging::name_terminal(&terminal, labels);
+    }
+}
+
 fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
     let panes = layout.panes().map(|(space, _, id, pane)| {
         let space_name = space.name.clone().unwrap_or_else(|| {

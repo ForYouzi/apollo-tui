@@ -458,7 +458,11 @@ impl App {
             // Another process was faster.
             Err(error) if error.kind == "refused" => {}
             Err(error) => {
-                tracing::warn!(%error, terminal = terminal.as_str(), "a terminal waits on");
+                tracing::error!(
+                    "{} is not back: {}",
+                    crate::logging::terminal(terminal.as_str()),
+                    crate::logging::known(&error)
+                );
                 return;
             }
         }
@@ -548,6 +552,10 @@ fn live_terminal(record: &Value) -> Option<LiveTerminal> {
     if record["state"] != "live" {
         return None;
     }
+    let labels: std::collections::BTreeMap<String, String> =
+        serde_json::from_value(record["labels"].clone()).unwrap_or_default();
+    let names = labels.iter().map(|(name, value)| (name.as_str(), Some(value.as_str())));
+    crate::logging::name_terminal(record["address"].as_str()?, names);
     Some(LiveTerminal {
         id: record["address"].as_str()?.to_owned(),
         created_ms: record["created_ms"].as_u64().unwrap_or(0),
@@ -556,7 +564,7 @@ fn live_terminal(record: &Value) -> Option<LiveTerminal> {
             .or_else(|| record["cwd"].as_str())
             .unwrap_or_default()
             .to_owned(),
-        labels: serde_json::from_value(record["labels"].clone()).unwrap_or_default(),
+        labels,
     })
 }
 
