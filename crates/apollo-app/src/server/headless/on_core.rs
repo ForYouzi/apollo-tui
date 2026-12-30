@@ -17,7 +17,11 @@ impl HeadlessServer {
             CoreNews::Ended(terminal) => self.app.note_ended(&terminal).is_some_and(|pane_id| {
                 self.handle_internal_event_with_forwarding(AppEvent::PaneDied { pane_id })
             }),
-            CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) | CoreNews::Silent(_) => {
+            CoreNews::Reply(_)
+            | CoreNews::Event(_)
+            | CoreNews::Gone(_)
+            | CoreNews::Silent(_)
+            | CoreNews::Window(..) => {
                 self.app.handle_core_news(news);
                 false
             }

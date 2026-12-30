@@ -107,7 +107,7 @@ fn a_start_without_core_says_how_to_install_it() {
     let output = run_with(
         client.to_str().unwrap(),
         &root,
-        &["remote-client-bridge"],
+        &["remote-client-bridge", "--here"],
         |command| {
             command.env("PATH", &path);
         },

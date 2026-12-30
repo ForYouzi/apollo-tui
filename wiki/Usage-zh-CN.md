@@ -38,7 +38,7 @@ core 重启或更新时，程序会继续运行。
 - `apollo --session NAME` 或 `apollo session attach NAME` 在某个会话上打开窗口。`--session NAME` 也可以用于其他命令。
 - `apollo session list` 显示 core 的所有会话，状态为 `running`、`stopped` 或 `unknown`。状态为 `unknown` 时，下一行说明 core 无法判断的原因。脚本可加 `--json`。
 - `apollo session stop NAME` 与 `apollo --session NAME server stop` 相同。
-- `apollo session delete NAME` 删除已停止会话中属于 Apollo 的部分，包括其中的工作区。Apollo 应用显示的是同一批工作区，所以在那里也会消失。如果其中没有别的内容，会话本身也会删除。其他程序的终端、文档和机器会保留。Apollo 的窗格仍在运行的会话不会被删除。
+- `apollo session delete NAME` 删除已停止的会话及其中的全部内容：工作区、等待恢复的终端、文档和机器。Apollo 应用显示的是同一批工作区，所以在那里也会消失。正在运行的会话不会被删除。
 
 ## 在脚本中调用 API
 

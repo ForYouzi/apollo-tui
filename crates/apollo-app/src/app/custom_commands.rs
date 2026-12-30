@@ -12,6 +12,8 @@ use crate::core::Core;
 use crate::place::{place, Place, Run};
 
 const WRITE_THERE: Duration = Duration::from_secs(20);
+/// The most that core gives a command, in seconds.
+const MOST_THERE: u64 = 3600;
 
 /// Names a command by what it does, so that the next window knows it again: each has a registry
 /// of its own. A command with another definition never gets the same id.
@@ -325,17 +327,20 @@ impl App {
     fn spawn_custom_command_there(&self, core: &Arc<Core>, command: &str) -> io::Result<()> {
         let (env, cwd) = self.custom_command_env();
         let env: std::collections::BTreeMap<_, _> = env.into_iter().collect();
-        let mut params = json!({
-            "argv": ["/bin/sh", "-c", r#"/bin/sh -lc "$1" </dev/null >/dev/null 2>&1 &"#, "sh", command],
-            "env": env,
-            "keep_background": true,
-        });
+        let mut params = if place().facts().is_windows() {
+            json!({"line": command, "timeout": MOST_THERE})
+        } else {
+            let start = r#"/bin/sh -lc "$1" </dev/null >/dev/null 2>&1 &"#;
+            json!({"argv": ["/bin/sh", "-c", start, "sh", command], "keep_background": true})
+        };
+        params["env"] = json!(env);
         if let Some(cwd) = cwd {
             params["cwd"] = json!(cwd);
         }
         let core = Arc::clone(core);
         crate::thread_spawn::spawn_named("apollo-command-there", move || {
-            if let Err(error) = core.call("machine.exec", params) {
+            let limit = Duration::from_secs(MOST_THERE) + WRITE_THERE;
+            if let Err(error) = core.call_for("machine.exec", params, limit) {
                 tracing::error!(
                     "a custom command on another machine did not start: {}",
                     crate::logging::known(&error)
@@ -603,6 +608,12 @@ pub(super) fn needs_open_window() -> io::Result<()> {
 
 /// The same on another machine.
 fn write_scrollback_there(place: &Place, content: &str) -> io::Result<std::path::PathBuf> {
+    if place.facts().is_windows() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "opening scrollback in an editor is not supported on this machine",
+        ));
+    }
     let ended = place.run(&Run {
         argv: &[
             "/bin/sh",

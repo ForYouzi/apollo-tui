@@ -15,7 +15,7 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
 /// For what goes through all commits or files.
 pub(crate) const COUNT: Duration = Duration::from_secs(60);
 /// For adding or removing a worktree, which can be large and can run hooks.
-pub(crate) const WORK: Duration = Duration::from_secs(30 * 60);
+const WORK: Duration = Duration::from_secs(30 * 60);
 
 pub(crate) fn too_late(limit: Duration) -> io::Error {
     let seconds = limit.as_secs();
@@ -25,8 +25,17 @@ pub(crate) fn too_late(limit: Duration) -> io::Error {
     )
 }
 
-/// Runs git, which ends with this process. `args` don't depend on the current folder.
+/// Asks git something. It ends with this process. `args` don't depend on the current folder.
 pub(crate) fn run(args: &[String], limit: Duration) -> io::Result<Ended> {
+    run_as(args, limit, false)
+}
+
+/// Lets git change something. What its hooks left in the background goes on.
+pub(crate) fn work(args: &[String]) -> io::Result<Ended> {
+    run_as(args, WORK, true)
+}
+
+fn run_as(args: &[String], limit: Duration, keep_background: bool) -> io::Result<Ended> {
     let argv: Vec<&str> = std::iter::once("git")
         .chain(args.iter().map(String::as_str))
         .collect();
@@ -35,6 +44,7 @@ pub(crate) fn run(args: &[String], limit: Duration) -> io::Result<Ended> {
         // What git says is compared with its English words.
         env: &[("LC_ALL", "C")],
         limit,
+        keep_background,
         ..Run::default()
     })?;
     if ended.timed_out {

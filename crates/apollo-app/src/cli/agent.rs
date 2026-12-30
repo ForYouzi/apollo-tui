@@ -360,14 +360,19 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     }
 }
 
+/// `--current` where no pane can be the caller.
+pub(super) fn no_caller() -> std::io::Result<i32> {
+    super::print_response(&cli_agent_error("cli:agent:list", "caller_context_unavailable",
+        "--current requires a local Apollo pane without a session override; use --workspace instead"))
+}
+
 fn agent_list(json: bool, workspace: Option<String>, current: bool) -> std::io::Result<i32> {
     let caller_pane_id = if current {
         if super::target::is_remote()
             || crate::session::explicit_session_requested()
             || std::env::var("APOLLO_ENV").as_deref() != Ok("1")
         {
-            return super::print_response(&cli_agent_error("cli:agent:list", "caller_context_unavailable",
-                "--current requires a local Apollo pane without a session override; use --workspace instead"));
+            return no_caller();
         }
         let Some(pane) = super::target::caller_pane_id() else {
             return super::print_response(&cli_agent_error("cli:agent:list", "caller_context_unavailable",

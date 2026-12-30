@@ -419,19 +419,13 @@ fn session_delete(args: &[String]) -> std::io::Result<i32> {
             Err(code) => return Ok(code),
         };
 
-    use crate::core::sessions::Deleted;
     match crate::session::delete_core_session(&name) {
-        Ok((session, deleted)) => {
+        Ok(session) => {
             if json {
                 _print_json(&serde_json::json!({
                     "deleted": true,
                     "session": session,
                 }));
-            } else if deleted == Deleted::Ours {
-                println!(
-                    "deleted what Apollo had in session {}; it stays, as other programs use it",
-                    session.name
-                );
             } else {
                 println!("deleted session {}", session.name);
             }

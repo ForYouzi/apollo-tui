@@ -3164,7 +3164,7 @@ fn windows_powershell_prompt_line_cwd(line: &str) -> Option<std::path::PathBuf> 
         raw_cwd = filesystem_path;
     }
     let cwd = std::path::PathBuf::from(raw_cwd);
-    (cwd.is_absolute() && cwd.is_dir()).then_some(cwd)
+    crate::place::place().may_be_folder(&cwd).then_some(cwd)
 }
 
 fn ghostty_recent_text_snapshot(

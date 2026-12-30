@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::place::place;
+use crate::place::{place, Place};
 
 const DEFAULT_WORKTREE_PREFIX: &str = "worktree";
 
@@ -307,8 +307,7 @@ pub(crate) fn run_worktree_add_command(
 }
 
 pub(crate) fn run_worktree_command(command: &WorktreeCommand) -> Result<(), String> {
-    let output = crate::git_process::run(&command.args, crate::git_process::WORK)
-        .map_err(|err| err.to_string())?;
+    let output = crate::git_process::work(&command.args).map_err(|err| err.to_string())?;
     if output.succeeded() {
         return Ok(());
     }
@@ -324,16 +323,16 @@ pub(crate) fn run_worktree_remove_command_with_recovery(
 ) -> Result<(), String> {
     match run_worktree_command(command) {
         Ok(()) => Ok(()),
-        // On another machine only git removes something.
-        Err(err) if force && place().is_here() && is_not_working_tree_remove_error(&err) => {
+        Err(err) if force && is_not_working_tree_remove_error(&err) => {
             if worktree_list_contains_path(repo_root, path, trust_repository)? {
                 return Err(err);
             }
-            if path.exists() {
+            let there = place().stat(path).map_err(|err| err.to_string())?;
+            if there.is_some() {
                 if !leftover_worktree_checkout_matches_repo(repo_root, path, trust_repository) {
                     return Err(err);
                 }
-                std::fs::remove_dir_all(path).map_err(|remove_err| {
+                place().remove_folder(path).map_err(|remove_err| {
                     format!(
                         "{err}; failed to remove leftover checkout {}: {remove_err}",
                         path.display()
@@ -352,29 +351,27 @@ fn leftover_worktree_checkout_matches_repo(
     path: &Path,
     trust_repository: bool,
 ) -> bool {
-    let git_file = path.join(".git");
-    let Ok(content) = std::fs::read_to_string(&git_file) else {
+    let place = place();
+    let Ok(content) = place.read_text(&place.join(path, ".git")) else {
         return false;
     };
     let Some(gitdir) = content.trim().strip_prefix("gitdir:") else {
         return false;
     };
-    let gitdir = PathBuf::from(gitdir.trim());
-    let gitdir = if gitdir.is_absolute() {
-        gitdir
-    } else {
-        path.join(gitdir)
-    };
+    let gitdir = place.join(path, gitdir.trim());
     let Some(worktrees_dir) = git_common_worktrees_dir(repo_root, trust_repository) else {
         return false;
     };
     // While git still has its folder there, this is a copy of a worktree that lives elsewhere.
-    let gone = std::fs::symlink_metadata(&gitdir)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    gone && gitdir.file_name().is_some()
-        && gitdir.parent().is_some_and(|parent| {
-            canonical_or_original(parent) == canonical_or_original(&worktrees_dir)
-        })
+    let gone = match place {
+        Place::Here(_) => std::fs::symlink_metadata(&gitdir)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        Place::There { .. } => place.stat(&gitdir).is_ok_and(|found| found.is_none()),
+    };
+    gone && place.name(&gitdir).is_some()
+        && place
+            .parent(&gitdir)
+            .is_some_and(|parent| place.real_path(&parent) == place.real_path(&worktrees_dir))
 }
 
 fn git_common_worktrees_dir(repo_root: &Path, trust_repository: bool) -> Option<PathBuf> {
@@ -388,13 +385,8 @@ fn git_common_worktrees_dir(repo_root: &Path, trust_repository: bool) -> Option<
     if common_dir.is_empty() {
         None
     } else {
-        let common_dir = PathBuf::from(common_dir);
-        let common_dir = if common_dir.is_absolute() {
-            common_dir
-        } else {
-            repo_root.join(common_dir)
-        };
-        Some(common_dir.join("worktrees"))
+        let common_dir = place().join(repo_root, &common_dir);
+        Some(place().join(&common_dir, "worktrees"))
     }
 }
 

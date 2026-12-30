@@ -204,16 +204,14 @@ pub(crate) fn stop_core_session(name: &str) -> Result<(SessionInfo, usize), Stri
     stop().map_err(|error: crate::core::CoreError| error.message)
 }
 
-/// The session as it is now, and what of it is gone.
-pub(crate) fn delete_core_session(
-    name: &str,
-) -> Result<(SessionInfo, crate::core::sessions::Deleted), String> {
+/// The session as it is now.
+pub(crate) fn delete_core_session(name: &str) -> Result<SessionInfo, String> {
     if name == DEFAULT_SESSION_NAME {
         return Err("deleting the default session is not supported".to_string());
     }
     check_name(name)?;
     let delete = || {
-        let deleted = crate::core::sessions::delete(name)?;
+        crate::core::sessions::delete(name)?;
         if let Err(error) = crate::plugin_runs::Runs::of(Some(name)).delete() {
             tracing::error!(
                 "cannot remove the logs of plugins: {}",
@@ -221,7 +219,7 @@ pub(crate) fn delete_core_session(
             );
         }
         let session = crate::core::sessions::look_up(Some(name))?;
-        Ok((core_session_info(name, session), deleted))
+        Ok(core_session_info(name, session))
     };
     delete().map_err(|error: crate::core::CoreError| error.message)
 }
