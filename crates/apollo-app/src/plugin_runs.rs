@@ -35,7 +35,8 @@ impl Runs {
     pub(crate) fn of(core: &Arc<Core>) -> Self {
         Self {
             core: Some(core.clone()),
-            ..Self::default()
+            #[cfg(test)]
+            alone: alone::Runs::default(),
         }
     }
 
