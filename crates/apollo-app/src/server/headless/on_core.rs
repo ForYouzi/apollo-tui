@@ -13,11 +13,15 @@ impl HeadlessServer {
                 self.app.asked(*message).is_some_and(|message| self.answer_public_request(message))
             }
             CoreNews::Told(topic, data) => self.do_as_told(&topic, &data),
-            CoreNews::Reply(_) | CoreNews::Event(_) => {
+            CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) => {
                 self.app.handle_core_news(news);
                 false
             }
-            CoreNews::Layout | CoreNews::Missed | CoreNews::Seen | CoreNews::Lost(_) => {
+            CoreNews::Layout
+            | CoreNews::Missed
+            | CoreNews::Reconnected
+            | CoreNews::Seen
+            | CoreNews::Lost(_) => {
                 let focus_before = self.shell_focus_targets();
                 let focused_tabs_before = self.focused_shell_tabs();
                 self.app.handle_core_news(news);

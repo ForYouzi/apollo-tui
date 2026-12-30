@@ -80,8 +80,10 @@ pub enum CoreNews {
     Layout,
     /// A person dismissed something, maybe in another window.
     Seen,
-    /// Some news were lost, or the connection was.
+    /// Some news were lost.
     Missed,
+    /// The connection was lost and is back, perhaps to a core that started again.
+    Reconnected,
     /// An event for the subscribers of all processes.
     Event(Box<serde_json::Value>),
     /// Another process asks a window for something.
@@ -90,6 +92,8 @@ pub enum CoreNews {
     Reply(Box<serde_json::Value>),
     /// Another process tells all others something: the topic, and its data.
     Told(String, Box<serde_json::Value>),
+    /// A terminal that this process ended is gone.
+    Gone(crate::terminal::TerminalId),
     /// The program of this terminal was lost; the terminal waits.
     Lost(crate::terminal::TerminalId),
 }

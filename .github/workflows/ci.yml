@@ -269,26 +269,28 @@ jobs:
       # Small, and the same for every run on this commit of core: a pull request saves it too.
       - name: Restore apollo-core
         id: core
-        if: matrix.kind == 'unix'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apollo-core
           key: apollo-core-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APOLLO_CORE_COMMIT }}
 
       - name: Build apollo-core
-        if: matrix.kind == 'unix' && steps.core.outputs.cache-hit != 'true'
+        if: steps.core.outputs.cache-hit != 'true'
+        shell: bash
         run: sh scripts/build-test-core.sh "$APOLLO_CORE_COMMIT" "$RUNNER_TEMP/apollo-core-source" "$RUNNER_TEMP/apollo-core"
 
       - name: Save apollo-core
-        if: matrix.kind == 'unix' && steps.core.outputs.cache-hit != 'true'
+        if: steps.core.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apollo-core
           key: apollo-core-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.APOLLO_CORE_COMMIT }}
 
       - name: Use apollo-core in the tests
-        if: matrix.kind == 'unix'
-        run: echo "APOLLO_TEST_CORE=$RUNNER_TEMP/apollo-core" >> "$GITHUB_ENV"
+        shell: bash
+        run: |
+          echo "APOLLO_TEST_CORE=$RUNNER_TEMP/apollo-core" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/apollo-core" >> "$GITHUB_PATH"
 
       # rust-cache turns this off. One setting for every step, or Cargo rebuilds the pair.
       - name: Keep incremental compilation on
