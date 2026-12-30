@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use serde_json::Value;
+
 use super::CoreError;
 
 const UNIX_INSTALL_COMMAND: &str =
@@ -19,46 +21,81 @@ pub(crate) const fn install_command(windows: bool) -> &'static str {
     }
 }
 
-const SESSION_VARIABLE: &str = "APC_SESSION";
+/// Names the session of core that a process and all it starts use.
+pub(crate) const SESSION_VARIABLE: &str = "APC_SESSION";
+/// One socket, whatever the session.
+pub(crate) const SOCKET_VARIABLE: &str = "APC_SOCKET";
 
 /// `apollo-core`, else `apc` if that is a link to it. Another program can be called `apc`, so it
 /// has to say who it is.
 pub(crate) fn find() -> Option<PathBuf> {
-    let folders: Vec<PathBuf> = std::env::var_os("PATH")
+    find_in(&folders())
+}
+
+fn folders() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
         .iter()
         .flat_map(std::env::split_paths)
         .chain(home().map(|home| home.join(".local/bin")))
-        .collect();
-    find_in(&folders)
+        .collect()
 }
 
 fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
+fn file_of(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
 fn find_in(folders: &[PathBuf]) -> Option<PathBuf> {
     ["apollo-core", "apc"].iter().find_map(|name| {
-        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
         folders
             .iter()
-            .map(|folder| folder.join(&file))
-            .find(|path| path.is_file() && is_core(path))
+            .map(|folder| folder.join(file_of(name)))
+            .find(|path| path.is_file() && version_of(path).is_some())
     })
 }
 
-fn is_core(program: &Path) -> bool {
-    Command::new(program)
+/// The version of a program, if it is core.
+fn version_of(program: &Path) -> Option<String> {
+    let output = Command::new(program)
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .is_ok_and(|output| {
-            output.status.success() && output.stdout.starts_with(b"apollo-core ")
-        })
+        .ok()
+        .filter(|output| output.status.success())?;
+    let said = String::from_utf8(output.stdout).ok()?;
+    let version = said
+        .strip_prefix("apollo-core ")?
+        .split_whitespace()
+        .next()?;
+    Some(version.to_owned())
 }
 
-/// `apollo-core connect` for this process's session.
-pub(super) fn command() -> Result<Command, CoreError> {
+/// The version of the program, which can be newer than the core that runs.
+pub(super) fn installed_version() -> Option<String> {
+    version_of(&find()?)
+}
+
+/// What a person types to update core: `apc` only where a shell finds core under that name.
+pub(super) fn update_command() -> String {
+    format!("{} update", short_name(&folders()))
+}
+
+fn short_name(folders: &[PathBuf]) -> &'static str {
+    let first = folders
+        .iter()
+        .map(|folder| folder.join(file_of("apc")))
+        .find(|path| path.is_file());
+    match first.and_then(|path| version_of(&path)) {
+        Some(_) => "apc",
+        None => "apollo-core",
+    }
+}
+
+fn program(session: Option<&str>) -> Result<Command, CoreError> {
     let program = find().ok_or_else(|| {
         CoreError::new(
             "missing",
@@ -66,11 +103,43 @@ pub(super) fn command() -> Result<Command, CoreError> {
         )
     })?;
     let mut command = Command::new(program);
-    command.arg("connect");
-    if let Some(session) = crate::session::active_name() {
+    if let Some(session) = session {
         command.env(SESSION_VARIABLE, session);
+        command.env_remove(SOCKET_VARIABLE);
     }
     Ok(command)
+}
+
+/// `apollo-core connect` for a session, or for that of this process.
+pub(super) fn command(session: Option<&str>) -> Result<Command, CoreError> {
+    let mut command = program(session)?;
+    command.arg("connect");
+    Ok(command)
+}
+
+/// Runs a command of core to its end and gives the JSON it prints.
+pub(super) fn ask(session: Option<&str>, args: &[&str]) -> Result<Value, CoreError> {
+    let output = program(session)?
+        .arg("--json")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| CoreError::unreachable(format!("cannot start apollo-core: {error}")))?;
+    if !output.status.success() {
+        return Err(CoreError::from_stderr(&output.stderr));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| CoreError::unreachable(format!("bad answer of apollo-core: {error}")))
+}
+
+/// Starts core if none runs. `all_programs` is for an elevated core on Windows: programs of this
+/// account that aren't elevated may use it too.
+pub(crate) fn start(all_programs: bool) -> Result<(), CoreError> {
+    let mut args = vec!["server", "start"];
+    if all_programs {
+        args.push("--allow-unelevated-clients");
+    }
+    ask(None, &args).map(drop)
 }
 
 #[cfg(all(test, unix))]
@@ -98,9 +167,13 @@ mod tests {
         );
         program(&real, "apollo-core", "apollo-core 0.1.0");
         assert_eq!(
-            find_in(&[other, link, real.clone()]),
+            find_in(&[other.clone(), link.clone(), real.clone()]),
             Some(real.join("apollo-core"))
         );
+        // The command that a person is told runs core too.
+        assert_eq!(short_name(&[other, link.clone()]), "apollo-core");
+        assert_eq!(short_name(&[real.clone(), link]), "apc");
+        assert_eq!(short_name(std::slice::from_ref(&real)), "apollo-core");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

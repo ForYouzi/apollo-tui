@@ -4,15 +4,15 @@
 
 ## 启动
 
-在工作目录中运行 `apollo`。如有兼容服务正在监听，它会直接连接。没有时，启动客户端同目录下匹配的 `apollo-server`；配套程序缺失或不匹配时会报错，并显示安装命令。要显式启动命名会话，参见[安装](Install-zh-CN#启动独立会话)。
+在工作目录中运行 `apollo`。你的程序运行在 [apollo-core](https://github.com/ForYouzi/apollo-core) 中，所有窗口关闭后，它仍会保持终端运行。`apollo` 先找 `apollo-core`，再找 `apc`，查找位置是 `PATH` 和 `~/.local/bin`；没有 core 在运行时会启动它。绝不会使用另一个恰好也叫 `apc` 的程序。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。需要几组互相独立的工作区时，参见[会话](#会话)。
 
 ## 关于 Apollo
 
 按 `prefix+p` 并选择 `About Apollo`，查看当前连接的快照。按 `c` 复制完整报告，包括窗口外的行。分享前请先检查。`Copy sent` 表示 Apollo 已发出剪贴板请求，终端可能会阻止该请求。按 `Esc` 关闭。
 
-运行 `apollo about` 查看本地会话，或运行 `apollo about --json` 供脚本使用。两者都不会启动服务器。即使服务器未运行或响应缓慢，也能查看本地诊断信息。缺失值显示为 `Unavailable` 或 JSON `null`，而不是零。当标准输出不是终端时，终端尺寸不可用。
+运行 `apollo about` 查看本地会话，或运行 `apollo about --json` 供脚本使用。两者都不会启动 core。即使 core 未运行或响应缓慢，也能查看本地诊断信息。缺失值显示为 `Unavailable` 或 JSON `null`，而不是零。当标准输出不是终端时，终端尺寸不可用。
 
-报告显示客户端版本、构建标识、配置的更新通道、服务器版本、协议兼容性和配置状态。版本不同不一定表示协议不兼容。系统信息包括客户端的操作系统、架构、可识别的 shell 和终端、终端尺寸与颜色支持。运行时统计包括工作区、标签页、窗格、已连接智能体（`Active agents`）和后台智能体（`Background`）的数量。报告不含用户名、主机名、会话名称、路径、原始环境变量值、配置文本或终端内容。
+报告显示客户端版本、构建标识、配置的更新通道、core 的版本（显示为 `Server`）、协议兼容性和配置状态。core 有自己的版本号。`version mismatch` 表示已安装的 core 与正在运行的 core 不是同一版本。系统信息包括客户端的操作系统、架构、可识别的 shell 和终端、终端尺寸与颜色支持。运行时统计包括工作区、标签页、窗格、已连接智能体（`Active agents`）和后台智能体（`Background`）的数量。报告不含用户名、主机名、会话名称、路径、原始环境变量值、配置文本或终端内容。
 
 ## 列出智能体与窗格
 
@@ -22,14 +22,38 @@
 
 ## 服务器命令
 
-`apollo` 客户端本身不充当服务器，也不替换或交接正在运行的会话。它会拒绝下列命令，告诉你应改为运行什么，并以状态 1 退出：
+- `apollo server` 启动 core 而不打开窗口，例如用于只能通过 SSH 访问的电脑。在 Windows 上，从提升权限的终端运行 `apollo server --allow-unelevated-clients`，会启动一个本账户的普通程序也能使用的 core；这些程序由此获得该 core 的权限。
+- `apollo server stop` 结束 Apollo 在 core 中运行的程序，不会询问。打开的窗口会关闭。布局中的窗格会在下次启动时回来，在原来的目录中使用新的 shell。
+- core 也会停止，除非其他程序（例如 Apollo 桌面应用）在其中还有终端。这时 core 继续运行，命令会说明这一点。
+- `apollo server stop --all` 停止 core 以及其中的一切。它会先列出其他程序的终端。在终端中运行时，它会先询问再结束它们；在脚本中不询问。
+- `apollo server reload-config` 让每个打开的窗口重新读取 `config.toml`。它会显示文件中的错误；有错误的部分保留原来的设置。
+- `apollo status` 显示本程序和 core 的状态，不会启动 core。`apollo status --json` 为脚本提供相同的字段：`protocol` 是 core 的协议代数，`server_binary_stale` 表示磁盘上的 core 已更新，而旧的仍在运行。
 
-- `apollo server`，提示 Apollo 会自动启动 `apollo-server`，以及如何手动启动；
-- 会真正执行交接的 `apollo server live-handoff`；
-- `apollo server --handoff-import`；
-- 在 Windows 上，`apollo server --allow-unelevated-clients`。
+`apollo server live-handoff` 已移除。core 重启或更新时，程序会继续运行。
 
-其他服务器命令，例如 `apollo server stop`，会照常交给正在运行的 `apollo-server`。
+## 会话
+
+每个会话是一个独立的 core，有自己的终端和工作区。两个会话不共享任何内容。名称由 1 到 32 个 `a-z 0-9 - _ .` 字符组成；其他名称会被拒绝。没有指定名称时，Apollo 使用 `APC_SESSION` 中的会话。
+
+- `apollo --session NAME` 或 `apollo session attach NAME` 在某个会话上打开窗口。`--session NAME` 也可以用于其他命令。
+- `apollo session list` 显示 core 的所有会话，状态为 `running`、`stopped` 或 `unknown`。状态为 `unknown` 时，下一行说明 core 无法判断的原因。脚本可加 `--json`。
+- `apollo session stop NAME` 与 `apollo --session NAME server stop` 相同。
+- `apollo session delete NAME` 删除已停止会话中属于 Apollo 的部分。如果其中没有别的内容，会话本身也会删除。其他程序的终端、文档和机器会保留。Apollo 的窗格仍在运行的会话不会被删除。
+
+## 在脚本中调用 API
+
+API 的每个方法都能从命令行调用，包括没有专用命令的方法：
+
+```sh
+apollo api call pane.edges '{"pane_id":"w1:p1"}'
+apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
+```
+
+`apollo api call <method> [json]` 用一行 JSON 输出结果。错误输出到标准错误，退出码为 1。用法错误或参数不是 JSON 时，退出码为 2。`apollo api schema --json` 输出所有方法及其参数。
+
+`apollo api subscribe [json]` 为每个事件输出一行。第一行表示订阅已开始。不带参数时，会收到所有不需要指定窗格的事件。它会一直运行，直到输出关闭或会话停止。
+
+不需要打开窗口。涉及界面显示的方法（例如 `pane.focus`）会交给打开的窗口处理。方法 `ping`、`server.live_handoff`、`server.ssh_agent.register` 和 `client_shell.surface.set` 已移除；`api call` 会返回 `unknown_method`。
 
 ## 工作区树
 

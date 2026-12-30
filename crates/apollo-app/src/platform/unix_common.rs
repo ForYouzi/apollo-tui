@@ -475,6 +475,27 @@ pub(crate) fn end_cli_output() {
     set_sigpipe_disposition(libc::SIG_IGN);
 }
 
+/// Ends this process when nobody reads its output any more, also while it has nothing to print.
+pub(crate) fn exit_when_output_closes() -> std::io::Result<()> {
+    const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(500);
+    crate::thread_spawn::spawn_named("apollo-output", || loop {
+        let mut output = libc::pollfd {
+            fd: libc::STDOUT_FILENO,
+            // macOS says that the reader is gone only to who asks whether there is room. There
+            // mostly is, so this can't wait in the call.
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: the pointer is to one valid descriptor entry.
+        unsafe { libc::poll(&mut output, 1, 0) };
+        if output.revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+            std::process::exit(0);
+        }
+        std::thread::sleep(LOOK_AGAIN);
+    })
+    .map(drop)
+}
+
 pub(crate) fn remote_ssh_config_paths() -> super::RemoteSshConfigPaths {
     super::RemoteSshConfigPaths {
         user_config: std::env::var_os("HOME")

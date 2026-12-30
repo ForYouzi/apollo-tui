@@ -5,6 +5,20 @@ use std::io::{self, IsTerminal};
 use std::time::Duration;
 
 const PROBE: Duration = Duration::from_millis(350);
+const LONGEST: Duration = Duration::from_millis(1500);
+/// On core this process builds the state itself before it can count.
+const CORE_PROBE: Duration = Duration::from_secs(2);
+const CORE_LONGEST: Duration = Duration::from_secs(4);
+
+fn collect_core() -> Option<Runtime> {
+    let status = crate::core::sessions::status().ok()?.ok()?;
+    let compatible = status.hello.is_some();
+    let mut runtime = Runtime::on_core(status.version.as_deref(), compatible, status.replaced);
+    if compatible {
+        count(&ApiClient::local(), CORE_PROBE, &mut runtime);
+    }
+    Some(runtime)
+}
 
 fn collect(client: ApiClient) -> Option<Runtime> {
     let status = client.status_with_timeout(PROBE).ok()?;
@@ -20,6 +34,11 @@ fn collect(client: ApiClient) -> Option<Runtime> {
     if compatible != Some(true) {
         return Some(runtime);
     }
+    count(&client, PROBE, &mut runtime);
+    Some(runtime)
+}
+
+fn count(client: &ApiClient, probe: Duration, runtime: &mut Runtime) {
     let read = |method| {
         client
             .probe(
@@ -27,7 +46,7 @@ fn collect(client: ApiClient) -> Option<Runtime> {
                     id: "about".into(),
                     method,
                 },
-                PROBE,
+                probe,
             )
             .ok()
             .map(|r| r.result)
@@ -46,19 +65,24 @@ fn collect(client: ApiClient) -> Option<Runtime> {
     {
         runtime.background_agents = Some(detached_agents.len());
     }
-    Some(runtime)
 }
 
 // A read deadline alone cannot bound a blocked connect or write. This is a
 // one-shot CLI process: the caller exits even if the OS has not returned yet.
 fn local_runtime() -> Option<Runtime> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let on_core = crate::core::in_use();
     std::thread::Builder::new()
         .spawn(move || {
-            let _ = tx.send(collect(ApiClient::local()));
+            let _ = tx.send(if on_core {
+                collect_core()
+            } else {
+                collect(ApiClient::local())
+            });
         })
         .ok()?;
-    rx.recv_timeout(Duration::from_millis(1500)).ok().flatten()
+    let longest = if on_core { CORE_LONGEST } else { LONGEST };
+    rx.recv_timeout(longest).ok().flatten()
 }
 
 pub(super) fn run(args: &[String]) -> io::Result<i32> {

@@ -11,7 +11,38 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-const GENERATION: u32 = 1;
+/// The protocol generation of core that Apollo speaks.
+pub(crate) const GENERATION: u32 = 1;
+/// What Apollo calls. A core without one of them is too old.
+const METHODS: [&str; 27] = [
+    "doc.get",
+    "doc.list",
+    "doc.set",
+    "events.emit",
+    "events.subscribe",
+    "machine.exec",
+    "machine.list",
+    "network.status",
+    "server.status",
+    "server.stop",
+    "terminal.attach",
+    "terminal.clear",
+    "terminal.get",
+    "terminal.kill",
+    "terminal.label",
+    "terminal.list",
+    "terminal.park",
+    "terminal.processes",
+    "terminal.put",
+    "terminal.read",
+    "terminal.recover",
+    "terminal.report",
+    "terminal.resume",
+    "terminal.rm",
+    "terminal.run",
+    "terminal.wait",
+    "terminal.write",
+];
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Core answers its own calls at once; a call that waits says how long.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -20,7 +51,6 @@ const DATA: u8 = 0;
 const CREDIT: u8 = 1;
 const CLOSE: u8 = 2;
 const RESIZE: u8 = 3;
-const FOCUS: u8 = 4;
 const FACTS: u8 = 5;
 const AUTOMATIC_INPUT: u8 = 6;
 const SIZE_CONTROL: u8 = 7;
@@ -28,7 +58,8 @@ const SNAPSHOT: u8 = 8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CoreError {
-    /// Core's own word, such as `not_found` or `conflict`; `missing`, `lost` and `timeout` are ours.
+    /// Core's own word, such as `not_found` or `conflict`; `missing`, `unreachable`, `lost`,
+    /// `not_running` and `timeout` are ours.
     pub(crate) kind: String,
     pub(crate) message: String,
     pub(crate) data: Value,
@@ -41,6 +72,32 @@ impl CoreError {
             message: message.into(),
             data: Value::Null,
         }
+    }
+
+    pub(super) fn unreachable(message: impl Into<String>) -> Self {
+        Self::new("unreachable", message)
+    }
+
+    /// What a command of core printed when it failed: a line of JSON for people and programs.
+    pub(super) fn from_stderr(stderr: &[u8]) -> Self {
+        let error = &serde_json::from_slice::<Value>(stderr).unwrap_or_default()["error"];
+        let Some(message) = error["message"].as_str() else {
+            let said = String::from_utf8_lossy(stderr);
+            return Self::unreachable(format!("apollo-core failed: {}", said.trim()));
+        };
+        let hint = error["hint"].as_str().filter(|hint| !hint.is_empty());
+        Self::new(
+            error["kind"].as_str().unwrap_or("error"),
+            match hint {
+                Some(hint) => format!("{message}; {hint}"),
+                None => message.to_owned(),
+            },
+        )
+    }
+
+    /// The error of core that an I/O error carries.
+    pub(crate) fn inside(error: &std::io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
     }
 
     fn from_reply(error: &Value) -> Self {
@@ -67,6 +124,7 @@ impl From<CoreError> for std::io::Error {
             ("not_found" | "missing", _) | (_, Some("no_program" | "no_folder")) => {
                 std::io::ErrorKind::NotFound
             }
+            ("unreachable" | "not_running", _) => std::io::ErrorKind::ConnectionRefused,
             ("denied", _) | (_, Some("denied")) => std::io::ErrorKind::PermissionDenied,
             ("invalid_params", _) => std::io::ErrorKind::InvalidInput,
             ("timeout", _) => std::io::ErrorKind::TimedOut,
@@ -131,6 +189,8 @@ struct Shared {
     waiting: HashMap<u64, Waiting>,
     streams: HashMap<u32, Open>,
     lost: bool,
+    /// Core ends now: don't dial it again, which would start it.
+    leaving: bool,
 }
 
 /// The process that carries one connection.
@@ -160,13 +220,11 @@ fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| {
-            CoreError::new("unavailable", format!("cannot start apollo-core: {error}"))
-        })?;
+        .map_err(|error| CoreError::unreachable(format!("cannot start apollo-core: {error}")))?;
     let (Some(mut writer), Some(reader), Some(mut errors)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
-        return Err(CoreError::new("unavailable", "apollo-core has no pipes"));
+        return Err(CoreError::unreachable("apollo-core has no pipes"));
     };
     let mut reader = BufReader::with_capacity(64 * 1024, reader);
     let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "hello",
@@ -176,35 +234,58 @@ fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), 
         .and_then(|()| writer.flush())
         .and_then(|()| reader.read_line(&mut line));
     if greeted.is_err() || line.is_empty() {
-        let mut why = String::new();
-        let _ = errors.read_to_string(&mut why);
+        let mut why = Vec::new();
+        let _ = errors.read_to_end(&mut why);
         let _ = child.wait();
-        return Err(CoreError::new(
-            "unavailable",
-            format!("apollo-core did not answer: {}", why.trim()),
-        ));
+        return Err(CoreError::unreachable(CoreError::from_stderr(&why).message));
     }
     let reply: Value = serde_json::from_str(&line)
-        .map_err(|error| CoreError::new("unavailable", format!("bad greeting: {error}")))?;
-    if !reply["error"].is_null() {
-        return Err(CoreError::from_reply(&reply["error"]));
-    }
-    let hello = reply["result"].clone();
-    if hello["generation"] != json!(GENERATION) {
-        return Err(CoreError::new(
-            "needs_update",
-            format!(
-                "apollo-core {} is too old or too new for this apollo; run `apc update`",
-                hello["version"].as_str().unwrap_or("?")
-            ),
-        ));
+        .map_err(|error| CoreError::unreachable(format!("bad greeting of apollo-core: {error}")))?;
+    let hello = &reply["result"];
+    match reply["error"]["data"]["kind"].as_str() {
+        _ if reply["error"].is_null() => check(hello)?,
+        Some("unsupported_generation") => return Err(too_new("")),
+        _ => return Err(CoreError::from_reply(&reply["error"])),
     }
     std::thread::spawn(move || {
         for line in BufReader::new(errors).lines().map_while(Result::ok) {
             tracing::warn!(line, "apollo-core connect");
         }
     });
-    Ok((Line { child, writer }, reader, hello))
+    Ok((Line { child, writer }, reader, reply["result"].clone()))
+}
+
+fn too_new(version: &str) -> CoreError {
+    CoreError::new(
+        "too_new",
+        format!(
+            "apollo-core{version} is too new for this apollo; install the newest apollo with: {}",
+            crate::brand::INSTALL_COMMAND
+        ),
+    )
+}
+
+/// Whether Apollo can work with the core that said this about itself.
+fn check(hello: &Value) -> Result<(), CoreError> {
+    let version = hello["version"].as_str().unwrap_or("?");
+    let generation = hello["generation"].as_u64().unwrap_or(0);
+    if generation > GENERATION.into() {
+        return Err(too_new(&format!(" {version}")));
+    }
+    let has = |method: &&str| {
+        let methods = hello["methods"].as_array();
+        methods.is_some_and(|methods| methods.iter().any(|known| known == method))
+    };
+    if generation == u64::from(GENERATION) && METHODS.iter().all(has) {
+        return Ok(());
+    }
+    Err(CoreError::new(
+        "needs_update",
+        format!(
+            "apollo-core {version} is too old for this apollo; run `{}`",
+            super::find::update_command()
+        ),
+    ))
 }
 
 impl Core {
@@ -243,8 +324,9 @@ impl Core {
         &self.hello
     }
 
-    pub(crate) fn is_lost(&self) -> bool {
-        lock(&self.shared).lost
+    /// Core is about to end, and this process must not start it again.
+    pub(crate) fn leave(&self) {
+        lock(&self.shared).leaving = true;
     }
 
     /// Calls a method and waits for its answer.
@@ -311,6 +393,7 @@ impl Core {
         params: Value,
         stream: Option<Open>,
     ) -> Result<(u64, Receiver<Reply>), CoreError> {
+        debug_assert!(METHODS.contains(&method), "add {method} to METHODS");
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = mpsc::channel();
         {
@@ -454,6 +537,9 @@ fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
     for pause in RETRY.iter().chain(std::iter::repeat(&RETRY[RETRY.len() - 1])) {
         std::thread::sleep(*pause);
         let Some(core) = core.upgrade() else { return };
+        if lock(&core.shared).leaving {
+            return;
+        }
         let dialed = dial(&mut lock(&core.command));
         let (line, reader, _) = match dialed {
             Ok(dialed) => dialed,
@@ -584,10 +670,6 @@ impl Stream {
         let _ = self.write( RESIZE, &[c0, c1, r0, r1]);
     }
 
-    pub(crate) fn focus(&self, focused: bool) {
-        let _ = self.write( FOCUS, &[u8::from(focused)]);
-    }
-
     /// Changed colors, cell size and the like: `Display` of core's schema.
     pub(crate) fn facts(&self, facts: &Value) {
         let _ = self
@@ -596,5 +678,62 @@ impl Stream {
 
     pub(crate) fn close(&self) {
         let _ = self.write( CLOSE, &[]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hello(generation: u32, methods: &[&str]) -> Value {
+        json!({"generation": generation, "version": "0.0.9", "methods": methods})
+    }
+
+    #[test]
+    fn a_core_that_lacks_a_method_has_to_be_updated() {
+        assert_eq!(check(&hello(GENERATION, &METHODS)), Ok(()));
+        for old in [
+            hello(GENERATION, &METHODS[1..]),
+            hello(0, &METHODS),
+            json!({}),
+        ] {
+            let error = check(&old).unwrap_err();
+            assert_eq!(error.kind, "needs_update");
+            assert!(error.message.ends_with(" update`"), "{error}");
+        }
+        assert!(check(&hello(GENERATION, &[]))
+            .unwrap_err()
+            .message
+            .starts_with("apollo-core 0.0.9 is too old for this apollo; run `"));
+    }
+
+    #[test]
+    fn a_core_of_another_generation_wants_a_newer_apollo() {
+        let error = check(&hello(GENERATION + 1, &METHODS)).unwrap_err();
+        assert_eq!(error.kind, "too_new");
+        assert!(error.message.ends_with(crate::brand::INSTALL_COMMAND));
+        assert!(error.message.contains("apollo-core 0.0.9 is too new"));
+    }
+
+    #[test]
+    fn a_failed_command_of_core_becomes_one_sentence() {
+        let said = br#"{"error":{"hint":"try again","kind":"refused","message":"no"}}"#;
+        let error = CoreError::from_stderr(said);
+        assert_eq!(
+            (error.kind.as_str(), error.message.as_str()),
+            ("refused", "no; try again")
+        );
+        let error = CoreError::from_stderr(b"boom\n");
+        assert_eq!(error.kind, "unreachable");
+        assert_eq!(error.message, "apollo-core failed: boom");
+    }
+
+    #[test]
+    fn an_error_of_core_is_found_inside_an_io_error() {
+        let missing = CoreError::new("missing", "not here");
+        let error = std::io::Error::from(missing.clone());
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(CoreError::inside(&error), Some(&missing));
+        assert_eq!(CoreError::inside(&std::io::Error::other("x")), None);
     }
 }
