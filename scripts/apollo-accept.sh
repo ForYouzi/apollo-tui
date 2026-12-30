@@ -665,33 +665,29 @@ print(sorted((a["pane_id"],a.get("name")) for a in json.load(sys.stdin)["result"
 }
 
 check_tree_agent_rename() {
-    local kind=$1 run=$2 child=$3 name label before_local before_remote
-    if [ "$kind" = remote ]; then
-        before_local=$(tree_agent_names apollo_env_run) && before_remote=$(tree_agent_names "$run") || return 1
-        tm send-keys -t "$SESSION:tree" r && wait_for tree 'verified Local' 5 || return 1
-        ! grep -q 'esc cancel' <<<"$(cap tree)" || return 1
-        [ "$(tree_agent_names apollo_env_run)" = "$before_local" ] && [ "$(tree_agent_names "$run")" = "$before_remote" ] || return 1
-        ok rename 'remote: tree r explained why rename was unavailable and neither server changed'
-    else
-        window tree-observer "$APOLLO" && wait_for tree-observer 'ink-agent.*blocked' 10 || return 1
-        for name in tree-name ''; do
-            tm send-keys -t "$SESSION:tree" r && wait_for tree 'rename agent' 5 && wait_for tree 'esc cancel' 5 || return 1
-            tm send-keys -t "$SESSION:tree" C-c || return 1
-            if [ -n "$name" ]; then tm send-keys -t "$SESSION:tree" -l "$name" || return 1; fi
-            tm send-keys -t "$SESSION:tree" Enter || return 1
-            label=${name:-pi}
-            wait_for tree-observer "│.* $label +! blocked([[:space:]]|▕)*$" 8 || return 1
-            (set -o pipefail; "$run" "$APOLLO" agent get "$child" | "$PYTHON_BIN" -I -c '
+    local kind=$1 run=$2 child=$3 name label here_before=''
+    shift 3
+    # A name on the other machine changes nothing here.
+    if [ "$kind" = remote ]; then here_before=$(tree_agent_names apollo_env_run) || return 1; fi
+    window tree-observer "$APOLLO" "$@" && wait_for tree-observer 'ink-agent.*blocked' 40 || return 1
+    for name in tree-name ''; do
+        tm send-keys -t "$SESSION:tree" r && wait_for tree 'rename agent' 5 && wait_for tree 'esc cancel' 5 || return 1
+        tm send-keys -t "$SESSION:tree" C-c || return 1
+        if [ -n "$name" ]; then tm send-keys -t "$SESSION:tree" -l "$name" || return 1; fi
+        tm send-keys -t "$SESSION:tree" Enter || return 1
+        label=${name:-pi}
+        wait_for tree-observer "│.* $label +! blocked([[:space:]]|▕)*$" 8 || return 1
+        (set -o pipefail; "$run" "$APOLLO" agent get "$child" | "$PYTHON_BIN" -I -c '
 import json,sys
 a=json.load(sys.stdin)["result"]["agent"]
 sys.exit((a["pane_id"],a.get("name"),a["focused"]) != (sys.argv[1],sys.argv[2] or None,False))' "$child" "$name") || return 1
-            if [ -n "$name" ]; then
-                tm send-keys -t "$SESSION:tree" C-q w && wait_for tree '│(| )>.*tree-alpha' 5 &&
-                    tm send-keys -t "$SESSION:tree" Down && wait_for tree "│ >.* $label +! blocked" 5 || return 1
-            fi
-        done
-        ok rename 'local: tree r renamed and cleared the nonfocused pane; server and a second client agreed'
-    fi
+        if [ -n "$name" ]; then
+            tm send-keys -t "$SESSION:tree" C-q w && wait_for tree '│(| )>.*tree-alpha' 5 &&
+                tm send-keys -t "$SESSION:tree" Down && wait_for tree "│ >.* $label +! blocked" 5 || return 1
+        fi
+    done
+    if [ "$kind" = remote ]; then [ "$(tree_agent_names apollo_env_run)" = "$here_before" ] || return 1; fi
+    ok rename "$kind: tree r renamed and cleared the nonfocused pane; server and a second client agreed"
 }
 
 check_tree_close_preview() {
@@ -719,7 +715,7 @@ sys.exit(ws.get(sys.argv[1]) != ("tree-alpha",True) or sys.argv[2] in ws)' "$wor
 }
 
 check_workspace_tree() {
-    local kind=$1 run=$2 workspace child other agent_label marker="tree-input-$1" deadline
+    local kind=$1 run=$2 workspace child other marker="tree-input-$1" deadline
     shift 2
     window tree "$APOLLO" "$@" || { not_ok tree "$kind: attach failed"; return; }
     wait_for tree "$TAB_ROW_RE" 40 || { not_ok tree "$kind: no attached terminal"; close_window tree; return; }
@@ -754,12 +750,12 @@ check_workspace_tree() {
     fi
     tm send-keys -t "$SESSION:tree" Right; wait_for tree 'ink-agent.*blocked' 5 || { not_ok tree "$kind: agent not restored after unfold"; close_window tree; return; }
     tm send-keys -t "$SESSION:tree" Down; wait_for tree '│ >.*ink-agent' 5 || { not_ok tree "$kind: child was not visibly selected"; close_window tree; return; }
-    if ! check_tree_agent_rename "$kind" "$run" "$child"; then
+    if ! check_tree_agent_rename "$kind" "$run" "$child" "$@"; then
         not_ok rename "$kind: selected agent rename did not meet the server and client checks"; close_window tree-observer; close_window tree; return
     fi
-    if [ "$kind" = local ]; then close_window tree-observer; agent_label=pi; else agent_label=ink-agent; fi
+    close_window tree-observer
     tm send-keys -t "$SESSION:tree" C-q w; wait_for tree '│(| )>.*tree-alpha' 5 || { not_ok tree "$kind: selector did not reopen after rename"; close_window tree; return; }
-    tm send-keys -t "$SESSION:tree" Down; wait_for tree "│ >.* $agent_label +! blocked" 5 || { not_ok tree "$kind: child was not reselected after rename"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" Down; wait_for tree "│ >.* pi +! blocked" 5 || { not_ok tree "$kind: child was not reselected after rename"; close_window tree; return; }
     tm send-keys -t "$SESSION:tree" Enter
     if round_trip tree "$marker" >/dev/null && "$run" "$APOLLO" pane wait-output "$child" --source visible --regex "(?m)^${marker}[ \t]*\r?$" --timeout 5000 >/dev/null; then
         ok tree "$kind: folded branch kept blocked count and Enter sent input to the exact child pane"
