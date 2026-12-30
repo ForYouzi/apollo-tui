@@ -405,7 +405,9 @@ fn what_is_known_about_an_agent_waits_for_a_terminal_that_can_come_back() {
         .set(
             &conversation::document("t3"),
             json!({"terminal": "t3", "kind": "claude",
-                   "session": {"kind": "id", "value": "s1", "source": "apollo:claude", "agent": "claude"}}),
+                   "session": {"kind": "id", "value": "s1", "source": "apollo:claude", "agent": "claude"},
+                   "owner": {"pid": 7, "started_ms": 5},
+                   "options": {"session": "s1", "started_ms": 5, "argv": ["claude"]}}),
             0,
             &[],
         )

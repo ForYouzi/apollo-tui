@@ -151,9 +151,8 @@ fn an_agent_that_ended_just_before_its_shell_goes_on_and_one_that_ended_before_d
     let Some(world) = Desk::new("last") else {
         return;
     };
-    let agent =
-        "#!/bin/sh\necho \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile read -r word; do :; done\n";
-    std::fs::write(world.core.join("claude"), agent).unwrap();
+    std::os::unix::fs::symlink("/bin/bash", world.core.join("node")).unwrap();
+    std::fs::write(world.core.join("claude"), NODE_AGENT).unwrap();
     let left = world.workspace("one");
     let cut = world.split(&left, "two");
     let document = |pane: &str| {
@@ -171,6 +170,9 @@ fn an_agent_that_ended_just_before_its_shell_goes_on_and_one_that_ended_before_d
         ];
         assert!(world.run(&args.concat()).status.success());
         assert_eq!(document(pane)["session"]["value"], *session);
+        world.until("its options are noted", || {
+            document(pane)["options"].is_object()
+        });
     }
     let ends = |pane: &str| {
         let pid = document(pane)["owner"]["pid"].as_u64().unwrap();
