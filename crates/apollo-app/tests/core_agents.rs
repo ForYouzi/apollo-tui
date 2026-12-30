@@ -1344,6 +1344,19 @@ fn a_person_is_told_about_what_has_no_pane() {
     assert_eq!(told().len(), told_before, "{:#?}", told());
 }
 
+#[test]
+fn a_program_that_fails_at_once_says_why_although_notifications_are_off() {
+    let Some(world) = world("fails") else { return };
+    pane(&world);
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    let root = json!({"type": "pane", "command": ["sh", "-c", "echo no such port; exit 3"]});
+    world.api("layout.apply", json!({"tab_label": "job", "root": root}));
+    window.wait_for("failed: exit code 3");
+    window.wait_for("no such port");
+    assert_eq!(told(), [""; 0]);
+}
+
 /// Tells its conversation as the hook of a real one does, right at its start.
 const QUICK_AGENT: &str = r#"#!/bin/sh
 printf '\033]7501;state=idle:app=claude-code\007'
