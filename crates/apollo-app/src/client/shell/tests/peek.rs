@@ -595,6 +595,7 @@ fn a_question_that_comes_anyway_says_it_too() {
 fn a_question_of_the_agent_in_the_box_is_no_news() {
     let mut window = Window::new(AgentStatus::Blocked);
     window.shell.config.toast_delivery = crate::config::ToastDelivery::Apollo;
+    window.shell.config.toast_delay_seconds = 0;
     let asks = |child: &str| crate::protocol::SemanticNotification {
         kind: crate::protocol::SemanticNotificationKind::NeedsAttention,
         title: "reviewer needs you".into(),
