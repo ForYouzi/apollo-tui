@@ -831,7 +831,10 @@ impl App {
         }
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
-        self.answer_as_change(id, |app, _| answer(app, request.clone()))
+        let closes = self.closes(&request.method);
+        self.answer_as_change(id, |app, _| {
+            app.answer_close(closes.as_ref(), request.clone(), &mut answer)
+        })
     }
 
     /// Whether a border moved a moment ago. A window draws every step of it, and writes it with a

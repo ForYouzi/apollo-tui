@@ -20,6 +20,7 @@ pub(crate) use api::test_support::exiting_test_command;
 pub(crate) use api::responses::encode_error;
 mod api_helpers;
 pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE};
+mod closes;
 mod creation;
 mod command_places;
 mod conversations;

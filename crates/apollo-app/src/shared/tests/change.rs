@@ -817,6 +817,59 @@ fn an_overlay_stays_out_of_the_layout_and_in_its_window() {
     b.check();
 }
 
+/// Core can lose its last writes in a crash, and then the next pane gets an id again.
+#[test]
+fn a_close_that_waited_takes_nothing_that_somebody_else_has_under_the_same_id() {
+    type Open = fn(&mut Process, &str, &str);
+    let cases: [(Value, Open); 2] = [
+        (
+            json!({"id": "r", "method": "pane.close", "params": {"pane_id": "w1:p2"}}),
+            |process, workspace, name| process.split(workspace, Direction::Horizontal, name),
+        ),
+        (
+            json!({"id": "r", "method": "tab.close", "params": {"tab_id": "w1:t2"}}),
+            |process, workspace, name| process.new_tab(workspace, name),
+        ),
+    ];
+    for (request, open) in cases {
+        let (fake, mut a, mut b) = two();
+        let workspace = a.new_workspace("one");
+        let before = fake.doc(DOCUMENT).0;
+        open(&mut a, &workspace, "mine");
+        fake.put(DOCUMENT, before);
+        fake.connection.fetch_add(1, Ordering::Relaxed);
+        b.refresh();
+        open(&mut b, &workspace, "theirs");
+        let theirs = fake.layout();
+        assert!(theirs.pane_ids().contains("w1:p2"));
+
+        let request: crate::api::schema::Request = serde_json::from_value(request).unwrap();
+        let asked = a.app.closes(&request.method);
+        let answer = a.change(|process| {
+            let app = &mut process.app;
+            app.answer_close(asked.as_ref(), request.clone(), |app, request| {
+                app.handle_api_request(request)
+            })
+        });
+        let answer = answer.unwrap();
+        assert!(answer.contains("not_found"), "{answer}");
+        assert_eq!(fake.layout(), theirs);
+        assert_eq!(a.shared.layout().0, theirs);
+        assert_eq!(fake.wrong_kills(), [] as [String; 0]);
+
+        // It is asked again for what is there now.
+        let asked = a.app.closes(&request.method);
+        let answer = a.change(|process| {
+            let app = &mut process.app;
+            app.answer_close(asked.as_ref(), request.clone(), |app, request| {
+                app.handle_api_request(request)
+            })
+        });
+        assert!(!answer.unwrap().contains("not_found"));
+        assert_eq!(fake.layout().panes().count(), 1);
+    }
+}
+
 #[test]
 fn a_change_that_changes_nothing_writes_nothing() {
     let (fake, mut a, _) = two();
