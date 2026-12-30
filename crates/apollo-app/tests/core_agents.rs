@@ -1002,6 +1002,63 @@ fn a_person_is_told_once_when_an_agent_asks_and_when_it_is_done() {
     assert_eq!(one_more("is done again"), done);
 }
 
+/// The other window says that it does nothing for this agent, so it can't be the one that rings.
+#[test]
+fn a_window_that_is_silent_for_an_agent_leaves_it_to_the_other_one() {
+    let Some(world) = world("silent") else { return };
+    let sounds = |claude: &str| {
+        world.configure(&format!(
+            "onboarding = false\n[ui.toast]\ndelivery = \"apollo\"\ndelay_seconds = 0\n\
+             [ui.sound]\nenabled = true\n[ui.sound.agents]\nclaude = \"{claude}\"\n"
+        ));
+    };
+    let rang = || {
+        let mut asked = world::own_folders::asked_of_the_desktop();
+        asked.retain(|line| line.starts_with("afplay") || line.starts_with("paplay"));
+        asked.len()
+    };
+    sounds("off");
+    let (hidden, _) = pane(&world);
+    pane(&world);
+    run(&world, &hidden, "claude");
+    let silent = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    silent.wait_for("$");
+    let off_for = |window: &Window| {
+        let start = format!("apollo.window.{}-", window.child.process_id().unwrap());
+        let list = world.call("doc.list", json!({"prefix": start}));
+        let name = &list["docs"][0]["name"];
+        world.call("doc.get", json!({"name": name}))["value"]["off_for"].take()
+    };
+    let is_off = |window: &Window| {
+        let kinds = off_for(window);
+        kinds.as_array().is_some_and(|kinds| kinds.contains(&json!("claude")))
+    };
+    assert!(is_off(&silent), "{}", off_for(&silent));
+
+    // Alone, it stays silent.
+    types(&world, &hidden, "blocked 1");
+    wait_for_status(&world, &hidden, "blocked");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(rang(), 0);
+    types(&world, &hidden, "idle 1");
+
+    sounds("on");
+    let rings = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    rings.wait_for("$");
+    assert!(!is_off(&rings), "{}", off_for(&rings));
+    // The silent one has the focus, so it would be the one that acts.
+    rings.types("\x1b[O");
+    silent.types("\x1b[I");
+    std::thread::sleep(Duration::from_secs(2));
+    let before = rang();
+    types(&world, &hidden, "blocked 1");
+    wait_until("the other one rings", || rang() > before);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(rang(), before + 1);
+}
+
 #[test]
 fn a_person_is_told_about_what_has_no_pane() {
     let Some(world) = world("behind") else { return };
