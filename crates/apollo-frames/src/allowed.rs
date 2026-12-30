@@ -67,6 +67,24 @@ const NEW: [New; 1] = [New {
     why: "apollo in a pane needs core when the shell there has another PATH",
 }];
 
+/// Screens that got something new on purpose. They are stored once more in `v1.0.0`, and compared
+/// with that.
+const GROWN: [(&str, &str); 4] = [
+    ("menus/02-tab.txt", "the menu of a tab starts agents"),
+    ("menus/03-tab-second.txt", "the menu of a tab starts agents"),
+    ("menus/04-pane.txt", "a working agent can be interrupted"),
+    (
+        "menus/05-pane-second.txt",
+        "a working agent can be interrupted",
+    ),
+];
+
+/// Why a frame is another one than in v0.5.8, if it is.
+pub fn grown(frame: &str) -> Option<&'static str> {
+    let found = GROWN.iter().find(|(name, _)| *name == frame);
+    found.map(|(_, why)| *why)
+}
+
 /// The stored frame with the allowed differences that `got` shows, and a note for each of them.
 pub fn apply(frame: &str, want: &str, got: &str) -> (String, Vec<String>) {
     let mut notes = Vec::new();
