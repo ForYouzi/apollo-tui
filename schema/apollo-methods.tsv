@@ -42,8 +42,8 @@ agent.read	agent read	stays	tests/cli/api.rs::agent_methods_round_trip_over_sock
 agent.explain	agent explain	stays	src/app/api.rs::agent_explain_evaluates_with_server_manifest_cache
 agent.send_keys	agent send-keys	stays	tests/cli/api.rs::agent_methods_round_trip_over_socket
 agent.rename	agent rename	stays	tests/cli/api.rs::agent_methods_round_trip_over_socket
-agent.view.set	api call	stays	src/app/api/agent_view.rs::set_and_source_guarded_clear_replace_transient_view
-agent.view.clear	api call	stays	src/app/api/agent_view.rs::set_and_source_guarded_clear_replace_transient_view
+agent.view.set	api call	stays	tests/core_windows.rs::a_view_of_the_agents_reaches_an_open_window_and_goes_again
+agent.view.clear	api call	stays	tests/core_windows.rs::a_view_of_the_agents_reaches_an_open_window_and_goes_again
 agent.focus	agent focus	stays	tests/cli/api.rs::agent_methods_round_trip_over_socket
 agent.start	agent start	stays	tests/cli/api.rs::agent_start_targets_existing_pane_over_socket
 agent.prompt	agent prompt	stays	src/app/api/agents.rs::agent_prompt_sends_text_then_delays_enter
