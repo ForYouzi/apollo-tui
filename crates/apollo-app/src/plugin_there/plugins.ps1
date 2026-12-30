@@ -24,9 +24,14 @@ $table = Join-Path $here 'hooks'
 $MOST = 32
 $KEPT = 200
 $OUTPUT = 65537
-# Core puts itself there on other machines, and not every PATH has that folder.
-$env:PATH += ";$env:USERPROFILE\.local\bin"
-$core = if (Get-Command apollo-core -ErrorAction SilentlyContinue) { 'apollo-core' } else { 'apc' }
+# Core puts itself there on other machines, and not every PATH has that folder. Another program can
+# be called `apc`, so that name is the last, and it has to say who it is.
+$env:PATH += ";$env:LOCALAPPDATA\Programs\apollo-core"
+$core = 'apollo-core'
+if (-not (Get-Command $core -ErrorAction SilentlyContinue) -and (Get-Command apc -ErrorAction SilentlyContinue)) {
+    $said = try { & apc --version 2>$null | Select-Object -First 1 } catch {}
+    if ("$said" -like 'apollo-core *') { $core = 'apc' }
+}
 
 function Fail($why) { [Console]::Error.WriteLine($why); exit 1 }
 function Folder($path) { [void][System.IO.Directory]::CreateDirectory($path) }

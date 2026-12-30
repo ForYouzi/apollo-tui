@@ -92,7 +92,7 @@ A plugin works on the machine where it is installed. Put `--machine <name>` befo
 
 Actions and hooks go on when the connection ends. The helper on your computer runs the hooks there, as it does here. While no helper is connected to that machine, a small script of Apollo runs the hooks for `pane.agent_detected`, `pane.agent_status_changed` and `pane.exited`, and the start hooks when a session begins there. It is in one terminal of core named `apollo-hooks`, and it is gone when no plugin there has a hook. All it needs is in the folder `apollo.plugins` in the state folder there. A newer Apollo puts its newer script there, and an older one leaves that alone. Hooks for all other events run with the window or command that makes the change. If that one dies before it ran them, the script does so after about a minute. When the helper is gone or loses the connection, hooks about agents wait up to about 20 seconds.
 
-`apollo` is not on that machine, so plugins there use `apc`. `APC_TERMINAL_ID` names the terminal of the pane. `APOLLO_BIN_PATH` leads to a program that only says this and ends with code 127.
+`apollo` is not on that machine, so plugins there use `apc`. Another program can have that name too, so `apollo-core` is safer: it is the same program. `APC_TERMINAL_ID` names the terminal of the pane. `APOLLO_BIN_PATH` leads to a program that only says this and ends with code 127.
 
 | Here | There |
 | --- | --- |

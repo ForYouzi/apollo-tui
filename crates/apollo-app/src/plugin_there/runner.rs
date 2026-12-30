@@ -672,7 +672,7 @@ mod tests {
                 (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
             })
         };
-        let known = (1, 0x3922bff91517fef4, 0xf55c9571053c200c);
+        let known = (1, 0xf69a1fac336ccbff, 0xccfeac751aca8ce6);
         for script in [SCRIPT, WINDOWS_SCRIPT] {
             let version = script.lines().find(|line| line.contains("VERSION") && line.contains('='));
             assert!(version.unwrap().ends_with(&known.0.to_string()));
@@ -895,6 +895,40 @@ mod tests {
             // SAFETY: programs that this test started, by their numbers.
             unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_program_called_apc_is_never_taken_for_core() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let alone = Alone::new("apc");
+        let program = |path: &str, version: &str| {
+            let path = alone.0.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && echo '{version}' && exit\n\
+                 echo '{{\"sessions\":[]}}'; echo \"$0\" >>\"$HOME/asked\"\n"
+            );
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Cleaning up asks core which sessions run.
+        let asked = || {
+            let _ = std::fs::remove_file(alone.0.join("asked"));
+            let path = format!("{}:/usr/bin:/bin", alone.0.join("bin").display());
+            let mut clean = alone.command(&["clean", alone.0.to_str().unwrap()]);
+            assert!(clean.env("PATH", path).output().unwrap().status.success());
+            let asked = std::fs::read_to_string(alone.0.join("asked"));
+            let asked = asked.unwrap_or_default();
+            asked.trim().rsplit('/').next().unwrap().to_owned()
+        };
+        program("bin/apc", "apc UPS daemon 3.14");
+        assert_eq!(asked(), "");
+        program(".local/bin/apollo-core", "apollo-core 0.1.0");
+        assert_eq!(asked(), "apollo-core");
+        std::fs::remove_file(alone.0.join(".local/bin/apollo-core")).unwrap();
+        program("bin/apc", "apollo-core 0.1.0");
+        assert_eq!(asked(), "apc");
     }
 
     #[cfg(unix)]

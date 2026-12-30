@@ -26,10 +26,12 @@ nl='
 '
 mask=$(umask)
 # Core puts itself there on other machines, and not every PATH has that folder. Another program can
-# be called `apc`, so the long name is better.
+# be called `apc`, so that name is the last, and it has to say who it is.
 PATH=$PATH:$HOME/.local/bin
 core=apollo-core
-command -v apollo-core >/dev/null || core=apc
+if ! command -v apollo-core >/dev/null; then
+    case $(apc --version 2>/dev/null </dev/null) in 'apollo-core '*) core=apc ;; esac
+fi
 # Most commands at once, and how many of each plugin stay in the log.
 MOST=32
 KEPT=200
