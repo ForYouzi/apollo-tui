@@ -28,6 +28,8 @@ const START: Duration = Duration::from_secs(40);
 const PATIENCE: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_millis(100);
 const LONGEST_KEY: usize = 256;
+/// When the first message of a conversation is surely in its file, after its agent began to work.
+const WRITTEN: Duration = Duration::from_secs(2);
 
 pub(super) struct Recovery {
     /// Terminals to look at.
@@ -98,6 +100,7 @@ impl App {
             shell,
             resumes,
             given: Arc::default(),
+            empty: Arc::default(),
             lines: Lines::default(),
         };
         let first = agents.clone();
@@ -290,6 +293,11 @@ impl App {
     pub(super) fn follow_program(&mut self, terminal: &TerminalId, kind: &str) {
         if matches!(kind, "created" | "restarted" | "foreground") {
             self.follow_folder(terminal);
+        }
+        if matches!(kind, "status" | "turn") {
+            if let Some(agents) = self.recovery().and_then(|recovery| recovery.agents.as_ref()) {
+                agents.look_for_message(terminal);
+            }
         }
         // It has a program again, or core says what it waits for.
         let lost = self
@@ -509,7 +517,7 @@ fn agree(
     if let (Some(conversation), Some(home)) = (&mut keeps, home) {
         // In another folder it can have messages, and a new one there would have other rights.
         if conversation.folder {
-            options::leave_out_empty(&mut conversation.plan, &home);
+            conversation.empty = options::leave_out_empty(&mut conversation.plan, &home);
         }
     }
     Ok(keeps)
@@ -630,6 +638,8 @@ struct Agents {
     resumes: Arc<AtomicBool>,
     /// The terminals that got a command from here. Another command is the program's own.
     given: Arc<Mutex<HashSet<String>>>,
+    /// The terminals whose command begins another conversation: theirs had no message yet.
+    empty: Arc<Mutex<HashSet<String>>>,
     lines: Lines,
 }
 
@@ -637,6 +647,29 @@ impl Agents {
     fn give_all(&self, docs: &Value) {
         for doc in docs.as_array().into_iter().flatten() {
             self.give(doc["name"].as_str().unwrap_or_default());
+        }
+    }
+
+    /// The first message changes no document. But its agent works, and core tells that.
+    fn look_for_message(&self, terminal: &TerminalId) {
+        if !self.empty().remove(terminal.as_str()) {
+            return;
+        }
+        let agents = self.clone();
+        let terminal = terminal.to_string();
+        let started = crate::thread_spawn::spawn_named("apollo-first-message", move || {
+            let document = conversation::document(&terminal);
+            agents.give(&document);
+            std::thread::sleep(WRITTEN);
+            if agents.empty().contains(&terminal) {
+                agents.give(&document);
+            }
+        });
+        if let Err(error) = started {
+            tracing::error!(
+                "cannot start a thread to look for a message: {}",
+                crate::logging::known(&error)
+            );
         }
     }
 
@@ -658,8 +691,11 @@ impl Agents {
             self.given().insert(terminal.to_owned());
             Ok(None)
         };
-        let mut params = match conversation {
-            Ok(Some(conversation)) => resume_params(terminal, &conversation, self.shell.as_deref()),
+        let (mut params, empty) = match conversation {
+            Ok(Some(conversation)) => (
+                resume_params(terminal, &conversation, self.shell.as_deref()),
+                conversation.empty,
+            ),
             Ok(None) => {
                 if self.given().remove(terminal) {
                     give_shell(&self.core, terminal, &self.clean_shell);
@@ -674,25 +710,49 @@ impl Agents {
                 return;
             }
         };
-        let owner = self
-            .core
-            .call("doc.get", json!({"name": document}))
-            .map(|doc| doc["value"]["owner"]["pid"].clone())
-            .unwrap_or_default();
+        let store = Documents::new(self.core.clone());
+        let (mut value, version) = store.get(document).unwrap_or_default();
         // Core forgets the command when this process ends.
+        let owner = &value["owner"]["pid"];
         if owner.is_u64() {
-            params["pid"] = owner;
+            params["pid"] = owner.clone();
+        } else if self.is_from_before(terminal, &value["ended"]["owner"]) {
+            give_shell(&self.core, terminal, &self.clean_shell);
+            if let Some(ended) = value["ended"].as_object_mut() {
+                ended.retain(|field, _| !["session", "resume", "owner"].contains(&field.as_str()));
+            }
+            // Who wrote meanwhile brings the document here again.
+            if let Err(SetError::Failed(_)) = store.set(document, value, version, &[]) {
+                tracing::debug!(
+                    "{} keeps the conversation of an agent that ended",
+                    crate::logging::terminal(terminal)
+                );
+            }
+            return;
         }
         let mut given = self.core.call("terminal.resume", params.clone());
         if given
             .as_ref()
             .is_err_and(|error| error.kind == "invalid_params")
         {
+            if has_program(&self.core, terminal) {
+                // The agent ended, or core started it again and its hook tells about it in a
+                // moment. Until then, what core knows is right.
+                self.given().insert(terminal.to_owned());
+                return;
+            }
             params["pid"] = Value::Null;
             given = self.core.call("terminal.resume", params);
         }
         match given {
-            Ok(_) => drop(self.given().insert(terminal.to_owned())),
+            Ok(_) => {
+                self.given().insert(terminal.to_owned());
+                if empty {
+                    self.empty().insert(terminal.to_owned());
+                } else {
+                    self.empty().remove(terminal);
+                }
+            }
             Err(error) => {
                 tracing::debug!(
                     "core has no command to resume {}: {}",
@@ -705,8 +765,31 @@ impl Agents {
         }
     }
 
+    /// Whether an agent ran before the program that the terminal has now. Nobody saw how that one
+    /// went on, so it doesn't come back in place of what runs there.
+    fn is_from_before(&self, terminal: &str, owner: &Value) -> bool {
+        let Some(agent) = owner["started_ms"].as_u64() else {
+            return false;
+        };
+        let ask = |method| self.core.call(method, json!({"terminal": terminal})).ok();
+        let program = ask("terminal.get").map(|record| record["pid"].clone());
+        let Some(program) = program.filter(Value::is_u64) else {
+            return false;
+        };
+        ask("terminal.processes").is_some_and(|known| {
+            known["processes"].as_array().into_iter().flatten().any(|process| {
+                process["pid"] == program
+                    && process["started_ms"].as_u64().is_some_and(|started| started > agent)
+            })
+        })
+    }
+
     fn given(&self) -> MutexGuard<'_, HashSet<String>> {
         self.given.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn empty(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.empty.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
