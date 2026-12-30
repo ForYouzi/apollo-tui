@@ -455,8 +455,10 @@ fn resume_params(terminal: &str, conversation: &Conversation, shell: Option<&[St
     match shell.filter(|_| cfg!(unix)) {
         Some(shell) => {
             let quoted = super::agent_resume::shell_command_from_argv;
+            // Without the trap, zsh and newer bash give up the whole line when Ctrl+C ends the
+            // agent. A program that they start doesn't inherit it.
             let line = format!(
-                "{}; exec {}",
+                "trap : INT; {}; exec {}",
                 quoted(argv).unwrap_or_default(),
                 quoted(shell).unwrap_or_default()
             );

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 #[path = "own_folders.rs"]
-mod own_folders;
+pub mod own_folders;
 #[path = "terminal_screen.rs"]
 pub mod terminal_screen;
 
@@ -63,22 +63,21 @@ impl World {
 
     pub fn environment(&self) -> Vec<(&'static str, String)> {
         let path = |name: &str| self.root.join(name).display().to_string();
-        vec![
+        let mut environment = vec![
             ("HOME", path("h")),
             ("XDG_CONFIG_HOME", path("c")),
             ("XDG_STATE_HOME", path("s")),
             ("XDG_RUNTIME_DIR", path("r")),
             (
                 "PATH",
-                format!("{}:{}:/usr/bin:/bin", path("h/bin"), self.core.display()),
+                format!("{}:{}", path("h/bin"), own_folders::path_with(&self.core)),
             ),
             ("APC_SESSION", self.session.clone()),
             ("SHELL", "/bin/sh".into()),
             ("TERM", "xterm-256color".into()),
-            // As in a login from elsewhere: then core doesn't start through the launchd of the
-            // person who runs the tests, and a window doesn't write to their clipboard.
-            ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22".into()),
-        ]
+        ];
+        environment.extend(own_folders::desktop());
+        environment
     }
 
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Command {

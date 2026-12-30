@@ -1990,7 +1990,7 @@ pub struct PaneRuntime {
 
 enum PaneRuntimeIo {
     Actor(PtyIoActorHandle),
-    Core(crate::core::CoreTerminal),
+    Core(Box<crate::core::CoreTerminal>),
     #[cfg(test)]
     TestChannel {
         sender: mpsc::Sender<Bytes>,
@@ -3774,7 +3774,7 @@ impl PaneRuntime {
                     if shows && (started || temporary) {
                         shown.attach(false)?;
                     }
-                    PaneRuntimeIo::Core(shown)
+                    PaneRuntimeIo::Core(Box::new(shown))
                 }
                 (None, Some(master)) => {
                     PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {

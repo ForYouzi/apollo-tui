@@ -13,6 +13,9 @@ use world::{wait_until, Window, World};
 /// Long enough for an event that comes twice to be seen.
 const QUIET: std::time::Duration = std::time::Duration::from_millis(700);
 
+/// Starts the control mode, which `Esc` ends.
+const CONTROL: &str = "\x11";
+
 fn sorted(mut names: Vec<String>) -> Vec<String> {
     names.sort();
     names
@@ -94,6 +97,11 @@ fn every_change_is_told_once(world: &World, first: bool) {
     );
     let more = made["tab"]["tab_id"].as_str().unwrap();
     step(
+        "tab.move",
+        json!({"tab_id": more, "insert_index": 0}),
+        "tab_moved",
+    );
+    step(
         "tab.rename",
         json!({"tab_id": more, "label": "other"}),
         "tab_renamed",
@@ -135,6 +143,7 @@ fn every_change_is_told_once(world: &World, first: bool) {
         json!({"workspace_id": one, "root": {"type": "pane"}}),
         "tab_created pane_created layout_updated",
     );
+    step("pane.close", json!({"pane_id": pane}), "pane_closed");
     step("tab.close", json!({"tab_id": more}), "tab_closed");
     step(
         "workspace.close",
@@ -159,6 +168,39 @@ fn a_command_beside_two_windows_tells_every_process_once() {
     let _one = Window::open_known(&world);
     let _two = Window::open_known(&world);
     every_change_is_told_once(&world, false);
+}
+
+#[test]
+fn what_a_person_does_in_a_window_is_told_once() {
+    let Some(world) = World::new("keys") else {
+        return;
+    };
+    world.api("workspace.create", json!({"cwd": world.root}));
+    let first = Window::open_known(&world);
+    let _second = Window::open_known(&world);
+    let subscribers = [
+        Subscriber::start(&world, &[]),
+        Subscriber::start(&world, &[]),
+    ];
+    // Both windows open the only tab, and only one of them goes to the new one.
+    first.types(&format!("{CONTROL}c"));
+    let events = heard(
+        "a new tab",
+        &subscribers,
+        &format!("tab_created pane_created layout_updated {FOCUS}"),
+    );
+    let tab = |name: &str| {
+        let event = events.iter().find(|event| event["event"] == name).unwrap();
+        let data = &event["data"];
+        let id = data["tab_id"].as_str();
+        id.or_else(|| data["tab"]["tab_id"].as_str()).unwrap()
+    };
+    assert_eq!(tab("tab_created"), tab("tab_focused"));
+    // Where the focus falls when something ends is not told.
+    first.types("\x1b");
+    std::thread::sleep(QUIET);
+    first.types("exit\r");
+    heard("the end of its shell", &subscribers, "pane_exited");
 }
 
 /// Keeps a process from running until this is dropped.

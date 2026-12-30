@@ -66,7 +66,7 @@ pub fn play(sound: Sound, config: &crate::config::SoundConfig) {
 }
 
 fn sound_playback_disabled_by_env() -> bool {
-    std::env::var_os(DISABLE_SOUND_ENV).is_some() || std::env::var_os("NEXTEST").is_some()
+    std::env::var_os(DISABLE_SOUND_ENV).is_some()
 }
 
 fn play_file(path: &Path) -> Result<(), String> {
@@ -117,7 +117,7 @@ fn run_player(path: &Path) -> Result<Output, String> {
 
 #[cfg(target_os = "macos")]
 fn run_player(path: &Path) -> Result<Output, String> {
-    Command::new("afplay")
+    Command::new(crate::platform::desktop::program("afplay"))
         .arg(path)
         .output()
         .map_err(|e| format!("no audio player available: {e}"))
@@ -196,6 +196,9 @@ fn windows_player_command(path: &Path, script: &str) -> Command {
 
 #[cfg(windows)]
 fn run_windows_player(path: &Path) -> Result<Output, String> {
+    if crate::platform::desktop::noted("sound", path.as_os_str().as_encoded_bytes()) {
+        return Err("a test plays no sound".to_owned());
+    }
     windows_player_command(path, windows_media_player_script())
         .output()
         .map_err(|e| format!("Windows MediaPlayer playback failed: {e}"))
@@ -215,7 +218,7 @@ impl AudioPlayer {
     }
 
     fn output_with_timeout(self, path: &Path, timeout: Duration) -> std::io::Result<Output> {
-        let mut child = Command::new(self.program)
+        let mut child = Command::new(crate::platform::desktop::program(self.program))
             .args(self.args)
             .arg(path)
             .stdin(std::process::Stdio::null())
