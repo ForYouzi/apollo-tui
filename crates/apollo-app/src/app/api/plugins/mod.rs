@@ -1743,7 +1743,7 @@ command = ["cmd.exe", "/d", "/c", '.\slot.cmd', "default"]
                     env: std::collections::HashMap::new(),
                 }),
             });
-            let ResponseResult::PluginPaneOpened { plugin_pane } = response_result(&open) else {
+            let ResponseResult::PluginPaneOpened { .. } = response_result(&open) else {
                 panic!("failed to open {entrypoint} plugin pane: {open}");
             };
             let printed = run_programs_of_panes(&app);
