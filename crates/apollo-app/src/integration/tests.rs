@@ -109,7 +109,7 @@ fn a_hook_is_written_updated_and_removed() {
     assert_eq!(home.state(Agent::Claude), NotInstalled);
     assert_eq!(
         fs::read_to_string(&settings).unwrap(),
-        "{\"theme\": \"dark\"}\n"
+        "{\"theme\": \"dark\",\"hooks\": {}}\n"
     );
 }
 
