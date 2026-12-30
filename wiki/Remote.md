@@ -15,7 +15,7 @@ A saved machine shows its agents in the same window as your local ones. One tab 
 1. Press `prefix+p`, choose `Connect to remote`, then `Add new remote machine`.
 2. Fill in the form. Only `Host` is needed. `User` shows the name SSH would use; type another one to change it. You can also paste `you@devbox:2222` or `ssh -p 2222 you@devbox` into `Host`. The last line shows the `ssh` command for what you typed. `Tab` goes to the next field, and `Enter` connects.
 3. Answer SSH's questions in the box: whether to trust the machine, and a password, key passphrase or code if SSH asks for one. `Esc` cancels, and then nothing is saved.
-4. If Apollo is not on that machine, the box shows the install command. `Enter` runs exactly that command there. `c` copies it.
+4. If Apollo or apollo-core is missing on that machine, or Apollo there is too old, the box shows the install commands. `Enter` runs exactly these commands there, one after the other. `c` copies them.
 5. When the machine is connected, start Claude Code, Codex or a terminal there, or press `Esc`.
 
 You can also type or paste an address in the list. `connect to ...` then connects without the form.
@@ -50,12 +50,13 @@ In a shell, use `apollo machine add <ssh-target>`, `apollo machine edit <machine
 
 - Apollo does not save passwords. The box masks every answer, sends it to `ssh`, and then erases it.
 - SSH keeps a login open for 10 minutes after its last use. After that, a machine that takes only a password needs a new sign-in. An SSH key in your agent avoids this.
+- Programs on the other machine can use the keys of your SSH agent if you turn on `ForwardAgent yes` for that machine in `~/.ssh/config`. After a reconnect, they work again in programs that ran on. Apollo never turns this on.
 - Apollo always asks before trusting a new machine, even if your SSH settings accept new keys silently. If a known machine's key has changed, Apollo stops.
 - The questions need OpenSSH 8.4 or newer on your computer. On Windows, or with `manage_ssh_config = false` under `[remote]`, the box cannot ask questions. Run `ssh you@devbox` once in a terminal to trust the machine, and use a key from your SSH agent.
 
 ## Keybindings
 
-`--remote-keybindings local` (the default) keeps the keybindings from your local config. `--remote-keybindings server` uses the remote server's keybindings instead. Give it at most once, and only with `--remote`.
+`--remote-keybindings local` (the default) keeps the keybindings from your local config. `--remote-keybindings server` uses the keybindings from the config on the remote machine instead. Give it at most once, and only with `--remote`.
 
 ## What differs
 
@@ -66,6 +67,18 @@ In a shell, use `apollo machine add <ssh-target>`, `apollo machine edit <machine
 
 ## Remote Apollo
 
-The remote machine runs Apollo. Install the same release there first, with the one-line installer from [Install](Install), so `apollo` and `apollo-server` sit in `~/.local/bin` (or on `PATH`). apollo looks for that `apollo` and uses it; the remote `apollo` starts its own `apollo-server` the same way it does locally.
+The remote machine needs two programs: `apollo` of the same release, and `apollo-core`, which keeps the programs there running. Install both there first. [Install](Install) has the command for Apollo. This one installs core on Linux and macOS:
 
-If no matching Apollo is found, apollo stops with `no matching Apollo <version> on <host> (looked for ...); install it there with: curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh`. For a Windows host it shows the PowerShell command from [Install](Install#install-on-windows) instead. `apollo --remote` never installs anything on the remote machine. Only the command palette can, and only after you confirm the command it shows. Apollo never uploads itself, and it never replaces a running remote server.
+```sh
+curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+```
+
+Both belong in `~/.local/bin` or on `PATH`. For each connection, Apollo starts the `apollo` there through SSH. That `apollo` starts core if it does not run yet, and ends with the connection. The programs run on in core. When a connection is lost, saved machines connect again by themselves; a window started with `--remote` ends and shows the command that opens it again.
+
+If something is missing, Apollo stops and shows the command to run there:
+
+- Without a matching Apollo: `no matching Apollo <version> on <host> (looked for ...); install it there with: ...`
+- With an older Apollo that has a server of its own: `Apollo <old version> on <host> is too old for Apollo <version>; update it there with: ...`
+- Without core: `apollo-core is not installed on <host>; install it there with: ...`
+
+For a Windows host it shows PowerShell commands instead. `apollo --remote` never installs anything on the remote machine. Only the command palette can, and only after you confirm the commands it shows. Apollo never uploads itself.

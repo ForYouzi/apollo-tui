@@ -498,6 +498,8 @@ impl Core {
         let mut shared = lock(&self.shared);
         if kind == CLOSE {
             if let Some(stream) = shared.streams.remove(&channel) {
+                // The number can be another terminal's later.
+                stream.channel.store(CLOSED, Ordering::Release);
                 let _ = stream.items.send(item);
             }
         } else if let Some(stream) = shared.streams.get(&channel) {
@@ -603,6 +605,7 @@ impl Core {
                 // Only a terminal that is gone has ended. Another one can wait for its recovery.
                 let ended = matches!(error.kind.as_str(), "not_found" | "finished");
                 let reason = if ended { "exited" } else { "unavailable" };
+                open.channel.store(CLOSED, Ordering::Release);
                 let _ = open.items.send(Item::Close(json!({"reason": reason})));
             }
         }

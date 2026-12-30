@@ -102,6 +102,15 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 
 不设置颜色时沿用原版外观。
 
+## 重启之后
+
+计算机重启或 apollo-core 结束后，下一个 Apollo 窗口会逐个恢复所有窗格，每个窗格都回到原来的文件夹。普通窗格会得到新的 shell，按 `[terminal] default_shell` 和 `shell_mode` 启动。如果窗格的文件夹已不存在，窗格会说明原因并等待。重新建立该文件夹，再打开一个新窗口即可。
+
+- `[session] resume_agents_on_restore`（默认 `true`）：已知对话的智能体会继续该对话。如果两个窗格有同一个对话，只有较新的窗格会继续，另一个得到 shell。设为 `false` 时，所有窗格都得到 shell。以 root 身份运行，或在 Windows 上以管理员权限运行的 core 不保存这些命令，此时每个窗格都得到 shell。
+- `[session] startup_per_agent_delay_ms`（默认 `100`）：启动两个智能体之间的间隔。
+
+若要在新 shell 上方看到旧文字，请在 apollo-core 的配置文件 `~/.config/apollo-core/config.toml` 中设置 `restore_screen = true`。默认值为 `false`；继续对话的智能体从不显示旧文字。以前由 `[experimental] pane_history` 控制。它不再起作用，Apollo 会提示您删除它。
+
 ## 参考配置
 
 [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 记录了 Apollo 内置默认值使用的可移植 dot-configs 设置，也是 README 截图的基础配置，包括自定义配色、快捷键和 `[apollo.ui]` 表。测试会将其与启动和重载时的默认值比较。截图脚本明确设置 `sidebar_width = 40`；内置默认宽度为 40 列。截图使用当前外观设置的安全图标副本和 Rec Mono St.Helens 字体。脚本不读取实时配置。脚本还用固定的 `apollo` 标签替代主机名，并在临时演示环境中禁用受管 SSH 配置。

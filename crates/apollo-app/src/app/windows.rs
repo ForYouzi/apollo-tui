@@ -40,6 +40,9 @@ struct OpenWindow {
     /// The part of its screen that has panes: x, y, width, height.
     #[serde(default)]
     area: [u16; 4],
+    /// Whether its terminal has the focus, if the terminal says so.
+    #[serde(default)]
+    focused: Option<bool>,
     /// When a person last used it.
     #[serde(default)]
     used_ms: u64,
@@ -91,7 +94,6 @@ fn needs_window(method: &Method) -> bool {
             | "client.window_title.clear"
             | "server.reload_config"
             | "workspace.focus"
-            | "workspace.report_metadata"
             | "tab.focus"
             | "tab.detach_close"
             | "pane.zoom"
@@ -101,18 +103,13 @@ fn needs_window(method: &Method) -> bool {
             | "pane.edit_scrollback"
             | "pane.link.activate"
             | "pane.link.resolve"
-            | "pane.report_agent"
-            | "pane.report_agent_session"
-            | "pane.report_metadata"
-            | "pane.clear_agent_authority"
-            | "pane.release_agent"
             | "popup.close"
             | "plugin.action.invoke"
             | "plugin.pane.open"
             | "plugin.pane.focus"
             | "plugin.pane.close"
-    ) || name.starts_with("agent.")
-        || name.starts_with("team.")
+            | "agent.focus"
+    ) || name.starts_with("team.")
 }
 
 fn view_file() -> std::path::PathBuf {
@@ -127,7 +124,7 @@ fn saved_view() -> View {
         .unwrap_or_default()
 }
 
-fn save_view(view: &View) {
+pub(crate) fn save_view(view: &View) {
     let file = view_file();
     // Another window may write at the same time: each writes a file of its own first.
     let new = file.with_extension(format!("json.{}", std::process::id()));
@@ -177,6 +174,7 @@ impl App {
             .max_by_key(|(_, window)| (window.shows.contains(&own), window.used_ms))
     }
 
+    /// The windows that are open now, by the name of their document.
     fn open_windows(&self) -> Vec<(String, OpenWindow)> {
         let Some(core) = self.core() else {
             return Vec::new();
@@ -266,8 +264,10 @@ impl App {
             return;
         }
         let now = Instant::now();
+        let focused = self.state.outer_terminal_focus;
         let due = self.windows().is_some_and(|windows| {
             changed
+                || focused != windows.told.focused
                 || windows.renew_at.is_none_or(|at| now >= at)
                 || (windows.used
                     && windows
@@ -280,7 +280,8 @@ impl App {
         let area = self.state.view.terminal_area;
         let mut window = OpenWindow {
             pid: std::process::id(),
-            shows: self.shown_terminals().iter().map(TerminalId::to_string).collect(),
+            shows: self.terminals_in_front().iter().map(ToString::to_string).collect(),
+            focused,
             view: view(&self.state),
             area: [area.x, area.y, area.width, area.height],
             ..OpenWindow::default()
@@ -339,8 +340,8 @@ impl App {
         }
     }
 
-    /// The terminals of the tab on the screen.
-    pub(super) fn shown_terminals(&self) -> Vec<TerminalId> {
+    /// The terminals of the tab in front.
+    pub(super) fn terminals_in_front(&self) -> Vec<TerminalId> {
         self.state
             .active
             .and_then(|at| self.state.workspaces.get(at)?.active_tab())
@@ -348,6 +349,21 @@ impl App {
             .flat_map(|tab| tab.panes.values())
             .map(|pane| pane.attached_terminal_id.clone())
             .collect()
+    }
+
+    /// Whether a person sees this terminal in this window.
+    pub(super) fn looks_at(&self, id: &TerminalId) -> bool {
+        crate::engine::has_window()
+            && self.state.outer_terminal_focus != Some(false)
+            && self.terminals_in_front().contains(id)
+    }
+
+    /// Whether a person sees this terminal in any window.
+    pub(super) fn is_looked_at(&self, id: &TerminalId) -> bool {
+        self.looks_at(id)
+            || self.open_windows().iter().any(|(_, window)| {
+                window.focused != Some(false) && window.shows.iter().any(|shown| shown == id.as_str())
+            })
     }
 
     /// Hands a request that needs a window to the open one. Without a window it comes back.

@@ -8,8 +8,10 @@ use super::snapshot::{
     SessionSnapshot, SNAPSHOT_VERSION,
 };
 
+const SESSION_FILE: &str = "session.json";
+
 pub(super) fn session_path() -> PathBuf {
-    crate::session::data_dir().join("session.json")
+    crate::session::data_dir().join(SESSION_FILE)
 }
 
 fn session_history_path() -> PathBuf {
@@ -106,7 +108,12 @@ pub fn load() -> Option<SessionSnapshot> {
 }
 
 pub(crate) fn load_with_provenance() -> SessionLoad {
-    let path = session_path();
+    read_saved(&crate::session::data_dir())
+}
+
+/// Reads the session that is saved in this folder, and changes nothing there.
+pub(crate) fn read_saved(folder: &Path) -> SessionLoad {
+    let path = folder.join(SESSION_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {

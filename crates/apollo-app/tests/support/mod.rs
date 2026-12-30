@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use portable_pty::CommandBuilder;
 
+pub mod own_folders;
+
 static PID_REGISTRY: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 static RUNTIME_DIR_REGISTRY: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static TEST_BASE_REGISTRY: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
@@ -149,6 +151,7 @@ pub fn cleanup_test_base(base: &Path) {
 
     terminate_servers_for_runtime_dirs(&runtime_dirs);
     for runtime_dir in &runtime_dirs {
+        own_folders::stop_cores(runtime_dir);
         unregister_runtime_dir(runtime_dir);
     }
     let _ = fs::remove_dir_all(base);
@@ -600,6 +603,9 @@ pub fn cleanup_registered_apollo_pids() {
     };
 
     terminate_servers_for_runtime_dirs(&runtime_dirs);
+    for runtime_dir in &runtime_dirs {
+        own_folders::stop_cores(runtime_dir);
+    }
     let _ = cleanup_servers_with_missing_runtime_dir();
 }
 

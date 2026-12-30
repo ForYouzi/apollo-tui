@@ -17,8 +17,8 @@ const EXPIRES_MS: u64 = 15_000;
 const RENEW: Duration = Duration::from_secs(5);
 const TRIES: usize = 8;
 
-/// The leases of terminals: their ids begin with a `t`.
-pub(super) const LEASES: &str = "tui.lease.t*";
+/// Before the number of a terminal: the lease that says who controls it.
+pub(super) const LEASE: &str = "tui.lease.t";
 
 fn document(terminal: &TerminalId) -> String {
     format!("tui.lease.{}", part(terminal.as_str()))
@@ -123,9 +123,6 @@ impl App {
             renew_at: Instant::now(),
         };
         held.take(takeover)?;
-        // It is told when somebody takes over.
-        self.listen_to_lease(&document(terminal))
-            .map_err(|error| NotHeld::Failed(error.to_string()))?;
         let last = Held {
             core: held.core.clone(),
             me: held.me.clone(),

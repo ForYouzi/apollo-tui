@@ -23,8 +23,8 @@ use crate::app::Mode;
 use crate::layout::{find_in_direction, NavDirection, PaneId};
 
 use super::super::api_helpers::{
-    detect_state_from_api, encode_api_keys, normalize_metadata_source, normalize_metadata_tokens,
-    normalize_metadata_ttl, normalize_reported_agent_label, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE,
+    detect_state_from_api, encode_api_keys, metadata_limit, normalize_metadata_source, normalize_metadata_tokens,
+    normalize_metadata_ttl, normalize_reported_agent_label,
 };
 #[cfg(test)]
 use super::super::api_helpers::{METADATA_SOURCE_MAX_CHARS, METADATA_TTL_MAX_MS};
@@ -1611,13 +1611,13 @@ impl App {
             params.agent_session_id,
             params.agent_session_path,
         );
-        self.handle_internal_event(crate::events::AppEvent::HookStateReported {
+        self.hear_hook(&terminal_id, || crate::events::AppEvent::HookStateReported {
             pane_id,
             session_ref: session_ref.clone(),
             source: params.source.clone(),
             agent_label: agent_label.clone(),
             state: detect_state_from_api(params.state),
-            message: params.message,
+            message: params.message.clone(),
             seq: params.seq,
         });
         let applied = report_is_newer
@@ -1659,15 +1659,15 @@ impl App {
             params.agent_session_id,
             params.agent_session_path,
         );
-        self.handle_internal_event(crate::events::AppEvent::AgentSessionReported {
+        let session_start_source =
+            crate::agent_resume::normalize_session_start_source(params.session_start_source);
+        self.hear_hook(&terminal_id, || crate::events::AppEvent::AgentSessionReported {
             pane_id,
             session_ref: session_ref.clone(),
             source: params.source.clone(),
             agent_label: agent_label.clone(),
             seq: params.seq,
-            session_start_source: crate::agent_resume::normalize_session_start_source(
-                params.session_start_source,
-            ),
+            session_start_source: session_start_source.clone(),
         });
         let applied = report_is_newer
             && self.session_report_applied_for_terminal(&terminal_id, session_ref.as_ref());
@@ -1722,12 +1722,12 @@ impl App {
                 "resume_argv requires the reporter to hold the pane; report its state with pane.report_agent first",
             );
         }
-        self.handle_internal_event(crate::events::AppEvent::AgentResumeReported {
+        self.hear_hook(terminal_id, || crate::events::AppEvent::AgentResumeReported {
             pane_id,
-            source,
-            agent_label,
+            source: source.clone(),
+            agent_label: agent_label.clone(),
             seq,
-            argv,
+            argv: argv.clone(),
         });
         encode_success(id, ResponseResult::Ok {})
     }
@@ -1816,86 +1816,49 @@ impl App {
             || params.clear_title
             || params.clear_display_agent
             || params.clear_state_labels;
-        let Some(terminal) = self.state.terminals.get_mut(&terminal_id) else {
-            return pane_not_found(id, &params.pane_id);
-        };
-        if terminal.metadata_report_blocked_by_process_exit(
-            &source,
-            agent_label.as_deref(),
-            applies_to_source.as_deref(),
-        ) {
-            return encode_success(id, ResponseResult::Ok {});
-        }
-        if !terminal.metadata_report_sequence_is_fresh(&source, params.seq) {
-            return encode_success(id, ResponseResult::Ok {});
-        }
-        let metadata_agent = crate::terminal::TerminalState::metadata_report_agent(
-            &source,
-            agent_label.as_deref(),
-            applies_to_source.as_deref(),
-        );
-        if let Some(tokens) = tokens.as_ref() {
-            if terminal.metadata_tokens.key_count_after_patch(tokens)
-                > MAX_METADATA_TOKEN_KEYS_PER_RESOURCE
-            {
-                return encode_error(
-                    id,
-                    "metadata_token_limit",
-                    format!(
-                        "pane metadata may contain at most {MAX_METADATA_TOKEN_KEYS_PER_RESOURCE} tokens"
-                    ),
-                );
-            }
-        }
-        match terminal.accept_metadata_report(&source, params.seq, tokens.is_some(), metadata_agent)
-        {
-            Ok(true) => {}
-            Ok(false) => return encode_success(id, ResponseResult::Ok {}),
-            Err(()) => {
-                return encode_error(
-                    id,
-                    "metadata_sequence_source_limit",
-                    format!(
-                        "pane metadata may track at most {} sequenced sources",
-                        crate::metadata_tokens::MAX_SEQUENCE_SOURCES
-                    ),
-                );
-            }
-        }
-        let token_changed = tokens.is_some_and(|tokens| {
-            let changed = terminal
-                .metadata_tokens
-                .patch(tokens, ttl, std::time::Instant::now());
-            if changed {
-                terminal.revision = terminal.revision.saturating_add(1);
-            }
-            changed
-        });
-
-        if presentation_requested {
-            self.handle_internal_event(crate::events::AppEvent::HookMetadataReported {
+        let presentation = || {
+            presentation_requested.then(|| crate::events::AppEvent::HookMetadataReported {
                 pane_id,
-                source,
-                agent_label,
-                applies_to_source,
-                title,
-                display_agent,
-                state_labels,
+                source: source.clone(),
+                agent_label: agent_label.clone(),
+                applies_to_source: applies_to_source.clone(),
+                title: title.clone(),
+                display_agent: display_agent.clone(),
+                state_labels: state_labels.clone(),
                 clear_title: params.clear_title,
                 clear_display_agent: params.clear_display_agent,
                 clear_state_labels: params.clear_state_labels,
                 seq: None,
                 ttl,
-            });
-        }
-        if token_changed {
-            self.sync_agent_metadata_deadline();
-            if let Some(ws_idx) = ws_idx {
-                self.emit_pane_updated(ws_idx, pane_id);
+            })
+        };
+        let taken = self.hear_metadata(
+            &terminal_id,
+            &source,
+            |terminal| {
+                terminal.take_metadata_tokens(
+                    &source,
+                    agent_label.as_deref(),
+                    applies_to_source.as_deref(),
+                    params.seq,
+                    tokens.clone(),
+                    ttl,
+                )
+            },
+            presentation,
+        );
+        match taken {
+            Ok(token_changed) => {
+                if token_changed {
+                    self.sync_agent_metadata_deadline();
+                    if let Some(ws_idx) = ws_idx {
+                        self.emit_pane_updated(ws_idx, pane_id);
+                    }
+                }
+                encode_success(id, ResponseResult::Ok {})
             }
+            Err(limit) => metadata_limit(id, "pane", limit),
         }
-
-        encode_success(id, ResponseResult::Ok {})
     }
 
     pub(super) fn handle_pane_clear_agent_authority(
@@ -1903,13 +1866,13 @@ impl App {
         id: String,
         params: PaneClearAgentAuthorityParams,
     ) -> String {
-        let Some((_ws_idx, pane_id, _terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
+        let Some((_ws_idx, pane_id, terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
         else {
             return pane_not_found(id, &params.pane_id);
         };
-        self.handle_internal_event(crate::events::AppEvent::HookAuthorityCleared {
+        self.hear_hook(&terminal_id, || crate::events::AppEvent::HookAuthorityCleared {
             pane_id,
-            source: params.source,
+            source: params.source.clone(),
             seq: params.seq,
         });
 
@@ -1921,18 +1884,18 @@ impl App {
         id: String,
         params: PaneReleaseAgentParams,
     ) -> String {
-        let Some((_ws_idx, pane_id, _terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
+        let Some((_ws_idx, pane_id, terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
         else {
             return pane_not_found(id, &params.pane_id);
         };
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
             return invalid_agent(id);
         };
-        self.handle_internal_event(crate::events::AppEvent::HookAgentReleased {
+        self.hear_hook(&terminal_id, || crate::events::AppEvent::HookAgentReleased {
             pane_id,
-            source: params.source,
+            source: params.source.clone(),
             known_agent: crate::detect::parse_agent_label(&agent_label),
-            agent_label,
+            agent_label: agent_label.clone(),
             seq: params.seq,
         });
 

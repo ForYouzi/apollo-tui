@@ -64,7 +64,7 @@ impl App {
         if crate::engine::role() != Some(Role::Window) {
             return;
         }
-        let shown: HashSet<TerminalId> = self.shown_terminals().into_iter().collect();
+        let shown: HashSet<TerminalId> = self.terminals_in_front().into_iter().collect();
         let alone = self.is_only_window();
         let mut followed = std::mem::take(&mut self.followed);
         let used = std::mem::take(&mut followed.used);
@@ -81,6 +81,14 @@ impl App {
                     if followed.attach(id, terminal, passive) {
                         came.push(terminal);
                     }
+                }
+                continue;
+            }
+            if runtime.watches_screen() {
+                // This process reads how its agent is.
+                followed.hidden.remove(id);
+                if !follows && followed.may_attach(id) {
+                    followed.attach(id, terminal, true);
                 }
                 continue;
             }
@@ -117,35 +125,49 @@ impl App {
     /// Core tells about a terminal. One that is followed tells the same itself.
     pub(super) fn hear_hidden_pane(&mut self, address: &str, kind: &str, data: &Value) {
         let id = TerminalId::of_core(address);
-        let Some(runtime) = self.terminal_runtimes.get(&id) else {
+        let Some(runtime) = self.hidden_runtime(&id) else {
             return;
         };
-        if runtime
-            .shared_terminal()
-            .is_none_or(CoreTerminal::is_attached)
-        {
-            return;
-        }
-        let ended = match kind {
-            "finished" | "removed" => {
-                let pane_id = crate::shared::apply::pane_of_terminal(&self.state, &id);
-                pane_id.map(|pane_id| AppEvent::PaneDied {
-                    pane_id,
-                    exit_reason: crate::platform::ChildExitReason::Exited,
-                })
-            }
-            "lost" => Some(AppEvent::Core(CoreNews::Lost(id))),
+        let news = match kind {
+            "finished" | "removed" => CoreNews::Ended(id),
+            "lost" => CoreNews::Lost(id),
             _ => {
                 if let Some(pane_id) = runtime.take_record(data) {
                     self.render_dirty.request_terminal_title(pane_id);
                     self.render_notify.notify_one();
                 }
-                None
+                return;
             }
         };
-        if let Some(ended) = ended {
-            let _ = self.event_tx.try_send(ended);
+        let _ = self.event_tx.try_send(AppEvent::Core(news));
+    }
+
+    /// Some news were lost: `terminals` are all that core has now.
+    pub(super) fn meet_hidden_panes(&mut self, terminals: &Value) {
+        let records: HashMap<&str, &Value> = terminals
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|record| Some((record["address"].as_str()?, record)))
+            .collect();
+        let ids: Vec<TerminalId> = self.terminal_runtimes.iter().map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            match records.get(id.as_str()) {
+                Some(record) if record["state"] == "finished" => {
+                    self.hear_hidden_pane(id.as_str(), "finished", record);
+                }
+                Some(record) if record["waiting"] == true => {
+                    self.hear_hidden_pane(id.as_str(), "lost", record);
+                }
+                Some(record) => self.hear_hidden_pane(id.as_str(), "record", record),
+                None => self.hear_hidden_pane(id.as_str(), "removed", &Value::Null),
+            }
         }
+    }
+
+    fn hidden_runtime(&self, id: &TerminalId) -> Option<&crate::terminal::TerminalRuntime> {
+        let runtime = self.terminal_runtimes.get(id)?;
+        (!runtime.shared_terminal()?.is_attached()).then_some(runtime)
     }
 
     /// A person uses this window: the panes on its screen get its size.
@@ -155,7 +177,7 @@ impl App {
         }
         // Also those that come on the screen by this.
         self.followed.used = true;
-        for id in self.shown_terminals() {
+        for id in self.terminals_in_front() {
             let runtime = self.terminal_runtimes.get(&id);
             if let Some(terminal) = runtime.and_then(|runtime| runtime.shared_terminal()) {
                 terminal.lead();
@@ -165,7 +187,7 @@ impl App {
 
     /// Gives panes on the screen its size when no other window shows them any more.
     pub(super) fn lead_left_panes(&self) {
-        for id in self.shown_terminals() {
+        for id in self.terminals_in_front() {
             let runtime = self.terminal_runtimes.get(&id);
             let terminal = runtime.and_then(|runtime| runtime.shared_terminal());
             let left = terminal
@@ -182,21 +204,18 @@ impl App {
         self.is_shown_elsewhere(id) || self.is_held_elsewhere(id)
     }
 
-    /// Follows the panes whose screen or modes this request needs.
-    pub(crate) fn follow_panes_for(&self, method: &Method) -> std::io::Result<()> {
-        for (ws_idx, pane_id) in self.panes_read_by(method) {
-            let runtime =
-                self.state
-                    .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id);
-            if let Some(runtime) = runtime {
-                runtime.follow()?;
-            }
-        }
-        Ok(())
+    /// Follows the pane whose screen or modes this request needs.
+    pub(crate) fn follow_pane_for(&self, method: &Method) -> std::io::Result<()> {
+        let Some((ws_idx, pane_id)) = self.pane_read_by(method) else {
+            return Ok(());
+        };
+        self.state
+            .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
+            .map_or(Ok(()), |runtime| runtime.follow())
     }
 
-    fn panes_read_by(&self, method: &Method) -> Vec<(usize, PaneId)> {
-        let pane = match method {
+    fn pane_read_by(&self, method: &Method) -> Option<(usize, PaneId)> {
+        match method {
             Method::PaneCurrent(params) => {
                 self.resolve_optional_pane(params.caller_pane_id.as_deref())
             }
@@ -211,24 +230,17 @@ impl App {
             Method::PaneLinkResolve(params) | Method::PaneLinkActivate(params) => {
                 self.parse_pane_id(&params.pane_id)
             }
-            // Which agent runs and how it is can be on the screen only.
-            _ if crate::engine::role() == Some(Role::Command)
-                && method.operation().name.starts_with("agent.") =>
-            {
-                return self.all_panes();
-            }
+            Method::AgentStart(params) => self.parse_pane_id(&params.pane_id),
+            Method::AgentRead(params) => self.pane_of_agent(&params.target),
+            Method::AgentExplain(params) => self.pane_of_agent(&params.target),
+            Method::AgentSendKeys(params) => self.pane_of_agent(&params.target),
+            Method::AgentPrompt(params) => self.pane_of_agent(&params.target),
             _ => None,
-        };
-        pane.into_iter().collect()
+        }
     }
 
-    fn all_panes(&self) -> Vec<(usize, PaneId)> {
-        let workspaces = self.state.workspaces.iter().enumerate();
-        workspaces
-            .flat_map(|(ws_idx, workspace)| {
-                let tabs = workspace.tabs.iter();
-                tabs.flat_map(move |tab| tab.panes.keys().map(move |pane_id| (ws_idx, *pane_id)))
-            })
-            .collect()
+    fn pane_of_agent(&self, target: &str) -> Option<(usize, PaneId)> {
+        let agent = self.resolve_agent_target(target).ok()?;
+        Some((agent.ws_idx, agent.pane_id))
     }
 }

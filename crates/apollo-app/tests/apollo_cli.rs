@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 #[cfg(unix)]
 #[path = "support/apollo_temp.rs"]
 mod apollo_temp;

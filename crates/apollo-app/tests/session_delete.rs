@@ -3,6 +3,9 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 /// Owns a unique configuration directory; only child CLIs receive its environment.
 struct SessionConfig {
     root: PathBuf,

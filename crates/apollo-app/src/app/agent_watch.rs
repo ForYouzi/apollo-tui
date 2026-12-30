@@ -1,0 +1,395 @@
+//! One process for all looks which agents run and how those are that tell nothing: the holder of
+//! the lease `detect`, the helper or a window. It writes what it finds, and every process, this
+//! one too, takes it from there.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use super::App;
+use crate::api::schema::Method;
+use crate::core::Core;
+use crate::detect::processes::{Processes, Sight};
+use crate::detect::{agent_label, Agent, AgentState};
+use crate::engine::Role;
+use crate::events::{AppEvent, CoreNews};
+use crate::layout::PaneId;
+use crate::pane::Watched;
+use crate::shared::agents::Owner;
+use crate::shared::lease::{self, Holder};
+use crate::shared::records::{BY_PROGRAM, BY_SCREEN};
+use crate::shared::sync::{Clock, SystemClock};
+use crate::terminal::TerminalId;
+
+pub(super) const LEASE: &str = "detect";
+/// How often the processes of a known agent are looked at.
+const KNOWN_AGAIN: Duration = Duration::from_secs(5);
+/// A launcher starts its agent some time after it came in front.
+const NEW_FAST: Duration = Duration::from_millis(1500);
+const NEW_FAST_AGAIN: Duration = Duration::from_millis(500);
+const NEW_SLOW: Duration = Duration::from_secs(8);
+const NEW_SLOW_AGAIN: Duration = Duration::from_secs(2);
+/// So often an agent has to look like none before it counts as gone.
+const MISSES: u8 = 6;
+
+pub(super) struct AgentWatch {
+    lease: Holder,
+    holds: bool,
+    looks: HashMap<TerminalId, Look>,
+    order: u64,
+}
+
+/// What is known about the processes of one terminal.
+struct Look {
+    /// The process in front, and since when.
+    front: Option<u32>,
+    since: Instant,
+    next: Option<Instant>,
+    asking: bool,
+    misses: u8,
+    /// The agent has the terminal, so that its screen says how it is.
+    in_front: bool,
+    appeared: Option<Instant>,
+}
+
+impl Look {
+    fn new(front: Option<u32>, now: Instant) -> Self {
+        Self {
+            front,
+            since: now,
+            next: Some(now),
+            asking: false,
+            misses: 0,
+            in_front: false,
+            appeared: None,
+        }
+    }
+
+    /// When to look for an agent that isn't there yet.
+    fn next_for_new(&self, now: Instant) -> Instant {
+        now + match now.duration_since(self.since) {
+            age if age <= NEW_FAST => NEW_FAST_AGAIN,
+            age if age <= NEW_SLOW => NEW_SLOW_AGAIN,
+            _ => KNOWN_AGAIN,
+        }
+    }
+}
+
+impl AgentWatch {
+    pub(super) fn new(me: &str) -> Self {
+        Self {
+            lease: Holder::new(LEASE, me),
+            holds: false,
+            looks: HashMap::new(),
+            order: 0,
+        }
+    }
+
+    pub(super) fn holds(&self) -> bool {
+        self.holds
+    }
+
+    /// Orders the reports of all holders, one after the other.
+    fn next_order(&mut self) -> u64 {
+        self.order = SystemClock.now_ms().max(self.order + 1);
+        self.order
+    }
+}
+
+/// What core says about the processes of a terminal, or none when it can't tell.
+pub(super) fn processes(core: &Core, terminal: &str) -> Option<Processes> {
+    core.call("terminal.processes", json!({"terminal": terminal}))
+        .map_err(|error| tracing::debug!(%error, terminal, "no list of processes"))
+        .ok()
+        .map(|answer| Processes::read(&answer))
+}
+
+impl App {
+    fn watch(&mut self) -> Option<&mut AgentWatch> {
+        self.on_core.as_mut().map(|on| &mut on.watch)
+    }
+
+    /// Whether this process does for all others what only one does.
+    pub(super) fn leads(&self) -> bool {
+        self.on_core.as_ref().is_some_and(|on| on.watch.holds())
+    }
+
+    /// Another process took or left the lease.
+    pub(super) fn hear_lease(&mut self) {
+        if let Some(watch) = self.watch() {
+            watch.lease.look_again();
+        }
+    }
+
+    /// Looks at the agents, if that is the task of this process.
+    pub(super) fn watch_agents(&mut self) {
+        if !matches!(crate::engine::role(), Some(Role::Window | Role::Helper)) {
+            return;
+        }
+        let (Some(store), Some(core), Some(me)) = (self.store(), self.core(), self.my_name())
+        else {
+            return;
+        };
+        let Some(watch) = self.watch() else { return };
+        let holds = watch.lease.keep(store.as_ref(), &SystemClock);
+        let turned = std::mem::replace(&mut watch.holds, holds) != holds;
+        if turned {
+            tracing::info!(holds, "watching the agents");
+            watch.looks.clear();
+            if holds {
+                let document = watch.lease.document().to_owned();
+                crate::engine::at_exit(move || lease::give_back(store.as_ref(), &document, &me));
+                if let Some(on) = &mut self.on_core {
+                    on.agents.look_at_names();
+                }
+            } else {
+                let terminals: Vec<_> = self.state.terminals.keys().cloned().collect();
+                terminals.iter().for_each(|terminal| self.aim_screen(terminal));
+            }
+        }
+        if holds {
+            self.look_at_processes(&core);
+        }
+    }
+
+    /// Before a command answers: something has to watch the agents, and what nobody saw yet has to
+    /// be known.
+    pub(crate) fn prepare_command(&mut self, method: &Method) {
+        let about_terminals = [
+            "agent.", "events.", "layout.", "pane.", "plugin.", "session.", "tab.", "team.",
+            "workspace.", "worktree.",
+        ];
+        let name = method.operation().name;
+        let (Some(core), Some(store)) = (self.core(), self.store()) else { return };
+        if !about_terminals.iter().any(|start| name.starts_with(start))
+            || lease::is_held(store.as_ref(), &SystemClock, LEASE)
+        {
+            return;
+        }
+        crate::helper::ensure(&core);
+        let Some(on) = &self.on_core else { return };
+        let busy: Vec<TerminalId> = self
+            .state
+            .terminals
+            .keys()
+            .filter(|id| {
+                on.agents.owner(id.as_str()).is_some()
+                    || on
+                        .agents
+                        .record(id.as_str())
+                        .is_some_and(|record| !record.shell_in_front())
+            })
+            .cloned()
+            .collect();
+        busy.iter().for_each(|id| self.recognize_agent(id));
+    }
+
+    fn look_at_processes(&mut self, core: &Arc<Core>) {
+        let now = Instant::now();
+        let terminals: Vec<TerminalId> = self.state.terminals.keys().cloned().collect();
+        let Some(on) = &mut self.on_core else { return };
+        on.watch.looks.retain(|id, _| terminals.contains(id));
+        for id in &terminals {
+            let Some(record) = on.agents.record(id.as_str()) else {
+                continue;
+            };
+            let front = record.front.as_ref().map(|front| front.pid);
+            let look = on
+                .watch
+                .looks
+                .entry(id.clone())
+                .or_insert_with(|| Look::new(front, now));
+            if look.front != front {
+                *look = Look {
+                    asking: look.asking,
+                    in_front: look.in_front,
+                    appeared: look.appeared,
+                    ..Look::new(front, now)
+                };
+            }
+            if look.asking || look.next.is_none_or(|next| now < next) {
+                continue;
+            }
+            if record.shell_in_front() && on.agents.owner(id.as_str()).is_none() {
+                // The shell waits, and nothing was there before.
+                look.next = None;
+                continue;
+            }
+            look.asking = true;
+            let (core, events, id) = (core.clone(), self.event_tx.clone(), id.clone());
+            let asking = crate::thread_spawn::spawn_named("apollo-processes", move || {
+                let list = processes(&core, id.as_str());
+                let _ = events.blocking_send(AppEvent::Core(CoreNews::Processes(id, list)));
+            });
+            if let Err(error) = asking {
+                tracing::warn!(%error, "could not look at the processes of a terminal");
+            }
+        }
+    }
+
+    /// Core listed the processes of a terminal.
+    pub(super) fn hear_processes(&mut self, id: &TerminalId, list: Option<Processes>) {
+        let now = Instant::now();
+        let known = self
+            .on_core
+            .as_ref()
+            .and_then(|on| on.agents.owner(id.as_str()));
+        let Some(look) = self.watch().and_then(|watch| watch.looks.get_mut(id)) else {
+            return;
+        };
+        look.asking = false;
+        let Some(list) = list else {
+            look.next = Some(look.next_for_new(now));
+            return;
+        };
+        let mut sight = list.look_for(known);
+        if sight == Sight::Unclear {
+            look.misses += 1;
+            if look.misses >= MISSES {
+                sight = Sight::Gone;
+            }
+        } else {
+            look.misses = 0;
+        }
+        look.in_front = matches!(sight, Sight::InFront(..) | Sight::Unclear);
+        look.next = Some(match sight {
+            Sight::Gone => look.next_for_new(now),
+            _ => now + KNOWN_AGAIN,
+        });
+        match sight {
+            Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
+                let same = known.is_some_and(|(old, before)| {
+                    old == agent && owner.group.is_some() && before.group == owner.group
+                });
+                if !same {
+                    look.appeared = Some(now);
+                }
+                self.agent_appeared(id, agent, owner, same);
+            }
+            Sight::Gone if known.is_some() => self.agent_ended(id),
+            _ => {}
+        }
+        self.aim_screen(id);
+    }
+
+    /// Notes which agent runs. `same` when only its process is another one.
+    pub(super) fn agent_appeared(
+        &mut self,
+        id: &TerminalId,
+        agent: Agent,
+        owner: Owner,
+        same: bool,
+    ) {
+        tracing::info!(terminal = id.as_str(), agent = agent_label(agent), "an agent runs");
+        self.change_agent_of(id, Some(owner), |terminal| {
+            if !same && terminal.detected_agent.is_some() {
+                terminal.end_agent();
+            }
+            terminal.see_agent(agent);
+        });
+    }
+
+    fn agent_ended(&mut self, id: &TerminalId) {
+        tracing::info!(terminal = id.as_str(), "an agent ended");
+        self.change_agent(id, crate::terminal::TerminalState::end_agent);
+        self.report_screen(id, None, AgentState::Unknown);
+    }
+
+    /// Lets the pane of an agent that tells nothing read its screen. The helper shows only such
+    /// panes to itself.
+    pub(super) fn aim_screen(&mut self, id: &TerminalId) {
+        let Some(on) = &self.on_core else { return };
+        let look = on.watch.looks.get(id).filter(|look| look.in_front);
+        let quiet = on.agents.record(id.as_str()).is_some_and(|record| {
+            !record.suspended
+                && record
+                    .status_by
+                    .as_deref()
+                    .is_none_or(|by| by == BY_SCREEN)
+        });
+        let agent = self
+            .state
+            .terminals
+            .get(id)
+            .and_then(|terminal| terminal.detected_agent);
+        let watched = look
+            .filter(|_| on.watch.holds && quiet)
+            .and_then(|look| {
+                Some(Watched {
+                    agent: agent?,
+                    appeared: look.appeared,
+                })
+            });
+        if crate::engine::role() == Some(Role::Helper) {
+            match watched {
+                Some(_) => self.show_terminal_to_read(id),
+                None => drop(self.terminal_runtimes.remove(id)),
+            }
+        }
+        if let Some(runtime) = self.terminal_runtimes.get(id) {
+            runtime.watch_screen(watched);
+        }
+    }
+
+    /// The screen of a pane says something new.
+    pub(super) fn screen_changed(&mut self, pane_id: PaneId, agent: Option<Agent>, state: AgentState) {
+        let id = self
+            .state
+            .terminals
+            .keys()
+            .find(|id| crate::shared::apply::pane_of_terminal(&self.state, id) == Some(pane_id))
+            .cloned();
+        if let Some(id) = id {
+            self.report_screen(&id, agent, state);
+        }
+    }
+
+    /// Tells core what the screen of an agent shows. It is a guess: core drops it while the agent
+    /// says something itself.
+    fn report_screen(&mut self, id: &TerminalId, agent: Option<Agent>, state: AgentState) {
+        let (Some(core), Some(on)) = (self.core(), &mut self.on_core) else {
+            return;
+        };
+        let by = on
+            .agents
+            .record(id.as_str())
+            .and_then(|record| record.status_by.clone());
+        if !on.watch.lease.may_act(&SystemClock) || by.as_deref() == Some(BY_PROGRAM) {
+            return;
+        }
+        let word = match state {
+            AgentState::Working => "working",
+            AgentState::Blocked => "blocked",
+            AgentState::Idle => "idle",
+            AgentState::Unknown if by.as_deref() == Some(BY_SCREEN) => "clear",
+            AgentState::Unknown => return,
+        };
+        let order = on.watch.next_order();
+        core.post(
+            "terminal.report",
+            json!({
+                "terminal": id.as_str(),
+                "state": word,
+                "app": agent.map(agent_label),
+                "source": BY_SCREEN,
+                "seq": order,
+                "weak": true,
+            }),
+        );
+    }
+
+    /// The first prompt of an agent whose state is not clear is there, or went away.
+    pub(super) fn prompt_seen(&mut self, pane_id: PaneId, ready: bool) {
+        let id = self
+            .state
+            .terminals
+            .keys()
+            .find(|id| crate::shared::apply::pane_of_terminal(&self.state, id) == Some(pane_id))
+            .cloned();
+        if let Some(id) = id.filter(|_| self.leads()) {
+            self.change_agent(&id, |terminal| terminal.prompt_ready(ready));
+        }
+    }
+}

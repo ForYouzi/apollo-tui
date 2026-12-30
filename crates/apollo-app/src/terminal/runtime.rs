@@ -667,6 +667,10 @@ impl TerminalRuntime {
         self.0.follow()
     }
 
+    pub(crate) fn follow_later(&self) -> std::io::Result<()> {
+        self.0.follow_later()
+    }
+
     pub(crate) fn shared_terminal(&self) -> Option<&crate::core::CoreTerminal> {
         self.0.shared_terminal()
     }
@@ -681,6 +685,14 @@ impl TerminalRuntime {
 
     pub(crate) fn use_alone(&self) -> std::io::Result<()> {
         self.0.use_alone()
+    }
+
+    pub(crate) fn watch_screen(&self, watched: Option<crate::pane::Watched>) {
+        self.0.watch_screen(watched);
+    }
+
+    pub(crate) fn watches_screen(&self) -> bool {
+        self.0.watches_screen()
     }
 
     pub fn child_pid(&self) -> Option<u32> {
