@@ -197,10 +197,18 @@ impl App {
         };
         runtime.task = None;
 
+        let what = format!("tab bar {segment_index}");
         let output = match result {
-            Ok(output) => output,
-            Err(error) => {
-                tracing::warn!(command = %runtime.command, error, "tab bar status command failed");
+            Ok(output) => {
+                crate::logging::over(&what);
+                output
+            }
+            Err(_) => {
+                let place = segment_index + 1;
+                crate::logging::failing!(
+                    &what,
+                    "the command at place {place} of the tab bar failed"
+                );
                 None
             }
         };

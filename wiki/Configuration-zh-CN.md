@@ -102,6 +102,16 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 
 不设置颜色时沿用原版外观。
 
+## 日志
+
+`config.toml` 顶部的 `log` 决定 Apollo 向[日志](Usage-zh-CN#日志)写入多少内容：`"error"`、`"info"`（默认）或 `"debug"`。
+
+```toml
+log = "debug"
+```
+
+已打开的窗口在重新读取设置时采用新值，即按 `prefix+r` 或运行 `apollo server reload-config`。其他任何值都会给出警告，并按 `"info"` 处理。`APOLLO_LOG=debug apollo` 只为一次启动设置级别，不管设置里写了什么。
+
 ## 参考配置
 
 [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 记录了 Apollo 内置默认值使用的可移植 dot-configs 设置，也是 README 截图的基础配置，包括自定义配色、快捷键和 `[apollo.ui]` 表。测试会将其与启动和重载时的默认值比较。截图脚本明确设置 `sidebar_width = 40`；内置默认宽度为 40 列。截图使用当前外观设置的安全图标副本和 Rec Mono St.Helens 字体。脚本不读取实时配置。脚本还用固定的 `apollo` 标签替代主机名，并在临时演示环境中禁用受管 SSH 配置。

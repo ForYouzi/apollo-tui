@@ -4,8 +4,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use tracing::warn;
-
 use super::{App, GIT_REMOTE_STATUS_REFRESH_INTERVAL, GIT_REPO_DISCOVERY_REFRESH_INTERVAL};
 use crate::events::AppEvent;
 use crate::workspace::{GitStatusCacheEntry, GitStatusRefreshDemand, WorkspaceGitStatus};
@@ -94,7 +92,10 @@ impl App {
             match spawned {
                 Ok(_) => started += 1,
                 Err(err) => {
-                    warn!(err = %err, "failed to spawn restored worktree check thread");
+                    tracing::error!(
+                        "cannot check the worktrees: {}",
+                        crate::logging::known(&err)
+                    );
                 }
             }
         }
@@ -143,12 +144,17 @@ impl App {
         });
         if let Err(err) = spawned {
             // Keep the pending requests and retry after the normal interval.
-            warn!(err = %err, "failed to spawn git refresh thread; retrying later");
+            crate::logging::failing!(
+                "git",
+                "cannot look at git: {}",
+                crate::logging::known(&err)
+            );
             self.last_git_remote_status_refresh = now;
             self.git_refresh_spawn_retry_pending = true;
             return;
         }
         self.git_refresh_spawn_retry_pending = false;
+        crate::logging::over("git");
         self.git_refresh_in_flight = true;
         self.git_identity_refresh_requested = false;
         if refresh_repo_discovery {

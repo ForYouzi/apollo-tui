@@ -16,7 +16,7 @@ fn retain_detached_process_after_wait(
         Ok(Some(_)) => false,
         Err(err) if err.kind() == std::io::ErrorKind::Interrupted => true,
         Err(err) => {
-            tracing::warn!(pid, err = %err, "failed to reap detached process");
+            tracing::debug!("cannot wait for process {pid}: {}", crate::logging::known(&err));
             false
         }
     }
@@ -171,7 +171,7 @@ impl App {
         if let Err(err) = crate::thread_spawn::spawn_named("apollo-update-check", move || {
             crate::update::auto_update(update_tx)
         }) {
-            tracing::warn!(err = %err, "failed to spawn update check thread");
+            tracing::error!("cannot look for updates: {}", crate::logging::known(&err));
         }
     }
 
@@ -191,7 +191,10 @@ impl App {
         if let Err(err) = crate::thread_spawn::spawn_named("apollo-manifest-check", move || {
             crate::detect::manifest_update::auto_update(manifest_update_tx)
         }) {
-            tracing::warn!(err = %err, "failed to spawn agent manifest check thread");
+            tracing::error!(
+                "cannot look for newer rules that find agents: {}",
+                crate::logging::known(&err)
+            );
         }
     }
 

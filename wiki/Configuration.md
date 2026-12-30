@@ -102,6 +102,16 @@ What each type shows:
 
 Unset colours keep the stock look.
 
+## Log
+
+`log` at the top of `config.toml` chooses how much Apollo writes to its [log](Usage#logs): `"error"`, `"info"` (the default) or `"debug"`.
+
+```toml
+log = "debug"
+```
+
+Open windows take a new value when they read the settings again, with `prefix+r` or `apollo server reload-config`. Any other word is a warning, and counts as `"info"`. `APOLLO_LOG=debug apollo` sets the level for one start, whatever the setting says.
+
 ## Reference config
 
 [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](https://github.com/ForYouzi/apollo-tui/blob/master/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) records the portable dot-configs settings used for Apollo's shipped defaults and as the base for README screenshots. It includes the custom palette, keybindings, and `[apollo.ui]` tables. Tests compare it with startup and reload defaults. The capture script sets `sidebar_width = 40` for the gallery; the built-in default is 40 columns. Captures use a safe icon-only copy of current appearance settings and Rec Mono St.Helens. The script does not read live configuration. It also uses a fixed `apollo` label instead of the host name and disables managed SSH config inside the disposable demo.

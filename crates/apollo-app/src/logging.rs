@@ -15,7 +15,7 @@ use std::fmt::{self, Write as _};
 use std::fs::OpenOptions;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use tracing::field::{Field, Visit};
@@ -23,7 +23,7 @@ use tracing::level_filters::LevelFilter;
 use tracing::subscriber::Interest;
 use tracing::{span, Event, Metadata, Subscriber};
 
-pub(crate) use names::{name_terminal, terminal};
+pub(crate) use names::{name_terminal, quoted, terminal};
 
 const FILE: &str = "apollo.log";
 /// A fuller log is moved to `apollo.log.1`, in place of an older one.
@@ -51,7 +51,11 @@ impl Level {
     fn of(metadata: &Metadata<'_>) -> Option<Self> {
         Some(match *metadata.level() {
             tracing::Level::ERROR => Self::Error,
-            tracing::Level::WARN | tracing::Level::INFO => Self::Info,
+            // The old server keeps its lines until it goes.
+            tracing::Level::WARN | tracing::Level::INFO if crate::brand::IS_COMPANION => Self::Info,
+            // Fields: this one was not gone through yet.
+            tracing::Level::INFO if metadata.fields().len() == 1 => Self::Info,
+            tracing::Level::WARN | tracing::Level::INFO => Self::Debug,
             tracing::Level::DEBUG => Self::Debug,
             tracing::Level::TRACE => return None,
         })
@@ -168,8 +172,12 @@ pub(crate) fn started() {
     }
 }
 
-/// Its last line, with the reason.
+/// Its last line, with the reason. Only the first one counts: it is nearest to the cause.
 pub(crate) fn ended(why: &str) {
+    static ENDED: AtomicBool = AtomicBool::new(false);
+    if ENDED.swap(true, Ordering::Relaxed) {
+        return;
+    }
     if is_command() {
         tracing::debug!("ended: {why}");
     } else {
@@ -232,6 +240,14 @@ pub(crate) fn known(error: &(dyn std::error::Error + 'static)) -> String {
             format!("apollo-core: {code}")
         } else {
             "apollo-core: another error".to_owned()
+        };
+    }
+    if let Some(error) = error.downcast_ref::<crate::protocol::FramingError>() {
+        use crate::protocol::FramingError::{Bincode, Io, Oversized, UnexpectedEof};
+        return match error {
+            Io(error) => known(error),
+            Bincode(_) => "a message is not readable".to_owned(),
+            Oversized { .. } | UnexpectedEof => error.to_string(),
         };
     }
     if let Some(error) = error.downcast_ref::<serde_json::Error>() {
@@ -300,10 +316,13 @@ struct Text {
 
 impl Visit for Text {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        // Other fields can hold anything, so only the old server writes them.
         let _ = if field.name() == "message" {
             write!(self.message, "{value:?}")
-        } else {
+        } else if crate::brand::IS_COMPANION {
             write!(self.fields, " {}={value:?}", field.name())
+        } else {
+            Ok(())
         };
     }
 }
@@ -520,37 +539,6 @@ pub(crate) fn pane_exit_failed(pane_id: u32, err: &str) {
     );
 }
 
-pub(crate) fn workspace_created(workspace_id: &str, root_pane_id: u32) {
-    tracing::info!(
-        event = "workspace.create",
-        subsystem = "workspace",
-        outcome = "ok",
-        workspace_id,
-        pane_id = root_pane_id,
-        "workspace created"
-    );
-}
-
-pub(crate) fn workspace_focused(workspace_id: &str) {
-    tracing::info!(
-        event = "workspace.focus",
-        subsystem = "workspace",
-        outcome = "ok",
-        workspace_id,
-        "workspace focused"
-    );
-}
-
-pub(crate) fn workspace_closed(workspace_id: &str) {
-    tracing::info!(
-        event = "workspace.close",
-        subsystem = "workspace",
-        outcome = "ok",
-        workspace_id,
-        "workspace closed"
-    );
-}
-
 pub(crate) fn workspace_renamed(workspace_id: &str) {
     tracing::info!(
         event = "workspace.rename",
@@ -558,29 +546,6 @@ pub(crate) fn workspace_renamed(workspace_id: &str) {
         outcome = "ok",
         workspace_id,
         "workspace renamed"
-    );
-}
-
-pub(crate) fn tab_focused(workspace_id: &str, tab_id: &str) {
-    tracing::info!(
-        event = "tab.focus",
-        subsystem = "tab",
-        outcome = "ok",
-        workspace_id,
-        tab_id,
-        "tab focused"
-    );
-}
-
-#[cfg(test)]
-pub(crate) fn tab_closed(workspace_id: &str, tab_id: &str) {
-    tracing::info!(
-        event = "tab.close",
-        subsystem = "tab",
-        outcome = "ok",
-        workspace_id,
-        tab_id,
-        "tab closed"
     );
 }
 
@@ -645,50 +610,6 @@ pub(crate) fn session_restored(workspaces: usize, outcome: &'static str) {
         outcome,
         workspaces,
         "session restore evaluated"
-    );
-}
-
-pub(crate) fn update_check_started() {
-    tracing::info!(
-        event = "update.check.start",
-        subsystem = "update",
-        outcome = "started",
-        "checking for updates"
-    );
-}
-
-pub(crate) fn update_check_failed(err: &str) {
-    tracing::warn!(
-        event = "update.check.complete",
-        subsystem = "update",
-        outcome = "error",
-        err,
-        "update check failed"
-    );
-}
-
-pub(crate) fn update_available(version: &str) {
-    tracing::info!(
-        event = "update.available",
-        subsystem = "update",
-        outcome = "ok",
-        version,
-        "update available"
-    );
-}
-
-pub(crate) fn integration_action(
-    action: &'static str,
-    target: &'static str,
-    outcome: &'static str,
-) {
-    tracing::info!(
-        event = "integration.action",
-        subsystem = "integration",
-        outcome,
-        action,
-        target,
-        "integration action finished"
     );
 }
 
@@ -810,5 +731,105 @@ mod tests {
         );
         assert_eq!(known(&core("SECRET")), "apollo-core: another error");
         assert_eq!(known(&std::fmt::Error), "an error of another kind");
+    }
+
+    /// Talk to the person who runs a command, before or after a window.
+    const TALKERS: [&str; 10] = [
+        "main.rs",
+        "cli.rs",
+        "cli/",
+        "client/mod.rs",
+        "client/terminal_sessions.rs",
+        "integration/registry.rs",
+        "remote.rs",
+        "remote/",
+        "server/headless/bootstrap.rs",
+        "update.rs",
+    ];
+    /// Not gone through yet.
+    const LATER: [&str; 18] = [
+        "api/",
+        "app/agent_resume.rs",
+        "app/api.rs",
+        "app/api/",
+        "app/on_core.rs",
+        "app/session.rs",
+        "app/windows.rs",
+        "app/worktrees.rs",
+        "core/",
+        "engine.rs",
+        "kitty_graphics.rs",
+        "pane",
+        "persist/",
+        "platform/macos/launchd_spawn.rs",
+        "platform/ssh_agent.rs",
+        "pty/",
+        "remote/",
+        "server/",
+    ];
+
+    fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn code_logs_only_here_and_only_a_text_of_its_own() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        sources(&root.join("../../ghostty-vt/src"), &mut files);
+        assert!(files.len() > 100);
+        let wrong = |pattern: &str| regex::Regex::new(pattern).unwrap();
+        let rules = [
+            (
+                "three levels",
+                wrong(r"\b(warn|trace)!\s*\(|\blog::(error|warn|info|debug|trace)!"),
+            ),
+            (
+                "one text, no fields",
+                wrong(r#"\b(error|info|debug)!\s*\(\s*(target: LOG_TARGET,\s*)?[^"\s$t]"#),
+            ),
+            (
+                "nobody else logs",
+                wrong(r"\bset_(global_)?default\(|\bdbg!\s*\(|\bevent!\s*\("),
+            ),
+        ];
+        let printing = wrong(r"\beprint(ln)?!|\bstderr\(\)");
+        let tests = wrong(r"(?m)^#\[cfg\([^\n]*\btest\b[^\n]*\]\nmod \w+ \{");
+        let mut found = Vec::new();
+        for file in files {
+            let name = file
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let is_test = name.contains("tests/") || name.ends_with("tests.rs");
+            if is_test || name == "logging.rs" || name == "integration/test_support.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).unwrap();
+            let end = tests.find(&text).map_or(text.len(), |tests| tests.start());
+            let text = &text[..end];
+            if !TALKERS.iter().any(|talker| name.starts_with(talker)) && printing.is_match(text) {
+                found.push(format!("{name}: prints"));
+            }
+            if LATER.iter().any(|later| name.starts_with(later)) {
+                continue;
+            }
+            for (rule, pattern) in &rules {
+                for at in pattern.find_iter(text) {
+                    let line = text[..at.start()].matches('\n').count() + 1;
+                    found.push(format!("{name}:{line}: {rule}"));
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:#?}");
     }
 }

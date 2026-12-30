@@ -48,7 +48,7 @@ pub(crate) fn terminal(id: &str) -> String {
 }
 
 /// People choose these: whatever is in one, it ends at its last quote.
-fn quoted(name: &str) -> String {
+pub(crate) fn quoted(name: &str) -> String {
     let mut short: String = name.chars().take(LONGEST).collect();
     if short.len() < name.len() {
         short.push('…');

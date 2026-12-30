@@ -112,8 +112,8 @@ fn parse_params(text: Option<&String>) -> Result<serde_json::Value, serde_json::
 /// of its engine behind.
 fn exit_on_a_signal() {
     const INTERRUPTED: i32 = 130;
-    if let Err(error) = ctrlc::set_handler(|| std::process::exit(INTERRUPTED)) {
-        tracing::warn!(%error, "no handler for ctrl+c");
+    if ctrlc::set_handler(|| std::process::exit(INTERRUPTED)).is_err() {
+        tracing::debug!("no handler for ctrl+c");
     }
 }
 

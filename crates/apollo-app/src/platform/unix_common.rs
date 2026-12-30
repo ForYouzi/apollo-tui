@@ -359,7 +359,7 @@ pub(crate) fn ignore_server_hangup() {
     if let Err(err) =
         unsafe { signal_hook::low_level::register(libc::SIGHUP, record_server_hangup) }
     {
-        tracing::warn!(%err, "failed to install SIGHUP handler");
+        tracing::error!("no handler for SIGHUP: {}", crate::logging::known(&err));
     }
 }
 
@@ -368,7 +368,7 @@ pub(crate) fn spawn_server_signal_monitor(
     on_quit: impl Fn(super::ServerQuitSignal) + Send + Sync + 'static,
 ) {
     use tokio::signal::unix::{signal, SignalKind};
-    use tracing::{info, warn};
+    use crate::logging::known;
 
     let on_quit = std::sync::Arc::new(on_quit);
     for (kind, quit_signal) in [
@@ -384,18 +384,18 @@ pub(crate) fn spawn_server_signal_monitor(
                     }
                 });
             }
-            Err(err) => warn!(%err, signal = %quit_signal, "failed to install server stop handler"),
+            Err(err) => tracing::error!("no handler for {quit_signal}: {}", known(&err)),
         }
     }
     match signal(SignalKind::hangup()) {
         Ok(mut stream) => {
             tokio::spawn(async move {
                 while stream.recv().await.is_some() {
-                    info!("ignoring SIGHUP; server keeps running");
+                    tracing::debug!("the terminal hung up: going on without it");
                 }
             });
         }
-        Err(err) => warn!(%err, "failed to install SIGHUP handler"),
+        Err(err) => tracing::error!("no handler for SIGHUP: {}", known(&err)),
     }
 }
 

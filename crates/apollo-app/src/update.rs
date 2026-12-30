@@ -293,8 +293,6 @@ struct ReleaseInfo {
     version: Version,
     identity: String,
     channel: UpdateChannel,
-    build_id: Option<String>,
-    commit: Option<String>,
     #[cfg(not(windows))]
     target_protocol: Option<u32>,
     #[cfg(not(windows))]
@@ -332,7 +330,7 @@ fn handle_manifest_announcement(version: &str, value: Option<&serde_json::Value>
         {
             Ok(announcement) => Some(announcement),
             Err(err) => {
-                tracing::warn!("skipping invalid product announcement in update manifest: {err}");
+                tracing::debug!("an announcement is {}", crate::logging::known(&err));
                 None
             }
         },
@@ -342,7 +340,7 @@ fn handle_manifest_announcement(version: &str, value: Option<&serde_json::Value>
     if let Err(err) =
         crate::product_announcements::save_manifest_announcement(version, announcement.as_ref())
     {
-        tracing::warn!("failed to save product announcement: {err}");
+        tracing::error!("cannot save an announcement: {}", crate::logging::known(&err));
     }
 }
 
@@ -385,8 +383,6 @@ fn release_info_from_manifest(
         identity: latest.to_string(),
         version: latest,
         channel: UpdateChannel::Stable,
-        build_id: None,
-        commit: None,
         #[cfg(not(windows))]
         target_protocol: manifest.protocol,
         #[cfg(not(windows))]
@@ -452,10 +448,7 @@ fn release_info_from_preview_manifest(
             || archived.protocol != manifest.protocol
             || archived.endpoint_generation != manifest.endpoint_generation
         {
-            tracing::warn!(
-                build_id,
-                "preview manifest archived build metadata differs from top-level metadata"
-            );
+            tracing::debug!("the list of previews says two things about the newest one");
         }
     }
     let asset = manifest
@@ -474,8 +467,6 @@ fn release_info_from_preview_manifest(
         identity: preview_display_version(&manifest.base_version, build_id),
         version,
         channel: UpdateChannel::Preview,
-        build_id: Some(build_id.to_string()),
-        commit: Some(manifest.commit.clone()),
         #[cfg(not(windows))]
         target_protocol: Some(manifest.protocol),
         #[cfg(not(windows))]
@@ -530,7 +521,7 @@ fn release_info_from_manifests(
     }
 
     if first_windows_stable_is_pending(stable, cfg!(windows), installed_is_preview) {
-        tracing::info!("waiting for the first stable Windows release");
+        tracing::debug!("there is no stable release for Windows yet");
         return Ok(None);
     }
     release_info_from_manifest(stable, current, installed_is_preview)
@@ -630,7 +621,6 @@ fn download_update(release: &ReleaseInfo) -> Result<DownloadedUpdate, String> {
                 "downloaded update checksum verification failed: {e}"
             ));
         }
-        tracing::info!(sha256 = %expected, "downloaded update checksum verified");
     }
 
     // Make executable
@@ -712,8 +702,6 @@ fn download_windows_update(release: &ReleaseInfo) -> Result<DownloadedWindowsUpd
     }
     crate::checksum::verify_sha256(&update.package_path, expected_sha256)
         .map_err(|err| format!("downloaded update checksum verification failed: {err}"))?;
-    tracing::info!(sha256 = %expected_sha256, "downloaded update checksum verified");
-
     Ok(update)
 }
 
@@ -2139,11 +2127,8 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
         }
     };
 
-    if let Some(commit) = &release.commit {
-        tracing::info!(commit = %commit, build_id = ?release.build_id, "selected preview update build");
-    }
     if let Err(e) = crate::release_notes::save_pending(release.label(), &release.notes_body) {
-        tracing::warn!("failed to save pending release notes: {e}");
+        tracing::error!("cannot save release notes: {}", crate::logging::known(&e));
     }
 
     #[cfg(windows)]
@@ -2154,9 +2139,6 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
             "installing {} with the Windows installer...",
             release.label()
         );
-        if let Some(sha256) = &release.sha256 {
-            tracing::debug!(sha256 = %sha256, "selected Windows update asset has checksum");
-        }
         eprintln!("downloading {}...", release.label());
         let downloaded_update = download_windows_update(&release)?;
         eprintln!("downloaded {}", release.label());
@@ -2217,8 +2199,8 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
 fn print_saved_machine_update_notice() {
     let profiles = match crate::client::endpoint::EndpointCatalog::load_profiles() {
         Ok(profiles) => profiles,
-        Err(error) => {
-            tracing::debug!(%error, "skipping saved machine update notice");
+        Err(_) => {
+            tracing::debug!("cannot read the saved machines");
             return;
         }
     };
@@ -2329,25 +2311,23 @@ fn print_outdated_integration_notice_with_updated_binary(updated_exe: &Path) {
     }
 }
 
+fn log_check_failed(why: &str) {
+    tracing::info!("cannot look for updates: {why}");
+}
+
 /// Background update check: only surface availability and release notes.
 /// Runs in a background thread at startup.
 pub fn auto_update(events: tokio::sync::mpsc::Sender<crate::events::AppEvent>) {
     if crate::brand::IS_APOLLO {
         return;
     }
-    crate::logging::update_check_started();
     if let Ok(version) = env::var(FAKE_UPDATE_VERSION_ENV) {
         let version = version.trim();
         if !version.is_empty() {
-            tracing::info!(
-                env = FAKE_UPDATE_VERSION_ENV,
-                version,
-                "using fake update version for local testing"
-            );
             if let Err(e) =
                 crate::release_notes::save_pending(version, &fake_release_notes_body(version))
             {
-                tracing::warn!("failed to save fake pending release notes: {e}");
+                tracing::error!("cannot save release notes: {}", crate::logging::known(&e));
             }
             let _ = events.blocking_send(crate::events::AppEvent::UpdateReady {
                 version: version.to_string(),
@@ -2360,9 +2340,7 @@ pub fn auto_update(events: tokio::sync::mpsc::Sender<crate::events::AppEvent>) {
     let configured_channel = UpdateChannel::configured();
     if is_homebrew_managed_install() {
         if configured_channel == UpdateChannel::Preview {
-            crate::logging::update_check_failed(
-                "preview channel is not available for Homebrew installs",
-            );
+            log_check_failed("Homebrew has no previews");
             return;
         }
         auto_update_homebrew(events);
@@ -2370,40 +2348,29 @@ pub fn auto_update(events: tokio::sync::mpsc::Sender<crate::events::AppEvent>) {
     }
 
     if is_mise_managed_install() && configured_channel == UpdateChannel::Preview {
-        crate::logging::update_check_failed("preview channel is not available for mise installs");
+        log_check_failed("mise has no previews");
         return;
     }
 
     let nix_managed_install = is_nix_managed_install();
     if nix_managed_install && configured_channel == UpdateChannel::Preview {
-        crate::logging::update_check_failed("preview channel is not available for Nix installs");
+        log_check_failed("Nix has no previews");
         return;
     }
 
     let release = match check_latest() {
         Ok(Some(r)) => r,
         Ok(None) => return,
-        Err(err) => {
-            crate::logging::update_check_failed(&err);
+        Err(_) => {
+            log_check_failed("no answer");
             return;
         }
     };
 
-    crate::logging::update_available(release.label());
-    tracing::info!(
-        "new {} build available at {}",
-        release.channel.as_str(),
-        release.download_url
-    );
-
+    tracing::info!("update available: {}", release.label());
     if let Err(e) = crate::release_notes::save_pending(release.label(), &release.notes_body) {
-        tracing::warn!("failed to save pending release notes: {e}");
+        tracing::error!("cannot save release notes: {}", crate::logging::known(&e));
     }
-
-    tracing::info!(
-        "auto-update check: {} available, waiting for explicit install",
-        release.label()
-    );
 
     // Notify the TUI — blocking_send is safe from a std::thread
     let _ = events.blocking_send(crate::events::AppEvent::UpdateReady {
@@ -2416,22 +2383,17 @@ fn auto_update_homebrew(events: tokio::sync::mpsc::Sender<crate::events::AppEven
     let version = match check_homebrew_latest() {
         Ok(Some(version)) => version,
         Ok(None) => return,
-        Err(err) => {
-            crate::logging::update_check_failed(&err);
+        Err(_) => {
+            log_check_failed("no answer");
             return;
         }
     };
 
-    crate::logging::update_available(&version.to_string());
+    tracing::info!("update available: {version}");
     let notes_body = homebrew_release_notes_body(&version);
     if let Err(e) = crate::release_notes::save_pending(&version.to_string(), &notes_body) {
-        tracing::warn!("failed to save pending release notes: {e}");
+        tracing::error!("cannot save release notes: {}", crate::logging::known(&e));
     }
-
-    tracing::info!(
-        "auto-update check: v{} available through Homebrew, waiting for explicit install",
-        version
-    );
 
     let _ = events.blocking_send(crate::events::AppEvent::UpdateReady {
         version: version.to_string(),
@@ -2872,8 +2834,6 @@ mod tests {
             version: Version::parse(version).unwrap(),
             identity: version.to_string(),
             channel: UpdateChannel::Stable,
-            build_id: None,
-            commit: None,
             target_protocol,
             target_endpoint_generation: Some(
                 crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
@@ -3436,8 +3396,6 @@ mod tests {
             version: Version::parse("0.5.6").unwrap(),
             identity: "0.5.6".to_string(),
             channel: UpdateChannel::Stable,
-            build_id: None,
-            commit: None,
             target_protocol: Some(3),
             target_endpoint_generation: Some(
                 crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
@@ -3621,8 +3579,6 @@ mod tests {
             version: Version::parse("9.8.7").unwrap(),
             identity: "9.8.7".to_string(),
             channel: UpdateChannel::Stable,
-            build_id: None,
-            commit: None,
             target_protocol: Some(77),
             target_endpoint_generation: Some(
                 crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,

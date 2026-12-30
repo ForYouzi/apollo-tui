@@ -121,20 +121,14 @@ impl EndpointCatalog {
                 if valid {
                     catalog.selected_profile = selection.selected_profile;
                 } else {
-                    tracing::warn!(
-                        path = %selection_path.display(),
-                        "saved endpoint selection is absent or disabled; using Local"
-                    );
+                    tracing::debug!("the machine shown last is gone or off: showing this one");
                 }
             }
             Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    path = %selection_path.display(),
-                    "saved endpoint selection is unavailable; using Local"
-                );
-            }
+            Err(_) => tracing::error!(
+                "cannot read which machine was shown last: {} is damaged",
+                selection_path.display()
+            ),
         }
         Ok(catalog)
     }

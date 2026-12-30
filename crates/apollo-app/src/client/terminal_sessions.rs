@@ -4,7 +4,6 @@ use std::sync::atomic::AtomicBool;
 use base64::Engine;
 use interprocess::local_socket::traits::Stream as _;
 use interprocess::TryClone as _;
-use tracing::info;
 
 use crate::ipc::LocalStream;
 use crate::protocol::{
@@ -17,8 +16,7 @@ use super::{do_handshake, write_to_server, ClientError, HandshakePixelCapabiliti
 
 /// Runs a read-only terminal session observer and prints one JSON envelope per frame.
 pub fn run_terminal_session_observe(target: String, cols: u16, rows: u16) -> io::Result<()> {
-    let mut stream =
-        connect_terminal_session_stream(target.clone(), cols, rows, "observing terminal session")?;
+    let mut stream = connect_terminal_session_stream(cols, rows)?;
     write_to_server(&mut stream, &ClientMessage::ObserveTerminal { target })?;
     write_terminal_session_output(stream)
 }
@@ -30,12 +28,7 @@ pub fn run_terminal_session_control(
     cols: u16,
     rows: u16,
 ) -> io::Result<()> {
-    let mut stream = connect_terminal_session_stream(
-        target.clone(),
-        cols,
-        rows,
-        "controlling terminal session",
-    )?;
+    let mut stream = connect_terminal_session_stream(cols, rows)?;
     write_to_server(
         &mut stream,
         &ClientMessage::ControlTerminal { target, takeover },
@@ -70,14 +63,8 @@ pub fn run_terminal_session_control(
     write_terminal_session_output(stream)
 }
 
-fn connect_terminal_session_stream(
-    target: String,
-    cols: u16,
-    rows: u16,
-    log_message: &'static str,
-) -> io::Result<LocalStream> {
+fn connect_terminal_session_stream(cols: u16, rows: u16) -> io::Result<LocalStream> {
     let socket_path = client_socket_path();
-    info!(path = %socket_path.display(), target = %target, cols, rows, "{log_message}");
 
     let mut stream = match crate::ipc::connect_local_stream(&socket_path) {
         Ok(stream) => stream,

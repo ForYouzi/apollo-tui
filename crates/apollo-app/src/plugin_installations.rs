@@ -64,7 +64,11 @@ pub(crate) fn load(leases: &mut Leases) -> io::Result<Vec<InstalledPluginInfo>> 
     crate::persist::plugin_registry::read(|entries| {
         for entry in &entries {
             if let Err(err) = retain_checkout(leases, Path::new(&entry.plugin_root)) {
-                tracing::warn!(%err, plugin_root = %entry.plugin_root, "failed to pin plugin installation");
+                tracing::error!(
+                    "cannot hold the folder of plugin {}: {}",
+                    entry.plugin_id,
+                    crate::logging::known(&err)
+                );
             }
         }
         Ok(entries)
@@ -156,21 +160,28 @@ pub(crate) fn retain_startup(
         let mut errors = Vec::new();
         let installations = installations(&mut errors);
         for err in &errors {
-            tracing::warn!(%err, "failed to scan plugin installations");
+            tracing::error!("cannot look for plugins: {}", crate::logging::known(err));
         }
         let mut complete = errors.is_empty();
         for installation in installations {
             if let Err(err) =
                 retain_startup_installation(leases, installation.clone(), restored_cwds, handoff)
             {
-                tracing::warn!(%err, installation = %installation.display(), "failed to pin plugin installation");
+                tracing::error!(
+                    "cannot hold {}: {}",
+                    installation.display(),
+                    crate::logging::known(&err)
+                );
                 complete = false;
             }
         }
         Ok(complete)
     });
     result.unwrap_or_else(|err| {
-        tracing::warn!(%err, "failed to pin plugin installations");
+        tracing::error!(
+            "cannot hold the folders of plugins: {}",
+            crate::logging::known(&err)
+        );
         false
     })
 }
