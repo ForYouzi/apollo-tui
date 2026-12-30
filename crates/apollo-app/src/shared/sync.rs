@@ -299,6 +299,13 @@ impl Shared {
         (core.layout.clone(), core.version)
     }
 
+    /// Whether the state has this version of the layout, or a newer one, as this connection
+    /// counts them.
+    pub(crate) fn has(&self, version: u64, connection: u64) -> bool {
+        let core = self.core();
+        core.loaded && connection == core.connection && version <= core.version
+    }
+
     /// Read the layout and bring it into the state if it is another one: at
     /// the start, after an event of the document, and after `missed`. After
     /// `missed`, `events` of the answer are what subscribers didn't hear.

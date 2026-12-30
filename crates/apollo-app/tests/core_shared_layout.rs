@@ -480,8 +480,8 @@ fn measure(world: &World, line: Duration) {
         }),
     );
     leave_control_mode(&window);
-    // A change of a client crosses its line three times at most, and then the other one hears it.
-    assert!(slowest < AT_ONCE + 4 * line, "{slowest:?}");
+    // The same as in the joint test with the app.
+    assert!(slowest < AT_ONCE + line, "{slowest:?}");
 }
 
 #[test]

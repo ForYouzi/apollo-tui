@@ -199,7 +199,11 @@ impl Viewer for News {
             }
             let event = message["params"].take();
             match event["type"].as_str() {
-                Some("doc") if event["data"]["name"] == DOCUMENT => self.tell(CoreNews::Layout),
+                Some("doc") if event["data"]["name"] == DOCUMENT => {
+                    // Without a version it is always read.
+                    let version = event["data"]["version"].as_u64().unwrap_or(u64::MAX);
+                    self.tell(CoreNews::Layout(version));
+                }
                 Some("doc") => {
                     if let Some(name) = event["data"]["name"].as_str() {
                         self.tell(CoreNews::Document(name.to_owned()));
@@ -508,6 +512,12 @@ impl App {
     /// The layout that this process has, and its version.
     pub(super) fn shared_layout(&self) -> Option<(Layout, u64)> {
         self.on_core.as_ref().map(|on| on.shared.layout())
+    }
+
+    fn has_layout(&self, version: u64) -> bool {
+        self.on_core
+            .as_ref()
+            .is_some_and(|on| on.shared.has(version, on.core.connection()))
     }
 
     pub(super) fn recovery(&mut self) -> Option<&mut Recovery> {
@@ -898,7 +908,9 @@ impl App {
 
     pub(crate) fn handle_core_news(&mut self, news: CoreNews) {
         let result = match news {
-            CoreNews::Layout => self.follow_layout(),
+            // Most news are about what this process wrote itself.
+            CoreNews::Layout(version) if self.has_layout(version) => return,
+            CoreNews::Layout(_) => self.follow_layout(),
             CoreNews::Reconnected => {
                 self.tell_window_again();
                 if let Some(core) = self.core() {
@@ -1421,7 +1433,7 @@ mod tests {
             lines: Lines::default(),
         };
         let layout =
-            json!({"method": "event", "params": {"type": "doc", "data": {"name": DOCUMENT}}});
+            json!({"method": "event", "params": {"type": "doc", "data": {"name": DOCUMENT, "version": 3}}});
         let missed = json!({"method": "missed", "params": {}});
         let text = format!("{layout}\n{missed}\n{layout}\n");
         let (first, rest) = text.as_bytes().split_at(30);
@@ -1433,7 +1445,7 @@ mod tests {
         while let Ok(AppEvent::Core(news)) = told.try_recv() {
             heard.push(format!("{news:?}"));
         }
-        assert_eq!(heard, ["Layout", "Missed", "Layout"]);
+        assert_eq!(heard, ["Layout(3)", "Missed", "Layout(3)"]);
     }
 
     #[test]

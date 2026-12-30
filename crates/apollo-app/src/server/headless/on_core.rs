@@ -55,7 +55,7 @@ impl HeadlessServer {
                 self.handle_core_news(news);
                 true
             }
-            CoreNews::Layout
+            CoreNews::Layout(_)
             | CoreNews::Missed
             | CoreNews::Reconnected
             | CoreNews::Lost(_)

@@ -91,8 +91,8 @@ pub(crate) struct WorktreeReadData {
 /// What this process hears from core.
 #[derive(Debug)]
 pub(crate) enum CoreNews {
-    /// The shared layout has another version.
-    Layout,
+    /// The shared layout has another version, which is this one.
+    Layout(u64),
     /// Another shared document has another version: its name.
     Document(String),
     /// The document about a window: its name, and what core has under it.

@@ -870,6 +870,22 @@ fn a_close_that_waited_takes_nothing_that_somebody_else_has_under_the_same_id() 
     }
 }
 
+/// Over a line that takes time, the next key would wait for each layout that is read again.
+#[test]
+fn what_a_process_wrote_itself_is_no_news_for_it() {
+    let (fake, mut a, mut b) = two();
+    a.new_workspace("one");
+    let (version, connection) = (fake.doc(DOCUMENT).1, 0);
+    let versions = 1..=version;
+    assert!(versions.clone().all(|version| a.shared.has(version, connection)));
+    assert!(!a.shared.has(version + 1, connection));
+    assert!(!versions.clone().any(|version| b.shared.has(version, connection)));
+    b.refresh();
+    assert!(b.shared.has(version, connection));
+    // Core started again: what was counted before says nothing.
+    assert!(!versions.clone().any(|version| a.shared.has(version, connection + 1)));
+}
+
 #[test]
 fn a_change_that_changes_nothing_writes_nothing() {
     let (fake, mut a, _) = two();
