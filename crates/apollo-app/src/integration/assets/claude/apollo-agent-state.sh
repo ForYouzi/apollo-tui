@@ -3,7 +3,7 @@
 # managed by apollo; reinstalling or updating the integration overwrites this file.
 # add custom hooks beside this file instead of editing it.
 # APOLLO_INTEGRATION_ID=claude
-# APOLLO_INTEGRATION_VERSION=11
+# APOLLO_INTEGRATION_VERSION=12
 
 set -eu
 
@@ -18,25 +18,29 @@ case "$action" in
 esac
 
 [ "${APOLLO_ENV:-}" = "1" ] || exit 0
-[ -n "${APOLLO_SOCKET_PATH:-}" ] || exit 0
 [ -n "${APOLLO_PANE_ID:-}" ] || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
-APOLLO_ACTION="$action" APOLLO_HOOK_INPUT_FILE="$hook_input_file" python3 - <<'PY'
+APOLLO_HOOK_INPUT_FILE="$hook_input_file" python3 - 2>/dev/null <<'PY' || true
 import json
 import os
-import random
-import socket
+import subprocess
 import time
 
 source = "apollo:claude"
-action = os.environ.get("APOLLO_ACTION", "")
 pane_id = os.environ.get("APOLLO_PANE_ID")
-socket_path = os.environ.get("APOLLO_SOCKET_PATH")
 hook_input_file = os.environ.get("APOLLO_HOOK_INPUT_FILE")
 
-if not pane_id or not socket_path:
-    raise SystemExit(0)
+
+def detach():
+    # The rest runs on its own, so a slow apollo never holds up the agent.
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+
 
 hook_input = {}
 if hook_input_file:
@@ -56,8 +60,6 @@ if hook_event_name != "SessionStart":
 is_subagent = bool(hook_input.get("agent_id"))
 if is_subagent:
     raise SystemExit(0)
-request_id = f"{source}:{int(time.time() * 1000)}:{random.randrange(1_000_000):06d}"
-report_seq = time.time_ns()
 session_id = hook_input.get("session_id")
 agent_session_id = session_id if isinstance(session_id, str) and session_id else None
 transcript_path = hook_input.get("transcript_path")
@@ -65,36 +67,19 @@ agent_session_path = transcript_path if isinstance(transcript_path, str) and tra
 session_start_source = hook_input.get("source") if hook_event_name == "SessionStart" else None
 if not isinstance(session_start_source, str) or not session_start_source:
     session_start_source = None
-if agent_session_id:
-    params = {
-        "pane_id": pane_id,
-        "source": source,
-        "agent": "claude",
-        "seq": report_seq,
-        "agent_session_id": agent_session_id,
-    }
-    if agent_session_path:
-        params["agent_session_path"] = agent_session_path
-    if session_start_source:
-        params["session_start_source"] = session_start_source
-    request = {
-        "id": request_id,
-        "method": "pane.report_agent_session",
-        "params": params,
-    }
-else:
+if not agent_session_id:
     raise SystemExit(0)
+command = [
+    os.environ.get("APOLLO_BIN_PATH") or "apollo",
+    "pane", "report-agent-session", pane_id,
+    "--source", source, "--agent", "claude",
+    "--agent-session-id", agent_session_id, "--seq", str(time.time_ns()),
+]
+if agent_session_path:
+    command += ["--agent-session-path", agent_session_path]
+if session_start_source:
+    command += ["--session-start-source", session_start_source]
 
-try:
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    client.settimeout(0.5)
-    client.connect(socket_path)
-    client.sendall((json.dumps(request) + "\n").encode())
-    try:
-        client.recv(4096)
-    except Exception:
-        pass
-    client.close()
-except Exception:
-    pass
+detach()
+subprocess.run(command, timeout=5, check=False)
 PY

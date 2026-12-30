@@ -1,4 +1,6 @@
 import importlib.util
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -58,7 +60,10 @@ class HermesIntegrationAssetTests(unittest.TestCase):
         }
         with mock.patch.dict(module.os.environ, environment, clear=True):
             with mock.patch.object(module.subprocess, "run") as run:
+                called = threading.Event()
+                run.side_effect = lambda *args, **kwargs: called.set()
                 module._send_session("session-1", "resume")
+                self.assertTrue(called.wait(5))
 
         command = run.call_args.args[0]
         self.assertEqual(
@@ -73,6 +78,16 @@ class HermesIntegrationAssetTests(unittest.TestCase):
                 run.call_args.kwargs["creationflags"],
                 module.subprocess.CREATE_NO_WINDOW,
             )
+
+    def test_send_session_does_not_wait_for_the_command(self):
+        module = load_asset()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with mock.patch.dict(module.os.environ, {"APOLLO_ENV": "1", "APOLLO_PANE_ID": "w1:p2"}, clear=True):
+            with mock.patch.object(module.subprocess, "run", side_effect=lambda *args, **kwargs: release.wait(5)):
+                started = time.monotonic()
+                module._send_session("session-1", "resume")
+                self.assertLess(time.monotonic() - started, 2)
 
     def test_first_turn_recovers_resumed_session_identity(self):
         module = load_asset()

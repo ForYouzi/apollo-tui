@@ -2,16 +2,13 @@
 // managed by apollo; reinstalling or updating the integration overwrites this file.
 // add custom hooks/plugins beside this file instead of editing it.
 // APOLLO_INTEGRATION_ID=omp
-// APOLLO_INTEGRATION_VERSION=10
+// APOLLO_INTEGRATION_VERSION=11
 // @ts-nocheck
 
-import net from "node:net";
+import { spawn } from "node:child_process";
 import path from "node:path";
 
 const APOLLO_ENV = process.env.APOLLO_ENV;
-const socketPath = process.env.APOLLO_SOCKET_PATH;
-const socketEndpoint =
-  process.platform === "win32" && socketPath ? `\\\\.\\pipe\\${socketPath}` : socketPath;
 const paneId = process.env.APOLLO_PANE_ID;
 const source = "apollo:omp";
 // OMP marks every shell it spawns with OMPCODE=1. A nested `omp` launched from
@@ -20,74 +17,82 @@ const source = "apollo:omp";
 const nestedOmpSession = process.env.OMPCODE === "1";
 
 function enabled() {
-  return APOLLO_ENV === "1" && !!socketPath && !!paneId && !nestedOmpSession;
+  return APOLLO_ENV === "1" && !!paneId && !nestedOmpSession;
 }
 
-let requestQueue = Promise.resolve();
-
-function sendRequestAttempt(request: unknown, timeoutMs: number): Promise<boolean> {
-  if (!enabled()) {
-    return Promise.resolve(true);
-  }
-
+// Runs apollo silently and on its own, so the agent never waits for it. False
+// when it did not start, failed, or did not finish in time.
+function runApollo(args: string[], timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
-    let done = false;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (delivered: boolean) => {
-      if (done) return;
-      done = true;
-      if (timeout) {
-        clearTimeout(timeout);
-      }
-      socket.destroy();
+      clearTimeout(timer);
       resolve(delivered);
     };
-
-    const socket = net.createConnection(socketEndpoint!);
-    socket.on("error", () => finish(false));
-    socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
-    socket.on("data", () => finish(true));
-    socket.on("end", () => finish(false));
-    timeout = setTimeout(() => finish(false), timeoutMs);
-    timeout.unref?.();
+    try {
+      const child = spawn(process.env.APOLLO_BIN_PATH || "apollo", args, {
+        detached: process.platform !== "win32",
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.on("error", () => finish(false));
+      child.on("exit", (code) => finish(code === 0));
+      timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        finish(false);
+      }, timeoutMs);
+      timer.unref?.();
+      child.unref();
+    } catch {
+      finish(false);
+    }
   });
-}
-
-async function sendRequestNow(request: unknown): Promise<void> {
-  if (await sendRequestAttempt(request, 500)) {
-    return;
-  }
-  await sendRequestAttempt(request, 1500);
-}
-
-function sendRequest(request: unknown): Promise<void> {
-  requestQueue = requestQueue.then(
-    () => sendRequestNow(request),
-    () => sendRequestNow(request),
-  );
-  return requestQueue;
 }
 
 type AgentState = "working" | "blocked" | "idle";
 
-type QueuedState = {
-  state: AgentState;
-  message?: string;
-  seq: number;
+type Report = {
+  command: "report-agent" | "report-agent-session";
+  args: string[];
 };
+
+let reportSeq = Date.now() * 1000;
+let waitingReports: Report[] = [];
+let sending = false;
+
+// One report runs at a time, in order. A waiting state gives way to a newer one.
+function report(command: Report["command"], args: string[]): void {
+  if (command === "report-agent") {
+    waitingReports = waitingReports.filter((waiting) => waiting.command !== command);
+  }
+  waitingReports.push({ command, args });
+  if (!sending) {
+    void sendReports();
+  }
+}
+
+async function sendReports(): Promise<void> {
+  sending = true;
+  for (let next = waitingReports.shift(); next; next = waitingReports.shift()) {
+    reportSeq += 1;
+    const args = [
+      "pane", next.command, paneId!,
+      "--source", source, "--agent", "omp", "--seq", String(reportSeq),
+      ...next.args,
+    ];
+    if (!(await runApollo(args, 2_000))) {
+      await runApollo(args, 5_000);
+    }
+  }
+  sending = false;
+}
 
 const idleDebounceMs = parseDurationEnv("APOLLO_OMP_IDLE_DEBOUNCE_MS", 250);
 const retryGraceMs = parseDurationEnv("APOLLO_OMP_RETRY_GRACE_MS", 2500);
 const retryableErrorPattern =
   /overloaded|provider.?returned.?error|rate.?limit|too many requests|429|500|502|503|504|service.?unavailable|server.?error|internal.?error|network.?error|connection.?error|connection.?refused|connection.?lost|websocket.?closed|websocket.?error|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|ended without|http2 request did not get a response|timed? out|timeout|terminated|retry delay/i;
-let reportSeq = Date.now() * 1000;
 let currentAgentSessionId: string | undefined;
 let currentAgentSessionPath: string | undefined;
-
-function nextReportSeq(): number {
-  reportSeq += 1;
-  return reportSeq;
-}
 
 export function isAbsoluteSessionPath(file: unknown): file is string {
   return (
@@ -112,16 +117,6 @@ function updateSessionRef(ctx: any): void {
   }
 }
 
-function withSessionRef(params: Record<string, unknown>): Record<string, unknown> {
-  if (currentAgentSessionPath) {
-    return { ...params, agent_session_path: currentAgentSessionPath };
-  }
-  if (currentAgentSessionId) {
-    return { ...params, agent_session_id: currentAgentSessionId };
-  }
-  return params;
-}
-
 function parseDurationEnv(name: string, fallback: number): number {
   const raw = process.env[name];
   if (!raw) {
@@ -134,79 +129,27 @@ function parseDurationEnv(name: string, fallback: number): number {
   return parsed;
 }
 
-function currentSessionRef(): Record<string, unknown> | undefined {
+function sessionArgs(): string[] {
   if (currentAgentSessionPath) {
-    return { agent_session_path: currentAgentSessionPath };
+    return ["--agent-session-path", currentAgentSessionPath];
   }
   if (currentAgentSessionId) {
-    return { agent_session_id: currentAgentSessionId };
+    return ["--agent-session-id", currentAgentSessionId];
   }
-  return undefined;
+  return [];
 }
 
-function reportSession(sessionStartSource = "startup"): Promise<void> {
-  const sessionRef = currentSessionRef();
-  if (!sessionRef) {
-    return Promise.resolve();
-  }
-
-  return sendRequest({
-    id: `${source}:session:${Date.now()}:${Math.random().toString(36).slice(2)}`,
-    method: "pane.report_agent_session",
-    params: {
-      pane_id: paneId,
-      source,
-      agent: "omp",
-      seq: nextReportSeq(),
-      session_start_source: sessionStartSource,
-      ...sessionRef,
-    },
-  });
-}
-
-function sendState(state: AgentState, message?: string, seq = nextReportSeq()): Promise<void> {
-  return sendRequest({
-    id: `${source}:${Date.now()}:${Math.random().toString(36).slice(2)}`,
-    method: "pane.report_agent",
-    params: withSessionRef({
-      pane_id: paneId,
-      source,
-      agent: "omp",
-      state,
-      message,
-      seq,
-    }),
-  });
-}
-
-let sendInFlight = false;
-let queuedState: QueuedState | undefined;
-
-function queueState(state: AgentState, message?: string): void {
-  queuedState = { state, message, seq: nextReportSeq() };
-  if (!sendInFlight) {
-    void drainStateQueue();
-  }
-}
-
-async function drainStateQueue(): Promise<void> {
-  if (sendInFlight) {
+function reportSession(sessionStartSource = "startup"): void {
+  const session = sessionArgs();
+  if (session.length === 0) {
     return;
   }
+  report("report-agent-session", ["--session-start-source", sessionStartSource, ...session]);
+}
 
-  sendInFlight = true;
-  try {
-    while (queuedState) {
-      const next = queuedState;
-      queuedState = undefined;
-      await sendState(next.state, next.message, next.seq);
-    }
-  } finally {
-    sendInFlight = false;
-    if (queuedState) {
-      void drainStateQueue();
-    }
-  }
+function reportState(state: AgentState, message?: string): void {
+  const text = typeof message === "string" ? ["--message", message] : [];
+  report("report-agent", ["--state", state, ...text, ...sessionArgs()]);
 }
 
 function lastAssistantMessage(messages: unknown[]): any | undefined {
@@ -298,7 +241,7 @@ export default function (pi) {
     }
     lastState = next.state;
     lastMessage = next.message;
-    queueState(next.state, next.message);
+    reportState(next.state, next.message);
   }
 
   function scheduleIdle() {
@@ -333,7 +276,7 @@ export default function (pi) {
     }
     rootSession = true;
     updateSessionRef(ctx);
-    void reportSession(sessionStartSource);
+    reportSession(sessionStartSource);
     return true;
   }
 
@@ -394,7 +337,7 @@ export default function (pi) {
       return;
     }
     updateSessionRef(ctx);
-    void reportSession();
+    reportSession();
     clearPendingTimers();
     clearFailureState();
     agentActive = true;

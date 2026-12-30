@@ -1,65 +1,59 @@
 // installed by apollo
 // managed by apollo; reinstalling or updating the integration overwrites this file.
 // APOLLO_INTEGRATION_ID=opencode-tui
-// APOLLO_INTEGRATION_VERSION=13
+// APOLLO_INTEGRATION_VERSION=14
 
-import net from "node:net";
+import { spawn } from "node:child_process";
 
 const SOURCE = "apollo:opencode";
 const AGENT = "opencode";
 const ROUTE_POLL_INTERVAL_MS = 100;
 const SELECTION_RETRY_DELAYS_MS = [100, 400, 1_000];
 
-function requestOnce(sessionID, state, seq, isCurrent = () => true) {
-  const paneId = process.env.APOLLO_PANE_ID;
-  const socketPath = process.env.APOLLO_SOCKET_PATH;
-  if (!paneId || !socketPath) {
-    return Promise.resolve(true);
-  }
+let failedReports = 0;
 
-  const socketEndpoint =
-    process.platform === "win32" ? `\\\\.\\pipe\\${socketPath}` : socketPath;
-  const request = {
-    id: `${SOURCE}:tui:${Date.now()}:${Math.floor(Math.random() * 1_000_000)
-      .toString()
-      .padStart(6, "0")}`,
-    method: state === undefined ? "pane.report_agent_session" : "pane.report_agent",
-    params: {
-      pane_id: paneId,
-      source: SOURCE,
-      agent: AGENT,
-      agent_session_id: sessionID,
-      ...(state === undefined ? { session_start_source: "select" } : { state, seq }),
-    },
-  };
+// Every try starts a program, so tries that keep failing become rare.
+function reportRetryDelay() {
+  return Math.min(500 * 2 ** (failedReports - 1), 30_000);
+}
 
+// Runs apollo silently and on its own, so the agent never waits for it. False
+// when it did not start, failed, or did not finish in time.
+function runApollo(args, timeoutMs) {
   return new Promise((resolve) => {
-    let settled = false;
     let timer;
-    const settle = (delivered) => {
-      if (settled) return;
-      settled = true;
+    const finish = (delivered) => {
       clearTimeout(timer);
-      client.destroy();
       resolve(delivered);
     };
-    const client = net.createConnection(socketEndpoint, () => {
-      if (!isCurrent()) {
-        settle(false);
-        return;
-      }
-      client.write(`${JSON.stringify(request)}\n`);
-    });
-
-    // A plain timer, not socket.setTimeout, so a connection that never finishes
-    // connecting still settles and cannot block later reports behind the queue.
-    timer = setTimeout(() => settle(false), 500);
-    timer.unref?.();
-    client.on("data", () => settle(true));
-    client.on("error", () => settle(false));
-    client.on("end", () => settle(false));
-    client.on("close", () => settle(false));
+    try {
+      const child = spawn(process.env.APOLLO_BIN_PATH || "apollo", args, {
+        detached: process.platform !== "win32",
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.on("error", () => finish(false));
+      child.on("exit", (code) => finish(code === 0));
+      timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        finish(false);
+      }, timeoutMs);
+      timer.unref?.();
+      child.unref();
+    } catch {
+      finish(false);
+    }
   });
+}
+
+async function reportOnce(sessionID, state, seq) {
+  const delivered = await runApollo([
+    "pane", state === undefined ? "report-agent-session" : "report-agent", process.env.APOLLO_PANE_ID,
+    "--source", SOURCE, "--agent", AGENT, "--agent-session-id", sessionID,
+    ...(state === undefined ? ["--session-start-source", "select"] : ["--state", state, "--seq", String(seq)]),
+  ], 2_000);
+  failedReports = delivered ? 0 : failedReports + 1;
+  return delivered;
 }
 
 export default {
@@ -71,7 +65,7 @@ export default {
 };
 
 async function tui(api) {
-  if (process.env.APOLLO_ENV !== "1" || !process.env.APOLLO_SOCKET_PATH || !process.env.APOLLO_PANE_ID) return;
+  if (process.env.APOLLO_ENV !== "1" || !process.env.APOLLO_PANE_ID) return;
 
   let disposed = false;
   let context;
@@ -162,8 +156,8 @@ async function tui(api) {
         (ctx.settled || root(ctx, ctx.route) === selected);
       if (!isCurrent()) return;
       if (ctx.selectionPending) {
-        if (!await requestOnce(selected, undefined, undefined, isCurrent)) {
-          ctx.retryAt = Date.now() + 500;
+        if (!await reportOnce(selected)) {
+          ctx.retryAt = Date.now() + reportRetryDelay();
           return;
         }
         if (!isCurrent()) return;
@@ -172,10 +166,10 @@ async function tui(api) {
       }
       const value = state(ctx);
       if (value === undefined || value === ctx.lastState) return;
-      const delivered = await requestOnce(selected, value, ++sequence, isCurrent);
+      const delivered = await reportOnce(selected, value, ++sequence);
       if (!isCurrent()) return;
       ctx.lastState = delivered ? value : undefined;
-      if (!delivered) ctx.retryAt = Date.now() + 500;
+      if (!delivered) ctx.retryAt = Date.now() + reportRetryDelay();
     }).catch(() => {
       if (current(ctx)) {
         ctx.lastState = undefined;
@@ -404,7 +398,7 @@ async function tui(api) {
 }
 
 function setup(api) {
-  if (process.env.APOLLO_ENV !== "1" || !process.env.APOLLO_SOCKET_PATH || !process.env.APOLLO_PANE_ID) return;
+  if (process.env.APOLLO_ENV !== "1" || !process.env.APOLLO_PANE_ID) return;
 
   let disposed = false;
   let selected;
@@ -445,20 +439,20 @@ function setup(api) {
     const isCurrent = () => !disposed && revision === generation && !!sessionID && current() === sessionID;
     chain = chain.then(async () => {
       if (!isCurrent()) return;
-      const delivered = await requestOnce(sessionID, value, value === undefined ? undefined : ++sequence, isCurrent);
+      const delivered = await reportOnce(sessionID, value, value === undefined ? undefined : ++sequence);
       if (!delivered) scheduleStateRetry();
     }).catch(() => {});
   }
 
   // A dropped report must not strand the pane on a stale state once the
   // selection retry schedule has run out: resend the latest state until the
-  // socket accepts it or the selection is no longer current.
+  // report succeeds or the selection is no longer current.
   function scheduleStateRetry() {
     if (disposed || retryTimer) return;
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
       publish();
-    }, 500);
+    }, reportRetryDelay());
     retryTimer.unref?.();
   }
 

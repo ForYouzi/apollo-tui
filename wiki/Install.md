@@ -65,6 +65,8 @@ Apollo 0.2.0 no longer shares herdr's folder. On the first `apollo` start, it co
 
 Agent hooks installed by 0.1.x report to herdr names Apollo no longer reads. Run `apollo integration install <agent>` for each agent you use. This adds Apollo's own hook files next to any herdr hooks and never edits or removes herdr's.
 
+Agent hooks run the `apollo` command to report to Apollo. After any upgrade, `apollo integration status` lists the hooks that are out of date. Run `apollo integration install <agent>` again for each of them.
+
 ## Download
 
 Download `SHA256SUMS` and one zip from the same [GitHub release](https://github.com/ForYouzi/apollo-tui/releases):

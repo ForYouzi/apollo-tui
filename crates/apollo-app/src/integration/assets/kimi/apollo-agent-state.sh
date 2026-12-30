@@ -1,7 +1,7 @@
 #!/bin/sh
 # managed by apollo; reinstalling the integration replaces this file.
 # APOLLO_INTEGRATION_ID=kimi
-# APOLLO_INTEGRATION_VERSION=8
+# APOLLO_INTEGRATION_VERSION=9
 
 action="${1:-}"
 case "$action" in
@@ -10,16 +10,30 @@ case "$action" in
 esac
 
 [ "${APOLLO_ENV:-}" = "1" ] || exit 0
-[ -n "${APOLLO_SOCKET_PATH:-}" ] || exit 0
 [ -n "${APOLLO_PANE_ID:-}" ] || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
 python3 -c '
 import json
 import os
-import socket
+import subprocess
 import sys
 import time
+
+
+def detach(wait):
+    # The rest runs on its own, so a slow apollo never holds up the agent.
+    child = os.fork()
+    if child:
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline and os.waitpid(child, os.WNOHANG) == (0, 0):
+            time.sleep(0.01)
+        os._exit(0)
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+
 
 action = sys.argv[1]
 try:
@@ -31,31 +45,21 @@ session_id = payload.get("session_id")
 if not isinstance(session_id, str) or not session_id:
     session_id = None
 
-seq = time.time_ns()
-params = {
-    "pane_id": os.environ["APOLLO_PANE_ID"],
-    "source": "apollo:kimi",
-    "agent": "kimi",
-    "seq": seq,
-}
+pane_id = os.environ["APOLLO_PANE_ID"]
 if action == "session":
     if session_id is None:
         raise SystemExit(0)
-    method = "pane.report_agent_session"
-    params["session_start_source"] = "startup"
+    report = ["report-agent-session", pane_id, "--session-start-source", "startup"]
 else:
-    method = "pane.report_agent"
-    params["state"] = action
+    report = ["report-agent", pane_id, "--state", action]
+command = [
+    os.environ.get("APOLLO_BIN_PATH") or "apollo", "pane", *report,
+    "--source", "apollo:kimi", "--agent", "kimi", "--seq", str(time.time_ns()),
+]
 if session_id is not None:
-    params["agent_session_id"] = session_id
+    command += ["--agent-session-id", session_id]
 
-request = json.dumps({"id": f"apollo:kimi:{seq}", "method": method, "params": params})
-try:
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(0.5)
-        client.connect(os.environ["APOLLO_SOCKET_PATH"])
-        client.sendall((request + "\n").encode())
-        client.recv(4096)
-except Exception:
-    pass
+# A state must not overtake the session it belongs to.
+detach(wait=1 if action == "session" else 0)
+subprocess.run(command, timeout=5, check=False)
 ' "$action" 2>/dev/null || true

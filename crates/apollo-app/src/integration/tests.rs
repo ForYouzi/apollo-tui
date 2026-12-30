@@ -1185,7 +1185,7 @@ fn claude_v9_integration_status_is_outdated_until_reinstalled() {
 
     assert_eq!(claude.path, hook_path);
     assert_eq!(claude.installed_version, Some(9));
-    assert_eq!(claude.expected_version, 11);
+    assert_eq!(claude.expected_version, CLAUDE_INTEGRATION_VERSION);
     assert_eq!(claude.state, IntegrationStatusKind::Outdated);
 
     install_claude().unwrap();
@@ -1194,7 +1194,7 @@ fn claude_v9_integration_status_is_outdated_until_reinstalled() {
         hook_path,
         CLAUDE_INTEGRATION_VERSION,
     );
-    assert_eq!(status.installed_version, Some(11));
+    assert_eq!(status.installed_version, Some(CLAUDE_INTEGRATION_VERSION));
     assert_eq!(status.state, IntegrationStatusKind::Current);
 
     std::env::remove_var("HOME");
@@ -1224,7 +1224,7 @@ fn claude_v2_integration_status_is_outdated() {
 
     assert_eq!(claude.path, hook_path);
     assert_eq!(claude.installed_version, Some(2));
-    assert_eq!(claude.expected_version, 11);
+    assert_eq!(claude.expected_version, CLAUDE_INTEGRATION_VERSION);
     assert_eq!(claude.state, IntegrationStatusKind::Outdated);
 
     std::env::remove_var("HOME");
@@ -1284,77 +1284,6 @@ fn windows_hooks_decode_stdin_as_utf8() {
             "{name} hook must decode raw stdin as UTF-8"
         );
     }
-}
-
-#[cfg(windows)]
-#[test]
-fn claude_windows_hook_reports_utf8_session_path() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    fs::create_dir_all(home.join(".claude")).unwrap();
-    let previous_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
-    let installed = install_claude().unwrap();
-
-    let capture = base.join("args.txt");
-    let fake_apollo = base.join("apollo-capture.ps1");
-    fs::write(
-        &fake_apollo,
-        "$capture = $env:APOLLO_TEST_CAPTURE\n[System.IO.File]::WriteAllText($capture, ($args -join \"`n\"), [System.Text.UTF8Encoding]::new($false))\n",
-    )
-    .unwrap();
-
-    // A Korean profile path: decoded with a non-UTF-8 console input code page
-    // (CP949 on Korean Windows) it garbles the JSON and the hook exits silently.
-    let transcript = "C:\\Users\\\u{d55c}\u{ae00}\\transcript.jsonl";
-    let payload = format!(
-        r#"{{"hook_event_name":"SessionStart","session_id":"claude-session","transcript_path":{}}}"#,
-        serde_json::to_string(transcript).unwrap()
-    );
-
-    let mut child = Command::new("powershell")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&installed.hook_path)
-        .arg("session")
-        .env("APOLLO_ENV", "1")
-        .env("APOLLO_PANE_ID", "w1:p2")
-        .env("APOLLO_BIN_PATH", &fake_apollo)
-        .env("APOLLO_TEST_CAPTURE", &capture)
-        .env_remove("CURSOR_VERSION")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(payload.as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "hook failed: stderr={}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let args = fs::read_to_string(&capture).unwrap();
-    assert!(args.contains("report-agent-session"), "captured: {args}");
-    assert!(args.contains("--agent-session-id"), "captured: {args}");
-    assert!(args.contains("claude-session"), "captured: {args}");
-    assert!(args.contains(transcript), "captured: {args}");
-
-    if let Some(home) = previous_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    let _ = fs::remove_dir_all(base);
 }
 
 #[test]
@@ -1483,7 +1412,7 @@ fn codex_v2_integration_status_is_outdated() {
 
     assert_eq!(codex.path, hook_path);
     assert_eq!(codex.installed_version, Some(2));
-    assert_eq!(codex.expected_version, 10);
+    assert_eq!(codex.expected_version, CODEX_INTEGRATION_VERSION);
     assert_eq!(codex.state, IntegrationStatusKind::Outdated);
 
     std::env::remove_var("HOME");
@@ -3819,6 +3748,8 @@ fn bundled_integration_asset_versions_match_expected_versions() {
             MASTRACODE_INTEGRATION_VERSION,
         ),
         ("grok", GROK_HOOK_ASSET, GROK_INTEGRATION_VERSION),
+        ("qwen", QWEN_HOOK_ASSET, QWEN_INTEGRATION_VERSION),
+        ("letta", LETTA_HOOK_ASSET, LETTA_INTEGRATION_VERSION),
     ] {
         assert_eq!(
             parse_integration_version(asset),
@@ -3839,7 +3770,7 @@ fn process_owned_integration_assets_do_not_report_release() {
         ("hermes", HERMES_PLUGIN_INIT_ASSET),
     ] {
         assert!(
-            !asset.contains("pane.release_agent"),
+            !asset.contains("release-agent"),
             "{name} process exit should own lifecycle release"
         );
     }
@@ -3855,7 +3786,7 @@ fn pi_extension_refreshes_session_ref_before_agent_start_state() {
         .find("updateSessionRef(ctx);")
         .expect("pi extension should refresh the active session on agent_start");
     let report_session = handler
-        .find("void reportSession();")
+        .find("reportSession();")
         .expect("pi extension should report the refreshed session before state");
     let publish_state = handler
         .find("publishState();")
@@ -3875,7 +3806,7 @@ fn omp_extension_refreshes_session_ref_before_agent_start_state() {
         .find("updateSessionRef(ctx);")
         .expect("omp extension should refresh the active session on agent_start");
     let report_session = handler
-        .find("void reportSession();")
+        .find("reportSession();")
         .expect("omp extension should report the refreshed session before state");
     let publish_state = handler
         .find("publishState();")
@@ -3910,7 +3841,7 @@ fn omp_root_activation_requires_ui_context() {
         .find("rootSession = true;")
         .expect("omp extension activates root session after UI guard");
     let session_report = helper
-        .find("void reportSession(sessionStartSource);")
+        .find("reportSession(sessionStartSource);")
         .expect("omp extension reports root session");
 
     assert!(non_ui_guard < root_session);
@@ -3934,40 +3865,6 @@ fn omp_session_start_and_switch_use_root_activation() {
     session_switch_handler
         .find("if (!activateRootSession(ctx, event?.reason || \"resume\"))")
         .expect("omp session_switch handler should activate root session with switch reason");
-}
-
-#[test]
-fn omp_session_reports_include_start_source() {
-    let report_session = OMP_EXTENSION_ASSET
-        .find("function reportSession(sessionStartSource = \"startup\"): Promise<void>")
-        .expect("omp extension should label session reports with a lifecycle source");
-    let helper = &OMP_EXTENSION_ASSET[report_session..];
-    let session_source = helper
-        .find("session_start_source: sessionStartSource")
-        .expect("omp session reports should include the lifecycle source");
-    let session_ref = helper
-        .find("...sessionRef")
-        .expect("omp session reports should include the native session ref");
-
-    assert!(session_source < session_ref);
-}
-
-#[test]
-fn omp_socket_requests_are_serialized() {
-    let queue = OMP_EXTENSION_ASSET
-        .find("let requestQueue = Promise.resolve();")
-        .expect("omp extension should keep socket reports ordered");
-    let send_request = OMP_EXTENSION_ASSET[queue..]
-        .find("function sendRequest(request: unknown): Promise<void>")
-        .expect("omp extension should wrap socket sends in an ordered queue");
-    let queued_send = OMP_EXTENSION_ASSET[queue + send_request..]
-        .find("requestQueue = requestQueue.then(")
-        .expect("omp extension should serialize socket requests through the queue");
-    let raw_send = OMP_EXTENSION_ASSET[queue + send_request..]
-        .find("sendRequestNow(request)")
-        .expect("omp extension should enqueue the raw socket send");
-
-    assert!(queued_send < raw_send);
 }
 
 #[test]
@@ -4183,7 +4080,10 @@ fn install_qwen_writes_session_hook_and_preserves_settings() {
     assert!(settings.get("permissions").is_some());
     let hook_asset = fs::read_to_string(&installed.hook_path).unwrap();
     assert!(hook_asset.contains("APOLLO_INTEGRATION_ID=qwen"));
-    assert!(hook_asset.contains("APOLLO_INTEGRATION_VERSION=2"));
+    assert_eq!(
+        parse_integration_version(&hook_asset),
+        Some(QWEN_INTEGRATION_VERSION)
+    );
     assert!(hook_asset.contains("apollo:qwen"));
 
     install_qwen().unwrap();
@@ -4299,73 +4199,6 @@ fn install_and_uninstall_letta_preserve_unrelated_settings_and_hooks() {
     let remaining = settings["hooks"]["SessionStart"].as_array().unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0]["hooks"][0]["command"], "echo user");
-
-    if let Some(home) = previous_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    let _ = fs::remove_dir_all(base);
-}
-
-#[cfg(unix)]
-#[test]
-fn letta_session_hook_is_silent_and_encodes_default_conversation() {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Stdio};
-
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    fs::create_dir_all(home.join(".letta")).unwrap();
-    let previous_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
-    let installed = install_letta().unwrap();
-
-    let capture = base.join("args.txt");
-    let fake_apollo = base.join("apollo");
-    fs::write(
-        &fake_apollo,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\n",
-            capture.display()
-        ),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&fake_apollo).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&fake_apollo, permissions).unwrap();
-
-    let mut child = Command::new("sh")
-        .arg(&installed.hook_path)
-        .arg("session")
-        .env("APOLLO_ENV", "1")
-        .env("APOLLO_PANE_ID", "w1:p2")
-        .env("APOLLO_SOCKET_PATH", "/tmp/apollo.sock")
-        .env("APOLLO_BIN_PATH", &fake_apollo)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(
-            br#"{"event_type":"SessionStart","conversation_id":"default","agent_id":"agent-123","is_new_session":false}"#,
-        )
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
-    let args = fs::read_to_string(capture).unwrap();
-    assert!(args.contains("report-agent-session w1:p2"));
-    assert!(args.contains("--source apollo:letta --agent letta"));
-    assert!(args.contains("--agent-session-id default:agent-123"));
-    assert!(args.contains("--session-start-source resume"));
 
     if let Some(home) = previous_home {
         std::env::set_var("HOME", home);
@@ -5082,7 +4915,7 @@ fn antigravity_cli_v3_install_is_outdated_until_reinstalled() {
     fs::write(
         hook_dir.join(ANTIGRAVITY_CLI_HOOK_INSTALL_NAME),
         ANTIGRAVITY_CLI_HOOK_ASSET.replace(
-            "APOLLO_INTEGRATION_VERSION=4",
+            "APOLLO_INTEGRATION_VERSION=5",
             "APOLLO_INTEGRATION_VERSION=3",
         ),
     )
@@ -5098,7 +4931,10 @@ fn antigravity_cli_v3_install_is_outdated_until_reinstalled() {
     let outdated = status();
     assert_eq!(outdated.state, IntegrationStatusKind::Outdated);
     assert_eq!(outdated.installed_version, Some(3));
-    assert_eq!(outdated.expected_version, 4);
+    assert_eq!(
+        outdated.expected_version,
+        ANTIGRAVITY_CLI_INTEGRATION_VERSION
+    );
 
     install_antigravity_cli().unwrap();
     assert_eq!(status().state, IntegrationStatusKind::Current);

@@ -1,42 +1,20 @@
 import { afterEach, expect, test } from "bun:test";
-import { rm } from "node:fs/promises";
-import net, { createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { fakeApollo, waitFor as ready, type Report } from "./fake-apollo";
 
-const originalPlatform = process.platform;
-const originalArgv = process.argv;
-const originalCreateConnection = net.createConnection;
 const originalEnvironment = {
+  APOLLO_BIN_PATH: process.env.APOLLO_BIN_PATH,
   APOLLO_ENV: process.env.APOLLO_ENV,
   APOLLO_OMP_IDLE_DEBOUNCE_MS: process.env.APOLLO_OMP_IDLE_DEBOUNCE_MS,
   APOLLO_PANE_ID: process.env.APOLLO_PANE_ID,
-  APOLLO_SOCKET_PATH: process.env.APOLLO_SOCKET_PATH,
   OMPCODE: process.env.OMPCODE,
 };
 
-let server: Server | undefined;
-let socketPath: string | undefined;
+let apollo: ReturnType<typeof fakeApollo> | undefined;
 let importCounter = 0;
 
-afterEach(async () => {
-  await new Promise<void>((resolve, reject) => {
-    if (!server) {
-      resolve();
-      return;
-    }
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
-  server = undefined;
-
-  if (socketPath) {
-    await rm(socketPath, { force: true });
-    socketPath = undefined;
-  }
-
-  Object.defineProperty(process, "platform", { value: originalPlatform });
-  net.createConnection = originalCreateConnection;
-  process.argv = originalArgv;
+afterEach(() => {
+  apollo?.remove();
+  apollo = undefined;
   for (const [name, value] of Object.entries(originalEnvironment)) {
     if (value === undefined) {
       delete process.env[name];
@@ -49,15 +27,6 @@ afterEach(async () => {
 const integrations = [
   { name: "Pi", modulePath: "./pi/apollo-agent-state.ts" },
   { name: "Oh My Pi", modulePath: "./omp/apollo-agent-state.ts" },
-] as const;
-
-const socketPlugins = [
-  {
-    name: "OpenCode",
-    modulePath: "./opencode/apollo-agent-state.js",
-    sessionID: "opencode-session",
-  },
-  { name: "Kilo", modulePath: "./kilo/apollo-agent-state.js", sessionID: "kilo-session" },
 ] as const;
 
 function importFresh(modulePath: string) {
@@ -87,112 +56,19 @@ function createExtensionHarness() {
   };
 }
 
-function configureIntegrationEnvironment(recordingSocketPath: string) {
+function startFakeApollo() {
+  apollo = fakeApollo();
   // Tests may run inside an OMP shell; nested-session cases opt in explicitly.
   delete process.env.OMPCODE;
-  process.env.APOLLO_ENV = "1";
-  process.env.APOLLO_SOCKET_PATH = recordingSocketPath;
-  process.env.APOLLO_PANE_ID = "test:p1";
-}
-
-function captureConnectionEndpoint() {
-  let connectedEndpoint: unknown;
-  net.createConnection = ((...args: unknown[]) => {
-    connectedEndpoint = args[0];
-    return Reflect.apply(originalCreateConnection, net, args);
-  }) as typeof net.createConnection;
-  return () => connectedEndpoint;
-}
-
-async function startRecordingServer(name: string): Promise<unknown[]> {
-  const recordingSocketPath = join(tmpdir(), `apollo-${name}-${process.pid}.sock`);
-  socketPath = recordingSocketPath;
-  await rm(recordingSocketPath, { force: true });
-
-  const requests: unknown[] = [];
-  const recordingServer = createServer((socket) => {
-    let input = "";
-    socket.setEncoding("utf8");
-    socket.on("data", (chunk) => {
-      input += chunk;
-      const newline = input.indexOf("\n");
-      if (newline === -1) {
-        return;
-      }
-      requests.push(JSON.parse(input.slice(0, newline)));
-      socket.end("{}\n");
-    });
-  });
-  server = recordingServer;
-  await new Promise<void>((resolve, reject) => {
-    recordingServer.once("error", reject);
-    recordingServer.listen(originalPlatform === "win32" ? `\\\\.\\pipe\\${recordingSocketPath}` : recordingSocketPath, resolve);
-  });
-  configureIntegrationEnvironment(recordingSocketPath);
-  return requests;
-}
-
-for (const socketPlugin of socketPlugins) {
-  test(`${socketPlugin.name} maps the Windows socket marker path to a named pipe endpoint`, async () => {
-    const markerPath = `apollo-${socketPlugin.name.toLowerCase()}-${process.pid}.sock`;
-    configureIntegrationEnvironment(markerPath);
-    Object.defineProperty(process, "platform", { value: "win32" });
-    const connectedEndpoint = captureConnectionEndpoint();
-
-    process.argv = ["bun", "/$bunfs/root/src/index.js", "run"];
-    const { ApolloAgentStatePlugin } = await importFresh(socketPlugin.modulePath);
-    const plugin = await ApolloAgentStatePlugin();
-    await plugin.event({
-      event: {
-        type: "session.updated",
-        properties: { sessionID: socketPlugin.sessionID },
-      },
-    });
-
-    expect(connectedEndpoint()).toBe(`\\\\.\\pipe\\${markerPath}`);
-  });
-}
-
-test("OpenCode stays disabled without the Apollo socket environment", async () => {
+  process.env.APOLLO_BIN_PATH = apollo.path;
   process.env.APOLLO_ENV = "1";
   process.env.APOLLO_PANE_ID = "test:p1";
-  delete process.env.APOLLO_SOCKET_PATH;
-
-  const { ApolloAgentStatePlugin } = await importFresh("./opencode/apollo-agent-state.js");
-
-  expect(await ApolloAgentStatePlugin()).toEqual({});
-});
+  return apollo;
+}
 
 for (const integration of integrations) {
-  test(`${integration.name} maps the Windows socket marker path to a named pipe endpoint`, async () => {
-    const markerPath = `apollo-${integration.name.toLowerCase().replaceAll(" ", "-")}-${process.pid}.sock`;
-    configureIntegrationEnvironment(markerPath);
-    Object.defineProperty(process, "platform", { value: "win32" });
-    const connectedEndpoint = captureConnectionEndpoint();
-    const { handlers, pi } = createExtensionHarness();
-
-    const { default: install } = await importFresh(integration.modulePath);
-    install(pi);
-    await handlers.get("session_start")?.(
-      { reason: "startup" },
-      {
-        hasUI: true,
-        mode: "tui",
-        isIdle: () => true,
-        sessionManager: {
-          getSessionFile: () => undefined,
-          getSessionId: () => "test-session",
-        },
-      },
-    );
-
-    expect(connectedEndpoint()).toBe(`\\\\.\\pipe\\${markerPath}`);
-  });
-
   test(`${integration.name} reload preserves working state when the agent is active`, async () => {
-    const requests = await startRecordingServer(
-      integration.name.toLowerCase().replaceAll(" ", "-"),
-    );
+    const apollo = startFakeApollo();
     const { handlers, pi } = createExtensionHarness();
 
     const { default: install } = await importFresh(integration.modulePath);
@@ -213,30 +89,13 @@ for (const integration of integrations) {
       },
     );
 
-    const reportedState = () => {
-      for (const request of requests) {
-        if (!isRecord(request) || request.method !== "pane.report_agent") {
-          continue;
-        }
-        const params = request.params;
-        if (isRecord(params) && typeof params.state === "string") {
-          return params.state;
-        }
-      }
-      return undefined;
-    };
-
-    const deadline = Date.now() + 1_000;
-    while (Date.now() < deadline && reportedState() === undefined) {
-      await Bun.sleep(5);
-    }
-
-    expect(reportedState()).toBe("working");
+    await waitFor(() => states(apollo).length === 1);
+    expect(states(apollo)).toEqual(["working"]);
   });
 }
 
 test("OMP ignores nested sessions launched inside another OMP shell", async () => {
-  const requests = await startRecordingServer("omp-nested");
+  const apollo = startFakeApollo();
   process.env.OMPCODE = "1";
   const { handlers, pi } = createExtensionHarness();
 
@@ -257,9 +116,9 @@ test("OMP ignores nested sessions launched inside another OMP shell", async () =
       },
     },
   );
-  await Bun.sleep(25);
+  await Bun.sleep(100);
 
-  expect(requests).toEqual([]);
+  expect(apollo.calls()).toEqual([]);
 });
 
 test("OMP accepts POSIX and Windows session paths", async () => {
@@ -274,7 +133,7 @@ test("OMP accepts POSIX and Windows session paths", async () => {
 });
 
 test("Pi reports a Windows session path", async () => {
-  const requests = await startRecordingServer("pi-windows-session-path");
+  const apollo = startFakeApollo();
   const { handlers, pi } = createExtensionHarness();
   const { default: install } = await importFresh("./pi/apollo-agent-state.ts");
   install(pi);
@@ -290,13 +149,13 @@ test("Pi reports a Windows session path", async () => {
       },
     },
   );
-  await waitFor(() => requests.length === 2);
+  await waitFor(() => apollo.calls().length === 2);
 
-  expect(requests.map(requestSessionPath)).toEqual([sessionPath, sessionPath]);
+  expect(apollo.reports().map(({ options }) => options["agent-session-path"])).toEqual([sessionPath, sessionPath]);
 });
 
 test("Pi reports idle only after the agent settles", async () => {
-  const requests = await startRecordingServer("pi-settled");
+  const apollo = startFakeApollo();
   const { handlers, pi } = createExtensionHarness();
   const { default: install } = await importFresh("./pi/apollo-agent-state.ts");
   install(pi);
@@ -305,28 +164,28 @@ test("Pi reports idle only after the agent settles", async () => {
   let idle = true;
   const context = piContext(() => idle);
   await handlers.get("session_start")?.({ reason: "startup" }, context);
-  await waitFor(() => requestStates(requests).length === 1);
+  await waitFor(() => states(apollo).length === 1);
 
   idle = false;
   handlers.get("agent_start")?.({}, context);
-  await waitFor(() => requestStates(requests).length === 2);
-  expect(requestStates(requests)).toEqual(["idle", "working"]);
+  await waitFor(() => states(apollo).length === 2);
+  expect(states(apollo)).toEqual(["idle", "working"]);
   expect(handlers.has("agent_end")).toBe(false);
 
-  const requestCountBeforeStaleSettlement = requests.length;
+  const reportsBeforeStaleSettlement = apollo.calls().length;
   handlers.get("agent_settled")?.({}, context);
-  await Bun.sleep(25);
-  expect(requests).toHaveLength(requestCountBeforeStaleSettlement);
-  expect(requestStates(requests)).toEqual(["idle", "working"]);
+  await Bun.sleep(100);
+  expect(apollo.calls()).toHaveLength(reportsBeforeStaleSettlement);
+  expect(states(apollo)).toEqual(["idle", "working"]);
 
   idle = true;
   handlers.get("agent_settled")?.({}, context);
-  await waitFor(() => requestStates(requests).length === 3);
-  expect(requestStates(requests)).toEqual(["idle", "working", "idle"]);
+  await waitFor(() => states(apollo).length === 3);
+  expect(states(apollo)).toEqual(["idle", "working", "idle"]);
 });
 
 test("Pi ignores RPC sessions even when UI APIs are available", async () => {
-  const requests = await startRecordingServer("pi-rpc");
+  const apollo = startFakeApollo();
   const { handlers, pi } = createExtensionHarness();
   const { default: install } = await importFresh("./pi/apollo-agent-state.ts");
   install(pi);
@@ -339,13 +198,13 @@ test("Pi ignores RPC sessions even when UI APIs are available", async () => {
   await handlers.get("session_start")?.({ reason: "startup" }, context);
   handlers.get("agent_start")?.({}, context);
   handlers.get("agent_settled")?.({}, context);
-  await Bun.sleep(25);
+  await Bun.sleep(100);
 
-  expect(requests).toEqual([]);
+  expect(apollo.calls()).toEqual([]);
 });
 
 test("Pi settlement preserves explicit blocked-state precedence", async () => {
-  const requests = await startRecordingServer("pi-settled-blocked");
+  const apollo = startFakeApollo();
   const { eventHandlers, handlers, pi } = createExtensionHarness();
   const { default: install } = await importFresh("./pi/apollo-agent-state.ts");
   install(pi);
@@ -353,25 +212,25 @@ test("Pi settlement preserves explicit blocked-state precedence", async () => {
   let idle = true;
   const context = piContext(() => idle);
   await handlers.get("session_start")?.({ reason: "startup" }, context);
-  await waitFor(() => requestStates(requests).length === 1);
+  await waitFor(() => states(apollo).length === 1);
   idle = false;
   handlers.get("agent_start")?.({}, context);
-  await waitFor(() => requestStates(requests).length === 2);
+  await waitFor(() => states(apollo).length === 2);
   eventHandlers.get("apollo:blocked")?.({ active: true, label: "approval" }, context);
-  await waitFor(() => requestStates(requests).length === 3);
+  await waitFor(() => states(apollo).length === 3);
 
   idle = true;
   handlers.get("agent_settled")?.({}, context);
-  await Bun.sleep(25);
-  expect(requestStates(requests)).toEqual(["idle", "working", "blocked"]);
+  await Bun.sleep(100);
+  expect(states(apollo)).toEqual(["idle", "working", "blocked"]);
 
   eventHandlers.get("apollo:blocked")?.({ active: false }, context);
-  await waitFor(() => requestStates(requests).length === 4);
-  expect(requestStates(requests)).toEqual(["idle", "working", "blocked", "idle"]);
+  await waitFor(() => states(apollo).length === 4);
+  expect(states(apollo)).toEqual(["idle", "working", "blocked", "idle"]);
 });
 
 test("Pi reports the session replacement source", async () => {
-  const requests = await startRecordingServer("pi-session-source");
+  const apollo = startFakeApollo();
   const { handlers, pi } = createExtensionHarness();
 
   const { default: install } = await importFresh("./pi/apollo-agent-state.ts");
@@ -392,169 +251,75 @@ test("Pi reports the session replacement source", async () => {
     },
   );
 
-  const reportedSession = () =>
-    requests.find((request) => isRecord(request) && request.method === "pane.report_agent_session");
-  const deadline = Date.now() + 1_000;
-  while (Date.now() < deadline && reportedSession() === undefined) {
-    await Bun.sleep(5);
-  }
-
-  const request = reportedSession();
-  expect(request).toBeDefined();
-  expect(isRecord(request) && isRecord(request.params) ? request.params.session_start_source : null)
-    .toBe("new");
+  await waitFor(() => apollo.calls().length === 2);
+  expect(apollo.reports()[0]?.command).toBe("report-agent-session");
+  expect(apollo.reports()[0]?.options["session-start-source"]).toBe("new");
 });
 
-test("Pi waits for a replacement session report before publishing state", async () => {
-  const recordingSocketPath = join(tmpdir(), `apollo-pi-session-order-${process.pid}.sock`);
-  socketPath = recordingSocketPath;
-  await rm(recordingSocketPath, { force: true });
+for (const integration of integrations) {
+  test(`${integration.name} reports one after the other, and only the newest waiting state`, async () => {
+    const apollo = startFakeApollo();
+    process.env.APOLLO_OMP_IDLE_DEBOUNCE_MS = "0";
+    const { eventHandlers, handlers, pi } = createExtensionHarness();
+    const { default: install } = await importFresh(integration.modulePath);
+    install(pi);
 
-  const requests: unknown[] = [];
-  let acknowledgeSessionReport: (() => void) | undefined;
-  const recordingServer = createServer((socket) => {
-    let input = "";
-    socket.setEncoding("utf8");
-    socket.on("data", (chunk) => {
-      input += chunk;
-      const newline = input.indexOf("\n");
-      if (newline === -1) {
-        return;
-      }
-      const request = JSON.parse(input.slice(0, newline));
-      requests.push(request);
-      if (isRecord(request) && request.method === "pane.report_agent_session") {
-        acknowledgeSessionReport = () => socket.end("{}\n");
-        return;
-      }
-      socket.end("{}\n");
-    });
-  });
-  server = recordingServer;
-  await new Promise<void>((resolve, reject) => {
-    recordingServer.once("error", reject);
-    recordingServer.listen(originalPlatform === "win32" ? `\\\\.\\pipe\\${recordingSocketPath}` : recordingSocketPath, resolve);
+    const context = {
+      ...piContext(() => true),
+      sessionManager: { getSessionFile: () => undefined, getSessionId: () => "session-1" },
+    };
+    // Apollo has not taken the session when the states follow.
+    handlers.get("session_start")?.({ reason: "startup" }, context);
+    for (const active of [true, false, true]) eventHandlers.get("apollo:blocked")?.({ active, label: "approval" });
+
+    await waitFor(() => apollo.calls().length === 2);
+    await Bun.sleep(100);
+    const reports = apollo.reports();
+    expect(reports.map(({ command }) => command)).toEqual(["report-agent-session", "report-agent"]);
+    expect(reports[1]?.options).toMatchObject({ state: "blocked", message: "approval" });
+    expect(Number(reports[1]?.options.seq)).toBeGreaterThan(Number(reports[0]?.options.seq));
   });
 
-  configureIntegrationEnvironment(recordingSocketPath);
-  const { handlers, pi } = createExtensionHarness();
-  const { default: install } = await importFresh("./pi/apollo-agent-state.ts");
-  install(pi);
+  test(`${integration.name} keeps a state that waits while the session is reported again`, async () => {
+    const apollo = startFakeApollo();
+    const { handlers, pi } = createExtensionHarness();
+    const { default: install } = await importFresh(integration.modulePath);
+    install(pi);
 
-  const sessionStart = handlers.get("session_start");
-  expect(sessionStart).toBeDefined();
-  const sessionStartResult = sessionStart?.(
-    { reason: "new" },
-    {
-      hasUI: true,
-      mode: "tui",
-      isIdle: () => false,
-      sessionManager: {
-        getSessionFile: () => "/tmp/pi-new.jsonl",
-        getSessionId: () => "pi-new",
-      },
-    },
-  );
+    const context = {
+      ...piContext(() => false),
+      sessionManager: { getSessionFile: () => undefined, getSessionId: () => "session-1" },
+    };
+    handlers.get("session_start")?.({ reason: "startup" }, context);
+    // Working already waits, so only the session is added behind it.
+    handlers.get("agent_start")?.({}, context);
 
-  const deadline = Date.now() + 1_000;
-  while (Date.now() < deadline && acknowledgeSessionReport === undefined) {
-    await Bun.sleep(5);
-  }
-  expect(acknowledgeSessionReport).toBeDefined();
-  expect(
-    requests.some((request) => isRecord(request) && request.method === "pane.report_agent"),
-  ).toBe(false);
-
-  acknowledgeSessionReport?.();
-  await sessionStartResult;
-
-  const stateDeadline = Date.now() + 1_000;
-  while (
-    Date.now() < stateDeadline &&
-    !requests.some((request) => isRecord(request) && request.method === "pane.report_agent")
-  ) {
-    await Bun.sleep(5);
-  }
-  expect(requests.map((request) => (isRecord(request) ? request.method : undefined))).toEqual([
-    "pane.report_agent_session",
-    "pane.report_agent",
-  ]);
-});
-
-async function startDroppedFirstResponseServer(name: string) {
-  const recordingSocketPath = join(tmpdir(), `apollo-${name}-${process.pid}.sock`);
-  socketPath = recordingSocketPath;
-  await rm(recordingSocketPath, { force: true });
-
-  let connectionCount = 0;
-  const attemptedRequests: unknown[] = [];
-  const deliveredRequests: unknown[] = [];
-  const recordingServer = createServer((socket) => {
-    connectionCount += 1;
-    const connectionNumber = connectionCount;
-    let input = "";
-    socket.setEncoding("utf8");
-    socket.on("data", (chunk) => {
-      input += chunk;
-      const newline = input.indexOf("\n");
-      if (newline === -1) {
-        return;
-      }
-      const request = JSON.parse(input.slice(0, newline));
-      attemptedRequests.push(request);
-      if (connectionNumber === 1) {
-        return;
-      }
-      deliveredRequests.push(request);
-      socket.end("{}\n");
-    });
-  });
-  server = recordingServer;
-  await new Promise<void>((resolve, reject) => {
-    recordingServer.once("error", reject);
-    recordingServer.listen(originalPlatform === "win32" ? `\\\\.\\pipe\\${recordingSocketPath}` : recordingSocketPath, resolve);
+    await waitFor(() => apollo.calls().length === 3);
+    expect(apollo.reports().map(({ command }) => command)).toEqual([
+      "report-agent-session", "report-agent", "report-agent-session",
+    ]);
+    const sequences = apollo.reports().map(({ options }) => Number(options.seq));
+    expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
   });
 
-  configureIntegrationEnvironment(recordingSocketPath);
-  return {
-    attemptedRequests,
-    deliveredRequests,
-    connectionCount: () => connectionCount,
-  };
+  test(`${integration.name} tries a failed report once more before the next one`, async () => {
+    const apollo = startFakeApollo();
+    apollo.set("fail-once");
+    const { handlers, eventHandlers, pi } = createExtensionHarness();
+    const { default: install } = await importFresh(integration.modulePath);
+    install(pi);
+
+    handlers.get("session_start")?.({ reason: "startup" }, piContext(() => false));
+    eventHandlers.get("apollo:blocked")?.({ active: true });
+
+    await waitFor(() => apollo.calls().length === 3);
+    expect(states(apollo)).toEqual(["working", "working", "blocked"]);
+    expect(apollo.calls()[1]).toEqual(apollo.calls()[0]!);
+  });
 }
 
-test("Oh My Pi retries working before a queued idle state", async () => {
-  const { attemptedRequests } = await startDroppedFirstResponseServer("omp-retry");
-  process.env.APOLLO_OMP_IDLE_DEBOUNCE_MS = "0";
-  const { handlers, pi } = createExtensionHarness();
-
-  const { default: install } = await importFresh("./omp/apollo-agent-state.ts");
-  install(pi);
-
-  const context = {
-    hasUI: true,
-    isIdle: () => false,
-    sessionManager: {
-      getSessionFile: () => undefined,
-      getSessionId: () => undefined,
-    },
-  };
-  handlers.get("session_start")?.({ reason: "startup" }, context);
-  handlers.get("agent_end")?.({ messages: [] }, context);
-
-  const deadline = Date.now() + 2_500;
-  while (Date.now() < deadline && attemptedRequests.length < 3) {
-    await Bun.sleep(5);
-  }
-
-  expect(attemptedRequests).toHaveLength(3);
-  expect(attemptedRequests[1]).toEqual(attemptedRequests[0]);
-  expect(requestState(attemptedRequests[0])).toBe("working");
-  expect(requestState(attemptedRequests[2])).toBe("idle");
-});
-
 test("Oh My Pi keeps working when a turn ends with a scheduled continuation", async () => {
-  const requests = await startRecordingServer("omp-will-continue");
+  const apollo = startFakeApollo();
   process.env.APOLLO_OMP_IDLE_DEBOUNCE_MS = "0";
   const { handlers, pi } = createExtensionHarness();
 
@@ -572,67 +337,24 @@ test("Oh My Pi keeps working when a turn ends with a scheduled continuation", as
   };
 
   handlers.get("session_start")?.({ reason: "startup" }, context);
-  await waitFor(() => requestStates(requests).length === 1);
+  await waitFor(() => states(apollo).length === 1);
 
   idle = false;
   handlers.get("agent_start")?.({}, context);
-  await waitFor(() => requestStates(requests).length === 2);
-  expect(requestStates(requests)).toEqual(["idle", "working"]);
+  await waitFor(() => states(apollo).length === 2);
+  expect(states(apollo)).toEqual(["idle", "working"]);
 
   // OMP already scheduled an automatic continuation, so this loop end is not a
   // user-visible settle and must not publish idle. See issue #2851.
   handlers.get("agent_end")?.({ messages: [], willContinue: true }, context);
-  await Bun.sleep(50);
-  expect(requestStates(requests)).toEqual(["idle", "working"]);
+  await Bun.sleep(100);
+  expect(states(apollo)).toEqual(["idle", "working"]);
 
   // The real terminal end still settles the pane.
   idle = true;
   handlers.get("agent_end")?.({ messages: [] }, context);
-  await waitFor(() => requestStates(requests).length === 3);
-  expect(requestStates(requests)).toEqual(["idle", "working", "idle"]);
-});
-
-test("Pi retries working state after an unanswered socket attempt", async () => {
-  const { attemptedRequests, deliveredRequests, connectionCount } =
-    await startDroppedFirstResponseServer("pi-retry");
-  const { handlers, pi } = createExtensionHarness();
-
-  const { default: install } = await importFresh("./pi/apollo-agent-state.ts");
-  install(pi);
-
-  const sessionStart = handlers.get("session_start");
-  expect(sessionStart).toBeDefined();
-  await sessionStart?.(
-    { reason: "startup" },
-    {
-      hasUI: true,
-      mode: "tui",
-      isIdle: () => false,
-      sessionManager: {
-        getSessionFile: () => undefined,
-        getSessionId: () => undefined,
-      },
-    },
-  );
-
-  const reportedWorking = () =>
-    deliveredRequests.some((request) => {
-      if (!isRecord(request) || request.method !== "pane.report_agent") {
-        return false;
-      }
-      const params = request.params;
-      return isRecord(params) && params.state === "working";
-    });
-
-  const deadline = Date.now() + 2_500;
-  while (Date.now() < deadline && !reportedWorking()) {
-    await Bun.sleep(5);
-  }
-
-  expect(connectionCount()).toBeGreaterThanOrEqual(2);
-  expect(attemptedRequests.length).toBeGreaterThanOrEqual(2);
-  expect(attemptedRequests[1]).toEqual(attemptedRequests[0]);
-  expect(reportedWorking()).toBe(true);
+  await waitFor(() => states(apollo).length === 3);
+  expect(states(apollo)).toEqual(["idle", "working", "idle"]);
 });
 
 function completionHandlers(handlers: Map<string, Handler>): string[] {
@@ -651,34 +373,12 @@ function piContext(isIdle: () => boolean) {
   };
 }
 
-function requestStates(requests: unknown[]): unknown[] {
-  return requests
-    .filter((request) => isRecord(request) && request.method === "pane.report_agent")
-    .map(requestState);
+function states(apollo: ReturnType<typeof fakeApollo>): Array<string | undefined> {
+  return apollo.reports()
+    .filter(({ command }: Report) => command === "report-agent")
+    .map(({ options }: Report) => options.state);
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline && !predicate()) {
-    await Bun.sleep(5);
-  }
-  expect(predicate()).toBe(true);
-}
-
-function requestState(request: unknown): unknown {
-  if (!isRecord(request) || !isRecord(request.params)) {
-    return undefined;
-  }
-  return request.params.state;
-}
-
-function requestSessionPath(request: unknown): unknown {
-  if (!isRecord(request) || !isRecord(request.params)) {
-    return undefined;
-  }
-  return request.params.agent_session_path;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+async function waitFor(predicate: () => boolean): Promise<void> {
+  expect(await ready(predicate)).toBe(true);
 }

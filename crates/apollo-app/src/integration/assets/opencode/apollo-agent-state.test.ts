@@ -1,98 +1,104 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { parseReport, type Report } from "../fake-apollo";
 
 const originalArgv = process.argv;
 afterEach(() => { process.argv = originalArgv; });
 
-const requests: unknown[] = [];
-const clients: FakeClient[] = [];
-const requestWaiters: Array<() => void> = [];
-let autoAcknowledge = true;
+const requests: Report[] = [];
+const children: FakeChild[] = [];
+let autoExit = true;
 let importCounter = 0;
 
-type FakeClient = {
-  emit: (event: string) => void;
+type FakeChild = {
+  exit: (code?: number) => void;
 };
 
-mock.module("node:net", () => ({
-  default: {
-    createConnection(_path: string, onConnect: () => void) {
-      const handlers = new Map<string, () => void>();
-      const client = {
-        write(input: string) {
-          requests.push(JSON.parse(input.trim()));
-          requestWaiters.shift()?.();
-          if (autoAcknowledge) {
-            queueMicrotask(() => client.emit("data"));
-          }
-        },
-        setTimeout() {},
-        on(event: string, handler: () => void) {
-          handlers.set(event, handler);
-        },
-        destroy() {},
-        emit(event: string) {
-          handlers.get(event)?.();
-        },
-      };
-      clients.push(client);
-      queueMicrotask(onConnect);
-      return client;
-    },
+mock.module("node:child_process", () => ({
+  spawn(_program: string, args: string[]) {
+    requests.push(parseReport(args));
+    const handlers = new Map<string, (code: number) => void>();
+    const exit = (code = 0) => handlers.get("exit")?.(code);
+    children.push({ exit });
+    if (autoExit) queueMicrotask(exit);
+    return {
+      on(event: string, handler: (code: number) => void) {
+        handlers.set(event, handler);
+      },
+      kill() {},
+      unref() {},
+    };
   },
 }));
 
 beforeEach(() => {
   requests.length = 0;
-  clients.length = 0;
-  requestWaiters.length = 0;
-  autoAcknowledge = true;
+  children.length = 0;
+  autoExit = true;
   process.argv = ["bun", "/$bunfs/root/src/index.js", "run"];
   process.env.APOLLO_ENV = "1";
-  process.env.APOLLO_SOCKET_PATH = "test.sock";
   process.env.APOLLO_PANE_ID = "test:p1";
 });
 
 async function loadPlugin() {
   importCounter += 1;
   const { ApolloAgentStatePlugin } = await import(`./apollo-agent-state.js?test=${importCounter}`);
-  return ApolloAgentStatePlugin();
+  const plugin = await ApolloAgentStatePlugin();
+  return withSettledReports(plugin);
 }
 
-function waitForNextRequest(): Promise<void> {
-  return new Promise((resolve) => requestWaiters.push(resolve));
+// The hooks do not wait for their reports, so the tests let them run after each call.
+function withSettledReports<T extends object>(hooks: T): T {
+  return Object.fromEntries(Object.entries(hooks).map(([name, hook]) => [name, async (input: unknown) => {
+    await hook(input);
+    await settle();
+  }])) as T;
 }
+
+/** Lets every report that has been queued run. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test("serializes lifecycle reports", async () => {
-  autoAcknowledge = false;
+  autoExit = false;
   const plugin = await loadPlugin();
-  const firstDispatched = waitForNextRequest();
-  const working = plugin.event({
-    event: {
-      type: "session.status",
-      properties: { sessionID: "root-session", status: { type: "busy" } },
-    },
+  const status = (type: string) => plugin.event({
+    event: { type: "session.status", properties: { sessionID: "root-session", status: { type } } },
   });
-  await firstDispatched;
+  await status("busy");
+  await status("idle");
+  await settle();
+  expect(children).toHaveLength(1);
 
-  const secondDispatched = waitForNextRequest();
-  const idle = plugin.event({
-    event: {
-      type: "session.status",
-      properties: { sessionID: "root-session", status: { type: "idle" } },
-    },
-  });
-  expect(clients).toHaveLength(1);
-
-  clients[0]?.emit("data");
-  await secondDispatched;
-  expect(clients).toHaveLength(2);
-  clients[1]?.emit("data");
-  await Promise.all([working, idle]);
+  children[0]?.exit();
+  await settle();
+  expect(children).toHaveLength(2);
 
   expect(requests.map(requestState)).toEqual(["working", "idle"]);
-  const sequences = requests.map(requestSeq);
-  expect(sequences[0]).toEqual(expect.any(Number));
-  expect(sequences[1]).toBe((sequences[0] as number) + 1);
+  const sequences = requests.map(({ options }) => Number(options.seq));
+  expect(sequences[1]).toBe(sequences[0]! + 1);
+});
+
+test("sends only the newest state and one session of all that wait", async () => {
+  autoExit = false;
+  const plugin = await loadPlugin();
+  await plugin["chat.message"]({ sessionID: "root-session" });
+  for (let turn = 0; turn < 3; turn += 1) {
+    await plugin.event({ event: { type: "session.updated", properties: { sessionID: "replacement-session" } } });
+    await plugin.event({ event: { type: "permission.asked", properties: { sessionID: "root-session" } } });
+    await plugin.event({ event: { type: "permission.replied", properties: { sessionID: "root-session" } } });
+  }
+  autoExit = true;
+  children[0]?.exit();
+  await settle();
+
+  expect(requests.map(({ command }) => command)).toEqual(["report-agent", "report-agent-session", "report-agent"]);
+  expect(requests.map(requestState)).toEqual(["working", undefined, "working"]);
+});
+
+test("a message does not wait for its report", async () => {
+  autoExit = false;
+  const plugin = await loadPlugin();
+  await plugin["chat.message"]({ sessionID: "root-session" });
+  expect(children).toHaveLength(1);
 });
 
 test("suppresses redundant same-session updates", async () => {
@@ -112,8 +118,8 @@ test("suppresses redundant same-session updates", async () => {
   });
 
   expect(requests.map(requestMethod)).toEqual([
-    "pane.report_agent",
-    "pane.report_agent_session",
+    "report-agent",
+    "report-agent-session",
   ]);
   expect(requests.map(requestSessionID)).toEqual(["root-session", "replacement-session"]);
 });
@@ -125,8 +131,8 @@ test("does not classify server activity in another root session as a selection",
   await plugin["chat.message"]({ sessionID: "attached-client-session" });
 
   expect(requests.map(requestMethod)).toEqual([
-    "pane.report_agent",
-    "pane.report_agent",
+    "report-agent",
+    "report-agent",
   ]);
   expect(requests.map(requestSessionID)).toEqual([
     "visible-session",
@@ -145,7 +151,7 @@ test("does not classify server-global root creation as a local selection", async
   });
   await plugin["chat.message"]({ sessionID: "attached-session" });
 
-  expect(requests.map(requestMethod)).toEqual(["pane.report_agent"]);
+  expect(requests.map(requestMethod)).toEqual(["report-agent"]);
   expect(requests.map(requestSessionID)).toEqual(["attached-session"]);
 });
 
@@ -159,7 +165,7 @@ test("reports retry status as working", async () => {
     },
   });
 
-  expect(requests.map(requestMethod)).toEqual(["pane.report_agent"]);
+  expect(requests.map(requestMethod)).toEqual(["report-agent"]);
   expect(requests.map(requestState)).toEqual(["working"]);
   expect(requests.map(requestSessionID)).toEqual(["root-session"]);
 });
@@ -248,8 +254,8 @@ test("only local run and Mini own server lifecycle, never shared servers or TUI 
   expect(requests).toHaveLength(0);
 });
 
-function requestMethod(request: unknown): unknown {
-  return isRecord(request) ? request.method : undefined;
+function requestMethod(request: Report): string {
+  return request.command;
 }
 
 test("dual server entrypoint keeps V1 hooks and never reports from the V2 shared server", async () => {
@@ -257,30 +263,15 @@ test("dual server entrypoint keeps V1 hooks and never reports from the V2 shared
   expect(module.default.server).toBe(module.ApolloAgentStatePlugin);
   expect(await module.default.setup({})).toBeUndefined();
   expect(requests).toHaveLength(0);
-  const hooks = await module.default.server();
+  const hooks = withSettledReports(await module.default.server());
   await hooks["chat.message"]({ sessionID: "v1-root" });
   expect(requests.map(requestState)).toEqual(["working"]);
 });
 
-function requestState(request: unknown): unknown {
-  return requestParam(request, "state");
+function requestState(request: Report): string | undefined {
+  return request.options.state;
 }
 
-function requestSeq(request: unknown): unknown {
-  return requestParam(request, "seq");
-}
-
-function requestSessionID(request: unknown): unknown {
-  return requestParam(request, "agent_session_id");
-}
-
-function requestParam(request: unknown, name: string): unknown {
-  if (!isRecord(request) || !isRecord(request.params)) {
-    return undefined;
-  }
-  return request.params[name];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+function requestSessionID(request: Report): string | undefined {
+  return request.options["agent-session-id"];
 }

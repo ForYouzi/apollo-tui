@@ -1,12 +1,13 @@
 """Hermes plugin installed by Apollo to report resumable session identity."""
 
 # APOLLO_INTEGRATION_ID=hermes
-# APOLLO_INTEGRATION_VERSION=5
+# APOLLO_INTEGRATION_VERSION=6
 
 from __future__ import annotations
 
 import os
 import subprocess
+import threading
 import time
 
 _SOURCE = "apollo:hermes"
@@ -40,11 +41,25 @@ def _send_session(session_id: str, start_source: str) -> None:
         "--session-start-source",
         start_source,
     ]
+    # On its own thread and session: neither Hermes nor its exit waits for apollo.
+    threading.Thread(target=_run, args=(command,), daemon=True).start()
+
+
+def _run(command: list[str]) -> None:
+    options = {}
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
-        kwargs = {"timeout": 1, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-        if os.name == "nt":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        subprocess.run(command, check=False, **kwargs)
+        subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            timeout=5,
+            check=False,
+            **options,
+        )
     except Exception:
         pass
 
