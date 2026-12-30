@@ -447,10 +447,9 @@ impl ClientShellState {
         rows.extend([remote.clone(), rename]);
         if palette.query.is_empty() {
             for row in &mut rows {
-                if let Some(stamp) = &row.stamp {
+                if row.stamp.is_some() {
                     row.recent = self.palette_recents.position(
                         &row.endpoint.storage_key(),
-                        &stamp.boot_id,
                         row.id,
                         row.recent_target(),
                     );

@@ -438,6 +438,8 @@ fn a_prompt_is_typed_as_each_agent_needs_it_and_waits_for_its_turn() {
     };
     // It is in the tab that the next window opens with.
     assert_eq!(prompt("idle 1", &[]), "idle");
+    // After an error it needs a person, and takes the next message.
+    assert_eq!(prompt("error 1", &["--until", "blocked"]), "blocked");
     assert_eq!(prompt("blocked 1", &["--until", "blocked"]), "blocked");
     assert_eq!(
         refused(&world, &["agent", "prompt", &pane, "more"]),
@@ -568,8 +570,51 @@ fn of_two_windows_one_watches_and_one_rings() {
     types(&world, &pane, "blocked");
     wait_until("it says that", || {
         let record = world.terminal(&terminal);
-        record["status"]["state"] == "blocked" && record["status_by"] == "tui.screen"
+        record["status"]["state"] == "blocked" && record["status_by"] == "apollo.screen"
     });
+}
+
+#[test]
+fn only_what_a_person_can_see_counts_as_seen() {
+    let Some(world) = world("seen") else { return };
+    let (first, _) = pane(&world);
+    let split = world.result(&["pane", "split", &first, "--direction", "right"]);
+    let agent = split["pane"]["pane_id"].as_str().unwrap().to_owned();
+    let terminal = split["pane"]["terminal_id"].as_str().unwrap();
+    run(&world, &agent, "claude");
+    let window = Window::open_known(&world);
+    window.types("\x1b[I");
+    world.json(&["pane", "zoom", &first, "--on"]);
+    std::thread::sleep(Duration::from_millis(500));
+
+    // The other pane hides it.
+    types(&world, &agent, "idle 0.3");
+    wait_for_status(&world, &agent, "done");
+    world.json(&["pane", "zoom", &first, "--off"]);
+    wait_for_status(&world, &agent, "idle");
+
+    // Its terminal is not in front of anybody.
+    window.types("\x1b[O");
+    std::thread::sleep(Duration::from_millis(500));
+    types(&world, &agent, "idle 0.3");
+    wait_for_status(&world, &agent, "done");
+    window.types("\x1b[I");
+    wait_for_status(&world, &agent, "idle");
+
+    // Somebody marks it as unread elsewhere. A look that goes on doesn't undo it, a new one does.
+    let turn = world.terminal(terminal)["turn"].as_u64().unwrap();
+    let unread = json!({"apollo.seen": (turn - 1).to_string()});
+    world.call(
+        "terminal.label",
+        json!({"terminal": terminal, "labels": unread}),
+    );
+    wait_for_status(&world, &agent, "done");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(status(&world, &agent), "done");
+    window.types("\x1b[O");
+    std::thread::sleep(Duration::from_millis(500));
+    window.types("\x1b[I");
+    wait_for_status(&world, &agent, "idle");
 }
 
 #[test]
@@ -886,6 +931,52 @@ fn a_person_is_told_once_when_an_agent_asks_and_when_it_is_done() {
     assert_eq!(one_more("is done again"), done);
 }
 
+#[test]
+fn a_person_is_told_about_what_has_no_pane() {
+    let Some(world) = world("behind") else { return };
+    world.configure("onboarding = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n");
+    let (first, _) = pane(&world);
+    works(&world, &["workspace", "rename", "w1", "shop"]);
+    let split = world.result(&["pane", "split", &first, "--direction", "right"]);
+    let agent = split["pane"]["pane_id"].as_str().unwrap();
+    let terminal = split["pane"]["terminal_id"].as_str().unwrap();
+    run(&world, agent, "claude");
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    let mut told_before = 0;
+    let mut one_more = |what: &str, parts: &[&str]| {
+        wait_until(what, || told().len() > told_before);
+        std::thread::sleep(Duration::from_secs(1));
+        let told = told();
+        assert_eq!(told.len(), told_before + 1, "{told:#?}");
+        let line = &told[told_before];
+        assert!(parts.iter().all(|part| line.contains(part)), "{line}");
+        told_before += 1;
+    };
+
+    works(&world, &["agent", "detach", agent]);
+    let types = |line: &str| {
+        let params = json!({"terminal": terminal, "text": line, "force": true});
+        world.call("terminal.send", params);
+    };
+    types("idle 0.5");
+    one_more("it is done", &["claude finished", "shop", "background"]);
+    types("blocked 0.5");
+    one_more("it asks", &["claude needs attention", "shop", "background"]);
+
+    // A program that ends with an error as soon as it was started, and one that works first.
+    let start = |script: &str| {
+        let root = json!({"type": "pane", "command": ["sh", "-c", script]});
+        world.api("layout.apply", json!({"tab_label": "job", "root": root}));
+    };
+    start("echo starting; echo no such port; exit 3");
+    one_more("it failed", &["exit code 3", "starting · no such port"]);
+    start("sleep 2.5; exit 3");
+    start("exit 0");
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(told().len(), told_before, "{:#?}", told());
+}
+
 /// Tells its conversation as the hook of a real one does, right at its start.
 const QUICK_AGENT: &str = r#"#!/bin/sh
 printf '\033]7501;state=idle:app=claude-code\007'
@@ -895,7 +986,6 @@ while read -r word; do :; done
 "#;
 
 #[test]
-#[ignore = "about one in ten starts fails or loses the conversation"]
 fn an_agent_whose_hook_speaks_at_once_starts_and_keeps_its_conversation() {
     let Some(world) = world("quick") else { return };
     program(&world, "claude", QUICK_AGENT);

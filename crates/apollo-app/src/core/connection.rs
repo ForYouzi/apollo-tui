@@ -16,12 +16,14 @@ use super::typed::{Program, Typing};
 /// The protocol generation of core that Apollo speaks.
 pub(crate) const GENERATION: u32 = 1;
 /// What Apollo calls. A core without one of them is too old.
-const METHODS: [&str; 33] = [
+const METHODS: [&str; 35] = [
     "doc.get",
     "doc.list",
     "doc.set",
     "events.emit",
     "events.subscribe",
+    "file.read",
+    "file.stat",
     "machine.exec",
     "machine.list",
     "network.status",
@@ -186,7 +188,8 @@ enum Item {
     Snapshot(Vec<u8>),
     Close(Value),
     /// The line to the machine of the terminal was cut and is back.
-    Reattached,
+    /// With what core sent, which it wants back, and how many bytes of this viewer the program got.
+    Reattached(Vec<u8>, Option<u64>),
 }
 
 type Reply = Result<Value, CoreError>;
@@ -331,7 +334,7 @@ fn check(hello: &Value) -> Result<(), CoreError> {
 }
 
 impl Core {
-    pub(super) fn connect(mut command: Command) -> Result<Arc<Self>, CoreError> {
+    pub(crate) fn connect(mut command: Command) -> Result<Arc<Self>, CoreError> {
         let (line, reader, hello) = dial(&mut command)?;
         let core = Arc::new(Self {
             command: Mutex::new(command),
@@ -467,7 +470,7 @@ impl Core {
             params: open.params,
             typing: open.typing,
         };
-        stream.go_on_typing(Some(answer["confirms_input"] == true));
+        stream.go_on_typing(answer["input_received"].as_u64());
         let viewer = viewer(&answer, &stream);
         let used = stream.clone();
         crate::thread_spawn::spawn_named("apollo-core-stream", move || {
@@ -557,7 +560,10 @@ impl Core {
                 u16::from_le_bytes([*r0, *r1]),
                 flags & 1 != 0,
             ),
-            (REATTACHED, _) => Item::Reattached,
+            (REATTACHED, _) => {
+                let received = payload.get(4..12).and_then(|count| count.try_into().ok());
+                Item::Reattached(payload, received.map(u64::from_le_bytes))
+            }
             (CLOSE, _) => Item::Close(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
             _ => return,
         };
@@ -665,7 +671,7 @@ impl Core {
                     params: open.params.clone(),
                     typing: open.typing.clone(),
                 };
-                stream.go_on_typing(Some(answer["confirms_input"] == true));
+                stream.go_on_typing(answer["input_received"].as_u64());
                 let _ = open.items.send(Item::Reopened(answer));
                 let queue = open.items.clone();
                 std::thread::spawn(move || {
@@ -794,8 +800,8 @@ fn read_frame(reader: &mut impl Read) -> std::io::Result<(u32, u8, Vec<u8>)> {
 fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) {
     let mut snapshot = Vec::new();
     for item in received {
-        // Another kind of frame before the end of a snapshot: it was cut short.
-        if !matches!(item, Item::Snapshot(_)) {
+        // Something of the screen before the end of a snapshot: it was cut short.
+        if !matches!(item, Item::Snapshot(_) | Item::Reattached(..)) {
             snapshot.clear();
         }
         match item {
@@ -819,10 +825,10 @@ fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) 
                 }
             }
             Item::Size(cols, rows, leads) => viewer.size(cols, rows, leads),
-            Item::Reattached => {
+            Item::Reattached(told, received) => {
                 // Core takes nothing until it hears this.
-                let _ = stream.write(REATTACHED, &[]);
-                stream.go_on_typing(None);
+                let _ = stream.write(REATTACHED, &told);
+                stream.go_on_typing(received);
             }
             Item::Close(reason) => {
                 viewer.closed(reason);
@@ -857,7 +863,7 @@ impl Stream {
     }
 
     /// The stream is open: what waited goes in, if the same program still runs.
-    fn go_on_typing(&self, confirms: Option<bool>) {
+    fn go_on_typing(&self, received: Option<u64>) {
         let terminal = lock(&self.params)["terminal"].clone();
         if terminal.is_null() {
             return;
@@ -865,7 +871,7 @@ impl Stream {
         let terminal = json!({"terminal": terminal});
         let now = || Program::of(&self.core.call("terminal.get", terminal.clone()).ok()?);
         self.typing
-            .attached(confirms, now, |bytes| self.types(bytes));
+            .attached(received, now, |bytes| self.types(bytes));
         // Heard only when somebody needs it, so that nobody waits for it now.
         if let Ok(asked) = self.core.ask("terminal.get", terminal) {
             let core = Arc::downgrade(&self.core);
@@ -1011,6 +1017,42 @@ mod tests {
         };
         lock(&core.shared).streams.insert(channel, open);
         stream
+    }
+
+    /// The line to another machine is cut and back while a picture comes.
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_goes_on_after_a_cut_but_not_after_other_output() {
+        struct Pictures(mpsc::Sender<Vec<u8>>);
+        impl Viewer for Pictures {
+            fn data(&mut self, _bytes: &[u8]) -> Vec<bytes::Bytes> {
+                Vec::new()
+            }
+            fn snapshot(&mut self, snapshot: &[u8]) {
+                self.0.send(snapshot.to_vec()).unwrap();
+            }
+        }
+        let core = greeting_core();
+        let stream = stream_on(&core, 5);
+        let whole = [&4_u32.to_le_bytes()[..], b"seen"].concat();
+        for (between, seen) in [
+            (Item::Reattached(vec![0; 12], Some(0)), true),
+            (Item::Data(b"new".to_vec()), false),
+        ] {
+            let (items, received) = mpsc::channel();
+            let (first, rest) = whole.split_at(6);
+            for item in [
+                Item::Snapshot(first.to_vec()),
+                between,
+                Item::Snapshot(rest.to_vec()),
+                Item::Close(Value::Null),
+            ] {
+                items.send(item).unwrap();
+            }
+            let (tell, pictures) = mpsc::channel();
+            view(received, Box::new(Pictures(tell)), &stream);
+            assert_eq!(pictures.try_iter().collect::<Vec<_>>().contains(&b"seen".to_vec()), seen);
+        }
     }
 
     #[cfg(unix)]

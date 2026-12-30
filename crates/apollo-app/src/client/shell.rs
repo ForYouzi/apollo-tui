@@ -21,6 +21,7 @@ mod composition;
 mod config;
 mod context_menu;
 mod copy_link;
+mod late_close;
 mod copy_mode;
 mod endpoint_agent_state;
 mod endpoint_agents;

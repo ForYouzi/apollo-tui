@@ -290,3 +290,40 @@ fn ordinary_pane_close_stays_immediate_with_another_pane() {
         assert!(state.overlay.is_none());
     }
 }
+
+#[test]
+fn a_close_key_does_nothing_right_after_the_pane_in_front_ended_by_itself() {
+    // Two panes, and the one in front ends: by itself, or because the person closed it.
+    for own in [false, true] {
+        let mut state = close_state(false, 2);
+        let next = {
+            let mut next = (**state.snapshot.as_ref().unwrap()).clone();
+            let mut other = next.panes[0].clone();
+            other.pane_id = "pane_2".into();
+            next.panes = vec![other];
+            next.focused_pane_id = Some("pane_2".into());
+            next.revision += 1;
+            next
+        };
+        if own {
+            assert_pane_close(&request_close(&mut state, false));
+        }
+        state.set_snapshot(Box::new(next.clone()));
+        let closes = |state: &mut ClientShellState| {
+            let mut outcome = ClientShellInput::default();
+            state.record_binding(
+                crate::input::KeybindMatch::Action(crate::input::KeybindAction::ClosePane),
+                &mut outcome,
+            );
+            outcome.actions.iter().any(|action| {
+                matches!(action, ClientShellAction::Endpoint { request, .. }
+                    if matches!(&request.method, Method::PaneClose(target) if target.pane_id == "pane_2"))
+            })
+        };
+        assert_eq!(closes(&mut state), own);
+        if !own {
+            std::thread::sleep(std::time::Duration::from_millis(1_050));
+            assert!(closes(&mut state));
+        }
+    }
+}

@@ -8,7 +8,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use super::actions::PaneStateUpdate;
-use super::{App, AppState};
+use super::{background_agents, App, AppState};
 use crate::core::Core;
 use crate::detect::{parse_agent_label, Agent as Kind, AgentState};
 use crate::detect::processes::{Processes, Sight};
@@ -55,6 +55,12 @@ impl Agents {
         let (agent, _) = self.documents.get(terminal)?;
         let kind = agent.kind.as_deref().and_then(parse_agent_label)?;
         Some((kind, agent.owner.unwrap_or(Owner { pid: 0, started_ms: 0, group: None })))
+    }
+
+    /// Whether the agent said which conversation it has open.
+    pub(super) fn has_conversation(&self, terminal: &str) -> bool {
+        let known = self.documents.get(terminal);
+        known.is_some_and(|(agent, _)| agent.session.is_some())
     }
 
     fn is_working(&self, terminal: &str) -> bool {
@@ -214,6 +220,9 @@ impl App {
             self.tell_seen(&id);
         }
         self.follow_program(&id, kind);
+        if kind == "finished" {
+            self.note_failed_start(terminal, data);
+        }
     }
 
     /// Core, and the process that is in front in a terminal.
@@ -227,6 +236,12 @@ impl App {
         if let Some(agents) = self.agents() {
             agents.records.put(record);
         }
+    }
+
+    /// Whether the agent said that something failed.
+    pub(super) fn has_failed(&self, id: &TerminalId) -> bool {
+        let record = self.on_core.as_ref().and_then(|on| on.agents.record(id.as_str()));
+        record.is_some_and(|record| record.status.as_ref().is_some_and(|status| status.failed))
     }
 
     fn read_record(&mut self, terminal: &str) -> bool {
@@ -370,6 +385,7 @@ impl App {
             ))
         };
         let quiet_before = quiet(&self.state);
+        let mut steps = vec![background_agents::look(&self.state, id)];
         {
             let (Some(on), Some(terminal)) = (&self.on_core, self.state.terminals.get(id)) else {
                 return;
@@ -397,9 +413,12 @@ impl App {
                     }
                     update
                 }));
+                steps.push(background_agents::look(&self.state, id));
             }
             updates.extend(self.state.follow_agent(pane_id, &facts));
         }
+        steps.push(background_agents::look(&self.state, id));
+        self.note_background_agent(id, &steps);
         self.follow_seen(id, false);
         let finished = |update: &PaneStateUpdate| update.state == AgentState::Idle && !update.seen;
         if updates.iter().any(finished) && self.is_looked_at(id) {

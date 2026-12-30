@@ -233,19 +233,12 @@ impl World {
         command.cwd(self.path("here/h"));
         let child = pair.slave.spawn_command(command).unwrap();
         let mut reader = pair.master.try_clone_reader().unwrap();
-        let screen = Arc::new(Mutex::new(String::new()));
+        let screen = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&screen);
         std::thread::spawn(move || {
-            let (mut bytes, mut read) = ([0; 4096], Vec::new());
+            let mut bytes = [0; 4096];
             while let Ok(count @ 1..) = reader.read(&mut bytes) {
-                read.extend_from_slice(&bytes[..count]);
-                // The rest of a character comes with the next bytes.
-                let whole = read.utf8_chunks().map(|chunk| chunk.valid().len()).next();
-                let rest = read.split_off(whole.unwrap_or(0));
-                seen.lock()
-                    .unwrap()
-                    .push_str(&String::from_utf8(read).unwrap());
-                read = rest;
+                seen.lock().unwrap().extend_from_slice(&bytes[..count]);
             }
         });
         Window {
@@ -288,7 +281,7 @@ struct Window {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     keys: Box<dyn Write + Send>,
     _master: Box<dyn portable_pty::MasterPty + Send>,
-    screen: Arc<Mutex<String>>,
+    screen: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Window {
@@ -296,21 +289,14 @@ impl Window {
         let end = Instant::now() + PATIENCE;
         loop {
             // A copy: the thread that reads must go on, also when this fails.
-            let screen = self.screen.lock().unwrap().clone();
+            let drawn = self.screen.lock().unwrap().clone();
+            let screen = terminal_screen::text(&drawn, 200, 30);
             if screen.contains(text) {
                 return;
             }
             assert!(Instant::now() < end, "never came: {text:?} in {screen:?}");
             std::thread::sleep(Duration::from_millis(50));
         }
-    }
-
-    /// The space after the prompt isn't drawn where the screen was empty.
-    fn see_prompt(&self) {
-        wait("the prompt", || {
-            let screen = self.screen.lock().unwrap();
-            (screen.contains("$ ") || screen.contains("$\x1b")).then_some(())
-        });
     }
 
     fn press(&mut self, keys: &str) {
@@ -320,7 +306,7 @@ impl Window {
     /// The screen as a person sees it.
     fn shown(&self) -> String {
         let screen = self.screen.lock().unwrap().clone();
-        terminal_screen::text(screen.as_bytes(), 200, 30)
+        terminal_screen::text(&screen, 200, 30)
     }
 
     /// Waits until the screen has `text`, for at most `patience`.
@@ -627,11 +613,32 @@ fn a_window_can_use_the_keys_of_the_other_machine() {
         std::fs::write(config, "onboarding = false\n[keys]\nprefix = \"ctrl+g\"\n").unwrap();
     }
     let mut window = world.window(&["--remote", "box", "--remote-keybindings", "server"]);
-    window.see_prompt();
+    window.see("$");
     window.press("\x07c");
     wait("the new tab", || {
         (world.panes("there").len() == 2).then_some(())
     });
+}
+
+#[test]
+fn a_window_and_a_command_use_the_session_of_a_machine_whatever_its_login_says() {
+    let Some(world) = World::new("sess") else {
+        return;
+    };
+    // The login there names the session of the test; the machine is saved with the default one.
+    world.says(&["machine", "add", "box", "--label", "office"]);
+    world.says(&[
+        "--machine",
+        "office",
+        "workspace",
+        "create",
+        "--label",
+        "bycommand",
+    ]);
+    let mut window = world.window(&[]);
+    window.see("$");
+    window.press("\x11b");
+    window.see("bycommand");
 }
 
 #[test]
@@ -649,7 +656,7 @@ fn a_saved_machine_comes_back_after_a_lost_connection() {
         "faraway",
     ]);
     let mut window = world.window(&[]);
-    window.see_prompt();
+    window.see("$");
     window.press("\x11b");
     window.see("faraway");
 
@@ -702,7 +709,7 @@ fn a_picture_dropped_on_a_window_reaches_the_program_there_whole() {
     std::fs::write(&dropped, &picture).unwrap();
 
     let mut window = world.window(&["--remote", "box"]);
-    window.see_prompt();
+    window.see("$");
     window.press("cp ");
     window.press(&format!("\x1b[200~{}\x1b[201~", dropped.display()));
     window.see("clipboard.png");
@@ -768,7 +775,7 @@ fn programs_there_use_the_ssh_agent_from_here_also_after_a_reconnect() {
     symlink(&socket, &agent_link).unwrap();
 
     let mut window = world.window(&["--remote", "box"]);
-    window.see_prompt();
+    window.see("$");
     // The same program looks again and again.
     window.press("while :; do ssh-add -l >k 2>&1; mv k keys; sleep 0.1; done\r");
     let listed = world.path("there/h/keys");

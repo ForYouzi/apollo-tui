@@ -1,7 +1,5 @@
 //! The agents that this computer can start: the shell of a new pane says what it finds.
 
-use std::io::Read;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -11,6 +9,7 @@ use super::App;
 use crate::api::schema::{AgentLaunchParams, ResponseResult};
 use crate::detect::{agent_label, interactive_agent_executable, parse_agent_label, Agent};
 use crate::events::AppEvent;
+use crate::place::{place, Run};
 use crate::protocol::endpoint::InstalledAgents;
 
 /// An interactive shell reads all settings of the person first.
@@ -53,52 +52,32 @@ fn answer(said: &str) -> Option<Vec<&str>> {
     })
 }
 
-/// Runs a command without the terminal of this window, and gives what it prints.
-fn said_by(mut command: Command) -> Option<String> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let (mut child, mut session) = crate::platform::spawn_separate_session(&mut command).ok()?;
-    let mut output = child.stdout.take()?;
-    let (done, printed) = std::sync::mpsc::channel();
-    let read = crate::thread_spawn::spawn_named("apollo-installed-agents", move || {
-        let mut bytes = Vec::new();
-        let _ = output.read_to_end(&mut bytes);
-        let _ = done.send(String::from_utf8_lossy(&bytes).into_owned());
-    });
-    let said = read
-        .ok()
-        .and_then(|_| printed.recv_timeout(SHELL_TIME).ok());
-    session.kill(&mut child);
-    let _ = child.wait();
-    said
-}
-
 /// The agents that a shell with these words finds.
 fn installed(shell: &[String]) -> Option<Vec<String>> {
+    let windows = place().facts().is_windows();
     let commands: Vec<&str> = Agent::ALL
         .iter()
         .map(|agent| interactive_agent_executable(*agent))
         .collect();
-    let line = question(&commands, cfg!(windows));
-    let ask = |program: &str, options: &[String], run: &str| {
-        let mut command = Command::new(program);
-        command.args(options).args([run, &line]);
-        said_by(command)
+    let line = question(&commands, windows);
+    let ask = |words: &[&str]| {
+        let run = Run {
+            argv: words,
+            limit: SHELL_TIME,
+            ..Run::default()
+        };
+        let said = String::from_utf8_lossy(&place().run(&run).ok()?.stdout).into_owned();
+        answer(&said).map(|found| found.into_iter().map(str::to_owned).collect::<Vec<_>>())
     };
-    let (program, options) = shell.split_first()?;
-    let run = if cfg!(windows) { "-Command" } else { "-ic" };
-    let said = ask(program, options, run)
-        .filter(|said| answer(said).is_some())
+    let mut words: Vec<&str> = shell.iter().map(String::as_str).collect();
+    words.extend([if windows { "-Command" } else { "-ic" }, &line]);
+    let found = ask(&words)
         // A shell of another kind can't read the question.
-        .or_else(|| {
-            (!cfg!(windows))
-                .then(|| ask("/bin/sh", &[], "-c"))
-                .flatten()
-        })?;
-    let found = answer(&said)?;
-    let is_there = |agent: &Agent| found.contains(&interactive_agent_executable(*agent));
+        .or_else(|| (!windows).then(|| ask(&["/bin/sh", "-c", &line])).flatten())?;
+    let is_there = |agent: &Agent| {
+        let command = interactive_agent_executable(*agent);
+        found.iter().any(|found| found == command)
+    };
     let agents = Agent::ALL.into_iter().filter(is_there);
     Some(agents.map(|agent| agent_label(agent).to_owned()).collect())
 }
@@ -199,17 +178,12 @@ mod tests {
 
     #[test]
     fn the_shell_answers_between_its_own_words() {
-        let line = question(&["sh", "no-such-program-here"], false);
-        let said = said_by({
-            let mut command = Command::new("/bin/sh");
-            command.args(["-c", &format!("echo welcome; {line}")]);
-            command
-        });
-        if cfg!(unix) {
-            assert_eq!(answer(&said.unwrap()), Some(vec!["sh"]));
-        }
+        let line = question(&["claude", "agent"], false);
+        assert!(line.starts_with("command -v claude >/dev/null 2>&1 && echo apollo-has:claude; "));
+        let said = "welcome\napollo-has:agent\n\napollo-check-complete\n";
+        assert_eq!(answer(said), Some(vec!["agent"]));
         assert_eq!(
-            answer("welcome\napollo-has:sh\n"),
+            answer("welcome\napollo-has:agent\n"),
             None,
             "it did not get to the end"
         );

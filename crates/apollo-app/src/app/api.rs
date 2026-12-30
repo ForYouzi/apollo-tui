@@ -181,6 +181,11 @@ impl App {
             AppEvent::WorktreeRemoveFinished(result) => {
                 self.handle_api_worktree_remove_finished(*result)
             }
+            AppEvent::WorktreeAsked(request) => {
+                let (request, respond_to) = *request;
+                self.wait_for_worktree_turn(request, respond_to);
+                Vec::new()
+            }
             AppEvent::WorktreeTurn(turn) => {
                 self.handle_worktree_turn(*turn);
                 Vec::new()

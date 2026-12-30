@@ -146,7 +146,6 @@ impl ClientShellState {
         }
         if let Err(e) = self.palette_recents.record(
             endpoint.storage_key(),
-            &stamp.boot_id,
             id,
             target,
             self.config.preferences_path.as_deref(),

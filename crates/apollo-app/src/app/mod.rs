@@ -25,6 +25,7 @@ mod command_places;
 pub(crate) mod children;
 mod custom_commands;
 mod dismissed;
+mod background_agents;
 mod followed_agents;
 mod followed_metadata;
 mod followed_panes;
@@ -59,7 +60,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const MIN_RENDER_INTERVAL: Duration = Duration::from_millis(16);
-const GIT_REMOTE_STATUS_REFRESH_INTERVAL: Duration = Duration::from_millis(1500);
 const GIT_REPO_DISCOVERY_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const AUTO_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const PENDING_AGENT_RESUME_THEME_WAIT: Duration = Duration::from_millis(750);
@@ -711,7 +711,7 @@ impl App {
             followed: followed_panes::Followed::default(),
             event_tx,
             event_rx,
-            last_git_remote_status_refresh: Instant::now() - GIT_REMOTE_STATUS_REFRESH_INTERVAL,
+            last_git_remote_status_refresh: Instant::now() - crate::workspace::git_refresh_every(),
             last_git_repo_discovery_refresh: Instant::now(),
             git_refresh_in_flight: false,
             installed_agents: None,

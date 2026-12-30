@@ -1043,6 +1043,31 @@ fn helper_with_hooks(world: &World) -> i32 {
 }
 
 #[test]
+fn a_helper_that_died_twice_is_replaced() {
+    let Some(world) = World::new("twice") else {
+        return;
+    };
+    link(&world, "example.twice", HOOKS);
+    let _window = Window::open_known(&world);
+    let mut helpers = vec![helper_with_hooks(&world)];
+    for _ in 0..2 {
+        // Core starts the first one again. The next one ends too early for that.
+        // SAFETY: the helper of this test's own core.
+        unsafe { libc::kill(helpers[helpers.len() - 1], libc::SIGKILL) };
+        wait_until("the dead one is gone", || {
+            let terminals = world.call("terminal.list", json!({}));
+            let terminals = terminals["terminals"].as_array().unwrap();
+            let mut pids = terminals.iter().map(|one| one["pid"].as_i64());
+            pids.all(|pid| pid != Some(helpers[helpers.len() - 1].into()))
+        });
+        helpers.push(helper_with_hooks(&world));
+    }
+    helpers.sort_unstable();
+    helpers.dedup();
+    assert_eq!(helpers.len(), 3);
+}
+
+#[test]
 fn hooks_hear_what_an_agent_did_while_there_was_no_helper() {
     let Some(world) = World::new("gap") else {
         return;

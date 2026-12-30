@@ -423,6 +423,14 @@ impl AppState {
             .is_some_and(|tab_idx| tab_idx == self.workspaces[ws_idx].active_tab)
     }
 
+    /// Whether a pane is on the screen: in the tab in front, and not hidden by a zoomed one.
+    pub(crate) fn pane_is_drawn(&self, ws_idx: usize, pane_id: PaneId) -> bool {
+        self.pane_is_in_active_tab(ws_idx, pane_id)
+            && self.workspaces[ws_idx]
+                .active_tab()
+                .is_some_and(|tab| !tab.zoomed || tab.layout.focused() == pane_id)
+    }
+
     pub fn switch_workspace(&mut self, idx: usize) {
         if idx < self.workspaces.len() {
             let previous_focus = self.current_pane_focus_target();
@@ -486,8 +494,9 @@ impl AppState {
         };
 
         let mut changed = false;
-        for pane in tab.panes.values_mut() {
-            if !pane.seen {
+        let shown = tab.zoomed.then(|| tab.layout.focused());
+        for (pane_id, pane) in &mut tab.panes {
+            if !pane.seen && shown.is_none_or(|shown| shown == *pane_id) {
                 pane.seen = true;
                 changed = true;
             }
@@ -1581,7 +1590,7 @@ impl AppState {
             AppEvent::TerminalBell { .. } => Vec::new(),
             AppEvent::ClipboardWrite { .. } | AppEvent::Core(_) => Vec::new(),
             AppEvent::TerminalCwdReported { pane_id, cwd } => {
-                if !cwd.is_absolute() || !cwd.is_dir() {
+                if !crate::place::place().may_be_folder(&cwd) {
                     return Vec::new();
                 }
                 let Some(terminal_id) = self
@@ -1633,7 +1642,7 @@ impl AppState {
                 }
                 Vec::new()
             }
-            AppEvent::WorktreeTurn(_) => Vec::new(),
+            AppEvent::WorktreeAsked(_) | AppEvent::WorktreeTurn(_) => Vec::new(),
             AppEvent::WorktreeAddFinished(_) => Vec::new(),
             AppEvent::WorktreeRemoveFinished(_) => Vec::new(),
             AppEvent::WorktreeReadFinished(_) => Vec::new(),
@@ -1997,6 +2006,7 @@ impl AppState {
         let is_active_tab = self.pane_is_in_active_tab(ws_idx, pane_id);
         let suppress_active_tab_notifications =
             active_tab_suppresses_notifications(is_active_tab, self.outer_terminal_focus);
+        let drawn = self.pane_is_drawn(ws_idx, pane_id);
         let pane = self.workspaces[ws_idx]
             .tabs
             .iter_mut()
@@ -2005,7 +2015,7 @@ impl AppState {
         if change.state != AgentState::Idle {
             pane.seen = true;
         } else if !suppress_completion && is_completion_transition(change) {
-            pane.seen = suppress_active_tab_notifications;
+            pane.seen = suppress_active_tab_notifications && drawn;
         }
         let seen = pane.seen;
 

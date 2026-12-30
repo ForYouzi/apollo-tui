@@ -62,6 +62,7 @@ pub(crate) struct OnCore {
     pub(super) seen: Seen,
     pub(super) hooks: PluginHooks,
     pub(super) store: Arc<dyn Store>,
+    pub(super) background: super::background_agents::Background,
     /// What happens now is told by every process itself.
     only_here: bool,
     /// When the helper brings the layout and the terminals together again.
@@ -304,6 +305,7 @@ impl App {
             watch: AgentWatch::new(&me),
             seen: Seen::default(),
             hooks: PluginHooks::new(&me),
+            background: Default::default(),
             store,
             only_here: false,
             repair_at: Instant::now() + REPAIR_EVERY,

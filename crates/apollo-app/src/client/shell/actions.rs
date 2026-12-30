@@ -115,6 +115,15 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if matches!(
+                    action,
+                    crate::input::KeybindAction::ClosePane
+                        | crate::input::KeybindAction::CloseTab
+                        | crate::input::KeybindAction::CloseWorkspace
+                ) && self.close_is_late()
+                {
+                    return;
+                }
                 if action == crate::input::KeybindAction::CloseWorkspace {
                     if let Some(workspace_id) = self.workspace_action_id() {
                         self.request_workspace_close(workspace_id, None, outcome);
@@ -394,6 +403,7 @@ impl ClientShellState {
         kind: PendingEndpointKind,
         outcome: &mut ClientShellInput,
     ) -> bool {
+        self.note_own_close(&method);
         let changes_focus = match &method {
             crate::api::schema::Method::WorkspaceFocus(_)
             | crate::api::schema::Method::TabFocus(_)
