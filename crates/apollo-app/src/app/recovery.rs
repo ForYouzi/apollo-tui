@@ -14,7 +14,7 @@ use crate::core::{Core, CoreError};
 use crate::detect::processes::Processes;
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
-use crate::place::place;
+use crate::place::{place, Kind};
 use crate::shared::conversation::{self, Candidate, Held};
 use crate::terminal::TerminalId;
 
@@ -428,7 +428,7 @@ fn bring_back(core: &Arc<Core>, start: &Start) -> Outcome {
             return Outcome::Waits(NO_FOLDER.to_owned());
         }
         if record["waiting"] == true {
-            let outcome = recover_parked(core, start);
+            let outcome = recover_parked(core, start, &record["labels"]);
             if matches!(outcome, Outcome::Runs) {
                 end_import(core, &start.terminal, &record["labels"]);
             }
@@ -458,8 +458,15 @@ fn end_import(core: &Core, terminal: &str, labels: &Value) {
     }
 }
 
-fn recover_parked(core: &Arc<Core>, start: &Start) -> Outcome {
-    let mut params = json!({"terminal": start.terminal, "cwd": start.cwd, "env": start.env});
+fn recover_parked(core: &Arc<Core>, start: &Start, labels: &Value) -> Outcome {
+    let mut params = json!({"terminal": start.terminal, "env": start.env});
+    // Core knows better where the program was: an agent can have begun in another folder than its
+    // shell. But it knows nothing of an import, and would take another folder for one that is gone.
+    let is_import = !labels[crate::import::RUN_LABEL].is_null();
+    let found = place().stat(std::path::Path::new(&start.cwd));
+    if is_import || !matches!(found, Err(_) | Ok(Some(Kind::Folder))) {
+        params["cwd"] = json!(start.cwd);
+    }
     let goes_on = if start.resumes {
         agree_patiently(core, &start.terminal)
     } else {

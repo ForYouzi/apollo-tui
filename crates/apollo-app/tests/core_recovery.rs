@@ -249,6 +249,45 @@ fn a_new_conversation_comes_back_from_its_first_message_on() {
     assert_eq!(again, [format!(" in {two}"), resumed]);
 }
 
+/// The shell stays in its folder and starts the agent in another one. Then Apollo is stopped, and
+/// core goes on for somebody else: the next window starts the pane.
+#[test]
+fn an_agent_comes_back_in_its_own_folder_after_a_stop() {
+    let Some(world) = Desk::new("sub") else {
+        return;
+    };
+    world.agent("echo \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile :; do sleep 1; done\n");
+    let pane = world.workspace("one");
+    let _other = world.start_other();
+    world.types(&pane, &format!("(cd {} && claude)", world.folder("two")));
+    world.until("the agent is known", || {
+        world.run(&["agent", "get", &pane]).status.success()
+    });
+    let report = ["pane", "report-agent-session", &pane, "--agent", "claude"];
+    let session = ["--source", "apollo:claude", "--agent-session-id", "mine"];
+    let output = world.run(&[&report[..], &session].concat());
+    assert!(output.status.success(), "{output:?}");
+    world.until("its options are noted", || {
+        world.way_back(&pane).is_object()
+    });
+    // Core has its command soon after that.
+    std::thread::sleep(Duration::from_secs(5));
+    let folder = physical(&world.folder("two"));
+    let known = world.pane(&pane)["cwd"].clone();
+    let known = known.as_str().map(physical);
+    assert_ne!(known.as_deref(), Some(&*folder), "that of its shell");
+
+    assert!(world.run(&["server", "stop"]).status.success());
+    let terminal = world.terminal(&pane);
+    assert_eq!(world.record(&terminal)["waiting"], true, "core runs on");
+    let _window = world.window();
+    world.until("the agent runs again", || world.starts().len() > 1);
+    assert_eq!(
+        world.starts()[1],
+        format!("--resume mine in {}", folder.display())
+    );
+}
+
 #[test]
 fn an_agent_that_was_closed_while_nobody_looked_stays_away() {
     let Some(world) = Desk::new("away") else {
@@ -401,7 +440,9 @@ fn the_agent_runs_in(shell: &str) {
     let is_front = |terminal: &str| {
         let argv = world.record(terminal)["foreground"]["argv"].take();
         let program = argv[0].as_str().and_then(|path| path.rsplit('/').next());
-        let is_for_agent = argv.as_array().is_some_and(|argv| argv.contains(&json!("-c")));
+        let is_for_agent = argv
+            .as_array()
+            .is_some_and(|argv| argv.contains(&json!("-c")));
         !is_for_agent && program == shell.rsplit('/').next()
     };
     let plain = world.terminal(&plain);
