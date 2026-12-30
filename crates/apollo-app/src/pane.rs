@@ -2063,11 +2063,9 @@ impl PaneRuntimeIo {
                     terminal_responses,
                 );
             }
-            // Core tells the program about its size and answers for it. Only a window has a say.
+            // Core tells the program about its size and answers for it.
             PaneRuntimeIo::Core(terminal) => {
-                if crate::engine::role() != Some(crate::engine::Role::Command) {
-                    terminal.resize(cols, rows, (cell_width_px, cell_height_px));
-                }
+                terminal.resize(cols, rows, (cell_width_px, cell_height_px));
             }
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { resize_tx, .. } => {
@@ -2242,11 +2240,16 @@ fn is_temporary(agent_detection: AgentDetection) -> bool {
 type OnRead = Box<dyn FnMut(&[u8]) -> PtyReadResult + Send>;
 
 /// Shows what core sends about a pane's terminal.
+#[derive(Clone)]
 struct PaneViewer {
     pane_id: PaneId,
     id: crate::terminal::TerminalId,
     temporary: bool,
-    on_read: OnRead,
+    /// A hash of everything that came, in a process that answers one command. So the next one
+    /// gives the same content the same revision.
+    seen: Option<u64>,
+    reported_cwd: Arc<Mutex<Option<std::path::PathBuf>>>,
+    on_read: Arc<Mutex<OnRead>>,
     terminal: Arc<PaneTerminal>,
     content_seq: Arc<AtomicU64>,
     content_write_lock: Arc<Mutex<()>>,
@@ -2255,11 +2258,38 @@ struct PaneViewer {
     events: mpsc::Sender<AppEvent>,
 }
 
+impl PaneViewer {
+    fn note_content(&mut self, bytes: &[u8]) {
+        /// FNV-1a.
+        const START: u64 = 0xcbf2_9ce4_8422_2325;
+        const PRIME: u64 = 0x0100_0000_01b3;
+        /// Every JSON reader takes these numbers. An odd one stands for a change that goes on.
+        const REVISION: u64 = (1 << 53) - 2;
+        let Some(seen) = &mut self.seen else {
+            return;
+        };
+        let start = if *seen == 0 { START } else { *seen };
+        *seen = bytes.iter().fold(start, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(PRIME)
+        });
+        self.content_seq.store(*seen & REVISION, Ordering::Release);
+    }
+
+    fn read(&self, bytes: &[u8]) -> PtyReadResult {
+        let mut on_read = self
+            .on_read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        on_read(bytes)
+    }
+}
+
 impl crate::core::Viewer for PaneViewer {
     fn data(&mut self, bytes: &[u8]) -> Vec<Bytes> {
         /// A size report of mode 2048, which core sends itself.
         const SIZE_REPORT: &[u8] = b"\x1b[48;";
-        let mut answers = (self.on_read)(bytes).terminal_responses;
+        let mut answers = self.read(bytes).terminal_responses;
+        self.note_content(bytes);
         answers.retain(|answer| !answer.starts_with(SIZE_REPORT));
         answers
     }
@@ -2294,11 +2324,18 @@ impl crate::core::Viewer for PaneViewer {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.content_seq.fetch_add(1, Ordering::AcqRel);
-            if let Err(error) = self.terminal.ghostty.load_snapshot(snapshot, &title) {
-                error!(pane = self.pane_id.raw(), %error, "could not show a snapshot");
+            match self.terminal.ghostty.load_snapshot(snapshot, &title) {
+                Ok(Some(cwd)) => {
+                    publish_reported_cwd(self.pane_id, cwd, &self.reported_cwd, &self.events);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    error!(pane = self.pane_id.raw(), %error, "could not show a snapshot");
+                }
             }
             self.content_seq.fetch_add(1, Ordering::Release);
         }
+        self.note_content(snapshot);
         self.render_dirty.request_terminal_title(self.pane_id);
         self.render_dirty.request_pty(self.pane_id);
         self.render_notify.notify_one();
@@ -2307,7 +2344,7 @@ impl crate::core::Viewer for PaneViewer {
     fn reopened(&mut self, _answer: &serde_json::Value) {
         // The paint that follows has the history too.
         const RESET: &[u8] = b"\x1bc\x1b[3J";
-        let _ = (self.on_read)(RESET);
+        let _ = self.read(RESET);
     }
 
     fn closed(&mut self, reason: serde_json::Value) {
@@ -3478,6 +3515,11 @@ impl PaneRuntime {
             }
         };
 
+        if let Some(title) = record["title"].as_str().filter(|title| !title.is_empty()) {
+            terminal.ghostty.show_title(title);
+            render_dirty.request_terminal_title(pane_id);
+        }
+
         // --- Child watcher task ---
         let child_pid = Arc::new(AtomicU32::new(0));
         let reported_cwd = Arc::new(Mutex::new(None));
@@ -3547,6 +3589,7 @@ impl PaneRuntime {
         let size_render_notify = render_notify.clone();
         let size_render_dirty = render_dirty.clone();
         let exit_events = events.clone();
+        let told_cwd = reported_cwd.clone();
         let io = {
             let terminal = terminal.clone();
             let response_writer = response_tx.clone();
@@ -3613,11 +3656,14 @@ impl PaneRuntime {
                 (Some((core, view)), _) => {
                     let id = record["address"].as_str().unwrap_or_default();
                     let temporary = is_temporary(agent_detection);
+                    let shows = crate::engine::role() != Some(crate::engine::Role::Command);
                     let viewer = PaneViewer {
                         pane_id,
                         id: crate::terminal::TerminalId::of_core(id),
                         temporary,
-                        on_read,
+                        seen: (!shows).then_some(0),
+                        reported_cwd: told_cwd,
+                        on_read: Arc::new(Mutex::new(on_read)),
                         terminal: pane_terminal,
                         content_seq: size_content_seq,
                         content_write_lock: size_content_write_lock,
@@ -3625,14 +3671,23 @@ impl PaneRuntime {
                         render_dirty: size_render_dirty,
                         events: exit_events,
                     };
-                    PaneRuntimeIo::Core(crate::core::CoreTerminal::attach(
+                    let part = if shows {
+                        crate::core::Part::Use
+                    } else {
+                        crate::core::Part::Observe
+                    };
+                    let shown = crate::core::CoreTerminal::new(
                         core,
                         id,
-                        &view,
-                        crate::engine::role() == Some(crate::engine::Role::Command),
+                        view,
+                        part,
                         temporary,
-                        Box::new(viewer),
-                    )?)
+                        Box::new(move || Box::new(viewer.clone())),
+                    );
+                    if shows {
+                        shown.attach()?;
+                    }
+                    PaneRuntimeIo::Core(shown)
                 }
                 (None, Some(master)) => {
                     PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
@@ -4336,6 +4391,13 @@ impl PaneRuntime {
     }
 
     pub fn clear_screen(&self) -> Result<(), String> {
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            // Every window gets a new picture, this one too.
+            return terminal
+                .clear()
+                .map(drop)
+                .map_err(|error| error.to_string());
+        }
         let guard = match self.content_write_lock.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -4795,6 +4857,21 @@ impl PaneRuntime {
             PaneRuntimeIo::Core(terminal) => Some(terminal.id()),
             _ => None,
         }
+    }
+
+    /// Follows the terminal, if core runs it, and waits for its first picture.
+    pub(crate) fn follow(&self, patience: std::time::Duration) -> std::io::Result<()> {
+        let PaneRuntimeIo::Core(terminal) = &self.io else {
+            return Ok(());
+        };
+        terminal.attach()?;
+        if terminal.wait_for_picture(patience) {
+            return Ok(());
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "apollo-core did not send the screen",
+        ))
     }
 
     pub fn child_pid(&self) -> Option<u32> {

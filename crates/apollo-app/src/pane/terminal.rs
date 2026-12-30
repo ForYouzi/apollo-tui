@@ -236,6 +236,16 @@ pub(crate) struct GhosttyPaneCore {
     windows_powershell_prompt_cwd_reporting: bool,
 }
 
+impl GhosttyPaneCore {
+    fn show_title(&mut self, title: &str) {
+        let title: String = title.chars().filter(|c| !c.is_control()).collect();
+        if !title.is_empty() {
+            self.agent_osc_state
+                .observe(format!("\x1b]2;{title}\x07").as_bytes());
+        }
+    }
+}
+
 pub(crate) type ProgramStatusReport = (Instant, Option<ProgramStatus>);
 
 #[derive(Default)]
@@ -1634,8 +1644,20 @@ impl GhosttyPaneTerminal {
         })
     }
 
+    /// Takes over the title that core knows.
+    pub(super) fn show_title(&self, title: &str) {
+        if let Ok(mut core) = self.core.lock() {
+            core.show_title(title);
+        }
+    }
+
     /// Shows a snapshot of core in place of everything before, with the settings of this pane.
-    pub(super) fn load_snapshot(&self, snapshot: &[u8], title: &str) -> std::io::Result<()> {
+    /// Gives the folder that the program told.
+    pub(super) fn load_snapshot(
+        &self,
+        snapshot: &[u8],
+        title: &str,
+    ) -> std::io::Result<Option<std::path::PathBuf>> {
         let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
         let mut core = self
             .core
@@ -1677,11 +1699,7 @@ impl GhosttyPaneTerminal {
         core.kitty_keyboard = KittyKeyboardTracker::default();
         core.cursor_settle_state = CursorPositionSettleState::default();
         core.agent_osc_state = AgentOscStateTracker::default();
-        let title: String = title.chars().filter(|c| !c.is_control()).collect();
-        if !title.is_empty() {
-            core.agent_osc_state
-                .observe(format!("\x1b]2;{title}\x07").as_bytes());
-        }
+        core.show_title(title);
 
         let mut render_state = crate::ghostty::RenderState::new().map_err(failed)?;
         render_state.update(&terminal).map_err(failed)?;
@@ -1699,11 +1717,12 @@ impl GhosttyPaneTerminal {
         if let Ok(mut encoder) = self.key_encoder.lock() {
             configure_key_encoder(&mut encoder, &terminal);
         }
+        let cwd = terminal.pwd().ok().and_then(|pwd| parse_reported_cwd(&pwd));
         core.terminal = terminal;
         let theme = core.host_terminal_theme;
         drop(core);
         self.apply_host_terminal_theme(theme);
-        Ok(())
+        Ok(cwd)
     }
 
     pub(super) fn set_windows_powershell_prompt_cwd_reporting(&self, enabled: bool) {

@@ -35,6 +35,14 @@ impl HeadlessServer {
         let Some(mut message) = self.app.ask_window(message) else {
             return false;
         };
+        if let Err(error) = self.app.follow_panes_for(&message.request.method) {
+            let _ = message.respond_to.send(crate::app::encode_error(
+                message.request.id,
+                "pane_not_readable",
+                error.to_string(),
+            ));
+            return false;
+        }
         let (proxy, answer) = std::sync::mpsc::channel();
         let respond_to = std::mem::replace(&mut message.respond_to, proxy);
         let changed = self.answer_public_request(message);

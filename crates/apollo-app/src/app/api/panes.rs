@@ -200,6 +200,9 @@ impl App {
         else {
             return pane_not_found(id, &params.pane_id);
         };
+        if in_command() {
+            return no_window(id);
+        }
         runtime.set_scroll_offset_from_bottom(
             usize::try_from(params.offset_from_bottom).unwrap_or(usize::MAX),
         );
@@ -213,6 +216,9 @@ impl App {
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&target.pane_id) else {
             return pane_not_found(id, &target.pane_id);
         };
+        if in_command() {
+            return no_window(id);
+        }
         let is_focused = self.state.active == Some(ws_idx)
             && self
                 .state
@@ -2071,7 +2077,9 @@ impl App {
             Ok(encoded_keys) => encoded_keys,
             Err(key) => return encode_error(id, "invalid_key", format!("unsupported key {key}")),
         };
-        for bytes in encoded_keys.into_iter().filter(|bytes| !bytes.is_empty()) {
+        // All at once, so that nobody types in between.
+        let bytes: Vec<u8> = encoded_keys.into_iter().flatten().collect();
+        if !bytes.is_empty() {
             if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
                 return encode_error(id, "pane_send_failed", err.to_string());
             }
@@ -2110,12 +2118,21 @@ fn normalize_state_labels(
         .collect()
 }
 
+/// Whether a command answers itself what only a window can do: then none is open.
+fn in_command() -> bool {
+    crate::engine::role() == Some(crate::engine::Role::Command)
+}
+
+fn no_window(id: String) -> String {
+    encode_error(id, "no_window", "no apollo window shows this pane")
+}
+
 fn pane_not_found(id: String, pane_id: &str) -> String {
     encode_error(id, "pane_not_found", format!("pane {pane_id} not found"))
 }
 
 impl App {
-    fn resolve_optional_pane(&self, pane_id: Option<&str>) -> Option<(usize, PaneId)> {
+    pub(in crate::app) fn resolve_optional_pane(&self, pane_id: Option<&str>) -> Option<(usize, PaneId)> {
         match pane_id {
             Some(pane_id) => self.parse_pane_id(pane_id),
             None => {

@@ -151,6 +151,7 @@ fn changes_layout(method: &Method) -> bool {
             | "pane.move"
             | "pane.resize"
             | "pane.edit_scrollback"
+            | "pane.input.set"
             | "pane.rename"
             | "pane.close"
             | "plugin.action.invoke"
@@ -463,7 +464,43 @@ impl App {
             }
         }
         self.terminal_runtimes.remove(terminal);
-        self.show_terminal(terminal, pane_id);
+        match core.call("terminal.get", json!({"terminal": terminal.as_str()})) {
+            Ok(record) => self.show_terminal(terminal, pane_id, record),
+            Err(error) => {
+                tracing::warn!(%error, terminal = terminal.as_str(), "a pane has no terminal");
+            }
+        }
+    }
+
+    fn show_terminals(&mut self, added: &[(TerminalId, PaneId)]) {
+        let new = |(terminal, _): &&(TerminalId, PaneId)| {
+            self.terminal_runtimes.get(terminal).is_none()
+        };
+        let added: Vec<_> = added.iter().filter(new).collect();
+        let Some(core) = self.core().filter(|_| !added.is_empty()) else {
+            return;
+        };
+        let mut records = match core.call("terminal.list", json!({})) {
+            Ok(mut answer) => match answer["terminals"].take() {
+                Value::Array(records) => records,
+                _ => Vec::new(),
+            },
+            Err(error) => {
+                tracing::warn!(%error, "the panes have no terminals");
+                return;
+            }
+        };
+        for (terminal, pane_id) in added {
+            let found = records
+                .iter()
+                .position(|record| record["address"] == terminal.as_str());
+            match found {
+                Some(at) => self.show_terminal(terminal, *pane_id, records.swap_remove(at)),
+                None => {
+                    tracing::warn!(terminal = terminal.as_str(), "a pane has no terminal");
+                }
+            }
+        }
     }
 
     /// Ends the program of a pane that stays in the layout.
@@ -485,24 +522,11 @@ impl App {
         self.terminal_runtimes.remove(&terminal);
     }
 
-    /// Shows a terminal of core in a pane.
-    fn show_terminal(&mut self, terminal: &TerminalId, pane_id: PaneId) {
-        let Some(on) = &self.on_core else {
-            return;
-        };
+    /// Gives a pane its terminal of core, from core's record.
+    fn show_terminal(&mut self, terminal: &TerminalId, pane_id: PaneId, record: Value) {
         if self.terminal_runtimes.get(terminal).is_some() {
             return;
         }
-        let record = match on
-            .core
-            .call("terminal.get", json!({"terminal": terminal.as_str()}))
-        {
-            Ok(record) => record,
-            Err(error) => {
-                tracing::warn!(%error, terminal = terminal.as_str(), "a pane has no terminal");
-                return;
-            }
-        };
         if record["waiting"] == true {
             let _ = self
                 .event_tx
@@ -588,9 +612,7 @@ impl Host for App {
             // Dropping it only looks away.
             self.terminal_runtimes.remove(terminal);
         }
-        for (terminal, pane_id) in &applied.added {
-            self.show_terminal(terminal, *pane_id);
-        }
+        self.show_terminals(&applied.added);
     }
 
     fn publish(&mut self, events: &[LayoutEvent]) {

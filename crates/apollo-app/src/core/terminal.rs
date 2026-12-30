@@ -1,8 +1,10 @@
 //! A terminal of core as a pane uses it: started or found, attached, and ended.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use portable_pty::CommandBuilder;
 use serde_json::{json, Value};
 
@@ -12,6 +14,8 @@ use crate::terminal_theme::{HostAppearance, RgbColor, TerminalTheme};
 /// Lines of history in a paint of escape sequences. A snapshot has all of it.
 const HISTORY_LINES: usize = 10_000;
 const BYTES_PER_MB: f64 = 1024.0 * 1024.0;
+/// The most that core types at once.
+const WRITE_PIECE: usize = 1024 * 1024;
 
 /// How a viewer shows a terminal.
 #[derive(Debug, Clone, Copy)]
@@ -109,48 +113,211 @@ pub(crate) fn run(core: &Core, launch: &Launch<'_>, view: &Attach) -> Result<Val
     core.call("terminal.run", params)
 }
 
-/// An attached terminal. Dropping it detaches; the program runs on.
+/// What a viewer may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// Types, and has a say in the size.
+    Use,
+    /// Looks only. It changes neither the size nor the colors.
+    Observe,
+}
+
+/// A viewer that can be cut off, and that tells when it got the first picture.
+struct Watcher {
+    viewer: Box<dyn Viewer>,
+    picture: Arc<Picture>,
+    /// The first picture comes whole, as a snapshot.
+    whole: bool,
+}
+
+#[derive(Default)]
+struct Picture {
+    state: Mutex<PictureState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct PictureState {
+    /// What core sends doesn't count any more.
+    cut_off: bool,
+    complete: bool,
+    /// When a part of a picture came that has no known end.
+    last_part: Option<Instant>,
+}
+
+/// A picture without an end is there when nothing more came for this long.
+const QUIET: Duration = Duration::from_millis(50);
+
+impl Picture {
+    fn lock(&self) -> MutexGuard<'_, PictureState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait(&self, patience: Duration) -> bool {
+        let end = Instant::now() + patience;
+        let mut state = self.lock();
+        loop {
+            let now = Instant::now();
+            let quiet_at = state.last_part.map(|last| last + QUIET);
+            if state.complete || quiet_at.is_some_and(|at| now >= at) {
+                return true;
+            }
+            if now >= end || state.cut_off {
+                return false;
+            }
+            let until = quiet_at.map_or(end, |at| at.min(end));
+            state = self
+                .changed
+                .wait_timeout(state, until.saturating_duration_since(now))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+impl Viewer for Watcher {
+    fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes> {
+        // The lock is held meanwhile: whoever cuts this off knows that nothing comes after it.
+        let mut state = self.picture.lock();
+        if state.cut_off {
+            return Vec::new();
+        }
+        let answers = self.viewer.data(bytes);
+        if !self.whole && !state.complete {
+            state.last_part = Some(Instant::now());
+            self.picture.changed.notify_all();
+        }
+        answers
+    }
+
+    fn size(&mut self, cols: u16, rows: u16, leads: bool) {
+        if !self.picture.lock().cut_off {
+            self.viewer.size(cols, rows, leads);
+        }
+    }
+
+    fn snapshot(&mut self, snapshot: &[u8]) {
+        let mut state = self.picture.lock();
+        if !state.cut_off {
+            self.viewer.snapshot(snapshot);
+            state.complete = true;
+            self.picture.changed.notify_all();
+        }
+    }
+
+    fn reopened(&mut self, answer: &Value) {
+        if !self.picture.lock().cut_off {
+            self.viewer.reopened(answer);
+        }
+    }
+
+    fn closed(&mut self, reason: Value) {
+        let cut_off = std::mem::replace(&mut self.picture.lock().cut_off, true);
+        self.picture.changed.notify_all();
+        if !cut_off {
+            self.viewer.closed(reason);
+        }
+    }
+}
+
+struct Attached {
+    stream: Stream,
+    picture: Arc<Picture>,
+}
+
+type MakeViewer = Box<dyn Fn() -> Box<dyn Viewer> + Send + Sync>;
+
+/// A terminal of core. While it is attached, a viewer gets its first picture and all that follows.
+/// Dropping it only looks away; the program runs on.
 pub(crate) struct CoreTerminal {
     core: Arc<Core>,
     id: String,
     /// Belongs to this window only, as a popup.
     temporary: bool,
-    stream: Stream,
+    part: Part,
+    viewer: MakeViewer,
+    view: Mutex<Attach>,
+    attached: Mutex<Option<Attached>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl CoreTerminal {
-    /// Shows a terminal. Its first paint and all that follows go to `viewer`. A `passive` viewer
-    /// leaves the size to others until it types.
-    pub(crate) fn attach(
+    pub(crate) fn new(
         core: &Arc<Core>,
         id: &str,
-        view: &Attach,
-        passive: bool,
+        view: Attach,
+        part: Part,
         temporary: bool,
-        viewer: Box<dyn Viewer>,
-    ) -> Result<Self, CoreError> {
-        let (_, stream) = core.open(
-            "terminal.attach",
-            json!({
-                "terminal": id,
-                "cols": view.cols,
-                "rows": view.rows,
-                "display": view.display(),
-                // Without a snapshot, as from a core of another version.
-                "history": HISTORY_LINES,
-                "paint": "snapshot",
-                "codec": crate::ghostty::snapshot_codec(),
-                "size_control": true,
-                "resumed": passive,
-            }),
-            |_, _| viewer,
-        )?;
-        Ok(Self {
+        viewer: MakeViewer,
+    ) -> Self {
+        Self {
             core: core.clone(),
             id: id.to_owned(),
             temporary,
-            stream,
-        })
+            part,
+            viewer,
+            view: Mutex::new(view),
+            attached: Mutex::default(),
+        }
+    }
+
+    /// Follows the terminal from now on. False when it did already.
+    pub(crate) fn attach(&self) -> Result<bool, CoreError> {
+        let mut attached = lock(&self.attached);
+        if attached.is_some() {
+            return Ok(false);
+        }
+        let view = *lock(&self.view);
+        let mut params = json!({
+            "terminal": self.id,
+            "cols": view.cols,
+            "rows": view.rows,
+            // Without a snapshot, as from a core of another version.
+            "history": HISTORY_LINES,
+            "paint": "snapshot",
+            "codec": crate::ghostty::snapshot_codec(),
+            "size_control": true,
+        });
+        match self.part {
+            Part::Use => params["display"] = view.display(),
+            Part::Observe => params["observe"] = json!(true),
+        }
+        let picture = Arc::<Picture>::default();
+        let (viewer, watched) = ((self.viewer)(), picture.clone());
+        let (_, stream) = self.core.open("terminal.attach", params, move |answer, _| {
+            Box::new(Watcher {
+                viewer,
+                picture: watched,
+                whole: answer["paint"] == "snapshot",
+            })
+        })?;
+        *attached = Some(Attached { stream, picture });
+        Ok(true)
+    }
+
+    /// Stops following it. Nothing comes to the viewer after this.
+    pub(crate) fn detach(&self) {
+        if let Some(attached) = lock(&self.attached).take() {
+            attached.picture.lock().cut_off = true;
+            attached.stream.close();
+        }
+    }
+
+    /// Waits until the viewer got the first picture. False when it doesn't come.
+    pub(crate) fn wait_for_picture(&self, patience: Duration) -> bool {
+        let picture = lock(&self.attached)
+            .as_ref()
+            .map(|attached| attached.picture.clone());
+        picture.is_some_and(|picture| picture.wait(patience))
+    }
+
+    fn stream(&self) -> Option<Stream> {
+        lock(&self.attached)
+            .as_ref()
+            .map(|attached| attached.stream.clone())
     }
 
     pub(crate) fn is_temporary(&self) -> bool {
@@ -161,24 +328,56 @@ impl CoreTerminal {
         &self.id
     }
 
+    /// Types these bytes. One who only looks waits until core passed them on.
     pub(crate) fn input(&self, bytes: &[u8]) -> Result<(), CoreError> {
-        self.stream.input(bytes)
+        if let Some(stream) = self.stream().filter(|_| self.part == Part::Use) {
+            return stream.input(bytes);
+        }
+        for piece in bytes.chunks(WRITE_PIECE) {
+            let data = base64::engine::general_purpose::STANDARD.encode(piece);
+            self.core
+                .call("terminal.write", json!({"terminal": self.id, "data": data}))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn resize(&self, cols: u16, rows: u16, cell: (u32, u32)) {
-        if cell.0 > 0 && cell.1 > 0 {
-            self.stream.facts(&json!({"cell": [cell.0, cell.1]}));
+        {
+            let mut view = lock(&self.view);
+            (view.cols, view.rows, view.cell) = (cols, rows, cell);
         }
-        self.stream.resize(cols, rows);
+        let Some(stream) = self.stream().filter(|_| self.part == Part::Use) else {
+            return;
+        };
+        if cell.0 > 0 && cell.1 > 0 {
+            stream.facts(&json!({"cell": [cell.0, cell.1]}));
+        }
+        stream.resize(cols, rows);
     }
 
     pub(crate) fn theme(&self, theme: &TerminalTheme) {
-        self.stream.facts(&theme_facts(theme));
+        lock(&self.view).theme = *theme;
+        self.tell(&theme_facts(theme));
     }
 
     pub(crate) fn appearance(&self, appearance: HostAppearance) {
-        self.stream
-            .facts(&json!({"appearance": appearance_fact(appearance)}));
+        lock(&self.view).appearance = Some(appearance);
+        self.tell(&json!({"appearance": appearance_fact(appearance)}));
+    }
+
+    fn tell(&self, facts: &Value) {
+        if let Some(stream) = self.stream().filter(|_| self.part == Part::Use) {
+            stream.facts(facts);
+        }
+    }
+
+    /// Drops the history and the screen, but not the line with the cursor. False when the program
+    /// draws its own screen, which stays.
+    pub(crate) fn clear(&self) -> Result<bool, CoreError> {
+        let answer = self
+            .core
+            .call("terminal.clear", json!({"terminal": self.id}))?;
+        Ok(answer["cleared"] == true)
     }
 
     /// Types text, a pause and Enter as one input, with nothing in between. The answer comes when
@@ -187,9 +386,8 @@ impl CoreTerminal {
         &self,
         text: bytes::Bytes,
         enter: bytes::Bytes,
-        pause: std::time::Duration,
+        pause: Duration,
     ) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
-        use base64::Engine as _;
         let data = |bytes: &[u8]| {
             json!({"data": base64::engine::general_purpose::STANDARD.encode(bytes)})
         };
@@ -243,6 +441,6 @@ pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce() + Send + 'st
 
 impl Drop for CoreTerminal {
     fn drop(&mut self) {
-        self.stream.close();
+        self.detach();
     }
 }

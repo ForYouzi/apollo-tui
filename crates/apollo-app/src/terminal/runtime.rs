@@ -663,6 +663,10 @@ impl TerminalRuntime {
         self.0.core_id().map(super::TerminalId::of_core)
     }
 
+    pub(crate) fn follow(&self, patience: std::time::Duration) -> std::io::Result<()> {
+        self.0.follow(patience)
+    }
+
     pub fn child_pid(&self) -> Option<u32> {
         self.0.child_pid()
     }
