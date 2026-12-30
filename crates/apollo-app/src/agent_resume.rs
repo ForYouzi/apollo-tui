@@ -226,7 +226,7 @@ pub fn plan(source: &str, agent: &str, session_ref: &AgentSessionRef) -> Option<
 }
 
 /// `None` when that is no conversation of this agent.
-fn conversation_of(
+pub(crate) fn conversation_of(
     source: &str,
     agent: &str,
     session_ref: &AgentSessionRef,
