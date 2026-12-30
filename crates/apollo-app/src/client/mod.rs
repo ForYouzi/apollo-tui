@@ -19,6 +19,7 @@ mod clipboard_images;
 mod config_reload;
 #[cfg(unix)]
 mod direct_graphics;
+mod early_input;
 pub(crate) mod endpoint;
 mod endpoint_commands;
 mod errors;
@@ -764,6 +765,10 @@ async fn run_client_loop(
     let mut power_monitor = crate::platform::HostPowerMonitor::start(
         state.shell.is_some() && !is_remote_client && state.attach_escape.is_none(),
     );
+    let mut early_input = early_input::EarlyInput::new(
+        state.shell.is_some() && !local_unavailable,
+        std::time::Instant::now(),
+    );
     #[cfg(windows)]
     let mut stdin_open = true;
     while !should_quit.load(Ordering::Acquire) {
@@ -924,7 +929,10 @@ async fn run_client_loop(
                 shell.timer_delay(std::time::Instant::now(), quiet)
             });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
-        let immediate_event = scheduled_activation.take();
+        let immediate_event = scheduled_activation.take().or_else(|| {
+            let shell = state.shell.as_ref();
+            early_input.next(shell.is_none_or(|shell| shell.has_picture()), now)
+        });
         #[cfg(windows)]
         let event = if let Some(event) = immediate_event {
             event
@@ -958,6 +966,9 @@ async fn run_client_loop(
             }
         };
         let now = std::time::Instant::now();
+        let Some(event) = early_input.hold(event, now) else {
+            continue;
+        };
         if let Some(shell) = state.shell.as_mut() {
             shell.tick_popup_pending(now);
         }

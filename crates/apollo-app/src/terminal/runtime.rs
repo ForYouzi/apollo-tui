@@ -370,8 +370,8 @@ impl TerminalRuntime {
         self.0.try_send_paste(text)
     }
 
-    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent) -> bool {
-        self.0.try_send_focus_event(event)
+    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent, is_sure: bool) -> bool {
+        self.0.try_send_focus_event(event, is_sure)
     }
 
     pub fn wheel_routing(&self) -> Option<crate::pane::WheelRouting> {

@@ -95,6 +95,8 @@ impl OpenWindow {
 #[derive(Default)]
 pub(super) struct Windows {
     told: OpenWindow,
+    /// It told that nobody sees it: it shows another machine.
+    told_hidden: bool,
     version: u64,
     /// Writes whose answers may still come. Nobody waits for them, as only this process writes its
     /// document.
@@ -510,9 +512,11 @@ impl App {
         }
         let now = Instant::now();
         let focused = self.state.outer_terminal_focus;
+        let viewer = self.has_viewer;
         let due = self.windows().is_some_and(|windows| {
             changed
                 || focused != windows.told.focused
+                || viewer == windows.told_hidden
                 || windows.renew_at.is_none_or(|at| now >= at)
                 || (windows.used
                     && windows
@@ -524,7 +528,11 @@ impl App {
         }
         let area = self.state.view.terminal_area;
         let drawn = self.drawn_terminals();
-        let shows = self.terminals_in_front();
+        let shows = if viewer {
+            self.terminals_in_front()
+        } else {
+            Vec::new()
+        };
         let mut window = OpenWindow {
             process: crate::engine::mark(),
             hides: shows
@@ -547,6 +555,7 @@ impl App {
         let Some(windows) = self.windows() else {
             return;
         };
+        windows.told_hidden = !viewer;
         window.used_ms = windows.told.used_ms;
         window.expires_ms = windows.told.expires_ms;
         let moved = window.view != windows.told.view;
@@ -723,7 +732,11 @@ impl App {
     /// that only where it shows the terminal.
     fn acts_for_all(&self, terminal: &str) -> bool {
         let shows = |window: &OpenWindow| window.shows(terminal);
-        self.is_first(|window| !window.is_of_app() || shows(window), shows)
+        // One that shows another machine can't act.
+        let takes_part = |window: &OpenWindow| {
+            !window.shows.is_empty() && (!window.is_of_app() || shows(window))
+        };
+        self.is_first(takes_part, shows)
     }
 
     /// Whether this is the window that calls a person for all, about an agent of this kind.

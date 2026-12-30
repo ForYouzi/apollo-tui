@@ -918,7 +918,7 @@ impl App {
         if event == crate::ghostty::FocusEvent::Gained {
             self.follow_focused_pane(runtime);
         }
-        runtime.try_send_focus_event(event);
+        runtime.try_send_focus_event(event, self.state.outer_terminal_focus == Some(true));
     }
 
     #[cfg(test)]

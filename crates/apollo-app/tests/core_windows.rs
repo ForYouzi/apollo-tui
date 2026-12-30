@@ -157,6 +157,44 @@ fn a_command_moves_the_window_used_last_and_no_other() {
     second.wait_for("home-42");
 }
 
+/// A window asks its terminal what it can do before it draws anything. Who types at once must not
+/// wait for that.
+#[test]
+fn what_is_typed_while_a_window_starts_is_not_lost() {
+    let Some(world) = World::new("early") else {
+        return;
+    };
+    let tabs = || {
+        world.json(&["tab", "list"])["result"]["tabs"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let asks = |window: &Window| {
+        wait_until("the window asks its terminal", || {
+            let shown = window.shown.lock().unwrap();
+            shown.windows(3).any(|bytes| bytes == b"\x1b[c")
+        });
+    };
+    // The first one makes the first workspace too.
+    let window = Window::open(&world, &[]);
+    asks(&window);
+    window.types("echo fir''st\r");
+    window.wait_for("first");
+    drop(window);
+
+    let window = Window::open(&world, &[]);
+    asks(&window);
+    window.types(&format!("{CONTROL}c"));
+    wait_until("a new tab", || tabs() == 2);
+    drop(window);
+
+    let window = Window::open(&world, &[]);
+    asks(&window);
+    window.types("echo ear''ly\r");
+    window.wait_for("early");
+}
+
 /// A command knows where the window was when it began. A person can go on meanwhile, so only a
 /// command that goes somewhere itself may move the window.
 #[test]
@@ -273,6 +311,46 @@ fn closing_and_ending_a_pane_reaches_every_window() {
         !names(&world, "workspace", "label").contains(&"lab".into())
     });
     assert_eq!(names(&world, "workspace", "label").len(), 1);
+}
+
+/// The person goes from one window to the other, and the first one says so last.
+#[test]
+fn a_program_keeps_the_focus_while_one_of_two_windows_has_it() {
+    let Some(world) = World::new("focus") else {
+        return;
+    };
+    let first = Window::open_known(&world);
+    first.wait_for("$");
+    let heard = world.root.join("heard");
+    let reads = format!(
+        "printf '\\033[?1004h'; stty raw -echo; cat >{}",
+        heard.display()
+    );
+    let output = world.run(&["pane", "run", "w1:p1", &reads]);
+    assert!(output.status.success(), "{output:?}");
+    wait_until("the program reads", || heard.exists());
+    std::thread::sleep(Duration::from_millis(500));
+    let second = Window::open_known(&world);
+    let last = || {
+        let heard = std::fs::read(&heard).unwrap();
+        String::from_utf8_lossy(&heard[heard.len().saturating_sub(3)..]).into_owned()
+    };
+    // Each says at first that it hasn't the focus.
+    for window in [&first, &second] {
+        window.types("\x1b[O");
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    first.types("\x1b[I");
+    wait_until("the focus", || last() == "\x1b[I");
+    for (from, to) in [(&first, &second), (&second, &first)] {
+        to.types("\x1b[I");
+        std::thread::sleep(Duration::from_millis(700));
+        from.types("\x1b[O");
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(last(), "\x1b[I");
+    }
+    first.types("\x1b[O");
+    wait_until("nobody looks", || last() == "\x1b[O");
 }
 
 #[test]
@@ -667,11 +745,15 @@ fn a_window_says_that_the_saved_layout_was_damaged_until_it_is_right_again() {
         assert!(done.unwrap().status.success(), "{args:?}");
     };
     let new_core = || {
-        let pid = || world.call("server.status", serde_json::json!({}))["pid"].as_i64();
+        // One that ends just now gives no answer.
+        let pid = || {
+            let status = world.try_call("server.status", serde_json::json!({}));
+            status.ok()?["pid"].as_i64()
+        };
         let old = pid().unwrap();
         // SAFETY: the core that this test started.
         unsafe { libc::kill(old as i32, libc::SIGKILL) };
-        wait_until("another core runs", || pid() != Some(old));
+        wait_until("another core runs", || pid().is_some_and(|new| new != old));
     };
     let mut window = Window::open(&world, &[]);
     window.wait_for("$");

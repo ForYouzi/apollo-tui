@@ -658,6 +658,17 @@ impl CoreTerminal {
         }
     }
 
+    /// Whether the person is at this viewer, also when it is attached later.
+    pub(crate) fn focus(&self, gained: bool) {
+        if self.part() != Part::Use {
+            return;
+        }
+        self.typing.set_focus(gained);
+        if let Some(stream) = self.stream() {
+            stream.focus(gained);
+        }
+    }
+
     pub(crate) fn resize(&self, cols: u16, rows: u16, cell: (u32, u32)) {
         {
             let mut view = lock(&self.view);

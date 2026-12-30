@@ -377,6 +377,18 @@ impl Window {
         window
     }
 
+    /// The terminal around the window gets another size.
+    pub fn resizes(&mut self, (cols, rows): (u16, u16)) {
+        self.size = (cols, rows);
+        let size = portable_pty::PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        self._master.resize(size).unwrap();
+    }
+
     pub fn types(&self, text: &str) {
         self.input
             .lock()
