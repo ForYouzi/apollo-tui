@@ -15,7 +15,7 @@
 1. 按 `prefix+p`，选择 `Connect to remote`，再选择 `Add new remote machine`。
 2. 填写表单。只有 `Host` 是必填项。`User` 会显示 SSH 将使用的用户名；输入其他名称即可更改。也可以把 `you@devbox:2222` 或 `ssh -p 2222 you@devbox` 粘贴到 `Host`。最后一行显示与所填内容对应的 `ssh` 命令。按 `Tab` 转到下一个字段，按 `Enter` 连接。
 3. 在框中回答 SSH 的问题：是否信任这台机器，以及 SSH 要求的密码、密钥口令或验证码。按 `Esc` 取消，此时不会保存任何内容。
-4. 如果那台机器上没有 Apollo，框中会显示安装命令。按 `Enter` 会在那里运行这条命令，一字不差。按 `c` 复制命令。
+4. 如果那台机器上缺少 Apollo 或 apollo-core，或者那里的 Apollo 太旧，框中会显示安装命令。按 `Enter` 会在那里依次运行这些命令，一字不差。按 `c` 复制命令。
 5. 连接成功后，可以在那里启动 Claude Code、Codex 或终端，也可以按 `Esc`。
 
 也可以在列表中输入或粘贴地址。此时 `connect to ...` 会直接连接，不经过表单。
@@ -50,12 +50,13 @@
 
 - Apollo 不保存密码。框中的每个回答都会被遮盖，发送给 `ssh` 后立即清除。
 - SSH 会在最后一次使用后保留登录 10 分钟。之后，只接受密码的机器需要重新登录。在 SSH agent 中加载密钥可以避免这一点。
+- 如果你在 `~/.ssh/config` 中为那台机器设置了 `ForwardAgent yes`，那里的程序就可以使用你 SSH agent 中的密钥。重新连接后，一直在运行的程序也能再次使用它们。Apollo 从不开启这个选项。
 - 即使你的 SSH 设置会静默接受新密钥，Apollo 也总会先询问是否信任新机器。如果已知机器的密钥发生变化，Apollo 会停止。
 - 这些提问需要你的电脑安装 OpenSSH 8.4 或更新版本。在 Windows 上，或在 `[remote]` 下设置了 `manage_ssh_config = false` 时，框中不能提问。请先在终端中运行一次 `ssh you@devbox` 来信任机器，并使用 SSH agent 中的密钥。
 
 ## 快捷键
 
-`--remote-keybindings local`（默认）沿用你本地配置里的快捷键。`--remote-keybindings server` 改用远程服务器的快捷键。它最多给一次，而且只能和 `--remote` 一起用。
+`--remote-keybindings local`（默认）沿用你本地配置里的快捷键。`--remote-keybindings server` 改用远程机器上配置里的快捷键。它最多给一次，而且只能和 `--remote` 一起用。
 
 ## 有何不同
 
@@ -66,6 +67,18 @@
 
 ## 远程 Apollo
 
-远程机器上运行的是 Apollo。请先在那里用[安装](Install-zh-CN)中的一行命令安装同一个发行版，让 `apollo` 和 `apollo-server` 位于 `~/.local/bin`（或 `PATH` 上）。apollo 会查找并使用那里的 `apollo`；远程的 `apollo` 会像在本机一样启动自己的 `apollo-server`。
+远程机器需要两个程序：同一个发行版的 `apollo`，以及让那里的程序保持运行的 `apollo-core`。请先在那里安装这两个程序。Apollo 的命令见[安装](Install-zh-CN)。下面的命令在 Linux 和 macOS 上安装 core：
 
-如果找不到匹配的 Apollo，apollo 会停下并提示 `no matching Apollo <version> on <host> (looked for ...); install it there with: curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh`。远程主机是 Windows 时，则显示[安装指南](Install-zh-CN#在-windows-上安装)中的 PowerShell 命令。`apollo --remote` 从不在远程机器上安装任何内容。只有命令面板可以安装，而且必须先由你确认它显示的命令。Apollo 从不上传自己，也从不替换正在运行的远程服务器。
+```sh
+curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+```
+
+两者都应位于 `~/.local/bin` 或 `PATH` 上。每次连接时，Apollo 都会通过 SSH 启动那里的 `apollo`。如果 core 尚未运行，那个 `apollo` 会启动它，并随连接一起结束。程序会在 core 中继续运行。连接中断后，已保存的机器会自动重新连接；用 `--remote` 启动的窗口会结束，并显示重新打开它的命令。
+
+如果缺少什么，Apollo 会停下并显示要在那里运行的命令：
+
+- 没有匹配的 Apollo：`no matching Apollo <version> on <host> (looked for ...); install it there with: ...`
+- 那里是自带服务器的旧版 Apollo：`Apollo <old version> on <host> is too old for Apollo <version>; update it there with: ...`
+- 没有 core：`apollo-core is not installed on <host>; install it there with: ...`
+
+远程主机是 Windows 时，显示的是 PowerShell 命令。`apollo --remote` 从不在远程机器上安装任何内容。只有命令面板可以安装，而且必须先由你确认它显示的命令。Apollo 从不上传自己。

@@ -8,22 +8,29 @@ mod agent_resume;
 #[cfg(test)]
 mod agent_suspend_tests;
 pub(crate) mod agent_view;
+mod agent_watch;
 mod agents;
 pub(crate) use agents::{current_unix_ms, validate_agent_name};
+pub(crate) use windows::save_view;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 mod api;
 #[cfg(test)]
 pub(crate) use api::test_support::exiting_test_command;
 mod api_helpers;
-pub(crate) use api_helpers::limit_snapshot_lines;
+pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE};
 mod creation;
 mod custom_commands;
+mod followed_agents;
+mod followed_metadata;
+mod followed_seen;
+pub(crate) use followed_seen::LABEL as SEEN_LABEL;
 mod git_refresh;
 mod ids;
 mod layout_events;
 pub(crate) mod mailbox;
 pub(crate) mod on_core;
 mod popup;
+pub(crate) mod recovery;
 mod runtime;
 mod session;
 pub mod state;
@@ -1011,6 +1018,9 @@ impl App {
                     .into(),
             );
         }
+        if !invalid_section("session") {
+            self.set_resumes_agents(config.session.resume_agents_on_restore);
+        }
 
         let graphics_config_valid = !invalid_section("terminal")
             && (config.terminal.kitty_graphics.is_some() || !invalid_section("experimental"));
@@ -1032,9 +1042,10 @@ impl App {
             self.state.cjk_ime_cursor_shape =
                 config.experimental.cjk_ime_cursor_shape.to_decscusr();
             self.persist_pane_history = config.experimental.pane_history;
-            if !self.persist_pane_history {
+            if self.policy.persist_session && !self.persist_pane_history {
                 crate::persist::clear_history();
             }
+            diagnostics.extend(config.pane_history_diagnostic());
         }
 
         if !invalid_section("server") {

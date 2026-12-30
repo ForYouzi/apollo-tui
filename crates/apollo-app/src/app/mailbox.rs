@@ -7,7 +7,7 @@
 //! apart; they are no wall against another program of the same user. Nothing here types a message
 //! into a terminal.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 use serde::de::DeserializeOwned;
@@ -702,13 +702,8 @@ impl Teams<'_> {
             .iter()
             .map(|member| mail_document(team, member))
             .collect();
-        let mut documents = self.documents(&format!("{team}."))?;
-        documents.extend(
-            gone.iter()
-                .filter(|name| !documents.contains(name))
-                .cloned()
-                .collect::<Vec<_>>(),
-        );
+        let mut documents: BTreeSet<_> = self.documents(&format!("{team}."))?.into_iter().collect();
+        documents.extend(gone.iter().cloned());
         for document in documents {
             self.attempt(|| {
                 let open = self.read_team(team.to_owned())?;

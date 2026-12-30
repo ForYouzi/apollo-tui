@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use ratatui::layout::Direction;
 use serde_json::{json, Value};
 
+use self::crash::{Dead, Fault};
 use super::apply::{Applied, Channels};
 use super::events::LayoutEvent;
 use super::layout::{Layout, DOCUMENT};
@@ -20,10 +21,20 @@ use crate::terminal::{TerminalId, TerminalState};
 use crate::workspace::{public_pane_id_for_number, Workspace};
 
 mod change;
+mod crash;
 mod document;
 mod repair;
 
 type Hook = Box<dyn FnMut(&str, &str) + Send>;
+
+/// A fault at one of the calls that follow.
+struct Plan {
+    /// How many calls come before it.
+    after: usize,
+    fault: Fault,
+    /// What another process does while this one sleeps.
+    meanwhile: Box<dyn FnMut() + Send>,
+}
 
 /// Core as far as the layout needs it: documents and terminals.
 #[derive(Default)]
@@ -43,6 +54,13 @@ struct Fake {
     connection: AtomicU64,
     /// The next write of the layout gets in, but its answer is lost.
     lose_answer: AtomicBool,
+    plan: Mutex<Option<Plan>>,
+    /// Terminals that were ended while the layout gave them a place.
+    wrong_kills: Mutex<Vec<String>>,
+    /// Terminals of which nobody told that they are gone.
+    unsure: Mutex<HashSet<String>>,
+    /// Terminals that a person closed.
+    wanted_gone: Mutex<HashSet<String>>,
 }
 
 impl Fake {
@@ -51,6 +69,41 @@ impl Fake {
         fake.now.store(1_000_000, Ordering::Relaxed);
         fake.random.store(7, Ordering::Relaxed);
         Arc::new(fake)
+    }
+
+    fn fail_at(&self, after: usize, fault: Fault, meanwhile: impl FnMut() + Send + 'static) {
+        *self.plan.lock().unwrap() = Some(Plan {
+            after,
+            fault,
+            meanwhile: Box::new(meanwhile),
+        });
+    }
+
+    /// Whether the fault came.
+    fn clear_fault(&self) -> bool {
+        self.plan.lock().unwrap().take().is_none()
+    }
+
+    /// One call to core starts. Gives the fault that the call has to show.
+    fn step(&self) -> Option<Fault> {
+        let mut plan = self.plan.lock().unwrap().take()?;
+        if plan.after > 0 {
+            plan.after -= 1;
+            *self.plan.lock().unwrap() = Some(plan);
+            return None;
+        }
+        match plan.fault {
+            Fault::DiesBefore => std::panic::panic_any(Dead),
+            Fault::DiesAfter | Fault::LosesAnswer | Fault::Fails => Some(plan.fault),
+            Fault::Sleeps | Fault::SleepsWhileNewestCloses | Fault::SleepsWhileOldestCloses => {
+                (plan.meanwhile)();
+                None
+            }
+        }
+    }
+
+    fn wrong_kills(&self) -> Vec<String> {
+        self.wrong_kills.lock().unwrap().clone()
     }
 
     fn on_call(&self, hook: impl FnMut(&str, &str) + Send + 'static) {
@@ -120,17 +173,26 @@ impl Fake {
 }
 
 impl Store for Fake {
-    fn connection(&self) -> u64 {
-        self.connection.load(Ordering::Relaxed)
+    fn read(&self, name: &str) -> Result<(Value, u64, u64), String> {
+        let (value, version) = self.get(name)?;
+        Ok((value, version, self.connection.load(Ordering::Relaxed)))
     }
 
     fn get(&self, name: &str) -> Result<(Value, u64), String> {
         self.call_hook("get", name);
-        Ok(self.doc(name))
+        match self.step() {
+            None => Ok(self.doc(name)),
+            Some(Fault::DiesAfter) => std::panic::panic_any(Dead),
+            Some(_) => Err("no answer".into()),
+        }
     }
 
     fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError> {
         self.call_hook("set", name);
+        let fault = self.step();
+        if fault == Some(Fault::Fails) {
+            return Err(SetError::Failed("it failed".into()));
+        }
         if self.doc(name).1 != version {
             return Err(SetError::Conflict);
         }
@@ -152,7 +214,11 @@ impl Store for Fake {
         if name == DOCUMENT && self.lose_answer.swap(false, Ordering::Relaxed) {
             return Err(SetError::Failed("no answer".into()));
         }
-        Ok(version + 1)
+        match fault {
+            None => Ok(version + 1),
+            Some(Fault::DiesAfter) => std::panic::panic_any(Dead),
+            Some(_) => Err(SetError::Failed("no answer".into())),
+        }
     }
 }
 
@@ -246,11 +312,34 @@ impl Host for Process {
             .lock()
             .unwrap()
             .push(format!("kill {terminal}"));
+        if self.fake.layout().terminals().contains(terminal.as_str()) {
+            let wrong = &self.fake.wrong_kills;
+            wrong.lock().unwrap().push(terminal.to_string());
+        }
+        let fault = self.fake.step();
+        if fault.is_some() {
+            let unsure = &self.fake.unsure;
+            unsure.lock().unwrap().insert(terminal.to_string());
+        }
+        if fault == Some(Fault::Fails) {
+            return;
+        }
         self.fake
             .terminals
             .lock()
             .unwrap()
             .remove(terminal.as_str());
+        if fault == Some(Fault::DiesAfter) {
+            std::panic::panic_any(Dead);
+        }
+    }
+
+    fn gone(&mut self, killed: Vec<TerminalId>) -> Vec<TerminalId> {
+        let unsure = self.fake.unsure.lock().unwrap();
+        killed
+            .into_iter()
+            .filter(|terminal| !unsure.contains(terminal.as_str()))
+            .collect()
     }
 }
 
@@ -318,7 +407,17 @@ impl Process {
 
     fn start(&mut self, pane: &str, what: &str) -> io::Result<TerminalId> {
         let fake = self.fake.clone();
-        self.shared.start(pane, what, |op| Ok(fake.run(pane, op)))
+        self.shared.start(pane, what, |op| match fake.step() {
+            None => Ok(fake.run(pane, op)),
+            Some(Fault::Fails) => Err(io::Error::other("no such program")),
+            Some(fault) => {
+                fake.run(pane, op);
+                if fault == Fault::DiesAfter {
+                    std::panic::panic_any(Dead);
+                }
+                Err(crate::core::CoreError::unanswered("terminal.run").into())
+            }
+        })
     }
 
     /// Give a new pane its program, as the code that spawns one does.

@@ -1,0 +1,148 @@
+//! Folders and a session of its own for every program that a test starts.
+//!
+//! This runs before `main` of a test program and changes its environment, which all its programs
+//! inherit. So a test that sets nothing, or not enough, still never reaches the settings or the
+//! core of the person who runs it. At the end it stops the cores that were started here.
+#![allow(dead_code)] // Each test file uses a part of it.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+/// The variables that name a folder of a person, and what is there in a test.
+const FOLDERS: [(&str, &str); 9] = [
+    ("HOME", "h"),
+    ("USERPROFILE", "h"),
+    ("APPDATA", "c"),
+    ("LOCALAPPDATA", "s"),
+    ("XDG_CONFIG_HOME", "c"),
+    ("XDG_STATE_HOME", "s"),
+    ("XDG_DATA_HOME", "d"),
+    ("XDG_CACHE_HOME", "k"),
+    ("XDG_RUNTIME_DIR", "r"),
+];
+/// What a test must not take over from a pane or a session around it.
+const LEFT_OUT: [&str; 3] = ["APC_", "HC_", "APOLLO_"];
+/// The folder with the core to test with.
+const TEST_CORE: &str = "APOLLO_TEST_CORE";
+
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+#[used]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
+#[cfg_attr(target_os = "linux", link_section = ".init_array")]
+#[cfg_attr(windows, link_section = ".CRT$XCU")]
+static BEFORE_MAIN: extern "C" fn() = {
+    extern "C" fn move_in() {
+        // A test program that a test starts again keeps the folders it was given.
+        if std::env::var_os(OWNER).is_none() {
+            move_to_own_folders();
+        }
+    }
+    move_in
+};
+
+/// Says that the folders are those of a test, and of which process.
+const OWNER: &str = "APOLLO_TEST_PROCESS";
+
+fn move_to_own_folders() {
+    // Short: the path of a socket has at most 104 bytes on macOS.
+    let base = if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    };
+    let process = std::process::id();
+    let root = base.join(format!("apt-{process}"));
+    for (variable, folder) in FOLDERS {
+        let folder = root.join(folder);
+        std::fs::create_dir_all(&folder).expect("make the folders of a test");
+        std::env::set_var(variable, folder);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root.join("r"), std::fs::Permissions::from_mode(0o700))
+            .expect("close the folder of the sockets");
+    }
+    let path = clean_path();
+    for (name, _) in std::env::vars_os() {
+        let known = name.to_str().unwrap_or_default();
+        if known != TEST_CORE && LEFT_OUT.iter().any(|start| known.starts_with(start)) {
+            std::env::remove_var(&name);
+        }
+    }
+    std::env::set_var("PATH", path);
+    std::env::set_var("APC_SESSION", session());
+    std::env::set_var(OWNER, process.to_string());
+    let _ = ROOT.set(root);
+    // SAFETY: the handler ends what this process started, and removes its folder.
+    unsafe {
+        libc::atexit(move_out);
+    }
+}
+
+/// The folder that holds all the others.
+pub fn root() -> &'static Path {
+    ROOT.get().expect("made before main")
+}
+
+/// The session of core that every program uses unless it is told another one.
+pub fn session() -> String {
+    format!("test-{}", std::process::id())
+}
+
+extern "C" fn move_out() {
+    if let Some(root) = ROOT.get() {
+        stop_cores(&root.join("r"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// The folder with `apollo-core`: the one for tests, else the first in `PATH`.
+pub fn core_folder() -> Option<PathBuf> {
+    std::env::var_os(TEST_CORE).map(PathBuf::from).or_else(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .find(|folder| folder.join(core_file()).is_file())
+    })
+}
+
+fn core_file() -> String {
+    format!("apollo-core{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Core and the programs of the system, and nothing that a person installed.
+fn clean_path() -> std::ffi::OsString {
+    let core = core_folder();
+    if cfg!(windows) {
+        let all = std::env::var_os("PATH").unwrap_or_default();
+        let folders = core.into_iter().chain(std::env::split_paths(&all));
+        return std::env::join_paths(folders).unwrap_or(all);
+    }
+    let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
+    std::env::join_paths(core.into_iter().chain(system)).expect("no : in the folder of core")
+}
+
+/// Stops every core that listens in `sockets`, a folder that was the `XDG_RUNTIME_DIR` of a test.
+pub fn stop_cores(sockets: &Path) {
+    let Ok(entries) = std::fs::read_dir(sockets.join("apollo-core")) else {
+        return;
+    };
+    let Some(core) = core_folder() else {
+        return;
+    };
+    for socket in entries.flatten().map(|entry| entry.path()) {
+        if socket.extension().is_none_or(|kind| kind != "sock") {
+            continue;
+        }
+        let Some(session) = socket.file_stem() else {
+            continue;
+        };
+        let _ = Command::new(core.join(core_file()))
+            .args(["server", "stop"])
+            .env("XDG_RUNTIME_DIR", sockets)
+            .env("APC_SESSION", session)
+            .env_remove("APC_SOCKET")
+            .output();
+    }
+}

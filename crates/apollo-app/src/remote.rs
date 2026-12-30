@@ -4,12 +4,9 @@ mod askpass;
 mod attach;
 mod host;
 mod process;
-mod restart_policy;
 mod saved;
 mod setup;
 mod ssh_hosts;
-#[cfg(unix)]
-mod ssh_agent;
 
 pub(crate) use args::*;
 #[cfg(unix)]
@@ -26,6 +23,7 @@ pub(crate) use ssh_hosts::{
 pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {
     match args {
         [] => {
+            crate::engine::start(crate::engine::Role::Command)?;
             let path = crate::api::socket_path();
             let stream = crate::ipc::connect_local_stream(&path).map_err(|error| {
                 std::io::Error::new(

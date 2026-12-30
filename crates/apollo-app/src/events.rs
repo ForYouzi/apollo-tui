@@ -75,9 +75,20 @@ pub(crate) struct WorktreeReadData {
 
 /// What this process hears from core.
 #[derive(Debug)]
-pub enum CoreNews {
+pub(crate) enum CoreNews {
     /// The shared layout has another version.
     Layout,
+    /// Another shared document has another version: its name.
+    Document(String),
+    /// A terminal changed: its address, what happened, and core's data about it.
+    Terminal(String, String, Box<serde_json::Value>),
+    /// The processes of a terminal, or none when core couldn't tell.
+    Processes(
+        crate::terminal::TerminalId,
+        Option<crate::detect::processes::Processes>,
+    ),
+    /// The records of all terminals, after some news were lost.
+    Terminals(Box<serde_json::Value>),
     /// Some news were lost.
     Missed,
     /// The connection was lost and is back, perhaps to a core that started again.
@@ -92,8 +103,16 @@ pub enum CoreNews {
     Told(String, Box<serde_json::Value>),
     /// A terminal that this process ended is gone.
     Gone(crate::terminal::TerminalId),
+    /// The program of this terminal, which a pane or a detached agent has, is over.
+    Ended(crate::terminal::TerminalId),
     /// The program of this terminal was lost; the terminal waits.
     Lost(crate::terminal::TerminalId),
+    /// What came of a terminal that waited.
+    Recovered(crate::terminal::TerminalId, crate::app::recovery::Outcome),
+    /// A terminal that waited has a program again.
+    Restarted(crate::terminal::TerminalId),
+    /// The shell of a terminal went to another folder.
+    Folder(crate::terminal::TerminalId, std::path::PathBuf),
 }
 
 /// An event from a background task to the main loop.
