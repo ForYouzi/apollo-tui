@@ -255,6 +255,19 @@ fn children(apollo: &Path) -> Result<Stage, String> {
     stage.keys("ctrl+q f9")?;
     stage.frame("kept-menu", "Send back to claude")?;
     stage.keys("esc esc")?;
+    stage.cli(&["pane", "focus", &desk.shop.pane])?;
+    stage
+        .world
+        .apc(&["send", "docs", "working Read the login page"])?;
+    stage.see("Read the login page")?;
+    stage.command("x")?;
+    stage.frame("ask-to-close", "is not done and ends too")?;
+    stage.keys("esc")?;
+    stage.gone("ends too")?;
+    stage
+        .world
+        .apc(&["send", "docs", "idle Describe the login"])?;
+    stage.see("Describe the login")?;
     stage.cli(&["pane", "close", &desk.shop.pane])?;
     stage.gone("Describe the login")?;
     stage.frame("starter-closed", "tests")?;

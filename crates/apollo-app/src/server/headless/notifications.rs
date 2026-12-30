@@ -137,6 +137,7 @@ impl HeadlessServer {
             .into_iter()
             .map(|notice| {
                 let (kind, text, sound) = event_of(notice.kind);
+                let text = notice.child.as_ref().map_or(text, |_| "needs you");
                 protocol::SemanticNotification {
                     kind,
                     title: format!("{} {text}", notice.label),
@@ -145,7 +146,7 @@ impl HeadlessServer {
                     agent: notice.agent.map(|agent| crate::detect::agent_label(agent).to_owned()),
                     workspace_id: None,
                     tab_id: None,
-                    pane_id: None,
+                    pane_id: notice.child,
                     position: None,
                 }
             })

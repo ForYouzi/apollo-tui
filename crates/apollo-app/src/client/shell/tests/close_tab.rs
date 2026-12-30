@@ -111,6 +111,7 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
             title: "close".into(),
             detail: "confirm".into(),
             end_agent: None,
+            ends_too: None,
         }),
         ClientShellOverlay::WorktreeRemove(ClientWorktreeRemoveOverlay {
             origin: None,

@@ -767,6 +767,8 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) detach_close_params: Option<crate::api::schema::TabDetachCloseParams>,
     /// An agent without a pane that ends.
     pub(super) end_agent: Option<String>,
+    /// What else ends that is not done.
+    pub(super) ends_too: Option<String>,
     pub(super) title: String,
     pub(super) detail: String,
 }

@@ -1240,6 +1240,8 @@ impl ClientShellState {
                 outcome.repaint = true;
                 return;
             }
+        } else if self.ask_when_more_ends(&pane_id, outcome) {
+            return;
         }
         self.push_endpoint_method(
             crate::api::schema::Method::PaneClose(crate::api::schema::PaneTarget { pane_id }),
@@ -1262,11 +1264,39 @@ impl ClientShellState {
                 outcome.repaint = true;
                 return;
             }
+        } else if self.ask_when_more_ends(&tab_id, outcome) {
+            return;
         }
         self.push_endpoint_method(
             crate::api::schema::Method::TabClose(crate::api::schema::TabTarget { tab_id }),
             outcome,
         );
+    }
+
+    /// What ends with these panes, for the question before it. `None` when nobody wants questions.
+    pub(super) fn ends_with(&self, panes: Vec<String>) -> Option<String> {
+        let endpoints = self.endpoints.iter();
+        let active = &self.active_endpoint_id;
+        let facts = endpoints.filter(|one| one.endpoint_id == *active).find_map(|one| one.facts.as_deref());
+        let snapshot = self.snapshot.as_deref().filter(|_| self.config.confirm_close)?;
+        families::ends_too(snapshot, facts, panes)
+    }
+
+    fn panes_where(&self, is_in: impl Fn(&crate::protocol::ClientShellPane) -> bool) -> Vec<String> {
+        let panes = self.snapshot.iter().flat_map(|snapshot| &snapshot.panes);
+        panes.filter(|pane| is_in(pane)).map(|pane| pane.pane_id.clone()).collect()
+    }
+
+    /// Closing a pane or a tab asks when agents that were started there are not done.
+    fn ask_when_more_ends(&mut self, id: &str, outcome: &mut ClientShellInput) -> bool {
+        let panes = self.panes_where(|pane| pane.pane_id == id || pane.tab_id == id);
+        let Some(first) = panes.first().cloned() else {
+            return false;
+        };
+        let pane_id = (first == id).then_some(first.clone());
+        let asks = self.ends_with(panes).is_some() && self.open_part_confirmation(&first, pane_id);
+        outcome.repaint |= asks;
+        asks
     }
 
     /// Asks before a pane or tab close that was not the first key after the
@@ -1306,25 +1336,44 @@ impl ClientShellState {
         if only_tab && (!closes_pane || panes <= 1) {
             return false;
         }
-        let pane_id = snapshot.focused_pane_id.clone().filter(|_| closes_pane);
-        if closes_pane && pane_id.is_none() {
+        let Some(focused) = snapshot.focused_pane_id.clone() else {
             return false;
-        }
+        };
+        let pane_id = closes_pane.then(|| focused.clone());
+        self.open_part_confirmation(&focused, pane_id)
+    }
+
+    /// The question before `pane_id` closes, or else the whole tab that has the pane `inside`.
+    fn open_part_confirmation(&mut self, inside: &str, pane_id: Option<String>) -> bool {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let pane = snapshot.panes.iter().find(|pane| pane.pane_id == inside);
+        let tab = pane.and_then(|pane| {
+            let mut tabs = snapshot.tabs.iter();
+            tabs.find(|tab| tab.tab_id == pane.tab_id)
+        });
+        let Some(tab) = tab else {
+            return false;
+        };
         let Some(workspace) = self.navigation_target(&self.active_endpoint_id, &tab.workspace_id)
         else {
             return false;
         };
-        let scope = match (closes_pane, panes) {
-            (true, _) => "the focused pane".to_owned(),
-            (false, 1) => "1 pane".to_owned(),
-            (false, panes) => format!("{panes} panes"),
+        let is_focused = pane_id.is_some() && pane_id == snapshot.focused_pane_id;
+        let panes = self.panes_where(|pane| pane.tab_id == tab.tab_id);
+        let scope = match (&pane_id, panes.len()) {
+            (Some(_), _) if is_focused => "the focused pane".to_owned(),
+            (Some(_), _) | (None, 1) => "1 pane".to_owned(),
+            (None, panes) => format!("{panes} panes"),
         };
+        let ends_too = self.ends_with(pane_id.clone().map_or(panes, |pane| vec![pane]));
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
                 origin: None,
                 workspace_id: tab.workspace_id.clone(),
                 close_group: false,
-                title: if closes_pane {
+                title: if pane_id.is_some() {
                     "Close pane?".to_owned()
                 } else {
                     "Close tab?".to_owned()
@@ -1337,6 +1386,7 @@ impl ClientShellState {
                 }),
                 detach_close_params: None,
                 end_agent: None,
+                ends_too,
             },
         ));
         true
@@ -1435,6 +1485,7 @@ impl ClientShellState {
                 tab_target: None,
                 detach_close_params: Some(params),
                 end_agent: None,
+                ends_too: None,
                 title: "Close worktree group (keep agents)?".to_owned(),
                 detail,
             },
@@ -1511,6 +1562,19 @@ impl ClientShellState {
         else {
             return false;
         };
+        let group = closes_group.then(|| {
+            let mut workspaces = snapshot.workspaces.iter();
+            let first = workspaces.find(|one| one.workspace_id == workspace_id);
+            first.and_then(|one| one.worktree.as_ref()).map(|worktree| worktree.key.clone())
+        });
+        let group = group.flatten();
+        let closes = |id: &str| {
+            let mut workspaces = snapshot.workspaces.iter();
+            let one = workspaces.find(|one| one.workspace_id == id);
+            let key = one.and_then(|one| one.worktree.as_ref()).map(|worktree| &worktree.key);
+            id == workspace_id || (group.is_some() && key == group.as_ref())
+        };
+        let ends_too = self.ends_with(self.panes_where(|pane| closes(&pane.workspace_id)));
         // Keep parent-group tab closes on the existing server confirmation path.
         if tab_id.is_some() && closes_group {
             return false;
@@ -1536,6 +1600,7 @@ impl ClientShellState {
                 tab_target,
                 detach_close_params: None,
                 end_agent: None,
+                ends_too,
                 title: if closes_group {
                     "Close worktree group?".to_owned()
                 } else {
