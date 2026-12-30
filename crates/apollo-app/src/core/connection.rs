@@ -82,6 +82,13 @@ impl CoreError {
         Self::new("timeout", format!("apollo-core did not answer {method}"))
     }
 
+    /// Whether a program that was to start can run in spite of this error. Core itself can be
+    /// unsure.
+    pub(crate) fn may_have_started(&self) -> bool {
+        matches!(self.kind.as_str(), "timeout" | "lost" | "unavailable")
+            || !self.data["started"].is_null()
+    }
+
     pub(super) fn unreachable(message: impl Into<String>) -> Self {
         Self::new("unreachable", message)
     }
@@ -356,6 +363,14 @@ impl Core {
     /// Core is about to end, and this process must not start it again.
     pub(crate) fn leave(&self) {
         lock(&self.shared).leaving = true;
+    }
+
+    /// Closes this connection for good. Core ends the commands that still run on it.
+    pub(crate) fn close(&self) {
+        self.leave();
+        let mut line = lock(&self.line);
+        let _ = line.child.kill();
+        let _ = line.child.wait();
     }
 
     /// Calls a method and waits for its answer.

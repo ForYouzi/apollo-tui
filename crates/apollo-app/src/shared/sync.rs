@@ -735,12 +735,9 @@ impl Shared {
     }
 }
 
-/// Whether a program that was to start certainly doesn't run. Core itself can be unsure.
+/// Whether a program that was to start certainly doesn't run.
 fn surely_failed(error: &io::Error) -> bool {
-    crate::core::CoreError::inside(error).is_none_or(|error| {
-        !matches!(error.kind.as_str(), "timeout" | "lost" | "unavailable")
-            && error.data["started"].is_null()
-    })
+    crate::core::CoreError::inside(error).is_none_or(|error| !error.may_have_started())
 }
 
 /// The field of a held pane with the `Owner`.

@@ -21,6 +21,7 @@ pub(crate) use api::responses::encode_error;
 mod api_helpers;
 pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE};
 mod creation;
+mod command_places;
 mod custom_commands;
 mod dismissed;
 mod followed_agents;
@@ -194,6 +195,7 @@ pub struct App {
     tab_bar_status_generation: u64,
     tab_bar_datetimes: Vec<tab_bar_status::TabBarDatetimeRuntime>,
     tab_bar_commands: Vec<tab_bar_status::TabBarCommandRuntime>,
+    tab_bar_core: Option<std::sync::Arc<crate::core::Core>>,
     next_tab_bar_datetime_refresh: Option<Instant>,
     /// Parsed `ui.window_title` plus the hostname resolved when it was applied.
     window_title_template: Option<(crate::config::WindowTitleTemplate, String)>,
@@ -756,6 +758,7 @@ impl App {
             tab_bar_status_generation: 0,
             tab_bar_datetimes: Vec::new(),
             tab_bar_commands: Vec::new(),
+            tab_bar_core: None,
             next_tab_bar_datetime_refresh: None,
             window_title_template: None,
             persist_pane_history: config.experimental.pane_history,

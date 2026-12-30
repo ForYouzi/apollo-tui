@@ -23,6 +23,7 @@ use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::pty::actor::{PtyIoActor, PtyIoActorConfig, PtyIoActorHandle, PtyReadResult};
 use crate::render_signal::RenderSignal;
+use crate::shared::sync::{Clock as _, SystemClock};
 use crate::terminal::command::{changed_observation, CommandObservation};
 
 mod agent_detection;
@@ -2244,22 +2245,23 @@ fn run_on_core(
     let unset = variables_of_core();
     // A pane without agents is a popup or the like: it belongs to its window only.
     let temporary = is_temporary(agent_detection);
-    let run = |labels: std::collections::BTreeMap<&'static str, String>| {
-        let launch = crate::core::Launch {
-            command: cmd,
-            unset: &unset,
-            scrollback_bytes,
-            labels,
-            temporary,
-        };
-        crate::core::run(core, &launch, view)
+    let launch = |labels: std::collections::BTreeMap<&'static str, String>| crate::core::Launch {
+        command: cmd,
+        unset: &unset,
+        scrollback_bytes,
+        labels,
+        temporary,
     };
+    let run = |labels| crate::core::run(core, &launch(labels), view);
     if temporary {
-        let record = run([
+        let op = format!("own-{:016x}", SystemClock.random());
+        let labels = [
             (crate::shared::repair::POPUP_LABEL, "1".to_owned()),
             (crate::shared::repair::WINDOW_LABEL, crate::engine::mark()),
-        ]
-        .into())?;
+            (crate::shared::repair::OP_LABEL, op.clone()),
+        ];
+        let label = (crate::shared::repair::OP_LABEL, op.as_str());
+        let record = crate::core::run_own(core, &launch(labels.into()), view, label)?;
         if let Some(id) = record["address"].as_str() {
             crate::engine::owns(id);
         }
@@ -2836,16 +2838,11 @@ fn resolve_shell_for_login_mode(shell: &str) -> io::Result<String> {
 /// prompt would show success after a failed command (verified on 5.1).
 pub(crate) const WINDOWS_POWERSHELL_SHELL_INTEGRATION_COMMAND: &str = r"if ($null -eq $global:__ApolloOriginalPrompt) { $global:__ApolloOriginalPrompt = $function:prompt; function global:prompt { $out = @(& $global:__ApolloOriginalPrompt) -join ' '; $loc = $ExecutionContext.SessionState.Path.CurrentLocation; if ($loc.Provider.Name -eq 'FileSystem') { try { [Environment]::CurrentDirectory = $loc.ProviderPath } catch {}; $esc = [string][char]27; $out += $esc + ']9;9;' + $loc.ProviderPath + $esc + '\' }; $out } }";
 
-/// Login flags appended when launching POSIX-style shells on Windows.
+/// What makes a login shell of a shell that is started by its name.
 ///
-/// `portable-pty`'s default-program path resolves to `%ComSpec%` (cmd.exe) on
-/// Windows and ignores the `SHELL` env override, and the Unix argv0-prefix
-/// login convention does not exist there. A login shell therefore has to be
-/// launched directly with the shell's own login flag. Only POSIX-style shells
-/// that define one (the sh family, fish, and csh/tcsh) get it; Windows-native
-/// shells such as cmd.exe and PowerShell have no login concept and launch
-/// plain.
-fn windows_login_shell_args(shell: &str) -> &'static [&'static str] {
+/// Only shells of the POSIX kind that have such a flag get it. Shells such as cmd.exe and
+/// PowerShell know no login and start plain.
+fn login_shell_args(shell: &str) -> &'static [&'static str] {
     let name = shell
         .rsplit(['/', '\\'])
         .next()
@@ -2865,21 +2862,25 @@ fn pane_shell_command_builder_for_target(
     target: ShellLaunchTarget,
 ) -> io::Result<CommandBuilder> {
     let shell = pane_shell(shell_config.default_shell);
-    // Unix login shells go through portable-pty's default-program builder so
-    // they receive the login argv0 convention. Windows has no such convention
-    // and the default-program builder would launch cmd.exe, so Windows login
-    // shells are built directly below like every other direct-shell target.
-    if shell_mode_uses_login_shell(shell_config.mode, target)
-        && target != ShellLaunchTarget::Windows
-    {
-        let mut cmd = CommandBuilder::new_default_prog();
-        cmd.env("SHELL", resolve_shell_for_login_mode(&shell)?);
+    let login = shell_mode_uses_login_shell(shell_config.mode, target);
+    let on_windows = target == ShellLaunchTarget::Windows;
+    if login && !on_windows {
+        let shell = resolve_shell_for_login_mode(&shell)?;
+        // Core starts the login shell of this person itself. It doesn't know the one of the config.
+        let mut cmd = if shell_config.default_shell.trim().is_empty() {
+            CommandBuilder::new_default_prog()
+        } else {
+            let mut cmd = CommandBuilder::new(&shell);
+            cmd.args(login_shell_args(&shell));
+            cmd
+        };
+        cmd.env("SHELL", shell);
         return Ok(cmd);
     }
 
     let mut cmd = CommandBuilder::new(&shell);
-    if shell_mode_uses_login_shell(shell_config.mode, target) {
-        cmd.args(windows_login_shell_args(&shell));
+    if login {
+        cmd.args(login_shell_args(&shell));
     }
     if uses_windows_powershell_pane_shell_for_target(shell_config, target) {
         cmd.args([
@@ -2900,6 +2901,13 @@ pub(crate) fn shell_argv(shell_config: PaneShellConfig<'_>) -> io::Result<Option
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect()
     }))
+}
+
+/// The login shell of this person in full, as core starts it by itself.
+pub(crate) fn login_shell_argv(default_shell: &str) -> Vec<String> {
+    let shell = pane_shell(default_shell);
+    let shell = resolve_shell_for_login_mode(&shell).unwrap_or(shell);
+    vec![shell, "-l".to_owned()]
 }
 
 fn pane_shell_command_builder(shell_config: PaneShellConfig<'_>) -> io::Result<CommandBuilder> {
@@ -3772,7 +3780,13 @@ impl PaneRuntime {
                     );
                     // A pane that was there already is shown when it comes on the screen.
                     if shows && (started || temporary) {
-                        shown.attach(false)?;
+                        shown.attach(false).inspect_err(|_| {
+                            const OP: &str = crate::shared::repair::OP_LABEL;
+                            if let (true, Some(op)) = (temporary, record["labels"][OP].as_str()) {
+                                // It runs, but nobody would see it.
+                                crate::core::end_own(core, (OP, op));
+                            }
+                        })?;
                     }
                     PaneRuntimeIo::Core(Box::new(shown))
                 }
@@ -6177,32 +6191,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn login_shell_builder_uses_default_prog_with_resolved_shell_env() {
-        let cmd = pane_shell_command_builder_for_target(
-            PaneShellConfig::new("/bin/sh", crate::config::ShellModeConfig::Login),
-            ShellLaunchTarget::OtherUnix,
-        )
-        .unwrap();
-        assert!(cmd.is_default_prog());
-        assert_eq!(
-            cmd.get_env("SHELL").and_then(std::ffi::OsStr::to_str),
-            Some("/bin/sh")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn auto_shell_builder_uses_login_shell_on_macos_target() {
-        let cmd = pane_shell_command_builder_for_target(
-            PaneShellConfig::new("/bin/sh", crate::config::ShellModeConfig::Auto),
-            ShellLaunchTarget::Macos,
-        )
-        .unwrap();
-        assert!(cmd.is_default_prog());
-        assert_eq!(
-            cmd.get_env("SHELL").and_then(std::ffi::OsStr::to_str),
-            Some("/bin/sh")
-        );
+    fn a_login_shell_of_the_config_is_named_and_that_of_the_person_is_not() {
+        for (mode, target) in [
+            (
+                crate::config::ShellModeConfig::Login,
+                ShellLaunchTarget::OtherUnix,
+            ),
+            (
+                crate::config::ShellModeConfig::Auto,
+                ShellLaunchTarget::Macos,
+            ),
+        ] {
+            let build = |shell| {
+                pane_shell_command_builder_for_target(PaneShellConfig::new(shell, mode), target)
+                    .unwrap()
+            };
+            let of_config = build("/bin/sh");
+            assert_eq!(of_config.get_argv(), &["/bin/sh", "-l"]);
+            assert_eq!(of_config.get_env("SHELL"), Some("/bin/sh".as_ref()));
+            assert!(build(" ").is_default_prog());
+        }
     }
 
     #[test]
@@ -6271,7 +6279,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_login_shell_args_maps_posix_shells_to_login_flag() {
+    fn login_shell_args_maps_posix_shells_to_login_flag() {
         for shell in [
             "sh",
             "sh.exe",
@@ -6293,7 +6301,7 @@ mod tests {
             "C:\\Program Files\\Git\\bin\\bash.exe",
         ] {
             assert_eq!(
-                windows_login_shell_args(shell),
+                login_shell_args(shell),
                 &["-l"],
                 "shell {shell:?} should get the login flag"
             );
@@ -6301,7 +6309,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_login_shell_args_omits_flag_for_shells_without_login_concept() {
+    fn login_shell_args_omits_flag_for_shells_without_login_concept() {
         for shell in [
             "cmd",
             "cmd.exe",
@@ -6314,7 +6322,7 @@ mod tests {
             "C:\\Windows\\System32\\cmd.exe",
         ] {
             assert_eq!(
-                windows_login_shell_args(shell),
+                login_shell_args(shell),
                 &[] as &[&str],
                 "shell {shell:?} must not get a login flag"
             );
@@ -6485,7 +6493,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(cmd.is_default_prog());
+        assert_eq!(cmd.get_argv()[0].to_str(), shell.to_str());
         assert_eq!(
             cmd.get_env("SHELL").and_then(std::ffi::OsStr::to_str),
             shell.to_str()
