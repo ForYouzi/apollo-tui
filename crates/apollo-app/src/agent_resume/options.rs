@@ -229,11 +229,16 @@ fn kept(options: &Options, args: &[String]) -> Option<Vec<String>> {
 }
 
 /// The command that starts this agent as `argv` did, without a conversation. `folder` is what its
-/// variable says. `None`: it can't come back as it was.
-pub(crate) fn start_again(agent: &str, argv: &[String], folder: &str) -> Option<Vec<String>> {
+/// variable says; without a word about it, the folder is the usual one. `None`: the agent can't
+/// come back as it was.
+pub(crate) fn start_again(
+    agent: &str,
+    argv: &[String],
+    folder: Option<&str>,
+) -> Option<Vec<String>> {
     let options = of(agent)?;
     let mut again = Vec::new();
-    if !folder.is_empty() {
+    if let Some(folder) = folder.filter(|folder| !folder.is_empty()) {
         // `env` gives it the folder that a variable for one command gave it. Windows has none, and
         // a relative one depends on where it was set.
         if cfg!(windows) || !Path::new(folder).is_absolute() {
@@ -361,7 +366,7 @@ mod tests {
         } else {
             "claude"
         };
-        let start = start_again(agent, &words(argv), "")?;
+        let start = start_again(agent, &words(argv), Some(""))?;
         plan(&session(agent), &start).map(|plan| plan.argv)
     }
 
@@ -513,7 +518,7 @@ mod tests {
     #[test]
     fn a_moved_folder_comes_back_with_the_agent() {
         let argv = words(&["claude", "--ide"]);
-        let again = start_again("claude", &argv, "/moved");
+        let again = start_again("claude", &argv, Some("/moved"));
         if cfg!(windows) {
             return assert_eq!(again, None);
         }
@@ -524,7 +529,8 @@ mod tests {
         );
         let plan = plan(&session("claude"), &again).unwrap();
         assert_eq!(plan.argv[2..], ["claude", "--ide", "--resume", ID]);
-        assert_eq!(start_again("claude", &argv, "relative"), None);
+        assert_eq!(start_again("claude", &argv, Some("relative")), None);
+        assert_eq!(start_again("claude", &argv, None), Some(argv));
     }
 
     #[test]

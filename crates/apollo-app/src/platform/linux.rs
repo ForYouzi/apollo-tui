@@ -821,7 +821,7 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
 /// A variable that a process was started with, empty without one. `None`: it can't be read.
 pub(crate) fn process_variable(pid: u32, name: &str) -> Option<String> {
     let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
-    Some(super::variable_in(&environ, name))
+    (!environ.is_empty()).then(|| super::variable_in(&environ, name))
 }
 
 /// Read a Apollo agent identity hint from a process environment.

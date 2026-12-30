@@ -151,8 +151,7 @@ fn an_agent_that_ended_just_before_its_shell_goes_on_and_one_that_ended_before_d
     let Some(world) = Desk::new("last") else {
         return;
     };
-    std::os::unix::fs::symlink("/bin/bash", world.core.join("node")).unwrap();
-    std::fs::write(world.core.join("claude"), NODE_AGENT).unwrap();
+    world.agent("echo \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile read -r word; do :; done\n");
     let left = world.workspace("one");
     let cut = world.split(&left, "two");
     let document = |pane: &str| {
@@ -232,19 +231,12 @@ fn a_pane_that_gave_its_conversation_up_gets_a_shell_whatever_core_still_knows()
     assert_eq!(shell, json!(["/bin/sh", "-l"]));
 }
 
-/// As npm installs one, so that its command line shows how it was started.
-const NODE_AGENT: &str = r#"#!/usr/bin/env node
-echo "$* in $(pwd -P)" >>"$HOME/starts"
-while :; do sleep 1; done
-"#;
-
 #[test]
 fn an_agent_comes_back_with_the_options_it_was_started_with() {
     let Some(world) = Desk::new("options") else {
         return;
     };
-    std::os::unix::fs::symlink("/bin/bash", world.core.join("node")).unwrap();
-    std::fs::write(world.core.join("claude"), NODE_AGENT).unwrap();
+    world.agent("echo \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile :; do sleep 1; done\n");
     let kept = world.workspace("one");
     let unknown = world.split(&kept, "two");
     let _window = world.window();
