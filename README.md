@@ -32,7 +32,15 @@ Install on a **Mac with Apple silicon** (macOS 11 or newer) or on **Linux** (x86
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
 ```
 
-It downloads the latest Apollo release, verifies `SHA256SUMS`, installs `apollo` and `apollo-server` under `~/.local/opt`, and links both into `~/.local/bin`. Pass `-s -- --no-link` to skip the links. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. Version 0.5.8 is the last one for Intel Macs; there the installer says so and changes nothing. Then run:
+It downloads the latest Apollo release, verifies `SHA256SUMS`, installs `apollo` under `~/.local/opt`, and links it into `~/.local/bin`. Pass `-s -- --no-link` to skip the link. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. Version 0.5.8 is the last one for Intel Macs; there the installer says so and changes nothing.
+
+Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), which keeps them alive when every window closes. Install it once:
+
+```sh
+curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+```
+
+Then run:
 
 ```sh
 apollo
@@ -44,25 +52,29 @@ On **Windows x64** (Windows 10 October 2018 or newer), run this instead:
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
 ```
 
-It verifies the download the same way, installs the pair under `%LOCALAPPDATA%\Apollo\releases`, and prints the commands to run it and add it to `PATH`.
+It verifies the download the same way, installs `apollo.exe` under `%LOCALAPPDATA%\Apollo\releases`, and prints the commands to run it and add it to `PATH`. Install apollo-core there with:
 
-Apollo starts its own `apollo-server` the first time. For a separate session, run `apollo-server --session NAME server`, then `apollo --session NAME` in another terminal. See [Install](https://github.com/ForYouzi/apollo-tui/wiki/Install) for a manual install, building on Windows, and agent hooks.
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
+```
+
+Apollo starts apollo-core when none runs. For a separate session with its own workspaces, run `apollo --session NAME`. See [Install](https://github.com/ForYouzi/apollo-tui/wiki/Install) for a manual install, building on Windows, and agent hooks.
 
 For a manual install, place the zip and `SHA256SUMS` from the same release in a new directory. Run `shasum -a 256 -c SHA256SUMS --ignore-missing` there and check that your zip is listed as `OK` before extracting it.
 
 ## Why Apollo TUI
 
-- **Its own runtime.** `apollo-server` runs your panes and agents and recovers agent names after a restart.
+- **Close the window, keep the work.** apollo-core runs your panes and agents. They go on when every window closes, and come back after a restart of the computer.
 - **Click what you see.** URLs, `ls` names and `git status` paths become links. They work even with mouse capture on.
 - **Task notebook.** The sidebar lists agents first, then ordinary terminals. Two-line entries show a bold name and status, then session or command details, under a workspace name in its own color. The active one is a solid block. Use `Focus workspace` to filter just this window, or press `Ctrl+Q`, then `w` to open the full tree.
 - **Agent tabs.** Each tab shows its own focused agent’s name or folder and `#n`. A manual label wins. The session pill shows the connected host, not `default`; add `{status}` to the label for a mark (`!` blocked, `*` working).
 - **tmux habits.** A Powerline tab bar, a vim-style control mode that turns the tab bar red until `Esc`, and ` ZOOM` on a zoomed tab.
 - **One config file.** Everything lives in `~/.config/apollo/config.toml`; client looks go in its `[apollo.ui]` table.
-- **Local and remote.** Press `prefix+p` and choose `Connect to remote` to add another machine, change its username, or go there. Its agents appear next to your local ones. Apollo shows SSH's questions in the window, and installs itself there only after you confirm. `apollo --remote <host>` attaches to one machine without saving it.
+- **Local and remote.** Press `prefix+p` and choose `Connect to remote` to add another machine, change its username, or go there. Its agents appear next to your local ones. Apollo shows SSH's questions in the window, and installs apollo-core there only after you confirm. `apollo --remote <host>` attaches to one machine without saving it.
 
 ## A closer look
 
-These captures come from an isolated Apollo demo session. Demo programs report status to the local companion over OSC 7501: `builder` is working and `reviewer` is waiting for approval. The demo and Apollo's default prefix are both `Ctrl+Q`. Click an image for the full-size view.
+These captures come from an isolated Apollo demo session. Demo programs report their status over OSC 7501: `builder` is working and `reviewer` is waiting for approval. The demo and Apollo's default prefix are both `Ctrl+Q`. Click an image for the full-size view.
 
 **Seven views at 40 columns:** [Single idle agent](assets/screenshots/focus-single.png) · [Overview](assets/screenshots/ledger-overview.png) · [Keyboard preview](assets/screenshots/focus-preview.png) · [Focused and blocked](assets/screenshots/focus-blocked.png) · [Folded workspace](assets/screenshots/ledger-folded.png) · [Long names](assets/screenshots/ledger-long-names.png) · [Reconnecting machine](assets/screenshots/ledger-reconnecting.png).
 
@@ -84,7 +96,7 @@ These captures come from an isolated Apollo demo session. Demo programs report s
     <td width="50%"><a href="assets/screenshots/zoom.png"><img src="assets/screenshots/zoom.png" alt="The split tab with one pane zoomed and ZOOM on its tab" width="100%"/></a><br/><sub><b>Zoom</b> — <code>Ctrl+Q</code>, then <code>z</code> fills the tab with one pane and marks it <code>ZOOM</code>.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="assets/screenshots/remote.png"><img src="assets/screenshots/remote.png" alt="apollo --remote attached to a remote host, with a web-api tab" width="100%"/></a><br/><sub><b>Remote</b> — <code>apollo --remote demo-host</code> shows the remote server's tabs in the same tab row.</sub></td>
+    <td width="50%"><a href="assets/screenshots/remote.png"><img src="assets/screenshots/remote.png" alt="apollo --remote attached to a remote host, with a web-api tab" width="100%"/></a><br/><sub><b>Remote</b> — <code>apollo --remote demo-host</code> shows the tabs of the other machine in the same tab row.</sub></td>
     <td width="50%"><a href="assets/screenshots/links-plain.png"><img src="assets/screenshots/links-plain.png" alt="The links tab as the terminal draws it, with no underlines" width="100%"/></a><br/><sub><b>As drawn</b> — the links tab as your terminal draws it; Cmd+click or Ctrl+click opens a link.</sub></td>
   </tr>
 </table>
@@ -108,7 +120,7 @@ bold = true
 
 Icons have built-in defaults. Add only the keys you want to override in `[apollo.ui.tab_icons]` or `[apollo.ui.sidebar_icons]`; omitted keys keep their defaults. See [Configuration](https://github.com/ForYouzi/apollo-tui/wiki/Configuration).
 
-The screenshots start from [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml). The capture script sets `sidebar_width = 40` for the gallery; Apollo's built-in default is 40 columns. Captures use a safe icon-only copy of current appearance settings and Rec Mono St.Helens. The script does not read live configuration. It also uses a fixed `apollo` label instead of the host name and disables managed SSH config inside the disposable demo.
+The screenshots start from [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml). The capture script sets `sidebar_width = 40` for the gallery; Apollo's built-in default is 40 columns. Captures use a safe icon-only copy of current appearance settings and Rec Mono St.Helens. The script does not read live configuration. It also uses a fixed `apollo` label instead of the host name.
 
 ## Good to know
 
@@ -117,7 +129,7 @@ The screenshots start from [crates/apollo-app/tests/fixtures/dot_configs_apollo.
 - **Path links** open only on Cmd/Ctrl+click, and only for files that exist on this machine. Remote endpoints (`apollo --remote`) link URLs only. An untitled `ssh` session inside a local plain pane can still link a printed path to a same-named local file.
 - **`host_cwd = "osc7"`** (macOS and Linux) sends the folder of the focused pane's program as the OS reports it. It sends nothing while `ssh`, `mosh` or `et` runs in the pane, inside an SSH login, or for remote endpoints. On Windows it sends nothing.
 - **Stopping a session ends its panes.** `apollo --session NAME server stop` **ends that session’s panes and live processes**. Save your work first.
-- **Agent names aren’t conversations.** After a cold restart, the server recovers an unmanaged alias only once a live agent of the same kind reports in the same restored pane, with a matching native session reference if one was saved. Recovering a name does not resume a conversation.
+- **Agent names aren’t conversations.** After a cold restart, Apollo recovers an unmanaged alias only once a live agent of the same kind reports in the same restored pane, with a matching native session reference if one was saved. Recovering a name does not resume a conversation.
 
 ## Thanks, herdr
 

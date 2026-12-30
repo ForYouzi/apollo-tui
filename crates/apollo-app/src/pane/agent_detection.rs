@@ -123,12 +123,6 @@ struct ClassifiedText {
 }
 
 impl DetectionTextCache {
-    pub(super) fn clear(&mut self) {
-        self.text.clear();
-        self.revision = None;
-        self.classified = None;
-    }
-
     /// Returns whether the extracted text changed, not whether PTY bytes arrived.
     pub(super) fn refresh(
         &mut self,

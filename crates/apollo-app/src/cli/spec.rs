@@ -783,7 +783,6 @@ mod tests {
         assert!(!crate::DEFAULT_CONFIG.contains("channel used by background version checks"));
         let update = long_help(&["update"]);
         assert!(update.contains("Print the installer command"), "{update}");
-        assert!(!update.contains("Try live handoff after installing"));
         let set = long_help(&["channel", "set"]);
         assert!(set.contains("does not switch channels"), "{set}");
         assert!(long_help(&["server"]).contains("Start apollo-core"));

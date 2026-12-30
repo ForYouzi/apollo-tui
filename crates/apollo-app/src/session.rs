@@ -413,7 +413,6 @@ mod tests {
     fn configure_from_args_rewrites_session_attach_to_default_launch() {
         let _guard = env_lock().lock().unwrap();
         std::env::set_var(SESSION_ENV_VAR, "bad/name");
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/inherited.sock");
         clear_explicit_session_for_test();
         let args = vec![
             "apollo".to_string(),
@@ -428,7 +427,6 @@ mod tests {
         assert!(explicit_session_requested());
         assert_eq!(cleaned, vec!["apollo"]);
         std::env::remove_var(SESSION_ENV_VAR);
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
         clear_explicit_session_for_test();
     }
 
@@ -458,7 +456,6 @@ mod tests {
         std::env::set_var("XDG_CONFIG_HOME", &config_home);
         std::env::set_var(SESSION_ENV_VAR, "work");
         clear_explicit_session_for_test();
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/inherited.sock");
         let args = vec![
             "apollo".to_string(),
             "--session".to_string(),
@@ -472,16 +469,9 @@ mod tests {
         assert_eq!(cleaned, vec!["apollo", "workspace", "list"]);
         assert!(std::env::var(SESSION_ENV_VAR).is_err());
         assert!(explicit_session_requested());
-        assert_eq!(
-            active_api_socket_path(),
-            config_home
-                .join(crate::config::app_dir_name())
-                .join("apollo.sock")
-        );
         std::env::remove_var("XDG_CONFIG_HOME");
         std::env::remove_var(SESSION_ENV_VAR);
         clear_explicit_session_for_test();
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
     }
 
     #[test]
@@ -509,7 +499,6 @@ mod tests {
         let config_home =
             std::env::temp_dir().join(format!("apollo-env-session-default-{}", std::process::id()));
         std::env::set_var("XDG_CONFIG_HOME", &config_home);
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
         std::env::set_var(SESSION_ENV_VAR, DEFAULT_SESSION_NAME);
         EXPLICIT_SESSION_REQUESTED.store(true, Ordering::Relaxed);
         let args = vec![
@@ -523,15 +512,8 @@ mod tests {
         assert_eq!(cleaned, vec!["apollo", "workspace", "list"]);
         assert!(std::env::var(SESSION_ENV_VAR).is_err());
         assert!(!explicit_session_requested());
-        assert_eq!(
-            active_api_socket_path(),
-            config_home
-                .join(crate::config::app_dir_name())
-                .join("apollo.sock")
-        );
         std::env::remove_var("XDG_CONFIG_HOME");
         std::env::remove_var(SESSION_ENV_VAR);
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
         clear_explicit_session_for_test();
     }
 
@@ -551,32 +533,6 @@ mod tests {
         assert_eq!(local_attach_command(), "apollo session attach work");
 
         std::env::remove_var(SESSION_ENV_VAR);
-    }
-
-    #[test]
-    fn explicit_session_socket_ignores_inherited_socket_override() {
-        let _guard = env_lock().lock().unwrap();
-        let config_home =
-            std::env::temp_dir().join(format!("apollo-session-precedence-{}", std::process::id()));
-        std::env::set_var("XDG_CONFIG_HOME", &config_home);
-        std::env::set_var(SESSION_ENV_VAR, "work");
-        EXPLICIT_SESSION_REQUESTED.store(true, Ordering::Relaxed);
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/inherited.sock");
-
-        let path = active_api_socket_path();
-
-        assert_eq!(
-            path,
-            config_home
-                .join(crate::config::app_dir_name())
-                .join("sessions")
-                .join("work")
-                .join("apollo.sock")
-        );
-        std::env::remove_var("XDG_CONFIG_HOME");
-        std::env::remove_var(SESSION_ENV_VAR);
-        clear_explicit_session_for_test();
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
     }
 
     #[test]

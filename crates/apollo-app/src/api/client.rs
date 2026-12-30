@@ -34,15 +34,6 @@ impl ApiClient {
         Self { target }
     }
 
-    pub fn request(&self, request: Request) -> Result<SuccessResponse, ApiClientError> {
-        let value = self.request_value(&request)?;
-        parse_response_value(value)
-    }
-
-    pub fn request_value(&self, request: &Request) -> Result<serde_json::Value, ApiClientError> {
-        read_json_line(&mut self.send(request)?)
-    }
-
     /// Sends a request of any shape, and gives what comes back line by line.
     pub(crate) fn send(
         &self,

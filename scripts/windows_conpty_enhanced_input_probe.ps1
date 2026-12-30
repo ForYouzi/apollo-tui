@@ -165,7 +165,6 @@ $workDir = Join-Path ([System.IO.Path]::GetTempPath()) "apollo-conpty-input-$([g
 $probeSource = Join-Path $workDir "probe.rs"
 $script:ProbeExe = Join-Path $workDir "probe.exe"
 $oldSession = $env:APOLLO_SESSION
-$oldSocket = $env:APOLLO_SOCKET_PATH
 $oldClientSocket = $env:APOLLO_CLIENT_SOCKET_PATH
 $server = $null
 $report = [ordered]@{}
@@ -360,7 +359,6 @@ fn main() {
     Invoke-Checked rustc @("--edition", "2021", $probeSource, "-o", $script:ProbeExe)
 
     $env:APOLLO_SESSION = $Session
-    Remove-Item Env:APOLLO_SOCKET_PATH -ErrorAction SilentlyContinue
     Remove-Item Env:APOLLO_CLIENT_SOCKET_PATH -ErrorAction SilentlyContinue
 
     $os = Get-CimInstance Win32_OperatingSystem
@@ -519,11 +517,6 @@ fn main() {
         Remove-Item Env:APOLLO_SESSION -ErrorAction SilentlyContinue
     } else {
         $env:APOLLO_SESSION = $oldSession
-    }
-    if ($null -eq $oldSocket) {
-        Remove-Item Env:APOLLO_SOCKET_PATH -ErrorAction SilentlyContinue
-    } else {
-        $env:APOLLO_SOCKET_PATH = $oldSocket
     }
     if ($null -eq $oldClientSocket) {
         Remove-Item Env:APOLLO_CLIENT_SOCKET_PATH -ErrorAction SilentlyContinue

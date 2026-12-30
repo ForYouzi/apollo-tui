@@ -161,10 +161,6 @@ mod tests {
 
         #[cfg(target_os = "macos")]
         {
-            std::env::remove_var("SSH_CONNECTION");
-            let job = std::process::Command::new("/usr/bin/true");
-            assert!(crate::platform::macos::spawn_launchd_job(&job).is_err());
-            stand_ins.wait_for("launchctl bootstrap");
             // The one with an absolute path, when the other is not installed.
             std::fs::remove_file(stand_ins.0.join("terminal-notifier")).unwrap();
             assert!(crate::platform::show_desktop_notification("title", None).unwrap());

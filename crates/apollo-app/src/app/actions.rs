@@ -1457,15 +1457,6 @@ impl AppState {
 
     pub fn handle_app_event(&mut self, event: AppEvent) -> Vec<PaneStateUpdate> {
         match event {
-            AppEvent::TerminalCommandObserved { pane_id, observation, observed_at } => {
-                self.update_terminal_state(pane_id, |terminal| {
-                    if terminal.command.observe(observation, observed_at) {
-                        terminal.revision = terminal.revision.wrapping_add(1);
-                    }
-                    None
-                });
-                Vec::new()
-            }
             AppEvent::PaneDied { pane_id, .. } => {
                 self.handle_pane_died(pane_id);
                 Vec::new()
@@ -1531,8 +1522,7 @@ impl AppState {
                 })
                 .into_iter()
                 .collect(),
-            event @ (AppEvent::AgentProcessDetected { pane_id, .. }
-            | AppEvent::StateChanged { pane_id, .. }
+            event @ (AppEvent::StateChanged { pane_id, .. }
             | AppEvent::HookStateReported { pane_id, .. }
             | AppEvent::AgentResumeReported { pane_id, .. }
             | AppEvent::AgentSessionReported { pane_id, .. }
@@ -1542,53 +1532,7 @@ impl AppState {
                 .update_terminal_state(pane_id, |terminal| terminal.hear(event))
                 .into_iter()
                 .collect(),
-            AppEvent::ProgramStatusChanged {
-                pane_id,
-                status,
-                live_background_agent,
-                observed_at,
-            } => self
-                .update_terminal_state_with_completion_policy(
-                    pane_id,
-                    status.is_none(),
-                    |terminal| {
-                        terminal.set_program_status_with_background_at(
-                            status,
-                            live_background_agent,
-                            observed_at,
-                        )
-                    },
-                )
-                .map(|mut update| {
-                    if update.agent_released && update.previous_state == AgentState::Idle {
-                        // A completed reporter may clear before an idle wait observes it.
-                        update.agent_release_status = Some(crate::api::schema::AgentStatus::Idle);
-                    }
-                    update
-                })
-                .into_iter()
-                .collect(),
-            AppEvent::ReportedAgentShellReturned {
-                pane_id,
-                live_background_agent,
-                observed_at,
-            } => self
-                .update_terminal_state_with_completion_policy(
-                    pane_id,
-                    crate::brand::IS_APOLLO_SERVER,
-                    |terminal| {
-                        terminal.clear_self_reported_agent_with_background(
-                            live_background_agent,
-                            observed_at,
-                        )
-                    },
-                )
-                .into_iter()
-                .collect(),
-            // Host-local effects are intercepted by HeadlessServer and forwarded to the
-            // foreground client; they never touch AppState. Kept for AppEvent exhaustiveness.
-            AppEvent::TerminalBell { .. } => Vec::new(),
-            AppEvent::ClipboardWrite { .. } | AppEvent::Core(_) => Vec::new(),
+            AppEvent::Core(_) => Vec::new(),
             AppEvent::TerminalCwdReported { pane_id, cwd } => {
                 if !crate::place::place().may_be_folder(&cwd) {
                     return Vec::new();
@@ -2770,46 +2714,6 @@ mod tests {
     }
 
     #[test]
-    fn restored_worktree_rejection_preserves_changed_and_missing_workspaces() {
-        let mut state = AppState::test_with_adversarial_identity_state();
-        let workspace_id = state.workspaces[0].id.clone();
-        let expected = crate::workspace::WorktreeSpaceMembership {
-            key: "saved-repo".into(),
-            label: "saved".into(),
-            repo_root: "/repo".into(),
-            checkout_path: "/checkout".into(),
-            is_linked_worktree: true,
-        };
-        let current = crate::workspace::WorktreeSpaceMembership {
-            key: "new-repo".into(),
-            ..expected.clone()
-        };
-        state.workspaces[0].worktree_space = Some(current.clone());
-        state.session_dirty = false;
-        state.assert_invariants_for_test();
-
-        for id in [workspace_id.clone(), "closed-workspace".into()] {
-            state.handle_app_event(AppEvent::RestoredWorktreeSpaceChecked {
-                workspace_id: id,
-                expected: expected.clone(),
-                valid: false,
-            });
-        }
-        assert_eq!(state.workspaces[0].worktree_space, Some(current.clone()));
-        assert!(!state.session_dirty);
-        state.assert_invariants_for_test();
-
-        state.handle_app_event(AppEvent::RestoredWorktreeSpaceChecked {
-            workspace_id,
-            expected: current,
-            valid: false,
-        });
-        assert!(state.workspaces[0].worktree_space.is_none());
-        assert!(state.session_dirty);
-        state.assert_invariants_for_test();
-    }
-
-    #[test]
     fn apply_workspace_git_statuses_ignores_stale_cwd() {
         let mut state = app_with_workspaces(&["one"]);
         let workspace_id = state.workspaces[0].id.clone();
@@ -3295,11 +3199,15 @@ mod tests {
         app.toast_config.delay_seconds = 0;
         let pane_id = app.workspaces[1].tabs[0].root_pane;
         if acquired {
-            app.handle_app_event(AppEvent::AgentProcessDetected {
-                pane_id,
-                agent: Agent::Pi,
-                observed_at: Instant::now(),
-            });
+            app.handle_app_event(AppEvent::StateChanged {
+            pane_id,
+            agent: Some(Agent::Pi),
+            state: crate::detect::AgentState::Unknown,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
+            observed_at: Instant::now(),
+        });
         }
         for &state in states {
             app.handle_app_event(AppEvent::StateChanged {
@@ -3540,9 +3448,13 @@ mod tests {
         state.active = Some(0);
         let pane_id = *state.workspaces[1].panes.keys().next().unwrap();
 
-        state.handle_app_event(AppEvent::AgentProcessDetected {
+        state.handle_app_event(AppEvent::StateChanged {
             pane_id,
-            agent: Agent::Pi,
+            agent: Some(Agent::Pi),
+            state: crate::detect::AgentState::Unknown,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
             observed_at: Instant::now(),
         });
         let direct_idle = state
@@ -3559,9 +3471,13 @@ mod tests {
             .expect("direct idle state update");
         assert!(direct_idle.suppress_completion);
 
-        state.handle_app_event(AppEvent::AgentProcessDetected {
+        state.handle_app_event(AppEvent::StateChanged {
             pane_id,
-            agent: Agent::Pi,
+            agent: Some(Agent::Pi),
+            state: crate::detect::AgentState::Unknown,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
             observed_at: Instant::now(),
         });
         for agent_state in [AgentState::Working, AgentState::Blocked] {
@@ -3595,9 +3511,13 @@ mod tests {
             Some(ToastKind::Finished)
         ));
 
-        state.handle_app_event(AppEvent::AgentProcessDetected {
+        state.handle_app_event(AppEvent::StateChanged {
             pane_id,
-            agent: Agent::Codex,
+            agent: Some(Agent::Codex),
+            state: crate::detect::AgentState::Unknown,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
             observed_at: Instant::now(),
         });
         state.handle_app_event(AppEvent::StateChanged {
@@ -3903,9 +3823,13 @@ mod tests {
     fn reported_resume_of_recognized_agent_is_dropped_when_its_process_exits() {
         let mut state = app_with_workspaces(&["one"]);
         let (pane_id, terminal_id) = first_pane_terminal(&state);
-        state.handle_app_event(AppEvent::AgentProcessDetected {
+        state.handle_app_event(AppEvent::StateChanged {
             pane_id,
-            agent: Agent::Pi,
+            agent: Some(Agent::Pi),
+            state: crate::detect::AgentState::Unknown,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
             observed_at: std::time::Instant::now(),
         });
         state.handle_app_event(AppEvent::AgentResumeReported {
@@ -3941,75 +3865,6 @@ mod tests {
         assert!(
             state.terminals[&terminal_id].reported_resume().is_none(),
             "a late report must not revive an exited agent"
-        );
-    }
-
-    #[test]
-    fn shell_return_drops_self_reported_agent_and_its_resume() {
-        let mut state = app_with_workspaces(&["one"]);
-        let (pane_id, terminal_id) = first_pane_terminal(&state);
-        report_custom_agent_with_resume(&mut state, pane_id, &["prime-agent", "--resume", "a"]);
-        assert!(state.terminals[&terminal_id].self_reported_agent_active());
-
-        state.handle_app_event(AppEvent::ReportedAgentShellReturned {
-            pane_id,
-            live_background_agent: None,
-            observed_at: std::time::Instant::now(),
-        });
-
-        let terminal = &state.terminals[&terminal_id];
-        assert_eq!(terminal.effective_agent_label(), None);
-        assert!(terminal.reported_resume().is_none());
-        assert!(!terminal.self_reported_agent_active());
-    }
-
-    #[test]
-    fn delayed_shell_return_keeps_an_agent_that_claimed_the_pane_afterwards() {
-        let mut state = app_with_workspaces(&["one"]);
-        let (pane_id, terminal_id) = first_pane_terminal(&state);
-        let shell_seen_idle_at = std::time::Instant::now();
-        report_custom_agent_with_resume(&mut state, pane_id, &["prime-agent", "--resume", "b"]);
-
-        state.handle_app_event(AppEvent::ReportedAgentShellReturned {
-            pane_id,
-            live_background_agent: None,
-            observed_at: shell_seen_idle_at,
-        });
-
-        let terminal = &state.terminals[&terminal_id];
-        assert_eq!(terminal.effective_agent_label(), Some("prime-agent"));
-        assert!(terminal.reported_resume().is_some());
-    }
-
-    #[test]
-    fn shell_return_keeps_agents_apollo_recognizes_by_process() {
-        let mut state = app_with_workspaces(&["one"]);
-        let (pane_id, terminal_id) = first_pane_terminal(&state);
-        state.handle_app_event(AppEvent::AgentProcessDetected {
-            pane_id,
-            agent: Agent::Pi,
-            observed_at: std::time::Instant::now(),
-        });
-        state.handle_app_event(AppEvent::HookStateReported {
-            pane_id,
-            source: "apollo:pi".into(),
-            agent_label: "pi".into(),
-            state: AgentState::Working,
-            message: None,
-            seq: Some(1),
-            session_ref: None,
-        });
-        assert!(!state.terminals[&terminal_id].self_reported_agent_active());
-
-        state.handle_app_event(AppEvent::ReportedAgentShellReturned {
-            pane_id,
-            live_background_agent: None,
-            observed_at: std::time::Instant::now(),
-        });
-
-        assert_eq!(
-            state.terminals[&terminal_id].effective_agent_label(),
-            Some("pi")
         );
     }
 

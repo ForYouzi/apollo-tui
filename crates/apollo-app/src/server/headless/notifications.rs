@@ -432,17 +432,6 @@ impl HeadlessServer {
             (original, proxy_rx)
         });
         match &ev {
-            AppEvent::TerminalBell { count } => {
-                self.send_to_foreground_client(ServerMessage::TerminalBell { count: *count });
-                false
-            }
-            AppEvent::ClipboardWrite { content } => {
-                // Clipboard writes are client-local side effects. Forward them only to
-                // the foreground client instead of broadcasting to every attached client.
-                let data = base64::engine::general_purpose::STANDARD.encode(content.as_slice());
-                self.send_to_foreground_client(ServerMessage::Clipboard { data });
-                false
-            }
             AppEvent::StateChanged { pane_id, agent, .. } => {
                 // Capture toast before handling.
                 let toast_before = self.app.state.toast.clone();
@@ -533,15 +522,6 @@ impl HeadlessServer {
                 }
 
                 true
-            }
-            AppEvent::ProgramStatusChanged { .. } => {
-                self.sync_foreground_client_state();
-                let pane_updates = self.app.handle_internal_event_with_pane_updates(ev);
-                for update in &pane_updates {
-                    self.forward_semantic_agent_notification(update);
-                    self.forward_pane_state_update_notifications_to_clients(update);
-                }
-                !pane_updates.is_empty()
             }
             AppEvent::HookStateReported {
                 pane_id,

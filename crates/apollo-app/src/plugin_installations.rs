@@ -377,18 +377,18 @@ mod tests {
     }
 
     #[test]
-    fn startup_retains_restored_and_handoff_generations_and_survives_pin_errors() {
+    fn startup_retains_the_generations_of_panes_and_survives_pin_errors() {
         with_config(|| {
             let (restored, _) = installation("example.restored");
-            let (handoff, _) = installation("example.handoff");
+            let (other, _) = installation("example.other");
             let outgoing = OpenOptions::new()
                 .read(true)
                 .write(true)
-                .open(handoff.join(LEASE_FILE))
+                .open(other.join(LEASE_FILE))
                 .unwrap();
             outgoing.lock_shared().unwrap();
             let mut unrelated = Leases::new();
-            assert!(retain_startup(&mut unrelated, &[], false));
+            assert!(retain_startup(&mut unrelated, &[]));
             assert!(
                 unrelated.is_empty(),
                 "ordinary startup must not inherit other servers' pins"
@@ -396,17 +396,15 @@ mod tests {
             let mut incoming = Leases::new();
             assert!(retain_startup(
                 &mut incoming,
-                &[restored.join("checkout")],
-                true
+                &[restored.join("checkout")]
             ));
             drop(outgoing);
             cleanup().unwrap();
             assert!(restored.exists());
-            assert!(handoff.exists());
+            assert!(!other.exists(), "nobody has it any more");
             drop(incoming);
             cleanup().unwrap();
             assert!(!restored.exists());
-            assert!(!handoff.exists());
 
             // Corrupt registry contents disable plugins, not the server. The
             // startup scan needs serialization, not registry deserialization.
@@ -432,7 +430,7 @@ mod tests {
                 crate::plugin_paths::create_managed_installation("example.broken").unwrap();
             std::fs::create_dir(broken.join(LEASE_FILE)).unwrap();
             let (retired, _) = installation("example.unused");
-            assert!(!retain_startup(&mut Leases::new(), &[], true));
+            assert!(!retain_startup(&mut Leases::new(), &[]));
             let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let mut app = crate::app::App::try_new(
                 &crate::config::Config::default(),

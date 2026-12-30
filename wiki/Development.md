@@ -18,7 +18,7 @@ Use the recipes in `justfile`:
 just test
 just lint
 just check
-cargo build --release --locked --features apollo --bin apollo --bin apollo-server
+cargo build --release --locked --features apollo --bin apollo
 ```
 
 These recipes turn on the `apollo` feature. It only adds the Apollo CLI tests, so one run covers the default build too.
@@ -29,7 +29,7 @@ Each hosted CI run has these build jobs:
 
 | Job | Runner | What it does |
 |---|---|---|
-| `check` | Linux, macOS on Apple silicon, Windows | The full test suite once, the script suites, and the version of both programs. Linux and Windows also lint. |
+| `check` | Linux, macOS on Apple silicon, Windows | The full test suite once, the script suites, and the version of the program. Linux and Windows also lint. |
 | `macos lint` | Linux | Lints the macOS code for Apple silicon. |
 | `windows installer` | Windows | Tests the installer, with a full release build. |
 
@@ -43,7 +43,7 @@ The macOS `check` job downloads the official tmux 3.8a binary into a private run
 
 On Unix, `just check` includes the Windows cross-check. Use an existing SDK through `LIBGHOSTTY_VT_WINDOWS_LIBC`, or run `just setup-windows-cross` with the license holder’s approval. Do not silently accept licenses or install shared toolchains. A cross-build is not a native runtime test. Run only one heavy Cargo gate per machine, and do not let simultaneous worktrees overwrite the same target binaries.
 
-For user-visible changes, run the real CLI or TUI in a disposable session, the Apollo-feature tests, and a matching executable pair. `scripts/apollo-accept.sh` and `scripts/apollo-screenshots.sh` use `scripts/apollo-env.sh`. They need a folder with `apollo-core` (`--core DIR` for the first, the second argument for the other), else they take it from `APOLLO_TEST_CORE` or `PATH`, and they start a core of their own here and on the fake SSH host. Every tmux call goes through `tm` on its private socket. Never touch the operator’s config, sockets, SSH files, tmux server or launchd jobs. Generate tracked screenshots with the capture script and pass its privacy gate before copying images. tmux keeps no images, so the script runs the client under `scripts/apollo-graphics-host.py`. That host answers the Kitty graphics query, records the images the client places, and the renderer draws them over the captured text. Demo text uses Rec Mono St.Helens in regular, bold, italic and bold-italic faces, with a 0.6-em cell width. Private-use icons use Symbols Nerd Font Mono. The script requires these installed faces and stages copies in its temporary directory. On macOS, the rasterizer uses CoreText and system fallback for symbols not present in those fonts; its Fontconfig file does not isolate CoreText. Inspect the final PNGs for missing glyphs.
+For user-visible changes, run the real CLI or TUI in a disposable session and the Apollo-feature tests. `scripts/apollo-accept.sh` and `scripts/apollo-screenshots.sh` use `scripts/apollo-env.sh`. They need a folder with `apollo-core` (`--core DIR` for the first, the second argument for the other), else they take it from `APOLLO_TEST_CORE` or `PATH`, and they start a core of their own here and on the fake SSH host. Every tmux call goes through `tm` on its private socket. Never touch the operator’s config, sockets, SSH files, tmux server or launchd jobs. Generate tracked screenshots with the capture script and pass its privacy gate before copying images. tmux keeps no images, so the script runs the client under `scripts/apollo-graphics-host.py`. That host answers the Kitty graphics query, records the images the client places, and the renderer draws them over the captured text. Demo text uses Rec Mono St.Helens in regular, bold, italic and bold-italic faces, with a 0.6-em cell width. Private-use icons use Symbols Nerd Font Mono. The script requires these installed faces and stages copies in its temporary directory. On macOS, the rasterizer uses CoreText and system fallback for symbols not present in those fonts; its Fontconfig file does not isolate CoreText. Inspect the final PNGs for missing glyphs.
 
 ## Review and merge
 
@@ -62,8 +62,8 @@ Wait for successful required checks on the exact reviewed head. Missing, pending
 ## Engineering contracts
 
 - Keep `AppState` and `PaneState` testable without a PTY. Terminal handles, async tasks and processes belong to runtime objects. Compute geometry and mutations before rendering; rendering only draws.
-- Put shared session facts in server state and the public API when practical. Keep selection, sidebar layout, mouse state, overlays and paint in the client. Never use a preview or pending focus request as a keyboard-input target.
-- Use `crate::brand::IS_APOLLO` for client presentation and `crate::brand::IS_APOLLO_SERVER` for companion-only persistence. Attach to a compatible listener first; never replace it to change roles or upgrade. Validate the sibling executable. Never upload either role over SSH, and install over SSH only in the guided setup, after the person confirmed the exact command. Follow [Install](Install) for fallback and migration rules.
+- Every `apollo` process runs the shared state itself, in `src/server/` and `src/app/`; `src/engine.rs` starts it. What all windows and commands must agree on is in apollo-core. Put shared session facts there and in the public API when practical. Keep selection, sidebar layout, mouse state, overlays and paint in the client. Never use a preview or pending focus request as a keyboard-input target.
+- Never upload a program over SSH. Install apollo-core over SSH only in the guided setup, after the person confirmed the exact command.
 - Keep generation-1 codecs, enum tags, fixture digests and method shapes immutable. New JSON fields must be optional or have field-specific defaults. Negotiate a new method or codec for incompatible changes. Test old readers and servers; do not rewrite fixtures to bless breakage. An optional action’s failure affects only the requesting client.
 - Keep OS-specific implementation in `crates/apollo-app/src/platform/` behind compile-time gates. Log with `error!`, `info!` or `debug!` of `tracing` and one text of your own; `src/logging.rs` has the rules, and a test fails when code goes around them. Avoid production `unwrap()`, and prefer existing dependencies, helpers and UI patterns.
 - On render, layout, detection, PTY and fanout paths, count work per event, pane and attached client. Avoid I/O and terminal locks for presentation work; preserve hidden-pane early exits. For a changed hot path, run `just bench-render-scale` at fixed geometry with one and at least 15 populated panes. `APOLLO_RENDER_PROF=<file>` writes counts and times of drawing to a file each second. Keep deterministic correctness tests alongside measurements.
@@ -77,7 +77,7 @@ Wait for successful required checks on the exact reviewed head. Missing, pending
 
 Apollo uses a virtual Cargo workspace at the repository root with shared metadata and dependencies in `Cargo.toml`, matching SonicTerm’s folder and crate conventions:
 
-- `crates/apollo-app/` — the `apollo` package (`apollo` client and `apollo-server` companion binaries, `src/`, `tests/`, `build.rs`). Keep OS-specific code under `crates/apollo-app/src/platform/` and unit/integration tests alongside the owning crate.
+- `crates/apollo-app/` — the `apollo` package (the program `apollo`, `src/`, `tests/`, `build.rs`). Keep OS-specific code under `crates/apollo-app/src/platform/` and unit/integration tests alongside the owning crate.
 - `crates/apollo-frames/` — records the everyday screens of an `apollo` build, and the bytes a pane receives for keys, mouse and paste. `just frames` compares the debug build with the reference in `crates/apollo-frames/v0.5.8/`, which comes from the released v0.5.8. The few differences that are allowed are listed in `src/allowed.rs`, each with its reason; the check prints them. It needs Linux or macOS.
 - `apollo-layout` comes from the repository of apollo-core, at the commit in `Cargo.toml`. It is the layout that Apollo TUI and the Apollo app share: see [Layout](https://github.com/ForYouzi/apollo-core/wiki/Layout). Change it there first, then the commit here.
 - `crates/ghostty-vt/` — the `ghostty-vt` binding crate for the vendored `libghostty-vt` runtime.
@@ -104,7 +104,7 @@ Release only a reviewed commit on `origin/master` with all required checks succe
 cargo nextest run --locked -E 'test(all_bundled_manifests_parse_and_validate)'
 ```
 
-Verify tag, version and embedded identity of both binaries. Each archive contains exactly `apollo` and `apollo-server` for its platform (`apollo.exe` and `apollo-server.exe` on Windows) and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
+Verify tag, version and embedded identity of the binary. Each archive contains exactly `apollo` for its platform (`apollo.exe` on Windows), `LICENSE` and `NOTICE`, and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
 
 ## Cleanup
 

@@ -292,10 +292,6 @@ impl TerminalRuntime {
         self.0.recent_unwrapped_ansi_snapshot(lines)
     }
 
-    pub fn snapshot_history(&self) -> Option<String> {
-        self.0.snapshot_history()
-    }
-
     pub fn extract_selection(&self, selection: &crate::selection::Selection) -> Option<String> {
         self.0.extract_selection(selection)
     }
@@ -557,9 +553,10 @@ impl TerminalRuntime {
 
 #[cfg(test)]
 impl TerminalRuntime {
-    #[cfg(unix)]
-    pub(crate) async fn test_wait_for_detection_reads(&self, expected: usize) {
-        self.0.test_wait_for_detection_reads(expected).await;
+    pub(crate) fn test_watched_screen(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<crate::pane::Watched>> {
+        self.0.test_watched_screen()
     }
 
     pub(crate) fn test_scroll_metrics_reads(&self) -> usize {

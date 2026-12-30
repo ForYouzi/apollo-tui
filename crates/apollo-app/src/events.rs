@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use crate::app::{RepositoryLease, WorktreeSubject};
-use crate::detect::{Agent, AgentState, ProgramStatus};
+use crate::detect::{Agent, AgentState};
 use crate::layout::PaneId;
 use crate::workspace::{GitStatusCacheEntry, WorkspaceGitStatus};
 
@@ -134,23 +134,9 @@ pub enum AppEvent {
     /// Core told something.
     Core(CoreNews),
     /// A pane's child process exited.
-    PaneDied {
-        pane_id: PaneId,
-    },
+    PaneDied { pane_id: PaneId },
     /// A worktree-removal runtime could not be restored normally.
     WorktreeRuntimeRestoreFailed { pane_id: PaneId, operation_id: u64 },
-    /// Process detection identified an agent before its screen state was confirmed.
-    AgentProcessDetected {
-        pane_id: PaneId,
-        agent: Agent,
-        observed_at: Instant,
-    },
-    /// An existing process probe observed a changed foreground executable or shell.
-    TerminalCommandObserved {
-        pane_id: PaneId,
-        observation: crate::terminal::command::CommandObservation,
-        observed_at: Instant,
-    },
     /// The current Codex input screen is visible during managed startup.
     CodexPromptObserved { pane_id: PaneId, ready: bool },
     /// Fallback detector state changed in a pane.
@@ -161,13 +147,6 @@ pub enum AppEvent {
         visible_blocker: bool,
         visible_working: bool,
         process_exited: bool,
-        observed_at: Instant,
-    },
-    /// The pane program reported a root status or relinquished status authority.
-    ProgramStatusChanged {
-        pane_id: PaneId,
-        status: Option<ProgramStatus>,
-        live_background_agent: Option<Agent>,
         observed_at: Instant,
     },
     /// Hook-authoritative agent state was reported for a pane.
@@ -196,12 +175,6 @@ pub enum AppEvent {
         agent_label: String,
         seq: Option<u64>,
         argv: Vec<String>,
-    },
-    /// A pane held by a self-reported agent is back at its idle shell.
-    ReportedAgentShellReturned {
-        pane_id: PaneId,
-        live_background_agent: Option<Agent>,
-        observed_at: std::time::Instant,
     },
     /// Display-only agent metadata was reported for a pane.
     HookMetadataReported {
@@ -243,12 +216,6 @@ pub enum AppEvent {
         activated: Vec<crate::detect::Agent>,
         status: crate::detect::manifest_update::ManifestUpdateStatus,
     },
-    /// A pane child emitted one or more executable BEL characters.
-    /// The host-facing process forwards them to its outer terminal.
-    TerminalBell { count: u16 },
-    /// A pane child emitted a valid OSC 52 clipboard write. The main loop
-    /// re-emits it through apollo's own clipboard writer.
-    ClipboardWrite { content: Vec<u8> },
     /// A pane child reported its shell current directory through terminal
     /// metadata such as OSC 7.
     TerminalCwdReported {

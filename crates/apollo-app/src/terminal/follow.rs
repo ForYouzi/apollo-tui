@@ -154,9 +154,6 @@ impl TerminalState {
     /// Takes over what was observed or reported about the agent. None when it doesn't count.
     pub(crate) fn hear(&mut self, event: AppEvent) -> Option<TerminalStateMutation> {
         match event {
-            AppEvent::AgentProcessDetected {
-                agent, observed_at, ..
-            } => Some(self.set_detected_agent_process_at(agent, observed_at, true)),
             AppEvent::StateChanged {
                 agent,
                 state,

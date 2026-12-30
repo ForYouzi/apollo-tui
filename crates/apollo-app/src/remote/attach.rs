@@ -1133,7 +1133,6 @@ mod tests {
             "--remote".into(),
             "dev".into(),
             "--remote-keybindings=server".into(),
-            "--handoff".into(),
         ];
 
         let (cleaned, remote) = extract_remote_args(&args).unwrap();
@@ -1221,7 +1220,6 @@ mod tests {
                 "user@host",
                 "work",
                 RemoteKeybindings::Local,
-                false,
             ),
             "target/release/apollo --remote user@host --session work"
         );
@@ -1231,7 +1229,6 @@ mod tests {
                 "host name",
                 crate::session::DEFAULT_SESSION_NAME,
                 RemoteKeybindings::Local,
-                false,
             ),
             "apollo --remote 'host name'"
         );
@@ -1241,19 +1238,8 @@ mod tests {
                 "host",
                 crate::session::DEFAULT_SESSION_NAME,
                 RemoteKeybindings::Server,
-                false,
             ),
             "apollo --remote host --remote-keybindings server"
-        );
-        assert_eq!(
-            reattach_command(
-                "apollo",
-                "host",
-                crate::session::DEFAULT_SESSION_NAME,
-                RemoteKeybindings::Local,
-                true,
-            ),
-            "apollo --remote host --handoff"
         );
     }
 
@@ -1267,7 +1253,6 @@ mod tests {
                 "host'name",
                 "work'name",
                 RemoteKeybindings::Local,
-                false,
             ),
             format!(
                 "& '{}' --remote 'host''name' --session 'work''name'",

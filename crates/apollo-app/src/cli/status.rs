@@ -201,10 +201,7 @@ fn core_status_json(status: &crate::core::sessions::Status) -> ServerStatusJson 
         version: status.version.clone(),
         protocol: generation,
         capabilities: hello.map(|_| ServerCapabilitiesJson {
-            live_handoff: has("server.restart"),
-            detached_server_daemon: true,
             endpoint_protocol_generation: generation,
-            surface_interest: false,
             health_check: has("events.subscribe"),
             ssh_agent_registration: has("ssh_agent.register"),
         }),
@@ -290,10 +287,7 @@ struct ServerStatusJson {
 
 #[derive(Serialize)]
 struct ServerCapabilitiesJson {
-    live_handoff: bool,
-    detached_server_daemon: bool,
     endpoint_protocol_generation: Option<u32>,
-    surface_interest: bool,
     health_check: bool,
     /// Whether programs get the SSH agent of whoever is signed in.
     ssh_agent_registration: bool,

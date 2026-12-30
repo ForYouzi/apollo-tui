@@ -311,17 +311,6 @@ fn set_sigpipe_disposition(handler: libc::sighandler_t) {
     }
 }
 
-fn monotonic_millis() -> u64 {
-    let mut now: libc::timespec = unsafe { std::mem::zeroed() };
-    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } != 0 {
-        return 0;
-    }
-    (now.tv_sec as u64)
-        .saturating_mul(1000)
-        .saturating_add(now.tv_nsec as u64 / 1_000_000)
-        .saturating_add(1)
-}
-
 /// Do not accept credentials cached on a closed descriptor after PID reuse.
 /// MSG_PEEK leaves the TUI reader's bytes alone and MSG_DONTWAIT doesn't change its flags.
 pub(crate) fn live_local_peer(stream: &crate::ipc::LocalStream) -> Option<super::LocalPeer> {

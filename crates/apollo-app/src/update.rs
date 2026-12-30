@@ -8,18 +8,8 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::fs;
-#[cfg(not(windows))]
-use std::io;
-#[cfg(not(windows))]
-use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-#[cfg(not(windows))]
-use std::time::{Duration, Instant};
 
-#[cfg(not(windows))]
-use interprocess::local_socket::traits::Stream as _;
 use serde::{Deserialize, Deserializer};
 
 const APOLLO_UPDATE_COMMAND: &str = "apollo update";
@@ -100,21 +90,12 @@ impl UpdateChannel {
             crate::config::UpdateChannelConfig::Preview => Self::Preview,
         }
     }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Stable => "stable",
-            Self::Preview => "preview",
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
 struct AssetRef {
     url: String,
     sha256: Option<String>,
-    #[cfg(windows)]
-    format: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for AssetRef {
@@ -127,8 +108,6 @@ impl<'de> Deserialize<'de> for AssetRef {
             serde_json::Value::String(url) if !url.trim().is_empty() => Ok(Self {
                 url: url.trim().to_string(),
                 sha256: None,
-                #[cfg(windows)]
-                format: None,
             }),
             serde_json::Value::Object(mut object) => {
                 let url = object
@@ -138,46 +117,16 @@ impl<'de> Deserialize<'de> for AssetRef {
                 let sha256 = object
                     .remove("sha256")
                     .and_then(|value| value.as_str().map(str::to_string));
-                #[cfg(windows)]
-                let format = object
-                    .remove("format")
-                    .and_then(|value| value.as_str().map(str::to_string));
                 if url.trim().is_empty() {
                     return Err(serde::de::Error::custom("asset url must not be empty"));
                 }
                 Ok(Self {
                     url: url.trim().to_string(),
                     sha256: sha256.filter(|value| !value.trim().is_empty()),
-                    #[cfg(windows)]
-                    format: format.filter(|value| !value.trim().is_empty()),
                 })
             }
             _ => Err(serde::de::Error::custom(
                 "asset must be a URL string or object with url",
-            )),
-        }
-    }
-}
-
-#[cfg(windows)]
-impl AssetRef {
-    fn package_format(&self) -> Result<String, String> {
-        let format = self
-            .format
-            .clone()
-            .unwrap_or_else(|| {
-                if self.url.to_ascii_lowercase().ends_with(".zip") {
-                    "zip"
-                } else {
-                    "exe"
-                }
-                .into()
-            })
-            .to_ascii_lowercase();
-        match format.as_str() {
-            "zip" | "exe" => Ok(format),
-            _ => Err(format!(
-                "update manifest asset has unsupported format '{format}'"
             )),
         }
     }
@@ -285,14 +234,6 @@ struct ReleaseInfo {
     version: Version,
     identity: String,
     channel: UpdateChannel,
-    #[cfg(not(windows))]
-    target_protocol: Option<u32>,
-    #[cfg(not(windows))]
-    target_endpoint_generation: Option<u32>,
-    download_url: String,
-    sha256: Option<String>,
-    #[cfg(windows)]
-    package_format: String,
     notes_body: String,
 }
 
@@ -362,27 +303,16 @@ fn release_info_from_manifest(
         .assets
         .get(&asset_key)
         .ok_or_else(|| format!("no binary for {asset_key} in update manifest"))?;
-    let download_url = asset.url.clone();
-    let sha256 = asset
-        .sha256
-        .clone()
-        .or_else(|| manifest.sha256.get(&asset_key).cloned())
-        .ok_or_else(|| {
-            format!("update manifest asset {asset_key} is missing a SHA-256 checksum")
-        })?;
+    if asset.sha256.is_none() && !manifest.sha256.contains_key(&asset_key) {
+        return Err(format!(
+            "update manifest asset {asset_key} is missing a SHA-256 checksum"
+        ));
+    }
 
     Ok(Some(ReleaseInfo {
         identity: latest.to_string(),
         version: latest,
         channel: UpdateChannel::Stable,
-        #[cfg(not(windows))]
-        target_protocol: manifest.protocol,
-        #[cfg(not(windows))]
-        target_endpoint_generation: manifest.endpoint_generation,
-        download_url,
-        sha256: Some(sha256),
-        #[cfg(windows)]
-        package_format: asset.package_format()?,
         notes_body,
     }))
 }
@@ -443,7 +373,7 @@ fn release_info_from_preview_manifest(
             tracing::debug!("the list of previews says two things about the newest one");
         }
     }
-    let asset = manifest
+    manifest
         .assets
         .get(&asset_key)
         .or_else(|| {
@@ -453,20 +383,11 @@ fn release_info_from_preview_manifest(
                 .and_then(|build| build.assets.get(&asset_key))
         })
         .ok_or_else(|| format!("no binary for {asset_key} in preview manifest"))?;
-    let download_url = asset.url.clone();
 
     Ok(Some(ReleaseInfo {
         identity: preview_display_version(&manifest.base_version, build_id),
         version,
         channel: UpdateChannel::Preview,
-        #[cfg(not(windows))]
-        target_protocol: Some(manifest.protocol),
-        #[cfg(not(windows))]
-        target_endpoint_generation: manifest.endpoint_generation,
-        download_url,
-        sha256: asset.sha256.clone(),
-        #[cfg(windows)]
-        package_format: asset.package_format()?,
         notes_body,
     }))
 }
@@ -553,210 +474,6 @@ fn check_homebrew_latest() -> Result<Option<Version>, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Download + install
-// ---------------------------------------------------------------------------
-
-#[cfg(not(windows))]
-struct DownloadedUpdate {
-    current_exe: PathBuf,
-    tmp_path: Option<PathBuf>,
-}
-
-#[cfg(not(windows))]
-impl Drop for DownloadedUpdate {
-    fn drop(&mut self) {
-        if let Some(tmp_path) = self.tmp_path.take() {
-            let _ = fs::remove_file(tmp_path);
-        }
-    }
-}
-
-/// Download a release to a prepared executable temp file without touching the running server.
-#[cfg(not(windows))]
-fn download_update(release: &ReleaseInfo) -> Result<DownloadedUpdate, String> {
-    let current_exe = env::current_exe().map_err(|e| format!("can't find current binary: {e}"))?;
-
-    let parent = current_exe.parent().ok_or("can't find binary directory")?;
-
-    // Check write permissions early
-    let test_path = parent.join(".apollo-write-test");
-    if let Err(e) = fs::write(&test_path, b"") {
-        let _ = fs::remove_file(&test_path);
-        return Err(format!(
-            "install directory not writable: {} ({}). Try running with appropriate permissions.",
-            parent.display(),
-            e
-        ));
-    }
-    let _ = fs::remove_file(&test_path);
-
-    // Unique temp file (avoids races with concurrent instances)
-    let tmp_path = parent.join(format!(".apollo-update-{}.tmp", std::process::id()));
-
-    // Download the exact asset URL (pinned to the release we checked)
-    let status = crate::noninteractive_process::curl_command()
-        .args(["-sfL", "--max-time", "120", "-o"])
-        .arg(&tmp_path)
-        .arg(&release.download_url)
-        .status()
-        .map_err(|e| format!("download failed: {e}"))?;
-
-    if !status.success() {
-        let _ = fs::remove_file(&tmp_path);
-        return Err("download failed".into());
-    }
-
-    if let Some(expected) = &release.sha256 {
-        if let Err(e) = crate::checksum::verify_sha256(&tmp_path, expected) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!(
-                "downloaded update checksum verification failed: {e}"
-            ));
-        }
-    }
-
-    // Make executable
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755)) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!("chmod failed: {e}"));
-        }
-    }
-
-    Ok(DownloadedUpdate {
-        current_exe,
-        tmp_path: Some(tmp_path),
-    })
-}
-
-#[cfg(not(windows))]
-fn install_downloaded_update(mut update: DownloadedUpdate) -> Result<(), String> {
-    let tmp_path = update
-        .tmp_path
-        .take()
-        .ok_or("downloaded update temp file is missing")?;
-
-    // Atomic replace — rename over the current binary.
-    // On Linux, the running process keeps its fd to the old inode.
-    // Next launch picks up the new file.
-    if let Err(e) = fs::rename(&tmp_path, &update.current_exe) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("failed to replace binary: {e}"));
-    }
-
-    Ok(())
-}
-
-#[cfg(windows)]
-struct DownloadedWindowsUpdate {
-    package_path: PathBuf,
-    installer_path: PathBuf,
-}
-
-#[cfg(windows)]
-impl Drop for DownloadedWindowsUpdate {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.package_path);
-        let _ = fs::remove_file(&self.installer_path);
-    }
-}
-
-#[cfg(windows)]
-fn windows_update_installer_script() -> Result<&'static str, String> {
-    Err(apollo_does_not_self_update())
-}
-
-#[cfg(windows)]
-fn download_windows_update(release: &ReleaseInfo) -> Result<DownloadedWindowsUpdate, String> {
-    let expected_sha256 = release
-        .sha256
-        .as_deref()
-        .ok_or("Windows update asset is missing a SHA-256 checksum")?;
-    let stem = format!("apollo-update-{}", std::process::id());
-    let update = DownloadedWindowsUpdate {
-        package_path: env::temp_dir().join(format!("{stem}.{}", release.package_format)),
-        installer_path: env::temp_dir().join(format!("{stem}.ps1")),
-    };
-    let installer_script = windows_update_installer_script()?;
-    fs::write(&update.installer_path, installer_script)
-        .map_err(|err| format!("failed to prepare Windows installer: {err}"))?;
-
-    let status = crate::noninteractive_process::curl_command()
-        .args(["-sfL", "--max-time", "120", "-o"])
-        .arg(&update.package_path)
-        .arg(&release.download_url)
-        .status()
-        .map_err(|err| format!("download failed: {err}"))?;
-    if !status.success() {
-        return Err("download failed".into());
-    }
-    crate::checksum::verify_sha256(&update.package_path, expected_sha256)
-        .map_err(|err| format!("downloaded update checksum verification failed: {err}"))?;
-    Ok(update)
-}
-
-#[cfg(windows)]
-fn install_windows_update_with_installer(
-    release: &ReleaseInfo,
-    update: &DownloadedWindowsUpdate,
-) -> Result<(), String> {
-    let expected_sha256 = release
-        .sha256
-        .as_deref()
-        .ok_or("Windows update asset is missing a SHA-256 checksum")?;
-    let mut command = Command::new("powershell");
-    command
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&update.installer_path)
-        .args(["-Channel", release.channel.as_str(), "-LocalPackagePath"])
-        .arg(&update.package_path)
-        .args([
-            "-LocalPackageFormat",
-            &release.package_format,
-            "-LocalPackageIdentity",
-            release.label(),
-            "-LocalPackageSha256",
-            expected_sha256,
-        ])
-        // Drop any inherited PSModulePath. When apollo is launched from
-        // PowerShell 7, its Core module paths come first and Windows
-        // PowerShell 5.1 (this `powershell`) fails to autoload cmdlets like
-        // Get-FileHash. Removing it lets 5.1 compute its own default path.
-        // See PowerShell/PowerShell#8635.
-        .env_remove("PSModulePath");
-    let status = command
-        .status()
-        .map_err(|err| format!("failed to run Windows installer: {err}"))?;
-
-    if !status.success() {
-        return Err(format!("Windows installer failed with status {status}"));
-    }
-
-    Ok(())
-}
-
-#[cfg(windows)]
-fn windows_installed_apollo_exe_path() -> Result<PathBuf, String> {
-    if let Some(install_dir) = env::var_os("APOLLO_INSTALL_DIR").filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(install_dir).join("apollo.exe"));
-    }
-
-    let local_app_data = env::var_os("LOCALAPPDATA")
-        .ok_or("LOCALAPPDATA is not set; cannot locate Apollo install")?;
-    Ok(PathBuf::from(local_app_data)
-        .join("Programs")
-        .join("Apollo")
-        .join("bin")
-        .join("apollo.exe"))
-}
-
-// ---------------------------------------------------------------------------
-// Upgrade flow helpers
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Installation manager detection
 // ---------------------------------------------------------------------------
 
@@ -806,43 +523,6 @@ fn is_mise_managed_install() -> bool {
     };
 
     is_mise_managed_exe_path_following_links(&current_exe)
-}
-
-pub(crate) fn preview_channel_rejection_for_current_install() -> Option<&'static str> {
-    let Ok(current_exe) = env::current_exe() else {
-        return None;
-    };
-
-    preview_channel_rejection_for_exe_path(&current_exe)
-}
-
-pub(crate) fn package_manager_channel_update_guidance_for_current_install() -> Option<&'static str>
-{
-    if is_homebrew_managed_install() {
-        Some("Use `brew update && brew upgrade apollo` to update Homebrew installs.")
-    } else if is_mise_managed_install() {
-        Some("Use `mise upgrade apollo` to update mise installs.")
-    } else if is_nix_managed_install() {
-        Some("Update through Nix to update Nix-managed Apollo installs.")
-    } else {
-        None
-    }
-}
-
-fn preview_channel_rejection_for_exe_path(path: &Path) -> Option<&'static str> {
-    if is_homebrew_managed_exe_path_following_links(path) {
-        Some(
-            "preview channel is only available for direct Apollo installs; Homebrew installs update through `brew update && brew upgrade apollo`",
-        )
-    } else if is_mise_managed_exe_path_following_links(path) {
-        Some(
-            "preview channel is only available for direct Apollo installs; mise installs update through `mise upgrade apollo`",
-        )
-    } else if is_nix_store_exe_path_following_links(path) {
-        Some("preview channel is only available for direct Apollo installs; Nix installs update through Nix")
-    } else {
-        None
-    }
 }
 
 fn is_homebrew_managed_exe_path_following_links(path: &Path) -> bool {
@@ -964,33 +644,6 @@ fn homebrew_cellar_keg_root(path: &Path) -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
-
-#[cfg(any(windows, test))]
-fn preserve_preview_channel_for_install(
-    config_path: &Path,
-    configured_channel: UpdateChannel,
-    release_channel: UpdateChannel,
-) -> Result<(), String> {
-    if configured_channel == UpdateChannel::Preview && release_channel == UpdateChannel::Stable {
-        // Windows preview defaults would otherwise become stable with the new binary.
-        crate::config::update_file_at(config_path, "update channel", |content| {
-            let mut document = content
-                .parse::<toml_edit::DocumentMut>()
-                .map_err(|error| format!("cannot preserve update channel: {error}"))?;
-            let update = document
-                .entry("update")
-                .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
-                .as_table_like_mut()
-                .ok_or("cannot preserve update channel: update must be a table")?;
-            if update.contains_key("channel") {
-                return Ok(content.to_owned());
-            }
-            update.insert("channel", toml_edit::value("preview"));
-            Ok(document.to_string())
-        })?;
-    }
-    Ok(())
-}
 
 fn log_check_failed(why: &str) {
     tracing::info!("cannot look for updates: {why}");
@@ -1222,18 +875,11 @@ mod channel_tests {
                 "installed {current}/{installed_build:?}, stable {stable_version}, preview {preview_base}"
             );
             if let Some(release) = release {
-                let source = release.channel.as_str();
-                assert_eq!(
-                    release.download_url,
-                    format!("https://example.com/{source}.zip")
-                );
+                let source = match release.channel {
+                    Stable => "stable",
+                    Preview => "preview",
+                };
                 assert_eq!(release.notes_body, format!("{source} notes"));
-                assert_eq!(release.sha256, Some(format!("{source}-checksum")));
-                #[cfg(not(windows))]
-                assert_eq!(
-                    release.target_protocol,
-                    Some(if source == "stable" { 22 } else { 23 })
-                );
             }
         }
     }
@@ -1283,262 +929,16 @@ mod channel_tests {
         assert_eq!(release.identity, "0.9.5");
         assert_eq!(release.channel, UpdateChannel::Stable);
     }
-
-    #[test]
-    fn stable_fallback_persists_an_implicit_preview_preference() {
-        let dir = std::env::temp_dir().join(format!(
-            "apollo-preview-channel-install-{}",
-            std::process::id()
-        ));
-        let path = dir.join("config.toml");
-        for original in [
-            None,
-            Some("# keep settings\n[update]\nversion_check = false\n"),
-            Some("# keep settings\n[update] # updates\nversion_check = false\n"),
-            Some("# keep settings\n[\"update\"] # updates\nversion_check = false\n"),
-            Some("# keep settings\nupdate = { version_check = false }\n"),
-            Some("# keep settings\nupdate.version_check = false\n"),
-            Some("# keep settings\n[update] # updates\nversion_check = false\n'channel' = 'preview' # keep\n"),
-        ] {
-            if let Some(original) = original {
-                fs::write(&path, original).unwrap();
-            }
-            preserve_preview_channel_for_install(
-                &path,
-                UpdateChannel::Preview,
-                UpdateChannel::Stable,
-            )
-            .unwrap();
-            let written = fs::read_to_string(&path).unwrap();
-            let config: crate::config::Config = toml::from_str(&written).unwrap();
-            assert_eq!(
-                config.update.channel,
-                crate::config::UpdateChannelConfig::Preview
-            );
-            if original.is_some() {
-                assert!(!config.update.version_check);
-                assert!(written.starts_with("# keep settings\n"));
-            }
-            if original.is_some_and(|original| original.contains("'channel'")) {
-                assert_eq!(written, original.unwrap());
-            }
-        }
-        for original in ["[update", "update = 1\n"] {
-            fs::write(&path, original).unwrap();
-            assert!(preserve_preview_channel_for_install(
-                &path,
-                UpdateChannel::Preview,
-                UpdateChannel::Stable,
-            )
-            .is_err());
-            assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        }
-        fs::remove_file(&path).unwrap();
-        preserve_preview_channel_for_install(&path, UpdateChannel::Stable, UpdateChannel::Stable)
-            .unwrap();
-        assert!(
-            !path.exists(),
-            "stable updates must not create a preview preference"
-        );
-        fs::remove_dir(&dir).unwrap();
-    }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    };
     use std::sync::{Mutex, OnceLock};
-    use std::thread;
-
-    fn saved_machine(
-        label: &str,
-        target: &str,
-        enabled: bool,
-    ) -> crate::client::endpoint::SavedSshEndpoint {
-        let mut profile =
-            crate::client::endpoint::SavedSshEndpoint::new(label, target, "default").unwrap();
-        profile.enabled = enabled;
-        profile
-    }
-
-    #[test]
-    fn saved_machine_notice_lists_enabled_machines_once_per_target() {
-        let profiles = [
-            saved_machine("rohan", "rohan", true),
-            saved_machine("rohan/agents", "rohan", true),
-            saved_machine("off", "offbox", false),
-            saved_machine("workbox", "dev@workbox", true),
-        ];
-
-        assert_eq!(
-            saved_machine_update_notice_lines(&profiles),
-            [
-                "",
-                "your SSH machines run their own apollo and may be older:",
-                "  rohan",
-                "  workbox",
-                "run `apollo update` on each one. it will tell you what to restart there.",
-            ]
-        );
-    }
-
-    #[test]
-    fn saved_machine_notice_is_empty_without_enabled_machines() {
-        assert!(saved_machine_update_notice_lines(&[]).is_empty());
-        assert!(
-            saved_machine_update_notice_lines(&[saved_machine("off", "offbox", false)]).is_empty()
-        );
-    }
-
-    #[test]
-    fn kept_server_notice_names_the_session_restart_commands() {
-        let default = KeptServer {
-            label: "default",
-            version: "0.9.1",
-            stop_command: "apollo server stop",
-            attach_command: Some("apollo"),
-        };
-        assert_eq!(
-            kept_server_notice_lines(&[default], "0.10.0"),
-            [
-                "",
-                "your running server is still v0.9.1. run `apollo` to reconnect; everything keeps working.",
-                "server fixes in v0.10.0 apply only after it restarts.",
-                "when your agents are idle, run `apollo server stop`, then `apollo`.",
-                "this closes running panes and their agents.",
-            ]
-        );
-
-        let work = KeptServer {
-            label: "work",
-            version: "0.9.0",
-            stop_command: "apollo session stop work",
-            attach_command: Some("apollo session attach work"),
-        };
-        let default = KeptServer {
-            label: "default",
-            version: "0.9.1",
-            stop_command: "apollo server stop",
-            attach_command: Some("apollo"),
-        };
-        assert_eq!(
-            kept_server_notice_lines(&[default, work], "0.10.0"),
-            [
-                "",
-                "your running servers are still older. reconnect as usual; everything keeps working.",
-                "server fixes in v0.10.0 apply only after each one restarts:",
-                "  default  v0.9.1  `apollo server stop`, then `apollo`",
-                "  work     v0.9.0  `apollo session stop work`, then `apollo session attach work`",
-                "restart one when its agents are idle. this closes its panes and their agents.",
-            ]
-        );
-        assert!(kept_server_notice_lines(&[], "0.10.0").is_empty());
-
-        let socket_override = KeptServer {
-            label: "/tmp/apollo.sock",
-            version: "0.9.1",
-            stop_command: "apollo server stop",
-            attach_command: None,
-        };
-        let lines = kept_server_notice_lines(&[socket_override], "0.10.0");
-        assert_eq!(
-            lines[3],
-            "when your agents are idle, run `apollo server stop`, then apollo with the same socket override."
-        );
-    }
 
     fn env_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
-    }
-
-    fn unique_test_socket_path(name: &str) -> std::path::PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::path::PathBuf::from(format!(
-            "/tmp/hu-{name}-{}-{nanos}.sock",
-            std::process::id()
-        ))
-    }
-
-    fn spawn_accept_loop(path: &Path) -> (Arc<AtomicBool>, thread::JoinHandle<()>) {
-        let listener = UnixListener::bind(path).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let running = Arc::new(AtomicBool::new(true));
-        let running_thread = Arc::clone(&running);
-        let handle = thread::spawn(move || {
-            while running_thread.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((_stream, _)) => {}
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-        (running, handle)
-    }
-
-    fn spawn_status_server_once(
-        path: &Path,
-        version: &str,
-        protocol: u32,
-    ) -> thread::JoinHandle<()> {
-        let listener = UnixListener::bind(path).unwrap();
-        let version = version.to_string();
-        thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut request)
-                .unwrap();
-            assert!(request.contains("\"method\":\"ping\""));
-            let response = format!(
-                r#"{{"id":"runtime:status","result":{{"type":"pong","version":"{version}","protocol":{protocol},"capabilities":{{"live_handoff":true}}}}}}"#
-            );
-            stream.write_all(response.as_bytes()).unwrap();
-            stream.write_all(b"\n").unwrap();
-            stream.flush().unwrap();
-        })
-    }
-
-    fn fake_release(version: &str, target_protocol: Option<u32>) -> ReleaseInfo {
-        ReleaseInfo {
-            version: Version::parse(version).unwrap(),
-            identity: version.to_string(),
-            channel: UpdateChannel::Stable,
-            target_protocol,
-            target_endpoint_generation: Some(
-                crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
-            ),
-            download_url: "https://example.com/apollo".to_string(),
-            sha256: None,
-            notes_body: "### Changed\n- One".to_string(),
-        }
-    }
-
-    fn set_test_config_home(name: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let short_name: String = name.chars().take(4).collect();
-        let dir = PathBuf::from(format!(
-            "/tmp/hu-{short_name}-{}-{nanos}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        std::env::set_var("XDG_CONFIG_HOME", &dir);
-        dir
     }
 
     #[test]
@@ -1657,22 +1057,6 @@ mod tests {
     }
 
     #[test]
-    fn preview_channel_is_rejected_for_package_manager_paths() {
-        let homebrew = Path::new("/opt/homebrew/Cellar/apollo/0.6.6/bin/apollo");
-        let mise = Path::new("/home/user/.local/share/mise/installs/apollo/0.6.6/bin/apollo");
-        let nix = Path::new("/nix/store/abc123-apollo-0.6.6/bin/apollo");
-        let direct = Path::new("/home/user/.local/bin/apollo");
-
-        assert!(preview_channel_rejection_for_exe_path(homebrew)
-            .is_some_and(|message| message.contains("Homebrew")));
-        assert!(preview_channel_rejection_for_exe_path(mise)
-            .is_some_and(|message| message.contains("mise")));
-        assert!(preview_channel_rejection_for_exe_path(nix)
-            .is_some_and(|message| message.contains("Nix")));
-        assert!(preview_channel_rejection_for_exe_path(direct).is_none());
-    }
-
-    #[test]
     fn non_nix_store_path_is_not_detected() {
         let path = Path::new("/usr/local/bin/apollo");
 
@@ -1746,588 +1130,6 @@ mod tests {
         assert!(body.contains(FAKE_UPDATE_VERSION_ENV));
 
         std::env::remove_var(FAKE_UPDATE_NOTES_VERSION_ENV);
-    }
-
-    #[test]
-    fn running_inside_apollo_env_requires_marker() {
-        assert!(running_inside_apollo_env(Some(crate::APOLLO_ENV_VALUE)));
-        assert!(!running_inside_apollo_env(None));
-        assert!(!running_inside_apollo_env(Some("0")));
-    }
-
-    #[test]
-    fn self_update_args_gate_live_handoff() {
-        assert_eq!(
-            parse_self_update_args(&[]).unwrap(),
-            SelfUpdateOptions {
-                live_handoff: false
-            }
-        );
-        assert_eq!(
-            parse_self_update_args(&["--handoff".to_string()]).unwrap(),
-            SelfUpdateOptions { live_handoff: true }
-        );
-        assert_eq!(
-            parse_self_update_args(&["--unknown".to_string()]).unwrap_err(),
-            "unknown update option: --unknown"
-        );
-    }
-
-    #[test]
-    fn parse_stop_old_servers_after_update_response_uses_prompt_default_for_blank() {
-        assert_eq!(
-            parse_stop_old_servers_after_update_response("", true),
-            Some(true)
-        );
-        assert_eq!(
-            parse_stop_old_servers_after_update_response("\n", false),
-            Some(false)
-        );
-        assert_eq!(
-            parse_stop_old_servers_after_update_response("y", false),
-            Some(true)
-        );
-        assert_eq!(
-            parse_stop_old_servers_after_update_response("no", true),
-            Some(false)
-        );
-        assert_eq!(
-            parse_stop_old_servers_after_update_response("later", true),
-            None
-        );
-    }
-
-    #[test]
-    fn update_requires_server_restart_only_without_the_endpoint_baseline() {
-        let release = fake_release("0.5.6", Some(4));
-        let compatible = crate::api::RuntimeStatus {
-            version: Some("0.5.5".to_string()),
-            protocol: Some(2),
-            capabilities: Some(crate::api::schema::ServerCapabilities {
-                live_handoff: true,
-                detached_server_daemon: true,
-                endpoint_protocol_generation: Some(
-                    crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
-                ),
-                surface_interest: true,
-                health_check: true,
-            }),
-        };
-        let missing_baseline = crate::api::RuntimeStatus {
-            capabilities: None,
-            ..compatible.clone()
-        };
-        let incompatible_generation = crate::api::RuntimeStatus {
-            capabilities: Some(crate::api::schema::ServerCapabilities {
-                endpoint_protocol_generation: Some(
-                    crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION + 1,
-                ),
-                ..compatible.capabilities.clone().unwrap()
-            }),
-            ..compatible.clone()
-        };
-
-        assert!(!update_requires_server_restart(&compatible, &release));
-        assert!(update_requires_server_restart(&missing_baseline, &release));
-        assert!(update_requires_server_restart(
-            &incompatible_generation,
-            &release
-        ));
-
-        let unknown_release = ReleaseInfo {
-            target_endpoint_generation: None,
-            ..release.clone()
-        };
-        assert!(update_requires_server_restart(
-            &compatible,
-            &unknown_release
-        ));
-        assert!(update_requires_server_restart(
-            &missing_baseline,
-            &unknown_release
-        ));
-
-        let future_release = ReleaseInfo {
-            target_endpoint_generation: Some(
-                crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION + 1,
-            ),
-            ..release
-        };
-        assert!(update_requires_server_restart(&compatible, &future_release));
-    }
-
-    #[test]
-    fn plain_update_defers_stop_prompt_until_after_install() {
-        assert!(
-            !io::stdin().is_terminal(),
-            "this test relies on noninteractive test stdin"
-        );
-        let release = fake_release("9.8.7", Some(77));
-        let plan = RunningServerUpdatePlan {
-            target: RunningUpdateTarget {
-                name: Some("work".to_string()),
-                label: "work".to_string(),
-                stop_command: "apollo session stop work".to_string(),
-                attach_command: Some("apollo session attach work".to_string()),
-                socket_path: crate::session::api_socket_path_for(Some("work")),
-                client_socket_path: crate::session::client_socket_path_for(Some("work")),
-                must_be_running: true,
-            },
-            requires_server_restart: true,
-            server: crate::api::RuntimeStatus {
-                version: Some("0.6.2".to_string()),
-                protocol: Some(76),
-                capabilities: Some(crate::api::schema::ServerCapabilities {
-                    live_handoff: true,
-                    detached_server_daemon: true,
-                    endpoint_protocol_generation: Some(
-                        crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
-                    ),
-                    surface_interest: true,
-                    health_check: true,
-                }),
-            },
-        };
-
-        let decisions = confirm_running_server_update_action(
-            vec![plan],
-            &release,
-            SelfUpdateOptions {
-                live_handoff: false,
-            },
-        )
-        .unwrap();
-
-        assert_eq!(decisions.len(), 1);
-        assert_eq!(decisions[0].action, RunningServerUpdateAction::None);
-        assert!(decisions[0].plan.requires_server_restart);
-    }
-
-    #[test]
-    fn plain_update_targets_all_running_sessions() {
-        let _guard = env_lock().lock().unwrap();
-        let config_home = set_test_config_home("all-sessions");
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
-        std::env::remove_var(crate::session::SESSION_ENV_VAR);
-        crate::session::clear_explicit_session_for_test();
-
-        let default_socket = crate::session::api_socket_path_for(None);
-        let work_socket = crate::session::api_socket_path_for(Some("work"));
-        fs::create_dir_all(default_socket.parent().unwrap()).unwrap();
-        fs::create_dir_all(work_socket.parent().unwrap()).unwrap();
-        let default_listener = UnixListener::bind(&default_socket).unwrap();
-        let work_listener = UnixListener::bind(&work_socket).unwrap();
-
-        let mut targets = running_update_targets().unwrap();
-        targets.sort_by(|left, right| left.label.cmp(&right.label));
-
-        drop(default_listener);
-        drop(work_listener);
-        let _ = fs::remove_dir_all(config_home);
-        std::env::remove_var("XDG_CONFIG_HOME");
-
-        assert_eq!(targets.len(), 2);
-        assert_eq!(targets[0].label, crate::session::DEFAULT_SESSION_NAME);
-        assert_eq!(targets[0].name, None);
-        assert_eq!(targets[1].label, "work");
-        assert_eq!(targets[1].name.as_deref(), Some("work"));
-    }
-
-    #[test]
-    fn explicit_session_update_targets_only_that_session() {
-        let _guard = env_lock().lock().unwrap();
-        let config_home = set_test_config_home("explicit-session");
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/ignored-apollo.sock");
-        std::env::remove_var(crate::session::SESSION_ENV_VAR);
-        crate::session::clear_explicit_session_for_test();
-        let args = vec![
-            "apollo".to_string(),
-            "--session".to_string(),
-            "work".to_string(),
-            "update".to_string(),
-        ];
-        let _ = crate::session::configure_from_args(&args).unwrap();
-
-        let targets = running_update_targets().unwrap();
-
-        let expected_socket = crate::session::api_socket_path_for(Some("work"));
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
-        std::env::remove_var(crate::session::SESSION_ENV_VAR);
-        std::env::remove_var("XDG_CONFIG_HOME");
-        crate::session::clear_explicit_session_for_test();
-        let _ = fs::remove_dir_all(config_home);
-
-        assert_eq!(targets.len(), 1);
-        assert_eq!(targets[0].label, "work");
-        assert_eq!(targets[0].name.as_deref(), Some("work"));
-        assert_eq!(targets[0].socket_path, expected_socket);
-    }
-
-    #[test]
-    fn socket_override_update_targets_socket_not_env_session() {
-        let _guard = env_lock().lock().unwrap();
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/custom-apollo.sock");
-        std::env::set_var(crate::session::SESSION_ENV_VAR, "work");
-        crate::session::clear_explicit_session_for_test();
-
-        let targets = running_update_targets().unwrap();
-
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
-        std::env::remove_var(crate::session::SESSION_ENV_VAR);
-        crate::session::clear_explicit_session_for_test();
-
-        assert_eq!(targets.len(), 1);
-        assert_eq!(targets[0].name, None);
-        assert_eq!(
-            targets[0].socket_path,
-            PathBuf::from("/tmp/custom-apollo.sock")
-        );
-        assert!(targets[0]
-            .stop_command
-            .contains(crate::api::SOCKET_PATH_ENV_VAR));
-    }
-
-    #[test]
-    fn plain_update_errors_when_named_session_has_client_socket_without_status_api() {
-        let _guard = env_lock().lock().unwrap();
-        let config_home = set_test_config_home("client-only-session");
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
-        std::env::remove_var(crate::session::SESSION_ENV_VAR);
-        crate::session::clear_explicit_session_for_test();
-
-        let work_client_socket = crate::session::client_socket_path_for(Some("work"));
-        fs::create_dir_all(work_client_socket.parent().unwrap()).unwrap();
-        let work_client_listener = UnixListener::bind(&work_client_socket).unwrap();
-
-        let err = plan_running_server_updates(&fake_release("9.8.7", Some(77))).unwrap_err();
-
-        drop(work_client_listener);
-        let _ = fs::remove_dir_all(config_home);
-        std::env::remove_var("XDG_CONFIG_HOME");
-
-        assert!(
-            err.contains("work") && err.contains("status API did not respond"),
-            "unexpected error: {err}"
-        );
-        assert!(
-            err.contains("apollo session stop work"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn failed_handoff_classification_detects_updated_server() {
-        let socket_path = unique_test_socket_path("handoff-updated-status");
-        let handle = spawn_status_server_once(&socket_path, "9.8.7", 77);
-        let release = fake_release("9.8.7", Some(77));
-
-        let state = classify_failed_live_handoff_state_at(&socket_path, &release);
-
-        let _ = handle.join();
-        let _ = fs::remove_file(&socket_path);
-        assert_eq!(state, FailedHandoffServerState::UpdatedServerRunning);
-    }
-
-    #[test]
-    fn failed_handoff_classification_detects_old_server() {
-        let socket_path = unique_test_socket_path("handoff-old-status");
-        let handle = spawn_status_server_once(&socket_path, "0.6.2", 76);
-        let release = fake_release("9.8.7", Some(77));
-
-        let state = classify_failed_live_handoff_state_at(&socket_path, &release);
-
-        let _ = handle.join();
-        let _ = fs::remove_file(&socket_path);
-        match state {
-            FailedHandoffServerState::OldServerRunning(status) => {
-                assert_eq!(status.version.as_deref(), Some("0.6.2"));
-                assert_eq!(status.protocol, Some(76));
-            }
-            other => panic!("unexpected state: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn failed_handoff_classification_detects_missing_server() {
-        let socket_path = unique_test_socket_path("handoff-missing-status");
-        let release = fake_release("9.8.7", Some(77));
-
-        let state = classify_failed_live_handoff_state_at(&socket_path, &release);
-
-        assert_eq!(state, FailedHandoffServerState::NoServerResponding);
-    }
-
-    #[test]
-    fn noninteractive_plain_update_does_not_complete_with_running_server() {
-        let _guard = env_lock().lock().unwrap();
-        assert!(
-            !io::stdin().is_terminal(),
-            "this test relies on noninteractive test stdin"
-        );
-        std::env::set_var(crate::session::SESSION_ENV_VAR, "work");
-        crate::session::clear_explicit_session_for_test();
-        let server = crate::api::RuntimeStatus {
-            version: Some("0.5.5".to_string()),
-            protocol: Some(2),
-            capabilities: None,
-        };
-        let release = ReleaseInfo {
-            version: Version::parse("0.5.6").unwrap(),
-            identity: "0.5.6".to_string(),
-            channel: UpdateChannel::Stable,
-            target_protocol: Some(3),
-            target_endpoint_generation: Some(
-                crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
-            ),
-            download_url: "https://example.com/apollo".to_string(),
-            sha256: None,
-            notes_body: "### Changed\n- One".to_string(),
-        };
-        let plan = RunningServerUpdatePlan {
-            target: RunningUpdateTarget {
-                name: Some("work".to_string()),
-                label: "work".to_string(),
-                stop_command: "apollo session stop work".to_string(),
-                attach_command: Some("apollo session attach work".to_string()),
-                socket_path: crate::session::api_socket_path_for(Some("work")),
-                client_socket_path: crate::session::client_socket_path_for(Some("work")),
-                must_be_running: true,
-            },
-            requires_server_restart: true,
-            server,
-        };
-
-        let decisions = confirm_running_server_update_action(
-            vec![plan],
-            &release,
-            SelfUpdateOptions {
-                live_handoff: false,
-            },
-        )
-        .unwrap();
-        let complete = prompt_to_complete_plain_update(&decisions, &release).unwrap();
-
-        assert!(!complete);
-        std::env::remove_var(crate::session::SESSION_ENV_VAR);
-        crate::session::clear_explicit_session_for_test();
-    }
-
-    #[test]
-    fn noninteractive_plain_update_completes_with_compatible_server() {
-        assert!(
-            !io::stdin().is_terminal(),
-            "this test relies on noninteractive test stdin"
-        );
-        let release = fake_release("9.8.7", Some(77));
-        let plan = RunningServerUpdatePlan {
-            target: RunningUpdateTarget {
-                name: Some("work".to_string()),
-                label: "work".to_string(),
-                stop_command: "apollo session stop work".to_string(),
-                attach_command: Some("apollo session attach work".to_string()),
-                socket_path: crate::session::api_socket_path_for(Some("work")),
-                client_socket_path: crate::session::client_socket_path_for(Some("work")),
-                must_be_running: true,
-            },
-            requires_server_restart: false,
-            server: crate::api::RuntimeStatus {
-                version: Some("9.8.6".to_string()),
-                protocol: Some(76),
-                capabilities: Some(crate::api::schema::ServerCapabilities {
-                    live_handoff: true,
-                    detached_server_daemon: true,
-                    endpoint_protocol_generation: Some(
-                        crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
-                    ),
-                    surface_interest: true,
-                    health_check: true,
-                }),
-            },
-        };
-        let decisions = confirm_running_server_update_action(
-            vec![plan],
-            &release,
-            SelfUpdateOptions {
-                live_handoff: false,
-            },
-        )
-        .unwrap();
-
-        assert!(prompt_to_complete_plain_update(&decisions, &release).unwrap());
-        let decisions = mark_plain_update_stop_decisions(decisions);
-        assert_eq!(decisions[0].action, RunningServerUpdateAction::None);
-    }
-
-    #[test]
-    fn client_protocol_server_is_running_at_detects_live_socket() {
-        let socket_path = unique_test_socket_path("client-live");
-        let listener = UnixListener::bind(&socket_path).unwrap();
-
-        assert!(client_protocol_server_is_running_at(&socket_path));
-
-        drop(listener);
-        let _ = fs::remove_file(&socket_path);
-    }
-
-    #[test]
-    fn client_protocol_server_is_running_at_ignores_missing_socket() {
-        let socket_path = unique_test_socket_path("client-missing");
-
-        assert!(!client_protocol_server_is_running_at(&socket_path));
-    }
-
-    #[test]
-    fn stop_server_via_api_accepts_success_response() {
-        let socket_path = unique_test_socket_path("stop-ok");
-        let listener = UnixListener::bind(&socket_path).unwrap();
-        let handle = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut request)
-                .unwrap();
-            assert!(
-                request.contains("server.stop")
-                    || request.contains("ServerStop")
-                    || request.contains("server_stop")
-                    || request.contains("ServerStop")
-            );
-            stream
-                .write_all(b"{\"id\":\"update:server:stop\",\"result\":{}}\n")
-                .unwrap();
-            stream.flush().unwrap();
-        });
-
-        let result = stop_server_via_api_at(&socket_path, Duration::from_millis(200));
-        let _ = handle.join();
-        let _ = fs::remove_file(&socket_path);
-        assert!(
-            result.is_ok(),
-            "expected stop request to succeed: {result:?}"
-        );
-    }
-
-    #[test]
-    fn live_handoff_server_via_api_sends_handoff_request() {
-        let socket_path = unique_test_socket_path("handoff-ok");
-        let listener = UnixListener::bind(&socket_path).unwrap();
-        let handle = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut request)
-                .unwrap();
-            assert!(request.contains("server.live_handoff"));
-            stream
-                .write_all(b"{\"id\":\"update:server:live-handoff\",\"result\":{}}\n")
-                .unwrap();
-            stream.flush().unwrap();
-        });
-
-        let result = live_handoff_server_via_api_at(&socket_path, Duration::from_millis(200));
-        let _ = handle.join();
-        let _ = fs::remove_file(&socket_path);
-        assert!(
-            result.is_ok(),
-            "expected handoff request to succeed: {result:?}"
-        );
-    }
-
-    #[test]
-    fn update_live_handoff_request_names_import_binary_and_expected_release() {
-        let socket_path = unique_test_socket_path("handoff-update-ok");
-        let listener = UnixListener::bind(&socket_path).unwrap();
-        let handle = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut request)
-                .unwrap();
-            let value: serde_json::Value = serde_json::from_str(&request).unwrap();
-            assert_eq!(value["method"], "server.live_handoff");
-            assert_eq!(value["params"]["import_exe"], "/tmp/apollo-new");
-            assert_eq!(value["params"]["expected_protocol"], 77);
-            assert_eq!(value["params"]["expected_version"], "9.8.7");
-            stream
-                .write_all(b"{\"id\":\"update:server:live-handoff\",\"result\":{}}\n")
-                .unwrap();
-            stream.flush().unwrap();
-        });
-        let release = ReleaseInfo {
-            version: Version::parse("9.8.7").unwrap(),
-            identity: "9.8.7".to_string(),
-            channel: UpdateChannel::Stable,
-            target_protocol: Some(77),
-            target_endpoint_generation: Some(
-                crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
-            ),
-            download_url: "https://example.com/apollo".to_string(),
-            sha256: None,
-            notes_body: "### Changed\n- One".to_string(),
-        };
-
-        let result = live_handoff_server_via_api_for_release_at(
-            &socket_path,
-            Duration::from_millis(200),
-            Path::new("/tmp/apollo-new"),
-            &release,
-        );
-        let _ = handle.join();
-        let _ = fs::remove_file(&socket_path);
-        assert!(
-            result.is_ok(),
-            "expected handoff request to succeed: {result:?}"
-        );
-    }
-
-    #[test]
-    fn stop_server_via_api_times_out_when_server_never_replies() {
-        let socket_path = unique_test_socket_path("stop-timeout");
-        let listener = UnixListener::bind(&socket_path).unwrap();
-        let handle = thread::spawn(move || {
-            let (_stream, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_millis(200));
-        });
-
-        let err = stop_server_via_api_at(&socket_path, Duration::from_millis(50)).unwrap_err();
-        let _ = handle.join();
-        let _ = fs::remove_file(&socket_path);
-        assert!(
-            err.contains("failed to read server stop response")
-                || err.contains("empty server stop response"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn wait_for_server_shutdown_succeeds_once_socket_stops_accepting() {
-        let socket_path = unique_test_socket_path("shutdown-ok");
-        let (running, handle) = spawn_accept_loop(&socket_path);
-        let running_for_stop = Arc::clone(&running);
-        let stopper = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(60));
-            running_for_stop.store(false, Ordering::Relaxed);
-        });
-
-        let result = wait_for_server_shutdown_at(&socket_path, Duration::from_millis(500));
-        running.store(false, Ordering::Relaxed);
-        let _ = stopper.join();
-        let _ = handle.join();
-        let _ = fs::remove_file(&socket_path);
-        assert!(result.is_ok(), "expected shutdown confirmation: {result:?}");
-    }
-
-    #[test]
-    fn wait_for_server_shutdown_times_out_while_socket_keeps_responding() {
-        let socket_path = unique_test_socket_path("shutdown-timeout");
-        let (running, handle) = spawn_accept_loop(&socket_path);
-
-        let err =
-            wait_for_server_shutdown_at(&socket_path, Duration::from_millis(120)).unwrap_err();
-        running.store(false, Ordering::Relaxed);
-        let _ = handle.join();
-        let _ = fs::remove_file(&socket_path);
-        assert!(err.contains("still responding"), "unexpected error: {err}");
     }
 
     #[test]
@@ -2571,7 +1373,6 @@ mod tests {
             .expect("release info");
 
         assert_eq!(release.version, Version::parse("99.99.99").unwrap());
-        assert_eq!(release.download_url, "https://example.com/apollo");
     }
 
     #[test]
@@ -2633,8 +1434,6 @@ mod tests {
 
         assert_eq!(release.channel, UpdateChannel::Preview);
         assert_eq!(release.identity, "9.9.9-preview.2026-06-02-abcdef123456");
-        assert_eq!(release.target_protocol, Some(77));
-        assert_eq!(release.sha256.as_deref(), Some("deadbeef"));
     }
 
     #[test]

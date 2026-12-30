@@ -61,10 +61,6 @@ impl App {
                 self.handle_api_worktree_read_finished(*result);
                 changes_workspace
             }
-            ev @ AppEvent::TerminalBell { .. } => {
-                self.handle_internal_event(ev);
-                false
-            }
             ev => {
                 self.handle_internal_event(ev);
                 true
@@ -250,13 +246,6 @@ impl App {
         ev: AppEvent,
         may_respawn: bool,
     ) -> Vec<crate::app::actions::PaneStateUpdate> {
-        if matches!(
-            &ev,
-            AppEvent::TerminalBell { .. } | AppEvent::ClipboardWrite { .. }
-        ) {
-            return Vec::new();
-        }
-
         if let AppEvent::GitStatusRefreshed {
             results,
             cache_updates,
@@ -365,19 +354,14 @@ impl App {
             } else {
                 None
             };
-        let terminal_command_reported = matches!(ev, AppEvent::TerminalCommandObserved { .. });
         let terminal_cwd_reported = matches!(ev, AppEvent::TerminalCwdReported { .. });
         let previous_toast = self.state.toast.clone();
-        let pane_updates = self.handle_terminal_alias_event(ev);
+        let pane_updates = self.state.handle_app_event(ev);
         if update_ready.is_some() {
             self.state.latest_release_notes = crate::release_notes::load_latest();
         }
         if let Some(agents) = manifest_update_agents {
             self.reset_agent_detection_for_agents(&agents);
-        }
-        if terminal_command_reported {
-            self.render_dirty.request_generic();
-            self.render_notify.notify_one();
         }
         if terminal_cwd_reported {
             self.request_git_identity_refresh(Instant::now());
@@ -1478,7 +1462,7 @@ mod tests {
             .unwrap()
             .detected_agent = Some(Agent::Codex);
         let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-        let reset_notify = runtime.agent_detection_reset_notify_for_test();
+        let mut resets = runtime.test_watched_screen();
         app.terminal_runtimes.insert(terminal_id, runtime);
 
         app.handle_internal_event(AppEvent::AgentDetectionManifestsUpdated {
@@ -1489,10 +1473,11 @@ mod tests {
 
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
-            reset_notify.notified(),
+            resets.changed(),
         )
         .await
-        .expect("matching agent detection runtime should be reset");
+        .expect("matching agent detection runtime should be reset")
+        .unwrap();
     }
 
     #[test]
@@ -1598,16 +1583,7 @@ mod tests {
             .attached_terminal_id
             .clone();
         let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-        #[cfg(unix)]
-        let (runtime, _detection_events) = {
-            let mut runtime = runtime;
-            runtime.test_process_pty_bytes(b"shell prompt");
-            let events = runtime.test_start_basic_detection();
-            runtime.test_wait_for_detection_reads(1).await;
-            (runtime, events)
-        };
-        #[cfg(not(unix))]
-        let reset_notify = runtime.agent_detection_reset_notify_for_test();
+        let mut resets = runtime.test_watched_screen();
         app.terminal_runtimes.insert(terminal_id.clone(), runtime);
 
         let response = app.handle_api_request(crate::api::schema::Request {
@@ -1623,19 +1599,13 @@ mod tests {
             .unwrap()
             .is_empty());
 
-        #[cfg(unix)]
-        app.terminal_runtimes
-            .get(&terminal_id)
-            .unwrap()
-            .test_wait_for_detection_reads(2)
-            .await;
-        #[cfg(not(unix))]
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
-            reset_notify.notified(),
+            resets.changed(),
         )
         .await
-        .expect("manual manifest reload should reset detection runtimes");
+        .expect("manual manifest reload should reset detection runtimes")
+        .unwrap();
     }
 
     #[tokio::test]
@@ -1655,7 +1625,7 @@ mod tests {
             .attached_terminal_id
             .clone();
         let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-        let reset_notify = runtime.agent_detection_reset_notify_for_test();
+        let mut resets = runtime.test_watched_screen();
         app.terminal_runtimes.insert(terminal_id, runtime);
 
         let response = app.handle_api_request(crate::api::schema::Request {
@@ -1673,7 +1643,7 @@ mod tests {
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(10),
-                reset_notify.notified(),
+                resets.changed(),
             )
             .await
             .is_err(),
@@ -2513,224 +2483,5 @@ mod tests {
             app.state.toast.as_ref().map(|toast| toast.context.as_str()),
             Some("__apollo_original__ · 1")
         );
-    }
-
-    #[tokio::test]
-    async fn handle_internal_event_syncs_detection_authority_for_attached_and_detached_panes() {
-        use crate::pane::DetectionAuthority;
-
-        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(
-            &crate::config::Config::default(),
-            crate::app::AppPolicy::TEST,
-            None,
-            api_rx,
-            crate::api::EventHub::default(),
-        );
-        app.state.workspaces = vec![crate::workspace::Workspace::test_new("authority-sync")];
-        app.state.ensure_test_terminals();
-
-        // Attached pane
-        let attached_pane_id = app.state.workspaces[0].tabs[0].root_pane;
-        let attached_terminal_id = app.state.workspaces[0].tabs[0].panes[&attached_pane_id]
-            .attached_terminal_id
-            .clone();
-        let (attached_runtime, _attached_rx) =
-            crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-        let attached_reset = attached_runtime.agent_detection_reset_notify_for_test();
-        app.terminal_runtimes
-            .insert(attached_terminal_id.clone(), attached_runtime);
-
-        // Detached pane
-        let detached_pane_id = crate::layout::PaneId::alloc();
-        let detached_terminal_id = crate::terminal::TerminalId::alloc();
-        let detached_terminal = crate::terminal::TerminalState::new(
-            detached_terminal_id.clone(),
-            std::env::current_dir().unwrap(),
-        );
-        app.state
-            .terminals
-            .insert(detached_terminal_id.clone(), detached_terminal);
-        app.state
-            .detached_terminals
-            .push(crate::app::state::DetachedTerminalState {
-                terminal_id: detached_terminal_id.clone(),
-                pane_id: detached_pane_id,
-                origin_public_pane_id: Some("w1:p9".into()),
-                origin_public_pane_id_aliases: Vec::new(),
-                origin_workspace_id: Some("w1".into()),
-                origin_tab_label: Some("bg".into()),
-                seen: true,
-                detached_at_unix_ms: 1_700_000_000_000,
-            });
-        let (detached_runtime, _detached_rx) =
-            crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-        let detached_reset = detached_runtime.agent_detection_reset_notify_for_test();
-        app.terminal_runtimes
-            .insert(detached_terminal_id.clone(), detached_runtime);
-
-        let t0 = std::time::Instant::now();
-        let t1 = t0 + std::time::Duration::from_millis(10);
-        let t2 = t1 + std::time::Duration::from_millis(10);
-
-        for (pane_id, terminal_id, reset_notify) in [
-            (attached_pane_id, attached_terminal_id, attached_reset),
-            (detached_pane_id, detached_terminal_id, detached_reset),
-        ] {
-            app.handle_internal_event(AppEvent::ProgramStatusChanged {
-                pane_id,
-                status: Some(crate::detect::ProgramStatus {
-                    state: AgentState::Working,
-                    agent: Some(Agent::Pi),
-                }),
-                live_background_agent: None,
-                observed_at: t0,
-            });
-            assert_eq!(
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .detection_authority_for_test(),
-                (DetectionAuthority::Program, Some(Agent::Pi), true)
-            );
-
-            // Clearing with a live background agent restores Process authority with expected Pi
-            // and triggers a detection reset.
-            app.handle_internal_event(AppEvent::ProgramStatusChanged {
-                pane_id,
-                status: None,
-                live_background_agent: Some(Agent::Pi),
-                observed_at: t1,
-            });
-            assert_eq!(
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .detection_authority_for_test(),
-                (DetectionAuthority::Process, Some(Agent::Pi), false)
-            );
-            tokio::time::timeout(
-                std::time::Duration::from_millis(50),
-                reset_notify.notified(),
-            )
-            .await
-            .expect("leaving program authority should notify detection reset");
-
-            // Full-lifecycle hook authority transitions runtime to Hook and notifies reset.
-            let session_path = std::env::current_dir()
-                .unwrap()
-                .join("pi-authority-sync.jsonl")
-                .display()
-                .to_string();
-            let session = crate::agent_resume::AgentSessionRef::path(session_path).unwrap();
-            app.handle_internal_event(AppEvent::AgentSessionReported {
-                pane_id,
-                source: "apollo:pi".into(),
-                agent_label: "pi".into(),
-                seq: Some(1),
-                session_ref: Some(session.clone()),
-                session_start_source: Some("startup".into()),
-            });
-            app.handle_internal_event(AppEvent::HookStateReported {
-                pane_id,
-                source: "apollo:pi".into(),
-                agent_label: "pi".into(),
-                state: AgentState::Working,
-                message: None,
-                seq: Some(2),
-                session_ref: Some(session),
-            });
-            assert_eq!(
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .detection_authority_for_test(),
-                (DetectionAuthority::Hook, Some(Agent::Pi), false)
-            );
-            tokio::time::timeout(
-                std::time::Duration::from_millis(50),
-                reset_notify.notified(),
-            )
-            .await
-            .expect("entering hook authority should notify detection reset");
-
-            // Re-entering Program authority then releasing via ReportedAgentShellReturned clears back to Process.
-            app.handle_internal_event(AppEvent::ProgramStatusChanged {
-                pane_id,
-                status: Some(crate::detect::ProgramStatus {
-                    state: AgentState::Blocked,
-                    agent: Some(Agent::Amp),
-                }),
-                live_background_agent: None,
-                observed_at: t2,
-            });
-            assert_eq!(
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .detection_authority_for_test(),
-                (DetectionAuthority::Program, Some(Agent::Amp), true)
-            );
-
-            app.handle_internal_event(AppEvent::ReportedAgentShellReturned {
-                pane_id,
-                live_background_agent: None,
-                observed_at: t2 + std::time::Duration::from_millis(10),
-            });
-            assert_eq!(
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .detection_authority_for_test(),
-                (DetectionAuthority::Process, None, false)
-            );
-            tokio::time::timeout(
-                std::time::Duration::from_millis(50),
-                reset_notify.notified(),
-            )
-            .await
-            .expect("shell return from program authority should notify detection reset");
-            assert_eq!(
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .detection_event_handled_at_for_test(),
-                Some(t2 + std::time::Duration::from_millis(10)),
-            );
-
-            // A newer PTY report rejects this shell observation before the
-            // AppState mutation. It must still acknowledge the waiter with
-            // the unchanged authority, for attached and detached panes alike.
-            if crate::brand::IS_APOLLO_SERVER {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                let rejected_at = std::time::Instant::now();
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .queue_program_status_for_test(Some(crate::detect::ProgramStatus {
-                        state: AgentState::Working,
-                        agent: Some(Agent::Pi),
-                    }));
-                app.handle_internal_event(AppEvent::ReportedAgentShellReturned {
-                    pane_id,
-                    live_background_agent: Some(Agent::Amp),
-                    observed_at: rejected_at,
-                });
-                assert_eq!(
-                    app.terminal_runtimes
-                        .get(&terminal_id)
-                        .unwrap()
-                        .detection_authority_for_test(),
-                    (DetectionAuthority::Process, None, false),
-                );
-                assert_eq!(
-                    app.terminal_runtimes
-                        .get(&terminal_id)
-                        .unwrap()
-                        .detection_event_handled_at_for_test(),
-                    Some(rejected_at),
-                );
-            }
-        }
     }
 }

@@ -29,7 +29,7 @@ Use `--json` on any of these lists for the full response. Piping or redirecting 
 - `apollo server reload-config` reads `config.toml` again in every open window. It prints the mistakes in the file; a part with a mistake keeps its old settings.
 - `apollo status` shows this program and core. It does not start core. `apollo status --json` has the same fields for scripts: `protocol` is the protocol generation of core, and `server_binary_stale` means that core was updated on disk and the old one still runs.
 
-`apollo server live-handoff` is gone. Programs keep running while core restarts or updates.
+Programs keep running while core restarts or updates.
 
 ## Sessions
 
@@ -55,7 +55,7 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 It doesn't matter which window or command made a change: every subscriber hears it once. If a subscriber loses its connection to core, it compares the layout with the one it knew, and prints what changed. A pane that was opened and closed in between is not reported. `workspace.focused`, `tab.focused` and `pane.focused` come from each window for itself. `pane.scroll_changed` needs an open window that shows the pane.
 
-No window has to be open. Methods about what a person sees, such as `pane.focus`, go to an open window. Without a window, `pane.scroll` and `pane.edit_scrollback` answer `no_window`. `pane.list` leaves out `scroll` for a pane whose history it did not read; `pane.get` always has it. The methods `ping`, `server.live_handoff`, `server.ssh_agent.register` and `client_shell.surface.set` are gone; `api call` answers `unknown_method`.
+No window has to be open. Methods about what a person sees, such as `pane.focus`, go to an open window. Without a window, `pane.scroll` and `pane.edit_scrollback` answer `no_window`. `pane.list` leaves out `scroll` for a pane whose history it did not read; `pane.get` always has it. `api call` answers `unknown_method` for any other method.
 
 ## Plugins
 
@@ -237,9 +237,9 @@ To use another corner, set `position` under `[ui.toast.apollo]` for agent messag
 
 ## Config banner
 
-`apollo-server` reads the shared settings and reports the client-only `[apollo]` table as an unknown section. A local Apollo client hides that one expected warning when Apollo’s own parse of the table is clean. Mixed warnings, different summaries, and remote diagnostics remain visible. `apollo config check` checks both.
+When `config.toml` has a mistake, a banner in the window says so. `apollo config check` prints every mistake, also when no core runs.
 
-A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo config` warning: at startup apollo uses its defaults, on a live reload it keeps its current settings. Every stock setting is kept.
+A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo config` warning: at startup apollo uses its defaults, on a live reload it keeps its current settings. Every other setting is kept.
 
 ## Logs
 

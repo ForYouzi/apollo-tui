@@ -245,10 +245,6 @@ fn completion_command_prints_zsh_script_without_session_startup() {
         !stdout.contains("--direction=[]"),
         "zsh completions should not suggest equals-style direction values: {stdout}"
     );
-    assert!(
-        !stdout.contains("live-handoff"),
-        "there is no such command: {stdout}"
-    );
 }
 
 #[test]

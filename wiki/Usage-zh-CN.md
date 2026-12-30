@@ -29,7 +29,7 @@
 - `apollo server reload-config` 让每个打开的窗口重新读取 `config.toml`。它会显示文件中的错误；有错误的部分保留原来的设置。
 - `apollo status` 显示本程序和 core 的状态，不会启动 core。`apollo status --json` 为脚本提供相同的字段：`protocol` 是 core 的协议代数，`server_binary_stale` 表示磁盘上的 core 已更新，而旧的仍在运行。
 
-`apollo server live-handoff` 已移除。core 重启或更新时，程序会继续运行。
+core 重启或更新时，程序会继续运行。
 
 ## 会话
 
@@ -55,7 +55,7 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 无论哪个窗口或命令做了更改，每个订阅者都会收到一次事件。如果订阅者与 core 的连接中断，它会把当前布局与自己所知的布局比较，然后输出变化。在此期间打开又关闭的窗格不会报告。`workspace.focused`、`tab.focused` 和 `pane.focused` 由每个窗口各自发出。`pane.scroll_changed` 需要有打开的窗口正在显示该窗格。
 
-不需要打开窗口。涉及界面显示的方法（例如 `pane.focus`）会交给打开的窗口处理。没有窗口时，`pane.scroll` 和 `pane.edit_scrollback` 返回 `no_window`。`pane.list` 不读取历史，因此会省略该窗格的 `scroll`；`pane.get` 总是包含它。方法 `ping`、`server.live_handoff`、`server.ssh_agent.register` 和 `client_shell.surface.set` 已移除；`api call` 会返回 `unknown_method`。
+不需要打开窗口。涉及界面显示的方法（例如 `pane.focus`）会交给打开的窗口处理。没有窗口时，`pane.scroll` 和 `pane.edit_scrollback` 返回 `no_window`。`pane.list` 不读取历史，因此会省略该窗格的 `scroll`；`pane.get` 总是包含它。对任何其他方法，`api call` 返回 `unknown_method`。
 
 ## 插件
 
@@ -237,9 +237,9 @@ Apollo 在窗格区域的左上角显示简短消息。每条消息是一个带�
 
 ## 配置提示条
 
-`apollo-server` 读取共享设置，并把仅供客户端使用的 `[apollo]` 表报告为未知配置段。在本地连接中，如果 Apollo 对该表的解析没有问题，Apollo 就隐藏这一条预期的提示。混合警告、不匹配的摘要和远程诊断仍会显示。`apollo config check` 会同时检查两者。
+`config.toml` 有错误时，窗口中的提示条会说明。`apollo config check` 会显示所有错误，即使没有 core 在运行。
 
-`[apollo]` 里的错误值只影响 apollo 自己的设置，并给出 `invalid apollo config` 警告：启动时 apollo 使用默认值，实时重载时保留当前设置。原版的所有设置都会保留。
+`[apollo]` 里的错误值只影响 apollo 自己的设置，并给出 `invalid apollo config` 警告：启动时 apollo 使用默认值，实时重载时保留当前设置。其他所有设置都会保留。
 
 ## 日志
 

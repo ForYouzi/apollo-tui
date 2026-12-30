@@ -350,23 +350,10 @@ impl TerminalState {
         self
     }
 
-    pub fn with_respawn_shell_on_exit(mut self) -> Self {
-        self.respawn_shell_on_exit = true;
-        self
-    }
-
     #[cfg(any(windows, test))]
     pub(crate) fn agent_process_exited_within(&self, now: Instant, max_age: Duration) -> bool {
         self.recent_agent_process_exit
             .is_some_and(|exit| now.saturating_duration_since(exit.observed_at) <= max_age)
-    }
-
-    pub fn with_pending_agent_resume_plan(
-        mut self,
-        plan: crate::agent_resume::AgentResumePlan,
-    ) -> Self {
-        self.pending_agent_resume_plan = Some(plan);
-        self
     }
 
     #[cfg(test)]
@@ -2223,21 +2210,6 @@ impl TerminalState {
         })
     }
 
-    pub(crate) fn program_status_applied_at(&self) -> Option<Instant> {
-        self.program_status_observed_at
-    }
-
-    pub(crate) fn program_status_fallback_known_agent(&self) -> Option<Agent> {
-        if self.program_status_active() {
-            self.program_status_fallback_agent_label
-                .as_deref()
-                .and_then(crate::detect::parse_agent_label)
-        } else {
-            self.fallback_agent_label()
-                .and_then(crate::detect::parse_agent_label)
-        }
-    }
-
     pub(crate) fn live_detected_agent(&self) -> Option<Agent> {
         self.recent_agent_process_exit
             .is_none()
@@ -2391,10 +2363,6 @@ impl TerminalState {
         true
     }
 
-    pub fn reported_resume(&self) -> Option<&crate::agent_resume::ReportedAgentResume> {
-        self.reported_resume.as_ref()
-    }
-
     /// Changes whenever the stored resume command changes, so callers can
     /// persist removals as well as new commands.
     pub fn reported_resume_revision(&self) -> u64 {
@@ -2415,10 +2383,6 @@ impl TerminalState {
         if other_authority || other_process {
             self.set_reported_resume(None);
         }
-    }
-
-    pub fn restore_reported_resume(&mut self, resume: crate::agent_resume::ReportedAgentResume) {
-        self.set_reported_resume(Some(resume));
     }
 
     fn set_reported_resume(&mut self, resume: Option<crate::agent_resume::ReportedAgentResume>) {
@@ -2527,42 +2491,6 @@ impl TerminalState {
 
     pub fn clear_manual_label(&mut self) {
         self.manual_label = None;
-    }
-
-    pub(crate) fn unmanaged_alias(&self) -> Option<UnmanagedAlias> {
-        if !crate::brand::IS_APOLLO_SERVER
-            || self.managed_agent.is_some()
-            || self.imported_legacy_name
-        {
-            return None;
-        }
-        if self.dormant_alias.is_some() {
-            return self.dormant_alias.clone();
-        }
-        let owner = self.agent_name_owner.as_ref()?;
-        UnmanagedAlias {
-            name: self.agent_name.clone()?,
-            owner: owner.agent_label.clone(),
-            session_ref: owner.session_ref.clone(),
-        }
-        .validated()
-    }
-
-    pub(crate) fn restore_imported_legacy_name(&mut self, name: String) {
-        // The same PTY can keep its live handle, but no disk record identified
-        // its owner. Only a subsequent explicit rename may make it durable.
-        self.agent_name = Some(name);
-        self.recovered_name = true;
-        self.imported_legacy_name = true;
-    }
-
-    pub(crate) fn restore_unmanaged_alias(&mut self, alias: UnmanagedAlias, active_import: bool) {
-        if active_import {
-            self.activate_alias(alias);
-        } else {
-            self.dormant_alias = Some(alias);
-            self.awaiting_live_owner = true;
-        }
     }
 
     fn activate_alias(&mut self, alias: UnmanagedAlias) {
@@ -2927,18 +2855,6 @@ impl TerminalState {
             }
         }
         false
-    }
-
-    pub fn restore_managed_agent(&mut self, name: String, kind: Agent) {
-        self.set_agent_name(name);
-        self.agent_name_owner = Some(AgentNameOwner {
-            agent_label: crate::detect::agent_label(kind).to_string(),
-            session_ref: None,
-        });
-        self.managed_agent = Some(ManagedAgent {
-            kind,
-            phase: ManagedAgentPhase::Active,
-        });
     }
 
     pub fn clear_agent_name(&mut self) {
@@ -3306,42 +3222,6 @@ mod tests {
     }
 
     #[test]
-    fn program_status_never_reclaims_a_dormant_name_for_a_different_program() {
-        if !crate::brand::IS_APOLLO_SERVER {
-            return;
-        }
-        let mut terminal = test_terminal();
-        terminal.restore_unmanaged_alias(
-            UnmanagedAlias {
-                name: "reviewer".into(),
-                owner: "pi".into(),
-                session_ref: None,
-            },
-            false,
-        );
-        let now = Instant::now();
-        let status = |agent| {
-            Some(ProgramStatus {
-                agent: Some(agent),
-                state: AgentState::Working,
-            })
-        };
-        terminal.set_program_status_at(status(Agent::Amp), now);
-        assert_eq!(terminal.effective_known_agent(), Some(Agent::Amp));
-        assert!(terminal.agent_name.is_none());
-        terminal.set_detected_agent_process_at(Agent::Pi, now, true);
-        assert!(terminal.agent_name.is_none());
-        terminal.set_program_status_at(status(Agent::Pi), now);
-        assert!(terminal.agent_name.is_none());
-        terminal.set_detected_agent_process_at(Agent::Pi, now, true);
-        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
-        terminal.set_program_status_at(status(Agent::Amp), now);
-        assert!(terminal.agent_name.is_none());
-        terminal.clear_agent_runtime_identity_after_respawn();
-        assert!(terminal.effective_agent_label().is_none());
-    }
-
-    #[test]
     fn program_status_name_follows_the_effective_owner_or_is_released() {
         if !crate::brand::IS_APOLLO_SERVER {
             return;
@@ -3408,7 +3288,7 @@ mod tests {
                 );
             }
             assert!(!t.is_agent_terminal(), "shell return: {shell_return}");
-            assert!(t.unmanaged_alias().is_none());
+            assert!(t.agent_name.is_none());
         }
     }
 
@@ -6377,7 +6257,7 @@ mod tests {
         terminal.set_agent_name("explicit".into());
         if crate::brand::IS_APOLLO_SERVER {
             assert_eq!(
-                terminal.unmanaged_alias().unwrap().session_ref,
+                terminal.agent_name_owner.as_ref().unwrap().session_ref,
                 Some(session)
             );
         }
@@ -6412,7 +6292,7 @@ mod tests {
         if crate::brand::IS_APOLLO_SERVER {
             assert_eq!(terminal.agent_name.as_deref(), Some("explicit"));
             terminal.set_agent_name("again".into());
-            assert_eq!(terminal.unmanaged_alias().unwrap().session_ref, Some(a));
+            assert_eq!(terminal.agent_name_owner.as_ref().unwrap().session_ref, Some(a));
         }
     }
 
@@ -6458,7 +6338,7 @@ mod tests {
         assert_eq!(terminal.agent_name.as_deref(), Some("explicit"));
         terminal.set_agent_name("again".into());
         if crate::brand::IS_APOLLO_SERVER {
-            assert!(terminal.unmanaged_alias().unwrap().session_ref.is_none());
+            assert!(terminal.agent_name_owner.as_ref().unwrap().session_ref.is_none());
         }
         // Once the fence is released a real new session can bind the name.
         terminal
@@ -6473,7 +6353,7 @@ mod tests {
         assert!(terminal.session_ref_is_current(&session("B").unwrap()));
         if crate::brand::IS_APOLLO_SERVER {
             assert_eq!(
-                terminal.unmanaged_alias().unwrap().session_ref,
+                terminal.agent_name_owner.as_ref().unwrap().session_ref,
                 session("B")
             );
         }
@@ -6797,7 +6677,7 @@ mod tests {
             assert_eq!(terminal.agent_name.as_deref(), Some("Agent Hello 中文"));
             assert_eq!(terminal.agent_name_owner.as_ref().unwrap().session_ref, after);
             if crate::brand::IS_APOLLO_SERVER {
-                assert_eq!(terminal.unmanaged_alias().unwrap().session_ref, after);
+                assert_eq!(terminal.agent_name_owner.as_ref().unwrap().session_ref, after);
             }
             // Neither stale updates nor rejected nested starts may rebind the name.
             for (seq, source) in [(1, "compact"), (3, "startup")] {
@@ -6817,31 +6697,6 @@ mod tests {
             assert_eq!(terminal.agent_name_owner.as_ref().unwrap().session_ref, after);
             terminal.clear_agent_name();
             assert!(terminal.agent_name.is_none());
-        }
-    }
-
-    #[test]
-    fn recovered_alias_keeps_strict_identity_until_explicitly_renamed() {
-        for rename in [false, true] {
-            let mut terminal = test_terminal();
-            terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
-            terminal.restore_unmanaged_alias(
-                UnmanagedAlias {
-                    name: "saved".into(),
-                    owner: "pi".into(),
-                    session_ref: crate::agent_resume::AgentSessionRef::id("old"),
-                },
-                true,
-            );
-            if rename {
-                terminal.set_agent_name("explicit".into());
-            }
-            let new_ref = crate::agent_resume::AgentSessionRef::id("new").unwrap();
-            terminal.reconcile_agent_name_owner("pi", Some(&new_ref));
-            assert_eq!(terminal.agent_name.as_deref(), rename.then_some("explicit"));
-            if rename {
-                assert_eq!(terminal.agent_name_owner.as_ref().unwrap().session_ref, Some(new_ref));
-            }
         }
     }
 
