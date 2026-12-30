@@ -2,7 +2,6 @@
 //! it where the panes are.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +9,7 @@ use apollo_agents::hooks::{self, Files, Machine, Plan, Step};
 use apollo_agents::{Agent, Os};
 
 use crate::api::schema::IntegrationTarget;
-use crate::place::{place, Found, Place};
+use crate::place::{place, Found, Place, CHANGED};
 
 mod config_file;
 mod env;
@@ -27,8 +26,6 @@ pub(crate) use env::{
 
 /// How often to plan when somebody else changes a file meanwhile.
 const TRIES: usize = 3;
-/// A file is not any more what the plan was made for.
-const CHANGED: io::ErrorKind = io::ErrorKind::ResourceBusy;
 
 type Planner = fn(Agent, &Machine, &dyn Files) -> Result<Plan, String>;
 
@@ -173,30 +170,15 @@ fn change(place: &Place, agent: Agent, planner: Planner) -> io::Result<Vec<Strin
     }
 }
 
-/// Writes what a plan says. Nothing is written when a file of the person can't be, or has something
-/// else than the plan was made for.
+/// Writes what a plan says, up to a file of the person that has something else than the plan was
+/// made for. Nothing is written when one of them can't be.
 fn carry_out(place: &Place, plan: Plan) -> io::Result<Vec<String>> {
-    let (paths, before): (Vec<PathBuf>, Vec<&Option<Vec<u8>>>) = plan
-        .steps
-        .iter()
-        .filter_map(|step| match step {
-            Step::Change { path, before, .. } => Some((PathBuf::from(path), before)),
-            _ => None,
-        })
-        .unzip();
-    for ((found, before), path) in place.look_at(&paths).into_iter().zip(before).zip(&paths) {
-        let same = match (found?, before) {
-            (Found::File(now), Some(before)) => now == *before,
-            (Found::Nothing, None) => true,
-            _ => false,
-        };
-        if !same {
-            let why = format!("{} was changed meanwhile; try again", path.display());
-            return Err(io::Error::new(CHANGED, why));
-        }
-        // A link that leads nowhere yet is checked when it is written.
-        if place.is_here() || before.is_some() {
-            place.may_replace(path)?;
+    for step in &plan.steps {
+        if let Step::Change { path, before, .. } = step {
+            // A link that leads nowhere yet is checked when it is written.
+            if place.is_here() || before.is_some() {
+                place.may_replace(Path::new(path))?;
+            }
         }
     }
     for step in plan.steps {
@@ -206,8 +188,12 @@ fn carry_out(place: &Place, plan: Plan) -> io::Result<Vec<String>> {
                 bytes,
                 program,
             } => place.put(Path::new(&path), &bytes, program)?,
-            Step::Change { path, after, .. } => place.write(Path::new(&path), &after)?,
-            Step::Remove { path } => place.remove_file(Path::new(&path))?,
+            Step::Change {
+                path,
+                before,
+                after,
+            } => place.replace(Path::new(&path), before.as_deref(), &after)?,
+            Step::Remove { path, before } => place.remove_same(Path::new(&path), &before)?,
             // Somebody may have put something there.
             Step::RemoveFolder { path } => place.remove_empty_folder(Path::new(&path)),
         }
@@ -224,7 +210,7 @@ pub(crate) fn make_executable(_path: &Path) -> io::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
 
-        fs::set_permissions(_path, fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(_path, std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
 }

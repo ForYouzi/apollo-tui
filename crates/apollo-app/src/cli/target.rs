@@ -104,13 +104,6 @@ pub(super) fn remote_error(error: io::Error) -> io::Error {
     })
 }
 
-pub(super) fn restart_guidance() -> String {
-    TARGET.with(|target| match target.borrow().as_ref() {
-        Some(target) => format!("Update Apollo and restart the server on machine '{}' (session {}). Stopping the server exits its pane processes.", target.profile.label, target.profile.session),
-        None => crate::session::active_restart_after_update_guidance(),
-    })
-}
-
 pub(super) fn remote_identity() -> Option<(String, String)> {
     TARGET.with(|target| {
         target.borrow().as_ref().map(|target| {
@@ -120,13 +113,6 @@ pub(super) fn remote_identity() -> Option<(String, String)> {
             )
         })
     })
-}
-
-pub(super) fn socket_label() -> String {
-    match remote_identity() {
-        Some((id, session)) => format!("machine:{id}/{session}"),
-        None => crate::api::socket_path().display().to_string(),
-    }
 }
 
 pub(super) fn remote_path_is_absolute(path: &str) -> bool {
@@ -386,7 +372,7 @@ mod tests {
             &["config", "reset-keys"],
             &["machine", "remove", "mac"],
             &["session", "delete", "default"],
-            &["server", "live-handoff"],
+            &["server", "update-agent-manifests"],
             &["agent", "attach", "w4:p1"],
             &["terminal", "attach", "w4:p1"],
             &["terminal", "session", "control", "w4:p1"],

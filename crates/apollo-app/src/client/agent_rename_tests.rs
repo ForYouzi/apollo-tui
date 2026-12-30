@@ -325,39 +325,3 @@ fn a_different_api_process_at_the_paired_path_receives_no_request() {
     assert!(ready && status.success());
     assert_eq!(result, Err(UNAVAILABLE.into()));
 }
-
-#[test]
-fn ambiguous_socket_overrides_never_nominate_a_rename_api() {
-    const CHILD: &str = "APOLLO_RENAME_OVERRIDE_FIXTURE";
-    if let Ok(mode) = std::env::var(CHILD) {
-        // Stock's auto-detect prefers APOLLO_SOCKET_PATH, so a conflicting client override
-        // can still look paired. The mutation lane must notice that explicit conflict.
-        assert!(super::super::host_cwd::paired_api_socket().is_some());
-        assert_eq!(candidate().is_some(), mode == "paired", "{mode}");
-        return;
-    }
-    let scratch = path();
-    std::fs::create_dir(&scratch).unwrap();
-    let config = scratch.join("config");
-    let app = config.join(crate::config::app_dir_name());
-    let check = |mode: &str| {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command.args(["--exact", "client::agent_rename::tests::ambiguous_socket_overrides_never_nominate_a_rename_api"])
-            .env("HOME",&scratch).env("XDG_CONFIG_HOME",&config).env(CHILD,mode)
-            .env_remove(crate::api::SOCKET_PATH_ENV_VAR).env_remove(crate::session::SESSION_ENV_VAR)
-            .env(crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR, app.join(if mode=="conflict" {"other-client.sock"} else {"apollo-client.sock"}));
-        if mode != "client-only" {
-            command.env(crate::api::SOCKET_PATH_ENV_VAR, app.join("apollo.sock"));
-        }
-        command.output().unwrap()
-    };
-    let cases = ["client-only", "conflict", "paired"].map(check);
-    std::fs::remove_dir_all(scratch).unwrap();
-    for result in cases {
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stdout)
-        );
-    }
-}

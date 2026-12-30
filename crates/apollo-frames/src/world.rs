@@ -1,16 +1,13 @@
-//! A computer of its own for one scene: home, folders, programs, server and fake `ssh`, all in one
+//! A computer of its own for one scene: home, folders, programs, core and fake `ssh`, all in one
 //! temporary folder. Nothing of the person's Apollo is read or touched.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
 
 use portable_pty::CommandBuilder;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// Where the temporary folders are. Paths show on some screens, so they are equally long on every
 /// system: macOS reports `/tmp` as `/private/tmp`.
@@ -26,8 +23,9 @@ const SHOWN_NAME: &str = "af-000000";
 
 pub struct World {
     apollo: PathBuf,
+    /// The folder of `apollo-core`.
+    core: String,
     root: PathBuf,
-    server: Option<Child>,
     remote: bool,
 }
 
@@ -75,12 +73,8 @@ cd 'REMOTE' || exit 255
 /usr/bin/env -i ENVIRONMENT /bin/sh -c "$*"
 "#;
 
-/// Where `apollo-core` is: `APOLLO_FRAMES_CORE` or `APOLLO_TEST_CORE`, else in `PATH`. Without it, and with
-/// `APOLLO_OLD_SERVER`, the programs run in apollo-server, as those of v0.5.8 do.
+/// Where `apollo-core` is: `APOLLO_FRAMES_CORE` or `APOLLO_TEST_CORE`, else in `PATH`.
 fn core_folder() -> Option<String> {
-    if std::env::var_os(OLD_SERVER).is_some() {
-        return None;
-    }
     let named = ["APOLLO_FRAMES_CORE", "APOLLO_TEST_CORE"];
     named
         .iter()
@@ -108,7 +102,6 @@ const DESKTOP: [&str; 12] = [
     "xsel",
 ];
 const STAND_IN: &str = include_str!("../../apollo-app/tests/support/stand-in.sh");
-const OLD_SERVER: &str = "APOLLO_OLD_SERVER";
 
 fn io(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
     move |error| format!("{what}: {error}")
@@ -116,6 +109,7 @@ fn io(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
 
 impl World {
     pub fn new(apollo: &Path, config: &str) -> Result<Self, String> {
+        let core = core_folder().ok_or("apollo-core is not in PATH: set APOLLO_FRAMES_CORE")?;
         fs::create_dir_all(PARENT).map_err(io(PARENT))?;
         let mut template = format!("{PARENT}/af-XXXXXX\0").into_bytes();
         // SAFETY: the template is writable and ends with NUL.
@@ -127,8 +121,8 @@ impl World {
         let root = PathBuf::from(String::from_utf8(template).map_err(|e| e.to_string())?);
         let world = Self {
             apollo: apollo.to_owned(),
+            core,
             root,
-            server: None,
             remote: false,
         };
         for dir in [
@@ -228,9 +222,9 @@ impl World {
             (
                 "PATH",
                 format!(
-                    "{}{}:/usr/bin:/bin:/usr/sbin:/sbin",
+                    "{}:{}:/usr/bin:/bin:/usr/sbin:/sbin",
                     path("home/bin"),
-                    core_folder().map_or_else(String::new, |folder| format!(":{folder}"))
+                    self.core
                 ),
             ),
             ("LANG", "en_US.UTF-8".into()),
@@ -243,18 +237,14 @@ impl World {
             ("XDG_RUNTIME_DIR", path("run")),
             ("TMPDIR", path("tmp")),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
-            ("APOLLO_SOCKET_PATH", path("run/apollo.sock")),
             ("APOLLO_DISABLE_SOUND", "1".into()),
             // Nothing reaches the clipboard, the notifications or the browser of the person.
             ("APOLLO_TEST_DESKTOP", path("home/bin")),
             ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/no-bus".into()),
             ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/no-bus".into()),
-            // Keeps a start of the server out of the person's launchd.
+            // As over SSH: nothing is started in the person's launchd.
             ("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 2".into()),
         ]
-        .into_iter()
-        .chain(core_folder().is_none().then(|| (OLD_SERVER, "1".into())))
-        .collect()
     }
 
     /// Adds another computer, `demo-host`, which `ssh` reaches.
@@ -266,11 +256,6 @@ impl World {
         }
         fs::set_permissions(self.path("remote/run"), fs::Permissions::from_mode(0o700))
             .map_err(io("remote/run"))?;
-        // On core nothing of Apollo runs there.
-        if core_folder().is_none() {
-            std::os::unix::fs::symlink(&self.apollo, self.path("remote/bin/apollo"))
-                .map_err(io("remote/bin/apollo"))?;
-        }
         let environment: Vec<_> = self
             .remote_environment()
             .iter()
@@ -294,7 +279,6 @@ impl World {
         let path = |relative: &str| format!("{remote}/{relative}");
         self.environment()
             .into_iter()
-            .filter(|(key, _)| *key != "APOLLO_SOCKET_PATH")
             .map(|(key, value)| {
                 let value = match key {
                     "HOME" => remote.clone(),
@@ -350,58 +334,23 @@ impl World {
 
     /// `apollo-core server <verb>` with the environment of one of the computers.
     fn core_server(&self, verb: &str, environment: Vec<(&'static str, String)>) {
-        if let Some(core) = core_folder() {
-            let _ = Command::new(Path::new(&core).join("apollo-core"))
-                .env_clear()
-                .envs(environment)
-                .current_dir(self.path("home"))
-                .args(["server", verb])
-                .output();
-        }
+        let _ = Command::new(Path::new(&self.core).join("apollo-core"))
+            .env_clear()
+            .envs(environment)
+            .current_dir(self.path("home"))
+            .args(["server", verb])
+            .output();
     }
 
-    pub fn start_server(&mut self) -> Result<(), String> {
+    /// Starts core before the scene, so that a program is there at once.
+    pub fn start_core(&self) {
         // Programs get the variables of whoever starts core by name, else those of a login.
         self.core_server("start", self.environment());
-        if core_folder().is_some() {
-            return Ok(());
-        }
-        let server = self.apollo.with_file_name("apollo-server");
-        let log = fs::File::create(self.path("server.log")).map_err(io("server.log"))?;
-        self.server = Some(
-            self.command(&server)
-                .arg("server")
-                .stdin(Stdio::null())
-                .stdout(log.try_clone().map_err(io("server.log"))?)
-                .stderr(log)
-                .spawn()
-                .map_err(io("apollo-server"))?,
-        );
-        let end = Instant::now() + Duration::from_secs(20);
-        while !self.path("run/apollo-client.sock").exists() {
-            if Instant::now() > end {
-                let log = fs::read_to_string(self.path("server.log")).unwrap_or_default();
-                return Err(format!("the server did not start: {log}"));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        Ok(())
     }
 
-    /// Ends the server and every program in it.
-    pub fn stop_server(&mut self) {
-        if core_folder().is_some() {
-            self.core_server("stop", self.environment());
-        }
-        if let Some(mut server) = self.server.take() {
-            let _ = self.cli(&["server", "stop"]);
-            let end = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < end && matches!(server.try_wait(), Ok(None)) {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let _ = server.kill();
-            let _ = server.wait();
-        }
+    /// Ends core and every program in it.
+    pub fn stop_core(&self) {
+        self.core_server("stop", self.environment());
     }
 
     /// Runs `apollo <args>` as a script would, and gives its JSON answer, or null without one.
@@ -428,32 +377,10 @@ impl World {
         Ok(stdout.into_owned())
     }
 
-    /// A method of the JSON API that has no command. apollo-server takes it at its socket.
+    /// A method of the JSON API that has no command of its own.
     pub fn api(&self, method: &str, params: Value) -> Result<Value, String> {
-        if core_folder().is_some() {
-            let mut answer = self.cli(&["api", "call", method, &params.to_string()])?;
-            return Ok(answer["result"].take());
-        }
-        let mut socket =
-            UnixStream::connect(self.path("run/apollo.sock")).map_err(io("apollo.sock"))?;
-        socket
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .map_err(io("apollo.sock"))?;
-        writeln!(
-            socket,
-            "{}",
-            json!({"id": "1", "method": method, "params": params})
-        )
-        .map_err(io("apollo.sock"))?;
-        let mut line = String::new();
-        BufReader::new(socket)
-            .read_line(&mut line)
-            .map_err(io("apollo.sock"))?;
-        let answer: Value = serde_json::from_str(&line).map_err(|e| format!("{e}: {line}"))?;
-        match answer.get("error") {
-            Some(error) => Err(format!("{method}: {error}")),
-            None => Ok(answer["result"].clone()),
-        }
+        let mut answer = self.cli(&["api", "call", method, &params.to_string()])?;
+        Ok(answer["result"].take())
     }
 
     pub fn git(&self, folder: &str, args: &[&str]) -> Result<(), String> {
@@ -482,15 +409,9 @@ impl World {
 impl Drop for World {
     fn drop(&mut self) {
         if self.remote {
-            let _ = Command::new(&self.apollo)
-                .env_clear()
-                .envs(self.remote_environment())
-                .args(["server", "stop"])
-                .output();
             self.core_server("stop", self.remote_environment());
         }
-        self.stop_server();
-        self.core_server("stop", self.environment());
+        self.stop_core();
         if std::env::var_os("APOLLO_FRAMES_KEEP").is_none() {
             let _ = fs::remove_dir_all(&self.root);
         }

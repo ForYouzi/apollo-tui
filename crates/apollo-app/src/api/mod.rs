@@ -2,15 +2,12 @@ pub mod client;
 mod event_hub;
 pub mod schema;
 mod server;
-mod status;
 mod subscriptions;
 mod wait;
 
 pub use event_hub::EventHub;
-pub use server::ServerHandle;
-pub(crate) use server::{api_method_name, handoff_refusal, start_server_with_stop_control};
+pub(crate) use server::{api_method_name, start_server};
 pub(crate) use subscriptions::asks_for_scroll;
-pub use status::{read_runtime_status_at, RuntimeStatus};
 
 use std::path::PathBuf;
 
@@ -27,22 +24,11 @@ pub(crate) fn request_changes_ui(request: &Request) -> bool {
 pub struct ApiRequestMessage {
     pub request: Request,
     pub respond_to: std::sync::mpsc::Sender<String>,
-    pub response_write_complete: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 pub type ApiRequestSender = mpsc::UnboundedSender<ApiRequestMessage>;
 
-/// The socket for a command that this process starts. On core there is none: the command uses
-/// `apollo`.
-pub(crate) fn socket_env() -> Option<(String, String)> {
-    crate::engine::role().is_none().then(|| {
-        (
-            SOCKET_PATH_ENV_VAR.to_string(),
-            socket_path().display().to_string(),
-        )
-    })
-}
-
-pub fn socket_path() -> PathBuf {
-    crate::session::active_api_socket_path()
+/// Where the commands of this process find its engine, once that runs.
+pub(crate) fn socket_path() -> Option<PathBuf> {
+    crate::engine::folder().map(|folder| folder.join("apollo.sock"))
 }

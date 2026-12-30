@@ -217,7 +217,10 @@ impl ClientShellState {
     }
 
     pub(super) fn palette_target_current(&self, row: &PaletteRow) -> bool {
-        if matches!(row.action, PaletteAction::Remote(_) | PaletteAction::AddMachine | PaletteAction::Machine(_)) {
+        if matches!(
+            row.action,
+            PaletteAction::Remote(_) | PaletteAction::AddMachine | PaletteAction::Machine(_)
+        ) {
             return true;
         }
         if row.stamp.is_none() || self.palette_stamp(&row.endpoint) != row.stamp {

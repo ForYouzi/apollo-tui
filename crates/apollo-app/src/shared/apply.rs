@@ -12,7 +12,7 @@ use super::capture::detached_cwd;
 use super::events::{difference, LayoutEvent};
 use super::layout::{pane_number, program, tab_number, Layout, Space, Split, Tab, Tree};
 use super::unseen;
-use crate::app::state::{AppState, DetachedTerminalState, Mode, PluginPaneRecord};
+use crate::app::state::{AppState, DetachedTerminalState, Mode, PaneKind, PluginPaneRecord};
 use crate::events::AppEvent;
 use crate::layout::{Node, PaneId, TileLayout};
 use crate::pane::PaneState;
@@ -233,6 +233,10 @@ pub(crate) fn apply(
             origin_tab_label: entry.tab_name.clone(),
             seen: known.views.get(&pane_id).is_none_or(|pane| pane.seen),
             detached_at_unix_ms: entry.since_ms,
+            was: PaneKind {
+                right_click_passthrough: entry.right_click == "pane",
+                plugin: entry.plugin.as_ref().map(plugin_record),
+            },
         });
     }
 
@@ -301,13 +305,7 @@ pub(crate) fn apply(
     state.plugin_panes.retain(|pane, _| hidden.contains(pane));
     for (_, _, name, pane) in layout.panes() {
         if let Some(plugin) = &pane.plugin {
-            state.plugin_panes.insert(
-                ids[name],
-                PluginPaneRecord {
-                    plugin_id: plugin.plugin_id.clone(),
-                    entrypoint: plugin.entrypoint.clone(),
-                },
-            );
+            state.plugin_panes.insert(ids[name], plugin_record(plugin));
         }
     }
     follow_moved_panes(state);
@@ -320,6 +318,13 @@ pub(crate) fn apply(
         .map(|base| difference(base, layout))
         .unwrap_or_default();
     applied
+}
+
+fn plugin_record(plugin: &super::layout::Plugin) -> PluginPaneRecord {
+    PluginPaneRecord {
+        plugin_id: plugin.plugin_id.clone(),
+        entrypoint: plugin.entrypoint.clone(),
+    }
 }
 
 /// The folder of every terminal in a layout.

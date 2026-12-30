@@ -1518,7 +1518,8 @@ fn a_person_stays_on_the_other_machine_when_the_session_here_is_stopped() {
         return;
     };
     let mut window = on_the_other_machine(&world);
-    assert!(world.run(&["server", "stop"]).status.success());
+    let stopped = world.run(&["server", "stop"]);
+    assert!(stopped.status.success(), "{stopped:?}");
     window.sees("reconnecting");
     window.types_until("echo stopped-$kept", "stopped-alive", SOON);
     assert!(window.child.try_wait().unwrap().is_none());
@@ -1530,7 +1531,8 @@ fn a_session_that_was_stopped_here_comes_back_in_a_window_on_another_machine() {
         return;
     };
     let mut window = on_the_other_machine(&world);
-    assert!(world.run(&["server", "stop"]).status.success());
+    let stopped = world.run(&["server", "stop"]);
+    assert!(stopped.status.success(), "{stopped:?}");
     window.sees("reconnecting");
     world.workspace(&[], "returned");
     window.sees("returned");

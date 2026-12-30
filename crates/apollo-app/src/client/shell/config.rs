@@ -5,10 +5,13 @@ pub(super) fn merged_config_diagnostic(
     endpoint: Option<&str>,
 ) -> Option<String> {
     match (local, endpoint) {
-        (Some(local), Some(endpoint)) if local == endpoint => {
-            Some(format!("client + endpoint: {local}"))
-        }
-        (Some(local), Some(endpoint)) => Some(format!("client: {local}\nendpoint: {endpoint}")),
+        (Some(local), Some(endpoint)) => Some(match endpoint.strip_suffix(local) {
+            // What is wrong with the saved layout stands before the same mistakes.
+            Some(before) if before.is_empty() || before.ends_with('\n') => {
+                format!("{before}client + endpoint: {local}")
+            }
+            _ => format!("client: {local}\nendpoint: {endpoint}"),
+        }),
         (Some(local), None) => Some(local.to_owned()),
         (None, Some(endpoint)) => Some(endpoint.to_owned()),
         (None, None) => None,

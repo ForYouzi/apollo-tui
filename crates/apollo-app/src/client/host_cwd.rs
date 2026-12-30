@@ -95,22 +95,6 @@ fn is_remote_client(name: &str) -> bool {
     super::shell::names_remote_shell(name) || CLIENTS.contains(&base)
 }
 
-/// The API socket of the server apollo shows, when that is certain: the
-/// client socket apollo attaches to must be the one paired with it. A
-/// client-only override (`APOLLO_CLIENT_SOCKET_PATH` alone) has no paired API
-/// socket, so `None`.
-pub(super) fn paired_api_socket() -> Option<std::path::PathBuf> {
-    paired(
-        crate::api::socket_path(),
-        &crate::server::socket_paths::client_socket_path(),
-    )
-}
-
-fn paired(api: std::path::PathBuf, client: &std::path::Path) -> Option<std::path::PathBuf> {
-    (crate::server::socket_paths::derive_client_socket_from_api_socket(&api) == client)
-        .then_some(api)
-}
-
 /// The foreground program names of `pane_id` from the server at
 /// `api_socket`, or `None` when it cannot say.
 pub(super) fn foreground_names(api_socket: &std::path::Path, pane_id: &str) -> Option<Vec<String>> {
@@ -203,23 +187,5 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), ask("a"));
         drop(rx);
         assert_eq!(offer(&tx, ask("c")), Offer::Gone);
-    }
-
-    #[test]
-    fn only_the_client_socket_paired_with_the_api_socket_counts() {
-        let dir = std::path::Path::new("/run/apollo");
-        let api = dir.join("apollo.sock");
-        assert_eq!(
-            paired(api.clone(), &dir.join("apollo-client.sock")),
-            Some(api.clone())
-        );
-        // A client-only override points at another server's client socket.
-        assert_eq!(
-            paired(
-                api,
-                &std::path::Path::new("/other").join("apollo-client.sock")
-            ),
-            None
-        );
     }
 }

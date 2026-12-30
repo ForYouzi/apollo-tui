@@ -20,11 +20,10 @@ const step = (job: string, id: string): any => {
 };
 
 const platforms = ["macos-aarch64", "linux-x86_64", "linux-aarch64", "windows-x86_64"];
-const roles = ["apollo", "apollo-server"];
 const sha = "0123456789abcdef0123456789abcdef01234567";
-const member = (role: string, platform: string) => platform.startsWith("windows-") ? `${role}.exe` : role;
-const packageLine = (role: string) => `${role} 0.2.0 (${sha.slice(0, 12)})`;
-const record = (role: string) => `\0APOLLO_IDENTITY=${packageLine(role)}\0`;
+const program = (platform: string) => platform.startsWith("windows-") ? "apollo.exe" : "apollo";
+const packageLine = `apollo 0.2.0 (${sha.slice(0, 12)})`;
+const record = `\0APOLLO_IDENTITY=${packageLine}\0`;
 const zips = (version: string) => platforms.map((name) => `apollo-${version}-${name}.zip`);
 
 /** Runs a step's script under bash in `cwd` with extra env; PATH may be prefixed with stub tools. */
@@ -340,7 +339,7 @@ esac
       expect(found, name).toBeDefined();
       return found;
     };
-    // No filter: the macOS suite includes live_handoff, and the feature adds apollo_cli.
+    // No filter: the feature adds apollo_cli.
     expect([named("Run Linux lint").if, named("Run Linux lint").run]).toEqual(["runner.os == 'Linux'", "just lint"]);
     expect([named("Run Unix tests").if, named("Run Unix tests").run]).toEqual(["matrix.kind == 'unix'", "just ci-tests"]);
     expect([named("Run Windows checks").if, named("Run Windows checks").run]).toEqual(["matrix.kind == 'windows'", "just check"]);
@@ -351,10 +350,10 @@ esac
     expect(lint.steps.find((s: any) => s.name === "Install Rust").with.targets).toBe("aarch64-apple-darwin");
 
     // One job must not hide a later result behind an earlier failure.
-    const pair = named("Check both program versions");
-    expect([pair.id, pair.if]).toEqual(["pair", "${{ !cancelled() }}"]);
-    for (const part of ["cargo build --locked --features apollo --bins", "for role in apollo apollo-server; do", 'target/debug/$role$ext', "| cmp -"]) expect(pair.run).toContain(part);
-    const after = (condition: string, id = "pair") => `\${{ !cancelled() && ${condition} && steps.${id}.outcome == 'success' }}`;
+    const version = named("Check the program version");
+    expect([version.id, version.if]).toEqual(["program", "${{ !cancelled() }}"]);
+    for (const part of ["cargo build --locked --features apollo --bins", 'target/debug/apollo$ext', "| cmp -"]) expect(version.run).toContain(part);
+    const after = (condition: string, id = "program") => `\${{ !cancelled() && ${condition} && steps.${id}.outcome == 'success' }}`;
     const installer = named("Test local Apollo installer");
     expect([installer.if, installer.run]).toEqual([after("matrix.kind == 'unix'"), "python3 -m unittest scripts.test_apollo_install"]);
     expect(named("Install pinned tmux").if).toBe(after("runner.os == 'macOS'"));
@@ -364,7 +363,7 @@ esac
     const smoke = named("Smoke ConPTY pane");
     expect(smoke.if).toBe(after("matrix.kind == 'windows'"));
     expect(smoke.run).toContain("windows_smoke_conpty_path.ps1");
-    // The real installer needs a built pair and, on Windows, its own runner.
+    // The real installer needs a built program and, on Windows, its own runner.
     for (const s of [installer, ci["windows-installer"].steps.at(-1)]) expect(s.env.APOLLO_TEST_BIN_DIR).toBe("${{ github.workspace }}/target/debug");
     expect(ci["windows-installer"]["runs-on"]).toBe("windows-latest");
     expect(ci["windows-installer"].steps.at(-1).shell).toBe("pwsh");
@@ -446,7 +445,7 @@ esac
         expect(result.status, result.stderr).toBe(0);
         return readFileSync(join(dir, "args"), "utf8").trim().split("\n");
       };
-      const base = "build --release --locked --features apollo --bin apollo --bin apollo-server".split(" ");
+      const base = "build --release --locked --features apollo --bin apollo".split(" ");
       // Linux links against an old glibc, so the files also run on older systems.
       for (const target of ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"])
         expect(built(target)).toEqual(["zigbuild", ...base.slice(1), "--target", `${target}.${glibc}`]);
@@ -454,27 +453,25 @@ esac
     });
   });
 
-  test.skipIf(process.platform === "win32")("native smoke requires both exact successful role/version lines from the real tree", () => {
+  test.skipIf(process.platform === "win32")("native smoke requires the exact successful version line from the real tree", () => {
     withDir((dir) => {
       // Build runners already receive the canonical version from the checks job.
       // Do not require another TOML parser or depend on the runner's default Python.
       writeFileSync(join(dir, "python3"), "#!/bin/sh\nexit 86\n", { mode: 0o755 });
-      const attempt = (role: string, stdout: string, status = 0, commit = sha, version = "0.2.0", target = "aarch64-apple-darwin") => {
+      const attempt = (stdout: string, status = 0, commit = sha, version = "0.2.0", target = "aarch64-apple-darwin") => {
         mkdirSync(join(dir, "target", target, "release"), { recursive: true });
-        for (const name of roles) writeFileSync(join(dir, "target", target, "release", name),
-          `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s' '${name === role ? stdout : packageLine(name) + "\n"}'\nexit ${name === role ? status : 0}\n`, { mode: 0o755 });
+        writeFileSync(join(dir, "target", target, "release", "apollo"),
+          `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s' '${stdout}'\nexit ${status}\n`, { mode: 0o755 });
         return run(step("build", "smoke").run, dir, { TARGET: target, EXT: "", GITHUB_SHA: commit, VERSION: version }, dir).status;
       };
-      for (const role of roles) {
-        const good = packageLine(role) + "\n";
-        expect(attempt(role, good)).toBe(0);
-        expect(attempt(role, good, 0, sha, "0.2.0-dryrun")).toBe(0);
-        expect(attempt(role, good, 0, sha, "0.2.1")).not.toBe(0);
-        for (const bad of [packageLine(roles.find(r => r !== role)!) + "\n", good.replace("0.2.0", "0.1.3"), `${role} 0.1.3 (apollo 0.9.5 ${sha.slice(0, 12)})\n`, good.replace(sha.slice(0, 12), "deadbeefdead"), good + "\n", "apollo 0.9.5\n"])
-          expect(attempt(role, bad), role + ": " + bad).not.toBe(0);
-        expect(attempt(role, good, 1)).not.toBe(0);
-        expect(attempt(role, good, 0, sha.slice(0, 12))).not.toBe(0);
-      }
+      const good = packageLine + "\n";
+      expect(attempt(good)).toBe(0);
+      expect(attempt(good, 0, sha, "0.2.0-dryrun")).toBe(0);
+      expect(attempt(good, 0, sha, "0.2.1")).not.toBe(0);
+      for (const bad of [good.replace("apollo", "other"), good.replace("0.2.0", "0.1.3"), `apollo 0.1.3 (apollo 0.9.5 ${sha.slice(0, 12)})\n`, good.replace(sha.slice(0, 12), "deadbeefdead"), good + "\n", "apollo 0.9.5\n"])
+        expect(attempt(bad), bad).not.toBe(0);
+      expect(attempt(good, 1)).not.toBe(0);
+      expect(attempt(good, 0, sha.slice(0, 12))).not.toBe(0);
     });
   });
 
@@ -486,7 +483,7 @@ esac
     for (let i = 1; i < order.length; ++i) expect(steps.indexOf(order[i])).toBeGreaterThan(steps.indexOf(order[i-1]));
   });
 
-  test.skipIf(process.platform === "win32")("only the two top-level role binaries are zipped", () => {
+  test.skipIf(process.platform === "win32")("only the program and the license files are zipped", () => {
     withDir((dir) => {
       const targets: Record<string, string> = {
         "linux-x86_64": "x86_64-unknown-linux-gnu", "macos-aarch64": "aarch64-apple-darwin",
@@ -495,14 +492,15 @@ esac
       for (const target of Object.values(targets)) {
         const out = join(dir, "target", target, "release");
         mkdirSync(out, { recursive: true });
-        for (const bin of [...roles, "extra"]) writeFileSync(join(out, bin), `${target}\n`, { mode: 0o755 });
+        for (const bin of ["apollo", "extra"]) writeFileSync(join(out, bin), `${target}\n`, { mode: 0o755 });
       }
+      for (const text of ["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES"]) writeFileSync(join(dir, text), text);
       const pack = (PLATFORM: string, TARGET: string, EXT = "") => run(step("build", "package").run, dir, { VERSION: "0.1.2", PLATFORM, TARGET, EXT }, dir);
       for (const name of ["linux-x86_64", "macos-aarch64"]) {
         const result = pack(name, targets[name]);
         expect(result.status, result.stderr).toBe(0);
         const zip = join(dir, `apollo-0.1.2-${name}.zip`);
-        expect(spawnSync("unzip", ["-Z1", zip], { encoding: "utf8" }).stdout.trim().split("\n").sort()).toEqual(roles);
+        expect(spawnSync("unzip", ["-Z1", zip], { encoding: "utf8" }).stdout.trim().split("\n")).toEqual(["apollo", "LICENSE", "NOTICE", "THIRD-PARTY-NOTICES"]);
         expect(spawnSync("unzip", ["-p", zip, "apollo"], { encoding: "utf8" }).stdout).toBe(`${targets[name]}\n`);
       }
       expect(pack("", "").status).not.toBe(0);
@@ -511,7 +509,7 @@ esac
       const windows = pack("windows-x86_64", targets["windows-x86_64"], ".exe");
       expect(windows.status, windows.stderr).toBe(0);
       const args = readFileSync(join(dir, "args"), "utf8").trim().split("\n");
-      expect([args[0], args[1], args[2].split("/").pop(), ...args.slice(3)]).toEqual(["a", "-tzip", "apollo-0.1.2-windows-x86_64.zip", "apollo.exe", "apollo-server.exe"]);
+      expect([args[0], args[1], args[2].split("/").pop(), ...args.slice(3)]).toEqual(["a", "-tzip", "apollo-0.1.2-windows-x86_64.zip", "apollo.exe", "LICENSE", "NOTICE", "THIRD-PARTY-NOTICES"]);
     });
     const upload = jobs.build.steps.find((s: any) => s.uses?.startsWith("actions/upload-artifact@"));
     expect(upload.with).toEqual({
@@ -521,9 +519,11 @@ esac
     });
   });
 
+  /** Name, mode, kind of header, and what follows it. */
+  type Member = [string, number, string, string];
   // Construct real ZIP entries (including duplicate names and Unix modes) with
   // identifiable thin ELF/Mach-O/PE headers. No artifact binary is ever executed.
-  const writeZip = (dir: string, version: string, platform: string, members: ReturnType<typeof pair>) => {
+  const writeZip = (dir: string, version: string, platform: string, members: Member[]) => {
     const script = `import json, struct, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     for name, mode, arch, body in json.loads(sys.argv[2]):
@@ -544,7 +544,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         else:
             h = b'not a binary'
         entry = zipfile.ZipInfo(name)
-        dos = 'windows' in sys.argv[1] and mode == 0o100755
+        dos = 'windows' in sys.argv[1] and (mode == 0o100755 or arch == 'text' and mode == 0o100644)
         entry.create_system, entry.external_attr = (0, 0x20) if dos else (3, mode << 16)
         if 'windows' in sys.argv[1] and mode in (0x10, 0x400):
             entry.create_system, entry.external_attr = 0, mode
@@ -552,7 +552,10 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     const result = spawnSync("python3", ["-I", "-c", script, join(dir, `apollo-${version}-${platform}.zip`), JSON.stringify(members)], { encoding: "utf8" });
     expect(result.status, result.stderr).toBe(0);
   };
-  const pair = (platform: string): [string, number, string, string][] => roles.map(role => [member(role, platform), 0o100755, platform, record(role)]);
+  const release = (platform: string): Member[] => [
+    [program(platform), 0o100755, platform, record], ["LICENSE", 0o100644, "text", ""], ["NOTICE", 0o100644, "text", ""],
+    ["THIRD-PARTY-NOTICES", 0o100644, "text", ""],
+  ];
 
   test.skipIf(process.platform === "win32")("both download paths validate every member, architecture and framed identity without executing it", () => {
     withDir((dir) => {
@@ -562,12 +565,12 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       const env = { VERSION: version, GITHUB_SHA: sha, BUNDLE_DIR: dist, LINUX_GLIBC: glibc, MACOS_MINIMUM: macos };
       const contents = step("publish", "contents").run;
       expect(contents).toBe(step("dry-run-bundle", "contents").run);
-      for (const platform of platforms) writeZip(dist, version, platform, pair(platform));
+      for (const platform of platforms) writeZip(dist, version, platform, release(platform));
       const check = (vars = env) => run(contents, dir, vars);
       const ok = check();
       expect(ok.status, ok.stderr).toBe(0);
       const unknown = "linux-riscv64";
-      writeZip(dist, version, unknown, pair("linux-x86_64"));
+      writeZip(dist, version, unknown, release("linux-x86_64"));
       expect(run(contents, dir, { ...env, PLATFORM: unknown }).status).not.toBe(0);
       expect(run(contents, dir, { ...env, PLATFORM: "macos-aarch64" }).status).toBe(0);
       expect(run(contents, dir, { ...env, PLATFORM: "macos-x86_64" }).status).not.toBe(0);
@@ -575,44 +578,44 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       for (const bad of [sha.slice(0, 12), sha + "x", "g".repeat(40)])
         expect(check({ ...env, GITHUB_SHA: bad }).status).not.toBe(0);
       for (const platform of platforms) {
-        const reject = (members: ReturnType<typeof pair>, why: string) => {
+        const reject = (members: Member[], why: string) => {
           writeZip(dist, version, platform, members);
           expect(check().status, `${platform} ${why}`).not.toBe(0);
         };
-        const good = pair(platform);
-        for (const i of [0, 1]) {
-          const role = roles[i];
-          const changed = (fields: Partial<Record<0|1|2|3, string | number>>, why: string) => {
-            const copy = pair(platform);
-            Object.assign(copy[i], fields);
-            reject(copy, `${role}: ${why}`);
-          };
-          reject([good[1-i]], `missing ${role}`);
-          reject([...good, good[i]], `duplicate ${role}`);
-          changed({0: `sub/${member(role, platform)}`}, "nested");
-          if (platform.startsWith("windows-")) {
-            changed({0: role}, "no .exe");
-            changed({1: 0x10}, "directory attribute");
-            changed({1: 0x400}, "reparse point attribute");
-            for (const arch of ["windows-arm64", "windows-dll", "windows-x86", "windows-gui"]) changed({2: arch}, arch);
-          } else {
-            changed({0: `${role}.exe`}, "a Windows name");
-          }
-          if (platform.startsWith("linux-")) {
-            // Too new for the systems the release supports, or no glibc named at all.
-            for (const newer of ["2.29", "2.39", "3.0", "2.28.1"]) changed({3: `${record(role)}GLIBC_${newer}\0`}, `glibc ${newer}`);
-            changed({2: `${platform}-static`}, "no glibc version");
-          }
-          if (platform.startsWith("macos-")) {
-            for (const arch of ["macos-x86_64", "macos-11.1", "macos-26", "macos-unnamed"]) changed({2: arch}, arch);
-          }
-          changed({1: 0o100644}, "not executable");
-          changed({1: 0o120777}, "symlink");
-          for (const arch of [...platforms.filter(p => p !== platform), "universal", "text"])
-            changed({2: arch}, arch);
-          for (const bad of [record(roles[1-i]), record(role).replace("0.2.0", "0.1.3"), `\0APOLLO_IDENTITY=${role} 0.1.3 (apollo 0.9.5 ${sha.slice(0, 12)})\0`, record(role).replace(sha.slice(0, 12), "deadbeefdead"), record(role) + record(role), record(role) + "APOLLO_IDENTITY=\0", record(role).slice(1), record(role).slice(0, -1), record(role).slice(0, -1) + "\nextra\0", packageLine(role).split(" ").join("\0")])
-            changed({3: bad}, JSON.stringify(bad));
+        const good = release(platform);
+        const changed = (fields: Partial<Record<0|1|2|3, string | number>>, why: string) => {
+          const copy = release(platform);
+          Object.assign(copy[0], fields);
+          reject(copy, why);
+        };
+        for (const i of good.keys()) {
+          reject(good.filter((_, other) => other !== i), `missing ${good[i][0]}`);
+          reject([...good, good[i]], `duplicate ${good[i][0]}`);
         }
+        reject([good[0], ["LICENSE", 0o120777, "text", ""], ...good.slice(2)], "a link as text");
+        changed({0: `sub/${program(platform)}`}, "nested");
+        if (platform.startsWith("windows-")) {
+          changed({0: "apollo"}, "no .exe");
+          changed({1: 0x10}, "directory attribute");
+          changed({1: 0x400}, "reparse point attribute");
+          for (const arch of ["windows-arm64", "windows-dll", "windows-x86", "windows-gui"]) changed({2: arch}, arch);
+        } else {
+          changed({0: "apollo.exe"}, "a Windows name");
+        }
+        if (platform.startsWith("linux-")) {
+          // Too new for the systems the release supports, or no glibc named at all.
+          for (const newer of ["2.29", "2.39", "3.0", "2.28.1"]) changed({3: `${record}GLIBC_${newer}\0`}, `glibc ${newer}`);
+          changed({2: `${platform}-static`}, "no glibc version");
+        }
+        if (platform.startsWith("macos-")) {
+          for (const arch of ["macos-x86_64", "macos-11.1", "macos-26", "macos-unnamed"]) changed({2: arch}, arch);
+        }
+        changed({1: 0o100644}, "not executable");
+        changed({1: 0o120777}, "symlink");
+        for (const arch of [...platforms.filter(p => p !== platform), "universal", "text"])
+          changed({2: arch}, arch);
+        for (const bad of [record.replace("apollo", "other"), record.replace("0.2.0", "0.1.3"), `\0APOLLO_IDENTITY=apollo 0.1.3 (apollo 0.9.5 ${sha.slice(0, 12)})\0`, record.replace(sha.slice(0, 12), "deadbeefdead"), record + record, record + "APOLLO_IDENTITY=\0", record.slice(1), record.slice(0, -1), record.slice(0, -1) + "\nextra\0", packageLine.split(" ").join("\0")])
+          changed({3: bad}, JSON.stringify(bad));
         reject([...good, ["extra", 0o100755, platform, ""]], "extra");
         writeZip(dist, version, platform, good);
       }

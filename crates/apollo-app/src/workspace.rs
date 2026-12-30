@@ -124,47 +124,6 @@ pub(crate) fn public_pane_workspace(id: &str) -> Option<&str> {
     apollo_layout::ids::split_pane_id(id).map(|(workspace, _)| workspace)
 }
 
-#[cfg(test)]
-pub(crate) fn reserve_workspace_ids(workspaces: &[Workspace]) {
-    reserve_workspace_ids_with_detached(workspaces, &[]);
-}
-
-pub(crate) fn reserve_workspace_ids_with_detached(
-    workspaces: &[Workspace],
-    detached: &[crate::app::state::DetachedTerminalState],
-) {
-    let detached_workspace_numbers = detached.iter().flat_map(|entry| {
-        entry
-            .origin_workspace_id
-            .as_deref()
-            .and_then(public_workspace_number)
-            .into_iter()
-            .chain(
-                entry
-                    .origin_public_pane_id
-                    .as_deref()
-                    .and_then(public_pane_workspace)
-                    .and_then(public_workspace_number),
-            )
-            .chain(
-                entry
-                    .origin_public_pane_id_aliases
-                    .iter()
-                    .filter_map(|alias| public_pane_workspace(alias).and_then(public_workspace_number)),
-            )
-    });
-    let Some(next) = workspaces
-        .iter()
-        .filter_map(|workspace| public_workspace_number(&workspace.id))
-        .chain(detached_workspace_numbers)
-        .max()
-        .and_then(|max| u64::try_from(max.checked_add(1)?).ok())
-    else {
-        return;
-    };
-    NEXT_WORKSPACE_ID.fetch_max(next, Ordering::Relaxed);
-}
-
 /// Give no workspace a number below `next` from now on.
 pub(crate) fn reserve_workspace_number(next: usize) {
     NEXT_WORKSPACE_ID.fetch_max(next as u64, Ordering::Relaxed);
@@ -376,7 +335,6 @@ impl Workspace {
                 at: None,
             });
             coming.content.argv = argv.map(<[String]>::to_vec);
-            coming.is_shell = argv.is_none();
         });
         let launch_env = PaneLaunchEnv::from_extra(extra_env).with_identity(
             id.clone(),
@@ -550,7 +508,6 @@ impl Workspace {
                 at: None,
             });
             coming.content.argv = argv.map(<[String]>::to_vec);
-            coming.is_shell = argv.is_none();
         });
         let events = self
             .active_tab()
@@ -668,7 +625,6 @@ impl Workspace {
         let launch_env = self.launch_env_for_new_pane(tab_number, pane_number, extra_env);
         if let Some(pane) = self.focused_pane_id() {
             self.new_pane_goes_beside(pane, direction, None, None);
-            crate::engine::comes(|coming| coming.is_shell = false);
         }
         let new_pane = self
             .active_tab_mut()
@@ -842,7 +798,6 @@ impl Workspace {
                 before: false,
             });
             coming.content.argv = argv.map(<[String]>::to_vec);
-            coming.is_shell = argv.is_none();
         });
     }
 
@@ -1517,18 +1472,6 @@ mod tests {
             let encoded = encode_public_number(value);
             assert_eq!(decode_public_number(&encoded), Some(value));
         }
-    }
-
-    #[test]
-    fn reserving_restored_workspace_ids_prevents_reuse() {
-        let mut restored = Workspace::test_new("restored");
-        restored.id = "wZ".to_string();
-
-        reserve_workspace_ids(&[restored]);
-
-        let generated = generate_workspace_id();
-        assert_ne!(generated, "wZ");
-        assert!(public_workspace_number(&generated) > public_workspace_number("wZ"));
     }
 
     #[test]

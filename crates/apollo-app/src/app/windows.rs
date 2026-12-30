@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use super::App;
 use crate::api::schema::{Method, PaneTarget, Request};
+use crate::detect::{agent_label, Agent};
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
@@ -59,6 +60,9 @@ struct OpenWindow {
     /// Whether it calls a person with a sound or a notification of the system.
     #[serde(default = "yes")]
     rings: bool,
+    /// The kinds of agents for which it does neither, as `detect::agent_label` names them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    off_for: Vec<String>,
     #[serde(default)]
     expires_ms: u64,
 }
@@ -426,6 +430,7 @@ impl App {
             view: view(&self.state),
             area: [area.x, area.y, area.width, area.height],
             rings: self.rings(),
+            off_for: self.off_for(),
             ..OpenWindow::default()
         };
         let Some(name) = self.window_document() else {
@@ -496,9 +501,23 @@ impl App {
     }
 
     fn rings(&self) -> bool {
+        self.state.sound.enabled || self.notifies()
+    }
+
+    /// Whether it tells a person outside of its own screen.
+    fn notifies(&self) -> bool {
         use crate::config::ToastDelivery;
         let delivery = self.state.toast_config.delivery;
-        self.state.sound.enabled || !matches!(delivery, ToastDelivery::Off | ToastDelivery::Apollo)
+        !matches!(delivery, ToastDelivery::Off | ToastDelivery::Apollo)
+    }
+
+    fn off_for(&self) -> Vec<String> {
+        if !self.rings() || self.notifies() {
+            return Vec::new();
+        }
+        let silent = |agent: &Agent| !self.state.sound.allows(Some(*agent));
+        let kinds = Agent::ALL.into_iter().filter(silent);
+        kinds.map(|agent| agent_label(agent).to_owned()).collect()
     }
 
     fn private_panes(&self) -> Vec<String> {
@@ -592,20 +611,32 @@ impl App {
         })
     }
 
-    /// Whether this is the window that acts for all: the one with the focus, else the one used
-    /// last, of those that show `terminal` if any does. Without a terminal it is about calling a
-    /// person, which some windows don't do. The app hears of a terminal's effects only
-    /// where it shows that terminal.
-    pub(crate) fn acts_for_all(&self, terminal: Option<&str>) -> bool {
-        let shows =
-            |window: &OpenWindow| terminal.is_some_and(|terminal| window.shows(terminal));
+    /// Whether this is the window that acts for all on what `terminal` asks for. The app hears of
+    /// that only where it shows the terminal.
+    fn acts_for_all(&self, terminal: &str) -> bool {
+        let shows = |window: &OpenWindow| window.shows(terminal);
+        self.is_first(|window| !window.is_of_app() || shows(window), shows)
+    }
+
+    /// Whether this is the window that calls a person for all, about an agent of this kind.
+    pub(crate) fn rings_for_all(&self, kind: Option<&str>) -> bool {
+        let is_off = |window: &OpenWindow| {
+            kind.is_some_and(|kind| window.off_for.iter().any(|off| off == kind))
+        };
+        self.is_first(|window| window.rings && !is_off(window), |_| false)
+    }
+
+    /// Whether this is the first of the windows that take part: the one with the focus, else one
+    /// that shows what it is about, else the one used last.
+    fn is_first(
+        &self,
+        takes_part: impl Fn(&OpenWindow) -> bool,
+        shows: impl Fn(&OpenWindow) -> bool,
+    ) -> bool {
         let first = self
             .open_windows()
             .into_iter()
-            .filter(|(_, window)| match terminal {
-                None => window.rings,
-                Some(_) => !window.is_of_app() || shows(window),
-            })
+            .filter(|(_, window)| takes_part(window))
             .max_by_key(|(name, window)| {
                 let place = (window.focused == Some(true), shows(window), window.used_ms);
                 (place, name.clone())
@@ -632,7 +663,7 @@ impl App {
                     .any(|entry| entry.terminal == id.as_str())
         });
         if shared {
-            self.acts_for_all(Some(id.as_str()))
+            self.acts_for_all(id.as_str())
         } else {
             self.terminal_runtimes.get(id).is_some()
         }
@@ -722,7 +753,6 @@ impl App {
                     method: Method::PaneFocus(PaneTarget { pane_id }),
                 },
                 respond_to,
-                response_write_complete: None,
             },
         );
         true
@@ -811,7 +841,6 @@ impl App {
         Some(crate::api::ApiRequestMessage {
             request,
             respond_to,
-            response_write_complete: None,
         })
     }
 }

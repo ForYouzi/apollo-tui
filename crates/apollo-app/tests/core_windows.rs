@@ -235,6 +235,28 @@ fn a_window_survives_the_death_of_core() {
     assert!(window.end().success());
 }
 
+/// Somebody stops core without Apollo. The window must not start it again.
+#[test]
+fn a_window_ends_when_core_was_stopped_and_leaves_it_stopped() {
+    let Some(world) = World::new("gone") else {
+        return;
+    };
+    let mut window = Window::open(&world, &[]);
+    window.wait_for("$");
+    let core = |args: &[&str]| {
+        let output = world.command(world.core.join("apollo-core"), args).output();
+        String::from_utf8(output.unwrap().stdout).unwrap()
+    };
+    core(&["server", "stop"]);
+    let begun = std::time::Instant::now();
+    while window.child.try_wait().unwrap().is_none() {
+        assert!(!core(&["--json", "server", "ls"]).contains("\"running\":true"));
+        assert!(begun.elapsed().as_secs() < 30, "{}", window.screen());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(window.shows("server shut down"), "it says why");
+}
+
 #[test]
 fn what_is_typed_while_core_restarts_arrives_whole_and_once() {
     let Some(world) = World::new("typed") else {
@@ -463,6 +485,58 @@ fn a_window_says_at_its_start_what_is_wrong_in_the_settings() {
     let window = Window::open(&world, &[]);
     window.wait_for("config.toml");
     window.wait_for("apollo config check");
+}
+
+#[test]
+fn a_window_says_that_the_saved_layout_was_damaged_until_it_is_right_again() {
+    let Some(world) = World::new("damaged") else {
+        return;
+    };
+    let told = "the saved layout was damaged";
+    let file = world
+        .root
+        .join("s/apollo-core")
+        .join(&world.session)
+        .join("docs.json");
+    let core = |args: &[&str]| {
+        let done = world.command(world.core.join("apollo-core"), args).output();
+        assert!(done.unwrap().status.success(), "{args:?}");
+    };
+    let new_core = || {
+        let pid = || world.call("server.status", serde_json::json!({}))["pid"].as_i64();
+        let old = pid().unwrap();
+        // SAFETY: the core that this test started.
+        unsafe { libc::kill(old as i32, libc::SIGKILL) };
+        wait_until("another core runs", || pid() != Some(old));
+    };
+    let mut window = Window::open(&world, &[]);
+    window.wait_for("$");
+    world.create_workspace();
+    assert!(!window.screen().contains(told));
+    window.types(&format!("{CONTROL}d"));
+    window.end();
+
+    // At its start.
+    core(&["server", "stop"]);
+    std::fs::write(&file, "{broken").unwrap();
+    let window = Window::open(&world, &[]);
+    window.wait_for(told);
+    // New settings don't take it away.
+    world.configure("onboarding = false\n[ui]\nmouse_captur = false\n");
+    assert!(world.run(&["server", "reload-config"]).status.success());
+    window.wait_for("has unknown keys");
+    window.wait_for(told);
+
+    // After a change it is saved, and the next core has it.
+    world.create_workspace();
+    new_core();
+    window.wait_without(told);
+    window.wait_for("has unknown keys");
+
+    // And when it happens to an open window.
+    std::fs::write(&file, "{broken").unwrap();
+    new_core();
+    window.wait_for(told);
 }
 
 #[test]

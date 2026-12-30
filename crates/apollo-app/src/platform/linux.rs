@@ -7,10 +7,7 @@ use std::{
     sync::OnceLock,
 };
 
-
-use super::{
-    desktop, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess, Signal,
-};
+use super::{desktop, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess};
 
 mod clipboard;
 
@@ -28,8 +25,6 @@ mod clipboard_tests;
 #[cfg(test)]
 mod config_file_tests;
 
-mod shutdown;
-pub(crate) use shutdown::monitor_host_shutdown;
 mod power;
 pub(crate) use power::monitor_host_power;
 
@@ -241,8 +236,6 @@ fn copy_config_xattrs(source: RawFd, destination: RawFd) -> std::io::Result<()> 
     }
     Ok(())
 }
-
-pub fn raise_server_nofile_limit() {}
 
 pub(crate) fn should_draw_host_cursor_by_default() -> bool {
     running_inside_wsl()
@@ -627,62 +620,6 @@ fn live_process_group_member(process_group_id: u32, pid: u32) -> Option<ProcGrou
     (pgrp > 0 && pgrp as u32 == process_group_id).then_some(ProcGroupMember { pid, comm, state })
 }
 
-pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJob> {
-    let (pgrp, name, state) = process_pgrp_comm_and_state(process_group_id)?;
-    if pgrp as u32 != process_group_id {
-        return None;
-    }
-
-    let argv = process_allows_remote_memory_read(state, &name, running_inside_wsl())
-        .then(|| process_argv(process_group_id))
-        .flatten();
-    Some(ForegroundJob {
-        process_group_id,
-        processes: vec![ForegroundProcess {
-            pid: process_group_id,
-            name,
-            argv0: None,
-            cmdline: argv.as_ref().map(|parts| parts.join(" ")),
-            argv,
-        }],
-    })
-}
-
-/// Collect live background terminal jobs in the same terminal session as
-/// `child_pid` (excluding the shell's own process group and the foreground job).
-pub fn background_jobs(child_pid: u32) -> Vec<ForegroundJob> {
-    if child_pid == 0 {
-        return Vec::new();
-    }
-    let fg_pgid = foreground_process_group_id(child_pid);
-    let mut by_pgid: std::collections::BTreeMap<u32, Vec<ProcGroupMember>> =
-        std::collections::BTreeMap::new();
-    for pid in session_processes(child_pid) {
-        if pid == child_pid {
-            continue;
-        }
-        let Some((pgrp, comm, state)) = process_pgrp_comm_and_state(pid) else {
-            continue;
-        };
-        if matches!(state, 'Z' | 'X' | 'x') || pgrp <= 0 {
-            continue;
-        }
-        let pgrp = pgrp as u32;
-        if pgrp == child_pid || Some(pgrp) == fg_pgid {
-            continue;
-        }
-        by_pgid
-            .entry(pgrp)
-            .or_default()
-            .push(ProcGroupMember { pid, comm, state });
-    }
-    let wsl = running_inside_wsl();
-    by_pgid
-        .into_iter()
-        .filter_map(|(pgrp, members)| foreground_job_from_members(pgrp, members, wsl, process_argv))
-        .collect()
-}
-
 pub fn foreground_process_group_id(child_pid: u32) -> Option<u32> {
     // /proc/<pid>/stat format: "pid (comm) state ppid pgrp session tty_nr tpgid ..."
     // The (comm) field can contain spaces and parens, so we find the last ')' first.
@@ -694,28 +631,10 @@ pub fn foreground_process_group_id(child_pid: u32) -> Option<u32> {
     (tpgid > 0).then_some(tpgid as u32)
 }
 
-pub fn foreground_process_group_id_for_tty_fd(fd: RawFd) -> Option<u32> {
-    let pgid = unsafe { libc::tcgetpgrp(fd) };
-    (pgid > 0).then_some(pgid as u32)
-}
-
 /// Start time of `pid` in clock ticks since boot. It tells a process apart
 /// from a later one that reuses its pid.
 pub fn process_start_token(pid: u32) -> Option<u64> {
     process_job_stat(pid).map(|stat| stat.start_time)
-}
-
-/// Process group of `pid` while that same process, matched by its start
-/// token, is alive in the terminal session of the pane shell `shell_pid`.
-/// A stopped or backgrounded job still counts.
-pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
-    let stat = process_job_stat(pid)?;
-    let shell_session = process_job_stat(shell_pid)?.session;
-    (!matches!(stat.state, 'Z' | 'X')
-        && stat.start_time == start_token
-        && stat.session == shell_session
-        && stat.pgrp > 0)
-        .then_some(stat.pgrp as u32)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -792,7 +711,7 @@ fn process_state_allows_remote_memory_read(state: char) -> bool {
 
 fn process_allows_remote_memory_read(state: char, comm: &str, running_inside_wsl: bool) -> bool {
     process_state_allows_remote_memory_read(state)
-        && (!running_inside_wsl || crate::detect::identify_agent(comm).is_none())
+        && (!running_inside_wsl || crate::detect::parse_agent_label(comm).is_none())
 }
 
 fn process_argv(pid: u32) -> Option<Vec<String>> {
@@ -834,48 +753,6 @@ pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
     }
     let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
     super::parse_agent_env_hint(&environ)
-}
-
-pub fn session_processes(child_pid: u32) -> Vec<u32> {
-    let Some(session_id) = process_session_id(child_pid) else {
-        return Vec::new();
-    };
-
-    let mut pids = Vec::new();
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let file_name = entry.file_name();
-        let Some(pid_str) = file_name.to_str() else {
-            continue;
-        };
-        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-
-        let Ok(pid) = pid_str.parse::<u32>() else {
-            continue;
-        };
-        if process_session_id(pid) == Some(session_id) {
-            pids.push(pid);
-        }
-    }
-    pids
-}
-
-pub fn signal_processes(pids: &[u32], signal: Signal) {
-    let sig = match signal {
-        Signal::Hangup => libc::SIGHUP,
-        Signal::Terminate => libc::SIGTERM,
-        Signal::Kill => libc::SIGKILL,
-    };
-
-    for &pid in pids {
-        if pid == 0 {
-            continue;
-        }
-        unsafe {
-            libc::kill(pid as i32, sig);
-        }
-    }
 }
 
 pub fn process_exists(pid: u32) -> bool {
@@ -1202,13 +1079,6 @@ fn read_wsl_clipboard_image_with_command(
         command,
         std::time::Instant::now() + clipboard::TIMEOUT,
     )
-}
-
-fn process_session_id(pid: u32) -> Option<i32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = stat.get(stat.rfind(')')? + 2..)?;
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    fields.get(3)?.parse().ok()
 }
 
 #[cfg(test)]

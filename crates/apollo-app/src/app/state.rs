@@ -44,6 +44,14 @@ pub(crate) struct DetachedTerminalState {
     pub origin_tab_label: Option<String>,
     pub seen: bool,
     pub detached_at_unix_ms: u64,
+    pub was: PaneKind,
+}
+
+/// What an agent without a pane gives back to its next one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PaneKind {
+    pub right_click_passthrough: bool,
+    pub plugin: Option<PluginPaneRecord>,
 }
 
 use crate::terminal_theme::{HostAppearance, TerminalTheme};
@@ -931,7 +939,6 @@ pub struct AppState {
     pub(crate) previous_pane_focus: Option<PaneFocusTarget>,
     pub selected: usize,
     pub mode: Mode,
-    pub should_quit: bool,
     /// Set when the headless server should ask attached clients to reload
     /// their client-local sound config from disk.
     pub request_client_config_reload: bool,
@@ -1030,6 +1037,13 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) fn kind_of_pane(&self, pane_id: PaneId, pane: &crate::pane::PaneState) -> PaneKind {
+        PaneKind {
+            right_click_passthrough: pane.right_click_passthrough,
+            plugin: self.plugin_panes.get(&pane_id).cloned(),
+        }
+    }
+
     pub(crate) fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
     }
@@ -1183,7 +1197,6 @@ impl AppState {
             previous_pane_focus: None,
             selected: 0,
             mode: Mode::Navigate,
-            should_quit: false,
             request_client_config_reload: false,
             worktree_directory: std::path::PathBuf::from("/tmp/apollo-worktrees"),
             latest_release_notes: None,

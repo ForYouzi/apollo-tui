@@ -5,7 +5,7 @@
 #
 # Fails, naming each problem, when README.md or README.zh-CN.md:
 # - is missing, or lacks link_detect, [apollo.ui.tab_style.active],
-#   host_hyperlinks, `apollo --remote`, checksum/named companion instructions or its locale's wiki link;
+#   host_hyperlinks, `apollo --remote`, checksum/named session instructions or its locale's wiki link;
 # - lacks its exact credit sentence, has it twice, or links to herdr's docs;
 # - names a local image (`src="..."` or `![...](...)`) that does not exist
 #   (paths resolve from the repo root);
@@ -52,7 +52,7 @@ for readme in $READMES; do
         problem "$readme: missing"
         continue
     fi
-    for term in link_detect '[apollo.ui.tab_style.active]' host_hyperlinks 'apollo --remote' SHA256SUMS 'apollo-server --session NAME server'; do
+    for term in link_detect '[apollo.ui.tab_style.active]' host_hyperlinks 'apollo --remote' SHA256SUMS 'apollo --session NAME'; do
         grep -qF -- "$term" "$readme" || problem "$readme: README lacks $term"
     done
     case $readme in
@@ -70,8 +70,8 @@ for readme in $READMES; do
     for image in $(images "$readme"); do
         [ -f "$image" ] || problem "$readme: missing image $image"
     done
-    # Preview builds are pre-releases, which /releases/latest never shows.
-    if grep -qF 'releases/latest' "$readme"; then
+    # Preview builds are pre-releases, which /releases/latest never shows. apollo-core has none.
+    if grep -F 'releases/latest' "$readme" | grep -qvF 'github.com/ForYouzi/apollo-core/releases/latest/'; then
         problem "$readme: links releases/latest (pre-releases are not listed there)"
     fi
     if grep -Eiq -e 'user-attachments/assets' -e '<video' \

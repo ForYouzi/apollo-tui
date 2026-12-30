@@ -19,11 +19,11 @@ import sys
 import tempfile
 import zipfile
 
-parser = argparse.ArgumentParser(prog='install.sh', description='Install the matching Apollo client and server for this user.')
+parser = argparse.ArgumentParser(prog='install.sh', description='Install Apollo for this user.')
 parser.add_argument('--version', help='stable version, e.g. 0.5.8 (default: latest published stable)')
 parser.add_argument('--from-dir', type=Path, help='use a trusted local release zip and SHA256SUMS instead of downloading; requires --version')
 parser.add_argument('--install-root', type=Path, default=Path.home() / '.local' / 'opt', help='parent of the versioned installation directory')
-parser.add_argument('--no-link', action='store_true', help='install the pair without linking it into ~/.local/bin')
+parser.add_argument('--no-link', action='store_true', help='install without a link in ~/.local/bin')
 args = parser.parse_args()
 
 
@@ -31,7 +31,7 @@ def download(url, path):
     subprocess.run(['curl', '-q', '--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '15', '--max-time', '300', '--output', str(path), url], check=True)
 
 
-def link_pair(root, dest, roles):
+def link_programs(root, dest, roles):
     bindir = Path.home() / '.local' / 'bin'
     bindir.mkdir(parents=True, exist_ok=True)
     # Serialize installers sharing this bin directory, without a persistent lock file.
@@ -48,12 +48,11 @@ def link_pair(root, dest, roles):
                 old = (bindir / os.readlink(link)).absolute()
                 if (old.name == role and old.is_file() and not old.is_symlink()
                         and not old.parent.is_symlink() and old.parent.parent.resolve() == root
-                        and re.fullmatch(r'apollo-[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{7,12}', old.parent.name)
-                        and all((old.parent / r).is_file() and not (old.parent / r).is_symlink() for r in roles)):
+                        and re.fullmatch(r'apollo-[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{7,12}', old.parent.name)):
                     if old.resolve() != dest / role:
                         replace.append((link, dest / role, True))
                     continue
-            print(f'Left both commands unchanged: {link} is not a link to an installed Apollo pair.', file=sys.stderr)
+            print(f'Left {link} unchanged: it is not a link to an installed Apollo.', file=sys.stderr)
             return None
         with tempfile.TemporaryDirectory(prefix='.apollo-links-', dir=bindir) as scratch:
             for link, binary, exists in replace:
@@ -93,7 +92,6 @@ def require_glibc(version):
 
 
 def install():
-    roles = ('apollo', 'apollo-server')
     version = args.version
     if args.from_dir and version is None:
         parser.error('--from-dir requires --version')
@@ -128,6 +126,10 @@ def install():
             version = match[1]
         if system == 'linux':
             require_glibc(version)
+        # Releases before 1.0.0, such as the last one for Intel Macs, had a server of their own.
+        old = version.startswith('0.')
+        roles = ('apollo', 'apollo-server') if old else ('apollo',)
+        members = roles if old else ('LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES', 'apollo')
         archive = f'apollo-{version}-{system}-{arch}.zip'
         source = args.from_dir or tmp
         if not args.from_dir:
@@ -136,7 +138,7 @@ def install():
         sums = (source / 'SHA256SUMS').read_text(encoding='ascii').splitlines()
         entry = re.compile(r'([0-9A-Fa-f]{64}) [ *]' + re.escape(archive))
         expected = [match[1].lower() for match in map(entry.fullmatch, sums) if match]
-        stage = tmp / 'pair'
+        stage = tmp / 'unpacked'
         stage.mkdir()
         with (source / archive).open('rb') as inp:
             digest = hashlib.sha256()
@@ -146,16 +148,17 @@ def install():
                 sys.exit(f'Missing, duplicate or incorrect SHA256SUMS entry for {archive}.')
             inp.seek(0)
             with zipfile.ZipFile(inp) as z:
-                if sorted(info.orig_filename for info in z.infolist()) != list(roles):
-                    sys.exit('Archive must contain exactly apollo and apollo-server.')
-                for role in roles:
-                    member = z.getinfo(role)
+                if sorted(info.orig_filename for info in z.infolist()) != list(members):
+                    sys.exit('Archive must contain exactly {}.'.format(', '.join(members)))
+                for name in members:
+                    member = z.getinfo(name)
                     mode = member.external_attr >> 16
-                    if member.create_system != 3 or not stat.S_ISREG(mode) or not mode & stat.S_IXUSR or member.file_size > 512*1024*1024:
-                        sys.exit(f'Invalid executable in archive: {role}')
-                    with z.open(member) as src, (stage / role).open('xb') as dst:
+                    executable = name in roles
+                    if member.create_system != 3 or not stat.S_ISREG(mode) or executable and not mode & stat.S_IXUSR or member.file_size > 512*1024*1024:
+                        sys.exit(f'Invalid file in archive: {name}')
+                    with z.open(member) as src, (stage / name).open('xb') as dst:
                         shutil.copyfileobj(src, dst)
-                    (stage / role).chmod(0o755)
+                    (stage / name).chmod(0o755 if executable else 0o644)
         def identity(role):
             run = subprocess.run([str(stage / role), '--version'], cwd=stage, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=15)
             if run.returncode:
@@ -164,31 +167,36 @@ def install():
             return run.stdout.rstrip('\n')
         client = identity('apollo')
         match = re.fullmatch(r'apollo ' + re.escape(version) + r' \(([0-9a-f]{7,12})\)', client)
-        if not match or identity('apollo-server') != client.replace('apollo ', 'apollo-server ', 1):
-            sys.exit('Client and companion do not match the requested version and build.')
+        if not match or any(identity(role) != client.replace('apollo ', role + ' ', 1) for role in roles):
+            sys.exit('The archive does not hold the requested version, or programs of different builds.')
         dest = root / f'apollo-{version}-{match[1]}'
         if os.path.lexists(dest):
-            def identical(role):
-                old = dest / role
-                return (not old.is_symlink() and old.is_file() and os.access(old, os.X_OK)
-                        and filecmp.cmp(stage / role, old, shallow=False))
+            def identical(name):
+                there = dest / name
+                return (not there.is_symlink() and there.is_file()
+                        and (name not in roles or os.access(there, os.X_OK))
+                        and filecmp.cmp(stage / name, there, shallow=False))
             if (dest.is_symlink() or not dest.is_dir()
-                    or sorted(p.name for p in dest.iterdir()) != list(roles)
-                    or not all(identical(role) for role in roles)):
+                    or sorted(p.name for p in dest.iterdir()) != list(members)
+                    or not all(identical(name) for name in members)):
                 sys.exit(f'Refusing to replace an existing installation: {dest}')
         else:
             stage.rename(dest)
-        linked_dir = None if args.no_link else link_pair(root, dest, roles)
+        linked_dir = None if args.no_link else link_programs(root, dest, roles)
         command = shlex.quote(str(dest / 'apollo'))
         print(client)
         if linked_dir:
-            print(f'Linked both commands in {linked_dir}.')
+            print('Linked {} in {}.'.format(' and '.join(roles), linked_dir))
             found = shutil.which('apollo')
             if found and Path(found).resolve() == dest / 'apollo':
                 command = 'apollo'
             else:
                 print(f'For this shell: export PATH={shlex.quote(str(linked_dir))}:"$PATH"')
         print(f'Run: {command}')
+        # Where Apollo looks for it too.
+        if not old and not shutil.which('apollo-core') and not (Path.home() / '.local/bin/apollo-core').is_file():
+            print('Apollo needs apollo-core, which is not installed. Install it with:')
+            print('  curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh')
 
 
 try:

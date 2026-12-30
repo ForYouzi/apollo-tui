@@ -345,7 +345,10 @@ fn choose_session(core: &Core, new: New<'_>, machine: Machine) -> std::io::Resul
         return Ok(machine);
     }
     let chosen = sessions::choose(&machines::sessions(core, &machine), new.target);
-    if chosen.as_ref().is_ok_and(|session| machine.uses(Some(session))) {
+    if chosen
+        .as_ref()
+        .is_ok_and(|session| machine.uses(Some(session)))
+    {
         return Ok(machine);
     }
     // Core can't change the session of a machine.

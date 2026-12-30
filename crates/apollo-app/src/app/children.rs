@@ -613,5 +613,6 @@ fn without_pane(child: Child, home: Option<String>) -> DetachedTerminalState {
         origin_tab_label: None,
         seen: true,
         detached_at_unix_ms: super::agents::current_unix_ms(),
+        was: Default::default(),
     }
 }

@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 
 
 use super::{
-    desktop, read_limited_reader, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess,
-    LimitedRead, Signal,
+    desktop, read_limited_reader, ClipboardCommand, ClipboardImage, ForegroundJob,
+    ForegroundProcess, LimitedRead,
 };
 
 pub(crate) use super::unix_common::{
@@ -22,25 +22,11 @@ pub(crate) use super::unix_common::{
     ClientStreamReader,
 };
 
-mod bootstrap;
-pub(crate) use bootstrap::{configure_server_daemon_context, prepare_server_process};
-
-mod shutdown;
-pub(crate) use shutdown::monitor_host_shutdown;
 mod power;
 pub(crate) use power::monitor_host_power;
 
-mod launchd_spawn;
-pub(crate) use launchd_spawn::{leave_launchd_job, spawn_launchd_job};
-
 #[cfg(test)]
 mod config_file_tests;
-
-#[cfg(test)]
-mod input_tests;
-
-mod input;
-pub(crate) use input::PtyInputGuard;
 
 pub(crate) fn config_file_link_count(path: &Path) -> std::io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
@@ -183,7 +169,6 @@ pub(crate) fn write_config_temporary(
 }
 
 const PROC_PGRP_ONLY: u32 = 2;
-const SERVER_NOFILE_LIMIT_TARGET: libc::rlim_t = 8192;
 
 pub(crate) fn should_draw_host_cursor_by_default() -> bool {
     false
@@ -377,55 +362,6 @@ pub(crate) fn switch_to_ascii_input_source() -> Option<InputSourceRestore> {
     Some(InputSourceRestore { previous: current })
 }
 
-pub fn raise_server_nofile_limit() {
-    match raise_nofile_limit(SERVER_NOFILE_LIMIT_TARGET) {
-        Ok(None) => {}
-        Ok(Some((previous, target))) => {
-            tracing::debug!("the limit of open files was {previous} and is {target}");
-        }
-        Err(err) => tracing::info!(
-            "the limit of open files stays as low as it was: {}",
-            crate::logging::known(&err)
-        ),
-    }
-}
-
-fn raise_nofile_limit(
-    target: libc::rlim_t,
-) -> std::io::Result<Option<(libc::rlim_t, libc::rlim_t)>> {
-    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-
-    let mut limit = unsafe { limit.assume_init() };
-    let Some(target) = target_nofile_soft_limit(limit.rlim_cur, limit.rlim_max, target) else {
-        return Ok(None);
-    };
-
-    let previous = limit.rlim_cur;
-    limit.rlim_cur = target;
-    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-
-    Ok(Some((previous, target)))
-}
-
-fn target_nofile_soft_limit(
-    current: libc::rlim_t,
-    hard: libc::rlim_t,
-    target: libc::rlim_t,
-) -> Option<libc::rlim_t> {
-    let target = if hard == libc::RLIM_INFINITY {
-        target
-    } else {
-        target.min(hard)
-    };
-
-    (current < target).then_some(target)
-}
-
 pub(crate) fn available_pane_shell(child_pid: u32) -> Option<String> {
     super::available_pane_shell_from_job(child_pid, foreground_job(child_pid)?)
 }
@@ -467,77 +403,6 @@ pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
     Some(ForegroundJob {
         process_group_id: fg_pgid,
         processes,
-    })
-}
-
-/// Collect live background terminal jobs in the same controlling terminal as
-/// `child_pid` (excluding the shell's own process group and the foreground job).
-pub fn background_jobs(child_pid: u32) -> Vec<ForegroundJob> {
-    if child_pid == 0 {
-        return Vec::new();
-    }
-    let Some(shell) = process_bsdinfo(child_pid) else {
-        return Vec::new();
-    };
-    let fg_pgid = foreground_process_group_id(child_pid);
-    let mut by_pgid: std::collections::BTreeMap<u32, Vec<ForegroundProcess>> =
-        std::collections::BTreeMap::new();
-    for pid in session_processes(child_pid) {
-        if pid == child_pid {
-            continue;
-        }
-        let Some(info) = process_bsdinfo(pid) else {
-            continue;
-        };
-        if info.pbi_status == libc::SZOMB
-            || info.e_tdev != shell.e_tdev
-            || info.pbi_pgid == 0
-            || info.pbi_pgid == child_pid
-            || Some(info.pbi_pgid) == fg_pgid
-        {
-            continue;
-        }
-        let Some(name) = comm_from_bsdinfo(&info) else {
-            continue;
-        };
-        let argv = process_argv(pid);
-        by_pgid
-            .entry(info.pbi_pgid)
-            .or_default()
-            .push(ForegroundProcess {
-                pid,
-                name,
-                argv0: process_argv0_name(pid),
-                cmdline: argv.as_ref().map(|parts| parts.join(" ")),
-                argv,
-            });
-    }
-    by_pgid
-        .into_iter()
-        .map(|(process_group_id, processes)| ForegroundJob {
-            process_group_id,
-            processes,
-        })
-        .collect()
-}
-
-pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJob> {
-    let info = process_bsdinfo(process_group_id)?;
-    if info.pbi_pgid != process_group_id {
-        return None;
-    }
-
-    let name = comm_from_bsdinfo(&info)?;
-    let argv = process_argv(process_group_id);
-    Some(ForegroundJob {
-        process_group_id,
-        processes: vec![ForegroundProcess {
-            pid: process_group_id,
-            name,
-            argv0: process_argv0_name(process_group_id),
-            cmdline: argv.as_ref().map(|parts| parts.join(" ")),
-            argv,
-        }],
     })
 }
 
@@ -597,11 +462,6 @@ pub fn foreground_process_group_id(pid: u32) -> Option<u32> {
     } else {
         None
     }
-}
-
-pub fn foreground_process_group_id_for_tty_fd(fd: RawFd) -> Option<u32> {
-    let pgid = unsafe { libc::tcgetpgrp(fd) };
-    (pgid > 0).then_some(pgid as u32)
 }
 
 /// Get the effective process name from `argv[0]` via `sysctl(KERN_PROCARGS2)`.
@@ -984,18 +844,6 @@ pub fn process_start_token(pid: u32) -> Option<u64> {
     process_bsdinfo(pid).map(|info| bsdinfo_start_token(&info))
 }
 
-/// Process group of `pid` while that same process, matched by its start
-/// token, is alive on the terminal of the pane shell `shell_pid`. A stopped or
-/// backgrounded job still counts.
-pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
-    let process = process_bsdinfo(pid)?;
-    let shell = process_bsdinfo(shell_pid)?;
-    (process.pbi_status != libc::SZOMB
-        && bsdinfo_start_token(&process) == start_token
-        && process.e_tdev == shell.e_tdev)
-        .then_some(process.pbi_pgid)
-}
-
 fn bsdinfo_start_token(info: &libc::proc_bsdinfo) -> u64 {
     info.pbi_start_tvsec
         .saturating_mul(1_000_000)
@@ -1183,75 +1031,12 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(&vip_path[..nul])))
 }
 
-pub fn session_processes(child_pid: u32) -> Vec<u32> {
-    if child_pid == 0 {
-        return Vec::new();
-    }
-
-    let target_session = unsafe { libc::getsid(child_pid as libc::c_int) };
-    if target_session <= 0 {
-        return Vec::new();
-    }
-
-    all_pids()
-        .into_iter()
-        .filter(|pid| unsafe { libc::getsid(*pid as libc::pid_t) } == target_session)
-        .collect()
-}
-
-fn all_pids() -> Vec<u32> {
-    let initial_count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    let mut capacity = if initial_count > 0 {
-        initial_count as usize + 128
-    } else {
-        4096
-    };
-
-    for _ in 0..8 {
-        let mut pids = vec![0 as libc::pid_t; capacity];
-        let count = unsafe {
-            libc::proc_listallpids(
-                pids.as_mut_ptr() as *mut libc::c_void,
-                (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
-            )
-        };
-        if count <= 0 {
-            return Vec::new();
-        }
-
-        let count = count as usize;
-        if count < capacity {
-            return collect_positive_pids(pids, count);
-        }
-        capacity = capacity.saturating_mul(2);
-    }
-
-    Vec::new()
-}
-
 fn collect_positive_pids(pids: Vec<libc::pid_t>, count: usize) -> Vec<u32> {
     pids.into_iter()
         .take(count)
         .filter(|pid| *pid > 0)
         .map(|pid| pid as u32)
         .collect()
-}
-
-pub fn signal_processes(pids: &[u32], signal: Signal) {
-    let sig = match signal {
-        Signal::Hangup => libc::SIGHUP,
-        Signal::Terminate => libc::SIGTERM,
-        Signal::Kill => libc::SIGKILL,
-    };
-
-    for &pid in pids {
-        if pid == 0 {
-            continue;
-        }
-        unsafe {
-            libc::kill(pid as libc::c_int, sig);
-        }
-    }
 }
 
 pub fn process_exists(pid: u32) -> bool {
@@ -1269,27 +1054,6 @@ pub fn process_exists(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn nofile_target_raises_low_soft_limit_to_cap_when_hard_is_unlimited() {
-        assert_eq!(
-            target_nofile_soft_limit(256, libc::RLIM_INFINITY, 8192),
-            Some(8192)
-        );
-    }
-
-    #[test]
-    fn nofile_target_respects_finite_hard_limit() {
-        assert_eq!(target_nofile_soft_limit(256, 4096, 8192), Some(4096));
-    }
-
-    #[test]
-    fn nofile_target_does_not_lower_existing_soft_limit() {
-        assert_eq!(
-            target_nofile_soft_limit(16_384, libc::RLIM_INFINITY, 8192),
-            None
-        );
-    }
 
     fn build_procargs2(exec_path: &str, argv: &[&str], env: &[&str]) -> Vec<u8> {
         let mut buf = Vec::new();
