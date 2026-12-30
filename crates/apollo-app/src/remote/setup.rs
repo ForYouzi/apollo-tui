@@ -114,7 +114,6 @@ struct Setup {
 /// Adds a machine to core, which keeps it only when the window asked for that.
 pub(crate) fn guided_add(target: &str, label: Option<&str>, session: Option<&str>) -> i32 {
     run(target, |setup| {
-        machines::make_room(&*machines::home()?, target, session, super::same_target)?;
         let machine = setup.add(target, label, session)?;
         let kept = setup
             .emit(&SetupStep::Ready)
@@ -263,6 +262,7 @@ impl Setup {
     fn add(&self, target: &str, name: Option<&str>, session: Option<&str>) -> io::Result<Machine> {
         self.emit(&SetupStep::SigningIn)?;
         let mut arguments = vec!["add".to_owned()];
+        let session = Some(session.unwrap_or(crate::session::DEFAULT_SESSION_NAME));
         for (option, value) in [("--name", name), ("--session", session)] {
             if let Some(value) = value {
                 arguments.extend([option.to_owned(), value.to_owned()]);
@@ -275,18 +275,26 @@ impl Setup {
             all.extend(more.chain(["--".to_owned(), target.to_owned()]));
             all
         };
-        let added = match self.ask_core(&with(&[]), SIGN_IN_TIMEOUT)? {
+        let core = machines::home()?;
+        let new = machines::New {
+            target,
+            name,
+            session,
+            temporary: false,
+        };
+        let explain = |error| machines::explain(&core, target, error);
+        let mut added = self.ask_core(&with(&[]), SIGN_IN_TIMEOUT)?.map_err(explain);
+        if added.as_ref().is_err_and(|error| machines::made_room(&core, new, error)) {
+            added = self.ask_core(&with(&[]), SIGN_IN_TIMEOUT)?.map_err(explain);
+        }
+        let added = match added {
             Err(error) if matches!(error.kind.as_str(), "apc_missing" | "incompatible") => {
                 self.agree_to(&format!("apollo-core machine add --install {target}"))?;
                 self.ask_core(&with(&["--install"]), INSTALL_TIMEOUT)?
             }
             added => added,
         };
-        let explain = |error| match machines::home() {
-            Ok(core) => machines::explain(&core, target, error),
-            Err(_) => error,
-        };
-        Machine::read(&added.map_err(explain)?)
+        Machine::read(&added?)
     }
 
     fn agree_to(&self, command: &str) -> io::Result<()> {

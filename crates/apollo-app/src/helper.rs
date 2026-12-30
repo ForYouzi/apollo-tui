@@ -2,8 +2,8 @@
 //! while no window is open. A machine that core knows has one of its own, also on this computer.
 
 use std::io::Read as _;
-use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -194,42 +194,61 @@ pub(crate) fn run(args: &[String]) -> std::io::Result<()> {
     }
 }
 
+enum News {
+    /// Something about a machine changed.
+    Machine,
+    /// The helper there ended, and whether somebody stopped Apollo there.
+    Ended(bool),
+}
+
 /// Helps on a machine whenever core has a line to it, until it is off or gone from the list, or
 /// somebody stopped Apollo there. The next window on it starts another helper.
 fn stay_with(id: &str) -> std::io::Result<()> {
     let core = crate::core::connect()?;
-    let (told, news) = channel();
+    let (tell, news) = channel();
+    let told = tell.clone();
     machines::watch(&core, move |_| {
-        let _ = told.send(());
+        let _ = told.send(News::Machine);
     })?;
+    // The helper there ends when this closes.
+    let mut runs: Option<ChildStdin> = None;
     loop {
         match machines::find(&core, id) {
             Err(error) if error.kind == "machine_unknown" => break,
             Ok(machine) if machine.paused => break,
-            Ok(machine) if machine.is_connected() => {
-                let mut helper = Command::new(std::env::current_exe()?)
-                    .args([COMMAND, ON, id, NOW])
-                    .stdin(Stdio::piped())
-                    .spawn()?;
-                // Open until it ends, as it ends with this.
-                let _input = helper.stdin.take();
-                if helper.wait()?.success() {
-                    break;
-                }
-                std::thread::sleep(AFTER_LOSS);
+            Ok(machine) if machine.is_connected() && runs.is_none() => {
+                runs = help_there(id, tell.clone())?;
             }
             _ => {}
         }
-        if news.recv_timeout(TRY_AGAIN) == Err(RecvTimeoutError::Disconnected) {
-            break;
+        match news.recv_timeout(TRY_AGAIN) {
+            Ok(News::Ended(true)) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(News::Ended(false)) => {
+                runs = None;
+                std::thread::sleep(AFTER_LOSS);
+            }
+            Ok(News::Machine) | Err(RecvTimeoutError::Timeout) => {}
         }
-        while news.try_recv().is_ok() {}
     }
+    drop(runs);
     if let Ok(terminal) = std::env::var(crate::plugin_runs::TERMINAL_VARIABLE) {
         // Else core starts it again.
         core.call("terminal.kill", json!({"terminal": terminal}))?;
     }
     Ok(())
+}
+
+fn help_there(id: &str, tell: Sender<News>) -> std::io::Result<Option<ChildStdin>> {
+    let mut helper = Command::new(std::env::current_exe()?)
+        .args([COMMAND, ON, id, NOW])
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let input = helper.stdin.take();
+    crate::thread_spawn::spawn_named("apollo-helper-there", move || {
+        let left = helper.wait().is_ok_and(|status| status.success());
+        let _ = tell.send(News::Ended(left));
+    })?;
+    Ok(input)
 }
 
 #[cfg(test)]

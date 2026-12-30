@@ -313,12 +313,6 @@ fn add(args: &[String]) -> std::io::Result<i32> {
         ));
     }
     let core = machines::home()?;
-    machines::make_room(
-        &core,
-        &add.target,
-        add.session.as_deref(),
-        crate::remote::same_target,
-    )?;
     let new = New {
         target: &add.target,
         name: name.as_deref(),

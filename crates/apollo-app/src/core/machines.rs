@@ -133,6 +133,13 @@ pub(crate) struct New<'a> {
     pub(crate) temporary: bool,
 }
 
+impl New<'_> {
+    /// Always named, as the login there can name another one.
+    fn session(&self) -> &str {
+        self.session.unwrap_or(DEFAULT_SESSION_NAME)
+    }
+}
+
 type Same = fn(&str, &str) -> bool;
 
 fn known(core: &Core, new: New<'_>, is_same: Same) -> Result<Option<Machine>, CoreError> {
@@ -178,11 +185,17 @@ pub(crate) fn reach(
 
 /// Adds a machine, and asks in this terminal if `ssh` needs a person or core is missing there.
 pub(crate) fn add_here(core: &Core, new: New<'_>, is_same: Same) -> std::io::Result<Machine> {
-    let params = json!({"target": new.target, "name": new.name, "session": new.session,
+    let params = json!({"target": new.target, "name": new.name, "session": new.session(),
                         "temporary": new.temporary});
-    let error = match core.call_for("machine.add", params, DIAL) {
+    let add = || core.call_for("machine.add", params.clone(), DIAL);
+    let explain = |error| explain(core, new.target, error);
+    let mut added = add().map_err(explain);
+    if added.as_ref().is_err_and(|error| made_room(core, new, error)) {
+        added = add().map_err(explain);
+    }
+    let error = match added {
         Ok(machine) => return Machine::read(&machine),
-        Err(error) => explain(core, new.target, error),
+        Err(error) => error,
     };
     let is_final = ["already_added", "name_taken", "invalid_params", "denied"];
     if is_final.contains(&error.kind.as_str()) || !std::io::stdin().is_terminal() {
@@ -192,7 +205,7 @@ pub(crate) fn add_here(core: &Core, new: New<'_>, is_same: Same) -> std::io::Res
     if new.temporary {
         arguments.push("--hidden");
     }
-    for (option, value) in [("--name", new.name), ("--session", new.session)] {
+    for (option, value) in [("--name", new.name), ("--session", Some(new.session()))] {
         if let Some(value) = value {
             arguments.extend([option, value]);
         }
@@ -242,20 +255,12 @@ pub(crate) fn reached(core: &Core, id: &str) -> Result<Machine, CoreError> {
 }
 
 /// Core has a machine only once, and one that `--remote` opened is in no list. Forgets that one,
-/// so that a person can add it. Its open window says then how to open it again.
-pub(crate) fn make_room(
-    core: &Core,
-    target: &str,
-    session: Option<&str>,
-    is_same: Same,
-) -> Result<(), CoreError> {
-    let hidden = all(core)?.into_iter().find(|machine| {
-        machine.temporary
-            && !machine.via
-            && machine.uses(session)
-            && is_same(&machine.target, target)
-    });
-    hidden.map_or(Ok(()), |machine| remove(core, &machine.name))
+/// if it is in the way of one that a person adds. Its open window says how to open it again.
+pub(crate) fn made_room(core: &Core, new: New<'_>, error: &CoreError) -> bool {
+    let id = error.data["machine"].as_str().filter(|_| !new.temporary);
+    id.and_then(|id| find(core, id).ok())
+        .filter(|machine| machine.temporary)
+        .is_some_and(|machine| remove(core, &machine.name).is_ok())
 }
 
 /// Also the temporary ones.
