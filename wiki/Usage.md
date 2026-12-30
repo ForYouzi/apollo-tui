@@ -4,7 +4,7 @@
 
 ## Start
 
-Run `apollo` where your work lives. Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), a program that keeps terminals alive when every window closes. `apollo` looks for `apollo-core`, then for `apc`, in your `PATH` and in `~/.local/bin`, and starts it when none runs. Another program that is called `apc` is never used. When core is missing or too old, Apollo says so in one line with the command that helps. For several separate sets of workspaces, see [Sessions](#sessions). The Apollo app shows the same workspaces and tabs; the page [Layout](https://github.com/ForYouzi/apollo-core/wiki/Layout) of apollo-core says how they are kept.
+Run `apollo` where your work lives. Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), a program that keeps terminals alive when every window closes. `apollo` looks for `apollo-core`, then for `apc`, in your `PATH` and in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\apollo-core`), and starts it when none runs. Another program that is called `apc` is never used. When core is missing or too old, Apollo says so in one line with the command that helps. For several separate sets of workspaces, see [Sessions](#sessions). The Apollo app shows the same workspaces and tabs; the page [Layout](https://github.com/ForYouzi/apollo-core/wiki/Layout) of apollo-core says how they are kept.
 
 ## About Apollo
 
@@ -178,7 +178,7 @@ Apollo asks the shell of your settings each time the list opens, so it knows the
 
 Right-click an agent that works and choose `Interrupt`, or press `prefix+shift+i` for the focused one. The agent stops what it does and waits for you, as if you had pressed its own key for this. There is no question first. The entry is only there while the agent works.
 
-In a script, run `apollo agent interrupt <target>`. An agent that reports its state gets `Esc`, any other `Ctrl+c`.
+In a script, run `apollo agent interrupt <target>`. Every agent gets `Esc`. The answer says as `outcome` what came of it: `stopped`, `exited`, `still_working`, or `unknown` when the agent was not seen working.
 
 ## Background agents
 

@@ -161,7 +161,7 @@ try {
 $quoted = $dest.Replace("'", "''")
 Write-Output $client, "Run: & '$quoted\apollo.exe'", "For this shell: `$env:Path = '$quoted;' + `$env:Path"
 # Where Apollo looks for it too.
-$core = Join-Path $env:USERPROFILE '.local\bin\apollo-core.exe'
+$core = Join-Path $env:LOCALAPPDATA 'Programs\apollo-core\apollo-core.exe'
 if (-not $old -and -not (Get-Command apollo-core.exe -CommandType Application -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath $core -PathType Leaf)) {
     Write-Output 'Apollo needs apollo-core, which is not installed. Install it with:', '  powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"'
 }

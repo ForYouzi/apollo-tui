@@ -71,7 +71,7 @@ PR 应包含范围、议题、实际命令、结果和剩余限制，并设置�
 - 每个打开的窗口都在文档 `apollo.window.<id>` 中说明自己的状态。该文档只在它所用 core 的内存中，字段有 `shows`（终端）、`focused`、`used_ms`、`rings`、`off_for` 和 `expires_ms`。Apollo 应用写入相同的字段。`off_for` 列出智能体的种类，例如 `claude`：对这些智能体，该窗口既不发出声音，也不显示系统或终端通知。如果窗格由其他客户端创建或调整过大小，窗口在显示它之前绝不改变其大小。只有一个窗口为所有窗口发出提醒：在 `rings` 为真且 `off_for` 中没有该智能体种类的窗口中，选择有焦点的窗口；没有时选择最近使用的窗口。
 - 修改恢复或身份逻辑时，测试对抗性的工作区、标签和窗格状态，并使用已有不变量辅助函数。保存的别名不是进程或恢复命令：仅当智能体类型及已有原生会话引用与窗格中的实时证据匹配时才恢复。
 - 检测智能体时捕获检测缓冲区，而不是滚动后的视口。在临时会话中测试真实的空闲、工作和阻塞转换，并测试合成引擎规则。不要覆盖已有清单自定义文件。Apollo 内置清单，不使用托管目录。
-- 关于智能体的一切都在 crate `apollo-agents` 中：智能体列表、如何找到它们、屏幕规则、钩子，以及它们如何恢复。它不读取文件，也不调用任何程序。`src/integration` 在本机上写入钩子，`src/detect` 向它提供进程和屏幕内容。钩子只需要 `apc`，不需要任何 Apollo 程序。见[智能体](https://github.com/ForYouzi/apollo-core/wiki/Agents-zh-CN)。
+- 关于智能体的一切都在 crate `apollo-agents` 中：智能体列表、如何找到它们、屏幕规则、钩子，以及它们如何恢复。它不读取文件，也不调用任何程序。`src/integration` 在本机上写入钩子，`src/detect` 向它提供进程和屏幕内容。钩子只需要 apollo-core，不需要任何 Apollo 程序。见[智能体](https://github.com/ForYouzi/apollo-core/wiki/Agents-zh-CN)。
 - 智能体的会话以及它如何重新启动，只记录在其终端的标签上，由 core 决定谁保留会话。文档 `tui.agent.<terminal>` 只包含 Apollo TUI 自己需要的内容：智能体的种类和进程、它开始新会话的次数、它自己的标题、它的钩子以及它的启动。
 - 保留第三方代码历史、许可证和声明。在 `vendor/libghostty-vt.patches.md` 中记录每个 libghostty-vt 补丁、原因、基线、验证和移除条件。更新第三方代码后，确认保留的补丁仍可反向应用。
 - `THIRD-PARTY-NOTICES` 包含 `apollo` 内含的所有第三方代码的许可证原文。修改 `Cargo.lock` 后，运行 `just notices` 并提交该文件。文件过期时 CI 会失败。关于 Ghostty、Zig、Rust 和 cargo-zigbuild，见 `packaging/notices/README.md`。

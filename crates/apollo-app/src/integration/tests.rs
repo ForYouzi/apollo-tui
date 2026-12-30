@@ -78,7 +78,7 @@ fn a_hook_is_written_updated_and_removed() {
 
     let settings = home.write(".claude/settings.json", "{\"theme\": \"dark\"}\n");
     let told = install_target(IntegrationTarget::Claude).unwrap();
-    let hook = home.folder.join(".claude/hooks");
+    let hook = home.folder.join(".claude").join("hooks");
     let hook = hook.join(format!(
         "apollo-agent-state.{}",
         if cfg!(windows) { "ps1" } else { "sh" }
@@ -128,16 +128,27 @@ fn a_file_that_cannot_be_changed_safely_stops_all() {
     );
 
     // Somebody wrote after the plan was made.
-    let plan = Plan {
-        steps: vec![Step::Change {
-            path: home.write("mine", "new").to_string_lossy().into_owned(),
-            before: Some(b"old".to_vec()),
-            after: b"ours".to_vec(),
-        }],
-        ..Plan::default()
+    let path = home.write("mine", "new").to_string_lossy().into_owned();
+    let change = Step::Change {
+        path: path.clone(),
+        before: Some(b"old".to_vec()),
+        after: b"ours".to_vec(),
     };
-    let error = carry_out(place(), plan).unwrap_err().to_string();
-    assert!(error.contains("changed meanwhile"), "{error}");
+    let put = |before: Option<&[u8]>| Step::Put {
+        path: path.clone(),
+        before: before.map(<[u8]>::to_vec),
+        bytes: b"ours".to_vec(),
+        program: true,
+    };
+    for step in [change, put(Some(b"old")), put(None)] {
+        let plan = Plan {
+            steps: vec![step],
+            ..Plan::default()
+        };
+        let error = carry_out(place(), plan).unwrap_err();
+        assert_eq!(error.kind(), CHANGED, "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+    }
     let mine = home.folder.join("mine");
     let remove = |before: &[u8]| {
         let step = Step::Remove {
@@ -179,7 +190,6 @@ fn every_target_of_the_api_has_a_hook() {
     for target in IntegrationTarget::ALL {
         let name = integration_target_label(target);
         assert_eq!(agent_with_hook(name), Some(agent_of(target)));
-        assert!(!programs::commands_of(agent_of(target), Os::HERE).is_empty());
     }
     assert_eq!(agent_with_hook("antigravity_cli"), Some(Agent::Antigravity));
     assert_eq!(agent_with_hook("letta"), Some(Agent::Letta));

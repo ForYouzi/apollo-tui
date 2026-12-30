@@ -3,13 +3,14 @@
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use apollo_agents::Os;
 use serde_json::json;
 
 use super::api::responses::{encode_error, encode_success};
 use super::App;
 use crate::api::schema::{AgentLaunchParams, ResponseResult};
 use crate::core::Core;
-use crate::detect::{agent_label, interactive_agent_executable, parse_agent_label, Agent};
+use crate::detect::{agent_label, parse_agent_label, Agent};
 use crate::events::AppEvent;
 use crate::place::{place, Run};
 use crate::protocol::endpoint::InstalledAgents;
@@ -22,6 +23,11 @@ const READY_AGAIN: Duration = Duration::from_millis(100);
 /// Around the answers: a shell can print a greeting as well.
 const FOUND: &str = "apollo-has:";
 const COMPLETE: &str = "apollo-check-complete";
+
+/// What to type for an agent on the machine of this process.
+fn command_of(agent: Agent) -> &'static str {
+    agent.command(Os::read(&place().facts().os))
+}
 
 /// The line with which a shell says which of `commands` it finds.
 fn question(commands: &[&str], windows: bool) -> String {
@@ -59,7 +65,7 @@ fn installed(shell: &[String]) -> Option<Vec<String>> {
     let windows = place().facts().is_windows();
     let commands: Vec<&str> = Agent::ALL
         .iter()
-        .map(|agent| interactive_agent_executable(*agent))
+        .map(|agent| command_of(*agent))
         .collect();
     let line = question(&commands, windows);
     let ask = |words: &[&str]| {
@@ -77,7 +83,7 @@ fn installed(shell: &[String]) -> Option<Vec<String>> {
         // A shell of another kind can't read the question.
         .or_else(|| (!windows).then(|| ask(&["/bin/sh", "-c", &line])).flatten())?;
     let is_there = |agent: &Agent| {
-        let command = interactive_agent_executable(*agent);
+        let command = command_of(*agent);
         found.iter().any(|found| found == command)
     };
     let agents = Agent::ALL.into_iter().filter(is_there);
@@ -134,7 +140,7 @@ impl App {
             let error = encode_error(id, "agent_pane_not_found", "that pane is gone");
             return drop(respond_to.send(error));
         };
-        let command = interactive_agent_executable(agent);
+        let command = command_of(agent);
         let title = format!("{command} was not started");
         self.do_beside(id, title, respond_to, move || {
             let shell = idle_shell(&core, terminal.as_str())?;
@@ -147,7 +153,9 @@ impl App {
                 json!({"if_front": shell}),
             );
             match typed.recv() {
-                Ok(done) => done.map_err(|error| error.to_string()),
+                Ok(done) => done
+                    .map(|_| ResponseResult::Ok {})
+                    .map_err(|error| error.to_string()),
                 Err(_) => Err("core did not answer".to_owned()),
             }
         });

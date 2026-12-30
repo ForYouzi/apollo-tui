@@ -14,26 +14,28 @@ use crate::start_program::StartProgram as _;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
-/// Writes the names that it finds. The last two are programs in the folder of their settings.
+/// Writes the names of `$APOLLO_NAMES` that are programs. Then it takes three arguments for each
+/// program in the folder of an agent: the name to write, the folder, and the path in it with `*`.
 const LOOK: &str = r#"
     for name in $APOLLO_NAMES; do
         command -v "$name" >/dev/null 2>&1 && echo "$name"
     done
-    for file in "$APOLLO_CODEX"/packages/standalone/releases/*/bin/codex; do
-        [ -f "$file" ] && [ -x "$file" ] && echo codex
+    while [ $# -ge 3 ]; do
+        for file in "$2"/$3; do
+            [ -f "$file" ] && [ -x "$file" ] && echo "$1"
+        done
+        shift 3
     done
     exit 0"#;
+/// The same. The three are the lines of `$env:APOLLO_FOLDERS`.
 const LOOK_ON_WINDOWS: &str = r#"
     foreach ($name in $env:APOLLO_NAMES.Split(' ')) {
         if (Get-Command $name -CommandType Application, ExternalScript -ErrorAction Ignore) { $name }
     }
-    $releases = $env:APOLLO_CODEX + '\packages\standalone\releases'
-    foreach ($release in Get-ChildItem -LiteralPath $releases -Directory -ErrorAction Ignore) {
-        if (Test-Path -LiteralPath ($release.FullName + '\bin\codex.exe') -PathType Leaf) { 'codex' }
-    }
-    foreach ($folder in '', '\bin', '\Scripts') {
-        $file = $env:APOLLO_HERMES + $folder + '\hermes.exe'
-        if (Test-Path -LiteralPath $file -PathType Leaf) { 'hermes' }
+    $lines = $env:APOLLO_FOLDERS.Split([char]10)
+    for ($at = 0; $at + 2 -lt $lines.Length; $at += 3) {
+        $path = [Management.Automation.WildcardPattern]::Escape($lines[$at + 1]) + '\' + $lines[$at + 2]
+        if (Test-Path -Path $path -PathType Leaf) { $lines[$at] }
     }
     exit 0"#;
 
@@ -41,80 +43,82 @@ pub(super) struct Installed {
     os: Os,
     /// The commands that another machine has. Here they are looked for one by one.
     there: Option<BTreeSet<String>>,
-    codex: PathBuf,
-    hermes: PathBuf,
+    machine: Machine,
 }
 
 impl Installed {
-    pub(super) fn at(place: &Place, machine: &Machine) -> io::Result<Self> {
-        // The last file that a hook needs is the folder of its agent.
-        let folder = |agent| hooks::needs(agent, machine).pop().unwrap_or_default();
-        let (codex, hermes) = (folder(Agent::Codex), folder(Agent::Hermes));
+    pub(super) fn at(place: &Place, machine: Machine) -> io::Result<Self> {
         let there = match place {
             Place::Here(_) => None,
-            Place::There { .. } => Some(look_there(place, machine.os, &codex, &hermes)?),
+            Place::There { .. } => Some(look_there(place, &machine)?),
         };
         Ok(Self {
             os: machine.os,
             there,
-            codex: codex.into(),
-            hermes: hermes.into(),
+            machine,
         })
     }
 
-    pub(super) fn commands_of(&self, agent: Agent) -> &'static [&'static str] {
-        commands_of(agent, self.os)
+    /// The program to tell a person.
+    pub(super) fn command_of(&self, agent: Agent) -> &'static str {
+        agent.programs(self.os)[0]
     }
 
     pub(super) fn has(&self, agent: Agent) -> bool {
-        let commands = self.commands_of(agent);
+        let mut programs = agent.programs(self.os).iter();
         match &self.there {
-            Some(there) => commands.iter().any(|command| there.contains(*command)),
+            Some(there) => programs.any(|program| there.contains(*program)),
             None => {
-                commands.iter().any(|command| command_available(command))
-                    || self.is_beside_path(agent)
+                let folder = PathBuf::from(hooks::folder(agent, &self.machine));
+                let mut beside = agent.programs_in_folder(self.os).iter();
+                programs.any(|program| command_available(program))
+                    || beside.any(|path| has_program(&folder, path))
             }
-        }
-    }
-
-    /// Installers that keep the program in the folder of its settings.
-    fn is_beside_path(&self, agent: Agent) -> bool {
-        match agent {
-            Agent::Codex => {
-                let name = if cfg!(windows) { "codex.exe" } else { "codex" };
-                fs::read_dir(self.codex.join("packages/standalone/releases"))
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .any(|release| is_program(&release.path().join("bin").join(name)))
-            }
-            Agent::Hermes if cfg!(windows) => {
-                ["hermes.exe", "bin/hermes.exe", "Scripts/hermes.exe"]
-                    .iter()
-                    .any(|name| is_program(&self.hermes.join(name)))
-            }
-            _ => false,
         }
     }
 }
 
-fn look_there(place: &Place, os: Os, codex: &str, hermes: &str) -> io::Result<BTreeSet<String>> {
+/// Whether there is a program with this path in a folder. A `*` is any folder.
+fn has_program(folder: &Path, path: &str) -> bool {
+    let Some((before, after)) = path.split_once("/*/") else {
+        return is_program(&folder.join(path));
+    };
+    fs::read_dir(folder.join(before))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|one| has_program(&one.path(), after))
+}
+
+fn look_there(place: &Place, machine: &Machine) -> io::Result<BTreeSet<String>> {
+    let os = machine.os;
     let names: Vec<&str> = hooks::AGENTS
         .iter()
-        .flat_map(|agent| commands_of(*agent, os))
+        .flat_map(|agent| agent.programs(os))
         .copied()
         .collect();
     let names = names.join(" ");
-    let argv = match os {
-        Os::Windows => [&POWERSHELL[..], &[LOOK_ON_WINDOWS]].concat(),
-        _ => vec!["/bin/sh", "-c", LOOK],
+    let mut beside = Vec::new();
+    for agent in hooks::AGENTS {
+        for path in agent.programs_in_folder(os) {
+            let name = agent.programs(os)[0].to_owned();
+            beside.extend([name, hooks::folder(agent, machine), (*path).to_owned()]);
+        }
+    }
+    let folders = beside.join("\n");
+    let beside: Vec<&str> = beside.iter().map(String::as_str).collect();
+    let (argv, folders) = match os {
+        Os::Windows => (
+            [&POWERSHELL[..], &[LOOK_ON_WINDOWS]].concat(),
+            folders.as_str(),
+        ),
+        _ => ([&["/bin/sh", "-c", LOOK, "sh"][..], &beside].concat(), ""),
     };
     let ended = place.run(&Run {
         argv: &argv,
         env: &[
             ("APOLLO_NAMES", names.as_str()),
-            ("APOLLO_CODEX", codex),
-            ("APOLLO_HERMES", hermes),
+            ("APOLLO_FOLDERS", folders),
         ],
         limit: LIMIT,
         ..Run::default()
@@ -148,31 +152,6 @@ pub(super) fn ask(place: &Place, argv: &[&str]) -> Option<String> {
     Some(ended.ok().filter(|ended| ended.succeeded())?.text())
 }
 
-/// The programs that show that an agent is installed.
-pub(super) fn commands_of(agent: Agent, os: Os) -> &'static [&'static str] {
-    match agent {
-        Agent::Pi => &["pi"],
-        Agent::Omp => &["omp"],
-        Agent::Claude => &["claude"],
-        Agent::Codex => &["codex"],
-        Agent::GithubCopilot => &["copilot"],
-        Agent::Devin => &["devin"],
-        Agent::Droid => &["droid"],
-        Agent::Kimi => &["kimi"],
-        Agent::OpenCode => &["opencode"],
-        Agent::Kilo => &["kilo", "kilo-code"],
-        Agent::Hermes => &["hermes"],
-        Agent::Qodercli if os == Os::Windows => &["qodercli", "qoder", "qoderclicn", "qodercn"],
-        Agent::Qodercli => &["qodercli"],
-        Agent::Qwen => &["qwen"],
-        Agent::Cursor => &["cursor-agent"],
-        Agent::Mastracode => &["mastracode"],
-        Agent::Antigravity => &["agy"],
-        Agent::Grok => &["grok"],
-        _ => &["letta"],
-    }
-}
-
 fn command_available(command: &str) -> bool {
     let Some(paths) = std::env::var_os("PATH") else {
         return false;
@@ -200,4 +179,24 @@ pub(super) fn is_program(path: &Path) -> bool {
     #[cfg(not(unix))]
     let may_run = true;
     metadata.is_file() && may_run
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_in_the_folder_of_an_agent_is_found() {
+        let folder = std::env::temp_dir().join(format!("apollo-beside-{}", std::process::id()));
+        let path = Agent::Codex.programs_in_folder(Os::Linux)[0];
+        assert!(!has_program(&folder, path), "there is no folder");
+        let file = folder.join(path.replace('*', "1.2.3"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::create_dir_all(folder.join("packages/standalone/releases/empty")).unwrap();
+        fs::write(&file, "").unwrap();
+        assert!(!has_program(&folder, path), "nobody can start it");
+        super::super::make_executable(&file).unwrap();
+        assert!(has_program(&folder, path));
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }
