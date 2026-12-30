@@ -171,7 +171,7 @@ apollo agent stop <target>
 
 ### 没有窗口时的智能体
 
-没有窗口打开时，智能体继续运行，相关命令也能使用。`apollo agent list`、`get`、`read`、`prompt`、`wait`、`start`、`rename`、`detach`、`reattach` 和 `stop` 不需要窗口，钩子的报告也不需要。`apollo agent focus` 需要窗口：没有窗口时，它会说明这一点并以 1 退出。
+没有窗口打开时，智能体继续运行，相关命令也能使用。`apollo agent list`、`get`、`read`、`prompt`、`wait`、`start`、`rename`、`detach`、`reattach` 和 `stop` 不需要窗口，钩子的报告也不需要。没有窗口时，`apollo agent focus` 会改变下一个窗口打开的位置，该智能体也算作已看过。
 
 第一个窗口或命令会启动辅助进程：在 core 中名为 `tui-helper` 的终端里运行 `apollo helper`。它找出正在运行的智能体，并读取不报告状态的智能体的屏幕。同一时间只有一个进程这样做。它结束后，会有一个窗口在 15 秒内接手，或由下一条命令重新启动它。辅助进程不会出现在任何窗格列表中，`apc ls` 会显示它。
 

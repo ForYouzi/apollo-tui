@@ -75,7 +75,9 @@ impl HeadlessServer {
         let ends = message.request.method.operation().name.ends_with("close");
         let (proxy, answer) = std::sync::mpsc::channel();
         let respond_to = std::mem::replace(&mut message.respond_to, proxy);
+        let method = message.request.method.clone();
         let changed = self.answer_public_request(message);
+        self.app.tell_focused(&method);
         self.answer_when_shown(answer, respond_to, ends);
         changed
     }

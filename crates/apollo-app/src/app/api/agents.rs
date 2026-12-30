@@ -138,9 +138,6 @@ impl App {
     }
 
     pub(super) fn handle_agent_focus(&mut self, id: String, target: AgentTarget) -> String {
-        if crate::engine::role() == Some(crate::engine::Role::Command) && !self.points_window() {
-            return encode_error(id, "no_window", "no Apollo window is open; run `apollo` first");
-        }
         let agent = match self.focus_agent_target(&target.target) {
             Ok(agent) => agent,
             Err(err) => return encode_error_body(id, self.agent_target_error_body(err)),
@@ -255,6 +252,18 @@ impl App {
         let Some(terminal) = self.state.terminals.get(&terminal_id) else {
             return Err(agent_not_found(id, &params.target));
         };
+        let only_for = params.wait.as_ref().and_then(|wait| wait.only_for.as_ref());
+        if only_for.is_some_and(|expected| {
+            expected.terminal_id != terminal_id.as_str()
+                || (expected.agent.is_some()
+                    && expected.agent.as_deref() != terminal.effective_agent_label())
+        }) {
+            return Err(encode_error(
+                id,
+                "agent_not_running",
+                "agent is no longer running in the target pane",
+            ));
+        }
         if terminal.state == crate::detect::AgentState::Blocked {
             return Err(encode_error(
                 id,
