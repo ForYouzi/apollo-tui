@@ -37,7 +37,6 @@ impl Window {
     }
 }
 
-
 impl std::ops::Deref for Desk {
     type Target = World;
 
