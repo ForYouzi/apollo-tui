@@ -264,7 +264,7 @@ impl App {
                 "agent is no longer running in the target pane",
             ));
         }
-        if terminal.state == crate::detect::AgentState::Blocked {
+        if terminal.state == crate::detect::AgentState::Blocked && !self.has_failed(&terminal_id) {
             return Err(encode_error(
                 id,
                 "agent_blocked",
