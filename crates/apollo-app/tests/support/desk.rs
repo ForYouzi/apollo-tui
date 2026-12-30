@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 #[path = "world.rs"]
-mod world;
+pub mod world;
 use world::{World, PATIENCE};
 
 /// An agent that notes each start with its arguments and its folder.
@@ -27,6 +27,13 @@ impl std::ops::Deref for Window {
 
     fn deref(&self) -> &world::Window {
         &self.0
+    }
+}
+
+impl Window {
+    /// How it ended, when it did.
+    pub fn ended(&mut self) -> Option<portable_pty::ExitStatus> {
+        self.0.child.try_wait().unwrap()
     }
 }
 

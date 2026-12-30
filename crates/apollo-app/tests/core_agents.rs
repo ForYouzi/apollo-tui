@@ -764,3 +764,110 @@ fn a_command_that_goes_to_an_agent_has_seen_its_work() {
     assert_eq!(agent["agent"]["focused"], true);
     assert_eq!(status(&world, &first), "idle");
 }
+
+#[test]
+fn an_agent_stays_as_it_is_when_its_window_closes_and_another_opens() {
+    let Some(world) = world("stay") else { return };
+    world.configure("onboarding = false\n[ui]\nsidebar_start_collapsed = false\n");
+    program(&world, "pi", SILENT_AGENT);
+    let mut window = Window::open(&world, &[]);
+    window.wait_for("$");
+    window.types("pi\r");
+    let pane = world.result(&["pane", "list"])["panes"][0].take();
+    let (pane, terminal) = (
+        pane["pane_id"].as_str().unwrap().to_owned(),
+        pane["terminal_id"].as_str().unwrap().to_owned(),
+    );
+    wait_until("the agent is known", || {
+        world.run(&["agent", "get", &pane]).status.success()
+    });
+    world.json(&["agent", "rename", &pane, "worker"]);
+    let session = json!({"command": "report-agent-session",
+        "options": {"source": "apollo:pi", "agent": "pi", "agent-session-id": "p1",
+                    "session-start-source": "startup"}});
+    send(&world, &pane, &session, 1);
+    let report = |state: &str, seq: u64| {
+        let report = json!({"command": "report-agent", "options":
+            {"source": "apollo:pi", "agent": "pi", "agent-session-id": "p1", "state": state}});
+        send(&world, &pane, &report, seq);
+    };
+    report("working", 2);
+    assert_eq!(status(&world, "worker"), "working");
+    window.wait_for("worker");
+    let before = document(&world, &terminal);
+
+    let same = || {
+        assert_eq!(status(&world, "worker"), "working");
+        let now = document(&world, &terminal);
+        for field in ["kind", "incarnation", "session", "owner"] {
+            assert_eq!(now[field], before[field], "{field} of {now}");
+        }
+    };
+    window.types("\x11d");
+    assert!(window.end().success());
+    same();
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    window.wait_for("worker");
+    same();
+
+    report("blocked", 3);
+    assert_eq!(status(&world, "worker"), "blocked");
+    // The same program still reads what a person types.
+    window.types("quit\r");
+    wait_until("it ended", || {
+        !world.run(&["agent", "get", &pane]).status.success()
+    });
+}
+
+/// What the desktop was asked to show about agents.
+fn told() -> Vec<String> {
+    let mut asked = world::own_folders::asked_of_the_desktop();
+    asked.retain(|line| line.starts_with("terminal-notifier") || line.starts_with("notify-send"));
+    asked
+}
+
+#[test]
+fn a_person_is_told_once_when_an_agent_asks_and_when_it_is_done() {
+    let Some(world) = world("told") else { return };
+    world.configure(
+        "onboarding = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n[ui.sound]\nenabled = true\n",
+    );
+    let (hidden, _) = pane(&world);
+    works(&world, &["workspace", "rename", "w1", "shop"]);
+    pane(&world);
+    run(&world, &hidden, "claude");
+    let first = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    first.wait_for("$");
+    let mut told_before = 0;
+    let mut one_more = |what: &str| {
+        wait_until(&format!("told that it {what}"), || {
+            told().len() > told_before
+        });
+        // Time for a second one, which must not come.
+        std::thread::sleep(Duration::from_secs(2));
+        let told = told();
+        assert_eq!(told.len(), told_before + 1, "{told:#?}");
+        let line = &told[told_before];
+        assert!(line.contains("claude") && line.contains("shop"), "{line}");
+        told_before += 1;
+        line.clone()
+    };
+    types(&world, &hidden, "blocked 1");
+    let asks = one_more("asks");
+    types(&world, &hidden, "idle 1");
+    let done = one_more("is done");
+    assert_ne!(asks, done);
+
+    let second = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    second.wait_for("$");
+    first.types("\x1b[O");
+    second.types("\x1b[I");
+    std::thread::sleep(Duration::from_secs(1));
+    types(&world, &hidden, "blocked 1");
+    assert_eq!(one_more("asks again"), asks);
+    types(&world, &hidden, "idle 1");
+    assert_eq!(one_more("is done again"), done);
+}

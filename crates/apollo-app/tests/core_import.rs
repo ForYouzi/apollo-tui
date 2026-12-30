@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 #[path = "support/desk.rs"]
 mod desk;
-use desk::Desk;
+use desk::{world::own_folders, Desk};
 
 /// The folder of the old server's files for a session; a test runs in the one of its world.
 fn old_folder(world: &Desk, session: &str) -> PathBuf {
@@ -201,16 +201,18 @@ impl<'a> Box<'a> {
         there
     }
 
-    fn environment(&self) -> [(&'static str, String); 5] {
+    fn environment(&self) -> Vec<(&'static str, String)> {
         let folder = self.0.root.join("box");
         let path = |name: &str| folder.join(name).display().to_string();
-        [
+        let mut environment = vec![
             ("HOME", path("h")),
             ("XDG_CONFIG_HOME", path("c")),
             ("XDG_STATE_HOME", path("s")),
             ("XDG_RUNTIME_DIR", path("r")),
-            ("PATH", format!("{}:/usr/bin:/bin", self.0.core.display())),
-        ]
+            ("PATH", own_folders::path_with(&self.0.core)),
+        ];
+        environment.extend(own_folders::desktop());
+        environment
     }
 }
 
