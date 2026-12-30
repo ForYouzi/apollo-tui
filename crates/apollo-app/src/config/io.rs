@@ -145,6 +145,11 @@ impl Config {
     }
 }
 
+/// The keybindings in the settings of another machine, for a window that asked for them.
+pub(crate) fn keys_in(content: &str) -> super::KeysConfig {
+    load_from_str(content).config.keys
+}
+
 /// The startup load plus the exact text it parsed (`None` when no file was
 /// read), so callers never read the file a second time.
 fn load_with_content() -> (LoadedConfig, Option<String>) {

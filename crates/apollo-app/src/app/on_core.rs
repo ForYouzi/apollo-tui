@@ -281,6 +281,58 @@ fn changes_layout(method: &Method) -> bool {
     )
 }
 
+/// The documents and topics that a process follows.
+fn about_documents() -> Value {
+    let mut docs = vec![
+        DOCUMENT.to_owned(),
+        plugin_registry::DOCUMENT.to_owned(),
+        given_names::DOCUMENT.to_owned(),
+        super::api::AGENT_VIEW.to_owned(),
+        DISMISSED.to_owned(),
+        format!("{}*", agents::PREFIX),
+        format!("{}*", metadata::PREFIX),
+        lease::document(super::agent_watch::LEASE),
+        format!("{}*", super::held_terminal::LEASE),
+    ];
+    if crate::engine::has_window() {
+        docs.push(format!("{WINDOW}*"));
+    }
+    json!({
+        "docs": docs,
+        "topics": [
+            EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
+            NOTIFY_TOPIC, TITLE,
+        ],
+    })
+}
+
+fn about_terminals() -> Value {
+    json!({"effects": crate::engine::has_window()})
+}
+
+/// Sends together what the start of a process asks, so that it takes one trip to core and not one
+/// for each. The answers to the subscriptions say which document changed since.
+pub(crate) fn ask_ahead(core: &Core) {
+    let get = |name: &str| ("doc.get", json!({"name": name}));
+    let list = |prefix: &str| ("doc.list", json!({"prefix": prefix}));
+    core.send_ahead([
+        get(plugin_registry::DOCUMENT),
+        get(plugin_registry::DOCUMENT),
+        ("server.status", json!({})),
+        list(agents::PREFIX),
+        list(metadata::PREFIX),
+        get(given_names::DOCUMENT),
+        get(super::api::AGENT_VIEW),
+        get(DOCUMENT),
+        get(DISMISSED),
+        list(WINDOW),
+        get(TITLE),
+        get(&lease::document(super::agent_watch::LEASE)),
+    ]);
+    core.open_ahead("events.subscribe", about_documents());
+    core.open_ahead("events.subscribe", about_terminals());
+}
+
 impl App {
     /// Takes over the layout of core, and follows it from now on.
     pub(crate) fn join_core(
@@ -289,7 +341,7 @@ impl App {
         resumes_agents: bool,
     ) -> std::io::Result<()> {
         self.check_documents(core)?;
-        let me = format!("{}-{:x}", std::process::id(), SystemClock.random());
+        let me = crate::engine::name(&format!("{:x}", SystemClock.random()));
         let store: Arc<dyn Store> = Arc::new(Documents::new(core.clone()));
         let shared = Shared::new(store.clone(), Arc::new(SystemClock));
         crate::engine::share(shared.clone());
@@ -314,35 +366,14 @@ impl App {
             repair_at: Instant::now() + REPAIR_EVERY,
         });
         let window = crate::engine::role() == Some(Role::Window);
-        let mut docs = vec![
-            DOCUMENT.to_owned(),
-            plugin_registry::DOCUMENT.to_owned(),
-            given_names::DOCUMENT.to_owned(),
-            super::api::AGENT_VIEW.to_owned(),
-            DISMISSED.to_owned(),
-            format!("{}*", agents::PREFIX),
-            format!("{}*", metadata::PREFIX),
-            lease::document(super::agent_watch::LEASE),
-            format!("{}*", super::held_terminal::LEASE),
-        ];
-        if window {
-            docs.push(format!("{WINDOW}*"));
-        }
         // Listen first: what changes after the first read is told.
         let news = News {
             events: self.event_tx.clone(),
             lines: Lines::default(),
         };
-        core.open(
+        let (heard, _) = core.open(
             "events.subscribe",
-            json!({
-                "docs": docs,
-                "topics": [
-                    EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
-                    NOTIFY_TOPIC,
-                    TITLE,
-                ],
-            }),
+            about_documents(),
             |_, _| Box::new(news),
         )?;
         let news = TerminalNews(News {
@@ -351,9 +382,15 @@ impl App {
         });
         let (terminals, _) = core.open(
             "events.subscribe",
-            json!({"effects": crate::engine::has_window()}),
+            about_terminals(),
             |_, _| Box::new(news),
         )?;
+        core.heard_versions(&heard["docs"]);
+        if core.has_ahead("doc.get", &json!({"name": DOCUMENT})) {
+            // Only now: a terminal that starts between the two would look gone.
+            let list = ("terminal.list", json!({}));
+            core.send_ahead([list.clone(), list]);
+        }
         self.load_agents(&terminals["terminals"]);
         self.follow_layout().map_err(other)?;
         self.all_heard();
@@ -367,6 +404,7 @@ impl App {
         }
         self.start_plugins();
         self.request_git_identity_refresh(std::time::Instant::now());
+        core.drop_ahead();
         Ok(())
     }
 

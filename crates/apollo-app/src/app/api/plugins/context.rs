@@ -385,7 +385,7 @@ impl App {
             .and_then(|ws| {
                 ws.resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
             })
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()))
+            .unwrap_or_else(|| crate::place::place().start_folder())
     }
 }
 

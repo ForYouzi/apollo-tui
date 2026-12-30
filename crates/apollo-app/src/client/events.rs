@@ -28,6 +28,8 @@ pub(super) enum ClientLoopEvent {
     },
     EndpointSupervisor(endpoint::EndpointSupervisorEvent),
     EndpointCatalog(Result<Vec<endpoint::SavedSshEndpoint>, String>),
+    /// Core has a line to this machine again.
+    MachineConnected(endpoint::ProfileId),
     HostPower(crate::platform::HostPowerEvent),
     ActivateEndpoint {
         expected: Option<shell::NavigatorStamp>,

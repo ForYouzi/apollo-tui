@@ -101,7 +101,12 @@ pub fn run_server() -> io::Result<()> {
 /// Runs the state of this process on core until the process ends. `ready` hears when its client
 /// and commands can use it.
 pub(crate) fn run_engine(ready: std::sync::mpsc::Sender<io::Result<()>>) -> io::Result<()> {
-    let loaded_config = config::Config::load();
+    let mut loaded_config = config::Config::load();
+    if let (Some(core), Some(_)) = (crate::core::active(), crate::core::machines::elsewhere()) {
+        // A window uses its own keys, or those of the machine if it asks for them.
+        let settings = crate::core::machines::settings(core).unwrap_or_default();
+        loaded_config.config.keys = config::keys_in(&settings);
+    }
     let (api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
     let event_hub = api::EventHub::default();
     let server_stop = crate::server::shutdown::ServerStop::default();
