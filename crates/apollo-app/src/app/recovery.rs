@@ -228,6 +228,7 @@ impl App {
                     state.revision = state.revision.saturating_add(1);
                 }
                 self.terminal_runtimes.remove(terminal);
+                self.follow_at_once(terminal);
                 self.show_terminal(terminal, pane_id);
             }
             Outcome::Agent(conversation) => {

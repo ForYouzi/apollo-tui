@@ -14,7 +14,7 @@ use crate::shared::sync::{Clock, SystemClock};
 use crate::terminal::TerminalId;
 
 /// Before the name of a window: the document that tells about it.
-const WINDOW: &str = "tui.window.";
+pub(super) const WINDOW: &str = "tui.window.";
 /// `{window, from, request}`: one process asks one window.
 pub(super) const ASK_TOPIC: &str = "tui.ask";
 /// `{to, id, response, part, parts}`: a part of the answer, as the API gives it.
@@ -54,6 +54,10 @@ struct OpenWindow {
 }
 
 impl OpenWindow {
+    fn is_open(&self) -> bool {
+        self.expires_ms > SystemClock.now_ms() && crate::platform::process_exists(self.pid)
+    }
+
     fn shows(&self, terminal: &str) -> bool {
         self.shows.iter().any(|shown| shown == terminal)
     }
@@ -72,6 +76,8 @@ pub(super) struct Windows {
     /// The panes that only that window has.
     asks_about: Vec<String>,
     waiting: Vec<Waiting>,
+    /// The other open windows, by their documents.
+    others: std::collections::HashMap<String, OpenWindow>,
     next_id: u64,
 }
 
@@ -100,9 +106,6 @@ fn needs_window(method: &Method) -> bool {
             | "pane.focus_direction"
             | "pane.scroll"
             | "pane.edit_scrollback"
-            | "pane.selection.read"
-            | "pane.copy_motion"
-            | "pane.copy_search"
             | "pane.link.activate"
             | "pane.link.resolve"
             | "popup.close"
@@ -186,7 +189,6 @@ impl App {
         let Some(core) = self.core() else {
             return Vec::new();
         };
-        let now = SystemClock.now_ms();
         let names = core
             .call("doc.list", json!({"prefix": WINDOW}))
             .unwrap_or_default();
@@ -196,12 +198,60 @@ impl App {
             .flatten()
             .filter_map(|doc| {
                 let name = doc["name"].as_str()?;
-                let mut doc = core.call("doc.get", json!({"name": name})).ok()?;
-                let window: OpenWindow = serde_json::from_value(doc["value"].take()).ok()?;
-                let open = window.expires_ms > now && crate::platform::process_exists(window.pid);
-                open.then(|| (name.to_owned(), window))
+                Some((name.to_owned(), self.open_window(name)?))
             })
             .collect()
+    }
+
+    fn open_window(&self, name: &str) -> Option<OpenWindow> {
+        let mut doc = self.core()?.call("doc.get", json!({"name": name})).ok()?;
+        let window: OpenWindow = serde_json::from_value(doc["value"].take()).ok()?;
+        window.is_open().then_some(window)
+    }
+
+    /// Looks for the other open windows.
+    pub(super) fn find_other_windows(&mut self) {
+        let own = self.window_document();
+        let others = self.open_windows();
+        if let Some(windows) = self.windows() {
+            windows.others = others
+                .into_iter()
+                .filter(|(name, _)| Some(name) != own.as_ref())
+                .collect();
+        }
+        self.lead_left_panes();
+    }
+
+    /// Another window told something, or closed.
+    pub(super) fn hear_window(&mut self, name: &str) {
+        if self.window_document().as_deref() == Some(name) {
+            return;
+        }
+        let window = self.open_window(name);
+        let Some(windows) = self.windows() else {
+            return;
+        };
+        match window {
+            Some(window) => drop(windows.others.insert(name.to_owned(), window)),
+            None => drop(windows.others.remove(name)),
+        }
+        self.lead_left_panes();
+    }
+
+    fn window_document(&self) -> Option<String> {
+        self.my_name().map(|me| format!("{WINDOW}{me}"))
+    }
+
+    pub(super) fn is_only_window(&self) -> bool {
+        self.windows_seen()
+            .is_none_or(|windows| !windows.others.values().any(OpenWindow::is_open))
+    }
+
+    pub(super) fn is_shown_elsewhere(&self, terminal: &TerminalId) -> bool {
+        self.windows_seen().is_some_and(|windows| {
+            let mut others = windows.others.values();
+            others.any(|window| window.is_open() && window.shows(terminal.as_str()))
+        })
     }
 
     /// Whether this is a command and a window follows it.
@@ -250,7 +300,7 @@ impl App {
             area: [area.x, area.y, area.width, area.height],
             ..OpenWindow::default()
         };
-        let Some(name) = self.my_name().map(|me| format!("{WINDOW}{me}")) else {
+        let Some(name) = self.window_document() else {
             return;
         };
         let Some(windows) = self.windows() else {
@@ -274,6 +324,10 @@ impl App {
         let version = windows.version;
         if moved {
             save_view(&window.view);
+        }
+        if renew {
+            // One that crashed told nothing.
+            self.find_other_windows();
         }
         let Some(core) = self.core().filter(|_| crate::engine::tells_window(&name)) else {
             return;
