@@ -152,7 +152,8 @@ start() {
         echo "limit $mine $since"
         return
     fi
-    said=$(carry "$once" "$run" "$root" "$@" 3>&1 >/dev/null 2>&1 </dev/null &)
+    # In a subshell: for a function dash keeps the old output open, and this would wait for the end.
+    said=$( (carry "$once" "$run" "$root" "$@") 3>&1 >/dev/null 2>&1 </dev/null &)
     if [ "$said" = begun ]; then
         echo "started $mine $since"
         return
