@@ -921,6 +921,40 @@ fn a_helper_here_stays_with_a_machine_until_that_is_off_or_somebody_stops_apollo
 }
 
 #[test]
+fn a_helper_that_is_still_on_its_way_ends_when_somebody_stops_apollo_there() {
+    let Some(world) = World::new("late") else {
+        return;
+    };
+    world.add_machine();
+    let office = ["--machine", "office"];
+    world.json(&[&office[..], &["workspace", "create"]].concat());
+    world.says(&["machine", "disable", &world.machine_id()]);
+    let helps = |yes: bool| wait("the helper", || (has_helper(&world) == yes).then_some(()));
+    helps(false);
+    world.says(&["machine", "enable", &world.machine_id()]);
+    // The helper gets its line to the other computer when this test says so.
+    let (held, go) = (world.path("held"), world.path("go"));
+    let core = world.path("here/bin/apollo-core");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' --on '*) case $(ps -o args= -p $PPID) in *--now*)\n\
+         : >'{}'; while [ ! -e '{}' ]; do sleep 0.05; done ;; esac ;; esac\nexec '{}' \"$@\"\n",
+        held.display(),
+        go.display(),
+        world.core.join("apollo-core").display()
+    );
+    std::fs::remove_file(&core).unwrap();
+    world.program("here/bin/apollo-core", &script);
+    let window = world.remote_window(&[]);
+    wait("the helper asks for its line", || {
+        held.exists().then_some(())
+    });
+    drop(window);
+    world.says(&[&office[..], &["server", "stop"]].concat());
+    std::fs::write(go, "").unwrap();
+    helps(false);
+}
+
+#[test]
 fn files_dropped_on_a_window_reach_the_program_there_whole() {
     let Some(world) = World::new("img") else {
         return;
