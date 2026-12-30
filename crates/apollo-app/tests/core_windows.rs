@@ -313,6 +313,106 @@ fn closing_and_ending_a_pane_reaches_every_window() {
     assert_eq!(names(&world, "workspace", "label").len(), 1);
 }
 
+/// A program in this pane that asked for the focus, and what it heard of that so far.
+fn hears_the_focus(world: &World, pane: &str) -> impl Fn() -> String {
+    let heard = world.root.join("heard");
+    let reads = format!(
+        "printf '\\033[?1004h'; stty raw -echo; cat >{}",
+        heard.display()
+    );
+    let output = world.run(&["pane", "run", pane, &reads]);
+    assert!(output.status.success(), "{output:?}");
+    wait_until("the program reads", || heard.exists());
+    std::thread::sleep(Duration::from_millis(500));
+    move || String::from_utf8_lossy(&std::fs::read(&heard).unwrap()).into_owned()
+}
+
+/// Many terminals never say whether they have the focus. Such a window counts as if it had it.
+#[test]
+fn a_program_hears_of_the_focus_in_a_window_whose_terminal_says_nothing() {
+    let Some(world) = World::new("silent") else {
+        return;
+    };
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    world.json(&["pane", "split", "w1:p1", "--direction", "right"]);
+    std::thread::sleep(Duration::from_secs(1));
+    let goes = |key: &str| {
+        window.types(&format!("{CONTROL}{key}"));
+        std::thread::sleep(Duration::from_millis(300));
+        // On its own: with the next byte, Escape would be another key.
+        window.types("\x1b");
+        window.wait_without("Control Mode");
+    };
+    goes("h");
+    let heard = hears_the_focus(&world, "w1:p1");
+    let before = heard();
+    goes("l");
+    wait_until("it lost the focus", || heard() == format!("{before}\x1b[O"));
+    goes("h");
+    wait_until("it has it again", || {
+        heard() == format!("{before}\x1b[O\x1b[I")
+    });
+}
+
+/// So a key there goes to a program that knows that somebody looks.
+#[test]
+fn another_window_takes_no_focus_from_one_whose_terminal_says_nothing() {
+    let Some(world) = World::new("beside") else {
+        return;
+    };
+    let other = Window::open_known(&world);
+    other.wait_for("$");
+    let heard = hears_the_focus(&world, "w1:p1");
+    let window = Window::open_known(&world);
+    std::thread::sleep(Duration::from_secs(1));
+    other.types("\x1b[O");
+    std::thread::sleep(Duration::from_secs(1));
+    window.types("x\r");
+    wait_until("the key", || heard().ends_with("x\r"));
+    assert!(!heard().contains("\x1b[O"), "{:?}", heard());
+}
+
+/// Core tells the window something before anybody looks into it.
+#[test]
+fn a_new_window_takes_the_focus_from_no_program() {
+    let Some(world) = World::new("starts") else {
+        return;
+    };
+    world.create_workspace();
+    let heard = hears_the_focus(&world, "w1:p1");
+    for round in 0..6 {
+        let before = heard().len();
+        let window = Window::open_known(&world);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(&heard()[before..], "\x1b[I", "window {round}");
+        window.hang_up().end();
+    }
+}
+
+/// Core knows nothing about the windows of before.
+#[test]
+fn a_program_has_the_focus_again_when_core_is_back() {
+    let Some(world) = World::new("again") else {
+        return;
+    };
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    let heard = hears_the_focus(&world, "w1:p1");
+    window.types("\x1b[O");
+    wait_until("it lost it", || heard().ends_with("\x1b[O"));
+    window.types("\x1b[I");
+    wait_until("it has it", || heard().ends_with("\x1b[I"));
+    let before = heard();
+    let status = world.call("server.status", serde_json::json!({}));
+    let core = status["pid"].as_i64().unwrap();
+    // SAFETY: the core that this test started.
+    unsafe { libc::kill(core as i32, libc::SIGKILL) };
+    wait_until("it hears it once more", || {
+        heard() == format!("{before}\x1b[I")
+    });
+}
+
 /// The person goes from one window to the other, and the first one says so last.
 #[test]
 fn a_program_keeps_the_focus_while_one_of_two_windows_has_it() {
