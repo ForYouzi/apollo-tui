@@ -371,7 +371,7 @@ impl App {
             there => write_scrollback_there(there, &scrollback)?,
         };
         // There the editor's own command removes it.
-        let mine = Some(path.clone()).filter(|_| place().is_here());
+        let mine = place().is_here().then(|| path.clone());
         let forget = || mine.iter().for_each(|path| drop(fs::remove_file(path)));
         let argv = match crate::platform::scrollback_editor_argv(&path) {
             Ok(argv) => argv,

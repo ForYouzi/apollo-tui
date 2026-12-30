@@ -284,7 +284,7 @@ function Look($event) {
     for ($try = 0; $try -lt 10; $try++) {
         $list, $heard, $lease, $layout = Ask @(
             (Question 1 'terminal.list' @{}), (Question 2 'doc.get' @{ name = 'tui.hooks.agents' }),
-            (Question 3 'doc.get' @{ name = 'tui.lease.hooks' }), (Question 4 'doc.get' @{ name = 'tui.layout' }))
+            (Question 3 'doc.get' @{ name = 'tui.lease.hooks' }), (Question 4 'doc.get' @{ name = 'apollo.layout' }))
         if (-not $layout.result) { return }
         $before = $script:known
         $live = @{}
@@ -306,8 +306,8 @@ function Look($event) {
         }
         foreach ($id in $live.Keys) {
             $one = $live[$id]
-            $pane = Label $one 'tui.pane'
-            if (-not $pane -or (Label $one 'tui.detached') -or (Label $one 'tui.popup')) { continue }
+            $pane = Label $one 'apollo.pane'
+            if (-not $pane -or (Label $one 'apollo.detached') -or (Label $one 'tui.popup')) { continue }
             $status = if ($of.type -eq 'status' -and $of.terminal -eq $id) { $of.data.status } else { $one.status }
             $had = $agents[$id]
             if (-not $status) {
@@ -337,7 +337,7 @@ function Look($event) {
             $changed = $true
         }
         $ended = if ($of.type -eq 'finished' -and $of.data.reason -ne 'killed') { $before[$of.terminal] }
-        $pane = if ($ended) { Label $ended 'tui.pane' }
+        $pane = if ($ended) { Label $ended 'apollo.pane' }
         if ($pane -and -not $agents["exit $pane"]) {
             $hooks += , @('pane.exited', $ended, @{}, $null)
             $agents["exit $pane"] = @{ by = 'script' }; $changed = $true
@@ -353,7 +353,7 @@ function Look($event) {
 }
 
 function Tell($name, $terminal, $data, $told, $layout) {
-    $pane = Label $terminal 'tui.pane'
+    $pane = Label $terminal 'apollo.pane'
     $space = $pane -replace ':.*'
     $kind = $name -replace '\.', '_'
     $data.type = $kind; $data.pane_id = $pane; $data.workspace_id = $space

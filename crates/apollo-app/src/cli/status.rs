@@ -210,8 +210,8 @@ fn client_protocol() -> u32 {
 /// what is true now: each window draws by itself, so there is no interest in a surface to tell.
 fn core_status_json(status: &crate::core::sessions::Status) -> ServerStatusJson {
     let hello = status.hello.as_ref();
-    let has = |list: &str, name: &str| {
-        let list = hello.and_then(|hello| hello[list].as_array());
+    let has = |name: &str| {
+        let list = hello.and_then(|hello| hello["methods"].as_array());
         list.is_some_and(|list| list.iter().any(|known| known == name))
     };
     let compatible = hello.is_some();
@@ -224,12 +224,12 @@ fn core_status_json(status: &crate::core::sessions::Status) -> ServerStatusJson 
         version: status.version.clone(),
         protocol: generation,
         capabilities: hello.map(|_| ServerCapabilitiesJson {
-            live_handoff: has("methods", "server.restart"),
+            live_handoff: has("server.restart"),
             detached_server_daemon: true,
             endpoint_protocol_generation: generation,
             surface_interest: false,
-            health_check: has("features", "events"),
-            ssh_agent_registration: has("methods", "ssh_agent.register"),
+            health_check: has("events.subscribe"),
+            ssh_agent_registration: has("ssh_agent.register"),
         }),
         compatible: Some(compatible),
         endpoint_compatible: Some(compatible),
@@ -476,8 +476,8 @@ mod tests {
             hello,
             replaced: false,
         };
-        let hello = serde_json::json!({"generation": 1, "features": ["events"],
-            "methods": ["server.restart", "ssh_agent.register"]});
+        let hello = serde_json::json!({"generation": 1,
+            "methods": ["server.restart", "events.subscribe", "ssh_agent.register"]});
         let fields = |value: &serde_json::Value| {
             let object = value.as_object().unwrap();
             object.keys().cloned().collect::<Vec<_>>()

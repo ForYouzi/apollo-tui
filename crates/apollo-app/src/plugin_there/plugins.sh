@@ -326,8 +326,8 @@ function keep(prefix,    i, a, at) {
         a = text(V[at "|address"])
         if (index(a, "/")) continue
         KNOWN[a] = 1
-        PANE[a] = text(V[at "|labels|tui.pane"])
-        if (V[at "|labels|tui.detached"] ~ /1/ || V[at "|labels|tui.popup"] != "") PANE[a] = ""
+        PANE[a] = text(V[at "|labels|apollo.pane"])
+        if (V[at "|labels|apollo.detached"] ~ /1/ || V[at "|labels|tui.popup"] != "") PANE[a] = ""
         SEEN[a] = text(V[at "|labels|apollo.seen"])
         NAME[a] = V[at "|labels|apollo.space-name"]
         TURN[a] = V[at "|turn"] + 0
@@ -429,7 +429,7 @@ look() {
             ask terminal.list '{}'
             ask doc.get '{"name":"tui.hooks.agents"}'
             ask doc.get '{"name":"tui.lease.hooks"}'
-            ask doc.get '{"name":"tui.layout"}'
+            ask doc.get '{"name":"apollo.layout"}'
         } | apc connect) || return
         found=$(printf '%s\n%s\n%s\n' "$1" "$terminals" "$answers" |
             awk -v held="$held" -v since="$since" "$JSON$LOOK") || return

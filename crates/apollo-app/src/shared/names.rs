@@ -40,13 +40,13 @@ mod tests {
 
     #[test]
     fn leases_windows_and_teams_stay_in_memory() {
-        assert!(is_ephemeral("tui.lease.layout"));
+        assert!(is_ephemeral("tui.lease.detect"));
         assert!(is_ephemeral("tui.window.a"));
         assert!(is_ephemeral("tui.team.x.y"));
         assert!(is_ephemeral("tui.title"));
         assert!(is_ephemeral("tui.hooks"));
         assert!(is_ephemeral("tui.hooks.agents"));
-        assert!(!is_ephemeral("tui.layout"));
+        assert!(!is_ephemeral("apollo.layout"));
         assert!(!is_ephemeral("tui.names"));
     }
 }

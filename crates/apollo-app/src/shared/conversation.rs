@@ -1,10 +1,11 @@
 //! Which terminal goes on with a conversation, from what the documents
 //! `tui.agent.<terminal>` say: `{kind, session: {kind, value, source, agent},
 //! resume: {source, agent, argv}, owner: {pid, started_ms},
-//! options: {session, started_ms, argv}}`.
+//! options: {session, started_ms, argv, folder}}`.
 //!
 //! `options.argv` starts the agent as this process of it was started, without the conversation.
 //! Null says that it can't come back as it was. It counts for that session and process only.
+//! `options.folder` says whether the folder of the agent is known; else it is taken as the usual.
 //!
 //! For an agent that ended just now, `ended` has its `session`, `resume` and `owner`.
 
@@ -28,6 +29,8 @@ pub(crate) struct Conversation {
     /// `None` when the agent only gave a command.
     pub session: Option<PersistedAgentSession>,
     pub plan: AgentResumePlan,
+    /// Where the agent keeps the conversation is known.
+    pub folder: bool,
 }
 
 /// A terminal that has a document.
@@ -92,7 +95,11 @@ fn open(document: &Value, folder: &str) -> Option<Held> {
     if let Some(plan) = given() {
         return Some(Held {
             key: plan.dedupe_key.clone(),
-            conversation: Some(Conversation { session, plan }),
+            conversation: Some(Conversation {
+                session,
+                plan,
+                folder: false,
+            }),
             refused: false,
         });
     }
@@ -113,6 +120,7 @@ fn open(document: &Value, folder: &str) -> Option<Held> {
     let conversation = plan.map(|plan| Conversation {
         session: Some(session),
         plan,
+        folder: document["options"]["folder"] == true,
     });
     Some(Held {
         key,
@@ -141,12 +149,13 @@ pub(crate) fn without_options(document: &Value) -> Option<(&str, u64, u64)> {
     Some((agent, owner["pid"].as_u64()?, owner["started_ms"].as_u64()?))
 }
 
-/// Notes how the agent of a document starts again.
-pub(crate) fn note_options(document: &mut Value, argv: Option<Vec<String>>) {
+/// Notes how the agent of a document starts again, and whether its folder is known.
+pub(crate) fn note_options(document: &mut Value, argv: Option<Vec<String>>, folder: bool) {
     document["options"] = serde_json::json!({
         "session": document["session"]["value"],
         "started_ms": document["owner"]["started_ms"],
         "argv": argv,
+        "folder": folder,
     });
 }
 
@@ -384,7 +393,7 @@ mod tests {
         unknown["owner"]["started_ms"] = json!(6);
         assert_eq!(without_options(&unknown), Some(("claude", 7, 6)));
         let mut refused = unknown.clone();
-        note_options(&mut refused, None);
+        note_options(&mut refused, None, true);
         assert_eq!(without_options(&refused), None);
         for document in [&unknown, &refused] {
             let store = Fake::with(&[("t1", document.clone())]);
@@ -393,13 +402,22 @@ mod tests {
             assert_eq!(store.session("t1"), "s");
         }
 
+        // A folder that nobody could read is no reason to lose the conversation.
+        for folder in [false, true] {
+            let mut noted = unknown.clone();
+            note_options(&mut noted, Some(vec!["claude".into()]), folder);
+            let store = Fake::with(&[("t1", noted)]);
+            let decision = decide(&store, "t1", &waiting(&["t1"])).unwrap();
+            assert_eq!(decision.keeps.unwrap().folder, folder);
+        }
+
         // While it runs, nothing else opens its conversation.
         let store = Fake::with(&[("t1", unknown.clone()), ("t2", claude("s", 9))]);
         let mut candidates = waiting(&["t1", "t2"]);
         candidates[0].runs = true;
         assert_eq!(decide(&store, "t2", &candidates).unwrap().keeps, None);
         // One that can't come back is not in the way of one that can.
-        note_options(&mut unknown, None);
+        note_options(&mut unknown, None, true);
         let store = Fake::with(&[("t2", unknown), ("t1", claude("s", 1))]);
         let decision = decide(&store, "t1", &waiting(&["t1", "t2"])).unwrap();
         assert!(decision.keeps.is_some());

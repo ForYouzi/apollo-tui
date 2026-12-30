@@ -13,9 +13,9 @@ use std::fmt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::api::schema::AgentIdentity;
+use crate::checksum::sha256;
 use crate::shared::layout::Extra;
 use crate::shared::names::part;
 use crate::shared::sync::{Clock, SetError, Store};
@@ -869,10 +869,6 @@ fn document(team: &str) -> String {
 
 fn mail_document(team: &str, member: &str) -> String {
     format!("{team}.{}", part(member))
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn validate_key(key: &str) -> Result<(), MailboxError> {

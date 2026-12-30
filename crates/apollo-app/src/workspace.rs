@@ -108,58 +108,20 @@ impl WorkspaceGitStatusSnapshot {
 }
 
 static NEXT_WORKSPACE_ID: AtomicU64 = AtomicU64::new(1);
-const PUBLIC_ID_ALPHABET: &[u8; 32] = b"123456789ABCDEFGHJKMNPQRSTVWXYZ0";
-
 pub(crate) fn generate_workspace_id() -> String {
     let counter = NEXT_WORKSPACE_ID.fetch_add(1, Ordering::Relaxed);
     format!("w{}", encode_public_number(counter as usize))
 }
 
-pub(crate) fn encode_public_number(mut value: usize) -> String {
-    if value == 0 {
-        return "0".to_string();
-    }
-
-    let mut encoded = Vec::new();
-    while value > 0 {
-        let digit = (value - 1) % PUBLIC_ID_ALPHABET.len();
-        encoded.push(PUBLIC_ID_ALPHABET[digit] as char);
-        value = (value - 1) / PUBLIC_ID_ALPHABET.len();
-    }
-    encoded.iter().rev().collect()
-}
-
-pub(crate) fn decode_public_number(value: &str) -> Option<usize> {
-    let mut decoded = 0usize;
-    for ch in value.chars() {
-        let digit = PUBLIC_ID_ALPHABET
-            .iter()
-            .position(|candidate| *candidate as char == ch)?;
-        decoded = decoded
-            .checked_mul(PUBLIC_ID_ALPHABET.len())?
-            .checked_add(digit + 1)?;
-    }
-    Some(decoded)
-}
-
-pub(crate) fn public_workspace_number(id: &str) -> Option<usize> {
-    id.strip_prefix('w').and_then(decode_public_number)
-}
+pub(crate) use apollo_layout::ids::{
+    decode_number as decode_public_number, encode_number as encode_public_number,
+    pane_id as public_pane_id_for_number, tab_id as public_tab_id_for_number,
+    workspace_number as public_workspace_number,
+};
 
 /// Return the workspace part of a canonical pane ID; a lookup need not be live.
 pub(crate) fn public_pane_workspace(id: &str) -> Option<&str> {
-    let (ws, pane) = id.split_once(":p")?;
-    public_workspace_number(ws).filter(|n| *n > 0)?;
-    decode_public_number(pane).filter(|n| *n > 0)?;
-    Some(ws)
-}
-
-pub(crate) fn public_pane_id_for_number(workspace_id: &str, pane_number: usize) -> String {
-    format!("{workspace_id}:p{}", encode_public_number(pane_number))
-}
-
-pub(crate) fn public_tab_id_for_number(workspace_id: &str, tab_number: usize) -> String {
-    format!("{workspace_id}:t{}", encode_public_number(tab_number))
+    apollo_layout::ids::split_pane_id(id).map(|(workspace, _)| workspace)
 }
 
 #[cfg(test)]
@@ -403,6 +365,19 @@ impl Workspace {
         extra_env: Vec<(String, String)>,
     ) -> std::io::Result<(Self, TerminalState, TerminalRuntime)> {
         let id = generate_workspace_id();
+        crate::engine::comes(|coming| {
+            coming.to = Some(crate::shared::layout::Spot::NewWorkspace {
+                cwd: initial_cwd.to_string_lossy().into_owned(),
+                name: None,
+                tab_name: None,
+                worktree: None,
+                asked_for: None,
+                tab_asked_for: None,
+                at: None,
+            });
+            coming.content.argv = argv.map(<[String]>::to_vec);
+            coming.is_shell = argv.is_none();
+        });
         let launch_env = PaneLaunchEnv::from_extra(extra_env).with_identity(
             id.clone(),
             public_tab_id_for_number(&id, 1),
@@ -566,6 +541,17 @@ impl Workspace {
         self.next_public_tab_number += 1;
         let pane_number = self.next_public_pane_number;
         let launch_env = self.launch_env_for_new_pane(number, pane_number, extra_env);
+        crate::engine::comes(|coming| {
+            coming.to = Some(crate::shared::layout::Spot::NewTab {
+                workspace: self.id.clone(),
+                name: None,
+                automatic: false,
+                asked_for: None,
+                at: None,
+            });
+            coming.content.argv = argv.map(<[String]>::to_vec);
+            coming.is_shell = argv.is_none();
+        });
         let events = self
             .active_tab()
             .map(|tab| tab.events.clone())
@@ -680,6 +666,10 @@ impl Workspace {
             .map(|tab| tab.number)
             .expect("workspace must always have at least one tab");
         let launch_env = self.launch_env_for_new_pane(tab_number, pane_number, extra_env);
+        if let Some(pane) = self.focused_pane_id() {
+            self.new_pane_goes_beside(pane, direction, None, None);
+            crate::engine::comes(|coming| coming.is_shell = false);
+        }
         let new_pane = self
             .active_tab_mut()
             .expect("workspace must always have at least one tab")
@@ -829,6 +819,33 @@ impl Workspace {
         )
     }
 
+    /// Tells the shared layout where the pane goes that is made now.
+    fn new_pane_goes_beside(
+        &self,
+        pane: PaneId,
+        direction: Direction,
+        ratio: Option<f32>,
+        argv: Option<&[String]>,
+    ) {
+        use crate::shared::layout::{Split, Spot};
+        let Some(number) = self.public_pane_number(pane) else {
+            return;
+        };
+        crate::engine::comes(|coming| {
+            coming.to = Some(Spot::Beside {
+                pane: public_pane_id_for_number(&self.id, number),
+                split: match direction {
+                    Direction::Horizontal => Split::Right,
+                    Direction::Vertical => Split::Down,
+                },
+                ratio: ratio.unwrap_or(0.5),
+                before: false,
+            });
+            coming.content.argv = argv.map(<[String]>::to_vec);
+            coming.is_shell = argv.is_none();
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn split_pane_with_runtime(
         &mut self,
@@ -850,6 +867,7 @@ impl Workspace {
         let pane_number = self.next_public_pane_number;
         let tab_number = self.tabs[tab_idx].number;
         let launch_env = self.launch_env_for_new_pane(tab_number, pane_number, extra_env);
+        self.new_pane_goes_beside(pane_id, direction, ratio, argv);
         let tab = &mut self.tabs[tab_idx];
         let new_pane = match if let Some(argv) = argv {
             tab.split_pane_argv(
