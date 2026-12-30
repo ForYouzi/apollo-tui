@@ -27,6 +27,7 @@ mod core;
 mod detect;
 mod engine;
 mod events;
+mod git_process;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
 mod helper;

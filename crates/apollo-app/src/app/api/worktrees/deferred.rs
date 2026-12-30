@@ -14,7 +14,7 @@ use crate::shared::sync::SystemClock;
 
 use super::super::responses::{encode_error, encode_success};
 use super::lease::{NotTaken, RepositoryLease};
-use super::{absolute_user_path, ApiFailure, WorktreeSource};
+use super::{absolute_user_path, git_space, ApiFailure, WorktreeSource};
 
 impl App {
     pub(crate) fn handle_deferred_worktree_api_request(
@@ -86,8 +86,18 @@ impl App {
             move |(request, respond_to)| {
                 let clock = Arc::new(SystemClock);
                 let checkout = crate::worktree::canonical_or_original(&about.checkout);
-                let lease = RepositoryLease::take(store, clock, &about.repo_key, &me, &checkout);
-                let failure = match lease {
+                let trust = match &request.method {
+                    Method::WorktreeCreate(params) => params.trust_repository,
+                    Method::WorktreeRemove(params) => params.trust_repository,
+                    _ => false,
+                };
+                // Nothing ends or waits for a repository that doesn't answer.
+                let turn = crate::worktree::repository_answers(&about.repo_root, trust)
+                    .map_err(NotTaken::Failed)
+                    .and_then(|()| {
+                        RepositoryLease::take(store, clock, &about.repo_key, &me, &checkout)
+                    });
+                let failure = match turn {
                     Ok(lease) => {
                         let _ = event_tx.blocking_send(AppEvent::WorktreeTurn(Box::new(
                             WorktreeTurn {
@@ -184,8 +194,7 @@ impl App {
         let git_space = workspace.git_space().cloned().or_else(|| {
             workspace
                 .resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
-                .as_deref()
-                .and_then(crate::workspace::git_space_metadata)
+                .and_then(|folder| git_space(&folder).ok().flatten())
         });
         if git_space.is_some_and(|space| {
             !space.is_linked_worktree

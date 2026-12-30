@@ -39,6 +39,16 @@ impl ApiFailure {
     }
 }
 
+/// The repository of a folder, or that it doesn't answer.
+fn git_space(folder: &Path) -> Result<Option<crate::workspace::GitSpaceMetadata>, ApiFailure> {
+    crate::git_process::look(folder, crate::workspace::git_space_metadata).ok_or_else(|| {
+        ApiFailure::new(
+            "repository_not_answering",
+            format!("the repository at {} does not answer", folder.display()),
+        )
+    })
+}
+
 fn absolute_user_path(path: &str) -> Result<PathBuf, ApiFailure> {
     let path = crate::worktree::expand_tilde_path(path);
     if path.is_absolute() {
@@ -92,7 +102,7 @@ impl App {
         }
         let canonical_path = crate::worktree::canonical_or_original(&entry.path);
         let target_matches =
-            crate::workspace::git_space_metadata(&entry.path).is_some_and(|space| {
+            git_space(&entry.path).ok().flatten().is_some_and(|space| {
                 space.key == source.repo_key
                     && space.checkout_key == canonical_path.display().to_string()
             });
@@ -202,7 +212,7 @@ impl App {
 
         if let Some(cwd) = cwd {
             let path = absolute_user_path(&cwd)?;
-            let space = crate::workspace::git_space_metadata(&path).ok_or_else(|| {
+            let space = git_space(&path)?.ok_or_else(|| {
                 ApiFailure::new(
                     "not_git_worktree",
                     "Apollo worktree actions require a path inside a Git work tree",
@@ -262,12 +272,12 @@ impl App {
             });
         }
 
-        let git_space = ws.git_space().cloned().or_else(|| {
-            ws.resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
-                .as_deref()
-                .and_then(crate::workspace::git_space_metadata)
-        });
-        let Some(space) = git_space else {
+        let folder = || ws.resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes);
+        let known = match ws.git_space().cloned() {
+            Some(space) => Some(space),
+            None => folder().map_or(Ok(None), |folder| git_space(&folder))?,
+        };
+        let Some(space) = known else {
             return Err(ApiFailure::new(
                 "not_git_worktree",
                 "Apollo worktree actions require a workspace inside a Git work tree",
@@ -439,7 +449,9 @@ impl App {
         membership: &crate::workspace::WorktreeSpaceMembership,
         open_workspace_id: Option<String>,
     ) -> WorktreeInfo {
-        let branch = crate::workspace::git_branch(&membership.checkout_path);
+        let branch =
+            crate::git_process::look(&membership.checkout_path, crate::workspace::git_branch)
+                .flatten();
         let is_detached = branch.is_none();
         WorktreeInfo {
             path: membership.checkout_path.display().to_string(),
@@ -465,8 +477,7 @@ impl App {
 
             let git_space = ws.git_space().cloned().or_else(|| {
                 ws.resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
-                    .as_deref()
-                    .and_then(crate::workspace::git_space_metadata)
+                    .and_then(|folder| git_space(&folder).ok().flatten())
             });
             if git_space
                 .as_ref()
