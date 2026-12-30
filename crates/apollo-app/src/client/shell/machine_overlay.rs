@@ -363,6 +363,9 @@ fn setup_rows(view: &MachineBox, width: u16, looks: &Looks) -> (Vec<Row>, usize)
         Stage::ConfirmRemove(_) => {
             say("It leaves the list. Its agents keep running there.", looks.base);
         }
+        Stage::ConfirmUpdate(_) => {
+            say("Programs go on; connections drop for a moment.", looks.base);
+        }
         Stage::Failed { message, hint } => {
             say(message, looks.red);
             if let Some(hint) = hint {

@@ -208,7 +208,7 @@ fn api_command() -> Command {
         .subcommand(
             Command::new("call")
                 .about("Call any method of the API and print its answer")
-                .arg(required("method", "METHOD").value_parser(api_method_values()))
+                .arg(required("method", "METHOD").value_parser(super::api::callable_methods()))
                 .arg(
                     Arg::new("params")
                         .value_name("JSON")
@@ -341,13 +341,6 @@ fn integration_target_arg() -> Arg {
         .value_parser(integration_target_values())
 }
 
-fn api_method_values() -> Vec<&'static str> {
-    crate::api::schema::Method::OPERATIONS
-        .iter()
-        .map(|operation| operation.name)
-        .filter(|name| *name != "events.subscribe")
-        .collect()
-}
 
 fn integration_target_values() -> Vec<&'static str> {
     use apollo_agents::hooks;

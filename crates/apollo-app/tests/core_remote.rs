@@ -109,10 +109,15 @@ fn the_list_of_machines_is_that_of_core() {
     world.says(&["machine", "enable", &id]);
     world.says(&["--machine", "build-box", "workspace", "list"]);
 
+    let code = |args: &[&str]| world.run(&[&["machine"], args].concat()).status.code();
     for wrong in ["update", "remove", "enable", "disable"] {
         let refused = world.fails(&["machine", wrong, "office"]);
         assert!(refused.contains("unknown machine 'office'"), "{refused}");
+        assert_eq!(code(&[wrong, "office"]), Some(1), "{wrong}");
+        assert_eq!(code(&[wrong]), Some(2), "{wrong}");
     }
+    assert_eq!(code(&["rename", "office", "--label", "x"]), Some(1));
+    assert_eq!(code(&["rename", "build-box", "--label", "a/b"]), Some(2));
     world.says(&["machine", "remove", "build-box"]);
     assert_eq!(world.json(&["machine", "list", "--json"]), json!([]));
     assert_eq!(of_core(), Value::Null);
@@ -152,6 +157,11 @@ fn core_is_updated_here_and_on_the_other_machine() {
         "what runs there runs on"
     );
 
+    world.says(&["machine", "disable", "office"]);
+    world.program("here/bin/ssh", "#!/bin/sh\necho 'no route' >&2; exit 255\n");
+    let failed = world.run(&["machine", "update", "office"]);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+
     // Here core gets the newest release by itself. This one only says what it was asked.
     std::fs::remove_file(world.path("here/bin/apollo-core")).unwrap();
     let asked = world.path("here/asked");
@@ -161,12 +171,12 @@ fn core_is_updated_here_and_on_the_other_machine() {
     );
     world.program("here/bin/apollo-core", &core);
     world.says(&["machine", "update", "local"]);
-    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "update\n");
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "--json update\n");
     let failing = core.replace("echo \"$*\"", "echo 'no release' >&2; exit 3; echo");
     world.program("here/bin/apollo-core", &failing);
-    assert!(world
-        .fails(&["machine", "update", "local"])
-        .contains("no release"));
+    let failed = world.run(&["machine", "update", "local"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("no release"));
 }
 
 #[test]
@@ -186,6 +196,27 @@ fn a_host_without_core_or_that_does_not_answer_is_not_saved() {
             json!([]),
             "{args:?}"
         );
+    }
+}
+
+/// The first picture of another machine takes longer.
+#[test]
+fn what_is_typed_while_a_remote_window_starts_is_not_lost() {
+    let Some(world) = World::new("early") else {
+        return;
+    };
+    for text in ["first", "second"] {
+        let mut window = world.remote_window(&[]);
+        wait("the question to its terminal", || {
+            let shown = window.screen.lock().unwrap();
+            shown
+                .windows(3)
+                .any(|bytes| bytes == b"\x1b[c")
+                .then_some(())
+        });
+        let (one, two) = text.split_at(3);
+        window.press(&format!("echo {one}''{two}\r"));
+        window.sees(text);
     }
 }
 
@@ -435,6 +466,110 @@ fn a_machine_is_known_by_all_its_addresses_and_its_default_session() {
     assert_eq!(list.as_array().unwrap().len(), 1);
 }
 
+#[test]
+fn a_machine_that_did_not_get_its_new_address_stays_as_it_was() {
+    let Some(world) = World::new("keep") else {
+        return;
+    };
+    world.add_machine();
+    let list = |world: &World| {
+        let list = world.json(&["machine", "list", "--json"]);
+        let list = list.as_array().unwrap().iter();
+        let mut list: Vec<_> = list
+            .map(|one| format!("{} {}", one["label"], one["target"]).replace('"', ""))
+            .collect();
+        list.sort();
+        list
+    };
+    // Another machine with a session of its own has the name already.
+    let other = ["machine", "add", "box", "--label", "second"];
+    world.says(&[&other[..], &["--remote-session", "acr-other"]].concat());
+    world.add_third();
+    let before = ["office box", "second box"];
+    assert_eq!(list(&world), before);
+    let edit = ["machine", "edit", "office", "--target", "crate"];
+    let refused = world.fails(&[&edit[..], &["--label", "second"]].concat());
+    assert!(refused.contains("already called 'second'"), "{refused}");
+    assert_eq!(list(&world), before);
+
+    // A person who changes their mind when it is ready keeps the old one too.
+    let mut cancelled = Guided::start(&world, &edit);
+    cancelled.step("ready");
+    drop(cancelled.child.stdin.take());
+    cancelled.child.wait().unwrap();
+    assert_eq!(list(&world), before);
+
+    world.says(&[&edit[..], &["--label", "third"]].concat());
+    assert_eq!(list(&world), ["second box", "third crate"]);
+}
+
+#[test]
+fn a_command_finds_its_machine_in_the_session_that_apollo_session_names() {
+    let Some(world) = World::new("name") else {
+        return;
+    };
+    world.add_machine();
+    world.add_third();
+    // Another session here has the same name for another computer.
+    let in_other = |args: &[&str]| {
+        let mut command = world.command("here", "apollo");
+        command
+            .env_remove("APC_SESSION")
+            .env("APOLLO_SESSION", "acr-other");
+        let output = command.args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    let session = ["--remote-session", &world.session];
+    in_other(
+        &[
+            &["machine", "add", "crate", "--label", "office"],
+            &session[..],
+        ]
+        .concat(),
+    );
+    let create = ["workspace", "create", "--label", "far"];
+    in_other(&[&["--machine", "office"], &create[..]].concat());
+    assert_eq!(world.panes("third").len(), 1);
+    assert_eq!(world.panes("there").len(), 0);
+}
+
+#[test]
+fn nothing_for_another_machine_happens_here_when_the_line_to_it_is_gone() {
+    let Some(world) = World::new("fall") else {
+        return;
+    };
+    world.add_machine();
+    // Core here has the machine, and nobody gets a line to it.
+    let core = world.path("here/bin/apollo-core");
+    let real = world.core.join("apollo-core");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' --on '*) echo 'no line' >&2; exit 1 ;; esac\n\
+         exec '{}' \"$@\"\n",
+        real.display()
+    );
+    std::fs::remove_file(&core).unwrap();
+    world.program("here/bin/apollo-core", &script);
+    let plugin = world.path("here/h/plugin");
+    std::fs::create_dir_all(&plugin).unwrap();
+    let manifest = "id = \"example.near\"\nname = \"near\"\nversion = \"0.1.0\"\n\
+                    min_apollo_version = \"0.2.0\"\n";
+    std::fs::write(plugin.join("apollo-plugin.toml"), manifest).unwrap();
+    for args in [
+        &["plugin", "config-dir", "example.far"][..],
+        &["plugin", "link", plugin.to_str().unwrap()],
+        &["plugin", "install", "example/far", "--yes"],
+        &["plugin", "uninstall", "example.far"],
+        &["plugin", "list"],
+        &["workspace", "list"],
+    ] {
+        let said = world.fails(&[&["--machine", "office"], args].concat());
+        assert!(said.contains("no line"), "{args:?}: {said}");
+    }
+    for app in ["apollo", "apollo-dev"] {
+        assert!(!world.path("here/c").join(app).join("plugins").exists());
+    }
+}
+
 /// The session of the saved machine.
 fn session_of(world: &World) -> String {
     let list = world.json(&["machine", "list", "--json"]);
@@ -620,27 +755,81 @@ fn a_helper_here_stays_with_a_machine_until_that_is_off_or_somebody_stops_apollo
 }
 
 #[test]
-fn a_picture_dropped_on_a_window_reaches_the_program_there_whole() {
+fn files_dropped_on_a_window_reach_the_program_there_whole() {
     let Some(world) = World::new("img") else {
         return;
     };
-    // The most that a picture can have.
-    let picture: Vec<u8> = (0..16 * 1024 * 1024_u32).map(|n| (n / 7) as u8).collect();
-    let dropped = world.path("here/h/picture.png");
-    std::fs::write(&dropped, &picture).unwrap();
+    // The most that a file can have.
+    let whole: Vec<u8> = (0..16 * 1024 * 1024_u32).map(|n| (n / 7) as u8).collect();
+    let larger = [&whole[..], b"x"].concat();
+    let folder = world.path("here/h");
+    std::fs::write(folder.join("same.txt"), "here and there").unwrap();
+    std::fs::write(folder.join(".secret"), "a key").unwrap();
+    // Both computers have one disk here. A file that only this one has is a link to what only the
+    // processes of the window have open.
+    // The other computer has its own open files with small numbers.
+    let mut opens = "#!/bin/bash\n".to_owned();
+    let only_here = [
+        ("larger.zip", &larger[..]),
+        ("whole.zip", &whole),
+        ("the plan.txt", b"a plan"),
+    ];
+    for (number, (name, bytes)) in (201..).zip(only_here) {
+        let bytes_of = world.path(&format!("here/{number}"));
+        std::fs::write(&bytes_of, bytes).unwrap();
+        symlink(format!("/dev/fd/{number}"), folder.join(name)).unwrap();
+        opens += &format!("exec {number}<'{}'\n", bytes_of.display());
+    }
+    opens += "exec apollo \"$@\"\n";
+    world.program("here/bin/with-files", &opens);
+    // So the core of each computer runs before.
+    world.add_machine();
+    world.says(&["--machine", "office", "workspace", "list"]);
+    let folder = folder.display();
 
-    let mut window = world.remote_window(&[]);
+    let mut window = world.window_of(
+        "with-files",
+        &["--remote", "box", "--session", &world.session],
+    );
     window.see("$");
     window.press("cp ");
-    window.press(&format!("\x1b[200~{}\x1b[201~", dropped.display()));
-    window.see("clipboard.png");
-    window.press(" copy; mv copy whole\r");
-    let whole = world.path("there/h/whole");
-    wait("the picture there", || whole.exists().then_some(()));
+    // What is typed at once comes behind the paths, and one of the files is too large.
+    window.press(&format!(
+        "\x1b[200~{folder}/larger.zip {folder}/whole.zip {folder}/the\\ plan.txt\x1b[201~"
+    ));
+    window.press(" . && touch copied\r");
+    window.see("copied whole.zip and 1 more to");
+    window.see("larger.zip was not copied");
+    let there = world.path("there/h");
+    wait("the files there", || {
+        there.join("copied").exists().then_some(())
+    });
     assert!(
-        std::fs::read(whole).unwrap() == picture,
+        std::fs::read(there.join("whole.zip")).unwrap() == whole,
         "not the same bytes"
     );
+    let plan = std::fs::read_to_string(there.join("the_plan.txt")).unwrap();
+    assert_eq!(plan, "a plan");
+
+    // A path that is there too stays as it was pasted, and so does one with a hidden part.
+    for path in [format!("{folder}/same.txt"), format!("{folder}/.secret")] {
+        window.press("echo is:");
+        window.press(&format!("\x1b[200~{path}\x1b[201~"));
+        window.press("\r");
+        window.see(&format!("\nis:{path}"));
+    }
+
+    // The copies go with the terminal.
+    let copies = world
+        .path("there/s/apollo-core")
+        .join(&world.session)
+        .join("files");
+    let left = || std::fs::read_dir(&copies).map_or(0, Iterator::count);
+    assert_eq!(left(), 1, "one terminal has copies in {copies:?}");
+    let list = world.json(&["--machine", "office", "pane", "list"]);
+    let pane = list["result"]["panes"][0]["pane_id"].as_str().unwrap();
+    world.says(&["--machine", "office", "pane", "close", pane]);
+    wait("no copy there", || (left() == 0).then_some(()));
 }
 
 struct SshAgent(Child);
@@ -939,6 +1128,55 @@ fn typing_goes_on_in_a_remote_window_while_the_line_is_cut() {
     }
 }
 
+/// The line hangs, a person types a command, and the machine is away for longer than typing waits.
+#[test]
+fn a_command_that_core_never_confirmed_does_not_run_much_later() {
+    let Some(world) = World::new("late") else {
+        return;
+    };
+    let mut window = world.remote_window(&[]);
+    window.types_until("kept=alive; echo now-$kept", "now-alive", PATIENCE);
+    let made = world.path("there/h/made");
+    world.signal_bridges(libc::SIGSTOP);
+    window.press(&format!("touch '{}'\r", made.display()));
+    std::thread::sleep(Duration::from_millis(500));
+
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    world.program("here/bin/ssh", "#!/bin/sh\nexit 255\n");
+    world.signal_bridges(libc::SIGKILL);
+    std::thread::sleep(Duration::from_secs(11));
+    assert!(!made.exists(), "it never went there");
+    world.program("here/bin/ssh", &ssh);
+    window.types_until("echo back-$kept", "back-alive", PATIENCE);
+    assert!(!made.exists(), "{}", window.shown());
+}
+
+/// It waits for a dropped file first, and then for the line.
+#[test]
+fn a_command_behind_a_file_does_not_run_much_later_either() {
+    let Some(world) = World::new("both") else {
+        return;
+    };
+    let file = world.path("here/h/plan.txt");
+    std::fs::write(&file, "a plan").unwrap();
+    let mut window = world.remote_window(&[]);
+    window.types_until("kept=alive; echo now-$kept", "now-alive", PATIENCE);
+    let made = world.path("there/h/made");
+    world.signal_bridges(libc::SIGSTOP);
+    window.press(&format!("\x1b[200~{}\x1b[201~", file.display()));
+    window.press(&format!("\rtouch '{}'\r", made.display()));
+    std::thread::sleep(Duration::from_secs(7));
+
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    world.program("here/bin/ssh", "#!/bin/sh\nexit 255\n");
+    world.signal_bridges(libc::SIGKILL);
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(!made.exists(), "it never went there");
+    world.program("here/bin/ssh", &ssh);
+    window.types_until("echo back-$kept", "back-alive", PATIENCE);
+    assert!(!made.exists(), "{}", window.shown());
+}
+
 #[test]
 fn a_remote_window_waits_for_a_machine_that_is_away_for_long() {
     let Some(world) = World::new("awy") else {
@@ -1209,6 +1447,60 @@ fn whether_agents_there_come_back_is_up_to_the_settings_there() {
             window.shown()
         );
     }
+}
+
+#[test]
+fn a_person_names_an_agent_on_the_other_machine() {
+    let Some(world) = World::new("nam") else {
+        return;
+    };
+    let mut window = on_the_other_machine(&world);
+    let agent = "#!/bin/sh\nprintf '\\033]7501;state=idle:app=claude-code\\007here I am\\n'\ncat\n";
+    world.program("there/bin/claude", agent);
+    window.types_until("claude", "here I am", PATIENCE);
+    let agents = || {
+        let list = world.json(&["--machine", "office", "agent", "list"]);
+        list["result"]["agents"].as_array().unwrap().clone()
+    };
+    wait("the agent", || (agents().len() == 1).then_some(()));
+    window.press("\x11a");
+    window.sees("Empty name clears the label");
+    window.press("\x03night shift\r");
+    wait("its name", || {
+        (agents()[0]["name"] == "night shift").then_some(())
+    });
+}
+
+#[test]
+fn a_path_printed_on_the_other_machine_opens_there() {
+    let Some(world) = World::new("pth") else {
+        return;
+    };
+    let mut window = on_the_other_machine(&world);
+    std::fs::create_dir(world.path("there/h/proj")).unwrap();
+    std::fs::write(world.path("there/h/proj/plan.txt"), "a plan").unwrap();
+    window.types_until("cd; echo proj/pl'an.txt'", "proj/plan.txt", PATIENCE);
+    let folder = || {
+        let list = world.json(&["--machine", "office", "pane", "list"]);
+        let panes = list["result"]["panes"].as_array().unwrap().clone();
+        let mut folders = panes.iter().filter_map(|pane| pane["cwd"].as_str());
+        folders
+            .any(|cwd| cwd.ends_with("there/h/proj"))
+            .then_some(())
+    };
+    assert!(folder().is_none());
+    let screen = window.shown();
+    let (row, column) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let at = line.find("proj/plan.txt")?;
+            Some((row + 1, line[..at].chars().count() + 3))
+        })
+        .unwrap();
+    let click = |end: char| format!("\x1b[<16;{column};{row}{end}");
+    window.press(&(click('M') + &click('m')));
+    wait("a tab in that folder", folder);
 }
 
 #[test]
@@ -1498,6 +1790,84 @@ fn an_agent_there_that_asked_while_the_line_was_down_is_told_once_by_one_window(
         is("working");
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// The window has the other machine open too, but shows this one. Nobody looks at the tab there.
+#[test]
+fn an_agent_on_a_machine_that_is_not_in_front_is_done_and_rings() {
+    let Some(far) = Faraway::new("beh") else {
+        return;
+    };
+    let world = &far.world;
+    world.workspace(&[], "nearby");
+    world.configure(
+        "here",
+        "[ui]\nsidebar_start_collapsed = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n",
+    );
+    let rang = || {
+        let mut asked = own_folders::asked_of_the_desktop();
+        asked.retain(|line| {
+            line.starts_with("terminal-notifier") || line.starts_with("notify-send")
+        });
+        asked.len()
+    };
+    let agent = || {
+        let terminals = far.there("terminal.list", json!({}))["terminals"].take();
+        let mut terminals = terminals.as_array().unwrap().iter();
+        let agent = terminals.find(|one| one["labels"]["apollo.pane"] == "w1:p1");
+        agent.unwrap().clone()
+    };
+    let is = |state: &str| {
+        let terminal = agent()["address"].take();
+        let report = json!({"terminal": terminal, "state": state, "source": "test"});
+        assert!(!far.there("terminal.report", report).is_null());
+    };
+    let mut window = world.window(&[]);
+    // It starts with the other machine in front.
+    window.sees("claude --verbose");
+    std::thread::sleep(Duration::from_secs(1));
+    window.goes_to("nearby", PATIENCE);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(window.shown().contains("nearby> "), "{}", window.shown());
+    is("working");
+    window.sees("working");
+    let before = rang();
+    is("idle");
+    window.sees("done");
+    wait("the notification", || (rang() > before).then_some(()));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(rang(), before + 1);
+    assert!(window.shown().contains("done"), "{}", window.shown());
+
+    // Another window has that machine in front. What rings there rings in it.
+    world.select_machine();
+    let other = world.window(&[]);
+    other.sees("nearby");
+    std::thread::sleep(Duration::from_secs(2));
+    window.types_until("echo us''ed", "used", SOON);
+    std::thread::sleep(Duration::from_secs(2));
+    let rings = |window: &Window| {
+        let screen = window.screen.lock().unwrap();
+        // The end of a title is the same byte.
+        let (mut rings, mut in_title) = (0, false);
+        for (at, byte) in screen.iter().enumerate() {
+            match byte {
+                b']' if at > 0 && screen[at - 1] == 0x1b => in_title = true,
+                b'\\' if at > 0 && screen[at - 1] == 0x1b => in_title = false,
+                7 if !std::mem::take(&mut in_title) => rings += 1,
+                _ => {}
+            }
+        }
+        rings
+    };
+    let before = rings(&other);
+    let pane = far.office(&["pane", "split", "w1:p1", "--direction", "right"]);
+    assert!(pane.status.success(), "{pane:?}");
+    assert!(far
+        .office(&["pane", "run", "w1:p2", "printf '\\a'"])
+        .status
+        .success());
+    wait("the bell", || (rings(&other) > before).then_some(()));
 }
 
 #[test]

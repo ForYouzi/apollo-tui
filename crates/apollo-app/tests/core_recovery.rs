@@ -249,6 +249,45 @@ fn a_new_conversation_comes_back_from_its_first_message_on() {
     assert_eq!(again, [format!(" in {two}"), resumed]);
 }
 
+/// The shell stays in its folder and starts the agent in another one. Then Apollo is stopped, and
+/// core goes on for somebody else: the next window starts the pane.
+#[test]
+fn an_agent_comes_back_in_its_own_folder_after_a_stop() {
+    let Some(world) = Desk::new("sub") else {
+        return;
+    };
+    world.agent("echo \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile :; do sleep 1; done\n");
+    let pane = world.workspace("one");
+    let _other = world.start_other();
+    world.types(&pane, &format!("(cd {} && claude)", world.folder("two")));
+    world.until("the agent is known", || {
+        world.run(&["agent", "get", &pane]).status.success()
+    });
+    let report = ["pane", "report-agent-session", &pane, "--agent", "claude"];
+    let session = ["--source", "apollo:claude", "--agent-session-id", "mine"];
+    let output = world.run(&[&report[..], &session].concat());
+    assert!(output.status.success(), "{output:?}");
+    world.until("its options are noted", || {
+        world.way_back(&pane).is_object()
+    });
+    // Core has its command soon after that.
+    std::thread::sleep(Duration::from_secs(5));
+    let folder = physical(&world.folder("two"));
+    let known = world.pane(&pane)["cwd"].clone();
+    let known = known.as_str().map(physical);
+    assert_ne!(known.as_deref(), Some(&*folder), "that of its shell");
+
+    assert!(world.run(&["server", "stop"]).status.success());
+    let terminal = world.terminal(&pane);
+    assert_eq!(world.record(&terminal)["waiting"], true, "core runs on");
+    let _window = world.window();
+    world.until("the agent runs again", || world.starts().len() > 1);
+    assert_eq!(
+        world.starts()[1],
+        format!("--resume mine in {}", folder.display())
+    );
+}
+
 #[test]
 fn an_agent_that_was_closed_while_nobody_looked_stays_away() {
     let Some(world) = Desk::new("away") else {
@@ -372,10 +411,22 @@ fn an_agent_comes_back_with_the_options_it_was_started_with() {
 
 #[test]
 fn the_shell_of_the_config_runs_the_agent_and_stays() {
-    let Some(world) = Desk::new("shell") else {
+    // The second one can't read a line of `sh`. Not every system has it.
+    for shell in ["/bin/bash", "/bin/tcsh"] {
+        if Path::new(shell).exists() {
+            the_agent_runs_in(shell);
+        }
+    }
+}
+
+fn the_agent_runs_in(shell: &str) {
+    let name = format!("shell-{}", shell.rsplit('/').next().unwrap());
+    let Some(world) = Desk::new(&name) else {
         return;
     };
-    world.configure("onboarding = false\n[terminal]\ndefault_shell = \"/bin/bash\"\nshell_mode = \"non_login\"\n");
+    world.configure(&format!(
+        "onboarding = false\n[terminal]\ndefault_shell = \"{shell}\"\nshell_mode = \"non_login\"\n"
+    ));
     let agent = world.workspace("one");
     let plain = world.split(&agent, "two");
     world.conversation(&agent, "mine", 1000);
@@ -385,14 +436,20 @@ fn the_shell_of_the_config_runs_the_agent_and_stays() {
     let _window = world.window();
     world.all_run(2);
     world.until("the agent runs", || !world.starts().is_empty());
-    let front = |terminal: &str| world.record(terminal)["foreground"]["argv"].clone();
+    // It can call itself `-bin/tcsh`.
+    let is_front = |terminal: &str| {
+        let argv = world.record(terminal)["foreground"]["argv"].take();
+        let program = argv[0].as_str().and_then(|path| path.rsplit('/').next());
+        let is_for_agent = argv
+            .as_array()
+            .is_some_and(|argv| argv.contains(&json!("-c")));
+        !is_for_agent && program == shell.rsplit('/').next()
+    };
     let plain = world.terminal(&plain);
-    world.until("the shell runs", || front(&plain) == json!(["/bin/bash"]));
+    world.until("the shell runs", || is_front(&plain));
     let terminal = world.terminal(&agent);
     world.call("terminal.interrupt", json!({"terminal": terminal}));
-    world.until("the shell is there after the agent", || {
-        front(&terminal) == json!(["/bin/bash"])
-    });
+    world.until("the shell is there after the agent", || is_front(&terminal));
 }
 
 impl Desk {
@@ -490,6 +547,7 @@ fn a_running_agent_says_whether_it_comes_back() {
         return;
     };
     world.agent("echo \"$*\" >>\"$HOME/starts\"\nwhile :; do sleep 1; done\n");
+    world.agents_return(true);
     let pane = world.workspace("one");
     world.types(&pane, "claude --verbose");
     world.until("the agent is known", || {
@@ -500,18 +558,19 @@ fn a_running_agent_says_whether_it_comes_back() {
     let output = world.run(&[&report[..], &session].concat());
     assert!(output.status.success(), "{output:?}");
     let command = json!(["claude", "--verbose", "--resume", "{conversation}"]);
+    world.comes_back(&pane, true, "");
     // Its hook gives core nothing while the label has no command.
-    for (returns, says) in [(true, &command), (false, &json!([])), (true, &command)] {
+    let none = json!([]);
+    for (returns, says) in [(false, &none), (true, &command), (false, &none)] {
+        let log = world.log();
         world.agents_return(returns);
         world.reload();
         world.until("its terminal says it", || {
             world.way_back(&pane)["argv"] == *says
         });
+        // Else the next round could take the word of this one for its own.
+        world.comes_back(&pane, returns, &log);
     }
-    world.agents_return(false);
-    let log = world.log();
-    world.reload();
-    world.comes_back(&pane, false, &log);
     world.crash();
     world.all_run(1);
     std::thread::sleep(Duration::from_secs(2));

@@ -1002,6 +1002,8 @@ fn start_hooks_run_when_a_session_begins_and_not_when_core_restarts() {
     };
     world.json(&["workspace", "create"]);
     wait_until("the start hook runs", || starts() == 1);
+    // Linux says only in which second a program started, so younger ones prove nothing.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
 
     // Its programs live on, whether core restarts as planned or crashes.
     world.core(&["server", "restart"]);

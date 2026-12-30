@@ -109,6 +109,30 @@ impl World {
         Some(world)
     }
 
+    /// Makes a third computer, to which the address `crate` leads from now on.
+    pub fn add_third(&self) {
+        let ssh = self.path("here/bin/ssh");
+        for folder in ["h", "c", "s", "r", "bin", "t"] {
+            std::fs::create_dir_all(self.path("third").join(folder)).unwrap();
+        }
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(self.path("third/r"), private).unwrap();
+        self.link(self.core.join("apollo-core"), "third", "apollo-core");
+        let to = |computer: &str| self.path(computer).display().to_string();
+        let script = std::fs::read_to_string(&ssh).unwrap();
+        self.program("here/bin/ssh-there", &script);
+        self.program(
+            "here/bin/ssh-third",
+            &script.replace(&to("there"), &to("third")),
+        );
+        let here = self.path("here/bin").display().to_string();
+        let choose = format!(
+            "#!/bin/sh\ncase \" $* \" in *' crate '*) exec '{here}/ssh-third' \"$@\" ;; esac\n\
+             exec '{here}/ssh-there' \"$@\"\n"
+        );
+        self.program("here/bin/ssh", &choose);
+    }
+
     pub fn trap(&self) -> PathBuf {
         self.path("there/started")
     }
@@ -242,6 +266,11 @@ impl World {
     }
 
     pub fn window(&self, args: &[&str]) -> Window {
+        self.window_of("apollo", args)
+    }
+
+    /// The same, started by a program in `here/bin`.
+    pub fn window_of(&self, program: &str, args: &[&str]) -> Window {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: 30,
@@ -249,7 +278,7 @@ impl World {
                 ..PtySize::default()
             })
             .unwrap();
-        let mut command = CommandBuilder::new(self.path("here/bin/apollo"));
+        let mut command = CommandBuilder::new(self.path("here/bin").join(program));
         command.args(args);
         command.env_clear();
         for (name, value) in self.environment("here") {
@@ -277,7 +306,10 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        for computer in ["here", "there"] {
+        for computer in ["here", "there", "third"] {
+            if !self.path(computer).exists() {
+                continue;
+            }
             // Not through `bin`: a test may have taken core away there.
             let core = |session: &str, args: &[&str]| {
                 Command::new(self.core.join("apollo-core"))

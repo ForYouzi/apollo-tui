@@ -206,6 +206,33 @@ impl GhosttyPaneCore {
                 .observe(format!("\x1b]2;{title}\x07").as_bytes());
         }
     }
+
+    fn show(&mut self, told: &Told) {
+        self.show_title(&told.title);
+        let progress: String = told.progress.chars().filter(|c| !c.is_control()).collect();
+        if self.agent_osc_state.latest_progress() != progress {
+            self.agent_osc_state
+                .observe(format!("\x1b]9;{progress}\x07").as_bytes());
+        }
+    }
+}
+
+/// What the program told about itself. It is on no screen, so core says it.
+#[derive(Debug, Default)]
+pub(super) struct Told {
+    pub(super) title: String,
+    /// What came after `9;`.
+    pub(super) progress: String,
+}
+
+impl Told {
+    pub(super) fn of(record: &serde_json::Value) -> Self {
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+        Self {
+            title: text(&record["title"]),
+            progress: text(&record["progress"]["raw"]),
+        }
+    }
 }
 
 pub(crate) struct PaneTerminal {
@@ -525,16 +552,6 @@ impl PaneTerminal {
         self.ghostty.wheel_routing()
     }
 
-    pub(crate) fn screen_text_snapshot(
-        &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        u16,
-        Vec<crate::ghostty::ScreenTextRow>,
-    )> {
-        self.ghostty.screen_text_snapshot()
-    }
-
     pub fn cursor_state(&self) -> Option<TerminalCursorState> {
         self.ghostty.cursor_state()
     }
@@ -619,6 +636,11 @@ impl PaneTerminal {
         resolve: fn(&str, usize) -> Option<std::ops::Range<usize>>,
     ) -> Vec<crate::api::schema::PaneLinkRegion> {
         self.ghostty.link_regions_at(col, row, resolve)
+    }
+
+    /// Whether something that a person typed stands at the prompt, if the shell marks its prompt.
+    pub(crate) fn has_typed_input(&self) -> bool {
+        self.ghostty.has_typed_input()
     }
 
     pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::ghostty::LinkTarget> {
@@ -1529,12 +1551,36 @@ impl GhosttyPaneTerminal {
         }
     }
 
+    pub(super) fn show(&self, told: &Told) {
+        if let Ok(mut core) = self.core.lock() {
+            core.show(told);
+        }
+    }
+
+    /// The terminal was reset, so the program has no colors of its own any more and those of the
+    /// window are gone.
+    pub(super) fn take_colors_again(&self) {
+        let theme = {
+            let Ok(mut core) = self.core.lock() else {
+                return;
+            };
+            core.child_default_foreground_changed = false;
+            core.child_default_background_changed = false;
+            core.transient_default_color_owner_pgid = None;
+            core.default_color_tracker = DefaultColorOscTracker::default();
+            core.default_color_event_tracker = DefaultColorEventTracker::default();
+            core.host_terminal_theme
+        };
+        self.apply_host_terminal_theme(theme);
+    }
+
     /// Shows a snapshot of core in place of everything before, with the settings of this pane.
-    /// Gives the folder that the program told.
+    /// Without a word of core, the program told what it told before. Gives the folder that the
+    /// program told.
     pub(super) fn load_snapshot(
         &self,
         snapshot: &[u8],
-        title: &str,
+        told: Option<Told>,
     ) -> std::io::Result<Option<std::path::PathBuf>> {
         let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
         let terminal = {
@@ -1546,14 +1592,14 @@ impl GhosttyPaneTerminal {
             .pwd()
             .ok()
             .and_then(|pwd| parse_reported_cwd(&pwd));
-        self.replace_terminal(terminal, title)?;
+        self.replace_terminal(terminal, told)?;
         Ok(cwd)
     }
 
     /// Lets go of the screen and its history.
     pub(super) fn forget(&self) -> std::io::Result<()> {
         let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
-        let (terminal, title) = {
+        let terminal = {
             let core = self.lock()?;
             let old = &core.terminal;
             let terminal = crate::ghostty::Terminal::new(
@@ -1561,10 +1607,9 @@ impl GhosttyPaneTerminal {
                 old.rows().map_err(failed)?,
                 old.max_scrollback(),
             );
-            let title = core.agent_osc_state.terminal_title().map(str::to_owned);
-            (terminal.map_err(failed)?, title)
+            terminal.map_err(failed)?
         };
-        self.replace_terminal(terminal, &title.unwrap_or_default())
+        self.replace_terminal(terminal, None)
     }
 
     fn lock(&self) -> std::io::Result<std::sync::MutexGuard<'_, GhosttyPaneCore>> {
@@ -1576,7 +1621,7 @@ impl GhosttyPaneTerminal {
     fn replace_terminal(
         &self,
         mut terminal: crate::ghostty::Terminal,
-        title: &str,
+        told: Option<Told>,
     ) -> std::io::Result<()> {
         let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
         let mut core = self.lock()?;
@@ -1612,8 +1657,12 @@ impl GhosttyPaneTerminal {
         core.default_color_event_tracker = DefaultColorEventTracker::default();
         core.c1_xtgettcap_tracker = C1XtgettcapQueryTracker::default();
         core.cursor_settle_state = CursorPositionSettleState::default();
+        let told = told.unwrap_or_else(|| Told {
+            title: core.agent_osc_state.terminal_title().unwrap_or_default().to_owned(),
+            progress: core.agent_osc_state.latest_progress().to_owned(),
+        });
         core.agent_osc_state = AgentOscStateTracker::default();
-        core.show_title(title);
+        core.show(&told);
 
         let mut render_state = crate::ghostty::RenderState::new().map_err(failed)?;
         render_state.update(&terminal).map_err(failed)?;
@@ -2384,21 +2433,6 @@ impl GhosttyPaneTerminal {
             .filter(|bytes| !bytes.is_empty())
     }
 
-    pub(crate) fn screen_text_snapshot(
-        &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        u16,
-        Vec<crate::ghostty::ScreenTextRow>,
-    )> {
-        let core = self.core.lock().ok()?;
-        Some((
-            core.terminal.active_screen().ok()?,
-            core.terminal.cols().ok()?,
-            core.terminal.screen_text_rows().ok()?,
-        ))
-    }
-
     pub fn visible_text(&self) -> String {
         self.core
             .lock()
@@ -2530,6 +2564,11 @@ impl GhosttyPaneTerminal {
                 end_col: region.end_col,
             })
             .collect()
+    }
+
+    pub(crate) fn has_typed_input(&self) -> bool {
+        let core = self.core.lock();
+        core.is_ok_and(|core| core.terminal.has_typed_input().unwrap_or(false))
     }
 
     pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::ghostty::LinkTarget> {
@@ -7000,6 +7039,52 @@ mod tests {
         assert_eq!(result.terminal_responses.len(), 1);
         assert!(String::from_utf8_lossy(&result.terminal_responses[0]).contains('R'));
         assert!(rx.try_recv().is_err());
+    }
+
+    /// The connection is back, and what comes is no snapshot: core has another version there.
+    #[test]
+    fn a_terminal_that_begins_anew_has_the_colors_of_the_window() {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let color = |r| crate::terminal_theme::RgbColor { r, g: 2, b: 3 };
+        pane.apply_host_terminal_theme(crate::terminal_theme::TerminalTheme {
+            foreground: Some(color(1)),
+            background: Some(color(9)),
+            ..Default::default()
+        });
+        let colors = || {
+            let core = pane.core.lock().unwrap();
+            let foreground = core.terminal.effective_foreground_color().unwrap();
+            let background = core.terminal.effective_background_color().unwrap();
+            (foreground.map(|color| color.r), background.map(|color| color.r))
+        };
+        assert_eq!(colors(), (Some(1), Some(9)));
+        // The program chose one, and has to say so again.
+        let id = PaneId::from_raw(1);
+        pane.process_pty_bytes(id, 0, b"\x1b]10;rgb:44/44/44\x07", &tx);
+        assert_eq!(colors(), (Some(0x44), Some(9)));
+        pane.process_pty_bytes(id, 0, b"\x1bc\x1b[3J", &tx);
+        pane.take_colors_again();
+        assert_eq!(colors(), (Some(1), Some(9)));
+    }
+
+    /// Nobody prints them again for somebody who comes later.
+    #[test]
+    fn a_new_picture_comes_with_what_the_program_told() {
+        let (tx, _rx) = mpsc::channel(4);
+        let new = || crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+        let pane = GhosttyPaneTerminal::new(new(), tx).unwrap();
+        let record = serde_json::json!({"title": "work", "progress": {"raw": "4;1;-1"}});
+        pane.replace_terminal(new(), Some(Told::of(&record))).unwrap();
+        let told = || (pane.agent_osc_title(), pane.agent_osc_progress());
+        let both = ("work".to_owned(), "4;1;-1".to_owned());
+        assert_eq!(told(), both);
+        pane.forget().unwrap();
+        assert_eq!(told(), both, "core said nothing");
+        let record = serde_json::json!({"title": "", "progress": null});
+        pane.replace_terminal(new(), Some(Told::of(&record))).unwrap();
+        assert_eq!(told(), Default::default());
     }
 
     #[test]

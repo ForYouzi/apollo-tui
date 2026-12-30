@@ -36,7 +36,7 @@ The list shows your saved machines with their address, state and number of agent
 | `Tab` | Edit the host, user, port and name. |
 | `Ctrl+t` | Turn it off. Apollo disconnects and stays disconnected until you turn it on. The agents there keep running. |
 | `Ctrl+d` | Remove it from the list. Apollo asks first, and the agents there keep running. |
-| `Ctrl+r` | Update apollo-core there to the version on your computer. The agents there keep running, also when you close the box. |
+| `Ctrl+r` | Update apollo-core there to the version on your computer. Apollo asks first. The agents there keep running, and connections to it drop for a moment. You can close the box meanwhile; a notice says how it ended. |
 | `Esc` | Clear the search, then go back one level. |
 
 With the mouse, click a row to select it and click it again to open it. The keys at the bottom are buttons too.
@@ -65,13 +65,22 @@ In a shell, use `apollo machine add <ssh-target>`, `apollo machine edit <machine
 - Apollo always asks before trusting a new machine, even if your SSH settings accept new keys silently. If a known machine's key has changed, Apollo stops.
 - The questions need OpenSSH 8.4 or newer on your computer. On Windows the box cannot ask questions. Run `ssh you@devbox` once in a terminal to trust the machine, and use a key from your SSH agent.
 
+### Files and pictures
+
+Drop files on a pane of another machine, or paste their full paths and nothing else. Apollo copies the files there and types their new paths. One line says what went where, such as `copied report.pdf to devbox`. `Ctrl+v` (`remote_image_paste`) does the same with a picture in the clipboard.
+
+- A file can have at most 16 MiB. A notice names each one that was not copied.
+- The copies are for the program in that pane. They are in `~/.local/state/apollo-core/<session>/files/<terminal>/` there. apollo-core deletes them when you close the pane, or a day after its program has ended by itself, so nothing stays for good. Copy a file elsewhere to keep it.
+- These paths stay text and copy nothing: a path that the other machine has too, a folder, a path with a hidden part such as `.ssh` or `.env`, and a path of the system such as `/etc/hosts`.
+- What you type during a copy waits behind the paths. After 10 seconds Apollo gives the paste up, says so, and types what waited, unless [the connection is away](#what-runs-there) too.
+
 ## Keybindings
 
 `--remote-keybindings local` (the default) keeps the keybindings from your local config. `--remote-keybindings server` uses those of the Apollo config on the remote machine, if it has one. Give it at most once, and only with `--remote`.
 
 ## What differs
 
-- Links: remote panes link URLs only; their paths name another machine's files. See [Links](Usage#links).
+- Links: `Ctrl`-click on a path opens a new tab in its folder on that machine, and your terminal gets only URLs as links. See [Links](Usage#links).
 - Folder reporting: `host_cwd = "osc7"` sends nothing for a remote endpoint. See [Folder reporting](Usage#folder-reporting).
 - `APOLLO_REMOTE_BINARY` is not supported: Apollo never uploads itself to another machine, and setting it stops with an error.
 
@@ -85,11 +94,11 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 
 Apollo itself is not needed there. If it is installed, a window on your computer does not start it.
 
-Workspaces, tabs and names of a machine are kept in its own core. Every window on that machine shows the same, wherever it runs. Shells, start folders, scrollback, worktree folders and key commands there follow the Apollo config of that machine: `[terminal]`, `[session]`, `[worktrees]`, `[advanced]` and `[keys]`. Without one, they have the defaults, such as the login shell there. Colors, sounds and the sidebar are those of your computer.
+Workspaces, tabs and names of a machine are kept in its own core. Every window on that machine shows the same, wherever it runs. Shells, start folders, scrollback, worktree folders and key commands there follow the Apollo config of that machine: `[terminal]`, `[session]`, `[worktrees]`, `[advanced]` and `[keys]`. Without one, they have the defaults, such as the login shell there. When one of these sections has a mistake, the window says so, and a reload keeps what it had. Colors, sounds and the sidebar are those of your computer.
 
 When the connection is lost, or core there restarts, the window stays and connects again by itself. The programs there run on meanwhile.
 
-- What you type reaches them if the connection is back within 10 seconds. What you type later is dropped, up to the end of its line.
+- What you type reaches them if the connection is back within 10 seconds after you typed it. A wait behind a [copy](#files-and-pictures) counts too. Otherwise it is dropped, up to the end of its line.
 - After those 10 seconds, a machine is shown as `reconnecting`.
 - A window started with `--remote` stays open as long as it takes. It ends only when the connection is lost and the machine asks for a login, or when someone stopped the session on your computer meanwhile.
 

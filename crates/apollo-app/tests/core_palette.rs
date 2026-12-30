@@ -2,6 +2,7 @@
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -14,7 +15,7 @@ use world::{wait_until, Window, World};
 const AGENT: &str = r#"#!/bin/sh
 stty raw -echo
 printf '\033]7501;state=working:app=claude-code\007'
-exec cat > "$HOME/typed"
+cat > "$HOME/typed"
 "#;
 
 /// Finds a line and takes it.
@@ -23,8 +24,22 @@ fn choose(window: &Window, search: &str, line: &str) {
     window.wait_for("Command palette");
     window.types(search);
     window.wait_for(line);
-    window.types("\r");
-    window.wait_without("Command palette");
+    // A line that is not drawn yet, or changed since, is not taken: the palette says so and stays.
+    // Then a person presses Enter again.
+    let is_open = || window.screen().contains("Command palette");
+    let asked = Instant::now();
+    while is_open() {
+        assert!(
+            asked.elapsed() < Duration::from_secs(20),
+            "{line}:\n{}",
+            window.screen()
+        );
+        window.types("\r");
+        let drawn = Instant::now() + Duration::from_secs(1);
+        while is_open() && Instant::now() < drawn {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 fn agents(world: &World, list: &str) -> Vec<Value> {
@@ -38,7 +53,7 @@ fn count(world: &World, what: &str) -> usize {
 }
 
 #[test]
-fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
+fn an_agent_gets_a_name_stops_its_work_leaves_and_comes_back_from_the_palette() {
     let Some(world) = World::new("palette") else {
         return;
     };
@@ -61,6 +76,18 @@ fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
         agents.len() == 1 && agents[0]["agent_status"] == "working"
     };
     wait_until("the agent works", works);
+    // The next lines are about the agent in front, whose tab the window shows a moment later.
+    wait_until("the agent is in front", || {
+        agents(&world, "agents")[0]["focused"] == true
+    });
+
+    choose(&window, "rename agent", "Rename agent");
+    window.wait_for("Empty name clears the label");
+    window.types("\x03night shift\r");
+    window.wait_without("Empty name clears the label");
+    wait_until("the agent has its name", || {
+        agents(&world, "agents")[0]["name"] == "night shift"
+    });
 
     choose(&window, "interrupt agent", "Interrupt agent");
     let typed = world.root.join("h/typed");
@@ -73,7 +100,7 @@ fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
         agents(&world, "agents").is_empty() && agents(&world, "detached_agents").len() == 1
     });
     assert_eq!(count(&world, "pane"), 2);
-    choose(&window, "bring back", "Bring back agent · claude");
+    choose(&window, "bring back", "Bring back agent · night shift");
     wait_until("it is back", || agents(&world, "agents").len() == 1);
     assert!(agents(&world, "detached_agents").is_empty());
 

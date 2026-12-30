@@ -90,6 +90,7 @@ pub(super) enum Stage {
         selected: usize,
     },
     ConfirmRemove(ClientEndpointId),
+    ConfirmUpdate(ClientEndpointId),
     Failed {
         message: String,
         hint: Option<String>,
@@ -229,6 +230,7 @@ impl MachineBox {
             },
             (Stage::Ready { .. }, _) => format!("{name} is connected"),
             (Stage::ConfirmRemove(_), _) => format!("Remove {name}?"),
+            (Stage::ConfirmUpdate(_), _) => format!("Update apollo-core on {name}?"),
             (Stage::Failed { .. }, Some(Job::Remove(_))) => format!("Could not remove {name}"),
             (Stage::Failed { .. }, Some(Job::Update(_))) => format!("Could not update {name}"),
             (Stage::Failed { .. }, Some(Job::Rename(..) | Job::TurnOn(_) | Job::TurnOff(_))) => {
@@ -318,6 +320,10 @@ impl MachineBox {
             }
             Stage::ConfirmRemove(_) => {
                 keys.push(accept("remove"));
+                "back"
+            }
+            Stage::ConfirmUpdate(_) => {
+                keys.push(accept("update"));
                 "back"
             }
             Stage::Failed { .. } => {
@@ -447,16 +453,16 @@ impl ClientShellState {
         match ask {
             Ask::Rename => self.open_machine_form(self.edit_form(&id)),
             Ask::TurnOff => self.start_machine_job(Job::TurnOff(id)),
-            Ask::Update => self.start_machine_job(Job::Update(id)),
-            Ask::Remove => self.confirm_remove(id),
+            Ask::Update => self.confirm(id, Stage::ConfirmUpdate),
+            Ask::Remove => self.confirm(id, Stage::ConfirmRemove),
         }
     }
 
-    fn confirm_remove(&mut self, id: ClientEndpointId) {
+    fn confirm(&mut self, id: ClientEndpointId, question: fn(ClientEndpointId) -> Stage) {
         let name = self.endpoint_label(&id).to_owned();
         if let Some(view) = self.open_box() {
             view.name = name;
-            view.show(Stage::ConfirmRemove(id));
+            view.show(question(id));
         }
     }
 
@@ -698,13 +704,20 @@ impl ClientShellState {
 
     fn finish_machine_change(&mut self, id: u64, result: Result<(), String>) -> bool {
         let updated = self.core_updates.remove(&id);
+        if let (Some(name), Ok(())) = (&updated, &result) {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            self.show_done(format!("apollo-core updated on {name}"), until);
+        }
         let Some(view) = self.working_box(id) else {
             // The person closed the box of an update, which went on.
-            let (Some(name), Err(message)) = (updated, result) else {
+            let Some(name) = updated else {
                 return false;
             };
+            let Err(message) = result else {
+                return true;
+            };
             return self.push_endpoint_notice(
-                ClientEndpointNoticeKind::Rejected,
+                ClientEndpointNoticeKind::Unavailable,
                 format!("update-{id}"),
                 format!("apollo-core not updated on {name}"),
                 crate::remote::shown_text(&message),
@@ -1076,13 +1089,13 @@ impl ClientShellState {
             BoxKey::Back => self.leave_box_screen(outcome),
             BoxKey::Remove => {
                 if let Some(Choice::Saved(id)) = self.selected_choice() {
-                    self.confirm_remove(id);
+                    self.confirm(id, Stage::ConfirmRemove);
                 }
             }
             BoxKey::Update => {
                 if let Some(Choice::Saved(id)) = self.selected_choice() {
                     if self.endpoint_status(&id) != Some(ClientEndpointStatus::Disabled) {
-                        self.start_machine_job(Job::Update(id));
+                        self.confirm(id, Stage::ConfirmUpdate);
                     }
                 }
             }
@@ -1217,6 +1230,10 @@ impl ClientShellState {
             }
             Stage::ConfirmRemove(id) if !early => {
                 let job = Job::Remove(id.clone());
+                self.start_machine_job(job);
+            }
+            Stage::ConfirmUpdate(id) if !early => {
+                let job = Job::Update(id.clone());
                 self.start_machine_job(job);
             }
             Stage::Failed { .. } => {

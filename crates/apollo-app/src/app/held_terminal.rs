@@ -145,7 +145,7 @@ impl App {
     }
 
     /// Whether another process shows this terminal alone.
-    pub(super) fn is_held_elsewhere(&self, terminal: &TerminalId) -> bool {
+    pub(crate) fn is_held_elsewhere(&self, terminal: &TerminalId) -> bool {
         let name = document(terminal);
         if !self.may_have_lease(&name) {
             return false;

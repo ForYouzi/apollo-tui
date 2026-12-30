@@ -150,23 +150,28 @@ impl HeadlessServer {
                 }
             })
             .collect();
-        messages.extend(failed.into_iter().map(|(title, lines)| {
-            protocol::SemanticNotification {
+        let mut told = false;
+        for (title, lines) in failed {
+            let body = sanitize_notification_text(&lines, 240);
+            // The pane is gone, so this is all that a person gets to see of it. Every window
+            // shows it on its own screen, and none calls a person.
+            if self.app.state.toast_config.delivery == config::ToastDelivery::Off {
+                let message = format!("{title}\n{}", body.unwrap_or_default());
+                told |= self.send_to_client_shells(ServerMessage::ClientShellError { message });
+                continue;
+            }
+            messages.push(protocol::SemanticNotification {
                 kind: protocol::SemanticNotificationKind::Custom,
                 title,
-                body: sanitize_notification_text(&lines, 240),
+                body,
                 sound: None,
                 agent: None,
                 workspace_id: None,
                 tab_id: None,
                 pane_id: None,
                 position: None,
-            }
-        }));
-        if messages.is_empty() {
-            return false;
+            });
         }
-        let mut told = false;
         for message in messages {
             told |= if self.app.rings_for_all(message.agent.as_deref()) {
                 self.send_to_client_shells(ServerMessage::SemanticNotification(message))

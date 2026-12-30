@@ -63,6 +63,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) pills: super::pills::PillBar,
     /// Whether `[apollo.ui]` applies: only in the apollo bin.
     pub(super) apollo_ui: bool,
+    /// Whether printed paths are links.
+    pub(super) path_links: bool,
     pub(super) rename_combo: Option<crate::config::KeyCombo>,
     pub(super) palette_combo: Option<crate::config::KeyCombo>,
     /// Sidebar glyphs from `[apollo.ui.sidebar_icons]` over built-in defaults.
@@ -287,7 +289,6 @@ pub(super) struct WorkspaceHit {
 
 #[derive(Debug)]
 pub(crate) enum ClientShellAction {
-    RenameAgent(u64),
     Endpoint {
         endpoint_id: ClientEndpointId,
         boot_id: String,
@@ -818,6 +819,12 @@ impl ClientShellOverlay {
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
     Generic,
+    AgentRename,
+    PanePathAt {
+        target: super::link_hover::LinkHoverTarget,
+        /// Of a click: what the program gets when no path is there.
+        click: Option<Vec<crossterm::event::MouseEvent>>,
+    },
     PinWorkspace,
     ProductAnnouncementDismiss {
         version: String,
@@ -899,6 +906,8 @@ pub(super) struct PendingEndpointRequest {
 pub(super) enum ClientEndpointNoticeKind {
     Unsupported,
     Rejected,
+    /// Something that a person began went wrong. It is news each time.
+    Failed,
     Timeout,
     Unavailable,
 }
@@ -1070,10 +1079,6 @@ pub(super) struct ClientCopyModeState {
 }
 
 pub(crate) struct ClientShellState {
-    pub(in crate::client) rename_session:
-        Option<std::sync::Arc<super::super::agent_rename::Session>>,
-    pub(in crate::client) rename_worker:
-        Option<std::sync::mpsc::SyncSender<super::super::agent_rename::Submission>>,
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
     /// `None` in windows that cannot add machines.
     pub(super) machine_events: Option<crate::client::events::ClientEndpointEvents>,
@@ -1278,8 +1283,6 @@ impl ClientShellState {
                 .extend(saved.collapsed_groups);
         }
         Self {
-            rename_session: None,
-            rename_worker: None,
             machine_diagnostics: Default::default(),
             machine_events: None,
             ssh_hosts: Vec::new(),
@@ -2038,7 +2041,13 @@ impl ClientShellState {
                 self.input_leases
                     .remove_target(&ClientInputTarget::Popup(terminal_id.clone()));
             }
-            self.mode = ClientShellMode::Terminal;
+            // From an agent without a pane to the next one, control mode goes on as between panes.
+            let peeks = surface.popup.as_ref().is_some_and(|popup| popup.peek.is_some());
+            let goes_on = previous_popup.is_none() || had_peek;
+            let goes_on = goes_on && (next_popup.is_none() || peeks);
+            if !(goes_on && self.mode == ClientShellMode::Prefix) {
+                self.mode = ClientShellMode::Terminal;
+            }
             self.navigate_workspace_id = None;
             if !matches!(
                 self.overlay.as_ref(),
@@ -2190,11 +2199,47 @@ impl ClientShellState {
         if !self.config.clipboard_toast_enabled {
             return false;
         }
-        self.copy_feedback = Some(crate::app::state::CopyFeedback {
-            message: "copied to clipboard".to_owned(),
-        });
-        self.copy_feedback_deadline = Some(now + std::time::Duration::from_secs(2));
+        self.show_done("copied to clipboard".to_owned(), now + std::time::Duration::from_secs(2));
         true
+    }
+
+    /// One line about something that worked.
+    pub(super) fn show_done(&mut self, message: String, until: std::time::Instant) {
+        self.copy_feedback = Some(crate::app::state::CopyFeedback { message });
+        self.copy_feedback_deadline = Some(until);
+    }
+
+    pub(crate) fn show_files_copied(
+        &mut self,
+        endpoint: &ClientEndpointId,
+        names: &[String],
+        failed: Vec<String>,
+    ) {
+        // A window started with `--remote` has the other machine in the place of this computer.
+        let is_remote = endpoint == &self.active_endpoint_id && !self.panes_are_local();
+        let machine = if is_remote && endpoint.is_local() {
+            self.active_session()
+        } else {
+            self.endpoint_label(endpoint)
+        };
+        let what = match names {
+            [] => None,
+            [name] => Some(name.clone()),
+            [name, more @ ..] => Some(format!("{name} and {} more", more.len())),
+        };
+        if let Some(what) = what {
+            let message = format!("copied {what} to {machine}");
+            let shown = std::time::Duration::from_secs(4);
+            self.show_done(message, std::time::Instant::now() + shown);
+        }
+        if !failed.is_empty() {
+            self.push_endpoint_notice(
+                ClientEndpointNoticeKind::Failed,
+                "files",
+                "Not copied",
+                failed.join("; "),
+            );
+        }
     }
 
     pub(crate) fn tick_copy_feedback(&mut self, now: std::time::Instant) -> bool {

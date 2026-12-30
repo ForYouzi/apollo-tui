@@ -581,6 +581,45 @@ fn keys_and_the_screen_do_not_wait_for_an_answer_of_core() {
     assert!(slowest < line / 4, "{slowest:?}");
 }
 
+/// What a program wrote for the old size is on its way while the window gets another one. It has its
+/// place on the old screen.
+#[test]
+fn output_from_before_a_new_size_is_drawn_for_the_old_one() {
+    let Some((world, mut window, client, mut app)) = window_with_a_line("sizes") else {
+        return;
+    };
+    let writes = world.root.join("writes");
+    std::fs::write(
+        &writes,
+        "printf '\\033[?1049h'; read -r go; printf '\\033[10;100HX'; exec sleep 60",
+    )
+    .unwrap();
+    window.types(&format!("sh {}\r", writes.display()));
+    std::thread::sleep(Duration::from_secs(1));
+    let line = Duration::from_secs(2);
+    change_line(&world, client, line);
+    let terminal = app
+        .layout()
+        .0
+        .terminals()
+        .into_iter()
+        .next()
+        .unwrap()
+        .to_owned();
+    world.call(
+        "terminal.send",
+        json!({"terminal": terminal, "text": "go", "enter": true}),
+    );
+    // It is there after a second, and the new size after two.
+    std::thread::sleep(line / 8);
+    window.resizes((90, 30));
+    std::thread::sleep(line * 2);
+    let screen = window.screen();
+    assert!(!screen.contains('X'), "{screen}");
+    let cols = world.terminal(&terminal)["cols"].as_u64().unwrap();
+    assert!((60..=90).contains(&cols), "{cols}");
+}
+
 #[test]
 fn what_a_person_does_while_an_answer_is_late_stays() {
     let Some((world, window, client, mut app)) = window_with_a_line("own") else {
@@ -765,6 +804,106 @@ fn a_program_that_was_started_for_a_workspace_gets_its_pane_at_once() {
     world::wait_until("it is kept", || world.terminal(&terminal)["keep"] == true);
 }
 
+/// No window, but the helper on a line that takes a second. What others do meanwhile is certain to
+/// come while it repairs the layout.
+fn with_a_slow_helper(name: &str) -> Option<(World, Other)> {
+    let mut world = World::new(name)?;
+    slow_line(&mut world, Duration::from_millis(20));
+    world.create_workspace();
+    let mut helper = None;
+    world::wait_until("the helper", || {
+        let lease = world.call("doc.get", json!({"name": "tui.lease.detect"}));
+        let all = world.call("terminal.list", json!({}))["terminals"].take();
+        let mut all = all.as_array().unwrap().iter();
+        helper = all
+            .find(|one| one["name"] == "tui-helper")
+            .map(|one| one["pid"].clone());
+        helper.is_some() && lease["value"]["expires_ms"].as_u64() > Some(now_ms())
+    });
+    let helper = helper.unwrap().as_u64().unwrap() as u32;
+    std::thread::sleep(Duration::from_secs(1));
+    change_line(&world, helper, Duration::from_secs(1));
+    let app = Other::open(&world);
+    Some((world, app))
+}
+
+/// Somebody starts a program for the first workspace.
+fn starts_for_the_first(app: &mut Other) -> String {
+    let run = json!({"argv": ["/bin/sh"], "labels": {"apollo.space": "w1"}, "no_parent": true});
+    let started = app.call("terminal.run", run).unwrap();
+    started["address"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_program_that_comes_while_the_layout_is_repaired_is_kept_too() {
+    let Some((world, mut app)) = with_a_slow_helper("during") else {
+        return;
+    };
+    let first = starts_for_the_first(&mut app);
+    // The helper knows the terminals by now, and lists them once more for the change.
+    std::thread::sleep(Duration::from_millis(2_500));
+    let second = starts_for_the_first(&mut app);
+    std::thread::sleep(Duration::from_secs(6));
+    for terminal in [first, second] {
+        let record = world.terminal(&terminal);
+        assert!(record["labels"]["apollo.pane"].is_string(), "{record}");
+        assert_eq!(record["keep"], true, "{record}");
+    }
+}
+
+#[test]
+fn a_repair_gives_no_label_of_an_old_layout() {
+    let Some((world, mut app)) = with_a_slow_helper("labels") else {
+        return;
+    };
+    let layout = app.layout().0;
+    let (_, _, pane, content) = layout.panes().next().unwrap();
+    let (pane, terminal) = (pane.to_owned(), content.terminal.clone().unwrap());
+    starts_for_the_first(&mut app);
+    // The helper asks for the terminals now, and has not heard of this yet when they come.
+    std::thread::sleep(Duration::from_millis(1_600));
+    app.does(&Intent::Rename {
+        what: What::Pane(pane),
+        name: Some("later".into()),
+    });
+    std::thread::sleep(Duration::from_secs(6));
+    let record = world.terminal(&terminal);
+    assert_eq!(record["labels"]["apollo.pane-name"], "later", "{record}");
+}
+
+/// The helper starts while a pane is there whose program is over, and somebody opens another one.
+#[test]
+fn a_pane_that_comes_while_the_helper_starts_stays() {
+    let Some(mut world) = World::new("joins") else {
+        return;
+    };
+    slow_line(&mut world, Duration::from_millis(20));
+    let folder = world.root.to_str().unwrap().to_owned();
+    let mut app = Other::open(&world);
+    let to = serde_json::from_value(json!({"new_workspace": {"cwd": folder}})).unwrap();
+    let (first, _) = app.starts("op-1", "first", &folder, to);
+    let (_, over) = app.starts("op-2", "over", &folder, beside(&first, Split::Right, 0.5));
+    world.call("terminal.kill", json!({"terminal": over}));
+
+    let env: std::collections::BTreeMap<_, _> = world.environment().into_iter().collect();
+    let run = json!({"argv": [env!("CARGO_BIN_EXE_apollo"), "helper"], "literal": true, "env": env,
+                     "name": "tui-helper", "labels": {"tui.helper": "1"}, "no_parent": true});
+    let helper = app.call("terminal.run", run).unwrap()["pid"].as_u64();
+    let begun = Instant::now();
+    change_line(&world, helper.unwrap() as u32, Duration::from_secs(2));
+    // It asked for the terminals after five seconds. After seven it closes the pane that is over,
+    // which it does on the layout of then.
+    std::thread::sleep(Duration::from_millis(6_000));
+    let (new, _) = app.starts("op-3", "new", &folder, beside(&first, Split::Down, 0.5));
+    let mut layout = app.layout().0;
+    while begun.elapsed() < Duration::from_secs(18) {
+        layout = app.layout().0;
+        assert!(layout.panes().any(|(_, _, id, _)| id == new), "{layout:#?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(layout.panes().count(), 2, "{layout:#?}");
+}
+
 /// Whoever gave a program its pane died before it kept it, and before it gave it a label.
 #[test]
 fn a_program_with_a_pane_stays_when_its_starter_ends() {
@@ -873,6 +1012,54 @@ fn a_dragged_border_is_written_with_pauses_and_ends_where_it_was_left() {
     );
     let most = took.as_millis() as u64 / 100 + 3;
     assert!((2..=most).contains(&writes), "{writes} writes in {took:?}");
+}
+
+/// The last step waits a moment until it is written, and a person goes on in that moment.
+#[test]
+fn what_a_person_does_right_after_a_dragged_border_stays() {
+    let Some(world) = World::new("after") else {
+        return;
+    };
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    window.types(&format!("{CONTROL}|"));
+    leave_control_mode(&window);
+    let mut app = Other::open(&world);
+    world::wait_until("two panes", || {
+        let layout = app.layout().0;
+        layout.panes().count() == 2 && layout.pending.is_empty()
+    });
+    let border = || {
+        let screen = window.screen();
+        let row = screen.lines().nth(9).unwrap().to_owned();
+        row.chars().position(|one| one == '│')
+    };
+    world::wait_until("the border", || border().is_some());
+    let at = border().unwrap() + 1;
+    let drags = |from: usize, to: usize| {
+        window.types(&format!("\x1b[<0;{from};10M"));
+        for part in 1..=4 {
+            let now = (from * (4 - part) + to * part) / 4;
+            window.types(&format!("\x1b[<32;{now};10M"));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        window.types(&format!("\x1b[<0;{to};10m"));
+    };
+    let mut settled = || {
+        std::thread::sleep(Duration::from_secs(1));
+        match &app.layout().0.workspaces[0].tabs[0].layout {
+            apollo_layout::Tree::Split { ratio, .. } => *ratio,
+            tree => panic!("{tree:?}"),
+        }
+    };
+    drags(at, at - 20);
+    let dragged = settled();
+    drags(at - 20, at);
+    assert!((settled() - dragged).abs() > 0.1);
+    drags(at, at - 20);
+    window.types(&format!("{CONTROL}H"));
+    let resized = settled();
+    assert!((resized - dragged).abs() > 0.01, "{dragged} {resized}");
 }
 
 /// A window gives a pane its size only when no other client shows it.

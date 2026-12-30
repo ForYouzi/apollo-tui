@@ -30,6 +30,7 @@ pub(crate) fn accepts_endpoint_message(
                 | ServerMessage::ServerShutdown { .. }
                 | ServerMessage::ClientShellSnapshot(_)
                 | ServerMessage::Welcome { .. }
+                | ServerMessage::FilesCopied { .. }
         )
         || (activation_message
             && matches!(

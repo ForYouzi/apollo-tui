@@ -1909,6 +1909,34 @@ impl Terminal {
         self.get_u16(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_Y)
     }
 
+    /// Whether a person typed something at the prompt, as far as the shell marks its prompt
+    /// (OSC 133): a cell of input before the cursor that is not blank.
+    pub fn has_typed_input(&self) -> Result<bool, Error> {
+        let y = u32::from(self.cursor_y()?);
+        let cursor = self.get_u16(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_X)?;
+        for x in 0..cursor {
+            let cell = self.grid_ref(ffi::GhosttyPoint {
+                tag: ffi::GhosttyPointTag_GHOSTTY_POINT_TAG_ACTIVE,
+                ..ghostty_viewport_point(x, y)
+            })?;
+            let mut content = ffi::GhosttyCellSemanticContent_GHOSTTY_CELL_SEMANTIC_OUTPUT;
+            unsafe {
+                ffi::ghostty_cell_get(
+                    grid_ref_cell(&cell)?,
+                    ffi::GhosttyCellData_GHOSTTY_CELL_DATA_SEMANTIC_CONTENT,
+                    (&mut content as *mut ffi::GhosttyCellSemanticContent).cast(),
+                )
+                .into_result()?;
+            }
+            let is_input = content == ffi::GhosttyCellSemanticContent_GHOSTTY_CELL_SEMANTIC_INPUT;
+            let blank = |code: u32| char::from_u32(code).is_none_or(char::is_whitespace);
+            if is_input && !grid_ref_graphemes(&cell)?.into_iter().all(blank) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn effective_foreground_color(&self) -> Result<Option<RgbColor>, Error> {
         self.get_optional_rgb_color(TERMINAL_DATA_COLOR_FOREGROUND)
     }
@@ -4014,6 +4042,21 @@ mod tests {
             .unwrap();
         }
         out
+    }
+
+    #[test]
+    fn typed_input_is_what_a_person_wrote_after_a_marked_prompt() {
+        for (output, typed) in [
+            ("\x1b]133;A\x07$ \x1b]133;B\x07", false),
+            ("\x1b]133;A\x07$ \x1b]133;B\x07  ", false),
+            ("\x1b]133;A\x07$ \x1b]133;B\x07rm -rf ", true),
+            // A shell that marks nothing.
+            ("$ rm -rf ", false),
+        ] {
+            let mut terminal = Terminal::new(40, 5, 0).unwrap();
+            terminal.write(output.as_bytes());
+            assert_eq!(terminal.has_typed_input().unwrap(), typed, "{output:?}");
+        }
     }
 
     #[test]

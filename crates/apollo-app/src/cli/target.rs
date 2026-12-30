@@ -42,6 +42,9 @@ pub(super) fn maybe_run(args: &[String]) -> Option<io::Result<super::CommandOutc
         {
             return super::agent::no_caller().map(super::CommandOutcome::Handled);
         }
+        if let Err(error) = crate::session::use_named() {
+            return usage_error(error);
+        }
         let core = machines::home()?;
         let profiles = EndpointCatalog::load_profiles(&core).map_err(io::Error::other)?;
         let profile = match resolve_machine(&profiles, &selector) {

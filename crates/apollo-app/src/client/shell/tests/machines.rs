@@ -581,6 +581,13 @@ fn choose(window: &mut Window, line: &str) -> String {
     window.draw()
 }
 
+/// Answers a question, once it can be read.
+fn yes(window: &mut Window) -> String {
+    window.settle();
+    window.type_text("\r");
+    window.draw()
+}
+
 #[test]
 fn the_palette_adds_disconnects_and_removes_a_machine() {
     let view = choose(&mut Window::new(), "add machine");
@@ -609,10 +616,15 @@ fn the_palette_updates_core_here_and_on_a_machine() {
     // Without a machine there is only this computer.
     let mut window = Window::new();
     let view = choose(&mut window, "update apollo-core");
+    assert!(view.contains("Update apollo-core on Local?"), "{view}");
+    assert!(view.contains("Programs go on; connections drop for a moment."), "{view}");
+    assert!(recorded::take().is_empty(), "it asks first");
+    let view = yes(&mut window);
     assert_eq!(recorded::take(), ["update local"]);
     assert!(view.contains("Updating apollo-core"), "{view}");
-    window.changed(Ok(()));
+    let view = window.changed(Ok(()));
     assert!(window.shell.overlay.is_none());
+    assert!(view.contains("apollo-core updated on Local"), "{view}");
 
     let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
     let view = choose(&mut window, "update apollo-core");
@@ -623,6 +635,7 @@ fn the_palette_updates_core_here_and_on_a_machine() {
     assert!(view.contains("↵ update") && !view.contains("^R"), "{view}");
     assert!(recorded::take().is_empty(), "it asks which");
     window.type_text("workbox\r");
+    yes(&mut window);
     assert_eq!(recorded::take(), [format!("update {ID}")]);
     let view = window.changed(Err("no space left".into()));
     assert!(
@@ -636,6 +649,7 @@ fn core_on_a_machine_is_updated_in_the_list() {
     let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
     assert!(window.list().contains("^R update"));
     window.type_text("\x12");
+    yes(&mut window);
     assert_eq!(recorded::take(), [format!("update {ID}")]);
     let view = window.changed(Ok(()));
     assert!(
@@ -655,6 +669,7 @@ fn core_on_a_machine_is_updated_in_the_list() {
         .shell
         .set_endpoint_status(&id, ClientEndpointStatus::Online);
     window.type_text("\x12");
+    yes(&mut window);
     assert_eq!(recorded::take(), [format!("update {ID}")]);
     let update = window.shell.next_machine_box;
     window.type_text("\x1b");
@@ -1147,6 +1162,36 @@ fn the_list_and_the_form_fit_every_window() {
         assert_inside_the_frame(&mut window, size, "a long search");
         window.type_text("\x15ssh -J jump you@new");
         assert_inside_the_frame(&mut window, size, "a refused address");
+    }
+}
+
+#[test]
+fn the_name_for_a_new_workspace_there_does_not_come_from_this_computer() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    // A folder in a repository of this computer, whose name would be suggested here.
+    let here = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
+    let suggests = |window: &mut Window, cwd: &str| {
+        let mut snapshot = snapshot();
+        snapshot.workspaces[0].new_workspace_cwd = cwd.into();
+        window.shell.set_snapshot(Box::new(snapshot));
+        window.shell.open_new_workspace_overlay();
+        let Some(ClientShellOverlay::Rename(rename)) = window.shell.overlay.take() else {
+            panic!("no question for a name");
+        };
+        rename.input.as_str().to_owned()
+    };
+    assert_ne!(suggests(&mut window, &here), "src");
+    let events = window.shell.machine_events.take();
+    assert_eq!(suggests(&mut window, &here), "src", "a window of --remote");
+    window.shell.machine_events = events;
+    window.shell.active_endpoint_id = id;
+    for (cwd, name) in [
+        (here.as_str(), "src"),
+        (r"C:\work\api", "api"),
+        ("/srv/web api/", "web api"),
+        ("/", "/"),
+    ] {
+        assert_eq!(suggests(&mut window, cwd), name);
     }
 }
 

@@ -95,6 +95,8 @@ impl OpenWindow {
 #[derive(Default)]
 pub(super) struct Windows {
     told: OpenWindow,
+    /// It told that nobody sees it: it shows another machine.
+    told_hidden: bool,
     version: u64,
     /// Writes whose answers may still come. Nobody waits for them, as only this process writes its
     /// document.
@@ -108,6 +110,8 @@ pub(super) struct Windows {
     used_at: Option<Instant>,
     /// The window that a command found open.
     asks: Option<String>,
+    /// What was in front when a command began.
+    front: Option<Front>,
     saved: Saved,
     /// The panes that only that window has.
     asks_about: Vec<String>,
@@ -128,6 +132,13 @@ impl Windows {
             ..Self::default()
         }
     }
+}
+
+/// The tab and the pane where the focus is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Front {
+    tab: String,
+    pane: String,
 }
 
 struct Waiting {
@@ -157,6 +168,7 @@ fn needs_window(method: &Method) -> bool {
             | "pane.edit_scrollback"
             | "pane.link.activate"
             | "pane.link.resolve"
+            | "pane.path.at"
             | "popup.close"
             | "plugin.pane.open"
             | "plugin.pane.focus"
@@ -180,10 +192,13 @@ fn view_file() -> std::path::PathBuf {
 struct Saved {
     #[serde(flatten)]
     view: View,
-    /// Where it was before focused panes went because their programs ended. When the computer
-    /// shuts down shells can end before core, and those panes come back.
+    /// Where it was before panes went because their programs ended. When the computer shuts down
+    /// shells can end before core, and those panes come back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<View>,
+    /// The panes that went since then. One beside the focused pane takes the zoom with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gone: Vec<String>,
 }
 
 impl Saved {
@@ -196,28 +211,37 @@ impl Saved {
 
     /// The view changed from `last`. `ended` are the panes whose programs ended just now.
     fn follow(&mut self, last: View, new: View, ended: &[String]) {
-        if ended.is_empty() {
-            self.before = None;
-        } else if self.before.is_none() && last.panes.iter().any(|pane| ended.contains(pane)) {
-            self.before = Some(last);
+        if !self.gone.iter().any(|pane| ended.contains(pane)) {
+            // Those before ended by themselves, and are not of a shutdown that goes on now.
+            self.before = (!ended.is_empty()).then_some(last);
+            self.gone.clear();
         }
+        let new_ones = ended.iter().filter(|pane| !self.gone.contains(pane));
+        let new_ones: Vec<_> = new_ones.cloned().collect();
+        self.gone.extend(new_ones);
         self.view = new;
     }
 
     /// The place to go back to.
-    fn place(self, state: &crate::app::state::AppState) -> View {
-        let all_back = |before: &View| before.panes.iter().all(|pane| has_pane(state, pane));
+    fn place(self, is_there: impl Fn(&str) -> bool) -> View {
+        let gone = self.gone;
+        let all_back = |before: &View| before.panes.iter().chain(&gone).all(|pane| is_there(pane));
         self.before.filter(all_back).unwrap_or(self.view)
     }
 }
+
+/// How long the programs of a computer take at most to end one after the other when it shuts down.
+const SHUTDOWN_MS: u64 = 10_000;
 
 /// The panes whose programs ended just now, and that core may give back.
 fn just_ended() -> Vec<String> {
     let Some(shared) = crate::engine::shared() else {
         return Vec::new();
     };
+    let now_ms = SystemClock.now_ms();
     let ended = shared.layout().0.ended.into_iter();
     ended
+        .filter(|entry| now_ms.abs_diff(entry.since_ms) <= SHUTDOWN_MS)
         .filter_map(|entry| Some(entry.place?.pane))
         .collect()
 }
@@ -226,7 +250,7 @@ fn just_ended() -> Vec<String> {
 pub(crate) fn save_view(view: &View) {
     save(&Saved {
         view: view.clone(),
-        before: None,
+        ..Saved::default()
     });
 }
 
@@ -270,15 +294,32 @@ impl App {
                 }
                 (Some(name), window.view)
             }
-            None => (None, Saved::read().place(&self.state)),
+            None => (None, Saved::read().place(|pane| has_pane(&self.state, pane))),
         };
         restore_view(&mut self.state, &place);
         let place = self.go_somewhere(place);
         self.accept_current_focus_without_events();
+        let front = self.front();
+        // The layout can have a tab that the place of the window doesn't know yet. That is nothing
+        // that a command did.
+        let place = match crate::engine::role() {
+            Some(Role::Command) => view(&self.state),
+            _ => place,
+        };
         if let Some(windows) = self.windows() {
             windows.asks = asks;
+            windows.front = front;
             windows.told.view = place;
         }
+    }
+
+    fn front(&self) -> Option<Front> {
+        let at = self.state.active?;
+        let workspace = self.state.workspaces.get(at)?;
+        Some(Front {
+            tab: self.public_tab_id(at, workspace.active_tab)?,
+            pane: self.public_pane_id(at, workspace.focused_pane_id()?)?,
+        })
     }
 
     /// When the workspace of a place is gone, or a window was killed before it told where it was:
@@ -483,9 +524,11 @@ impl App {
         }
         let now = Instant::now();
         let focused = self.state.outer_terminal_focus;
+        let viewer = self.has_viewer;
         let due = self.windows().is_some_and(|windows| {
             changed
                 || focused != windows.told.focused
+                || viewer == windows.told_hidden
                 || windows.renew_at.is_none_or(|at| now >= at)
                 || (windows.used
                     && windows
@@ -497,7 +540,11 @@ impl App {
         }
         let area = self.state.view.terminal_area;
         let drawn = self.drawn_terminals();
-        let shows = self.terminals_in_front();
+        let shows = if viewer {
+            self.terminals_in_front()
+        } else {
+            Vec::new()
+        };
         let mut window = OpenWindow {
             process: crate::engine::mark(),
             hides: shows
@@ -520,6 +567,7 @@ impl App {
         let Some(windows) = self.windows() else {
             return;
         };
+        windows.told_hidden = !viewer;
         window.used_ms = windows.told.used_ms;
         window.expires_ms = windows.told.expires_ms;
         let moved = window.view != windows.told.view;
@@ -696,7 +744,11 @@ impl App {
     /// that only where it shows the terminal.
     fn acts_for_all(&self, terminal: &str) -> bool {
         let shows = |window: &OpenWindow| window.shows(terminal);
-        self.is_first(|window| !window.is_of_app() || shows(window), shows)
+        // One that shows another machine can't act.
+        let takes_part = |window: &OpenWindow| {
+            !window.shows.is_empty() && (!window.is_of_app() || shows(window))
+        };
+        self.is_first(takes_part, shows)
     }
 
     /// Whether this is the window that calls a person for all, about an agent of this kind.
@@ -804,26 +856,35 @@ impl App {
         );
     }
 
-    /// The pane that this command put in front, if a window has to go there too.
-    pub(crate) fn follow_in_window(&mut self, respond_to: std::sync::mpsc::Sender<String>) -> bool {
+    /// The pane that this command put in front, if a window has to go there too. `focus` says that
+    /// the command chose that place, and it isn't only what was left.
+    pub(crate) fn follow_in_window(
+        &mut self,
+        focus: bool,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) -> bool {
         let new = view(&self.state);
-        let focused = self.state.active.and_then(|at| {
-            let pane = self.state.workspaces.get(at)?.focused_pane_id()?;
-            self.public_pane_id(at, pane)
-        });
-        let (Some(pane_id), Some(windows)) = (focused, self.windows()) else {
+        let front = self.front();
+        let (Some(front), Some(windows)) = (front, self.windows()) else {
             return false;
         };
         if new == windows.told.view {
             return false;
         }
-        let before = std::mem::replace(&mut windows.told.view, new.clone());
+        windows.told.view = new.clone();
         let Some(window) = windows.asks.clone() else {
             save_view(&new);
             return false;
         };
-        // Only the place in front counts: the window has its own place in every other tab.
-        if place_in_front(&before) == place_in_front(&new) && before.panes == new.panes {
+        // Only what is in front counts: the window has its own place in every other tab, and a
+        // person can have gone somewhere else since this command began.
+        let pane_id = front.pane.clone();
+        let last = windows.front.replace(front);
+        if last == windows.front {
+            return false;
+        }
+        // When what was in front is gone, the window finds its next place itself.
+        if !focus && last.is_some_and(|last| !has_pane(&self.state, &last.pane)) {
             return false;
         }
         self.ask(
@@ -926,10 +987,6 @@ impl App {
     }
 }
 
-fn place_in_front(view: &View) -> (&Option<String>, &[String]) {
-    (&view.workspace, &view.tabs)
-}
-
 /// Some requests answer late by themselves.
 fn patience(method: &Method) -> Duration {
     match method.operation().name {
@@ -964,7 +1021,26 @@ mod tests {
         assert_eq!(serde_json::from_str::<Saved>(&text).unwrap(), saved);
         // Another pane ended, and a person goes on.
         saved.follow(at("w1:p4"), at("w1:p5"), &[]);
+        assert_eq!((&saved.before, saved.gone.len()), (&None, 0));
         saved.follow(at("w1:p5"), at("w1:p6"), &ended(&["w1:p9"]));
-        assert_eq!(saved.before, None);
+        assert_eq!(saved.place(|pane| pane != "w1:p9"), at("w1:p6"), "it stays away");
+    }
+
+    /// The zoomed pane is the last one of its tab to end.
+    #[test]
+    fn the_zoom_is_kept_when_the_panes_behind_it_end_first() {
+        let zoomed = View {
+            zoomed: vec!["w1:t1".into()],
+            ..at("w1:p2")
+        };
+        let mut saved = Saved::default();
+        // Long before the shutdown somebody closed another one.
+        saved.follow(at("w1:p2"), zoomed.clone(), &["w1:p8".into()]);
+        saved.follow(zoomed.clone(), at("w1:p2"), &["w1:p1".into()]);
+        saved.follow(at("w1:p2"), at("w1:p3"), &["w1:p1".into(), "w1:p2".into()]);
+        let text = serde_json::to_string(&saved).unwrap();
+        assert_eq!(saved.place(|pane| pane != "w1:p8"), zoomed);
+        let saved: Saved = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved.place(|pane| pane != "w1:p1"), at("w1:p3"), "not all came back");
     }
 }

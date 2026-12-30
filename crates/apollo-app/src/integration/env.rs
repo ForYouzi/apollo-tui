@@ -11,6 +11,10 @@ pub(crate) const APOLLO_WORKSPACE_ID_ENV_VAR: &str = "APOLLO_WORKSPACE_ID";
 
 pub(crate) fn apply_pane_base_env(cmd: &mut CommandBuilder) {
     cmd.env_remove(crate::api::SOCKET_PATH_ENV_VAR);
+    if !crate::place::place().is_here() {
+        // These programs are not there.
+        return;
+    }
     if let Ok(executable) = crate::platform::launch_executable() {
         cmd.env("APOLLO_BIN_PATH", executable);
     }

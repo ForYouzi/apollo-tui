@@ -133,7 +133,7 @@ Both views retain every identity line when height permits. Narrow rows reserve s
 
 ## Agent names
 
-Press `prefix+a` or run `Rename agent` from the palette to name the focused agent. To name a different agent without changing focus, open the tree with `prefix+w`, highlight the agent, and press `r`. Enter a name such as `Agent Hello`, or clear the field and save to restore the agent’s usual label. On rejection the editor keeps your text. Renaming an agent from the keyboard, palette, or sidebar menu requires a verified active Local connection on macOS or Linux. It is unavailable with `--remote`, on another machine, or on Windows.
+Press `prefix+a` or run `Rename agent` from the palette to name the focused agent. To name a different agent without changing focus, open the tree with `prefix+w`, highlight the agent, and press `r`. Enter a name such as `Agent Hello`, or clear the field and save to restore the agent’s usual label. On rejection the editor keeps your text. This works the same on another machine and on Windows. The machine of the agent must be on screen.
 
 Names are case-sensitive and keep spaces, punctuation and Unicode exactly as entered. Use one nonblank line of at most 1024 UTF-8 bytes. Control characters, line separators and pane IDs such as `w1:p2` are not names. Names must be unique among live explicitly named agents. Quote a name with spaces in the shell:
 
@@ -172,7 +172,7 @@ The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+
 
 Type the name of an agent in a shell, or choose it from a list. The list opens with `Start an agent...` in the menu of a tab, with the same command in the palette, or with `prefix+shift+c`. It shows the agents that the shell of this machine finds, then the others in gray, which you can't choose. Type to search and select with `Up` / `Down`. `Enter` starts the agent in a new tab, and `Ctrl+w` in a new workspace with the folder of the current one. `Esc` closes the list.
 
-Apollo asks the shell of your settings each time the list opens, so it knows the programs that your shell knows. On another machine it asks the shell there. Apollo starts the agent as soon as the new shell waits for a command. When something else runs there for 15 seconds, it types nothing and says so.
+Apollo asks the shell of your settings each time the list opens, so it knows the programs that your shell knows. On another machine it asks the shell there. On Windows it looks in the `PATH` that new panes start with, whatever the shell, and not in what a PowerShell profile adds. Apollo starts the agent as soon as the new shell waits for a command. When something else runs there for 15 seconds, it types nothing and says so.
 
 ## Interrupt an agent
 
@@ -216,6 +216,7 @@ Click it, press `Enter` on it or go to it with the keys for agents to look at it
 - `Enter` sends the text to the agent. `Shift+Enter`, `Alt+Enter` or `Ctrl+j` starts a new line, and pasted lines stay lines. The text stays in the field as `sending…` until the agent has it, for example while somebody types in its terminal. When it can't get there, it comes back into the field, and only this window says why.
 - `Tab` gives your keys and the mouse to the program in the box, and `Tab` again takes them back. When the agent asks something, the field says so and keeps your text: answer with keys first.
 - `Esc` closes the box while the field has your keys. The agent goes on, and the text in the field is still there the next time. `prefix+x` closes the box at any time. When the agent ends, the box says so and stays with your text until you close it.
+- Copy mode and resize mode are for panes. Close the box first, or keep the agent as a tab.
 
 Right-click the entry or the title of the box for more:
 
@@ -242,7 +243,9 @@ When the connection to core or a machine was lost and is back, a window waits 2 
 
 When the program of a new pane ends with an error within two seconds, the pane is gone at once. A notice then shows its exit code and its last lines.
 
-When `apollo agent start` fails, takes too long or ends in a question for you, the name is free again.
+`apollo agent start` types its command into a pane whose shell waits. If the shell marks its prompt (OSC 133) and something is typed there already, it refuses. When it fails, takes too long or ends in a question for you, the name is free again.
+
+`apollo agent read <agent> --lines 200` also reads what an agent on the full screen, such as Claude Code, has above its screen. Core scrolls the agent for that and puts its view back; two readers take turns. The agent must be idle, else the command fails with `agent_not_idle`. While somebody is attached to it with `apollo agent attach`, it is not scrolled: a script gets only the lines on the screen, and no error. When core can't scroll as far as you asked, you get what it found, and the API says `truncated: true`.
 
 ## Links
 
@@ -250,9 +253,11 @@ When `apollo agent start` fails, takes too long or ends in a question for you, t
 
 - `off`: no detected links;
 - `urls`: URLs;
-- `urls_and_paths` (the default): URLs, and file paths that exist on this machine.
+- `urls_and_paths` (the default): URLs, and file paths that exist on the machine of the pane.
 
-Remote endpoints link URLs only, and so do local panes labelled or titled like `ssh`, `mosh`, `et` or `sshpass`. Link detection does not use the sidebar's best-effort command summary, so an untitled ssh session inside a local pane can still link a printed path to a local file with the same name.
+On another machine, hold `Ctrl` over a path to see whether it is there: then it is underlined. `Ctrl`-click opens a new tab on that machine, in the folder or in the folder of the file. A path with spaces is not found.
+
+Local panes link URLs only when they are labelled or titled like `ssh`, `mosh`, `et` or `sshpass`. Link detection does not use the sidebar's best-effort command summary, so an untitled ssh session inside a local pane can still link a printed path to a local file with the same name.
 
 `host_hyperlinks` decides when links reach your terminal: `without_mouse_capture` sends them only while mouse capture is off; `always` (the default) sends them with mouse capture on too.
 
@@ -266,7 +271,7 @@ Agents that send OSC 7501 can report their status directly. A `state=clear` repo
 
 Programs in a pane can show images with the Kitty graphics protocol. Apollo draws them in your terminal, so your terminal must draw Kitty graphics too. When the client starts, it asks your terminal whether it draws Kitty graphics. If the terminal answers without accepting, Apollo sends it no images. An answer that arrives together with the terminal's device attributes reply still counts, even after it. At the level `debug`, the [log](#logs) says whether images are on, and whether they go as data or as files. This is on by default. Set `kitty_graphics = false` under `[terminal]` to turn it off; the change needs an Apollo restart.
 
-While it is on, a pane answers the XTVERSION query (`CSI > q`) with `kitty apollo <version>`. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`, and with `ghostty` it also opens links on a plain click. Claude Code draws thumbnails only in its fullscreen renderer (`/tui fullscreen`). From 2.1.353 they are on by default, except with a third-party provider or a gateway. Set `CLAUDE_CODE_IMAGE_THUMBNAILS=1` to turn them on there, or in 2.1.346 to 2.1.352. Apollo sends each thumbnail as one cropped placement per row; SonicTerm before 1.6.1 ignores the crop and draws every row as the whole image, squashed. Without thumbnails a pasted image shows as the text `[Image #1]`. With images off, the pane answers `libghostty`.
+While it is on, a pane answers the XTVERSION query (`CSI > q`) with `kitty apollo <version>`. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`, and with `ghostty` it also opens links on a plain click. Claude Code draws thumbnails only in its fullscreen renderer (`/tui fullscreen`). From 2.1.353 they are on by default, except with a third-party provider or a gateway. Set `CLAUDE_CODE_IMAGE_THUMBNAILS=1` to turn them on there, or in 2.1.346 to 2.1.352. Apollo sends each thumbnail as one cropped placement per row; SonicTerm before 1.6.1 ignores the crop and draws every row as the whole image, squashed. Without thumbnails a pasted image shows as the text `[Image #1]`. With images off, a new pane answers `apollo <version>`. A pane keeps the name it started with.
 
 A pane also sets `TERM_PROGRAM=kitty` and `TERM_PROGRAM_VERSION=apollo <version>`, because some programs read only these variables. With images off, they are `apollo` and `<version>`, so that no program sends images that are not drawn. To find out whether a program runs in Apollo, look for `APOLLO_PANE_ID`, not for `TERM_PROGRAM`.
 

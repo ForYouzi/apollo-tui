@@ -614,6 +614,13 @@ pub enum ClientMessage {
     /// This variant is append-only. Its bincode tag and two-string payload are part
     /// of endpoint generation 1 and must not change.
     EndpointControl { kind: String, data: String },
+
+    /// Text that a person dropped or pasted and that may name files of this computer. They go to
+    /// the machine of the terminal, which then gets their paths there.
+    DroppedFiles {
+        target: ClientClipboardImageTarget,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1552,6 +1559,12 @@ pub enum ServerMessage {
     /// This variant is append-only. Its bincode tag and two-string payload are part
     /// of endpoint generation 1 and must not change.
     EndpointControl { kind: String, data: String },
+
+    /// The names of files that are beside a terminal now, and a sentence for each that is not.
+    FilesCopied {
+        names: Vec<String>,
+        failed: Vec<String>,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -2149,6 +2162,11 @@ mod tests {
             17
         );
         assert_eq!(tag(&ClientMessage::ClientShellFocus { focused: true }), 18);
+        let dropped = ClientMessage::DroppedFiles {
+            target: ClientClipboardImageTarget::DirectTerminal,
+            text: String::new(),
+        };
+        assert_eq!(tag(&dropped), 21);
         assert_eq!(
             tag(&ClientMessage::ClientShellMouseCapture { enabled: true }),
             19

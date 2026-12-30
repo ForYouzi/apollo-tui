@@ -156,7 +156,12 @@ fn an_agent_that_an_agent_started_is_listed_below_it_and_ends_with_it() {
         return;
     };
     let child = starts(&world, &window, &terminal, "codex");
-    window.wait_for("↳");
+    // Its status can come a moment after its row.
+    wait_until("its row says how it is", || {
+        let rows = list(&window);
+        rows.iter()
+            .any(|row| row.contains('↳') && row.contains("idle"))
+    });
     let rows = list(&window);
     let at = |text: &str| rows.iter().position(|row| row.contains(text));
     let (starter, below) = (at("claude").unwrap(), at("↳").unwrap());
@@ -263,6 +268,9 @@ fn a_child_can_be_kept_as_a_tab_and_sent_back() {
     wait_until("it has a pane", || agents_listed(&world).len() == 2);
     assert_eq!(record()["die_with_parent"], false);
     assert_eq!(record()["labels"]["apollo.untied"], "1");
+    // Control mode goes on after every command.
+    window.types("\x1b");
+    window.wait_without("Control Mode");
     window.types("in its tab\r");
     window.wait_for("got: in its tab");
 
@@ -284,6 +292,77 @@ fn a_child_can_be_kept_as_a_tab_and_sent_back() {
         Value::Null,
         "nobody gives it a pane again"
     );
+}
+
+#[test]
+fn a_child_with_a_tab_comes_back_after_a_stop() {
+    let Some((world, window, _, terminal)) = desk("child-stop") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["codex"]);
+    window.wait_for("↳");
+    let keep = || world.terminal(&child)["keep"].take();
+    assert_eq!(keep(), false);
+    let kept = world.result(&["agent", "reattach", &child]);
+    assert_eq!(keep(), true);
+    // Under its starter it ends as before.
+    let pane = kept["agent"]["pane_id"].as_str().unwrap();
+    assert!(world.run(&["agent", "detach", pane]).status.success());
+    wait_until("it is not kept any more", || keep() == false);
+    assert!(world.run(&["agent", "reattach", &child]).status.success());
+
+    assert!(world.run(&["server", "stop"]).status.success());
+    let panes = world.result(&["pane", "list"]);
+    let mut panes = panes["panes"].as_array().unwrap().iter();
+    assert!(panes.any(|pane| pane["terminal_id"] == child.as_str()));
+}
+
+#[test]
+fn an_agent_that_lost_its_starter_comes_back_after_a_stop() {
+    let Some((world, window, pane, terminal)) = desk("orphan-stop") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["--outlive-parent", "codex"]);
+    window.wait_for("↳");
+    assert!(world.run(&["pane", "close", &pane]).status.success());
+    window.wait_for("BACKGROUND");
+    // Long before the next repair.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(world.terminal(&child)["keep"], true);
+
+    assert!(world.run(&["server", "stop"]).status.success());
+    assert_eq!(world.state(&world.session), "stopped");
+    let listed = world.result(&["agent", "list"]);
+    assert!(
+        world
+            .try_call("terminal.get", json!({"terminal": child}))
+            .is_ok(),
+        "{listed}"
+    );
+}
+
+#[test]
+fn a_stop_takes_an_agent_without_a_pane_for_ours() {
+    let Some((world, window, pane, terminal)) = desk("orphan-ours") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["--keep", "--outlive-parent", "codex"]);
+    window.wait_for("↳");
+    assert!(world.run(&["pane", "close", &pane]).status.success());
+    window.wait_for("BACKGROUND");
+    wait_until("its starter is forgotten", || {
+        world
+            .try_call("terminal.get", json!({"terminal": terminal}))
+            .is_err()
+    });
+    let labels = world.terminal(&child)["labels"].take();
+    assert!(labels["apollo.pane"].is_null(), "{labels}");
+    let stopped = world.run(&["server", "stop"]);
+    assert!(
+        stopped.status.success() && stopped.stderr.is_empty(),
+        "{stopped:?}"
+    );
+    assert_eq!(world.state(&world.session), "stopped");
 }
 
 #[test]
@@ -347,6 +426,26 @@ fn an_agent_without_a_pane_gets_its_name_in_the_window() {
     rename("claude", "boss");
     named("boss");
     assert!(!has_ended(&world, &child));
+
+    // The same with the keys of the list.
+    window.types(&format!("{PREFIX}w"));
+    let is_selected = || {
+        let rows = list(&window);
+        rows.iter()
+            .any(|row| row.contains('>') && row.contains("boss"))
+    };
+    for _ in 0..12 {
+        if is_selected() {
+            break;
+        }
+        window.types("\x1b[B");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert!(is_selected(), "{}", window.screen());
+    window.types("r");
+    window.wait_for("rename agent");
+    window.types(&format!("{}chief\r", "\x7f".repeat(12)));
+    named("chief");
 }
 
 #[test]

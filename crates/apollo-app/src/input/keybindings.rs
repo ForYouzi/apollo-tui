@@ -279,7 +279,7 @@ commands! {
     focus_agent, FocusAgent, "Agents", "focus agent";
     @apollo
     command_palette, Palette, "Global", "command palette", "prefix+p", "control mode";
-    rename_agent, RenameAgent, "Agents", "Rename agent", "prefix+a", "verified Local agent";
+    rename_agent, RenameAgent, "Agents", "Rename agent", "prefix+a", "focused agent";
     start_agent, StartAgent, "Agents", "Start an agent...", "prefix+shift+c", "agents of this machine";
     interrupt_agent, InterruptAgent, "Agents", "Interrupt agent", "prefix+shift+i", "working agent";
     keep_agent, KeepAgent, "Agents", "Keep agent as a tab", "prefix+t", "agent in the box over the tab";

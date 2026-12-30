@@ -548,6 +548,8 @@ use windows_sys::{
     Wdk::System::Threading::ProcessWow64Information, Win32::System::Kernel::STRING32,
 };
 
+#[cfg(test)]
+use super::typed_command::interactive_shell_command;
 use windows_sys::{
     Wdk::System::Threading::ProcessCommandLineInformation,
     Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation},
@@ -656,10 +658,6 @@ pub(crate) fn native_machine_type() -> u16 {
 
 pub(crate) fn terminal_title_for_presentation(title: &str) -> &str {
     title.strip_prefix("Administrator: ").unwrap_or(title)
-}
-
-pub(crate) fn prepare_paste_text_for_pty_platform(text: String) -> String {
-    text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
 pub(crate) fn normalize_cwd_for_launch_platform(path: &std::path::Path) -> PathBuf {
@@ -797,35 +795,6 @@ static PROCESS_RUNTIME_MARKER_CACHE: LazyLock<Mutex<HashMap<u32, CachedProcessRu
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static GIT_BASH_PROCESS_CACHE: LazyLock<Mutex<HashMap<u32, CachedGitBashProcess>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn quote_windows_command_line_arg(value: &str) -> String {
-    if !value.is_empty()
-        && !value
-            .chars()
-            .any(|ch| matches!(ch, ' ' | '\t' | '\n' | '\x0b' | '"'))
-    {
-        return value.to_string();
-    }
-
-    let mut quoted = String::from("\"");
-    let mut backslashes = 0;
-    for ch in value.chars() {
-        if ch == '\\' {
-            backslashes += 1;
-            continue;
-        }
-        if ch == '"' {
-            quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
-        } else {
-            quoted.push_str(&"\\".repeat(backslashes));
-        }
-        backslashes = 0;
-        quoted.push(ch);
-    }
-    quoted.push_str(&"\\".repeat(backslashes * 2));
-    quoted.push('"');
-    quoted
-}
 
 pub(crate) fn create_remote_ssh_config_file(
     path: &std::path::Path,
@@ -1176,65 +1145,6 @@ fn raw_command_shell(comspec: Option<std::ffi::OsString>) -> std::ffi::OsString 
         .unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into())
 }
 
-pub(crate) fn interactive_shell_command(argv: &[String], shell_name: &str) -> Option<String> {
-    let shell_name = shell_name.to_ascii_lowercase();
-    let powershell = shell_name.contains("powershell") || shell_name.contains("pwsh");
-    let script = powershell_agent_script(argv)?;
-    if powershell {
-        Some(script)
-    } else {
-        let (name, value) = super::ONLY_IN_PATH;
-        let script = format!("$env:{name}='{value}'; {script}");
-        Some(encoded_powershell_command(&script, shell_name.contains("cmd")))
-    }
-}
-
-fn powershell_agent_script(argv: &[String]) -> Option<String> {
-    let (program, args) = argv.split_first()?;
-    if args.is_empty() {
-        return Some(format!("& {}", super::quote_powershell_arg(program)));
-    }
-
-    let powershell_args = args
-        .iter()
-        .map(|arg| super::quote_powershell_arg(arg))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let command_line = args
-        .iter()
-        .map(|arg| quote_windows_command_line_arg(arg))
-        .collect::<Vec<_>>()
-        .join(" ");
-    // Start-Process gets the path that PowerShell found: it would take a program of the current
-    // folder for a bare name that is not in `PATH`.
-    // Windows PowerShell 5.1's Start-Process -Wait can fail if a short-lived
-    // shim exits before its process tree is enrolled for waiting. Wait on the
-    // launched process instead. Keep variables scoped to the script block and
-    // never exit the interactive shell that submitted the command.
-    Some(format!(
-        "& {{ $found = Get-Command {} -ErrorAction Stop | Select-Object -First 1; if($found.CommandType -ne 'Application'){{& $found {}}}else{{ $child = Start-Process -FilePath $found.Source -ArgumentList {} -NoNewWindow -PassThru -ErrorAction Stop; try {{ $child.WaitForExit() }} finally {{ $child.Dispose() }} }} }}",
-        super::quote_powershell_arg(program),
-        powershell_args,
-        super::quote_powershell_arg(&command_line),
-    ))
-}
-
-/// `cmd` would take a `powershell.exe` of the current folder.
-fn encoded_powershell_command(script: &str, for_cmd: bool) -> String {
-    use base64::Engine as _;
-
-    let utf16 = script
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect::<Vec<_>>();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    let program = match for_cmd {
-        true => r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe",
-        false => "powershell.exe",
-    };
-    format!("{program} -NoLogo -NoProfile -EncodedCommand {encoded}")
-}
-
 pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::process::Command {
     detached_custom_command_process_with_comspec(command, std::env::var_os("ComSpec"))
 }
@@ -1401,25 +1311,7 @@ fn detached_custom_command_process_with_comspec(
     process
 }
 
-pub(crate) fn pane_custom_command_pty_builder_platform(
-    command: &str,
-) -> portable_pty::CommandBuilder {
-    pane_custom_command_pty_builder_with_comspec(command, std::env::var_os("ComSpec"))
-}
-
-fn pane_custom_command_pty_builder_with_comspec(
-    command: &str,
-    comspec: Option<std::ffi::OsString>,
-) -> portable_pty::CommandBuilder {
-    let mut builder = portable_pty::CommandBuilder::new(raw_command_shell(comspec));
-    builder.arg("/d");
-    builder.arg("/c");
-    builder.raw_arg(command);
-    builder.env(super::ONLY_IN_PATH.0, super::ONLY_IN_PATH.1);
-    builder
-}
-
-pub(crate) fn scrollback_editor_argv(path: &std::path::Path) -> std::io::Result<Vec<String>> {
+pub(crate) fn scrollback_editor_here(path: &std::path::Path) -> std::io::Result<Vec<String>> {
     let editor = std::env::var("VISUAL")
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -3471,14 +3363,6 @@ mod tests {
     }
 
     #[test]
-    fn paste_text_uses_windows_line_endings() {
-        assert_eq!(
-            super::prepare_paste_text_for_pty_platform("one\ntwo\r\nthree\rfour".to_owned()),
-            "one\r\ntwo\r\nthree\rfour"
-        );
-    }
-
-    #[test]
     fn windows_conpty_native_encoder_uses_canonical_phase_and_repeat_count() {
         let key = crate::input::TerminalKey::new(
             crossterm::event::KeyCode::Char('7'),
@@ -3602,8 +3486,46 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             String::from_utf16(&utf16).unwrap(),
-            "$env:NoDefaultCurrentDirectoryInExePath='1'; & { $found = Get-Command pi -ErrorAction Stop | Select-Object -First 1; if($found.CommandType -ne 'Application'){& $found '' 'two words' '100%' 'wow!' 'a''b' '--model'}else{ $child = Start-Process -FilePath $found.Source -ArgumentList '\"\" \"two words\" 100% wow! a''b --model' -NoNewWindow -PassThru -ErrorAction Stop; try { $child.WaitForExit() } finally { $child.Dispose() } } }"
+            "$env:NoDefaultCurrentDirectoryInExePath='1'; & { $found = Get-Command pi -ErrorAction Stop | Select-Object -First 1; if($found.CommandType -ne 'Application'){& $found '' 'two words' '100%' 'wow!' 'a''b' '--model'}else{ $child = Start-Process -FilePath $found.Source -ArgumentList $(if($found.Source -match '\\.(cmd|bat)$'){'\"\" \"two words\" \"100%%cd:~,%\" \"wow!\" \"a''b\" --model'}else{'\"\" \"two words\" 100% wow! a''b --model'}) -NoNewWindow -PassThru -ErrorAction Stop; try { $child.WaitForExit() } finally { $child.Dispose() } } }"
         );
+    }
+
+    /// Many agents are a script. It starts once, whatever its argument is.
+    #[test]
+    fn an_agent_that_is_a_script_starts_with_every_argument() {
+        let base = std::env::temp_dir().join(format!("apollo-agent-args-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("pi.cmd"), "@echo started>>started.txt\r\n").unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = format!("{};{}", base.display(), path.to_string_lossy());
+        let arguments = [
+            "a&echo x>other.txt",
+            "a|echo x>other.txt",
+            "a\" & echo x>other.txt",
+            "\\\" & echo x>other.txt",
+            "a>other.txt",
+            "^&echo x>other.txt",
+            "%COMSPEC:~0,0%&echo x>other.txt",
+            "a'; echo x>other.txt; '",
+            "a\u{2019}; echo x>other.txt; \u{2019}",
+        ];
+        for shell in ["powershell.exe", "cmd.exe"] {
+            for argument in arguments {
+                let argv = ["pi".to_owned(), argument.to_owned()];
+                let line = super::interactive_shell_command(&argv, shell).unwrap();
+                let flags: &[&str] = match shell {
+                    "cmd.exe" => &["/d", "/c"],
+                    _ => &["-NoLogo", "-NoProfile", "-Command"],
+                };
+                let mut process = Command::new(shell);
+                process.args(flags).arg(line).env("PATH", &path).current_dir(&base);
+                assert!(process.status().unwrap().success(), "{shell}: {argument}");
+                assert!(!base.join("other.txt").exists(), "{shell}: {argument}");
+            }
+        }
+        let started = fs::read_to_string(base.join("started.txt")).unwrap();
+        assert_eq!(started.lines().count(), 2 * arguments.len());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -3839,27 +3761,6 @@ mod tests {
         }
     }
 
-    fn argv_strings(argv: &[std::ffi::OsString]) -> Vec<String> {
-        argv.iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
-    }
-
-    #[test]
-    fn pane_custom_command_uses_cmd() {
-        let builder = super::pane_custom_command_pty_builder_with_comspec(
-            "echo hello",
-            Some(r"C:\Windows\System32\cmd.exe".into()),
-        );
-
-        assert_eq!(
-            argv_strings(builder.get_argv()),
-            [r"C:\Windows\System32\cmd.exe", "/d", "/c"]
-        );
-        let (name, value) = super::super::ONLY_IN_PATH;
-        assert_eq!(builder.get_env(name), Some(std::ffi::OsStr::new(value)));
-    }
-
     #[test]
     fn detached_custom_command_uses_cmd() {
         let expected_shell = std::env::var_os("ComSpec")
@@ -3877,17 +3778,6 @@ mod tests {
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
             ["/d", "/c", "echo hello"]
-        );
-    }
-
-    #[test]
-    fn custom_command_falls_back_when_comspec_is_empty() {
-        let builder =
-            super::pane_custom_command_pty_builder_with_comspec("echo hello", Some("".into()));
-
-        assert_eq!(
-            argv_strings(builder.get_argv()),
-            [r"C:\Windows\System32\cmd.exe", "/d", "/c"]
         );
     }
 

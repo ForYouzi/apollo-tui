@@ -664,7 +664,8 @@ impl ClientShellState {
         if let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_ref() {
             return view.takes_text();
         }
-        if matches!(self.overlay, Some(ClientShellOverlay::StartAgent(_))) {
+        if matches!(self.overlay, Some(ClientShellOverlay::StartAgent(_))) || self.types_into_peek()
+        {
             return true;
         }
         if self.popup_pending
@@ -721,6 +722,10 @@ impl ClientShellState {
             return false;
         }
         if let Some(text) = read_clipboard_text() {
+            if self.types_into_peek() {
+                self.take_peek_text(ClientPaneInputEvent::Paste(text), outcome);
+                return true;
+            }
             let inserted = self.insert_copy_search_text(&text) || self.insert_overlay_text(&text);
             outcome.repaint |= inserted;
         }
@@ -1332,6 +1337,12 @@ impl ClientShellState {
                 .as_ref()
                 .is_some_and(crate::selection::Selection::is_visible),
         }
+    }
+
+    /// Whether it knows the session, and draws the pane that gets the keys if there is one.
+    pub(crate) fn has_picture(&self) -> bool {
+        self.snapshot.is_some()
+            && (self.pane_surface.is_some() || self.focused_pane_id().is_none())
     }
 
     pub(super) fn focused_pane_id(&self) -> Option<String> {

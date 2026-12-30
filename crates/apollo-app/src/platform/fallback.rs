@@ -145,24 +145,6 @@ pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::pr
     command
 }
 
-pub(crate) fn pane_custom_command_pty_builder_platform(
-    command: &str,
-) -> portable_pty::CommandBuilder {
-    portable_pty::CommandBuilder::from_argv(raw_command_argv(command, "-c"))
-}
-
-pub(crate) fn interactive_shell_command(_argv: &[String], _shell_name: &str) -> Option<String> {
-    None
-}
-
-/// Unsupported platform stub.
-pub(crate) fn scrollback_editor_argv(_path: &std::path::Path) -> std::io::Result<Vec<String>> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "opening scrollback in an editor is not supported on this platform",
-    ))
-}
-
 /// Unsupported platform stub.
 #[cfg(not(test))]
 pub fn detach_command(_command: &mut Command) {}

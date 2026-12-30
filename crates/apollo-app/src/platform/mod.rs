@@ -5,6 +5,9 @@
 
 use crate::start_program::StartProgram as _;
 
+mod typed_command;
+pub(crate) use typed_command::interactive_shell_command;
+
 pub(crate) mod desktop;
 pub(crate) mod mailbox_credentials;
 
@@ -63,18 +66,6 @@ fn monitor_host_power(
 
 pub use apollo_agents::{ForegroundJob, ForegroundProcess};
 
-/// Kernel peer credentials plus process creation time, never a PID from a message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LocalPeer {
-    pub pid: u32,
-    pub start: u64,
-}
-
-#[cfg(not(unix))]
-pub(crate) fn live_local_peer(_stream: &crate::ipc::LocalStream) -> Option<LocalPeer> {
-    None
-}
-
 #[cfg(unix)]
 pub(crate) use unix_common::{poll_fd_readable, read_fd};
 
@@ -112,16 +103,36 @@ pub(crate) fn detached_custom_command_process(command: &str) -> std::process::Co
     process
 }
 
-pub(crate) fn pane_custom_command_pty_builder(command: &str) -> portable_pty::CommandBuilder {
-    pane_custom_command_pty_builder_platform(command)
-}
-
 pub(crate) fn apply_pane_runtime_marker(command: &mut portable_pty::CommandBuilder) {
     apply_pane_runtime_marker_platform(command);
 }
 
-pub(crate) fn prepare_paste_text_for_pty(text: String) -> String {
-    prepare_paste_text_for_pty_platform(text)
+/// The editor that a person set where the file is, and `vi` without one. On Unix the command removes
+/// the file at its end.
+pub(crate) fn scrollback_editor_argv(
+    path: &std::path::Path,
+    windows: bool,
+) -> std::io::Result<Vec<String>> {
+    if windows {
+        #[cfg(windows)]
+        return scrollback_editor_here(path);
+        #[cfg(not(windows))]
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    let quoted_path = format!("'{}'", path.display().to_string().replace('\'', r"'\''"));
+    let command = format!(
+        r#"scrollback_file={quoted_path}; trap 'rm -f "$scrollback_file"; exit 129' HUP TERM; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
+    );
+    Ok(vec!["/bin/sh".to_owned(), "-c".to_owned(), command])
+}
+
+/// A paste with the line ends of the system that the program runs on.
+pub(crate) fn paste_text(text: String, windows: bool) -> String {
+    if windows {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        text
+    }
 }
 
 pub(crate) fn plugin_runtime_path(path: &std::path::Path) -> std::path::PathBuf {
@@ -140,11 +151,6 @@ fn normalize_cwd_for_launch_platform(path: &std::path::Path) -> std::path::PathB
 #[cfg(not(windows))]
 fn plugin_runtime_path_platform(path: &std::path::Path) -> std::path::PathBuf {
     path.to_path_buf()
-}
-
-#[cfg(not(windows))]
-fn prepare_paste_text_for_pty_platform(text: String) -> String {
-    text
 }
 
 #[cfg(not(windows))]
@@ -451,7 +457,6 @@ pub(crate) fn available_pane_shell_from_job(child_pid: u32, job: ForegroundJob) 
         .filter(|name| is_pane_shell_process_name(name))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn normalized_process_name(name: &str) -> String {
     name.rsplit(['/', '\\'])
         .next()
@@ -461,32 +466,11 @@ fn normalized_process_name(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn is_powershell_process_name(name: &str) -> bool {
     matches!(
         normalized_process_name(name).as_str(),
         "pwsh" | "powershell"
     )
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn interactive_unix_shell_command(
-    argv: &[String],
-    shell_name: &str,
-    quote_posix_arg: fn(&str) -> String,
-) -> Option<String> {
-    let quote = if is_powershell_process_name(shell_name) {
-        quote_powershell_arg
-    } else {
-        quote_posix_arg
-    };
-    let mut parts = argv.iter();
-    let mut command = quote(parts.next()?);
-    for part in parts {
-        command.push(' ');
-        command.push_str(&quote(part));
-    }
-    Some(command)
 }
 
 pub(crate) fn quote_powershell_arg(value: &str) -> String {
@@ -499,7 +483,16 @@ pub(crate) fn quote_powershell_arg(value: &str) -> String {
     {
         return value.to_string();
     }
-    format!("'{}'", value.replace('\'', "''"))
+    // PowerShell has five signs for a quote.
+    let mut quoted = String::from("'");
+    for letter in value.chars() {
+        if matches!(letter, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(letter);
+        }
+        quoted.push(letter);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 pub(crate) use apollo_agents::is_shell as is_pane_shell_process_name;
@@ -620,13 +613,21 @@ mod tests {
     }
 
     #[test]
-    fn pane_custom_command_builder_preserves_unix_shell_flag() {
-        let expected: Vec<std::ffi::OsString> =
-            vec!["/bin/sh".into(), "-c".into(), "echo hello".into()];
-        assert_eq!(
-            pane_custom_command_pty_builder("echo hello").get_argv(),
-            &expected
-        );
+    fn a_paste_has_the_line_ends_of_the_system_it_goes_to() {
+        let text = "one\ntwo\r\nthree\rfour";
+        assert_eq!(paste_text(text.into(), true), "one\r\ntwo\r\nthree\rfour");
+        assert_eq!(paste_text(text.into(), false), text);
+    }
+
+    #[test]
+    fn the_scrollback_opens_in_an_editor_of_the_system_it_is_on() {
+        let path = std::path::Path::new("/tmp/apollo scrollback.txt");
+        let argv = scrollback_editor_argv(path, false).unwrap();
+        assert_eq!(argv[..2], ["/bin/sh", "-c"]);
+        assert!(argv[2].contains("EDITOR:-vi") && argv[2].contains("rm -f"));
+        assert!(argv[2].contains("'/tmp/apollo scrollback.txt'"));
+        #[cfg(not(windows))]
+        assert!(scrollback_editor_argv(path, true).is_err());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -697,6 +698,20 @@ mod tests {
             interactive_shell_command(&argv, "pwsh").as_deref(),
             Some("pi '' 'two words' 'a''b' '$HOME' 'semi;colon' '@options'")
         );
+    }
+
+    #[test]
+    fn an_agent_is_started_as_the_shell_of_another_system_reads_it() {
+        let argv = ["pi".to_owned(), "two words".to_owned()];
+        let other = if cfg!(windows) { "linux" } else { "windows" };
+        crate::place::work_as(other);
+        let bash = interactive_shell_command(&argv, "bash").unwrap();
+        let cmd = interactive_shell_command(&argv, "cmd.exe").unwrap();
+        if other == "linux" {
+            assert_eq!(bash, "pi 'two words'");
+        } else {
+            assert!(cmd.starts_with(r"%SystemRoot%\System32\WindowsPowerShell"), "{cmd}");
+        }
     }
 
     #[test]

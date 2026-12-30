@@ -87,6 +87,8 @@ pub(crate) struct Run<'a> {
     pub(crate) cwd: Option<&'a Path>,
     /// On top of the variables of this process here, and of those that programs get there.
     pub(crate) env: &'a [(&'a str, &'a str)],
+    /// Here too it gets the variables that core gives to panes, not those of this process.
+    pub(crate) as_in_panes: bool,
     pub(crate) input: Option<&'a [u8]>,
     /// After this time it is ended.
     pub(crate) limit: Duration,
@@ -158,6 +160,13 @@ pub(crate) fn place() -> &'static Place {
     PLACE.get_or_init(Place::here)
 }
 
+/// Lets a test work as if this computer had another system. Each test has a process of its own.
+#[cfg(test)]
+pub(crate) fn work_as(os: &str) {
+    let facts = Facts { os: os.to_owned(), ..Facts::of_this_computer() };
+    work_at(Place::Here(facts)).unwrap();
+}
+
 /// Lets this process work on another machine. Call it before anything asks for [`place`].
 pub(crate) fn work_at(place: Place) -> io::Result<()> {
     PLACE
@@ -213,7 +222,8 @@ impl Place {
             Self::Here(_) => match crate::core::active() {
                 Some(core) => {
                     // Core has other variables than this process.
-                    let own = std::env::vars_os();
+                    let own = (!run.as_in_panes).then(std::env::vars_os);
+                    let own = own.into_iter().flatten();
                     let own = own.filter_map(|(name, value)| {
                         Some((name.into_string().ok()?, value.into_string().ok()?))
                     });
@@ -585,6 +595,21 @@ impl Place {
         }
     }
 
+    /// The program of a command, whose path can start at `folder`. A bare name stays: the system
+    /// there looks for it.
+    pub(crate) fn program(&self, program: &str, folder: &Path) -> PathBuf {
+        let Self::There { facts, .. } = self else {
+            return crate::plugin_command::program_for_cwd(program, folder);
+        };
+        let windows = facts.is_windows();
+        if !program.contains(|c| is_separator(c, windows)) {
+            return program.into();
+        }
+        let rest = program.strip_prefix('.');
+        let rest = rest.and_then(|rest| rest.strip_prefix(|c| is_separator(c, windows)));
+        self.join(folder, rest.unwrap_or(program))
+    }
+
     /// The folder that a path is in.
     pub(crate) fn parent(&self, path: &Path) -> Option<PathBuf> {
         match self {
@@ -700,6 +725,13 @@ fn parent(path: &str, windows: bool) -> Option<String> {
     // `/` and `C:\` keep their separator.
     let is_root = short.is_empty() || (windows && short.ends_with(':'));
     Some(if is_root { folder } else { short }.to_owned())
+}
+
+/// The last part of a path on a machine that this process knows nothing about, such as the one that
+/// a window shows. The path itself says which system it is of.
+pub(crate) fn name_on_another_machine(path: &str) -> String {
+    let windows = !path.starts_with('/');
+    name(path, windows).unwrap_or_else(|| path.to_owned())
 }
 
 fn name(path: &str, windows: bool) -> Option<String> {

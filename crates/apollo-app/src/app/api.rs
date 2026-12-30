@@ -8,8 +8,11 @@ mod integrations;
 mod layouts;
 mod mailbox;
 mod panes;
+mod paths;
 pub(crate) mod plugins;
 pub(super) mod responses;
+mod scrolled;
+pub(crate) use scrolled::ScrolledRead;
 mod session;
 mod tabs;
 mod workspaces;
@@ -21,7 +24,6 @@ use super::{api_helpers::pane_agent_status, App, Mode, OverlayPaneState, ToastKi
 use crate::events::AppEvent;
 
 const API_NOTIFICATION_RATE_LIMIT: Duration = Duration::from_secs(1);
-#[cfg(windows)]
 const WINDOWS_POWERSHELL_AGENT_EXIT_RESPAWN_GRACE: Duration = Duration::from_secs(2);
 
 /// The end of a program that the removal of its worktree caused.
@@ -535,26 +537,14 @@ impl App {
         &self,
         terminal: &crate::terminal::TerminalState,
     ) -> bool {
-        #[cfg(not(windows))]
-        {
-            let _ = terminal;
-            false
-        }
-
-        #[cfg(windows)]
-        {
-            if !terminal.agent_process_exited_within(
-                Instant::now(),
-                WINDOWS_POWERSHELL_AGENT_EXIT_RESPAWN_GRACE,
-            ) {
-                return false;
-            }
-
-            crate::pane::uses_windows_powershell_pane_shell(crate::pane::PaneShellConfig::new(
-                &self.state.default_shell,
-                self.state.shell_mode,
-            ))
-        }
+        // False for a shell of another system.
+        terminal.agent_process_exited_within(
+            Instant::now(),
+            WINDOWS_POWERSHELL_AGENT_EXIT_RESPAWN_GRACE,
+        ) && crate::pane::uses_windows_powershell_pane_shell(crate::pane::PaneShellConfig::new(
+            &self.state.default_shell,
+            self.state.shell_mode,
+        ))
     }
 
     fn respawn_shell_for_launch_pane(
@@ -928,7 +918,7 @@ impl App {
         if event == crate::ghostty::FocusEvent::Gained {
             self.follow_focused_pane(runtime);
         }
-        runtime.try_send_focus_event(event);
+        runtime.try_send_focus_event(event, self.state.outer_terminal_focus == Some(true));
     }
 
     #[cfg(test)]
@@ -1081,6 +1071,13 @@ impl App {
                     request.id,
                     "invalid_request",
                     "worktree.create is handled asynchronously by the app runtime",
+                );
+            }
+            Method::PanePathAt(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "pane.path.at is handled asynchronously by the app runtime",
                 );
             }
             Method::WorktreeRemove(params) => {
@@ -2306,9 +2303,9 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_powershell_exit_after_agent_process_exit_respawns_shell() {
+        crate::place::work_as("windows");
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(
             &crate::config::Config::default(),
@@ -2340,9 +2337,9 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_powershell_exit_without_recent_agent_process_exit_closes_pane() {
+        crate::place::work_as("windows");
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(
             &crate::config::Config::default(),

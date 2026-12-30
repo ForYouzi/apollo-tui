@@ -2,6 +2,8 @@
 
 #![cfg(unix)]
 
+#[path = "support/rogue.rs"]
+mod rogue;
 #[path = "support/slow_line.rs"]
 mod slow_line;
 #[path = "support/world.rs"]
@@ -9,6 +11,7 @@ mod world;
 
 use std::time::{Duration, Instant};
 
+use rogue::Rogue;
 use serde_json::{json, Value};
 use slow_line::{line_goes_down, line_is_back, slow_line};
 use world::{wait_until, Window, World};
@@ -131,6 +134,28 @@ fn conversation(world: &World, terminal: &str) -> Value {
 
 fn document(world: &World, terminal: &str) -> Value {
     world.call("doc.get", json!({"name": format!("tui.agent.{terminal}")}))["value"].take()
+}
+
+/// It said it before anybody followed its terminal, and says it only once.
+#[test]
+fn the_progress_that_an_agent_told_before_counts() {
+    let Some(world) = world("progress") else {
+        return;
+    };
+    let text = "#!/bin/sh\nprintf '\\033]9;4;1;-1\\007'\nwhile read -r word; do :; done\n";
+    program(&world, "grok", text);
+    let (pane, terminal) = pane(&world);
+    run(&world, &pane, "grok");
+    wait_until("core knows it", || {
+        world.terminal(&terminal)["progress"]["raw"] == "4;1;-1"
+    });
+    let output = world.run(&["agent", "explain", &pane, "--json"]);
+    let said = String::from_utf8(output.stdout).unwrap();
+    let why: Value = serde_json::from_str(&said).unwrap();
+    let rule = why["matched_rule"].to_string();
+    assert!(rule.contains("osc_progress_working"), "{why:#}");
+    // The helper reads it too.
+    wait_for_status(&world, &pane, "working");
 }
 
 #[test]
@@ -490,6 +515,37 @@ fn an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_read
     assert_eq!(refused(start("asker", &second, &slow)), "timeout");
     assert_eq!(agent(&world, &second)["name"], Value::Null);
     world.json(&["agent", "rename", &first, "asker"]);
+
+    // A shell that marks its prompt shows what a person has typed there.
+    let (third, _) = pane(&world);
+    // Not every `sh` knows \033 in a prompt.
+    let marked = r#"PS1="$(printf '\033]133;A\007ready> \033]133;B\007')""#;
+    types(&world, &third, marked);
+    let screen = || world.says(&["pane", "read", &third]);
+    // What comes before the prompt stands before it on the screen.
+    wait_until("the new prompt", || {
+        screen().lines().any(|line| line.starts_with("ready>"))
+    });
+    works(&world, &["pane", "send-text", &third, "rm -rf build "]);
+    wait_until("the unfinished line", || {
+        screen().contains("ready> rm -rf build")
+    });
+    assert_eq!(refused(start("typed", &third, &[])), "agent_pane_busy");
+    assert!(!screen().contains("build claude"));
+}
+
+/// The change of the layout runs again then, but a shell must not get the command again.
+#[test]
+fn an_agent_starts_once_when_the_layout_changes_meanwhile() {
+    let Some(world) = world("again") else { return };
+    let panes: Vec<_> = (0..5).map(|_| pane(&world).0).collect();
+    let mut rogue = Rogue::start(&world);
+    for (at, pane) in panes.iter().enumerate() {
+        let name = format!("agent-{at}");
+        let started = world.result(&["agent", "start", &name, "--kind", "claude", "--pane", pane]);
+        assert_eq!(started["agent"]["name"], name.as_str(), "{started}");
+    }
+    assert!(rogue.stop() > 0);
 }
 
 /// A program that gets whole lines from the system would lose the end of a longer one.
@@ -1330,6 +1386,118 @@ fn a_person_is_told_about_what_has_no_pane() {
     start("exit 0");
     std::thread::sleep(Duration::from_secs(4));
     assert_eq!(told().len(), told_before, "{:#?}", told());
+}
+
+#[test]
+fn a_program_that_fails_at_once_says_why_although_notifications_are_off() {
+    let Some(world) = world("fails") else { return };
+    pane(&world);
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    let root = json!({"type": "pane", "command": ["sh", "-c", "echo no such port; exit 3"]});
+    world.api("layout.apply", json!({"tab_label": "job", "root": root}));
+    window.wait_for("failed: exit code 3");
+    window.wait_for("no such port");
+    assert_eq!(told(), [""; 0]);
+}
+
+/// Shows 300 lines on the full screen, scrolls them with the mouse wheel, and notes that it did.
+const FULL_SCREEN: &str = r#"#!/usr/bin/env python3
+import os, re, signal, sys, tty
+rows = below = 0
+def draw(*_):
+    global rows
+    rows = os.get_terminal_size().lines
+    last = 300 - below
+    lines = "\r\n".join("line %03d" % n for n in range(last - rows + 1, last + 1))
+    os.write(1, ("\x1b[2J\x1b[H" + lines).encode())
+tty.setraw(0)
+if "claude" in sys.argv[0]:
+    os.write(1, b"\x1b]7501;state=idle:app=claude-code\x07")
+os.write(1, b"\x1b[?1049h\x1b[?1000h\x1b[?1006h")
+signal.signal(signal.SIGWINCH, draw)
+draw()
+while True:
+    wheel = re.findall(rb"\x1b\[<(6[45]);", os.read(0, 4096))
+    for way in wheel:
+        below = max(0, min(300 - rows, below + (3 if way == b"64" else -3)))
+    if wheel:
+        open(os.environ["HOME"] + "/scrolled", "a").write("x")
+    draw()
+"#;
+
+#[test]
+fn a_full_screen_agent_is_read_by_one_after_the_other() {
+    let Some(world) = world("scroll") else { return };
+    reads_a_full_screen(&world, "claude");
+}
+
+/// Only its screen says how it is.
+#[test]
+fn a_full_screen_agent_that_tells_nothing_is_read_too() {
+    let Some(world) = world("quiet") else { return };
+    reads_a_full_screen(&world, "gemini");
+}
+
+fn reads_a_full_screen(world: &World, name: &str) {
+    program(world, name, FULL_SCREEN);
+    let (id, terminal) = pane(world);
+    run(world, &id, name);
+    wait_for_status(world, &id, "idle");
+    let shows = |line: &str| {
+        let read = world.call(
+            "terminal.read",
+            json!({"terminal": terminal, "scroll": "never"}),
+        );
+        read["text"].as_str().unwrap().contains(line)
+    };
+    wait_until("it draws", || shows("line 300"));
+    let want: String = (181..=300)
+        .map(|line| format!("line {line:03}\n"))
+        .collect();
+    let read =
+        |source: &str| world.says(&["agent", "read", &id, "--lines", "120", "--source", source]);
+    for source in ["recent", "recent_unwrapped", "recent"] {
+        let both = std::thread::scope(|scope| {
+            let readers = [(); 2].map(|()| scope.spawn(|| read(source)));
+            readers.map(|reader| reader.join().unwrap())
+        });
+        for text in both {
+            assert_eq!(text.trim_end(), want.trim_end(), "{source}");
+        }
+        assert!(shows("line 300"), "its view is back");
+        // So that core reads it again.
+        world.call(
+            "terminal.send",
+            json!({"terminal": terminal, "text": "x", "force": true}),
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    let whole = |lines: u32| {
+        let asked = json!({"target": id, "source": "recent", "lines": lines, "format": "text"});
+        let read = world.api("agent.read", asked)["read"].take();
+        let count = read["text"].as_str().unwrap().lines().count();
+        (count, read["truncated"] == true)
+    };
+    assert_eq!(whole(299), (299, true));
+    assert_eq!(whole(300), (300, false));
+    assert_eq!(whole(1000), (300, false));
+
+    // Whoever is attached to it keeps his view.
+    let mut attached = Window::open(world, &["agent", "attach", &id]);
+    attached.wait_for("line 300");
+    let scrolled = world.root.join("h/scrolled");
+    std::fs::remove_file(&scrolled).unwrap();
+    let text = read("recent");
+    assert!(
+        text.contains("line 300") && !text.contains("line 200"),
+        "{text}"
+    );
+    assert!(!scrolled.exists());
+    attached.types("\x02");
+    attached.types("q");
+    assert!(attached.end().success());
 }
 
 /// Tells its conversation as the hook of a real one does, right at its start.

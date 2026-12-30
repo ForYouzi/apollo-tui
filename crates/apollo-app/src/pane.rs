@@ -666,6 +666,7 @@ pub(crate) fn run_shell_on_core(
 ) -> std::io::Result<serde_json::Value> {
     let launch = crate::core::Launch {
         command: &shell_command(cwd, shell_config, launch_env)?,
+        line: None,
         unset: &variables_of_core(),
         scrollback_bytes,
         labels,
@@ -677,14 +678,29 @@ pub(crate) fn run_shell_on_core(
 /// What a new pane shows.
 enum PaneProgram {
     Start(CommandBuilder),
+    /// The shell of the machine runs this line, with what the command has beside its words.
+    Line(CommandBuilder, String),
     /// A terminal that core has already: its record.
     Found(serde_json::Value),
+}
+
+/// A command that a person wrote for a key. Only core brings a line to `cmd` as it is written.
+fn command_of_a_person(command: &str, windows: bool) -> (CommandBuilder, Option<String>) {
+    if !windows {
+        let argv = ["/bin/sh", "-c", command].map(Into::into);
+        return (CommandBuilder::from_argv(argv.into()), None);
+    }
+    let mut cmd = CommandBuilder::new_default_prog();
+    let (name, value) = crate::platform::ONLY_IN_PATH;
+    cmd.env(name, value);
+    (cmd, Some(command.to_owned()))
 }
 
 /// Starts what `cmd` describes in a terminal of core and gives its record.
 fn run_on_core(
     core: &Arc<crate::core::Core>,
     cmd: &CommandBuilder,
+    line: Option<&str>,
     scrollback_bytes: usize,
     agent_detection: AgentDetection,
     view: &crate::core::Attach,
@@ -694,6 +710,7 @@ fn run_on_core(
     let temporary = is_temporary(agent_detection);
     let launch = |labels: std::collections::BTreeMap<String, String>| crate::core::Launch {
         command: cmd,
+        line,
         unset: &unset,
         scrollback_bytes,
         labels,
@@ -832,16 +849,14 @@ impl crate::core::Viewer for PaneViewer {
         snapshot: &[u8],
         record: &dyn Fn() -> Option<serde_json::Value>,
     ) {
-        let title = record()
-            .and_then(|record| record["title"].as_str().map(str::to_owned))
-            .unwrap_or_default();
+        let told = record().as_ref().map(terminal::Told::of);
         {
             let _guard = self
                 .content_write_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.content_seq.fetch_add(1, Ordering::AcqRel);
-            match self.terminal.ghostty.load_snapshot(snapshot, &title) {
+            match self.terminal.ghostty.load_snapshot(snapshot, told) {
                 Ok(Some(cwd)) => {
                     publish_reported_cwd(self.pane_id, cwd, &self.reported_cwd, &self.events);
                 }
@@ -866,6 +881,7 @@ impl crate::core::Viewer for PaneViewer {
         // The paint that follows has the history too.
         const RESET: &[u8] = b"\x1bc\x1b[3J";
         let _ = self.read(RESET);
+        self.terminal.ghostty.take_colors_again();
     }
 
     fn closed(&mut self, reason: serde_json::Value) {
@@ -1430,10 +1446,14 @@ impl PaneRuntime {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> std::io::Result<Self> {
-        let mut cmd = crate::platform::pane_custom_command_pty_builder(command);
+        let (mut cmd, line) = command_of_a_person(command, place().facts().is_windows());
         cmd.cwd(place().launch_folder(&cwd));
         apply_pane_terminal_env(&mut cmd);
         apply_pane_launch_env(&mut cmd, launch_env);
+        let program = match line {
+            Some(line) => PaneProgram::Line(cmd, line),
+            None => PaneProgram::Start(cmd),
+        };
         Self::spawn_command_builder(
             pane_id,
             rows,
@@ -1444,7 +1464,7 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            PaneProgram::Start(cmd),
+            program,
             "failed to spawn command pane",
             false,
             agent_detection,
@@ -1554,19 +1574,22 @@ impl PaneRuntime {
             theme: host_terminal_theme,
             appearance: host_terminal_appearance,
         };
-        let started = matches!(program, PaneProgram::Start(_));
+        let started = !matches!(program, PaneProgram::Found(_));
+        let start = |cmd: &CommandBuilder, line| {
+            run_on_core(core, cmd, line, scrollback_limit_bytes, agent_detection, &view)
+                .inspect_err(|err| {
+                    tracing::error!("{spawn_error_message}: {}", crate::logging::known(err));
+                })
+        };
         let record = match program {
             PaneProgram::Found(record) => record,
-            PaneProgram::Start(cmd) => {
-                run_on_core(core, &cmd, scrollback_limit_bytes, agent_detection, &view)
-                    .inspect_err(|err| {
-                        tracing::error!("{spawn_error_message}: {}", crate::logging::known(err));
-                    })?
-            }
+            PaneProgram::Start(cmd) => start(&cmd, None)?,
+            PaneProgram::Line(cmd, line) => start(&cmd, Some(line.as_str()))?,
         };
 
-        if let Some(title) = record["title"].as_str().filter(|title| !title.is_empty()) {
-            terminal.ghostty.show_title(title);
+        let told = terminal::Told::of(&record);
+        terminal.ghostty.show(&told);
+        if !told.title.is_empty() {
             render_dirty.request_terminal_title(pane_id);
         }
 
@@ -1736,9 +1759,11 @@ impl PaneRuntime {
         });
     }
 
+    /// The rows and columns that the terminal has, which can be those of another window.
     pub(crate) fn current_size(&self) -> (u16, u16) {
         let (rows, cols, _, _) = self.current_size.get();
-        (rows, cols)
+        let has = self.terminal.dimensions();
+        has.map_or((rows, cols), |(cols, rows)| (rows, cols))
     }
 
     pub(crate) fn content_seq(&self) -> u64 {
@@ -1756,16 +1781,15 @@ impl PaneRuntime {
         self.current_size.set(size);
         if let Some(terminal) = self.io.core() {
             terminal.resize(cols, rows, (cell_width_px, cell_height_px));
-            if !terminal.leads() {
-                // The screen keeps the size that the terminal has. A cell is as large as in this
-                // window.
-                let _guard = self
-                    .content_write_lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                self.terminal.resize_cells(cell_width_px, cell_height_px);
-                return;
-            }
+            // A cell is as large as in this window. The screen keeps the size that the terminal has
+            // until core says in between its output that it has another one.
+            let _guard = self
+                .content_write_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.terminal.resize_cells(cell_width_px, cell_height_px);
+            self.compression.wake();
+            return;
         }
         let _content_write_guard = match self.content_write_lock.lock() {
             Ok(guard) => guard,
@@ -2033,6 +2057,11 @@ impl PaneRuntime {
         self.terminal.link_regions_at(col, row, resolve)
     }
 
+    /// Whether something that a person typed stands at the prompt, if the shell marks its prompt.
+    pub(crate) fn has_typed_input(&self) -> bool {
+        self.terminal.has_typed_input()
+    }
+
     pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::ghostty::LinkTarget> {
         self.terminal.link_target_at(col, row)
     }
@@ -2088,7 +2117,7 @@ impl PaneRuntime {
     }
 
     fn paste_payload(&self, text: String) -> Bytes {
-        let text = crate::platform::prepare_paste_text_for_pty(text);
+        let text = crate::platform::paste_text(text, place().facts().is_windows());
         let bracketed = self.bracketed_paste_enabled();
         let payload = if bracketed {
             format!("\x1b[200~{text}\x1b[201~")
@@ -2098,7 +2127,14 @@ impl PaneRuntime {
         Bytes::from(payload)
     }
 
-    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent) -> bool {
+    /// `is_sure` when the terminal around the window said that it has the focus. Else nobody knows
+    /// whether another window has it, and this one must not take the size.
+    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent, is_sure: bool) -> bool {
+        let gained = event == crate::ghostty::FocusEvent::Gained;
+        if let Some(terminal) = self.io.core().filter(|_| is_sure || !gained) {
+            terminal.focus(gained);
+            return true;
+        }
         if !self.focus_reporting_enabled() {
             return false;
         }
@@ -2120,16 +2156,9 @@ impl PaneRuntime {
         self.terminal.wheel_routing()
     }
 
-    pub(crate) fn screen_text_snapshot(
-        &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        u16,
-        Vec<crate::ghostty::ScreenTextRow>,
-    )> {
-        let result = self.terminal.screen_text_snapshot();
-        self.compression.wake();
-        result
+    pub(crate) fn alternate_screen_rows(&self) -> Option<usize> {
+        let (_, rows) = self.terminal.dimensions()?;
+        self.terminal.alternate_screen_active().then_some(usize::from(rows))
     }
 
     pub fn encode_mouse_button(
@@ -2166,7 +2195,8 @@ impl PaneRuntime {
     }
 
     pub(crate) fn pixel_size(&self) -> Option<(u32, u32)> {
-        let (rows, cols, cell_width_px, cell_height_px) = self.current_size.get();
+        let (_, _, cell_width_px, cell_height_px) = self.current_size.get();
+        let (rows, cols) = self.current_size();
         let width = u32::from(cols).checked_mul(cell_width_px)?;
         let height = u32::from(rows).checked_mul(cell_height_px)?;
         (width > 0 && height > 0).then_some((width, height))
@@ -2398,7 +2428,7 @@ impl PaneRuntime {
         runtime.pane_id = pane_id;
         // Nobody reads what is typed, and typing works.
         std::mem::forget(input);
-        if let PaneProgram::Start(cmd) = program {
+        if let PaneProgram::Start(cmd) | PaneProgram::Line(cmd, _) = program {
             // As core tells it.
             runtime.reported_cwd = Arc::new(Mutex::new(cmd.get_cwd().map(Into::into)));
             runtime.launched = Mutex::new(Some(cmd));
@@ -2784,6 +2814,18 @@ mod tests {
         };
         assert_eq!(patch.rows.len(), 5);
         assert!(patch.rows.iter().all(|(_, cells)| cells.len() == 24));
+    }
+
+    #[test]
+    fn a_command_of_a_person_goes_to_the_shell_of_its_machine() {
+        let (unix, line) = command_of_a_person("echo \"a b\"", false);
+        assert_eq!(unix.get_argv(), &["/bin/sh", "-c", "echo \"a b\""]);
+        assert_eq!(line, None);
+        let (windows, line) = command_of_a_person("echo \"a b\"", true);
+        assert!(windows.get_argv().is_empty());
+        assert_eq!(line.as_deref(), Some("echo \"a b\""));
+        let (name, value) = crate::platform::ONLY_IN_PATH;
+        assert_eq!(windows.get_env(name), Some(value.as_ref()));
     }
 
     #[test]
@@ -3800,7 +3842,7 @@ mod tests {
         let (runtime, mut rx) = PaneRuntime::test_with_channel(80, 24);
         runtime.test_process_pty_bytes(b"\x1b[?1004h");
 
-        assert!(runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));
+        assert!(runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained, true));
         assert_eq!(rx.recv().await.unwrap(), Bytes::from_static(b"\x1b[I"));
     }
 
@@ -3808,7 +3850,7 @@ mod tests {
     async fn focus_events_are_suppressed_when_disabled() {
         let (runtime, mut rx) = PaneRuntime::test_with_channel(80, 24);
 
-        assert!(!runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));
+        assert!(!runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained, true));
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(10), rx.recv())
                 .await
