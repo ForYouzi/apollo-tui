@@ -5028,6 +5028,14 @@ impl PaneRuntime {
         Ok(())
     }
 
+    /// Whether the screen of the terminal is here.
+    pub(crate) fn has_screen(&self) -> bool {
+        match &self.io {
+            PaneRuntimeIo::Core(terminal) => terminal.is_attached(),
+            _ => true,
+        }
+    }
+
     /// Whether this process reads the screen for its agent.
     pub(crate) fn watches_screen(&self) -> bool {
         self.watched.borrow().is_some()

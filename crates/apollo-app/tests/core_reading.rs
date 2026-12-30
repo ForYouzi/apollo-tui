@@ -528,3 +528,77 @@ fn a_window_knows_its_hidden_panes_and_shows_them_at_once() {
             == 1
     });
 }
+
+/// `apollo-core` that refuses to show terminals while the file `refuse` is there. The rest goes
+/// to the real one.
+const REFUSING: &str = r#"#!/usr/bin/env python3
+import json, os, struct, subprocess, sys, threading
+real, folder = "REAL", "FOLDER"
+if sys.argv[1:] != ["connect"]:
+    os.execv(real, [real] + sys.argv[1:])
+core = subprocess.Popen([real, "connect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+person, answers, lock = sys.stdin.buffer, sys.stdout.buffer, threading.Lock()
+open(folder + "/connection", "w").write(str(os.getpid()))
+def tell(data):
+    with lock:
+        answers.write(data)
+        answers.flush()
+def frame(source):
+    head = source.read(9)
+    if len(head) < 9:
+        os._exit(0)
+    channel, kind, size = struct.unpack("<IBI", head)
+    return channel, head, source.read(size)
+def back():
+    tell(core.stdout.readline())
+    while True:
+        _, head, data = frame(core.stdout)
+        tell(head + data)
+threading.Thread(target=back).start()
+core.stdin.write(person.readline())
+core.stdin.flush()
+while True:
+    channel, head, data = frame(person)
+    call = json.loads(data) if channel == 0 else {}
+    if call.get("method") in ("terminal.attach", "terminal.get") and os.path.exists(folder + "/refuse"):
+        error = {"code": -32000, "message": "not now", "data": {"kind": "unavailable"}}
+        answer = json.dumps({"jsonrpc": "2.0", "id": call["id"], "error": error}).encode()
+        tell(struct.pack("<IBI", 0, 0, len(answer)) + answer)
+        continue
+    core.stdin.write(head + data)
+    core.stdin.flush()
+"#;
+
+#[test]
+fn a_pane_that_could_not_be_shown_comes_back() {
+    let Some((mut world, pane, _)) = pane("again") else {
+        return;
+    };
+    run(&world, &pane, "echo sti''ll here");
+    wait(&world, &pane, "still here");
+    let folder = world.root.join("bin");
+    std::fs::create_dir(&folder).unwrap();
+    let script = REFUSING
+        .replace("REAL", world.core.join("apollo-core").to_str().unwrap())
+        .replace("FOLDER", folder.to_str().unwrap());
+    std::fs::write(folder.join("apollo-core"), script).unwrap();
+    let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(folder.join("apollo-core"), runs).unwrap();
+    let real = std::mem::replace(&mut world.core, folder.clone());
+
+    std::fs::write(folder.join("refuse"), "").unwrap();
+    let window = Window::open(&world, &[]);
+    wait_until("the window is there", || !window.screen().trim().is_empty());
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!window.screen().contains("still here"));
+    // The connection breaks too, and the next one refuses as well.
+    let connection = std::fs::read_to_string(folder.join("connection")).unwrap();
+    // SAFETY: the process is the one between this window and core.
+    unsafe { libc::kill(connection.parse().unwrap(), libc::SIGKILL) };
+    std::thread::sleep(Duration::from_secs(2));
+    std::fs::remove_file(folder.join("refuse")).unwrap();
+    window.wait_for("still here");
+    window.types("echo it wo''rks\r");
+    window.wait_for("it works");
+    world.core = real;
+}

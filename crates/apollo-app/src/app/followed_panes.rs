@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::App;
 use crate::api::schema::Method;
@@ -17,19 +17,24 @@ use crate::terminal::TerminalId;
 /// How long a pane that left the screen is still followed. Whoever goes back and forth between two
 /// tabs finds both as they are.
 const LINGER: Duration = Duration::from_secs(10);
+/// How long a program that nobody looks at has for drawing in a new size.
+const REDRAW: Duration = Duration::from_secs(1);
 /// A new tab is drawn after this, also when its panes have no picture yet.
 const PATIENCE: Duration = Duration::from_millis(150);
 
-/// How long to wait after core didn't give a terminal.
+/// How long to wait after core didn't give a terminal: longer every time.
 const RETRY: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// What a window notes about the panes it follows.
 #[derive(Default)]
 pub(super) struct Followed {
-    /// Since when they are not on its screen.
-    hidden: HashMap<TerminalId, Instant>,
-    /// Those that core didn't give, and when.
-    failed: HashMap<TerminalId, Instant>,
+    /// When it lets go of those that are not on its screen.
+    leaves: HashMap<TerminalId, Instant>,
+    /// Those that core didn't give: when to try again, and the pause before that.
+    failed: HashMap<TerminalId, (Instant, Duration)>,
+    /// What was on the screen the last time.
+    shown: HashSet<TerminalId>,
     /// A person did something in this window since panes were followed last.
     used: bool,
 }
@@ -37,7 +42,26 @@ pub(super) struct Followed {
 impl Followed {
     fn may_attach(&self, id: &TerminalId) -> bool {
         let failed = self.failed.get(id);
-        failed.is_none_or(|at| at.elapsed() >= RETRY)
+        failed.is_none_or(|(again, _)| Instant::now() >= *again)
+    }
+
+    fn note_failure(&mut self, id: &TerminalId) {
+        let pause = self
+            .failed
+            .get(id)
+            .map_or(RETRY, |(_, pause)| (*pause * 2).min(RETRY_MAX));
+        self.failed
+            .insert(id.clone(), (Instant::now() + pause, pause));
+    }
+
+    /// What comes on the screen is tried at once.
+    fn note_shown(&mut self, shown: &HashSet<TerminalId>) {
+        for id in shown.difference(&self.shown) {
+            self.failed.remove(id);
+        }
+        if self.shown != *shown {
+            self.shown.clone_from(shown);
+        }
     }
 
     /// Whether it worked. Core tells separately when a terminal is gone.
@@ -48,9 +72,10 @@ impl Followed {
                 true
             }
             Err(error) => {
-                if self.failed.insert(id.clone(), Instant::now()).is_none() {
+                if !self.failed.contains_key(id) {
                     tracing::warn!(%error, terminal = id.as_str(), "could not show a terminal");
                 }
+                self.note_failure(id);
                 false
             }
         }
@@ -68,6 +93,12 @@ impl App {
         let alone = self.is_only_window();
         let mut followed = std::mem::take(&mut self.followed);
         let used = std::mem::take(&mut followed.used);
+        followed.note_shown(&shown);
+        for id in &shown {
+            if self.terminal_runtimes.get(id).is_none() && followed.may_attach(id) {
+                self.show_again(id, &mut followed);
+            }
+        }
         let mut came = Vec::new();
         for (id, runtime) in self.terminal_runtimes.iter() {
             let Some(terminal) = runtime.shared_terminal() else {
@@ -75,7 +106,7 @@ impl App {
             };
             let follows = terminal.is_attached();
             if shown.contains(id) {
-                followed.hidden.remove(id);
+                followed.leaves.remove(id);
                 if !follows && followed.may_attach(id) {
                     let passive = !used && self.is_used_elsewhere(id);
                     if followed.attach(id, terminal, passive) {
@@ -86,7 +117,7 @@ impl App {
             }
             if runtime.watches_screen() {
                 // This process reads how its agent is.
-                followed.hidden.remove(id);
+                followed.leaves.remove(id);
                 if !follows && followed.may_attach(id) {
                     followed.attach(id, terminal, true);
                 }
@@ -96,23 +127,23 @@ impl App {
                 // Its program draws for the new size now, and not when a person looks at it.
                 if alone && terminal.wants_size() && followed.may_attach(id) {
                     if self.is_used_elsewhere(id) {
-                        followed.failed.insert(id.clone(), now);
-                    } else {
-                        followed.attach(id, terminal, false);
+                        followed.note_failure(id);
+                    } else if followed.attach(id, terminal, false) {
+                        followed.leaves.insert(id.clone(), now + REDRAW);
                     }
                 }
                 continue;
             }
-            let since = *followed.hidden.entry(id.clone()).or_insert(now);
+            let leave = *followed.leaves.entry(id.clone()).or_insert(now + LINGER);
             // Its place in the history would be lost.
             let scrolled = || {
                 runtime
                     .scroll_metrics()
                     .is_some_and(|scroll| scroll.offset_from_bottom > 0)
             };
-            if now.duration_since(since) >= LINGER && !scrolled() {
+            if now >= leave && !scrolled() {
                 runtime.leave();
-                followed.hidden.remove(id);
+                followed.leaves.remove(id);
             }
         }
         let end = Instant::now() + PATIENCE;
@@ -120,6 +151,25 @@ impl App {
             terminal.wait_for_picture(end.saturating_duration_since(Instant::now()));
         }
         self.followed = followed;
+    }
+
+    /// Shows a pane on the screen that got no terminal the first time. One that waits is left to
+    /// its recovery.
+    fn show_again(&mut self, id: &TerminalId, followed: &mut Followed) {
+        let (Some(core), Some(pane_id)) = (
+            self.core(),
+            crate::shared::apply::pane_of_terminal(&self.state, id),
+        ) else {
+            return;
+        };
+        match core.call("terminal.get", json!({"terminal": id.as_str()})) {
+            Ok(record) if record["waiting"] != true => self.give_terminal(id, pane_id, record),
+            Err(error) if error.kind == "not_found" => self.tell_ended(id),
+            _ => {}
+        }
+        if self.terminal_runtimes.get(id).is_none() {
+            followed.note_failure(id);
+        }
     }
 
     /// Core tells about a terminal. One that is followed tells the same itself.
@@ -242,5 +292,32 @@ impl App {
     fn pane_of_agent(&self, target: &str) -> Option<(usize, PaneId)> {
         let agent = self.resolve_agent_target(target).ok()?;
         Some((agent.ws_idx, agent.pane_id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_terminal_that_core_does_not_give_is_tried_less_and_less_until_it_is_shown() {
+        let id = TerminalId::of_core("t7");
+        let mut followed = Followed::default();
+        assert!(followed.may_attach(&id));
+        let pauses: Vec<u64> = (0..7)
+            .map(|_| {
+                followed.note_failure(&id);
+                followed.failed[&id].1.as_secs()
+            })
+            .collect();
+        assert_eq!(pauses, [1, 2, 4, 8, 16, 30, 30]);
+        assert!(!followed.may_attach(&id));
+
+        let shown = HashSet::from([id.clone()]);
+        followed.note_shown(&shown);
+        assert!(followed.may_attach(&id), "it came on the screen");
+        followed.note_failure(&id);
+        followed.note_shown(&shown);
+        assert!(!followed.may_attach(&id), "it was there already");
     }
 }

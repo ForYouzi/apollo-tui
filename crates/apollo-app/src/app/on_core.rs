@@ -742,7 +742,7 @@ impl App {
         self.terminal_runtimes.remove(&terminal);
     }
 
-    fn tell_ended(&self, terminal: &TerminalId) {
+    pub(super) fn tell_ended(&self, terminal: &TerminalId) {
         let news = CoreNews::Ended(terminal.clone());
         let _ = self.event_tx.try_send(AppEvent::Core(news));
     }
@@ -826,7 +826,7 @@ impl App {
     }
 
     /// Gives a pane its terminal, from core's record.
-    fn give_terminal(&mut self, terminal: &TerminalId, pane_id: PaneId, record: Value) {
+    pub(super) fn give_terminal(&mut self, terminal: &TerminalId, pane_id: PaneId, record: Value) {
         if self.terminal_runtimes.get(terminal).is_some() {
             return;
         }

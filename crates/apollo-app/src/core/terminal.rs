@@ -1,6 +1,7 @@
 //! A terminal of core as a pane uses it: started or found, attached, and ended.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -185,6 +186,8 @@ struct Watcher {
 struct Picture {
     state: Mutex<PictureState>,
     changed: Condvar,
+    /// The stream ended.
+    over: AtomicBool,
 }
 
 #[derive(Default)]
@@ -265,6 +268,7 @@ impl Viewer for Watcher {
 
     fn closed(&mut self, reason: Value) {
         let cut_off = std::mem::replace(&mut self.picture.lock().cut_off, true);
+        self.picture.over.store(true, Ordering::Release);
         self.picture.changed.notify_all();
         if !cut_off {
             self.viewer.closed(reason);
@@ -283,6 +287,12 @@ struct Grid {
 struct Attached {
     stream: Stream,
     picture: Arc<Picture>,
+}
+
+impl Attached {
+    fn goes_on(&self) -> bool {
+        !self.picture.over.load(Ordering::Acquire)
+    }
 }
 
 type MakeViewer = Box<dyn Fn() -> Box<dyn Viewer> + Send + Sync>;
@@ -347,7 +357,7 @@ impl CoreTerminal {
     /// size to others until it is used.
     pub(crate) fn attach(&self, passive: bool) -> Result<bool, CoreError> {
         let mut attached = lock(&self.attached);
-        if attached.is_some() {
+        if attached.as_ref().is_some_and(Attached::goes_on) {
             return Ok(false);
         }
         let view = *lock(&self.view);
@@ -393,7 +403,7 @@ impl CoreTerminal {
     }
 
     pub(crate) fn is_attached(&self) -> bool {
-        lock(&self.attached).is_some()
+        lock(&self.attached).as_ref().is_some_and(Attached::goes_on)
     }
 
     /// Whether the terminal has the size that this viewer asks for.

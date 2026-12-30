@@ -675,6 +675,10 @@ impl TerminalRuntime {
         self.0.shared_terminal()
     }
 
+    pub(crate) fn has_screen(&self) -> bool {
+        self.0.has_screen()
+    }
+
     pub(crate) fn take_record(&self, record: &serde_json::Value) -> Option<PaneId> {
         self.0.take_record(record)
     }
