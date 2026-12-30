@@ -1,6 +1,6 @@
 //! Which terminal goes on with a conversation, from what the documents
-//! `tui.agent.<terminal>` say: `{kind, session: {kind, value, source},
-//! resume_argv, owner: {started_ms}}`.
+//! `tui.agent.<terminal>` say: `{kind, session: {kind, value, source, agent},
+//! resume: {source, agent, argv}, owner: {started_ms}}`.
 
 use serde_json::Value;
 
@@ -28,6 +28,7 @@ pub(crate) struct Candidate {
     pub terminal: String,
     /// It has a program.
     pub runs: bool,
+    pub cwd: String,
 }
 
 /// Who keeps a conversation.
@@ -39,38 +40,34 @@ pub(crate) struct Decision {
     pub lost: Vec<String>,
 }
 
-fn read(document: &Value) -> Option<Conversation> {
-    let agent = document["kind"].as_str()?;
+/// `folder` tells the same command of two agents apart.
+fn read(document: &Value, folder: &str) -> Option<Conversation> {
+    let text = |value: &Value| value.as_str().map(str::to_owned);
     let session = &document["session"];
-    let source = session["source"].as_str().unwrap_or_default();
-    let persisted = serde_json::from_value(session["kind"].clone())
-        .ok()
-        .zip(session["value"].as_str())
-        .and_then(|(kind, value)| {
-            agent_resume::session_ref_from_snapshot(source, agent, kind, value)
-        });
+    let persisted = || {
+        let agent = text(&session["agent"]).or_else(|| text(&document["kind"]))?;
+        let kind = serde_json::from_value(session["kind"].clone()).ok()?;
+        let (source, value) = (session["source"].as_str()?, session["value"].as_str()?);
+        agent_resume::session_ref_from_snapshot(source, &agent, kind, value)
+    };
     // A command that the agent gave comes first.
-    let given = serde_json::from_value::<Vec<String>>(document["resume_argv"].clone())
-        .ok()
-        .filter(|argv| agent_resume::validate_resume_argv(argv).is_ok())
-        .map(|argv| {
-            let given = ReportedAgentResume {
-                source: source.to_owned(),
-                agent: agent.to_owned(),
-                argv,
-            };
-            given.plan(std::path::Path::new(
-                document["cwd"].as_str().unwrap_or_default(),
-            ))
-        });
-    let plan = given.or_else(|| {
-        let session = persisted.as_ref()?;
+    let given = || {
+        let resume = &document["resume"];
+        let argv = serde_json::from_value::<Vec<String>>(resume["argv"].clone()).ok()?;
+        agent_resume::validate_resume_argv(&argv).ok()?;
+        let given = ReportedAgentResume {
+            source: text(&resume["source"])?,
+            agent: text(&resume["agent"])?,
+            argv,
+        };
+        Some(given.plan(std::path::Path::new(folder)))
+    };
+    let session = persisted();
+    let plan = given().or_else(|| {
+        let session = session.as_ref()?;
         agent_resume::plan(&session.source, &session.agent, &session.session_ref)
     })?;
-    Some(Conversation {
-        session: persisted,
-        plan,
-    })
+    Some(Conversation { session, plan })
 }
 
 /// Later is newer. One that runs comes before one that waits: nothing starts a conversation that
@@ -94,7 +91,7 @@ pub(crate) fn decide(
     for candidate in candidates {
         let name = document(&candidate.terminal);
         let (value, version) = store.get(&name)?;
-        if let Some(conversation) = read(&value) {
+        if let Some(conversation) = read(&value, &candidate.cwd) {
             known.push((candidate, name, value, version, conversation));
         }
     }
@@ -113,7 +110,7 @@ pub(crate) fn decide(
         }
     }
     for (candidate, name, value, version, _) in known {
-        if give_up(store, &name, value, version, &key)? {
+        if give_up(store, &name, value, version, (&key, &candidate.cwd))? {
             decision.lost.push(candidate.terminal.clone());
         }
     }
@@ -126,15 +123,15 @@ fn give_up(
     name: &str,
     mut value: Value,
     mut version: u64,
-    key: &str,
+    (key, folder): (&str, &str),
 ) -> Result<bool, String> {
     for _ in 0..TRIES {
-        if read(&value).is_none_or(|now| now.plan.dedupe_key != key) {
+        if read(&value, folder).is_none_or(|now| now.plan.dedupe_key != key) {
             return Ok(false);
         }
         value["session"] = Value::Null;
         if let Some(fields) = value.as_object_mut() {
-            fields.remove("resume_argv");
+            fields.remove("resume");
         }
         match store.set(name, value, version, &[]) {
             Ok(_) => return Ok(true),
@@ -204,7 +201,7 @@ mod tests {
         json!({
             "kind": "claude",
             "incarnation": 1,
-            "session": {"kind": "id", "value": session, "source": "apollo:claude"},
+            "session": {"kind": "id", "value": session, "source": "apollo:claude", "agent": "claude"},
             "name": "builder",
             "owner": {"pid": 7, "started_ms": started_ms},
             "later": {"kept": true},
@@ -215,6 +212,7 @@ mod tests {
         let candidate = |terminal: &&str| Candidate {
             terminal: (*terminal).to_owned(),
             runs: false,
+            cwd: format!("/work/{terminal}"),
         };
         terminals.iter().map(candidate).collect()
     }
@@ -271,12 +269,14 @@ mod tests {
     #[test]
     fn a_command_that_the_agent_gave_is_used() {
         let mut document = claude("s", 5);
-        document["kind"] = json!("prime");
-        document["session"] = json!({"source": "custom:prime"});
-        document["resume_argv"] = json!(["prime", "--continue"]);
-        let store = Fake::with(&[("t1", document)]);
-        let decision = decide(&store, "t1", &waiting(&["t1"])).unwrap();
-        assert_eq!(decision.keeps.unwrap().plan.argv, ["prime", "--continue"]);
+        document["session"] = Value::Null;
+        let argv = ["prime", "--continue"];
+        document["resume"] = json!({"source": "custom:prime", "agent": "prime", "argv": argv});
+        let store = Fake::with(&[("t1", document.clone()), ("t2", document)]);
+        let decision = decide(&store, "t1", &waiting(&["t1", "t2"])).unwrap();
+        assert_eq!(decision.keeps.unwrap().plan.argv, argv);
+        // The same command in another folder is another conversation.
+        assert!(decision.lost.is_empty());
     }
 
     #[test]
@@ -285,7 +285,7 @@ mod tests {
             Value::Null,
             json!({"kind": "claude", "session": null}),
             json!({"kind": "claude", "session": {"kind": "id", "value": "s", "source": "else"}}),
-            json!({"kind": "claude", "resume_argv": ["/bin/claude"]}),
+            json!({"kind": "claude", "resume": {"source": "s", "agent": "a", "argv": ["/bin/a"]}}),
         ] {
             let store = Fake::with(&[("t1", document)]);
             let decision = decide(&store, "t1", &waiting(&["t1"])).unwrap();

@@ -405,6 +405,7 @@ fn agree(core: &Arc<Core>, terminal: &str) -> Result<Option<Conversation>, Strin
             Some(Candidate {
                 terminal: record["address"].as_str()?.to_owned(),
                 runs: record["waiting"] != true,
+                cwd: record["cwd"].as_str().unwrap_or_default().to_owned(),
             })
         })
         .filter(|candidate| {
