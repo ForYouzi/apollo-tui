@@ -12,9 +12,14 @@ use crate::terminal::TerminalId;
 
 pub(crate) const LABEL: &str = "apollo.seen";
 
-/// The label of each terminal as this process last took it over.
 #[derive(Default)]
-pub(super) struct Seen(HashMap<TerminalId, Option<i64>>);
+pub(super) struct Seen {
+    /// The label of each terminal as this process last took it over.
+    labels: HashMap<TerminalId, Option<i64>>,
+    /// The turn that a person at this window saw of each terminal on its screen. It is told once:
+    /// then somebody can mark it as unread elsewhere, and a screen left alone doesn't undo that.
+    looked: HashMap<TerminalId, i64>,
+}
 
 impl App {
     pub(super) fn seen_flag(&mut self, id: &TerminalId) -> Option<&mut bool> {
@@ -39,8 +44,9 @@ impl App {
     pub(super) fn follow_seen(&mut self, id: &TerminalId, anew: bool) {
         let Some((turn, label)) = self.turn_and_label(id) else { return };
         let Some(on) = &mut self.on_core else { return };
-        let known = on.seen.0.insert(id.clone(), label);
-        if (!anew && known == Some(label)) || self.looks_at(id) {
+        let known = on.seen.labels.insert(id.clone(), label);
+        let is_told = on.seen.looked.get(id) == Some(&turn);
+        if (!anew && known == Some(label)) || (self.looks_at(id) && !is_told) {
             return;
         }
         let idle = self
@@ -70,12 +76,26 @@ impl App {
         }
     }
 
-    /// A person looks at the tab in front of this window.
+    /// A person looks at the panes on the screen of this window.
     pub(super) fn tell_looked_at(&mut self) {
-        for id in self.terminals_in_front() {
-            if self.looks_at(&id) {
-                self.tell_seen_here(&id);
+        let mut seen = self.drawn_terminals();
+        seen.retain(|id| self.looks_at(id));
+        let Some(on) = &mut self.on_core else { return };
+        on.seen.looked.retain(|id, _| seen.contains(id));
+        for id in seen {
+            let Some((turn, _)) = self.turn_and_label(&id) else { continue };
+            let told = self
+                .on_core
+                .as_mut()
+                .and_then(|on| on.seen.looked.insert(id.clone(), turn));
+            if told == Some(turn) {
+                continue;
             }
+            if self.seen_flag(&id).is_some_and(|seen| !std::mem::replace(seen, true)) {
+                self.render_dirty.request_generic();
+                self.render_notify.notify_one();
+            }
+            self.tell_seen_here(&id);
         }
     }
 
@@ -90,7 +110,7 @@ impl App {
                 | Method::WorkspaceFocus(_)
         );
         if goes_there {
-            let front = self.terminals_in_front();
+            let front = self.drawn_terminals();
             front.iter().for_each(|id| self.tell_seen_here(id));
         }
     }
@@ -114,10 +134,15 @@ impl App {
             Ok(record) => {
                 self.take_record(&record);
                 if let Some(on) = &mut self.on_core {
-                    on.seen.0.insert(id.clone(), Some(turn));
+                    on.seen.labels.insert(id.clone(), Some(turn));
                 }
             }
-            Err(error) => tracing::warn!(%error, terminal = id.as_str(), "not noted as seen"),
+            Err(error) => {
+                tracing::warn!(%error, terminal = id.as_str(), "not noted as seen");
+                if let Some(on) = &mut self.on_core {
+                    on.seen.looked.remove(id);
+                }
+            }
         }
     }
 }
