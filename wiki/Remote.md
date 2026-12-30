@@ -81,4 +81,6 @@ If something is missing, Apollo stops and shows the command to run there:
 - With an older Apollo that has a server of its own: `Apollo <old version> on <host> is too old for Apollo <version>; update it there with: ...`
 - Without core: `apollo-core is not installed on <host>; install it there with: ...`
 
+The window and the commands for a machine use the same session: the one you name, or the default one, also when a login there sets `APC_SESSION`. No command is sent to an older Apollo.
+
 For a Windows host it shows PowerShell commands instead. `apollo --remote` never installs anything on the remote machine. Only the command palette can, and only after you confirm the commands it shows. Apollo never uploads itself.

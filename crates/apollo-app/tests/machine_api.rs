@@ -96,6 +96,15 @@ case "$request" in
 esac
 "#;
 
+/// Apollo v0.5.8, which keeps programs in a server of its own. It notes what reaches that server.
+const OLD_APOLLO: &str = r#"#!/bin/sh
+case "$*" in
+    'status client --json') echo '{"version":"0.5.8","protocol":22,"endpoint_protocol_generation":1,"endpoint_capabilities":["surface_interest","presentation_effects_fence","health_check"],"remote_host_bridge":true,"remote_bridge_idle_timeout":true}' ;;
+    *'remote-api-bridge --check') echo apollo-api-bridge-v1 ;;
+    *) printf '%s\n' "$*" >>"$TEST_ROOT/old-calls"; cat >>"$TEST_ROOT/old-calls" ;;
+esac
+"#;
+
 struct Harness {
     root: PathBuf,
     state: PathBuf,
@@ -122,9 +131,10 @@ impl Harness {
         fs::set_permissions(root.join("bin/ssh"), fs::Permissions::from_mode(0o700)).unwrap();
         for (name, script) in [
             ("remote apollo", REMOTE_APOLLO),
+            ("old apollo", OLD_APOLLO),
             (
                 "remote bin/apollo",
-                "#!/bin/sh\nif [ \"$TEST_MODE\" = old ]; then printf 'apollo-api-bridge-v1\\n'; exit 2; fi\nexec \"$TEST_ROOT/remote apollo\" \"$@\"\n",
+                "#!/bin/sh\n[ \"$TEST_MODE\" = old ] && exec \"$TEST_ROOT/old apollo\" \"$@\"\nexec \"$TEST_ROOT/remote apollo\" \"$@\"\n",
             ),
         ] {
             let path = root.join(name);
@@ -690,25 +700,44 @@ fn machine_api_usage_errors_do_not_connect() {
 }
 
 #[test]
-fn machine_api_rejects_old_bridges_and_disconnected_machines() {
-    for (mode, message) in [
-        ("old", "update Apollo"),
-        ("offline", "test remote connection failed"),
-    ] {
-        let harness = Harness::new();
-        let output = harness
-            .command(&["--machine", "mac", "agent", "list"])
-            .env("TEST_MODE", mode)
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains(message),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        harness.assert_local_untouched();
+fn a_machine_with_only_the_old_apollo_gets_no_request() {
+    for args in [["agent", "list"], ["server", "stop"], ["status", "server"]] {
+        for warm in [false, true] {
+            let harness = Harness::new();
+            if warm {
+                // This computer knows where Apollo was before somebody put the old one there.
+                harness.warm_metadata();
+            }
+            let output = harness
+                .command(&["--machine", "mac"])
+                .args(args)
+                .env("TEST_MODE", "old")
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{args:?}: {output:?}");
+            let said = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                said.contains("Apollo 0.5.8 on fake-mac is too old"),
+                "{said}"
+            );
+            assert!(said.contains("curl -fsSL https://raw"), "{said}");
+            assert!(!harness.root.join("old-calls").exists(), "{args:?}");
+        }
     }
+}
+
+#[test]
+fn a_machine_that_does_not_answer_says_so() {
+    let harness = Harness::new();
+    let output = harness
+        .command(&["--machine", "mac", "agent", "list"])
+        .env("TEST_MODE", "offline")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("test remote connection failed"), "{said}");
+    harness.assert_local_untouched();
 }
 
 #[test]

@@ -81,4 +81,6 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 - 那里是自带服务器的旧版 Apollo：`Apollo <old version> on <host> is too old for Apollo <version>; update it there with: ...`
 - 没有 core：`apollo-core is not installed on <host>; install it there with: ...`
 
+某台机器的窗口和命令使用同一个会话：你指定的会话，或者默认会话；即使那里的登录设置了 `APC_SESSION` 也是如此。不会向旧版 Apollo 发送任何命令。
+
 远程主机是 Windows 时，显示的是 PowerShell 命令。`apollo --remote` 从不在远程机器上安装任何内容。只有命令面板可以安装，而且必须先由你确认它显示的命令。Apollo 从不上传自己。
