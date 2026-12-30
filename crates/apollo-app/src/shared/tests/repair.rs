@@ -236,3 +236,15 @@ fn one_process_repairs_and_the_other_follows() {
     assert_eq!(added[0].1, a.pane("w1:p3"));
     a.check();
 }
+
+#[test]
+fn a_popup_ends_when_its_window_is_gone() {
+    let mut living = all();
+    let here = crate::engine::mark();
+    living.push(live("t50", 0, &[("tui.popup", "1"), ("tui.window", &here)]));
+    living.push(live("t51", 0, &[("tui.popup", "1"), ("tui.window", "4000000-1")]));
+    living.push(live("t52", 0, &[("tui.window", "4000000-1")]));
+    let repaired = repair(&layout(), &living, NOW);
+    assert_eq!(repaired.layout, layout());
+    assert_eq!(repaired.kill, [TerminalId::from("t51")]);
+}

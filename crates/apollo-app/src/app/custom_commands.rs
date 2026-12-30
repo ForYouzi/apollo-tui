@@ -360,11 +360,34 @@ impl App {
         Ok(())
     }
 
+    /// Takes the next pane id of the workspace in front, for a pane that only this window has.
+    /// Its program starts after that and once, as a change of the layout can run again.
+    fn reserve_private_pane(&mut self) -> std::io::Result<()> {
+        needs_open_window()?;
+        fn next(app: &mut App) -> Option<&mut usize> {
+            let at = app.state.active?;
+            let workspace = app.state.workspaces.get_mut(at)?;
+            Some(&mut workspace.next_public_pane_number)
+        }
+        self.change_layout(|app| {
+            if let Some(next) = next(app) {
+                *next += 1;
+            }
+        })
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        // The pane that starts now takes it.
+        if let Some(next) = next(self) {
+            *next -= 1;
+        }
+        Ok(())
+    }
+
     fn spawn_pane_command(
         &mut self,
         command: &str,
         temp_files: Vec<std::path::PathBuf>,
     ) -> std::io::Result<()> {
+        self.reserve_private_pane()?;
         let Some(ws_idx) = self.state.active else {
             return Err(std::io::Error::other("no active workspace"));
         };
@@ -380,7 +403,6 @@ impl App {
             .workspaces
             .get_mut(ws_idx)
             .ok_or_else(|| std::io::Error::other("active workspace disappeared"))?;
-        let tab_idx = ws.active_tab_index();
         let previous_focus = ws
             .focused_pane_id()
             .ok_or_else(|| std::io::Error::other("no focused pane"))?;
@@ -426,8 +448,6 @@ impl App {
         self.overlay_panes.insert(
             new_pane_id,
             super::OverlayPaneState {
-                ws_idx,
-                tab_idx,
                 previous_focus,
                 previous_zoomed,
                 temp_files,
@@ -445,6 +465,7 @@ impl App {
         extra_env: Vec<(String, String)>,
         temp_files: Vec<std::path::PathBuf>,
     ) -> std::io::Result<(usize, crate::workspace::NewPane)> {
+        self.reserve_private_pane()?;
         let Some(ws_idx) = self.state.active else {
             return Err(std::io::Error::other("no active workspace"));
         };
@@ -504,8 +525,6 @@ impl App {
             self.overlay_panes.insert(
                 new_pane.pane_id,
                 super::OverlayPaneState {
-                    ws_idx,
-                    tab_idx,
                     previous_focus,
                     previous_zoomed,
                     temp_files,
@@ -525,6 +544,14 @@ impl App {
         self.state.mode = Mode::Terminal;
         Ok((ws_idx, new_pane))
     }
+}
+
+/// A popup or an overlay is on the screen of one window. A command has none.
+pub(super) fn needs_open_window() -> io::Result<()> {
+    if crate::engine::role() == Some(crate::engine::Role::Command) {
+        return Err(io::Error::other("no apollo window is open"));
+    }
+    Ok(())
 }
 
 fn write_scrollback_temp_file(content: &str) -> io::Result<std::path::PathBuf> {

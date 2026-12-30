@@ -2200,7 +2200,15 @@ fn run_on_core(
         crate::core::run(core, &launch, view)
     };
     if temporary {
-        return Ok(run([(crate::shared::repair::POPUP_LABEL, "1".to_owned())].into())?);
+        let record = run([
+            (crate::shared::repair::POPUP_LABEL, "1".to_owned()),
+            (crate::shared::repair::WINDOW_LABEL, crate::engine::mark()),
+        ]
+        .into())?;
+        if let Some(id) = record["address"].as_str() {
+            crate::engine::owns(id);
+        }
+        return Ok(record);
     }
     let Some(pane) = cmd
         .get_env(crate::integration::APOLLO_PANE_ID_ENV_VAR)
@@ -2312,6 +2320,9 @@ impl crate::core::Viewer for PaneViewer {
 
     fn closed(&mut self, reason: serde_json::Value) {
         let ended = matches!(reason["reason"].as_str(), Some("exited" | "killed" | "removed"));
+        if ended && self.temporary {
+            crate::engine::owns_no_more(self.id.as_str());
+        }
         if !ended && !self.temporary && crate::engine::shared().is_some() {
             let _ = self.events.blocking_send(AppEvent::Core(CoreNews::Lost(self.id.clone())));
             return;

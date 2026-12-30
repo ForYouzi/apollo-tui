@@ -115,6 +115,7 @@ impl App {
             &mut App,
         ) -> std::io::Result<(TerminalRuntime, Option<Vec<String>>)>,
     {
+        super::custom_commands::needs_open_window()?;
         if self.state.popup_pane.is_some() {
             return Err(std::io::Error::other("popup already open"));
         }

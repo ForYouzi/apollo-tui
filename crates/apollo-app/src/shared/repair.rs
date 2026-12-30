@@ -13,7 +13,10 @@ pub(crate) const OP_LABEL: &str = "tui.op";
 const PANE_NAME_LABEL: &str = "apollo.pane-name";
 const SPACE_NAME_LABEL: &str = "apollo.space-name";
 pub(crate) const DETACHED_LABEL: &str = "tui.detached";
+/// A popup or overlay: only the window that opened it knows it.
 pub(crate) const POPUP_LABEL: &str = "tui.popup";
+/// That window, by `engine::mark`.
+pub(crate) const WINDOW_LABEL: &str = "tui.window";
 const HELPER_LABEL: &str = "tui.helper";
 
 /// An operation that is younger may still be going on in another process.
@@ -151,7 +154,17 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         .collect();
     layout.drop_moved_to(&gone);
 
-    let mut kill = Vec::new();
+    // Their window was killed, so nobody can see or close them.
+    let mut kill: Vec<TerminalId> = live
+        .iter()
+        .filter(|terminal| terminal.label(POPUP_LABEL).is_some())
+        .filter(|terminal| {
+            terminal
+                .label(WINDOW_LABEL)
+                .is_some_and(|window| !crate::engine::runs(window))
+        })
+        .map(|terminal| TerminalId::from(terminal.id.as_str()))
+        .collect();
     layout.closing.retain(|terminal, since_ms| {
         if !is_old(*since_ms, now_ms) {
             return true;

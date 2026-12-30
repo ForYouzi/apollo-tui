@@ -9,11 +9,11 @@ server.ssh_agent.register	-	gone: core does it in apc connect (B10)	src/api/serv
 server.agent_manifests	server agent-manifests	stays	src/app/api.rs::server_agent_manifests_reports_status_without_resetting_runtimes
 server.reload_agent_manifests	server reload-agent-manifests	stays	tests/api_ping.rs::server_reload_agent_manifests_reports_runtime_override
 notification.show	notification show	stays	src/app/mod.rs::notification_show_api_creates_apollo_toast_with_position
-product_announcement.dismiss	api call	stays	src/app/api.rs::product_announcement_dismiss_requires_current_identity
-release_notes.dismiss	api call	stays	src/app/mod.rs::release_notes_dismiss_api_marks_current_seen_but_keeps_preview_unseen
-command.invoke	api call	stays	src/app/custom_commands.rs::shell_command_invocation_executes_endpoint_owned_definition
-client.window_title.set	terminal title set	stays	src/server/headless/tests/mod.rs::api_window_title_wins_until_it_is_cleared
-client.window_title.clear	terminal title clear	stays	src/server/headless/tests/mod.rs::api_window_title_wins_until_it_is_cleared
+product_announcement.dismiss	api call	stays	tests/core_own_window.rs::what_one_window_dismissed_no_other_shows
+release_notes.dismiss	api call	stays	tests/core_own_window.rs::what_one_window_dismissed_no_other_shows
+command.invoke	api call	stays	tests/core_own_window.rs::a_command_of_a_key_runs_once_when_the_layout_changes_meanwhile
+client.window_title.set	terminal title set	stays	tests/core_own_window.rs::a_title_reaches_every_window_also_a_later_one
+client.window_title.clear	terminal title clear	stays	tests/core_own_window.rs::a_title_reaches_every_window_also_a_later_one
 client_shell.surface.set	-	gone: each window draws by itself (C4)	src/server/headless/tests/surface_interest.rs::metadata_only_shell_is_isolated_until_surface_activation
 session.snapshot	api snapshot	stays	src/app/api/session.rs::session_snapshot_bootstraps_runtime_resources
 workspace.create	workspace create	stays	tests/api_ping.rs::workspace_list_and_create_round_trip
@@ -67,7 +67,7 @@ pane.focus_direction	pane focus	stays	src/app/api/panes.rs::api_pane_focus_direc
 pane.resize	pane resize	stays	src/app/api/panes.rs::api_pane_resize_changes_target_ratio_without_changing_focus
 pane.scroll	api call	stays	src/app/api/panes.rs::api_pane_scroll_sets_and_clamps_endpoint_owned_history
 pane.clear	api call	stays	src/app/api/panes.rs::api_clear_pane_mutates_endpoint_owned_history
-pane.edit_scrollback	api call	stays	src/app/api/panes.rs::api_edit_scrollback_rejects_a_pane_that_is_no_longer_focused
+pane.edit_scrollback	api call	stays	tests/core_own_window.rs::the_history_in_an_editor_leaves_no_file
 pane.selection.read	api call	stays	src/app/api/panes.rs::api_pane_selection_read_uses_endpoint_terminal_text
 pane.copy_motion	api call	stays	src/app/api/panes.rs::api_copy_motion_uses_endpoint_terminal_word_semantics
 pane.copy_search	api call	stays	src/app/api/panes.rs::api_copy_search_uses_endpoint_terminal_matches_and_wraps
@@ -89,7 +89,7 @@ pane.report_metadata	pane report-metadata	stays	src/app/api/panes.rs::pane_metad
 pane.clear_agent_authority	api call	stays	tests/api_ping.rs::pane_clear_agent_authority_restores_fallback_state
 pane.release_agent	pane release-agent	stays	tests/api_ping.rs::official_release_waits_for_confirmed_process_exit
 pane.close	pane close	stays	tests/api_ping.rs::events_subscribe_streams_pane_split_and_close_events
-popup.close	api call	stays	src/app/popup.rs::popup_close_api_closes_only_active_popup
+popup.close	api call	stays	tests/core_own_window.rs::panes_of_plugins_are_in_the_layout_or_in_one_window
 events.subscribe	api subscribe	stays	tests/core_commands.rs::api_subscribe_runs_until_its_output_closes
 events.wait	api call	stays	src/api/server.rs::events_wait_agent_status_returns_initial_match
 pane.wait_for_output	pane wait-output	stays	tests/api_ping.rs::workspace_list_and_create_round_trip
@@ -104,9 +104,9 @@ plugin.disable	plugin disable	stays	src/app/api/plugins/mod.rs::plugin_enable_di
 plugin.action.list	plugin action list	stays	src/app/api/plugins/mod.rs::manifest_action_list_and_invoke_with_context
 plugin.action.invoke	plugin action invoke	stays	src/app/api/plugins/mod.rs::manifest_action_invoke_runs_command_and_captures_log
 plugin.log.list	plugin log list	stays	src/app/api/plugins/mod.rs::manifest_action_invoke_runs_command_and_captures_log
-plugin.pane.open	plugin pane open	stays	src/app/api/plugins/mod.rs::plugin_pane_open_uses_plugin_root_title_env_and_target_context
-plugin.pane.focus	plugin pane focus	stays	src/app/api/plugins/mod.rs::plugin_pane_record_survives_pane_move
-plugin.pane.close	plugin pane close	stays	-
+plugin.pane.open	plugin pane open	stays	tests/core_own_window.rs::panes_of_plugins_are_in_the_layout_or_in_one_window
+plugin.pane.focus	plugin pane focus	stays	tests/core_own_window.rs::panes_of_plugins_are_in_the_layout_or_in_one_window
+plugin.pane.close	plugin pane close	stays	tests/core_own_window.rs::panes_of_plugins_are_in_the_layout_or_in_one_window
 agent.list_scoped	agent list	stays	src/app/api/agents.rs::v022_agent_list_scoped_requires_exactly_one_valid_scope
 agent.resolve	agent resolve	stays	src/app/api/agents.rs::v022_identity_api_rejects_restored_or_foreign_session
 agent.validate	api call	stays	src/app/api/agents.rs::v022_identity_audit_validate_rejects_each_changed_tuple_field_independently

@@ -75,11 +75,24 @@ pub(crate) struct Launch<'a> {
     pub(crate) temporary: bool,
 }
 
+/// What a person set in the shell that this window started from, for the programs that only this
+/// window has. Core starts programs with a clean login environment.
+const OWN_VARIABLES: [&str; 3] = ["PATH", "EDITOR", "VISUAL"];
+
 /// Starts a program in a new terminal and gives its record.
 pub(crate) fn run(core: &Core, launch: &Launch<'_>, view: &Attach) -> Result<Value, CoreError> {
     let text = |value: &std::ffi::OsStr| value.to_string_lossy().into_owned();
     let argv: Vec<_> = launch.command.get_argv().iter().map(|arg| text(arg)).collect();
-    let env: BTreeMap<_, _> = launch.command.iter_extra_env_as_str().collect();
+    let own: Vec<_> = OWN_VARIABLES
+        .into_iter()
+        .filter(|_| launch.temporary)
+        .filter_map(|name| Some((name, std::env::var(name).ok()?)))
+        .collect();
+    let env: BTreeMap<_, _> = own
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .chain(launch.command.iter_extra_env_as_str())
+        .collect();
     let unset: Vec<_> = launch
         .unset
         .iter()
@@ -230,11 +243,17 @@ impl CoreTerminal {
 /// Ends the program of a terminal, forgets the terminal, and then calls `ended`.
 pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce() + Send + 'static) {
     let (core, id) = (core.clone(), id.to_owned());
+    // Core has the call before this returns, so it counts also when this process ends now.
+    let killed = core.begin("terminal.kill", json!({"terminal": id}));
     // Core asks the program first; nobody has to wait for that.
     let ending = crate::thread_spawn::spawn_named("apollo-core-kill", move || {
-        let terminal = json!({"terminal": id});
-        match core.call("terminal.kill", terminal.clone()) {
-            Ok(_) => drop(core.call("terminal.rm", terminal)),
+        let killed = killed.and_then(|answer| {
+            answer
+                .recv()
+                .unwrap_or_else(|_| Err(CoreError::new("lost", "apollo-core did not answer")))
+        });
+        match killed {
+            Ok(_) => drop(core.call("terminal.rm", json!({"terminal": id}))),
             Err(error) if error.kind == "not_found" => {}
             Err(error) => tracing::warn!(%error, id, "could not end a terminal"),
         }

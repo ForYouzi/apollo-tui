@@ -104,7 +104,11 @@ impl App {
             self.handle_core_news(news);
             return Vec::new();
         }
-        if !changes_layout {
+        // A popup or an overlay is not in the layout.
+        let private = matches!(ev, AppEvent::PaneDied { pane_id, .. }
+            if self.overlay_panes.contains_key(&pane_id)
+                || self.state.popup_pane.as_ref().is_some_and(|popup| popup.pane_id == pane_id));
+        if !changes_layout || private {
             return self.handle_internal_event_now(ev);
         }
         if let AppEvent::PaneDied {
@@ -358,24 +362,22 @@ impl App {
         }
 
         let overlay_state = if let AppEvent::PaneDied { pane_id, .. } = &ev {
-            self.overlay_panes.remove(pane_id).map(|overlay| {
-                let was_overlay_active =
-                    self.state
-                        .is_active_pane(overlay.ws_idx, overlay.tab_idx, *pane_id);
-                let tab_before_exit = self
-                    .state
-                    .workspaces
-                    .get(overlay.ws_idx)
-                    .and_then(|ws| ws.tabs.get(overlay.tab_idx));
-                let was_overlay_focused_in_tab =
-                    tab_before_exit.is_some_and(|tab| tab.layout.focused() == *pane_id);
-                let tab_zoomed_before_exit = tab_before_exit.map(|tab| tab.zoomed);
-                (
+            self.overlay_panes.remove(pane_id).and_then(|overlay| {
+                for temp_file in &overlay.temp_files {
+                    let _ = std::fs::remove_file(temp_file);
+                }
+                // Another window may have moved its tab since it opened.
+                let (ws_idx, _) = self.find_pane(*pane_id)?;
+                let ws = &self.state.workspaces[ws_idx];
+                let tab_idx = ws.find_tab_index_for_pane(*pane_id)?;
+                let tab = &ws.tabs[tab_idx];
+                Some((
                     overlay,
-                    was_overlay_active,
-                    was_overlay_focused_in_tab,
-                    tab_zoomed_before_exit,
-                )
+                    (ws_idx, tab_idx),
+                    self.state.is_active_pane(ws_idx, tab_idx, *pane_id),
+                    tab.layout.focused() == *pane_id,
+                    tab.zoomed,
+                ))
             })
         } else {
             None
@@ -498,13 +500,15 @@ impl App {
         self.sync_agent_metadata_deadline();
         if let Some((
             overlay,
+            place,
             was_overlay_active,
             was_overlay_focused_in_tab,
             tab_zoomed_before_exit,
         )) = overlay_state
         {
             self.restore_overlay_after_exit(
-                overlay,
+                &overlay,
+                place,
                 was_overlay_active,
                 was_overlay_focused_in_tab,
                 tab_zoomed_before_exit,
@@ -621,39 +625,34 @@ impl App {
 
     fn restore_overlay_after_exit(
         &mut self,
-        overlay: OverlayPaneState,
+        overlay: &OverlayPaneState,
+        (ws_idx, tab_idx): (usize, usize),
         was_overlay_active: bool,
         was_overlay_focused_in_tab: bool,
-        tab_zoomed_before_exit: Option<bool>,
+        tab_zoomed_before_exit: bool,
     ) {
-        for temp_file in &overlay.temp_files {
-            let _ = std::fs::remove_file(temp_file);
-        }
-
-        let Some(ws) = self.state.workspaces.get_mut(overlay.ws_idx) else {
+        let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return;
         };
-        if overlay.tab_idx >= ws.tabs.len() {
+        if tab_idx >= ws.tabs.len() {
             return;
         }
 
         if !was_overlay_focused_in_tab {
-            if let Some(tab_zoomed_before_exit) = tab_zoomed_before_exit {
-                ws.tabs[overlay.tab_idx].zoomed = tab_zoomed_before_exit;
-            }
+            ws.tabs[tab_idx].zoomed = tab_zoomed_before_exit;
             return;
         }
 
         if was_overlay_active {
-            ws.active_tab = overlay.tab_idx;
+            ws.active_tab = tab_idx;
         }
-        let tab = &mut ws.tabs[overlay.tab_idx];
+        let tab = &mut ws.tabs[tab_idx];
         if tab.panes.contains_key(&overlay.previous_focus) {
             tab.layout.focus_pane(overlay.previous_focus);
         }
         tab.zoomed = overlay.previous_zoomed;
 
-        if was_overlay_active && self.state.active == Some(overlay.ws_idx) {
+        if was_overlay_active && self.state.active == Some(ws_idx) {
             self.state.mode = Mode::Terminal;
         }
     }
@@ -1591,8 +1590,6 @@ mod tests {
         app.overlay_panes.insert(
             overlay_pane,
             OverlayPaneState {
-                ws_idx: 0,
-                tab_idx: 0,
                 previous_focus,
                 previous_zoomed,
                 temp_files: Vec::new(),
@@ -2368,8 +2365,6 @@ mod tests {
         app.overlay_panes.insert(
             overlay_pane,
             OverlayPaneState {
-                ws_idx: 0,
-                tab_idx: 0,
                 previous_focus,
                 previous_zoomed: false,
                 temp_files: Vec::new(),

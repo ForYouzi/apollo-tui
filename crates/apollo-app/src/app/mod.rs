@@ -79,8 +79,6 @@ pub(crate) fn load_plugin_manifest(
 /// Full application: AppState + runtime concerns (event channels, async I/O).
 #[derive(Debug, Clone)]
 pub(crate) struct OverlayPaneState {
-    ws_idx: usize,
-    tab_idx: usize,
     previous_focus: crate::layout::PaneId,
     previous_zoomed: bool,
     temp_files: Vec<std::path::PathBuf>,

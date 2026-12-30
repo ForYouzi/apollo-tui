@@ -214,7 +214,7 @@ pub(crate) fn pane_custom_command_pty_builder_platform(
 pub(crate) fn scrollback_editor_argv(path: &Path) -> std::io::Result<Vec<String>> {
     let quoted_path = shell_quote(&path.display().to_string());
     let command = format!(
-        r#"scrollback_file={quoted_path}; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
+        r#"scrollback_file={quoted_path}; trap 'rm -f "$scrollback_file"; exit 129' HUP TERM; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
     );
     Ok(vec!["/bin/sh".to_string(), "-c".to_string(), command])
 }

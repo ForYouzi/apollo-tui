@@ -34,6 +34,9 @@ struct OpenWindow {
     /// The terminals on its screen.
     #[serde(default)]
     shows: Vec<String>,
+    /// The ids of panes that only this window has, such as an overlay.
+    #[serde(default)]
+    private: Vec<String>,
     #[serde(default)]
     view: View,
     /// The part of its screen that has panes: x, y, width, height.
@@ -56,6 +59,8 @@ pub(super) struct Windows {
     used_at: Option<Instant>,
     /// The window that a command found open.
     asks: Option<String>,
+    /// The panes that only that window has.
+    asks_about: Vec<String>,
     waiting: Vec<Waiting>,
     next_id: u64,
 }
@@ -107,6 +112,12 @@ fn needs_window(method: &Method) -> bool {
         || name.starts_with("team.")
 }
 
+/// The pane that a request is about.
+fn pane_of(method: &Method) -> Option<String> {
+    let request = serde_json::to_value(method).ok()?;
+    request["params"]["pane_id"].as_str().map(str::to_owned)
+}
+
 fn view_file() -> std::path::PathBuf {
     crate::session::data_dir().join("view.json")
 }
@@ -149,6 +160,7 @@ impl App {
                 self.state.view.terminal_area = ratatui::layout::Rect::new(x, y, width, height);
                 if let Some(windows) = self.windows() {
                     windows.asks = Some(name);
+                    windows.asks_about = window.private;
                 }
                 window.view
             }
@@ -213,6 +225,7 @@ impl App {
         let mut window = OpenWindow {
             pid: std::process::id(),
             shows: self.shown_terminals(),
+            private: self.private_panes(),
             view: view(&self.state),
             area: [area.x, area.y, area.width, area.height],
             ..OpenWindow::default()
@@ -242,7 +255,7 @@ impl App {
         if moved {
             save_view(&window.view);
         }
-        let Some(core) = self.core() else {
+        let Some(core) = self.core().filter(|_| crate::engine::tells_window(&name)) else {
             return;
         };
         let written = core.call(
@@ -251,15 +264,37 @@ impl App {
         );
         let version = match written {
             Ok(answer) => answer["version"].as_u64(),
-            // Core started again and forgot it.
-            Err(_) => core
-                .call("doc.get", json!({"name": name}))
-                .ok()
-                .and_then(|doc| doc["version"].as_u64()),
+            // It has another version than this window thinks: the next turn writes it.
+            Err(_) => {
+                if let Some(windows) = self.windows() {
+                    windows.renew_at = None;
+                }
+                core.call("doc.get", json!({"name": name}))
+                    .ok()
+                    .and_then(|doc| doc["version"].as_u64())
+            }
         };
         if let (Some(version), Some(windows)) = (version, self.windows()) {
             windows.version = version;
         }
+    }
+
+    /// Core may have started again, which ends the document about this window.
+    pub(super) fn tell_window_again(&mut self) {
+        if let Some(windows) = self.windows() {
+            windows.renew_at = None;
+            windows.version = 0;
+        }
+    }
+
+    fn private_panes(&self) -> Vec<String> {
+        let mut panes: Vec<_> = self
+            .overlay_panes
+            .keys()
+            .filter_map(|pane_id| self.public_pane_id(self.find_pane(*pane_id)?.0, *pane_id))
+            .collect();
+        panes.sort();
+        panes
     }
 
     fn shown_terminals(&self) -> Vec<String> {
@@ -277,7 +312,10 @@ impl App {
         &mut self,
         message: crate::api::ApiRequestMessage,
     ) -> Option<crate::api::ApiRequestMessage> {
-        if !needs_window(&message.request.method) {
+        let about = self.windows_seen().is_some_and(|windows| {
+            pane_of(&message.request.method).is_some_and(|pane| windows.asks_about.contains(&pane))
+        });
+        if !about && !needs_window(&message.request.method) {
             return Some(message);
         }
         let asks = self.windows().and_then(|windows| windows.asks.clone());

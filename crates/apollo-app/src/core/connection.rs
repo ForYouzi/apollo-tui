@@ -166,7 +166,7 @@ enum Item {
     Close(Value),
 }
 
-type Reply = Result<Value, CoreError>;
+pub(super) type Reply = Result<Value, CoreError>;
 
 /// A stream, and how to open it again on another connection.
 #[derive(Clone)]
@@ -332,6 +332,11 @@ impl Core {
     /// Calls a method and waits for its answer.
     pub(crate) fn call(&self, method: &str, params: Value) -> Reply {
         self.call_for(method, params, CALL_TIMEOUT)
+    }
+
+    /// Calls a method now, for a caller that waits for the answer elsewhere or not at all.
+    pub(super) fn begin(&self, method: &str, params: Value) -> Result<Receiver<Reply>, CoreError> {
+        self.send_call(method, params, None).map(|(_, answer)| answer)
     }
 
     /// Calls a method whose answer nobody needs.
@@ -672,6 +677,13 @@ impl Stream {
 
     /// Changed colors, cell size and the like: `Display` of core's schema.
     pub(crate) fn facts(&self, facts: &Value) {
+        {
+            // They count on the next connection too.
+            let mut params = lock(&self.params);
+            for (name, value) in facts.as_object().into_iter().flatten() {
+                params["display"][name] = value.clone();
+            }
+        }
         let _ = self
             .write(FACTS, facts.to_string().as_bytes());
     }

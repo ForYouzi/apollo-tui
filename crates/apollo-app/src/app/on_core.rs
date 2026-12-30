@@ -126,12 +126,13 @@ impl Viewer for News {
     }
 }
 
-/// Requests that change workspaces, tabs, panes or detached agents.
+/// Requests that change workspaces, tabs, panes or detached agents. The answer to one can run
+/// again, so none of them starts a program that isn't in the layout: `plugin.pane.open` decides
+/// itself, and the commands of keys and plugins run once.
 fn changes_layout(method: &Method) -> bool {
     matches!(
         method.operation().name,
-        "command.invoke"
-            | "workspace.create"
+        "workspace.create"
             | "workspace.rename"
             | "workspace.move"
             | "workspace.move_block"
@@ -153,11 +154,8 @@ fn changes_layout(method: &Method) -> bool {
             | "pane.swap"
             | "pane.move"
             | "pane.resize"
-            | "pane.edit_scrollback"
             | "pane.rename"
             | "pane.close"
-            | "plugin.action.invoke"
-            | "plugin.pane.open"
             | "plugin.pane.close"
     )
 }
@@ -362,7 +360,16 @@ impl App {
             return answer(self, request);
         }
         let id = request.id.clone();
-        self.change_layout(|app| answer(app, request.clone()))
+        self.answer_as_change(id, |app, _| answer(app, request.clone()))
+    }
+
+    /// The answer to a request, as one change of the layout.
+    pub(crate) fn answer_as_change(
+        &mut self,
+        id: String,
+        mut answer: impl FnMut(&mut Self, String) -> String,
+    ) -> String {
+        self.change_layout(|app| answer(app, id.clone()))
             .unwrap_or_else(|error| {
                 super::api::responses::encode_error(id, "layout_not_changed", error.to_string())
             })
@@ -372,6 +379,7 @@ impl App {
         let result = match news {
             CoreNews::Layout => self.follow_layout().map(drop),
             CoreNews::Missed => {
+                self.tell_window_again();
                 self.follow_seen();
                 self.follow_layout()
                     .map(|events| self.emit_layout_events(&events))
@@ -595,9 +603,9 @@ impl Host for App {
     }
 
     fn applied(&mut self, applied: Applied) {
-        for terminal in &applied.ended {
-            // Dropping it only looks away.
-            self.terminal_runtimes.remove(terminal);
+        for terminal in applied.ended {
+            // One of the layout only looks away. An overlay in a tab that somebody closed ends.
+            self.shutdown_terminal_runtime(terminal);
         }
         for (terminal, pane_id) in &applied.added {
             self.show_terminal(terminal, *pane_id);
