@@ -97,7 +97,7 @@ impl Desk {
     }
 
     pub fn layout(&self) -> Value {
-        self.call("doc.get", json!({"name": "tui.layout"}))["value"].clone()
+        self.call("doc.get", json!({"name": "apollo.layout"}))["value"].clone()
     }
 
     pub fn put(&self, name: &str, value: Value) {
@@ -155,7 +155,7 @@ impl Desk {
         // Not the helper.
         let mut own: Vec<_> = all
             .iter()
-            .filter(|record| record["labels"]["tui.pane"].is_string())
+            .filter(|record| record["labels"]["apollo.pane"].is_string())
             .cloned()
             .collect();
         own.sort_by_key(|record| record["address"].to_string());

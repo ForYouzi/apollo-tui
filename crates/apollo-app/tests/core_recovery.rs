@@ -440,17 +440,17 @@ fn the_layout_follows_what_happened_behind_its_back() {
     let started = world.call(
         "terminal.run",
         json!({"argv": ["/bin/sh"], "keep": true, "recovery": "manual", "no_parent": true,
-               "labels": {"tui.pane": "w1:p9", "tui.op": "op-late"}}),
+               "labels": {"apollo.pane": "w1:p9", "apollo.op": "op-late"}}),
     );
     let mut layout = world.layout();
     layout["workspaces"]
         .as_array_mut()
         .unwrap()
         .retain(|space| space["id"] == "w1");
-    layout["closing"][&closed] = json!(1);
+    layout["closing"][&closed] = json!({"since_ms": 1});
     layout["pending"]["op-late"] = json!({"pane": "w1:p9", "since_ms": 1});
     layout["later"] = json!("kept");
-    world.put("tui.layout", layout);
+    world.put("apollo.layout", layout);
 
     let list = world.json(&["pane", "list"]);
     let panes: Vec<_> = list["result"]["panes"]

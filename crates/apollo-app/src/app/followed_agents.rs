@@ -224,6 +224,9 @@ impl App {
         if kind == "finished" {
             self.note_failed_start(terminal, data);
         }
+        if matches!(kind, "created" | "labels") {
+            self.give_place(terminal, &data["labels"]);
+        }
     }
 
     /// Core, and the process that is in front in a terminal.
