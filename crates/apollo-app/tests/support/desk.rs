@@ -1,0 +1,209 @@
+//! Panes whose programs get lost, on the core of one test, with a fake agent in `PATH`.
+#![allow(dead_code)]
+
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+#[path = "world.rs"]
+mod world;
+use world::{World, PATIENCE};
+
+/// An agent that notes each start with its arguments and its folder.
+const AGENT: &str = r#"#!/bin/sh
+echo "$* in $(pwd -P)" >>"$HOME/starts"
+echo "agent $*"
+exec sleep 300
+"#;
+
+pub struct Desk(World);
+
+/// A window that ends before its input closes: that sends ctrl+d, which ends the shell in front.
+pub struct Window(world::Window);
+
+impl std::ops::Deref for Window {
+    type Target = world::Window;
+
+    fn deref(&self) -> &world::Window {
+        &self.0
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self.0.child.kill();
+        let _ = self.0.child.wait();
+    }
+}
+
+impl std::ops::Deref for Desk {
+    type Target = World;
+
+    fn deref(&self) -> &World {
+        &self.0
+    }
+}
+
+impl Desk {
+    /// `None` without a core to test with.
+    pub fn new(name: &str) -> Option<Self> {
+        let mut world = World::new(name)?;
+        // One folder with core and the agent is all of `PATH`.
+        let programs = world.root.join("bin");
+        std::fs::create_dir_all(&programs).unwrap();
+        symlink(world.core.join("apollo-core"), programs.join("apollo-core")).unwrap();
+        let agent = programs.join("claude");
+        std::fs::write(&agent, AGENT).unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        world.core = programs;
+        for folder in ["h/one", "h/two"] {
+            std::fs::create_dir_all(world.root.join(folder)).unwrap();
+        }
+        Some(Self(world))
+    }
+
+    /// Types a line into a pane.
+    pub fn types(&self, pane: &str, line: &str) {
+        let output = self.run(&["pane", "run", pane, line]);
+        assert!(output.status.success(), "{line}: {output:?}");
+    }
+
+    pub fn window(&self) -> Window {
+        Window(world::Window::open(self, &[]))
+    }
+
+    pub fn folder(&self, name: &str) -> String {
+        let home = std::fs::canonicalize(self.root.join("h")).unwrap();
+        home.join(name).display().to_string()
+    }
+
+    pub fn layout(&self) -> Value {
+        self.call("doc.get", json!({"name": "tui.layout"}))["value"].clone()
+    }
+
+    pub fn put(&self, name: &str, value: Value) {
+        let version = self.call("doc.get", json!({"name": name}))["version"].clone();
+        let params = json!({"name": name, "value": value, "version": version});
+        self.call("doc.set", params);
+    }
+
+    /// A workspace in a folder; gives the id of its pane.
+    pub fn workspace(&self, folder: &str) -> String {
+        let created = self.json(&["workspace", "create", "--cwd", &self.folder(folder)]);
+        created["result"]["root_pane"]["pane_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{created}"))
+            .to_owned()
+    }
+
+    pub fn split(&self, pane: &str, folder: &str) -> String {
+        let folder = self.folder(folder);
+        let args = [
+            "pane",
+            "split",
+            pane,
+            "--direction",
+            "right",
+            "--cwd",
+            &folder,
+        ];
+        let split = self.json(&args);
+        split["result"]["pane"]["pane_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{split}"))
+            .to_owned()
+    }
+
+    pub fn pane(&self, id: &str) -> Value {
+        let layout = self.layout();
+        let tabs = layout["workspaces"].as_array().into_iter().flatten();
+        let mut tabs = tabs.flat_map(|space| space["tabs"].as_array().into_iter().flatten());
+        tabs.find_map(|tab| tab["panes"].get(id).cloned())
+            .unwrap_or_else(|| panic!("no {id} in {layout}"))
+    }
+
+    pub fn terminal(&self, pane: &str) -> String {
+        self.pane(pane)["terminal"].as_str().unwrap().to_owned()
+    }
+
+    pub fn record(&self, terminal: &str) -> Value {
+        self.call("terminal.get", json!({"terminal": terminal}))
+    }
+
+    pub fn records(&self) -> Vec<Value> {
+        let list = self.call("terminal.list", json!({}));
+        let all = list["terminals"].as_array().unwrap();
+        // Not the helper.
+        let mut own: Vec<_> = all
+            .iter()
+            .filter(|record| record["labels"]["tui.pane"].is_string())
+            .cloned()
+            .collect();
+        own.sort_by_key(|record| record["address"].to_string());
+        own
+    }
+
+    pub fn all_run(&self, count: usize) {
+        self.until("every terminal runs", || {
+            let records = self.records();
+            records.len() == count && records.iter().all(|record| record["pid"].is_u64())
+        });
+    }
+
+    pub fn text(&self, terminal: &str) -> String {
+        self.call("terminal.read", json!({"terminal": terminal}))["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    pub fn starts(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(self.folder("starts")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// What the hook of an agent writes.
+    pub fn conversation(&self, pane: &str, session: &str, started_ms: u64) {
+        let name = format!("tui.agent.{}", self.terminal(pane));
+        let session = json!({"kind": "id", "value": session, "source": "apollo:claude"});
+        let owner = json!({"pid": 1, "started_ms": started_ms});
+        self.put(
+            &name,
+            json!({"kind": "claude", "incarnation": 1, "session": session, "owner": owner}),
+        );
+    }
+
+    /// Core and the process that holds its programs end at once, as when the power goes.
+    pub fn crash(&self) {
+        let status = self.call("server.status", json!({}));
+        for pid in [&status["pid"], &status["holder"]["pid"]] {
+            let pid = pid.as_i64().unwrap();
+            // SAFETY: only sends a signal.
+            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    pub fn stop(&self) {
+        let _ = self
+            .command(self.core.join("apollo-core"), &["server", "stop"])
+            .output();
+    }
+
+    pub fn until(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + PATIENCE;
+        while !done() {
+            if Instant::now() >= end {
+                let records = self.records();
+                let short = records.iter().map(|record| {
+                    let keys = ["address", "pid", "waiting", "cwd", "argv", "labels"];
+                    let short: Vec<_> = keys.iter().map(|key| record[key].to_string()).collect();
+                    short.join(" ")
+                });
+                panic!("{what}:\n{}", short.collect::<Vec<_>>().join("\n"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}

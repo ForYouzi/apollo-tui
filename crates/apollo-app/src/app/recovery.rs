@@ -1,14 +1,14 @@
 //! Brings back terminals whose program was lost: with the shell of this config or with the
 //! conversation of its agent, in the pane's folder, and one after the other.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::on_core::Documents;
+use super::on_core::{Documents, Lines};
 use super::App;
 use crate::core::{Core, CoreError, Viewer};
 use crate::engine::Role;
@@ -70,23 +70,10 @@ impl Recovery {
 }
 
 impl App {
-    /// Follows the terminals of core and what the agents in them say about their conversations.
-    pub(super) fn follow_terminals(&mut self, core: &Arc<Core>) -> std::io::Result<()> {
+    /// Follows what the agents say about their conversations.
+    pub(super) fn follow_conversations(&mut self, core: &Arc<Core>) -> std::io::Result<()> {
         if crate::engine::role() == Some(Role::Command) {
             return Ok(());
-        }
-        let events = self.event_tx.clone();
-        let (answer, _) = core.open("events.subscribe", json!({}), |answer, _| {
-            Box::new(Terminals {
-                roots: records(answer).filter_map(root).collect(),
-                events,
-            })
-        })?;
-        for (terminal, pid) in records(&answer).filter_map(root) {
-            let record = records(&answer).find(|record| record["address"] == terminal.as_str());
-            if let Some(cwd) = record.and_then(|record| folder(pid, &record["foreground"])) {
-                self.terminal_moved(&TerminalId::from(terminal.as_str()), cwd);
-            }
         }
         let Some(resumes) = self.recovery().map(|recovery| recovery.resumes.clone()) else {
             return Ok(());
@@ -96,6 +83,8 @@ impl App {
             core: core.clone(),
             shell,
             resumes,
+            given: Arc::default(),
+            lines: Lines::default(),
         };
         let first = agents.clone();
         let (answer, _) = core.open(
@@ -261,23 +250,39 @@ impl App {
         }
     }
 
-    /// Another process brought a terminal back that this one gave up on.
-    pub(super) fn terminal_restarted(&mut self, terminal: &TerminalId) {
-        let mine = self.recovery().and_then(|recovery| recovery.busy.as_ref()) == Some(terminal);
-        if !mine
-            && self.state.terminals.contains_key(terminal)
-            && self.terminal_runtimes.get(terminal).is_none()
-            && crate::engine::role() == Some(Role::Window)
-        {
-            self.take_outcome(terminal, Outcome::Runs);
+    /// Core told something about a terminal.
+    pub(super) fn follow_program(&mut self, terminal: &TerminalId, kind: &str) {
+        if matches!(kind, "created" | "restarted" | "foreground") {
+            self.follow_folder(terminal);
+        }
+        // Another process brought it back, maybe after this one gave up on it.
+        if kind == "restarted" && self.terminal_runtimes.get(terminal).is_none() {
+            self.terminal_lost(terminal.clone());
         }
     }
 
-    /// The shell of a terminal is in this folder now.
-    pub(super) fn terminal_moved(&mut self, terminal: &TerminalId, cwd: std::path::PathBuf) {
-        let Some(state) = self.state.terminals.get_mut(terminal) else {
+    pub(super) fn follow_folders(&mut self) {
+        let terminals: Vec<TerminalId> = self.state.terminals.keys().cloned().collect();
+        for terminal in terminals {
+            self.follow_folder(&terminal);
+        }
+    }
+
+    /// Keeps the folder of a terminal for the next time it is brought back.
+    fn follow_folder(&mut self, terminal: &TerminalId) {
+        if crate::engine::role() == Some(Role::Command) {
+            return;
+        }
+        // Only its own program says where it is, usually a shell: others come and go.
+        let cwd = self.on_core.as_ref().and_then(|on| {
+            let record = on.agents.record(terminal.as_str())?;
+            let front = record.front.as_ref()?;
+            (Some(front.pid) == record.pid && !front.cwd.is_empty()).then(|| front.cwd.clone())
+        });
+        let (Some(cwd), Some(state)) = (cwd, self.state.terminals.get_mut(terminal)) else {
             return;
         };
+        let cwd = std::path::PathBuf::from(cwd);
         // The shell may have told the same folder by another path.
         if state.cwd != cwd && std::fs::canonicalize(&state.cwd).ok().as_ref() != Some(&cwd) {
             state.cwd = cwd;
@@ -313,6 +318,9 @@ impl App {
 
 /// Starts the program of a waiting terminal, unless an agent has to wait for its turn.
 fn bring_back(core: &Arc<Core>, start: &Start) -> Outcome {
+    if has_program(core, &start.terminal) {
+        return Outcome::Runs;
+    }
     let conversation = if start.resumes {
         agree_patiently(core, &start.terminal)
     } else {
@@ -350,6 +358,11 @@ fn bring_back(core: &Arc<Core>, start: &Start) -> Outcome {
     }
 }
 
+fn has_program(core: &Core, terminal: &str) -> bool {
+    core.call("terminal.get", json!({"terminal": terminal}))
+        .is_ok_and(|record| record["pid"].is_u64())
+}
+
 /// Calls `terminal.recover` until the terminal has a program, whoever started it, or can't get one.
 fn recover(core: &Core, params: &Value) -> Result<(), CoreError> {
     let until = Instant::now() + PATIENCE;
@@ -359,14 +372,10 @@ fn recover(core: &Core, params: &Value) -> Result<(), CoreError> {
             Err(error) => error,
         };
         let again = match error.kind.as_str() {
-            "refused" => {
-                let record = core.call("terminal.get", json!({"terminal": params["terminal"]}));
-                if record.is_ok_and(|record| record["pid"].is_u64()) {
-                    return Ok(());
-                }
-                true
+            "refused" if has_program(core, params["terminal"].as_str().unwrap_or_default()) => {
+                return Ok(());
             }
-            "unavailable" | "lost" | "timeout" => true,
+            "refused" | "unavailable" | "lost" | "timeout" => true,
             _ => error.data["started"] == "unknown",
         };
         if !again || Instant::now() >= until {
@@ -461,94 +470,6 @@ fn resume_params(terminal: &str, conversation: &Conversation, shell: Option<&[St
     }
 }
 
-/// Follows what programs run in the terminals of core.
-struct Terminals {
-    /// The program of each terminal itself, usually its shell.
-    roots: HashMap<String, u64>,
-    events: tokio::sync::mpsc::Sender<AppEvent>,
-}
-
-/// The terminals in a snapshot.
-fn records(snapshot: &Value) -> impl Iterator<Item = &Value> {
-    snapshot["terminals"].as_array().into_iter().flatten()
-}
-
-fn root(record: &Value) -> Option<(String, u64)> {
-    Some((
-        record["address"].as_str()?.to_owned(),
-        record["pid"].as_u64()?,
-    ))
-}
-
-/// Where a terminal is. Only its own program says so: others come and go.
-fn folder(root: u64, foreground: &Value) -> Option<std::path::PathBuf> {
-    let cwd = foreground["cwd"].as_str()?;
-    (foreground["pid"].as_u64() == Some(root)).then(|| cwd.into())
-}
-
-impl Terminals {
-    fn meet(&mut self, snapshot: &Value) {
-        self.roots.clear();
-        for record in records(snapshot) {
-            self.follow(record);
-        }
-    }
-
-    fn follow(&mut self, record: &Value) {
-        if let Some((terminal, pid)) = root(record) {
-            self.roots.insert(terminal.clone(), pid);
-            self.moved(&terminal, &record["foreground"]);
-        }
-    }
-
-    fn moved(&self, terminal: &str, foreground: &Value) {
-        let cwd = self
-            .roots
-            .get(terminal)
-            .and_then(|root| folder(*root, foreground));
-        if let Some(cwd) = cwd {
-            self.tell(CoreNews::Folder(TerminalId::from(terminal), cwd));
-        }
-    }
-
-    fn tell(&self, news: CoreNews) {
-        let _ = self.events.blocking_send(AppEvent::Core(news));
-    }
-}
-
-impl Viewer for Terminals {
-    fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes> {
-        for line in bytes.split(|byte| *byte == b'\n') {
-            let Ok(message) = serde_json::from_slice::<Value>(line) else {
-                continue;
-            };
-            let event = &message["params"];
-            if message["method"] == "missed" {
-                self.meet(event);
-                continue;
-            }
-            let Some(terminal) = event["terminal"].as_str() else {
-                continue;
-            };
-            match event["type"].as_str() {
-                Some("created") => self.follow(&event["data"]),
-                Some("restarted") => {
-                    self.follow(&event["data"]);
-                    self.tell(CoreNews::Restarted(TerminalId::from(terminal)));
-                }
-                Some("foreground") => self.moved(terminal, &event["data"]),
-                Some("finished" | "removed") => drop(self.roots.remove(terminal)),
-                _ => {}
-            }
-        }
-        Vec::new()
-    }
-
-    fn reopened(&mut self, answer: &Value) {
-        self.meet(answer);
-    }
-}
-
 /// Gives core the command of each conversation, so that it is known also when nothing of Apollo
 /// runs.
 #[derive(Clone)]
@@ -556,6 +477,9 @@ struct Agents {
     core: Arc<Core>,
     shell: Option<Vec<String>>,
     resumes: Arc<AtomicBool>,
+    /// The terminals that got a command from here. Another command is the program's own.
+    given: Arc<Mutex<HashSet<String>>>,
+    lines: Lines,
 }
 
 impl Agents {
@@ -577,7 +501,12 @@ impl Agents {
         };
         let mut params = match conversation {
             Ok(Some(conversation)) => resume_params(terminal, &conversation, self.shell.as_deref()),
-            Ok(None) => return forget(&self.core, terminal),
+            Ok(None) => {
+                if self.given().remove(terminal) {
+                    forget(&self.core, terminal);
+                }
+                return;
+            }
             Err(error) => {
                 tracing::warn!(%error, terminal, "a conversation is not known");
                 return;
@@ -600,18 +529,22 @@ impl Agents {
             params["pid"] = Value::Null;
             given = self.core.call("terminal.resume", params);
         }
-        if let Err(error) = given {
-            tracing::info!(%error, terminal, "core keeps no command to resume");
+        match given {
+            Ok(_) => drop(self.given().insert(terminal.to_owned())),
+            Err(error) => {
+                tracing::info!(%error, terminal, "core keeps no command to resume");
+            }
         }
+    }
+
+    fn given(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.given.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Viewer for Agents {
     fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes> {
-        for line in bytes.split(|byte| *byte == b'\n') {
-            let Ok(message) = serde_json::from_slice::<Value>(line) else {
-                continue;
-            };
+        for message in self.lines.feed(bytes) {
             let event = &message["params"];
             if message["method"] == "missed" {
                 self.give_all(&event["docs"]);
@@ -623,6 +556,7 @@ impl Viewer for Agents {
     }
 
     fn reopened(&mut self, answer: &Value) {
+        self.lines = Lines::default();
         self.give_all(&answer["docs"]);
     }
 }

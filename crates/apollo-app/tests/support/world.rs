@@ -212,7 +212,9 @@ impl Drop for World {
                 )
                 .output();
         }
-        let _ = std::fs::remove_dir_all(&self.root);
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
     }
 }
 
